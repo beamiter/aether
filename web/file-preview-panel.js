@@ -27,7 +27,21 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const previous = document.querySelector('#preview-source-prev');
  const next = document.querySelector('#preview-source-next');
  const findStatus = document.querySelector('#preview-source-find-status');
- let source = null, hits = [], activeMatch = -1, truncated = false;
+ let source = null, hits = [], activeMatch = -1, truncated = false, referenceLine = null;
+
+ function markRange(start, end) {
+  const mark = document.createElement('mark');
+  mark.textContent = source.text.slice(start, end);
+  body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
+  mark.scrollIntoView?.({block: 'nearest'});
+ }
+ function showReferenceLine() {
+  const range = source?.lineRange(referenceLine);
+  if (range) markRange(range.start, range.end);
+  if (referenceLine !== null && findStatus) {
+   findStatus.textContent = range ? `Referenced line ${referenceLine}` : 'Referenced line is outside this snapshot.';
+  }
+ }
 
  function findResults() {
   if (!source || !query) return;
@@ -36,15 +50,13 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   previous.disabled = next.disabled = hits.length === 0;
   findStatus.textContent = query.value ? sourceMatchStatus(hits, activeMatch, truncated) : '';
   body.textContent = source.text;
+  if (!query.value) showReferenceLine();
  }
  function revealMatch(backwards) {
-  activeMatch = nextSourceMatch(hits, activeMatch, null, backwards);
+  activeMatch = nextSourceMatch(hits, activeMatch, referenceLine, backwards);
   if (activeMatch < 0) return;
   const {start, end} = hits[activeMatch];
-  const mark = document.createElement('mark');
-  mark.textContent = source.text.slice(start, end);
-  body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
-  mark.scrollIntoView?.({block: 'nearest'});
+  markRange(start, end);
   findStatus.textContent = sourceMatchStatus(hits, activeMatch, truncated);
  }
  query?.addEventListener('input', findResults);
@@ -62,8 +74,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   edit.disabled=edit.hidden||opening;
  }
  confirmation.hidden=true;
- const preview=createFilePreview({render(item,source=null){
-  snapshot=source;editControl();
+ const preview=createFilePreview({render(item,admitted=null){
+  snapshot=admitted;editControl();
   const active=document.activeElement;
   const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&
    (active===body||active===rasterOriginal||active===rasterViewport));
@@ -74,6 +86,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);rasterTools.hidden=rasterViewport.hidden=raster.hidden=false;}
   panel.hidden=!item;title.textContent=item?item.path:'';
   source = item && !item.bitmap ? sourceDocument(item.text) : null;
+  referenceLine = source && origin !== null && origin === getOwner() && item.path === location?.path ? location.line : null;
   body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : '');
   if (tools && query && matchCase && previous && next && findStatus) {
    tools.hidden = !source;
@@ -83,7 +96,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    hits = [];
    activeMatch = -1;
   }
-  if(moveFocus)(item?body:showButton).focus();
+  if(moveFocus)(item?body:showButton).focus({preventScroll:true});
+  if (source) showReferenceLine();
  },onError(message){selectionError=true;notice.textContent=message;}});
  const single=document.querySelector('#preview-single');
  function populate(selected){

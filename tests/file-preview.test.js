@@ -57,7 +57,7 @@ test('Vim receives a location only when it belongs to the chosen snapshot path',
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 function panelHarness(options={}){
  const elements=new Map();let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1};
- const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(){this.children=[];},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
+ const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
  const doc={querySelector:el,createElement:()=>({})};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
  const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
@@ -329,4 +329,31 @@ test('failed read returns focus to the preview button after confirmation',async(
  assert.equal(h.el('#file-preview').hidden,true);assert.equal(h.el('#preview-confirmation').hidden,true);
  assert.equal(h.el('#preview-show').focused,true);assert.equal(h.el('canvas').focused,undefined);
  assert.equal(h.el('#preview-notice').textContent,'Owned fixture read failed.');
+});
+
+test('confirmed terminal source opens at its referenced line and Find advances from there',async()=>{
+ const h=panelHarness(),body=h.el('#preview-source'),query=h.el('#preview-source-query');
+ h.setFrame({...frame('src/App.tsx:2:3'),session:'pty-demo',epoch:1});
+ const source='word above\r\n你 word here\r\nword below';
+ h.el('#preview-folder').files=[file('root/src/App.tsx', source)];
+ h.el('#preview-folder').handlers.change();h.click();
+ assert.equal(body.textContent,'');
+ await h.el('#preview-confirm-local').handlers.click();
+ assert.equal(body.children[1].textContent,'你 word here');
+ assert.equal(h.el('#preview-source-find-status').textContent,'Referenced line 2');
+ query.value='word';query.handlers.input();
+ assert.equal(h.el('#preview-source-next').disabled,false);
+ h.el('#preview-source-next').handlers.click();
+ assert.equal(body.children[1].textContent,'word');
+ assert.equal(body.children[0],'word above\n你 ');
+ assert.equal(h.el('#preview-source-find-status').textContent,'Match 2 of 3');
+ query.value='';query.handlers.input();
+ assert.equal(body.children[1].textContent,'你 word here');
+ h.el('#preview-single').files=[{name:'App.tsx',size:3,arrayBuffer:async()=>bytes('new')}];
+ h.el('#preview-single').handlers.change();
+ h.el('#preview-files').value='App.tsx';
+ await h.el('#preview-show').handlers.click();
+ assert.equal(h.el('#preview-source-find-status').textContent,'');
+ query.value='new';query.handlers.input();
+ assert.equal(h.el('#preview-source-find-status').textContent,'1 match');
 });

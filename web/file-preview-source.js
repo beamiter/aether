@@ -10,15 +10,18 @@ export function sourceDocument(raw) {
   for (let offset = text.indexOf('\n'); offset !== -1; offset = text.indexOf('\n', offset + 1)) {
     starts.push(offset + 1);
   }
+  function lineRange(line) {
+    if (!Number.isSafeInteger(line) || line < 1 || line > starts.length) return null;
+    return {start: starts[line - 1], end: line < starts.length ? starts[line] - 1 : text.length};
+  }
   return {
     text,
     lineCount: starts.length,
     line(line) {
-      const start = starts[line - 1];
-      if (start === undefined) return null;
-      const end = line < starts.length ? starts[line] - 1 : text.length;
-      return text.slice(start, end);
+      const range = lineRange(line);
+      return range ? text.slice(range.start, range.end) : null;
     },
+    lineRange,
     find(query, matchCase) {
       const hits = [];
       if (!query || query.length > MAX_FIND_LENGTH || query.includes('\n')) {
