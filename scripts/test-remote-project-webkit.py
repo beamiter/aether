@@ -212,26 +212,79 @@ def exercise_local_source_find(driver, owned):
         return driver.execute("""
             const panel = document.querySelector('#file-preview');
             const body = document.querySelector('#preview-source');
+            const query = document.querySelector('#preview-source-query');
             const mark = body.querySelector('mark');
             const bounds = panel.getBoundingClientRect();
             const box = mark?.getBoundingClientRect();
             return {open: !panel.hidden, source: body.textContent,
                     mark: mark?.textContent ?? null, scroll: panel.scrollTop,
+                    panel_height: [panel.clientHeight, panel.scrollHeight],
+                    panel_bounds: [bounds.top, bounds.bottom],
+                    mark_bounds: box ? [box.top, box.bottom] : null,
                     outer: [document.scrollingElement.scrollLeft, document.scrollingElement.scrollTop],
                     focused: document.activeElement?.id,
+                    query_exact: query.value === arguments[0],
+                    next_enabled: !document.querySelector('#preview-source-next').disabled,
+                    status: document.querySelector('#preview-source-find-status').textContent,
+                    keys: window.aetherSourceFindKeys ?? [],
                     visible: !!box && box.top >= bounds.top && box.bottom <= bounds.bottom};
-        """)
+        """, [target])
+
+    def receipt(phase):
+        current = view()
+        snapshot = {key: value for key, value in current.items() if key not in ("source", "mark")}
+        snapshot["exact_mark"] = current["mark"] == target
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND_STAGE",
+                          "phase": phase, **snapshot}), flush=True)
 
     wait(lambda: target in view()["source"], "long local source snapshot not displayed")
     before = view()
     assert before["open"] and before["scroll"] == 0 and before["mark"] is None
-    driver.type("#preview-source-query", target + "\ue007")
+    driver.type("#preview-source-query", target)
+
+    def query_registered():
+        current = view()
+        return current["query_exact"] and current["next_enabled"] and current["status"] == "1 match"
+
+    try:
+        wait(query_registered, "source Find query did not register one match before Enter")
+    except AssertionError:
+        receipt("query-not-registered")
+        raise
+    receipt("query-registered")
+    driver.execute("""
+        window.aetherSourceFindKeys = [];
+        document.querySelector('#preview-source-query').addEventListener('keydown', event => {
+            if (window.aetherSourceFindKeys.length >= 4) return;
+            window.aetherSourceFindKeys.push({enter: event.key === 'Enter', location: event.location,
+                trusted: event.isTrusted, composing: event.isComposing, repeat: event.repeat});
+        }, true);
+    """)
+    driver.type("#preview-source-query", "\ue006")
+
+    def exact_match():
+        current = view()
+        return current if current["mark"] == target else None
 
     def visible_match():
-        current = view()
-        return current if current["mark"] == target and current["visible"] else None
+        current = exact_match()
+        return current if current and current["visible"] else None
 
-    matched = wait(visible_match, "Find did not reveal the source match inside the sidebar")
+    try:
+        wait(exact_match, "source Find Enter did not activate the registered match")
+        receipt("enter-activated")
+        matched = wait(visible_match, "source Find mark remained outside the sidebar")
+    except AssertionError:
+        receipt("keyboard-failed")
+        try:
+            driver.click("#preview-source-next")
+            receipt("next-button-comparison")
+        except (AssertionError, RuntimeError, OSError) as comparison_error:
+            print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND_STAGE",
+                              "phase": "next-button-comparison-error",
+                              "kind": type(comparison_error).__name__}), flush=True)
+        raise
+    assert any(key["enter"] and key["trusted"] and not key["composing"] for key in matched["keys"])
     assert matched["source"] == before["source"]
     assert matched["scroll"] > 0 and matched["outer"] == before["outer"]
     assert matched["focused"] == "preview-source-query"
