@@ -5,6 +5,7 @@ import {makePassiveSurfaces} from '../web/passive-surfaces.js';
 import {validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from '../web/ssh-reload.js';
 import {installPasteReview} from '../web/paste.js';
 import {installTerminalFocus} from '../web/terminal-focus.js';
+import {installToolPanelFocus} from '../web/tool-panel-focus.js';
 import {installTerminalMouse} from '../web/terminal-mouse.js';
 import {installTerminalSelection} from '../web/terminal-selection.js';
 import {installTerminalShell} from '../web/terminal-shell.js';
@@ -60,7 +61,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const listen=events=>(name,fn)=>events.set(name,[...(events.get(name)??[]),fn]);
  const fire=(events,name)=>{for(const fn of events.get(name)??[])fn({target:document.activeElement});};
  const document={querySelector:el,querySelectorAll:()=>[],createElement:element,body:element(),activeElement:null,hidden:false,hasFocus:()=>true,addEventListener:listen(pageEvents)};
- const context={paneInputIntent,directionalPaneNeighbor,retainedPaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={paneInputIntent,directionalPaneNeighbor,retainedPaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installInlineHistory,
  plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,...animation};
@@ -110,6 +111,30 @@ test('history Escape returns to the opening pane except during composition or af
  assert.equal(escape(),true);
  assert.equal(panel.open,false);
  assert.equal(focused,newPaneFocus,'the old history surface must not redirect the new pane');
+});
+
+test('workspace shortcut close restores only the terminal that opened its tool panel',async()=>{
+ let epoch=0,focused=0;
+ const h=harness(async name=>name==='open_shell'?++epoch:null);
+ const panel=h.el('#terminal-tools');
+ panel.querySelector=()=>h.el('#tool-summary');
+ panel.scrollIntoView=()=>{};
+ h.el('#ime-input').focus=()=>focused++;
+
+ await h.click('#open');await tick();
+ h.click('#show-workspace-tools');
+ const old=focused;
+ h.click('#show-workspace-tools');
+ assert.equal(panel.open,false);
+ assert.equal(focused,old+1);
+
+ h.click('#show-workspace-tools');
+ await h.click('#close');
+ await h.click('#open');await tick();
+ const current=focused;
+ h.click('#show-workspace-tools');
+ assert.equal(panel.open,false);
+ assert.equal(focused,current);
 });
 
 test('Find uses the active pane without scrolling and History keeps its own full panel',async()=>{

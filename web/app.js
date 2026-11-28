@@ -4,6 +4,7 @@ import {directionalPaneNeighbor,retainedPaneTree} from './pane-geometry.js';
 import {makePassiveSurfaces} from './passive-surfaces.js';
 import {installTerminalMouse} from './terminal-mouse.js';
 import {installTerminalFocus} from './terminal-focus.js';
+import {installToolPanelFocus} from './tool-panel-focus.js';
 import {installTerminalSelection} from './terminal-selection.js';
 import {installTerminalShell} from './terminal-shell.js';
 import {validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
@@ -2021,6 +2022,12 @@ const historyDock=document.querySelector('#terminal-history-dock');
 const sessionTools=document.querySelector('#session-tools');
 const workspaceTools=document.querySelector('#terminal-tools');
 const historyQuery=document.querySelector('#history-find-query');
+const toolPanelFocus=installToolPanelFocus({
+  panels:[sessionTools,workspaceTools],
+  getOwner:()=>owner,
+  canRestore:()=>!terminalPanel.hidden&&!changingTab&&!recovery&&!restoringLocalLayout&&!ime.isComposing(),
+  restore:focusTerminal,
+});
 let historyOrigin,inPlaceHistory=false;
 function dockHistory(inPlace) {
   if(inPlaceHistory===inPlace)return;
@@ -2050,6 +2057,7 @@ historyPanel.addEventListener('keydown',event=>{
   closeHistory();
 });
 function revealPanel(panel,focus=panel.querySelector('summary')){
+  if(panel===sessionTools||panel===workspaceTools)toolPanelFocus.remember(panel);
   panel.open=true;
   panel.scrollIntoView({block:'start'});
   focus?.focus({preventScroll:true});
@@ -2067,6 +2075,7 @@ function showHistory(search=false){
 }
 function showTool(id){
   const tool=document.querySelector(id);
+  toolPanelFocus.remember(workspaceTools);
   workspaceTools.open=true;
   revealPanel(tool);
 }
@@ -2084,7 +2093,7 @@ for(const [button,panel,show] of [
   control.addEventListener('click',()=>{
     if(panel.open){
       if(panel===historyPanel){if(inPlaceHistory)showHistory();else closeHistory();}
-      else {panel.open=false;focusTerminal();}
+      else toolPanelFocus.close(panel);
     } else show();
   });
 }
@@ -2093,8 +2102,7 @@ sshConnect.addEventListener('click',showSsh);
 document.querySelector('#history-back-live').addEventListener('click',()=>closeHistory());
 for(const control of document.querySelectorAll('.return-to-terminal')){
   control.addEventListener('click',()=>{
-    control.closest('details').open=false;
-    focusTerminal();
+    toolPanelFocus.close(control.closest('details'));
   });
 }
 
