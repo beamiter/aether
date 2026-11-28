@@ -58,7 +58,7 @@ import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 function panelHarness(options={}){
  const elements=new Map();let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1};
  const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
- const doc={querySelector:el,createElement:()=>({})};
+ const doc={querySelector:el,createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {}};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
  const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
  return {el,api,click,setEpoch:e=>epoch=e,setFrame:f=>current=f};
@@ -356,4 +356,28 @@ test('confirmed terminal source opens at its referenced line and Find advances f
  assert.equal(h.el('#preview-source-find-status').textContent,'');
  query.value='new';query.handlers.input();
  assert.equal(h.el('#preview-source-find-status').textContent,'1 match');
+});
+
+
+test('source Find rounds fractional clipping outward and scrolls only the sidebar',async()=>{
+ const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),query=h.el('#preview-source-query');
+ Object.assign(panel,{clientTop:1,clientHeight:720,scrollTop:2023});
+ h.el('#preview-single').files=[{name:'App.tsx',size:6,arrayBuffer:async()=>bytes('target')}];
+ h.el('#preview-single').handlers.change();
+ h.el('#preview-files').value='App.tsx';
+ await h.el('#preview-show').handlers.click();
+ query.value='target';query.handlers.input();
+ const key={key:'Enter',preventDefault(){}};
+ body.markBounds={top:703.34375,bottom:721.34375,height:18};
+ query.handlers.keydown(key);
+ assert.equal(panel.scrollTop,2024);
+ body.markBounds={top:0.75,bottom:18.75,height:18};
+ query.handlers.keydown(key);
+ assert.equal(panel.scrollTop,2023);
+ body.markBounds={top:1,bottom:19,height:18};
+ query.handlers.keydown(key);
+ assert.equal(panel.scrollTop,2023);
+ body.markBounds={top:721,bottom:1521,height:800};
+ query.handlers.keydown(key);
+ assert.equal(panel.scrollTop,2743);
 });

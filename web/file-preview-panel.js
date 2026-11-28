@@ -33,7 +33,17 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const mark = document.createElement('mark');
   mark.textContent = source.text.slice(start, end);
   body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
-  mark.scrollIntoView?.({block: 'nearest'});
+  const bounds = mark.getBoundingClientRect?.();
+  if (!bounds || !panel.clientHeight) return;
+  const top = panel.getBoundingClientRect().top + panel.clientTop;
+  const bottom = top + panel.clientHeight;
+  // WebKit's nearest reveal can leave a fractional pixel clipped. Adjust
+  // only this sidebar, rounding outward so the whole match fits when possible.
+  if (bounds.height > panel.clientHeight || bounds.top < top) {
+   panel.scrollTop += Math.floor(bounds.top - top);
+  } else if (bounds.bottom > bottom) {
+   panel.scrollTop += Math.ceil(bounds.bottom - bottom);
+  }
  }
  function showReferenceLine() {
   const range = source?.lineRange(referenceLine);
