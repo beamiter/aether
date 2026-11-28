@@ -169,6 +169,90 @@ function glyphTileStart(used, span, columns) {
   return span <= available ? used : used+available;
 }
 
+function glyphKey(row,x,limit) {
+  const cell = row[x];
+  const {width:span,style,foreground,background,text} = cell;
+  if (!span || (style & CELL_CONCEALED)) return;
+  const underline = underlineKind(cell);
+  if (text === ' ' && !underline && !(style & (8 | CELL_OVERLINE))) return;
+  let trailing;
+  if (span === 2) {
+    if (x+1 >= limit || row[x+1].width !== 0) return;
+    trailing = row[x+1].background;
+  }
+  // Wide tiles include both backgrounds. The underline kind and
+  // color are the only visible effect of a hyperlink.
+  return trailing === undefined && !underline
+    ? `${foreground},${background}:${style}:${text}`
+    : `${foreground},${background},${trailing??''}:${style}:${underline??''},${cell.underline_color??''}:${text}`;
+}
+
+function glyphTile(row,x,key) {
+  const cell = row[x];
+  const trailing = cell.width === 2 ? row[x+1].background : undefined;
+  return {key,cell,trailing};
+}
+
+// A colorful screen with almost no color reuse also has no benefit from
+// counting the rest of its atlas keys. Keep that path bounded to a sample.
+function sharesGlyphColors(frame, damage) {
+  const colors = new Set();
+  let sampled = 0;
+  for (const {y,first,last} of damage) {
+    const row = frame.rows[y];
+    for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
+      const cell = row[x];
+      colors.add(cell.foreground);
+      colors.add(cell.background);
+      if (colors.size > 64) return false;
+      if (++sampled === 128) return true;
+    }
+  }
+  return true;
+}
+
+function frequentGlyphPlan(frame,damage,geometry,damagedCells) {
+  const {slots,columns,atlasRows} = geometry;
+  const {cols} = frame;
+  const indices = new Uint32Array(slots.length);
+  const candidates = [], byKey = new Map();
+  for (const {y,first,last} of damage) {
+    const row = frame.rows[y];
+    for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
+      const key = glyphKey(row,x,limit);
+      if (key === undefined) continue;
+      let glyph = byKey.get(key);
+      if (!glyph) {
+        const tile = glyphTile(row,x,key);
+        glyph = {tile,index:candidates.length+1,count:0};
+        byKey.set(key,glyph);
+        candidates.push(glyph);
+      }
+      glyph.count++;
+      indices[y*cols+x] = glyph.index;
+    }
+  }
+  // Favor the draw calls saved per occupied atlas cell. A wide tile
+  // uses twice the space, even though it replaces one Canvas call.
+  const ranked = candidates.filter(glyph=>glyph.count>1);
+  ranked.sort((a,b)=>(b.count-1)/b.tile.cell.width-(a.count-1)/a.tile.cell.width);
+  const tiles = [], selected = new Uint16Array(candidates.length+1);
+  let used = 0, reused = 0;
+  const capacity = columns*atlasRows;
+  for (const {tile,index,count} of ranked) {
+    const span = tile.cell.width;
+    const start = glyphTileStart(used,span,columns);
+    if (start+span > capacity) continue;
+    tiles.push(tile);
+    selected[index] = tiles.length;
+    used = start+span;
+    reused += (count-1)*span;
+  }
+  if (reused < damagedCells/6) return null;
+  for (let i=0; i<slots.length; i++) slots[i] = selected[indices[i]];
+  return {...geometry,tiles};
+}
+
 function planGlyphAtlas(canvas, g, frame, damage, scale) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
@@ -181,27 +265,18 @@ function planGlyphAtlas(canvas, g, frame, damage, scale) {
   const atlasRows = Math.floor(GLYPH_ATLAS_COLUMNS * 4 / (scale * scale));
   const capacity = GLYPH_ATLAS_COLUMNS * atlasRows;
   const slots = new Uint16Array(frame.cols * frame.rows.length);
+  const geometry = {slots,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,columns:GLYPH_ATLAS_COLUMNS,atlasRows};
   const tiles = [], keys = new Map();
   let sampled = 0, repeated = 0, used = 0;
+  const byFrequency = () => repeated > 0 && sharesGlyphColors(frame,damage)
+    ? frequentGlyphPlan(frame,damage,geometry,damagedCells) : null;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
     for (let x = first, limit = Math.min(last,row.length); x < limit; x++) {
-      if (sampled++ === GLYPH_ATLAS_SAMPLE && repeated < GLYPH_ATLAS_SAMPLE / 4) return null;
-      const cell = row[x];
-      const {width:span,style,foreground,background,text} = cell;
-      if (!span || (style & CELL_CONCEALED)) continue;
-      const underline = underlineKind(cell);
-      if (text === ' ' && !underline && !(style & (8 | CELL_OVERLINE))) continue;
-      let trailing;
-      if (span === 2) {
-        if (x+1 >= limit || row[x+1].width !== 0) continue;
-        trailing = row[x+1].background;
-      }
-      // Wide tiles include both backgrounds. The underline kind and
-      // color are the only visible effect of a hyperlink.
-      const key = trailing === undefined && !underline
-        ? `${foreground},${background}:${style}:${text}`
-        : `${foreground},${background},${trailing??''}:${style}:${underline??''},${cell.underline_color??''}:${text}`;
+      if (sampled++ === GLYPH_ATLAS_SAMPLE && repeated < GLYPH_ATLAS_SAMPLE / 4) return byFrequency();
+      const key = glyphKey(row,x,limit);
+      if (key === undefined) continue;
+      const span = row[x].width;
       let slot = keys.get(key);
       if (slot !== undefined) repeated += span;
       else {
@@ -210,43 +285,83 @@ function planGlyphAtlas(canvas, g, frame, damage, scale) {
         used = start+span;
         slot = tiles.length;
         keys.set(key,slot);
-        tiles.push({key,cell,trailing});
+        tiles.push(glyphTile(row,x,key));
       }
       slots[y*frame.cols+x] = slot+1;
     }
   }
-  if (repeated < sampled / 4) return null;
+  if (repeated < sampled / 4) return byFrequency();
 
-  return {slots,tiles,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,columns:GLYPH_ATLAS_COLUMNS};
+  return {...geometry,tiles};
 }
 
-function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns}) {
-  const document = canvas.ownerDocument;
-  let source = glyphCanvases.get(document);
-  if (!source) {
-    source = document.createElement('canvas');
-    glyphCanvases.set(document,source);
-  }
-  const positions = new Uint16Array(tiles.length);
-  let used = 0;
-  for (const [slot,{cell}] of tiles.entries()) {
-    const start = glyphTileStart(used,cell.width,columns);
+function placeGlyphTiles(tiles, columns, layout) {
+  const positions = new Uint16Array(tiles.length), missing = [];
+  let used = layout?.used ?? 0;
+  for (const [slot,tile] of tiles.entries()) {
+    const existing = layout?.byKey.get(tile.key);
+    if (existing !== undefined) {
+      positions[slot] = existing;
+      continue;
+    }
+    const start = glyphTileStart(used,tile.cell.width,columns);
     positions[slot] = start;
-    used = start+cell.width;
+    used = start+tile.cell.width;
+    missing.push(slot);
   }
-  const textureWidth = columns * width;
-  const textureHeight = Math.ceil(used / columns) * height;
+  return {positions,missing,used};
+}
+
+function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows}) {
+  const document = canvas.ownerDocument;
+  let cache = glyphCanvases.get(document);
+  if (!cache) {
+    const source = document.createElement('canvas');
+    cache = {source};
+    glyphCanvases.set(document,cache);
+    const invalidate = () => { cache.layout = undefined; };
+    document.fonts?.addEventListener?.('loadingdone',invalidate);
+    document.fonts?.addEventListener?.('loadingerror',invalidate);
+    source.addEventListener?.('contextlost',invalidate);
+  }
+  const {source} = cache;
+  const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
+  const {textBaseline,textAlign,direction} = g;
+  const fontsReady = document.fonts?.status !== 'loading';
+  let layout = cache.layout;
+  if (!fontsReady || layout?.scale !== scale || layout.language !== language ||
+      layout.textBaseline !== textBaseline || layout.textAlign !== textAlign || layout.direction !== direction) {
+    layout = undefined;
+  }
+  let placement = placeGlyphTiles(tiles,columns,layout);
+  if (layout && placement.used > source.height/height*columns) {
+    layout = undefined;
+    placement = placeGlyphTiles(tiles,columns);
+  }
+  const {positions,missing,used} = placement;
+  const textureWidth = columns*width;
+  // A spare row lets a later paint append a few glyphs without resizing and
+  // clearing the Canvas used for the previous frame.
+  const textureHeight = layout ? source.height : Math.min(atlasRows,Math.ceil(used/columns)+1)*height;
+  if (missing.length) cache.layout = undefined;
   if (source.width !== textureWidth) source.width = textureWidth;
   if (source.height !== textureHeight) source.height = textureHeight;
-  const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
   if (source.lang !== language) source.lang = language;
   const texture = source.getContext('2d');
-  if (!texture) return null;
+  if (!texture || texture.isContextLost?.()) {
+    cache.layout = undefined;
+    return null;
+  }
+  const result = {source,texture,width,height,columns,positions};
+  if (!missing.length) return result;
+
   texture.setTransform(scale,0,0,scale,0,0);
-  texture.textBaseline = g.textBaseline;
-  texture.textAlign = g.textAlign;
-  texture.direction = g.direction;
-  for (const [slot,{cell,trailing}] of tiles.entries()) {
+  texture.textBaseline = textBaseline;
+  texture.textAlign = textAlign;
+  texture.direction = direction;
+  const byKey = layout?.byKey ?? new Map();
+  for (const slot of missing) {
+    const {cell,trailing,key} = tiles[slot];
     const pos = positions[slot];
     const x = pos % columns * CELL_WIDTH;
     const y = Math.floor(pos / columns) * CELL_HEIGHT;
@@ -259,8 +374,10 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns}) {
       texture.fillRect(x+CELL_WIDTH,y,CELL_WIDTH,CELL_HEIGHT);
     }
     paintCellInk(texture,cell,x,y);
+    byKey.set(key,pos);
   }
-  return {source,texture,width,height,columns,positions};
+  if (fontsReady) cache.layout = {byKey,used,scale,language,textBaseline,textAlign,direction};
+  return result;
 }
 
 function sameCellPaint(before, after) {
