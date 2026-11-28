@@ -10,9 +10,11 @@ import pwd
 import runpy
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 native = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
 wait = native["wait_for"]
@@ -118,8 +120,82 @@ def exercise_files(driver, owned):
     driver.click("#preview-show")
     wait(lambda: text("#preview-source") == "Local snapshot only\n", "local selection changed after SSH")
     driver.click("#preview-close")
+    exercise_local_raster_size(driver, owned)
     print(json.dumps({"ssh_files_native": ["local/remote source isolation", "versioned preview and download",
           "mkdir", "binary upload and download", "existing file preserved", "close"]}), flush=True)
+
+
+def write_preview_png(path, width, height):
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    row = b"\0" + bytes((204, 63, 29)) * width
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(row * height))
+        + chunk(b"IEND", b"")
+    )
+
+
+def exercise_local_raster_size(driver, owned):
+    directory = owned / "local-project"
+    large, tiny = directory / "large.png", directory / "tiny.png"
+    write_preview_png(large, 1500, 1100)
+    write_preview_png(tiny, 32, 17)
+
+    def state():
+        return driver.execute("""
+            const v = document.querySelector('#preview-raster-viewport');
+            const c = document.querySelector('#preview-raster');
+            const original = document.querySelector('#preview-raster-original');
+            return {visible: !v.hidden && !c.hidden, size: [c.width, c.height],
+                    box: [c.clientWidth, c.clientHeight], viewport: [v.clientWidth, v.clientHeight],
+                    original: original.checked, scroll: [v.scrollLeft, v.scrollTop],
+                    pixel: Array.from(c.getContext('2d').getImageData(0, 0, 1, 1).data)};
+        """)
+
+    def show(path, size):
+        driver.type("#preview-single", str(path))
+        driver.click("#preview-show")
+
+        def correct_image():
+            current = state()
+            return current if current["visible"] and current["size"] == size else None
+
+        return wait(correct_image, f"local raster {size} not shown")
+
+    fit = show(large, [1500, 1100])
+    assert not fit["original"] and fit["scroll"] == [0, 0]
+    assert all(0 < size < full for size, full in zip(fit["box"], fit["size"]))
+    assert fit["pixel"] == [204, 63, 29, 255]
+    driver.type("#preview-raster-original", " ")
+
+    def at_original():
+        current = state()
+        return current if current["original"] and current["box"] == [1500, 1100] else None
+
+    original = wait(at_original, "keyboard did not enter original raster size")
+    assert original["pixel"] == fit["pixel"]
+    assert all(view < size for view, size in zip(original["viewport"], original["box"]))
+    edges = driver.execute("""
+        const v = document.querySelector('#preview-raster-viewport');
+        v.scrollLeft = v.scrollWidth;
+        v.scrollTop = v.scrollHeight;
+        return [v.scrollLeft > 0 && v.scrollLeft + v.clientWidth === v.scrollWidth,
+                v.scrollTop > 0 && v.scrollTop + v.clientHeight === v.scrollHeight];
+    """)
+    assert edges == [True, True]
+    driver.click("#preview-close")
+    next_image = show(tiny, [32, 17])
+    assert not next_image["original"] and next_image["box"] == [32, 17]
+    assert next_image["scroll"] == [0, 0]
+    driver.click("#preview-close")
+    assert not state()["visible"]
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ORIGINAL_RASTER_SIZE",
+                      "fit_css": fit["box"], "original_css": original["box"],
+                      "edges": edges, "next_image_css": next_image["box"]}), flush=True)
 
 
 def exercise_workspace(driver, binary, host_id, store):
