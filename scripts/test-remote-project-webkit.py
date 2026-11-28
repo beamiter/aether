@@ -121,6 +121,7 @@ def exercise_files(driver, owned):
     wait(lambda: text("#preview-source") == "Local snapshot only\n", "local selection changed after SSH")
     driver.click("#preview-close")
     exercise_local_raster_size(driver, owned)
+    exercise_local_source_find(driver, owned)
     print(json.dumps({"ssh_files_native": ["local/remote source isolation", "versioned preview and download",
           "mkdir", "binary upload and download", "existing file preserved", "close"]}), flush=True)
 
@@ -196,6 +197,50 @@ def exercise_local_raster_size(driver, owned):
     print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ORIGINAL_RASTER_SIZE",
                       "fit_css": fit["box"], "original_css": original["box"],
                       "edges": edges, "next_image_css": next_image["box"]}), flush=True)
+
+
+def exercise_local_source_find(driver, owned):
+    source = owned / "local-project" / "LongSource.tsx"
+    target = "AETHER_SOURCE_FIND_142"
+    lines = [f"// filler line {index:03d}" for index in range(1, 221)]
+    lines[141] = f"// {target} 中文"
+    source.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    driver.type("#preview-single", str(source))
+    driver.click("#preview-show")
+
+    def view():
+        return driver.execute("""
+            const panel = document.querySelector('#file-preview');
+            const body = document.querySelector('#preview-source');
+            const mark = body.querySelector('mark');
+            const bounds = panel.getBoundingClientRect();
+            const box = mark?.getBoundingClientRect();
+            return {open: !panel.hidden, source: body.textContent,
+                    mark: mark?.textContent ?? null, scroll: panel.scrollTop,
+                    outer: [document.scrollingElement.scrollLeft, document.scrollingElement.scrollTop],
+                    focused: document.activeElement?.id,
+                    visible: !!box && box.top >= bounds.top && box.bottom <= bounds.bottom};
+        """)
+
+    wait(lambda: target in view()["source"], "long local source snapshot not displayed")
+    before = view()
+    assert before["open"] and before["scroll"] == 0 and before["mark"] is None
+    driver.type("#preview-source-query", target + "\ue007")
+
+    def visible_match():
+        current = view()
+        return current if current["mark"] == target and current["visible"] else None
+
+    matched = wait(visible_match, "Find did not reveal the source match inside the sidebar")
+    assert matched["source"] == before["source"]
+    assert matched["scroll"] > 0 and matched["outer"] == before["outer"]
+    assert matched["focused"] == "preview-source-query"
+    driver.type("#preview-source-query", "\ue00c")
+    wait(lambda: not view()["open"], "Escape did not close the focused source preview")
+    assert view()["focused"] == "preview-show"
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND",
+                      "offscreen_line": 142, "visible_mark": True,
+                      "outer_scroll_unchanged": True, "escape_closed": True}), flush=True)
 
 
 def exercise_workspace(driver, binary, host_id, store):
