@@ -262,7 +262,9 @@ test('drive-relative prefixes are rejected before numeric filename suffix parsin
  assert.equal(localSnapshotPath('root/C:12'),'root/C:12');
 });
 test('preview Escape dismisses only plain unhandled non-IME keys and restores safe focus',()=>{
- const h=panelHarness();h.el('#preview-folder').files=[file('root/src/App.tsx','text')];h.el('#preview-folder').handlers.change();h.click();
+ let restored=0;
+ const h=panelHarness({restoreTerminalFocus:()=>{restored++;h.el('#ime-input').focus();return true;}});
+ h.el('#preview-folder').files=[file('root/src/App.tsx','text')];h.el('#preview-folder').handlers.change();h.click();
  const panel=h.el('#file-preview');
  assert.equal(typeof panel.handlers.keydown,'function');
  for(const extra of [{isComposing:true},{keyCode:229},{ctrlKey:true},{altKey:true},{shiftKey:true},{metaKey:true},{defaultPrevented:true}]){
@@ -277,9 +279,10 @@ test('preview Escape dismisses only plain unhandled non-IME keys and restores sa
  panel.handlers.keydown({key:'Escape',preventDefault(){},stopPropagation(){stopped=true;}});
  assert.equal(panel.hidden,true);assert.equal(stopped,true);assert.equal(h.el('#preview-show').focused,true);assert.equal(h.el('#preview-notice').textContent,'Preview closed. No terminal input sent.');
  panel.handlers.keydown({key:'Escape',repeat:true,preventDefault(){assert.fail('hidden repeat must remain on preview button');},stopPropagation(){assert.fail('hidden repeat');}});
- h.click();h.el('#preview-close').handlers.click();assert.equal(h.el('canvas').focused,true);
+ assert.equal(restored,0);
+ h.click();h.el('#preview-close').handlers.click();assert.equal(h.el('#ime-input').focused,true);
  h.click();h.setEpoch(2);h.el('#preview-close').handlers.click();
- assert.equal(h.el('#preview-show').focused,true);
+ assert.equal(restored,1);assert.equal(h.el('#preview-show').focused,true);
 });
 test('Escape invalidates pending preview and late text cannot reopen sidebar',async()=>{
  const h=panelHarness();let finish;const pending=new Promise(r=>finish=r);
@@ -407,4 +410,27 @@ test('Ctrl+F opens Find only when the visible source preview owns focus',async()
  body.focus();
  ctrlF();
  assert.deepEqual([prevented,stopped,selected],[2,2,1]);
+});
+
+
+test('closing a manual source preview never redirects focus to a terminal',async()=>{
+ let restored=0;
+ const h=panelHarness({restoreTerminalFocus:()=>{restored++;return true;}});
+ h.el('#preview-single').files=[{name:'App.tsx',size:6,arrayBuffer:async()=>bytes('target')}];
+ h.el('#preview-single').handlers.change();
+ h.el('#preview-files').value='App.tsx';
+ await h.el('#preview-show').handlers.click();
+ h.el('#preview-close').handlers.click();
+ assert.equal(restored,0);
+ assert.equal(h.el('#preview-show').focused,true);
+});
+
+test('explicit Close falls back to preview controls when the owning writer cannot take focus',()=>{
+ let attempted=0;
+ const h=panelHarness({restoreTerminalFocus:()=>{attempted++;return false;}});
+ h.el('#preview-folder').files=[file('root/src/App.tsx','text')];
+ h.el('#preview-folder').handlers.change();h.click();
+ h.el('#preview-close').handlers.click();
+ assert.equal(attempted,1);
+ assert.equal(h.el('#preview-show').focused,true);
 });

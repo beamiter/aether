@@ -128,7 +128,12 @@ function paintLiveFrame(frame) {
 const visibleLiveFrame = () => liveSelection?.visibleFrame() ?? state;
 const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,getEpoch:()=>changingTab?null:epoch,getSession:()=>changingTab?null:owner?.session,
   getOwner:()=>!changingTab&&!recovery&&owner?JSON.stringify([owner.session,owner.epoch,owner.generation]):null,isLocalTerminal:()=>!sshSession,
-  openInVim:typeof openVim9Snapshot==='function'?openVim9Snapshot:null});
+  openInVim:typeof openVim9Snapshot==='function'?openVim9Snapshot:null,
+  restoreTerminalFocus:()=>{
+    if(terminalPanel.hidden||input.disabled||restoringLocalLayout||ime.isComposing())return false;
+    imeInput.focus({preventScroll:true});
+    return document.activeElement===imeInput;
+  }});
 const imeInput=document.querySelector('#ime-input');
 const terminalPreedit=document.querySelector('#terminal-preedit');
 const historyCanvas=document.createElement('canvas');

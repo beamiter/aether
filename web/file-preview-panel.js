@@ -4,7 +4,7 @@ import {terminalCellAt} from './viewport.js';
 // This panel is explicitly local and independent of terminal/Codex output.
 // Directory selection grants a snapshot, not arbitrary path or remote access.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
- getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null}={}){
+ getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false}={}){
  let paths=[],origin=null,selectionError=false,location=null,snapshot=null,opening=false;
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  const raster=document.querySelector('#preview-raster');
@@ -136,8 +136,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   preview.dismiss();notice.textContent='Preview closed. No terminal input sent.';
   // Escape stays away from the terminal so held-key repeat cannot send PTY
   // input. Explicit Close may restore only the same terminal session.
-  const target=!fromEscape&&origin!==null&&origin===getOwner()?document.querySelector('canvas'):showButton;
-  target.focus();
+  if(!fromEscape&&origin!==null&&origin===getOwner()&&restoreTerminalFocus())return;
+  showButton.focus({preventScroll:true});
  }
  document.querySelector('#preview-close').addEventListener('click',()=>closeFromPanel());
  edit.addEventListener('click',async()=>{
