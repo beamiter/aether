@@ -189,6 +189,80 @@ test('dense ASCII reuses opaque glyphs by color and style with direct drawing fo
  assert.equal(atlasGlyphs.length,4);
 });
 
+test('palette bands reuse native tile pixels across slot order and invalidate on font changes',()=>{
+ const {canvas,g,draws}=observedCanvas();
+ const listeners=new Map(), captureCounts=[], copied=[];
+ const fills=[], ink=[];
+ const rgb=color=>color.slice(1).match(/../g).map(part=>parseInt(part,16));
+ const texture={
+  globalAlpha:1,setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){this.globalAlpha=1;},
+  fillRect(x,y,w,h){fills.push({x,y,w,h,color:rgb(this.fillStyle)});},
+  fillText(_text,x,y){ink.push({x,y:y-2,color:rgb(this.fillStyle)});},
+  getImageData(_x,_y,width,height){
+   captureCounts.push(fills.length);
+   const data=new Uint8ClampedArray(width*height*4);
+   for(const {x,y,w,h,color} of fills) {
+    for(let dy=0;dy<h;dy++)for(let dx=0;dx<w;dx++)data.set([...color,255],((y+dy)*width+x+dx)*4);
+   }
+   for(const {x,y,color} of ink)data.set([...color,255],(y*width+x)*4);
+   fills.length=ink.length=0;
+   return {data};
+  },
+ };
+ canvas.ownerDocument={
+  createElement:()=>({getContext:()=>texture}),
+  fonts:{status:'loaded',addEventListener:(type,fn)=>listeners.set(type,fn)},
+ };
+ Object.assign(g,{globalAlpha:1,globalCompositeOperation:'source-over',direction:'ltr',textAlign:'start'});
+ g.createImageData=(width,height)=>({data:new Uint8ClampedArray(width*height*4),width,height});
+ const clear=g.clearRect;
+ let canvasCopies=0;
+ function useCanvasAtlas() {
+  g.clearRect=clear;
+  g.drawImage=()=>{canvasCopies++;};
+ }
+ function useBands() {
+  fills.length=ink.length=0;
+  g.clearRect=()=>assert.fail('opaque palette bands already overwrite the damage');
+  g.drawImage=()=>assert.fail('cached glyphs should be written in bands');
+ }
+ useCanvasAtlas();
+ g.putImageData=(band,_x,y)=>{
+  if(y===0)copied.push([...band.data.subarray(0,8)]);
+ };
+ const raw=smallPaintFrame({cols:40,rows:16,cursor_visible:false});
+ const first={...raw.rows[0][0],foreground:'#e5e510',style:17};
+ const second={...first,foreground:'#0dbc79',background:'#20283b',text:'Y',style:2};
+ const newTile={...second,foreground:'#bc3fbc',text:'Z'};
+ function withPalette(palette,revision) {
+  const rows=raw.rows.map(row=>row.map((_,x)=>palette[x%palette.length]));
+  rows[0][5]={...first,style:0,text:'界',width:2};
+  rows[0][6]={...first,text:' ',width:0};
+  return acceptFull(null,{...raw,rows,layout:revision,revision});
+ }
+ paint(canvas,withPalette([first,second],1),1);
+ assert.equal(canvasCopies,638);
+ assert.deepEqual(captureCounts,[]);
+ useBands();
+ draws.length=0;
+ paint(canvas,withPalette([first,second],2),1);
+ assert.deepEqual(captureCounts,[2]);
+ assert.deepEqual(copied[0],[229,229,16,255,17,34,51,255]);
+ assert.deepEqual(draws.filter(([kind])=>kind==='text').map(draw=>draw[3]),['界']);
+ paint(canvas,withPalette([second,first,newTile],3),1);
+ assert.deepEqual(captureCounts,[2,1]);
+ assert.deepEqual(copied[1],[13,188,121,255,32,40,59,255]);
+ listeners.get('loadingdone')();
+ useCanvasAtlas();
+ paint(canvas,withPalette([first,second,newTile],4),1);
+ assert.equal(canvasCopies,1276);
+ assert.deepEqual(captureCounts,[2,1]);
+ useBands();
+ paint(canvas,withPalette([first,second,newTile],5),1);
+ assert.deepEqual(captureCounts,[2,1,3]);
+ assert.deepEqual(copied[2],copied[0]);
+});
+
 test('a failed truecolor pixel probe keeps drawing through Canvas2D without repeating calibration',()=>{
  const {canvas,g,draws}=observedCanvas();
  let probes=0;

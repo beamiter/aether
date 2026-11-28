@@ -1,20 +1,15 @@
 import {rgbValue} from './cell-colors.js';
+import {contiguousRows,littleEndian,rasterBand,rgba} from './raster-bands.js';
 const FIRST_GLYPH = 32, LAST_GLYPH = 126;
 const GLYPHS = LAST_GLYPH - FIRST_GLYPH + 1, LEVELS = 8;
 const ATLAS_COLUMNS = 16, PROBES = 48;
 const MIN_DAMAGE = 1536, SAMPLE_CELLS = 256;
-const BAND_PIXELS = 256 * 1024;
 const MASK_PITCHES = 3;
 const redBlueLanes = 0xff00ff, greenLane = 0x00ff00;
-const littleEndian = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
 
 export function canRasterizeInk(cell) {
   return cell.width === 1 && cell.style === 0 && !cell.underline && !cell.hyperlink_id &&
     cell.text.length === 1 && cell.text >= ' ' && cell.text <= '~';
-}
-
-function rgba(r,g,b) {
-  return littleEndian ? (0xff000000 | b<<16 | g<<8 | r) >>> 0 : (r<<24 | g<<16 | b<<8 | 255) >>> 0;
 }
 
 // Skia's grayscale masks use luminance after expanding the high three bits of
@@ -204,18 +199,10 @@ export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
 
     const cw = cellWidth*scale, ch = cellHeight*scale, width = frame.cols*cw;
     const masks = masksForPitch(cache.atlas,width);
-    const rowsPerBand = Math.max(1,Math.floor(BAND_PIXELS/(width*ch)));
-    const height = Math.min(rowsPerBand,frame.rows.length)*ch;
-    if (cache.band?.data.width !== width || cache.band.data.height !== height) {
-      const data = g.createImageData(width,height);
-      cache.band = {data,pixels:new Uint32Array(data.data.buffer,data.data.byteOffset,data.data.length/4)};
-    }
-    const {data,pixels} = cache.band;
+    const {data,pixels,rowsPerBand} = rasterBand(cache,g,width,ch,frame.rows.length);
     for (let start=0; start<damage.length;) {
       const {y,first,last} = damage[start];
-      let end = start+1;
-      while (end < damage.length && end-start < rowsPerBand && damage[end].y === y+end-start &&
-          damage[end].first === first && damage[end].last === last) end++;
+      const end = contiguousRows(damage,start,rowsPerBand);
       for (let i=start; i<end; i++) {
         const row = frame.rows[damage[i].y], line = (i-start)*ch*width;
         for (let x=first; x<last; x++) {

@@ -2,6 +2,7 @@ import {admittedRows,cellSpanForBase,rowCell} from './channel-rows.js';
 import {cssColor,sameCellColor} from './cell-colors.js';
 import {createRasterCanvasCache} from './raster-canvas-cache.js';
 import {CELL_CONCEALED, CELL_OVERLINE, rowMoveForBase} from './frames-v4.js';
+import {createPalettePainter} from './palette-raster.js';
 import {canRasterizeInk, createTruecolorPainter} from './truecolor-raster.js';
 
 export const CELL_WIDTH = 12, CELL_HEIGHT = 24;
@@ -92,6 +93,7 @@ const GLYPH_ATLAS_COLUMNS = 16;
 const GLYPH_ATLAS_MIN_DAMAGE = 512;
 const GLYPH_ATLAS_SAMPLE = 768;
 const CELL_TEXT_TOP = 2;
+const paintPalette = createPalettePainter();
 const paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
 
 function paintImages(canvas, g, frame, damage, cw, ch) {
@@ -158,7 +160,7 @@ function paintCellInk(g, cell, x, y) {
   }
 }
 
-function buildGlyphAtlas(canvas, g, frame, damage, scale) {
+function planGlyphAtlas(canvas, g, frame, damage, scale) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
       g.globalAlpha !== 1 || g.globalCompositeOperation !== 'source-over') return null;
@@ -188,21 +190,25 @@ function buildGlyphAtlas(canvas, g, frame, damage, scale) {
         if (tiles.length === capacity) continue;
         slot = tiles.length;
         keys.set(key,slot);
-        tiles.push(cell);
+        tiles.push({key,cell});
       }
       slots[y*frame.cols+x] = slot+1;
     }
   }
   if (repeated < sampled / 4) return null;
 
+  return {slots,tiles,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,columns:GLYPH_ATLAS_COLUMNS};
+}
+
+function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns}) {
+  const document = canvas.ownerDocument;
   let source = glyphCanvases.get(document);
   if (!source) {
     source = document.createElement('canvas');
     glyphCanvases.set(document,source);
   }
-  const width = CELL_WIDTH * scale, height = CELL_HEIGHT * scale;
-  const textureWidth = GLYPH_ATLAS_COLUMNS * width;
-  const textureHeight = Math.ceil(tiles.length / GLYPH_ATLAS_COLUMNS) * height;
+  const textureWidth = columns * width;
+  const textureHeight = Math.ceil(tiles.length / columns) * height;
   if (source.width !== textureWidth) source.width = textureWidth;
   if (source.height !== textureHeight) source.height = textureHeight;
   const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
@@ -213,14 +219,14 @@ function buildGlyphAtlas(canvas, g, frame, damage, scale) {
   texture.textBaseline = g.textBaseline;
   texture.textAlign = g.textAlign;
   texture.direction = g.direction;
-  for (const [slot,cell] of tiles.entries()) {
-    const x = slot % GLYPH_ATLAS_COLUMNS * CELL_WIDTH;
-    const y = Math.floor(slot / GLYPH_ATLAS_COLUMNS) * CELL_HEIGHT;
+  for (const [slot,{cell}] of tiles.entries()) {
+    const x = slot % columns * CELL_WIDTH;
+    const y = Math.floor(slot / columns) * CELL_HEIGHT;
     texture.fillStyle = cssColor(cell.background);
     texture.fillRect(x,y,CELL_WIDTH,CELL_HEIGHT);
     paintCellInk(texture,cell,x,y);
   }
-  return {source,slots,width,height};
+  return {source,texture,width,height,columns};
 }
 
 function sameCellPaint(before, after) {
@@ -379,11 +385,15 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   }
   g.font = '18px monospace'; g.textBaseline = 'top';
   // Integer backing pixels allow a pixel-for-pixel copy of an opaque tile.
-  const atlas = mergeBackgrounds ? buildGlyphAtlas(canvas,g,frame,damage,scale) : null;
-  const rasterized = mergeBackgrounds && !atlas && paintTruecolor(canvas,g,frame,damage,scale);
+  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale) : null;
+  const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan));
+  const batched = plan && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles);
+  const source = plan && !batched && drawTiles(plan.tiles)?.source;
+  const slots = batched || source ? plan.slots : null;
+  const rasterized = mergeBackgrounds && !slots && paintTruecolor(canvas,g,frame,damage,scale);
   // putImageData already overwrote each damaged pixel with an opaque
   // background. Canvas fallback needs the clear in backing coordinates.
-  if (!rasterized) {
+  if (!rasterized && !batched) {
     if (damage.length === frame.rows.length && damage.every(span => span.first === 0 && span.last === frame.cols)) {
       g.clearRect(0, 0, width, height);
     } else for (const {y,first,last} of damage) {
@@ -393,13 +403,14 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   }
   g.setTransform(scale, 0, 0, scale, 0, 0);
   // A wide glyph can cover its trailing cell, so its background goes down first.
-  if (!rasterized) paintBackgrounds(g,frame,damage,mergeBackgrounds);
+  if (!rasterized && !batched) paintBackgrounds(g,frame,damage,mergeBackgrounds);
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
     for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
-      const index = atlas?.slots[y*frame.cols+x];
+      const index = slots?.[y*frame.cols+x];
       if (index) {
-        const {source,width,height} = atlas;
+        if (batched) continue;
+        const {width,height} = plan;
         const slot = index-1;
         const left = slot % GLYPH_ATLAS_COLUMNS * width;
         const top = Math.floor(slot / GLYPH_ATLAS_COLUMNS) * height;
