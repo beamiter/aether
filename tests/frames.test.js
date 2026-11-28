@@ -142,7 +142,7 @@ test('failed paint unwinds the cell clip before a same-geometry full repaint',()
  assert.equal(h.draws.filter(op=>op[0]==='text').length,4);
 });
 
-test('dense ASCII reuses opaque glyphs by color and style with direct drawing for other cells',()=>{
+test('glyph atlas packs ordinary glyphs, wide glyphs and underlines into opaque tiles',()=>{
  const {canvas,g,draws}=observedCanvas();
  const atlasBackgrounds=[],atlasGlyphs=[],copies=[];
  const texture={
@@ -169,14 +169,17 @@ test('dense ASCII reuses opaque glyphs by color and style with direct drawing fo
  assert.deepEqual(atlasBackgrounds,[
   ['#112233',0,0,12,24],['#667788',12,0,12,24],
   ['#112233',24,0,12,24],['#112233',36,0,12,24],
+  ['#112233',48,0,24,24],['#112233',72,0,12,24],['#ffffff',72,21,12,1],
  ]);
  assert.deepEqual(atlasGlyphs,[
   ['18px monospace',1,'#ffffff','X',0,2],['18px monospace',1,'#ffffff','X',12,2],
   ['bold 18px monospace',0.5,'#ffffff','X',24,2],['18px monospace',1,'#ad4170','X',36,2],
+  ['18px monospace',1,'#ffffff','界',48,2],['18px monospace',1,'#ffffff','Y',72,2],
  ]);
- assert.equal(copies.length,637);
+ assert.equal(copies.length,639);
  assert.deepEqual(copies.slice(0,4),palette.map((_,i)=>[source,i*12,0,12,24,i*12,0,12,24]));
- assert.deepEqual(draws.filter(([kind])=>kind==='text').map(draw=>draw[3]),['界','Y']);
+ assert.deepEqual(copies[5],[source,48,0,24,24,60,0,24,24]);
+ assert.deepEqual(draws.filter(([kind])=>kind==='text'),[]);
 
  copies.length=0;
  const changed=rows[0].map((cell,x)=>x===20?{...cell,text:'Z'}:cell);
@@ -186,25 +189,33 @@ test('dense ASCII reuses opaque glyphs by color and style with direct drawing fo
  assert.deepEqual(draws.filter(([kind])=>kind==='text').map(draw=>draw[3]),['Z']);
  paint(canvas,next,1.25);
  assert.equal(copies.length,0);
- assert.equal(atlasGlyphs.length,4);
+ assert.equal(atlasGlyphs.length,6);
 });
 
 test('palette bands reuse native tile pixels across slot order and invalidate on font changes',()=>{
  const {canvas,g,draws}=observedCanvas();
- const listeners=new Map(), captureCounts=[], copied=[];
+ const listeners=new Map(), captureCounts=[], copied=[], trailingPixels=[];
  const fills=[], ink=[];
  const rgb=color=>color.slice(1).match(/../g).map(part=>parseInt(part,16));
  const texture={
   globalAlpha:1,setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){this.globalAlpha=1;},
   fillRect(x,y,w,h){fills.push({x,y,w,h,color:rgb(this.fillStyle)});},
-  fillText(_text,x,y){ink.push({x,y:y-2,color:rgb(this.fillStyle)});},
+  fillText(text,x,y){
+   const color=rgb(this.fillStyle);
+   ink.push({x,y:y-2,color});
+   if(text==='界')ink.push({x:x+12,y:y-2,color,partial:true});
+  },
   getImageData(_x,_y,width,height){
-   captureCounts.push(fills.length);
+   captureCounts.push(ink.filter(({partial})=>!partial).length);
    const data=new Uint8ClampedArray(width*height*4);
    for(const {x,y,w,h,color} of fills) {
     for(let dy=0;dy<h;dy++)for(let dx=0;dx<w;dx++)data.set([...color,255],((y+dy)*width+x+dx)*4);
    }
-   for(const {x,y,color} of ink)data.set([...color,255],(y*width+x)*4);
+   for(const {x,y,color,partial} of ink) {
+    const offset=(y*width+x)*4;
+    const channels=partial ? color.map((value,i)=>Math.floor((value+data[offset+i])/2)) : color;
+    data.set([...channels,255],offset);
+   }
    fills.length=ink.length=0;
    return {data};
   },
@@ -228,38 +239,44 @@ test('palette bands reuse native tile pixels across slot order and invalidate on
  }
  useCanvasAtlas();
  g.putImageData=(band,_x,y)=>{
-  if(y===0)copied.push([...band.data.subarray(0,8)]);
+  if(y===0) {
+   copied.push([...band.data.subarray(0,8)]);
+   const tail=6*12*4;
+   trailingPixels.push([...band.data.subarray(tail,tail+4)]);
+  }
  };
  const raw=smallPaintFrame({cols:40,rows:16,cursor_visible:false});
  const first={...raw.rows[0][0],foreground:'#e5e510',style:17};
  const second={...first,foreground:'#0dbc79',background:'#20283b',text:'Y',style:2};
  const newTile={...second,foreground:'#bc3fbc',text:'Z'};
- function withPalette(palette,revision) {
+ function withPalette(palette,revision,trailing='#4d2244') {
   const rows=raw.rows.map(row=>row.map((_,x)=>palette[x%palette.length]));
   rows[0][5]={...first,style:0,text:'界',width:2};
-  rows[0][6]={...first,text:' ',width:0};
+  rows[0][6]={...first,text:' ',width:0,background:trailing};
   return acceptFull(null,{...raw,rows,layout:revision,revision});
  }
  paint(canvas,withPalette([first,second],1),1);
- assert.equal(canvasCopies,638);
+ assert.equal(canvasCopies,639);
  assert.deepEqual(captureCounts,[]);
  useBands();
  draws.length=0;
  paint(canvas,withPalette([first,second],2),1);
- assert.deepEqual(captureCounts,[2]);
+ assert.deepEqual(captureCounts,[3]);
  assert.deepEqual(copied[0],[229,229,16,255,17,34,51,255]);
- assert.deepEqual(draws.filter(([kind])=>kind==='text').map(draw=>draw[3]),['界']);
- paint(canvas,withPalette([second,first,newTile],3),1);
- assert.deepEqual(captureCounts,[2,1]);
+ assert.deepEqual(draws.filter(([kind])=>kind==='text'),[]);
+ assert.deepEqual(trailingPixels[0],[153,131,42,255]);
+ paint(canvas,withPalette([second,first,newTile],3,'#20283b'),1);
+ assert.deepEqual(captureCounts,[3,2]);
  assert.deepEqual(copied[1],[13,188,121,255,32,40,59,255]);
+ assert.deepEqual(trailingPixels[1],[130,134,37,255]);
  listeners.get('loadingdone')();
  useCanvasAtlas();
  paint(canvas,withPalette([first,second,newTile],4),1);
- assert.equal(canvasCopies,1276);
- assert.deepEqual(captureCounts,[2,1]);
+ assert.equal(canvasCopies,1278);
+ assert.deepEqual(captureCounts,[3,2]);
  useBands();
  paint(canvas,withPalette([first,second,newTile],5),1);
- assert.deepEqual(captureCounts,[2,1,3]);
+ assert.deepEqual(captureCounts,[3,2,4]);
  assert.deepEqual(copied[2],copied[0]);
 });
 

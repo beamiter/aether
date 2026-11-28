@@ -116,8 +116,12 @@ export function clearPaint(canvas) {
   canvas.width = canvas.width;
 }
 
+function underlineKind(cell) {
+  return cell.underline ?? (cell.style & 4 || cell.hyperlink_id ? 'single' : null);
+}
+
 function paintUnderline(g, cell, x, y, width) {
-  const kind = cell.underline ?? (cell.style & 4 || cell.hyperlink_id ? 'single' : null);
+  const kind = underlineKind(cell);
   if (!kind) return;
   g.fillStyle = cssColor(cell.underline_color ?? cell.foreground);
   if (kind === 'curly') {
@@ -160,6 +164,11 @@ function paintCellInk(g, cell, x, y) {
   }
 }
 
+function glyphTileStart(used, span, columns) {
+  const available = columns-used%columns;
+  return span <= available ? used : used+available;
+}
+
 function planGlyphAtlas(canvas, g, frame, damage, scale) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
@@ -173,24 +182,35 @@ function planGlyphAtlas(canvas, g, frame, damage, scale) {
   const capacity = GLYPH_ATLAS_COLUMNS * atlasRows;
   const slots = new Uint16Array(frame.cols * frame.rows.length);
   const tiles = [], keys = new Map();
-  let sampled = 0, repeated = 0;
+  let sampled = 0, repeated = 0, used = 0;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
     for (let x = first, limit = Math.min(last,row.length); x < limit; x++) {
       if (sampled++ === GLYPH_ATLAS_SAMPLE && repeated < GLYPH_ATLAS_SAMPLE / 4) return null;
       const cell = row[x];
-      // Each tile is opaque and owns one cell of width. Paint combining
-      // sequences, wide glyphs and decorations directly on the terminal.
-      if (cell.width !== 1 || (cell.style & ~(1 | 2 | 16)) || cell.underline || cell.hyperlink_id ||
-          cell.text.length !== 1 || cell.text < '!' || cell.text > '~') continue;
-      const key = `${cell.foreground},${cell.background}:${cell.style}:${cell.text}`;
+      const {width:span,style,foreground,background,text} = cell;
+      if (!span || (style & CELL_CONCEALED)) continue;
+      const underline = underlineKind(cell);
+      if (text === ' ' && !underline && !(style & (8 | CELL_OVERLINE))) continue;
+      let trailing;
+      if (span === 2) {
+        if (x+1 >= limit || row[x+1].width !== 0) continue;
+        trailing = row[x+1].background;
+      }
+      // Wide tiles include both backgrounds. The underline kind and
+      // color are the only visible effect of a hyperlink.
+      const key = trailing === undefined && !underline
+        ? `${foreground},${background}:${style}:${text}`
+        : `${foreground},${background},${trailing??''}:${style}:${underline??''},${cell.underline_color??''}:${text}`;
       let slot = keys.get(key);
-      if (slot !== undefined) repeated++;
+      if (slot !== undefined) repeated += span;
       else {
-        if (tiles.length === capacity) continue;
+        const start = glyphTileStart(used,span,GLYPH_ATLAS_COLUMNS);
+        if (start+span > capacity) continue;
+        used = start+span;
         slot = tiles.length;
         keys.set(key,slot);
-        tiles.push({key,cell});
+        tiles.push({key,cell,trailing});
       }
       slots[y*frame.cols+x] = slot+1;
     }
@@ -207,8 +227,15 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns}) {
     source = document.createElement('canvas');
     glyphCanvases.set(document,source);
   }
+  const positions = new Uint16Array(tiles.length);
+  let used = 0;
+  for (const [slot,{cell}] of tiles.entries()) {
+    const start = glyphTileStart(used,cell.width,columns);
+    positions[slot] = start;
+    used = start+cell.width;
+  }
   const textureWidth = columns * width;
-  const textureHeight = Math.ceil(tiles.length / columns) * height;
+  const textureHeight = Math.ceil(used / columns) * height;
   if (source.width !== textureWidth) source.width = textureWidth;
   if (source.height !== textureHeight) source.height = textureHeight;
   const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
@@ -219,14 +246,21 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns}) {
   texture.textBaseline = g.textBaseline;
   texture.textAlign = g.textAlign;
   texture.direction = g.direction;
-  for (const [slot,{cell}] of tiles.entries()) {
-    const x = slot % columns * CELL_WIDTH;
-    const y = Math.floor(slot / columns) * CELL_HEIGHT;
+  for (const [slot,{cell,trailing}] of tiles.entries()) {
+    const pos = positions[slot];
+    const x = pos % columns * CELL_WIDTH;
+    const y = Math.floor(pos / columns) * CELL_HEIGHT;
     texture.fillStyle = cssColor(cell.background);
-    texture.fillRect(x,y,CELL_WIDTH,CELL_HEIGHT);
+    if (trailing === undefined || trailing === cell.background) {
+      texture.fillRect(x,y,CELL_WIDTH*cell.width,CELL_HEIGHT);
+    } else {
+      texture.fillRect(x,y,CELL_WIDTH,CELL_HEIGHT);
+      texture.fillStyle = cssColor(trailing);
+      texture.fillRect(x+CELL_WIDTH,y,CELL_WIDTH,CELL_HEIGHT);
+    }
     paintCellInk(texture,cell,x,y);
   }
-  return {source,texture,width,height,columns};
+  return {source,texture,width,height,columns,positions};
 }
 
 function sameCellPaint(before, after) {
@@ -388,8 +422,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale) : null;
   const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan));
   const batched = plan && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles);
-  const source = plan && !batched && drawTiles(plan.tiles)?.source;
-  const slots = batched || source ? plan.slots : null;
+  const canvasAtlas = plan && !batched && drawTiles(plan.tiles);
+  const slots = batched || canvasAtlas ? plan.slots : null;
   const rasterized = mergeBackgrounds && !slots && paintTruecolor(canvas,g,frame,damage,scale);
   // putImageData already overwrote each damaged pixel with an opaque
   // background. Canvas fallback needs the clear in backing coordinates.
@@ -410,11 +444,11 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       const index = slots?.[y*frame.cols+x];
       if (index) {
         if (batched) continue;
-        const {width,height} = plan;
-        const slot = index-1;
-        const left = slot % GLYPH_ATLAS_COLUMNS * width;
-        const top = Math.floor(slot / GLYPH_ATLAS_COLUMNS) * height;
-        g.drawImage(source,left,top,width,height,x*cw,y*ch,cw,ch);
+        const {source,width,height,columns,positions} = canvasAtlas;
+        const pos = positions[index-1], span = row[x].width;
+        const left = pos % columns * width;
+        const top = Math.floor(pos / columns) * height;
+        g.drawImage(source,left,top,width*span,height,x*cw,y*ch,cw*span,ch);
       } else if (!rasterized || !canRasterizeInk(row[x])) {
         paintCellInk(g,row[x],x*cw,y*ch);
       }

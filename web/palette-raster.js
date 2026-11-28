@@ -2,11 +2,11 @@ import {rgbValue} from './cell-colors.js';
 import {contiguousRows,littleEndian,rasterBand,rgba} from './raster-bands.js';
 
 // At 2x each tile uses four times the storage. Keep the pixel budget fixed.
-const maxTiles = 2048;
+const maxAtlasCells = 2048;
 
 // Store the exact opaque pixels drawn by Canvas, including its text hinting
 // and blending. Only pixels that differ from the cell background are needed.
-function captureStamps({source,texture,width,height,columns}, tiles) {
+function captureStamps({source,texture,width,height,columns,positions}, tiles) {
   let image;
   try {
     image = texture.getImageData(0,0,source.width,source.height);
@@ -16,20 +16,23 @@ function captureStamps({source,texture,width,height,columns}, tiles) {
   if (!image?.data || image.data.length !== source.width*source.height*4) return null;
   const pixels = new Uint32Array(image.data.buffer,image.data.byteOffset,image.data.length/4);
   const stamps = [];
-  for (const [slot,{cell}] of tiles.entries()) {
-    const left = slot % columns * width;
-    const top = Math.floor(slot / columns) * height;
+  for (const [slot,{cell,trailing}] of tiles.entries()) {
+    const pos = positions[slot], span = cell.width;
+    const left = pos % columns * width;
+    const top = Math.floor(pos / columns) * height;
     const color = rgbValue(cell.background), background = rgba(color>>>16,color>>8&255,color&255);
+    const tail = trailing === undefined ? color : rgbValue(trailing);
+    const trailingColor = rgba(tail>>>16,tail>>8&255,tail&255);
     const points=[], colors=[];
-    for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+    for (let y=0; y<height; y++) for (let x=0; x<width*span; x++) {
       const pixel = pixels[(top+y)*source.width+left+x];
-      if (pixel === background) continue;
+      if (pixel === (x<width?background:trailingColor)) continue;
       const alpha = littleEndian ? pixel>>>24 : pixel&255;
       if (alpha !== 255) return null;
       points.push((y<<8)|x);
       colors.push(pixel);
     }
-    stamps.push({points:Uint16Array.from(points),colors:Uint32Array.from(colors)});
+    stamps.push({span,points:Uint16Array.from(points),colors:Uint32Array.from(colors)});
   }
   return stamps;
 }
@@ -56,7 +59,7 @@ export function createPalettePainter() {
     if (cache.atlas?.scale !== scale || cache.atlas.language !== language) {
       // Use the Canvas atlas on the first paint of a font and scale. Start
       // capturing pixels once this viewport needs another atlas paint.
-      cache.atlas = {scale,language,stamps:new Map()};
+      cache.atlas = {scale,language,stamps:new Map(),cells:0};
       return false;
     }
     const byKey = cache.atlas.stamps;
@@ -75,10 +78,15 @@ export function createPalettePainter() {
         cache.atlas.stamps = null;
         return false;
       }
-      const limit = Math.floor(maxTiles/(scale*scale));
+      const limit = Math.floor(maxAtlasCells/(scale*scale));
       for (const [i,{key,slot}] of missing.entries()) {
-        if (byKey.size >= limit) byKey.delete(byKey.keys().next().value);
         const stamp = captured[i];
+        while (cache.atlas.cells+stamp.span > limit) {
+          const oldest = byKey.keys().next().value;
+          cache.atlas.cells -= byKey.get(oldest).span;
+          byKey.delete(oldest);
+        }
+        cache.atlas.cells += stamp.span;
         stamps[slot] = stamp;
         byKey.set(key,stamp);
       }
