@@ -50,7 +50,18 @@ test('panel image confirmation draws only admitted bitmap, clears canvas and rej
   const click=()=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:20,clientY:2,preventDefault(){}});
   click();assert.equal(reads,0);epoch=2;await el('#preview-confirm-local').handlers.click();assert.equal(reads,0);
   click();await el('#preview-confirm-local').handlers.click();assert.equal(reads,1);assert.equal(draws,1);assert.equal(closed,1);assert.equal(el('#preview-raster').hidden,false);
+  const original=el('#preview-raster-original'), viewport=el('#preview-raster-viewport');
+  assert.equal(original.checked,false);assert.equal(viewport.hidden,false);
+  original.checked=true;original.handlers.change();
+  assert.equal(viewport.className,'original-size');
+  assert.equal(draws,1);assert.equal(reads,1);
+  viewport.scrollLeft=42;viewport.scrollTop=17;
+  await h.show('x.png');
+  assert.equal(original.checked,false);assert.equal(viewport.className,'');
+  assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[0,0]);
+  assert.equal(draws,2);assert.equal(reads,2);
   h.dismiss();assert.equal(el('#preview-raster').hidden,true);assert.equal(el('#preview-raster').width,1);
+  assert.equal(viewport.hidden,true);assert.equal(el('#preview-raster-tools').hidden,true);
  }finally{globalThis.createImageBitmap=old;}
 });
 test('compressed PNG metadata and multi-picture JPEG APP2 never reach decode',()=>{

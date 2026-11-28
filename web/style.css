@@ -130,7 +130,9 @@ textarea{display:block;box-sizing:border-box;width:100%;background:#111820;color
 
 #file-preview{position:fixed;right:0;top:0;bottom:0;box-sizing:border-box;width:min(45vw,640px);padding:16px;background:#111820;border-left:1px solid #52627a;overflow:auto;z-index:2}#preview-source{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}#preview-title{overflow-wrap:anywhere}#preview-files{max-width:90%}@media(max-width:700px){#file-preview{width:90vw}}
 
-#preview-raster { max-width:100%; height:auto; }
+#preview-raster-viewport { max-block-size:60vh; overflow:auto; overscroll-behavior:contain; }
+#preview-raster { display:block; max-width:100%; max-height:60vh; height:auto; object-fit:contain; }
+#preview-raster-viewport.original-size #preview-raster { max-width:none; max-height:none; }
 #preview-raster[hidden] { display:none; }
 
 #remote-panel { max-width:1000px; margin:24px auto; padding:0 20px; }

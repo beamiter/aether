@@ -8,6 +8,17 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  let paths=[],origin=null,selectionError=false,location=null,snapshot=null,opening=false;
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  const raster=document.querySelector('#preview-raster');
+ const rasterTools=document.querySelector('#preview-raster-tools');
+ const rasterViewport=document.querySelector('#preview-raster-viewport');
+ const rasterOriginal=document.querySelector('#preview-raster-original');
+ function sizeRaster(original){
+  rasterOriginal.checked=original;
+  rasterViewport.className=original?'original-size':'';
+  rasterViewport.scrollLeft=rasterViewport.scrollTop=0;
+ }
+ rasterOriginal.addEventListener('change',()=>{
+  if(!rasterViewport.hidden)sizeRaster(rasterOriginal.checked);
+ });
  const confirmation=document.querySelector('#preview-confirmation'),confirm=document.querySelector('#preview-confirm-local'),showButton=document.querySelector('#preview-show');
  const edit=document.querySelector('#preview-vim9');
  const tools = document.querySelector('#preview-source-tools');
@@ -54,10 +65,13 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const preview=createFilePreview({render(item,source=null){
   snapshot=source;editControl();
   const active=document.activeElement;
-  const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&active===body);
+  const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&
+   (active===body||active===rasterOriginal||active===rasterViewport));
   confirmation.hidden=true;
+  sizeRaster(false);
+  rasterTools.hidden=rasterViewport.hidden=true;
   raster.width=1;raster.height=1;raster.hidden=true;
-  if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);raster.hidden=false;}
+  if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);rasterTools.hidden=rasterViewport.hidden=raster.hidden=false;}
   panel.hidden=!item;title.textContent=item?item.path:'';
   source = item && !item.bitmap ? sourceDocument(item.text) : null;
   body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : '');
