@@ -434,3 +434,31 @@ test('explicit Close falls back to preview controls when the owning writer canno
  assert.equal(attempted,1);
  assert.equal(h.el('#preview-show').focused,true);
 });
+
+
+test('pending source shows a loading state, never a searchable or linked placeholder',async()=>{
+ let finish;
+ const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),
+  tools=h.el('#preview-source-tools'),status=h.el('#preview-source-find-status');
+ panel.setAttribute=(key,value)=>{if(key==='aria-busy')panel.busy=value;};
+ const f=file('root/src/App.tsx','real source');
+ f.arrayBuffer=()=>new Promise(resolve=>{finish=resolve;});
+ h.setFrame({...frame('src/App.tsx:1'),session:'pty-demo',epoch:1});
+ h.el('#preview-folder').files=[f];h.el('#preview-folder').handlers.change();h.click();
+ const pending=h.el('#preview-confirm-local').handlers.click();
+ assert.equal(body.textContent,'Loading local source…');
+ assert.equal(panel.busy,'true');
+ assert.equal(tools.hidden,true);
+ assert.equal(status.textContent,'');
+ assert.equal(body.children,undefined);
+ const query=h.el('#preview-source-query');
+ query.value='Loading';query.handlers.input();
+ assert.equal(status.textContent,'');
+ assert.equal(h.el('#preview-source-next').disabled,true);
+ finish(bytes('real source'));await pending;
+ assert.equal(panel.busy,'false');
+ assert.equal(tools.hidden,false);
+ assert.equal(query.value,'');
+ assert.equal(status.textContent,'Referenced line 1');
+ assert.equal(body.children[1].textContent,'real source');
+});

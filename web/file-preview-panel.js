@@ -95,9 +95,11 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   raster.width=1;raster.height=1;raster.hidden=true;
   if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);rasterTools.hidden=rasterViewport.hidden=raster.hidden=false;}
   panel.hidden=!item;title.textContent=item?item.path:'';
-  source = item && !item.bitmap ? sourceDocument(item.text) : null;
+  const loading = !!item && !item.bitmap && !admitted;
+  panel.setAttribute?.('aria-busy', String(loading));
+  source = admitted ? sourceDocument(item.text) : null;
   referenceLine = source && origin !== null && origin === getOwner() && item.path === location?.path ? location.line : null;
-  body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : '');
+  body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : item?.text ?? '');
   if (tools && query && matchCase && previous && next && findStatus) {
    tools.hidden = !source;
    query.value = '';
