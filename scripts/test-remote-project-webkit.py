@@ -44,7 +44,7 @@ def runner_ssh_config(home, fixture):
             config.unlink()
 
 
-def exercise_files(driver, owned):
+def exercise_files(driver, owned, *, wayland_env=None):
     project = owned / "remote-project"
     project.mkdir()
     local = owned / "local-project"
@@ -121,7 +121,7 @@ def exercise_files(driver, owned):
     wait(lambda: text("#preview-source") == "Local snapshot only\n", "local selection changed after SSH")
     driver.click("#preview-close")
     exercise_local_raster_size(driver, owned)
-    exercise_local_source_find(driver, owned)
+    exercise_local_source_find(driver, owned, wayland_env=wayland_env)
     print(json.dumps({"ssh_files_native": ["local/remote source isolation", "versioned preview and download",
           "mkdir", "binary upload and download", "existing file preserved", "close"]}), flush=True)
 
@@ -199,7 +199,7 @@ def exercise_local_raster_size(driver, owned):
                       "edges": edges, "next_image_css": next_image["box"]}), flush=True)
 
 
-def exercise_local_source_find(driver, owned):
+def exercise_local_source_find(driver, owned, *, wayland_env=None):
     source = owned / "local-project" / "LongSource.tsx"
     target = "AETHER_SOURCE_FIND_142"
     lines = [f"// filler line {index:03d}" for index in range(1, 221)]
@@ -302,30 +302,49 @@ def exercise_local_source_find(driver, owned):
     wait(lambda: view()["focused"] == "preview-source", "source text did not receive focus")
     outer = view()["outer"]
     driver.execute("""
-        const source = document.querySelector('#preview-source');
-        window.aetherSourceFindShortcut = false;
-        source.addEventListener('keydown', event => {
-            if (event.isTrusted && event.ctrlKey && event.key.toLowerCase() === 'f')
-                window.aetherSourceFindShortcut = true;
-        });
+        window.aetherSourceFindShortcut = [];
+        document.querySelector('#file-preview').addEventListener('keydown', event => {
+            const keys = window.aetherSourceFindShortcut;
+            if (keys.length < 6) keys.push({
+                source: event.target.id === 'preview-source', trusted: event.isTrusted,
+                ctrl: event.ctrlKey, f: event.key.toLowerCase() === 'f',
+                composing: event.isComposing
+            });
+        }, true);
     """)
-    ctrl = "\ue009"
+    input_path = "wayland-seat" if wayland_env is not None else "webdriver"
     try:
-        driver.command("POST", "/actions", {"actions": [{
-            "type": "key", "id": "source-find-shortcut",
-            "actions": [{"type": "keyDown", "value": ctrl}, {"type": "keyDown", "value": "f"},
-                        {"type": "keyUp", "value": "f"}, {"type": "keyUp", "value": ctrl}],
-        }]})
-    finally:
-        driver.command("DELETE", "/actions")
-    wait(lambda: view()["focused"] == "preview-source-query", "source Ctrl+F did not focus Find")
-    assert driver.execute("return window.aetherSourceFindShortcut")
-    assert view()["scroll"] == 0 and view()["outer"] == outer
+        if wayland_env is not None:
+            # Feed the private compositor's seat on Wayland. WebDriver's key
+            # actions previously left the source focused on this backend.
+            subprocess.run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"],
+                           env=wayland_env, check=True, timeout=7)
+        else:
+            ctrl = "\ue009"
+            try:
+                driver.command("POST", "/actions", {"actions": [{
+                    "type": "key", "id": "source-find-shortcut",
+                    "actions": [{"type": "keyDown", "value": ctrl}, {"type": "keyDown", "value": "f"},
+                                {"type": "keyUp", "value": "f"}, {"type": "keyUp", "value": ctrl}],
+                }]})
+            finally:
+                driver.command("DELETE", "/actions")
+        wait(lambda: view()["focused"] == "preview-source-query", "source Ctrl+F did not focus Find")
+        keys = driver.execute("return window.aetherSourceFindShortcut")
+        assert any(key["source"] and key["trusted"] and key["ctrl"] and key["f"] and not key["composing"]
+                   for key in keys), "missing trusted source Ctrl+F event"
+        assert view()["scroll"] == 0 and view()["outer"] == outer
+    except (AssertionError, RuntimeError, OSError, subprocess.SubprocessError):
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND_SHORTCUT_STAGE",
+                          "input": input_path, "focused_source": view()["focused"] == "preview-source",
+                          "focused_query": view()["focused"] == "preview-source-query",
+                          "keys": driver.execute("return window.aetherSourceFindShortcut")}), flush=True)
+        raise
     driver.type("#preview-source-query", "\ue00c")
     wait(lambda: not view()["open"] and view()["focused"] == "preview-show",
          "Escape did not restore the preview button after the Find shortcut")
     print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND_SHORTCUT",
-                      "trusted_ctrl_f": True, "query_focused": True,
+                      "input": input_path, "trusted_ctrl_f": True, "query_focused": True,
                       "outer_scroll_unchanged": True, "escape_closed": True}), flush=True)
 
 
@@ -522,7 +541,7 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
         stack.callback(driver.close)
         wait(lambda: native["opened_page"](driver), "Aether's embedded page")
         try:
-            exercise_files(driver, owned)
+            exercise_files(driver, owned, wayland_env=env if backend == "wayland" else None)
             exercise_workspace(driver, app, host_id, store)
             def digest(path):
                 sha = hashlib.sha256()
