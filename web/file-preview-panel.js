@@ -156,7 +156,16 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   finally{opening=false;editControl();}
  });
  panel.addEventListener('keydown',event=>{
-  if(panel.hidden||!panel.contains(document.activeElement)||event.key!=='Escape'||event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||event.shiftKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+  if(panel.hidden||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.shiftKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+  if(event.ctrlKey&&event.key?.toLowerCase()==='f'&&source&&query&&!tools?.hidden){
+   event.preventDefault();event.stopPropagation();
+   if(!event.repeat){
+    panel.scrollTop=0;
+    query.focus({preventScroll:true});query.select();
+   }
+   return;
+  }
+  if(event.key!=='Escape'||event.ctrlKey)return;
   event.preventDefault();event.stopPropagation();closeFromPanel(true);
  });
  document.querySelector('#preview-clear').addEventListener('click',()=>{

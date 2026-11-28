@@ -381,3 +381,30 @@ test('source Find rounds fractional clipping outward and scrolls only the sideba
  query.handlers.keydown(key);
  assert.equal(panel.scrollTop,2743);
 });
+
+
+test('Ctrl+F opens Find only when the visible source preview owns focus',async()=>{
+ const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),query=h.el('#preview-source-query');
+ let selected=0,prevented=0,stopped=0;
+ query.select=()=>{selected++;};
+ const ctrlF=(extra={})=>panel.handlers.keydown({key:'f',ctrlKey:true,preventDefault(){prevented++;},stopPropagation(){stopped++;},...extra});
+ h.el('#preview-single').files=[{name:'App.tsx',size:6,arrayBuffer:async()=>bytes('target')}];
+ h.el('#preview-single').handlers.change();
+ h.el('#preview-files').value='App.tsx';
+ await h.el('#preview-show').handlers.click();
+ panel.scrollTop=500;
+ h.el('canvas').focus();
+ ctrlF();
+ body.focus();
+ for(const extra of [{isComposing:true},{altKey:true},{keyCode:229},{getModifierState:()=>true},{ctrlKey:false}]) ctrlF(extra);
+ assert.deepEqual([prevented,stopped,selected,panel.scrollTop],[0,0,0,500]);
+ ctrlF();
+ assert.deepEqual([prevented,stopped,selected,panel.scrollTop,query.focused],[1,1,1,0,true]);
+ body.focus();
+ ctrlF({repeat:true});
+ assert.deepEqual([prevented,stopped,selected],[2,2,1]);
+ h.api.dismiss();
+ body.focus();
+ ctrlF();
+ assert.deepEqual([prevented,stopped,selected],[2,2,1]);
+});

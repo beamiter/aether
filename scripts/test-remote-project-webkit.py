@@ -295,6 +295,39 @@ def exercise_local_source_find(driver, owned):
                       "offscreen_line": 142, "visible_mark": True,
                       "outer_scroll_unchanged": True, "escape_closed": True}), flush=True)
 
+    driver.click("#preview-show")
+    wait(lambda: view()["open"] and target in view()["source"],
+         "could not reopen the source preview for the Find shortcut")
+    driver.click("#preview-source")
+    wait(lambda: view()["focused"] == "preview-source", "source text did not receive focus")
+    outer = view()["outer"]
+    driver.execute("""
+        const source = document.querySelector('#preview-source');
+        window.aetherSourceFindShortcut = false;
+        source.addEventListener('keydown', event => {
+            if (event.isTrusted && event.ctrlKey && event.key.toLowerCase() === 'f')
+                window.aetherSourceFindShortcut = true;
+        });
+    """)
+    ctrl = "\ue009"
+    try:
+        driver.command("POST", "/actions", {"actions": [{
+            "type": "key", "id": "source-find-shortcut",
+            "actions": [{"type": "keyDown", "value": ctrl}, {"type": "keyDown", "value": "f"},
+                        {"type": "keyUp", "value": "f"}, {"type": "keyUp", "value": ctrl}],
+        }]})
+    finally:
+        driver.command("DELETE", "/actions")
+    wait(lambda: view()["focused"] == "preview-source-query", "source Ctrl+F did not focus Find")
+    assert driver.execute("return window.aetherSourceFindShortcut")
+    assert view()["scroll"] == 0 and view()["outer"] == outer
+    driver.type("#preview-source-query", "\ue00c")
+    wait(lambda: not view()["open"] and view()["focused"] == "preview-show",
+         "Escape did not restore the preview button after the Find shortcut")
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND_SHORTCUT",
+                      "trusted_ctrl_f": True, "query_focused": True,
+                      "outer_scroll_unchanged": True, "escape_closed": True}), flush=True)
+
 
 def exercise_workspace(driver, binary, host_id, store):
     def command(kind, value):
