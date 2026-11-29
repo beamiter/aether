@@ -135,14 +135,6 @@ function paintLiveFrame(frame) {
   }
 }
 const visibleLiveFrame = () => liveSelection?.visibleFrame() ?? state;
-const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,getEpoch:()=>changingTab?null:epoch,getSession:()=>changingTab?null:owner?.session,
-  getOwner:()=>!changingTab&&!recovery&&owner?JSON.stringify([owner.session,owner.epoch,owner.generation]):null,isLocalTerminal:()=>!sshSession,
-  openInVim:typeof openVim9Snapshot==='function'?openVim9Snapshot:null,
-  restoreTerminalFocus:()=>{
-    if(terminalPanel.hidden||input.disabled||restoringLocalLayout||ime.isComposing())return false;
-    imeInput.focus({preventScroll:true});
-    return document.activeElement===imeInput;
-  }});
 const imeInput=document.querySelector('#ime-input');
 const terminalPreedit=document.querySelector('#terminal-preedit');
 const historyCanvas=document.createElement('canvas');
@@ -155,6 +147,16 @@ const inlineHistory=installInlineHistory({
   fetchHistory:(attachment,options)=>invokeAttached('history_shell',{epoch:attachment.epoch,...options},attachment),
   focus:()=>imeInput.focus(),
 });
+const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,getEpoch:()=>changingTab?null:epoch,getSession:()=>changingTab?null:owner?.session,
+  getOwner:()=>!changingTab&&!recovery&&owner?JSON.stringify([owner.session,owner.epoch,owner.generation]):null,isLocalTerminal:()=>!sshSession,
+  historySurfaces:[{canvas:historyCanvas,hit:event=>inlineHistory.previewPoint(event)},
+    {canvas:document.querySelector('#history-canvas'),hit:event=>history.previewPoint(event)}],
+  openInVim:typeof openVim9Snapshot==='function'?openVim9Snapshot:null,
+  restoreTerminalFocus:()=>{
+    if(terminalPanel.hidden||input.disabled||restoringLocalLayout||ime.isComposing())return false;
+    imeInput.focus({preventScroll:true});
+    return document.activeElement===imeInput;
+  }});
 function matchesMouseCanvas(mouse) {
   return !mouse.pixels || (canvas.width === mouse.pixels.width && canvas.height === mouse.pixels.height);
 }

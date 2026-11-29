@@ -141,7 +141,25 @@ export function selectedReferenceAtCell(frame,row,column,paths){
  if(!frame||!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||column>=frame.cols||!frame.rows[row])return null;
  const reference=referenceTextAtCell(frame,row,column);
  if(!reference)return null;
- const {text,at}=reference;
+ return selectedReferenceAtText(reference.text,reference.at,paths);
+}
+
+export function selectedReferenceAtHistoryCell(page,row,column,paths){
+ if(typeof page?.referenceStartComplete!=='boolean'||!Array.isArray(page.uncertainReferenceRows)||
+    !Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||!page.rows[row]?.[column])return null;
+ let first=row,last=row;
+ while(first>0&&page.rows[first-1].wrapped)first--;
+ while(last+1<page.rows.length&&page.rows[last].wrapped)last++;
+ if((first===0&&!page.referenceStartComplete)||page.rows[last].wrapped)return null;
+ for(let i=first;i<=last;i++)if(page.uncertainReferenceRows[i]!==false)return null;
+ const cells=page.rows[row],lead=column-Number(cells[column].width===0);
+ const cell=cells[lead],bounds=page.offsets[row];
+ if(!cell||cell.hyperlink_id!==undefined||lead+1>=bounds.length||bounds[lead+1]<=bounds[lead])return null;
+ const start=page.offsets[first][0],end=page.offsets[last].at(-1),at=bounds[lead]-start;
+ return at>=0&&at<end-start?selectedReferenceAtText(page.text.slice(start,end),at,paths):null;
+}
+
+function selectedReferenceAtText(text,at,paths){
  const destination=angleDestinationAt(text,at);
  if(destination!==undefined){
   // A complete Markdown destination owns its cells even when the exact

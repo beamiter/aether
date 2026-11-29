@@ -1,15 +1,16 @@
-import {createFilePreview,selectedReferenceAtCell} from './file-preview.js';
+import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell} from './file-preview.js';
 import {nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 // Directory selection grants a local snapshot. Terminal output only suggests what to preview.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
- getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false}={}){
+ getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false,historySurfaces=[]}={}){
  let paths=[],origin=null,selectionError=false,location=null,snapshot=null,opening=false;
  let pressed=null,released=null;
  let escapeFocus=null;
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  const terminalCanvas=document.querySelector('canvas');
+ const histories=new Map(historySurfaces.map(({canvas,hit})=>[canvas,hit]));
  const raster=document.querySelector('#preview-raster');
  const rasterTools=document.querySelector('#preview-raster-tools');
  const rasterViewport=document.querySelector('#preview-raster-viewport');
@@ -234,7 +235,13 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   preview.clear();paths=[];origin=null;picker.value='';single.value='';choices.replaceChildren();choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
  });
  function terminalPoint(event){
-  const frame=getFrame(),epoch=getEpoch(),owner=getOwner();
+  const epoch=getEpoch(),owner=getOwner();
+  if(histories.has(event.currentTarget)){
+   if(event.ctrlKey||!isLocalTerminal()||owner===null||epoch===null)return null;
+   const point=histories.get(event.currentTarget)(event);
+   return point?.frame?.epoch===epoch&&point.frame.session===getSession()?{...point,owner,history:true}:null;
+  }
+  const frame=getFrame();
   if(owner===null||epoch===null||!frame||frame.epoch!==epoch||frame.session!==getSession())return null;
   const point=terminalCellAt(frame,terminalCanvas,event.clientX,event.clientY);
   return point&&{frame,owner,...point};
@@ -245,6 +252,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  function localPoint(event){
   if(!event.isTrusted||!previewButton(event)||event.ctrlKey||!paths.length||!isLocalTerminal())return null;
   const point=terminalPoint(event);
+  if(point?.history)return point;
   if(point?.frame.screen!=='primary')return null;
   const cells=point.frame.rows[point.row];
   const lead=point.col-(cells[point.col].width===0?1:0);
@@ -255,35 +263,38 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  }
  // Record the painted cell before selection capture can freeze the screen.
  // The existing click capture handlers suppress drags and PTY mouse reports.
- terminalCanvas.addEventListener('pointerdown',event=>{
-  pressed=released=null;
-  if(event.defaultPrevented||!event.isPrimary||event.pointerType!=='mouse')return;
-  const point=localPoint(event);
-  if(point)pressed={...point,pointerId:event.pointerId};
- },true);
- terminalCanvas.addEventListener('pointerup',event=>{
-  const start=pressed;
-  pressed=released=null;
-  if(event.pointerId===start?.pointerId&&samePoint(start,localPoint(event)))released=start;
- },true);
- terminalCanvas.addEventListener('pointercancel',()=>{pressed=released=null;});
- terminalCanvas.addEventListener('click',event=>{
-  const release=released;
-  pressed=released=null;
-  if(!previewButton(event)||event.defaultPrevented||!paths.length)return;
-  const target=event.ctrlKey?terminalPoint(event):localPoint(event);
-  if(!target||(!event.ctrlKey&&!samePoint(release,target)))return;
-  // Include unsupported names when detecting ambiguity, but never offer
-  // them as preview candidates. Single-file mode has no terminal authority.
-  const reference=selectedReferenceAtCell(target.frame,target.row,target.col,preview.authorizedPaths()),path=reference?.path;
-  if(!path||!paths.includes(path))return;
-  event.preventDefault();preview.dismiss();origin=target.owner;location=reference;choices.value=path;
-  // Output cannot assert local/remote identity. Require an explicit local
-  // confirmation before reading a same-named selected file.
-  panel.hidden=false;title.textContent=path;body.textContent='';
-  notice.textContent='Terminal reference selected. Verify it refers to this local folder, not a remote host. Use Preview selected file to confirm the local file; no bytes have been read.';
-  confirmation.hidden=false;confirm.focus();
- });
+ for(const surface of [terminalCanvas,...histories.keys()]){
+  surface.addEventListener('pointerdown',event=>{
+   pressed=released=null;
+   if(event.defaultPrevented||!event.isPrimary||event.pointerType!=='mouse')return;
+   const point=localPoint(event);
+   if(point)pressed={...point,pointerId:event.pointerId};
+  },true);
+  surface.addEventListener('pointerup',event=>{
+   const start=pressed;
+   pressed=released=null;
+   if(event.pointerId===start?.pointerId&&samePoint(start,localPoint(event)))released=start;
+  },true);
+  surface.addEventListener('pointercancel',()=>{pressed=released=null;});
+  surface.addEventListener('click',event=>{
+   const release=released;
+   pressed=released=null;
+   if(!previewButton(event)||event.defaultPrevented||!paths.length)return;
+   const target=event.ctrlKey?terminalPoint(event):localPoint(event);
+   if(!target||(!event.ctrlKey&&!samePoint(release,target)))return;
+   // Include unsupported names when detecting ambiguity, but never offer
+   // them as preview candidates. Single-file mode has no terminal authority.
+   const matcher=target.history?selectedReferenceAtHistoryCell:selectedReferenceAtCell;
+   const reference=matcher(target.frame,target.row,target.col,preview.authorizedPaths()),path=reference?.path;
+   if(!path||!paths.includes(path))return;
+   event.preventDefault();preview.dismiss();origin=target.owner;location=reference;choices.value=path;
+   // Output cannot assert local/remote identity. Require an explicit local
+   // confirmation before reading a same-named selected file.
+   panel.hidden=false;title.textContent=path;body.textContent='';
+   notice.textContent='Terminal reference selected. Verify it refers to this local folder, not a remote host. Use Preview selected file to confirm the local file; no bytes have been read.';
+   confirmation.hidden=false;confirm.focus();
+  });
+ }
  return preview;
 }
 

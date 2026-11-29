@@ -118,6 +118,11 @@ function historyGrid({viewport,spacer,canvas},output) {
   });
   canvas.addEventListener('lostpointercapture',()=>{pointer=null;});
   return {
+    previewPoint(event){
+      if(!tile||tile.page!==page||viewport.hidden)return null;
+      const point=terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
+      return point&&{frame:page,row:point.row+tile.first,col:point.col};
+    },
     show(next, match=null){
       page=next;tile=null;pointer=null;
       viewport.hidden=!page?.rows.length;
@@ -360,6 +365,9 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     updateSearchControls();
   }
   return {
+    previewPoint(event){
+      return group?.owner===getOwner() ? grid?.previewPoint(event) : null;
+    },
     updateSearchControls,
     dismiss(){
       stopSearch();

@@ -283,6 +283,8 @@ struct HistoryRowEncoding<R> {
     text_offsets: Option<Vec<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text_offset_runs: Option<Vec<[u32; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uncertain_reference_boundary: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -296,6 +298,8 @@ struct HistoryViewEncoding<R> {
     #[serde(skip_serializing_if = "Option::is_none")]
     default_background: Option<RgbColor>,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_start_complete: Option<bool>,
     rows: Vec<HistoryRowEncoding<R>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     hyperlinks: Vec<wire::Hyperlink>,
@@ -414,6 +418,8 @@ fn encode_history_rows<'a, R: serde::Serialize>(
                 }),
                 text_offsets: runs.is_none().then_some(text_offsets),
                 text_offset_runs: runs,
+                uncertain_reference_boundary: (version == wire::RENDITION_VERSION)
+                    .then(|| page.has_uncertain_reference_boundary(index)),
             })
         })
         .collect::<Result<_, String>>()?;
@@ -428,6 +434,8 @@ fn encode_history_rows<'a, R: serde::Serialize>(
         total_rows: page.total_rows as u32,
         rows,
         text: text.into(),
+        reference_start_complete: (version == wire::RENDITION_VERSION)
+            .then(|| page.reference_start_complete()),
         hyperlinks,
         images,
         default_background: page

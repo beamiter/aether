@@ -38,7 +38,7 @@ test('only one pending read is admitted across repeated requests and root replac
  await h.show('new.md');assert.equal(h.shown.at(-1).text,'new');
 });
 
-import {selectedPathAtCell,selectedReferenceAtCell} from '../web/file-preview.js';
+import {selectedPathAtCell,selectedReferenceAtCell,selectedReferenceAtHistoryCell} from '../web/file-preview.js';
 const frame=text=>({cols:[...text].length,rows:[[...text].map(text=>({text,width:1}))]});
 test('Ctrl-click candidate lookup matches selected exact tokens only',()=>{
  const f=frame('open `src/App.tsx` and README.md');
@@ -47,6 +47,31 @@ test('Ctrl-click candidate lookup matches selected exact tokens only',()=>{
  for(const text of ['ssh://host/src/App.tsx','/src/App.tsx','prefixsrc/App.tsx','src/App.tsxmore'])assert.equal(selectedPathAtCell(frame(text),0,Math.min(8,text.length-1),['src/App.tsx']),null);
  assert.equal(selectedPathAtCell(frame('./src/App.tsx'),0,4,['src/App.tsx']), 'src/App.tsx');
  assert.equal(selectedPathAtCell(f,1,8,['src/App.tsx']),null);
+});
+test('retained previews use exact copy cells and reject uncertain or clipped groups',()=>{
+ const paths=['界.md','Read界.md','Read 界.md'];
+ for(const written of [false,true]){
+  const head='[x](<Read'+(written?' ':''),tail='界.md>)';
+  const first=Object.assign([...('[x](<Read ')].map(text=>({text,width:1})),{wrapped:true});
+  const last=[{text:'界',width:2},{text:' ',width:0},...[...tail.slice(1)].map(text=>({text,width:1}))];
+  const headBounds=[...Array(11)].map((_,i)=>Math.min(i,head.length));
+  const tailBounds=[0,1,1,2,3,4,5,6].map(value=>head.length+value);
+  const page={text:head+tail,rows:[first,last],offsets:[headBounds,tailBounds],
+    referenceStartComplete:true,uncertainReferenceRows:[false,false]};
+  const path=written?'Read 界.md':'Read界.md';
+  const reference={path,line:null,column:null};
+  assert.deepEqual(selectedReferenceAtHistoryCell(page,0,6,paths),reference);
+  assert.deepEqual(selectedReferenceAtHistoryCell(page,1,0,paths),reference);
+  assert.deepEqual(selectedReferenceAtHistoryCell(page,1,1,paths),reference);
+  assert.deepEqual(selectedReferenceAtHistoryCell(page,0,9,paths),written?reference:null);
+  assert.equal(selectedReferenceAtHistoryCell(page,1,0,['界.md']),null);
+  assert.equal(selectedReferenceAtHistoryCell({...page,referenceStartComplete:false},1,0,paths),null);
+  assert.equal(selectedReferenceAtHistoryCell({...page,uncertainReferenceRows:[true,false]},1,0,paths),null);
+  assert.equal(selectedReferenceAtHistoryCell({...page,referenceStartComplete:undefined},1,0,paths),null);
+  assert.equal(selectedReferenceAtHistoryCell({...page,rows:[first]},0,6,paths),null);
+  last[0]={...last[0],hyperlink_id:3};
+  assert.equal(selectedReferenceAtHistoryCell(page,1,1,paths),null);
+ }
 });
 test('Vim receives a location only when it belongs to the chosen snapshot path',()=>{
  const visible=frame('a.md:12:3');

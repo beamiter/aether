@@ -1,6 +1,7 @@
 import {cssColor} from './cell-colors.js';
 import {acceptHistoryProjection, CHANNEL_RENDITION_VERSION} from './frames-v4.js';
 import {CELL_HEIGHT, clearPaint, paint} from './frames.js';
+import {terminalCellAt} from './viewport.js';
 
 // Keep the PTY frame live underneath the reader. History requests neither
 // acknowledge that frame nor send input to the foreground application.
@@ -54,7 +55,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
               };
             }
             paint(canvas, shown, undefined, retained);
-            current.painted = {page,frame:shown,top};
+            current.painted = {page,frame:shown,top,first,archived:archived.length};
             canvas.hidden = false;
             canvas.style.display = 'block';
             return;
@@ -125,6 +126,13 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
 
   return {
     active: () => reader !== null,
+    previewPoint(event){
+      const painted=reader?.painted;
+      if(!painted||canvas.hidden||reader.owner!==getOwner())return null;
+      const point=terminalCellAt(painted.frame,canvas,event.clientX,event.clientY);
+      return point&&point.row<painted.archived
+        ? {frame:painted.page,row:point.row+painted.top-painted.first,col:point.col}:null;
+    },
     reset,
     update(attachment, enabled, firstRetained) {
       const next = enabled ? attachment : null;

@@ -694,7 +694,10 @@ export function acceptHistoryProjection(encoded, owner, search = false, expected
       (expectedVersion !== undefined && view.version !== expectedVersion) || view.owner?.session !== owner.session ||
       view.owner.epoch !== owner.epoch || view.owner.generation !== owner.generation)
     throw new Error('foreign history projection');
-  const {cols,text,offset,total_rows,revision,default_background} = view;
+  const {cols,text,offset,total_rows,revision,default_background,reference_start_complete} = view;
+  const referenceProof = reference_start_complete !== undefined;
+  if (referenceProof && (view.version !== CHANNEL_RENDITION_VERSION || typeof reference_start_complete !== 'boolean'))
+    throw new Error('invalid history reference boundary');
   if (default_background !== undefined && (typeof default_background !== 'string' || !/^#[a-f0-9]{6}$/i.test(default_background)))
     throw new Error('invalid history default background');
   const blank = default_background === undefined || default_background === historyBlank.background
@@ -713,9 +716,13 @@ export function acceptHistoryProjection(encoded, owner, search = false, expected
   const {images: newImages, encodedBytes} = validatedImages(view.images,true,null,null);
   if (wireBytes > maxEncodedBytes + encodedBytes) throw new Error('history projection byte limit');
   const links = validatedHyperlinks(view.hyperlinks,null), referenced = new Set();
-  const sources = [], offsets = [];
+  const sources = [], offsets = [], uncertainReferenceRows = [];
   let previousRow = 0n, previousColumn = -1, end = 0, wraps = true, paintBytes = 0;
   const rows = view.rows.map(entry => {
+    const uncertain = entry?.uncertain_reference_boundary;
+    if (referenceProof ? typeof uncertain !== 'boolean' : uncertain !== undefined)
+      throw new Error('invalid history reference boundary');
+    if (referenceProof) uncertainReferenceRows.push(uncertain);
     const source = entry?.source;
     const rowId = channelCounter(source?.row);
     if (!Number.isInteger(source?.column) || source.column < 0 || source.column >= 256 ||
@@ -761,12 +768,14 @@ export function acceptHistoryProjection(encoded, owner, search = false, expected
     }
     end = bounds[width];wraps = row.wrapped;
     offsets.push(Object.freeze(bounds));
-    return Object.freeze(Object.assign([...row,...Array(cols-width).fill(blank)], {imageSlices:row.imageSlices}));
+    return Object.freeze(Object.assign([...row,...Array(cols-width).fill(blank)], {wrapped:row.wrapped,imageSlices:row.imageSlices}));
   });
   if (end > text.length || text.length - end > (search ? 128 : 0) ||
       paintBytes > maxTextBytes || links.size !== referenced.size)
     throw new Error('invalid history projection resources');
   return Object.freeze({session:owner.session,epoch:owner.epoch,revision,offset,total_rows,text,cols,
     rows:Object.freeze(rows), sources:Object.freeze(sources), offsets:Object.freeze(offsets),
-    images:resolveImages(rows,cols,newImages,null,true),cursor_visible:false});
+    images:resolveImages(rows,cols,newImages,null,true),cursor_visible:false,
+    ...(referenceProof && {referenceStartComplete:reference_start_complete,
+      uncertainReferenceRows:Object.freeze(uncertainReferenceRows)})});
 }
