@@ -4084,6 +4084,67 @@ def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identiti
     return tabs, parked, [fresh[0], fresh[1], active_id], fresh[2]
 
 
+def three_pane_setup_state(driver, selector):
+    # Use an exact tab comparison in Python; only booleans, counts and
+    # fixed control labels are included in the failure receipt.
+    return driver.execute("""
+        const disabled = id => document.getElementById(id)?.disabled === true;
+        const focused = document.activeElement;
+        const inputDisabled = disabled('input'), sendDisabled = disabled('send');
+        const tab = document.querySelector('#local-tab-list [aria-current]');
+        return {tab: tab?.dataset.epoch ?? null,
+                activeTabPresent: Boolean(tab && tab.dataset.epoch),
+                tabCount: document.querySelectorAll('#local-tab-list button').length,
+                writable: !inputDisabled && !sendDisabled, inputDisabled, sendDisabled,
+                click: window.aetherThreePaneSetupClick ?? null,
+                buttonDisabled: document.querySelector(arguments[0])?.disabled === true,
+                retryVisible: document.getElementById('retry-local-tab')?.hidden === false,
+                focusedControl: [arguments[0].slice(1), 'ime-input', 'input',
+                                 'retry-local-tab'].includes(focused?.id) ? focused.id : null};
+    """, [selector])
+
+
+def open_three_pane_fixture_shell(driver, number, backend, state):
+    selector = "#open" if number == 0 else "#new-local-tab"
+    before = three_pane_setup_state(driver, selector)
+    # Passive capture in this isolated test page only. Keep the original
+    # click and wait, and never log session identifiers or terminal data.
+    driver.execute("""
+        const button = document.querySelector(arguments[0]);
+        const taps = window.aetherThreePaneSetupClick = {trusted: 0, other: 0};
+        const abort = window.aetherThreePaneSetupAbort = new AbortController();
+        button.addEventListener('click', event => {
+            const key = event.isTrusted ? 'trusted' : 'other';
+            taps[key] = Math.min(2, taps[key] + 1);
+        }, {capture: true, signal: abort.signal});
+    """, [selector])
+    try:
+        driver.click(selector, trace_hit=True)
+        wait_for(lambda: state()["writable"] and len(state()["tabs"]) == number + 1,
+                 f"shell {number} did not acquire its attachment")
+    except (AssertionError, OSError, ProtocolError):
+        try:
+            after = three_pane_setup_state(driver, selector)
+            changed = after.pop("tab") != before["tab"]
+            after.update(beforeCount=before["tabCount"], epochChanged=changed)
+            print(json.dumps({"case": "AETHER.THREE_PANES.SETUP_STAGE", "backend": backend,
+                              "expectedTabs": number + 1, "receipt": after}), flush=True)
+        except (OSError, ProtocolError):
+            print(json.dumps({"case": "AETHER.THREE_PANES.SETUP_STAGE", "backend": backend,
+                              "expectedTabs": number + 1, "unavailable": True}), flush=True)
+        raise
+    finally:
+        try:
+            driver.execute("""
+                window.aetherThreePaneSetupAbort?.abort();
+                delete window.aetherThreePaneSetupClick;
+                delete window.aetherThreePaneSetupAbort;
+            """)
+        except (OSError, ProtocolError):
+            # Preserve the original failure if the fixture window has closed.
+            pass
+
+
 def exercise_three_shells(driver, owned, backend, binary):
     """Three real PTYs, two independently updated passive canvases and one writer."""
     assert driver.execute("return document.querySelector('#split-three-local').hidden;")
@@ -4115,9 +4176,7 @@ def exercise_three_shells(driver, owned, backend, binary):
     gate = owned / "preview-output-gate"
     identities, tabs, tty_sizes = [], [], []
     for number, color in enumerate(colors):
-        driver.click("#open" if number == 0 else "#new-local-tab")
-        wait_for(lambda: state()["writable"] and len(state()["tabs"]) == number + 1,
-                 f"shell {number} did not acquire its attachment")
+        open_three_pane_fixture_shell(driver, number, backend, state)
         tabs.append(state()["current_tab"])
         identities.append(write_from_current_tab(driver, owned / f"three-{number}.pid", color))
         wait_for(lambda: state()["draft"] == "" and state()["pixel"] == color,
