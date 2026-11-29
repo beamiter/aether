@@ -79,12 +79,22 @@ export function createFilePreview({render,onError,decodeImage=decodeRaster}){
 export function selectedPathAtCell(frame,row,column,paths){
  return selectedReferenceAtCell(frame,row,column,paths)?.path??null;
 }
+
+const QUOTE_CLOSE = new Map([
+ ['`','`'], ["'", "'"], ['"','"'], ['“','”'], ['‘','’'],
+ ['「','」'], ['『','』'], ['《','》'],
+]);
+
 export function selectedReferenceAtCell(frame,row,column,paths){
  if(!frame||!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||column>=frame.cols||!frame.rows[row])return null;
  let text='',at=-1;
  frame.rows[row].forEach((cell,col)=>{if(cell.width===0){if(col===column)at=Math.max(0,text.length-1);return;}if(col===column)at=text.length;text+=cell.text;});
  if(at<0)return null;
  const boundary=char=>char===undefined||/[\s`'"()[\]{}「」『』“”‘’《》]/u.test(char);
+ const afterPunctuation=offset=>{
+  while(offset<text.length&&/[.,;!?，。；！？、]/u.test(text[offset]))offset++;
+  return offset;
+ };
  const matches=[];
  for(const path of paths){
   if(!localSnapshotPath(path))continue;
@@ -100,10 +110,13 @@ export function selectedReferenceAtCell(frame,row,column,paths){
     }
     // A punctuation suffix is prose only when the whole run reaches a
     // boundary. Never peel a prefix from README.md.js or README.md,backup.
-    let contextEnd=end;
-    while(contextEnd<text.length&&/[.,;!?，。；！？、]/u.test(text[contextEnd]))contextEnd++;
-    if(at>=start&&at<contextEnd&&boundary(text[start-1])&&boundary(text[contextEnd]))
-     matches.push({path,end,line,byteColumn,start});
+    const contextEnd=afterPunctuation(end);
+    if(at>=start&&at<contextEnd&&boundary(text[start-1])&&boundary(text[contextEnd])){
+     const close=QUOTE_CLOSE.get(text[start-1]);
+     const quoted=close!==undefined&&text[end]===close&&boundary(text[start-2])&&
+      boundary(text[afterPunctuation(end+1)]);
+     matches.push({path,end,line,byteColumn,start,quoted});
+    }
 
    }
   }
@@ -111,7 +124,11 @@ export function selectedReferenceAtCell(frame,row,column,paths){
  // Literal authorized names may themselves include punctuation. Reject
  // competing interpretations even when clicking their punctuation, rather
  // than choosing the shorter prose interpretation or longest filename.
- const candidates=matches.filter(m=>m.line===null||!matches.some(exact=>exact.line===null&&exact.start===m.start&&exact.end===m.end));
+ // A complete quote delimits a path with spaces, even if an authorized
+ // suffix also looks like a bare path at the same cell.
+ const quoted=matches.filter(match=>match.quoted);
+ const scoped=quoted.length?quoted:matches;
+ const candidates=scoped.filter(m=>m.line===null||!scoped.some(exact=>exact.line===null&&exact.start===m.start&&exact.end===m.end));
  const match=candidates.find(m=>at<m.end);
  return match&&new Set(candidates.map(m=>m.path)).size===1?{path:match.path,line:match.line,column:match.byteColumn}:null;
 }

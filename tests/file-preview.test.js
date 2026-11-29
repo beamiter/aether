@@ -54,6 +54,27 @@ test('Vim receives a location only when it belongs to the chosen snapshot path',
  assert.deepEqual(selectedReferenceAtCell(visible,0,7,['a.md','a.md:12:3']),{path:'a.md:12:3',line:null,column:null});
  assert.equal(selectedReferenceAtCell(frame('a.md:0'),0,1,['a.md']),null);
 });
+test('complete quotation selects the bounded path over an authorized bare suffix',()=>{
+ for(const [open,close] of [['`','`'],["'","'"],['"','"'],['“','”'],['‘','’'],['「','」'],['『','』'],['《','》']]){
+  const path='中文目录/编号 记录.md',bare='记录.md';
+  const text=`open ${open}./${path}:3:4${close}, done`;
+  const paths=[bare,path];
+  const reference=selectedReferenceAtCell(frame(text),0,text.indexOf(bare),paths);
+  assert.deepEqual(reference,{path,line:3,column:4},text);
+  assert.equal(selectedPathAtCell(frame(text),0,text.indexOf(close,text.indexOf(bare)),paths),null,text);
+ }
+ const path='prefix sibling.md:2:5';
+ const visible=frame('`'+path+'`');
+ assert.deepEqual(selectedReferenceAtCell(visible,0,12,['sibling.md','prefix sibling.md',path]),{path,line:null,column:null});
+});
+test('bare, incomplete, or competing quotations keep ambiguous overlaps closed',()=>{
+ const paths=['prefix sibling.md','sibling.md'];
+ for(const text of ['prefix sibling.md:2:5','`prefix sibling.md:2:5"','remote/`prefix sibling.md:2:5`','`prefix sibling.md:2:5`.backup']){
+  assert.equal(selectedPathAtCell(frame(text),0,text.indexOf('sibling'),paths),null,text);
+ }
+ const nested='“prefix `sibling.md` tail.md”';
+ assert.equal(selectedPathAtCell(frame(nested),0,nested.indexOf('sibling'),['prefix `sibling.md` tail.md','sibling.md']),null);
+});
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){
