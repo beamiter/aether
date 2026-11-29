@@ -5,9 +5,9 @@ edition = "2021"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 [dependencies]
-jterm_core = { git = "https://github.com/beamiter/jterm_core", rev = "a30c9754bac7719eafefe3e74ab062d5d0dbc244" }
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "a30c9754bac7719eafefe3e74ab062d5d0dbc244" }
-jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "a30c9754bac7719eafefe3e74ab062d5d0dbc244" }
+jterm_core = { git = "https://github.com/beamiter/jterm_core", rev = "a4c23c1e8bb7965f606214ed2d6e8895fcdb1365" }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "a4c23c1e8bb7965f606214ed2d6e8895fcdb1365" }
+jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "a4c23c1e8bb7965f606214ed2d6e8895fcdb1365" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

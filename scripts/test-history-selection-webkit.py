@@ -15,7 +15,11 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 NATIVE = runpy.run_path(str(HERE / 'test-two-local-webkit.py'))
-ROWS = [f'aether-archive-{number:04} 中' for number in range(152, 155)]
+ROWS = [
+    'aether-archive-0152 中',
+    'aether-archive-0153 OK',
+    'aether-archive-0154 中',
+]
 EXPECTED = '\n'.join(ROWS)
 POISON = b'aether-unrelated-clipboard-before-copy'
 
@@ -40,10 +44,15 @@ try:
     tty.setraw(0)
     os.write(1, b'\x1b[3J\x1b[2J\x1b[H')
     for number in range(278):
-        line = f'aether-archive-{number:04} 中'
+        line = f'aether-archive-{number:04}'
+        if number in (152, 154):
+            line += ' 中'
+        else:
+            line += ' OK' if number == 153 else ' artifact cache contents ready'
         if number % 23 == 0:
             line += ' ' + 'wrap-geometry-' * 9
-        os.write(1, (line + '\r\n').encode())
+        # Copy and reflow cross both styled ASCII and wide Unicode archive rows.
+        os.write(1, ('\x1b[32m' + line + '\x1b[0m\r\n').encode())
     publish(0)
     bound = time.monotonic() + 85
     while not (root / 'start-live').exists():
