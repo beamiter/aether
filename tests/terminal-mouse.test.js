@@ -5,6 +5,7 @@ import {installTerminalMouse} from '../web/terminal-mouse.js';
 function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) {
   const listeners = new Map(), sent = [], globals = new Map();
   let bounds = {left:10, top:20, width:120, height:160};
+  let rectReads = 0;
   let frame = {epoch:1, layout:7, revision:11, mouse:{tracking, generation:8}, cols:6, rows:Array(8),
     session:'pty-demo'};
   let capture = null, epoch = 1, focused = 0, available = true, releaseAllowed = retainRelease;
@@ -12,7 +13,7 @@ function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) 
   frame.attachment = attachment;
   const canvas = {
     addEventListener(type, listener, options) {listeners.set(type, {listener, options});},
-    getBoundingClientRect() {return bounds;},
+    getBoundingClientRect() {rectReads++;return bounds;},
     setPointerCapture(id) {capture = id;},
     hasPointerCapture(id) {return capture === id;},
     releasePointerCapture() {capture = null;},
@@ -30,7 +31,7 @@ function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) 
   return {
     setBounds(next) {bounds = {...bounds, ...next}; input.frameChanged();},
     global(type, event={}) {globals.get(type)?.(event);},
-    sent, focused:() => focused, capture:() => capture,
+    sent, focused:() => focused, capture:() => capture, rectReads:() => rectReads,
     setFrame(next) {frame = {...frame, ...next}; input.frameChanged();},
     setEpoch(next) {epoch = next; input.frameChanged();},
     setAvailable(next) {available = next; input.frameChanged();},
@@ -336,4 +337,32 @@ test('new owner coalesced motion survives repaint behind a retired accepted flig
  assert.equal(h.sent.length,2);
  assert.deepEqual([h.sent[1].kind,h.sent[1].layout,h.sent[1].revision],['motion','8','12']);
  h.event('pointermove',{clientX:70});await settleWheel();assert.equal(h.sent.length,2);
+});
+
+
+test('ignored hover avoids geometry reads while any-motion and captured button positions remain live',async()=>{
+ for(const tracking of ['drag','button','press_only','off','alternate_scroll']){
+  const h=harness(tracking),before=h.rectReads();
+  for(let index=0;index<1000;index++)h.event('pointermove',{clientX:20+index%100});
+  assert.equal(h.rectReads(),before,tracking+' hover must not measure the canvas');
+  assert.deepEqual(h.sent,[]);
+ }
+ const any=harness('any');
+ any.event('pointermove');
+ assert.equal(any.rectReads(),1);
+ assert.equal(any.sent[0].kind,'motion');
+ await new Promise(setImmediate);
+ any.setFrame({mouse:{tracking:'drag',generation:9}});
+ const reads=any.rectReads();
+ any.event('pointermove',{clientX:70});
+ assert.equal(any.rectReads(),reads,'mode retirement takes effect before another hover read');
+ const button=harness('button');
+ button.event('pointerdown');
+ const held=button.rectReads();
+ button.event('pointermove',{clientX:100,clientY:100,buttons:1});
+ assert.equal(button.rectReads(),held+1,'held button mode still updates its fallback release position');
+ assert.deepEqual(button.sent.map(report=>report.kind),['press']);
+ button.global('blur');
+ assert.equal(button.sent.at(-1).kind,'release');
+ assert.deepEqual([button.sent.at(-1).row,button.sent.at(-1).col],[4,4]);
 });

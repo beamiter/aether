@@ -177,6 +177,9 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
     const frame = pointerOwner();
     if (!frame || (drag && (!sameOwner(drag.frame, frame) || drag.pointerId !== event.pointerId))) return;
     if (!drag && (event.buttons || localOverride(event))) return;
+    // Unheld motion is reportable only in any-motion mode. Captured drags
+    // still map positions even in button mode for a later release fallback.
+    if (!drag && frame.mouse.tracking !== 'any') return;
     const point = pointAt(canvas.getBoundingClientRect(), frame, event, Boolean(drag));
     if (!point) return;
     if (drag) drag.point = point;
