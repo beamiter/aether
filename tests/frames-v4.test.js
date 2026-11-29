@@ -627,3 +627,39 @@ test('dense adjacent plain spaces reuse frozen cells without crossing paint or g
   const invalid=Buffer.from(bytes);invalid[10*9+7]=0;
   assert.throws(()=>accept(null,{...metadata,rows:[{...row,cell_bytes:invalid.toString('base64')}]}),/wide span/);
 });
+
+
+test('history text budgets preserve ASCII, block-boundary pairs and exact UTF8 limits',()=>{
+ const make=(height,glyphAt)=>{
+  let text='';
+  const rows=Array.from({length:height},(_,row)=>{
+   const text_offsets=[text.length],runs=[];
+   for(let column=0;column<256;column++){
+    const glyph=glyphAt(row,column);
+    text+=glyph;text_offsets.push(text.length);runs.push([0,glyph,1]);
+   }
+   if(row+1<height)text+='\n';
+   return {source:{row:String(row+1),column:0},text_offsets,
+    paint:{wrapped:false,columns:256,styles:[{foreground:'#abcdef',background:'#123456',style:0}],runs}};
+  });
+  return {version:CHANNEL_RENDITION_VERSION,owner:archiveOwner,revision:'19',cols:256,
+   offset:0,total_rows:height,text,rows};
+ };
+ const admit=value=>acceptHistoryProjection(JSON.stringify(value),archiveOwner);
+ const ascii=make(40,()=> 'A');
+ assert.equal(admit(ascii).text,ascii.text);
+ const mixed=make(40,(row,column)=>row===31&&column===224?'𐐀':row===32&&column===0?'e\u0301':'A');
+ assert.equal(mixed.text.codePointAt(8191),0x10400,'the surrogate pair crosses an8192-unit block');
+ const accepted=admit(mixed);
+ assert.equal(accepted.text,mixed.text);
+ assert.deepEqual(accepted.offsets[31],mixed.rows[31].text_offsets);
+ for(const invalid of ['\ud800','\udfff','\x01']){
+  assert.throws(()=>admit({...mixed,text:mixed.text.slice(0,8191)+invalid+mixed.text.slice(8193)}),/bounds/);
+ }
+ const exact=make(128,(row,column)=>row===0&&column===0?'a\u0301\u0301':'é\u0301');
+ assert.equal(Buffer.byteLength(exact.text),131200);
+ assert.equal(admit(exact).text,exact.text);
+ const over=make(128,(row,column)=>row===0&&column<2?'a\u0301\u0301':'é\u0301');
+ assert.equal(Buffer.byteLength(over.text),131201);
+ assert.throws(()=>admit(over),/bounds/);
+});

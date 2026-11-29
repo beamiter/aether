@@ -391,6 +391,7 @@ function validatePackedRow(row, cols, links, referenced, supportsImages, extende
     return {foreground,background,style:decodedStyle(style,extended),underline,underline_color,hyperlink_id};
   });
   const cells = [], blanks = [], usedStyles = new Set(), rowLinks = new Set();
+  let asciiGlyphs;
   let textBytes = 0, lead = false;
   const append = (text, width, paint) => {
     if (cells.length >= cols) throw new Error('packed Channel row width');
@@ -415,9 +416,18 @@ function validatePackedRow(row, cols, links, referenced, supportsImages, extende
       // The bytes and UTF-16 counts can only match for an ASCII run.
       if (cells.length+text.length > cols) throw new Error('packed Channel row width');
       if (lead) throw new Error('invalid Channel wide span');
+      const reuseGlyphs = text.length >= 32;
+      let cache;
       for (let i=0; i<text.length; i++) {
         const glyph = text[i];
-        cells.push(glyph === ' ' ? (blanks[index] ??= packedCell(glyph,1,paint)) : packedCell(glyph,1,paint));
+        if (glyph === ' ') cells.push(blanks[index] ??= packedCell(glyph,1,paint));
+        else if (reuseGlyphs) {
+          // Long scalar runs often repeat a small alphabet. Keep reuse local
+          // to this row and exact admitted style; short/Unicode cells stay cheap.
+          cache ??= (asciiGlyphs ??= [])[index] ??= [];
+          const code = text.charCodeAt(i) - 33;
+          cells.push(cache[code] ??= packedCell(glyph,1,paint));
+        } else cells.push(packedCell(glyph,1,paint));
       }
     } else for (const scalar of text) append(scalar,1,paint);
     usedStyles.add(index);
@@ -600,12 +610,14 @@ export function acceptHistoryProjection(encoded, owner, search = false, expected
   const blank = default_background === undefined || default_background === historyBlank.background
     ? historyBlank : Object.freeze({...historyBlank,background:default_background});
   channelCounter(revision);
+  // Each UTF-16 unit contributes at most three UTF-8 bytes.
   if (!Number.isInteger(cols) || cols < 1 || cols > 256 ||
       !Number.isInteger(offset) || offset < 0 || !Number.isInteger(total_rows) ||
       total_rows < offset || total_rows > MAX_PROJECTED_HISTORY_ROWS ||
       !Array.isArray(view.rows) || view.rows.length > 128 || view.rows.length + offset > total_rows ||
       (total_rows > 0 && view.rows.length === 0) ||
-      typeof text !== 'string' || text.length > maxHistoryTextBytes || utf8Bytes(text) > maxHistoryTextBytes ||
+      typeof text !== 'string' || text.length > maxHistoryTextBytes ||
+      (text.length * 3 > maxHistoryTextBytes && encodedUtf8Bytes(text) > maxHistoryTextBytes) ||
       /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(text))
     throw new Error('invalid history projection bounds');
   const {images: newImages, encodedBytes} = validatedImages(view.images,true,null,null);

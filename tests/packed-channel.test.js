@@ -156,3 +156,30 @@ test('packed history keeps UTF-16 offsets, wrap, and short-row padding',()=>{
     acceptHistoryProjection(JSON.stringify(legacy),owner));
   assert.throws(()=>acceptHistoryProjection(JSON.stringify(legacy),owner,false,CHANNEL_PACKED_VERSION),/foreign/);
 });
+
+
+test('long packed ASCII runs reuse frozen glyphs only in the same row and style',()=>{
+ const text='AB '.repeat(12);
+ const rows=[{wrapped:false,columns:116,styles:[style,{...style,background:'#334455',hyperlink_id:23}],
+  runs:[[0,text],[1,text],[0,text],[0,'AA'],[0,'A',1],[0,'éé'],[0,' \u0301',1],[0,'界',2],[0,' ',0]]}];
+ const raw={...snapshot,cols:116,rows,images:[],hyperlinks:[linked]};
+ const frame=accept(null,raw),cells=frame.rows[0];
+ assert.equal(cells[0],cells[3]);
+ assert.equal(cells[0],cells[72],'later long runs of the same style reuse the row cache');
+ assert.equal(cells[36],cells[39]);
+ assert.notEqual(cells[0],cells[36],'different admitted styles never alias');
+ assert.equal(cells[36].hyperlink_id,23);
+ assert.equal(cells[36].background,'#334455');
+ assert.equal(cells[2],cells[5],'existing per-style space reuse remains');
+ assert.notEqual(cells[108],cells[109],'short runs retain ordinary scalar handling');
+ assert.notEqual(cells[108],cells[0]);
+ assert.notEqual(cells[110],cells[0],'explicit cell handling remains unchanged');
+ assert.notEqual(cells[111],cells[112],'Unicode scalar runs do not enter the ASCII cache');
+ assert.equal(cells[113].text,' \u0301');
+ assert.equal(cells[114].width,2);assert.equal(cells[115].width,0);
+ assert.ok(cells.every(Object.isFrozen));
+ assert.throws(()=>{cells[0].text='Z';},TypeError);
+ assert.equal(cells[3].text,'A');
+ assert.notEqual(accept(null,raw).rows[0][0],cells[0],'reuse never escapes a row admission');
+ assert.throws(()=>accept(null,{...raw,rows:[{...rows[0],runs:[[0,text+'\x1b'],...rows[0].runs.slice(1)]}]}),/packed Channel run/);
+});
