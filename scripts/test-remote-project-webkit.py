@@ -122,7 +122,7 @@ def exercise_files(driver, owned, *, wayland_env=None):
     driver.click("#preview-close")
     exercise_local_raster_size(driver, owned)
     exercise_local_source_find(driver, owned, wayland_env=wayland_env)
-    exercise_local_markdown_reading(driver, owned)
+    exercise_local_markdown_reading(driver, owned, wayland_env=wayland_env)
     print(json.dumps({"ssh_files_native": ["local/remote source isolation", "versioned preview and download",
           "mkdir", "binary upload and download", "existing file preserved", "close"]}), flush=True)
 
@@ -315,21 +315,7 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
     """)
     input_path = "wayland-seat" if wayland_env is not None else "webdriver"
     try:
-        if wayland_env is not None:
-            # Feed the private compositor's seat on Wayland. WebDriver's key
-            # actions previously left the source focused on this backend.
-            subprocess.run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"],
-                           env=wayland_env, check=True, timeout=7)
-        else:
-            ctrl = "\ue009"
-            try:
-                driver.command("POST", "/actions", {"actions": [{
-                    "type": "key", "id": "source-find-shortcut",
-                    "actions": [{"type": "keyDown", "value": ctrl}, {"type": "keyDown", "value": "f"},
-                                {"type": "keyUp", "value": "f"}, {"type": "keyUp", "value": ctrl}],
-                }]})
-            finally:
-                driver.command("DELETE", "/actions")
+        press_preview_find(driver, wayland_env, "source-find-shortcut")
         wait(lambda: view()["focused"] == "preview-source-query", "source Ctrl+F did not focus Find")
         keys = driver.execute("return window.aetherSourceFindShortcut")
         assert any(key["source"] and key["trusted"] and key["ctrl"] and key["f"] and not key["composing"]
@@ -349,7 +335,25 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
                       "outer_scroll_unchanged": True, "escape_closed": True}), flush=True)
 
 
-def exercise_local_markdown_reading(driver, owned):
+def press_preview_find(driver, wayland_env, key_id):
+    if wayland_env is not None:
+        # Feed the private compositor's seat on Wayland. WebDriver's key
+        # actions previously left the source focused on this backend.
+        subprocess.run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"],
+                       env=wayland_env, check=True, timeout=7)
+    else:
+        ctrl = "\ue009"
+        try:
+            driver.command("POST", "/actions", {"actions": [{
+                "type": "key", "id": key_id,
+                "actions": [{"type": "keyDown", "value": ctrl}, {"type": "keyDown", "value": "f"},
+                            {"type": "keyUp", "value": "f"}, {"type": "keyUp", "value": ctrl}],
+            }]})
+        finally:
+            driver.command("DELETE", "/actions")
+
+
+def exercise_local_markdown_reading(driver, owned, *, wayland_env=None):
     path = owned / "reading.md"
     heading = "Aether Markdown 中文"
     image = '<img src="https://example.invalid/never-load">'
@@ -368,7 +372,8 @@ def exercise_local_markdown_reading(driver, owned):
                     list: pane.querySelector('li')?.textContent,
                     interactive: pane.querySelectorAll('a, img, iframe, script, style').length,
                     button: get('preview-markdown-toggle').getAttribute('aria-pressed'),
-                    find: !get('preview-source-tools').hidden};
+                    find: !get('preview-source-tools').hidden,
+                    focused: document.activeElement?.id, outer: window.scrollY};
         """)
 
     wait(lambda: view()["text"] == source, "Markdown source snapshot did not open")
@@ -384,9 +389,31 @@ def exercise_local_markdown_reading(driver, owned):
                     "Markdown source view did not return")
     assert restored["text"] == source and restored["find"] and not restored["formatted"]
     assert restored["button"] == "false"
-    driver.click("#preview-close")
     print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.MARKDOWN_READING",
                       "source_restored": True, "no_active_markup": True}), flush=True)
+
+    driver.click("#preview-markdown-toggle")
+    wait(lambda: (current := view())["formatted"] and current["focused"] == "preview-markdown-toggle",
+         "Markdown reading did not retain preview focus")
+    outer = view()["outer"]
+    driver.execute("""
+        window.aetherMarkdownFindKey = false;
+        document.querySelector('#file-preview').addEventListener('keydown', event => {
+            if (event.target.id === 'preview-markdown-toggle' && event.isTrusted && event.ctrlKey &&
+                event.key.toLowerCase() === 'f' && !event.isComposing)
+                window.aetherMarkdownFindKey = true;
+        }, true);
+    """)
+    press_preview_find(driver, wayland_env, "markdown-find-shortcut")
+    found = wait(lambda: (current := view())["focused"] == "preview-source-query" and current,
+                 "Markdown Ctrl+F did not focus source Find")
+    assert found["find"] and found["textVisible"] and not found["formatted"]
+    assert found["text"] == source and found["outer"] == outer
+    assert driver.execute("return window.aetherMarkdownFindKey")
+    driver.click("#preview-close")
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.MARKDOWN_FIND_SHORTCUT",
+                      "trusted_ctrl_f": True, "query_focused": True,
+                      "outer_scroll_unchanged": True}), flush=True)
 
 
 def exercise_workspace(driver, binary, host_id, store):

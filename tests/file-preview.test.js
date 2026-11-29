@@ -58,7 +58,7 @@ import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){
  const elements=new Map();let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1};
- const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
+ const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster','#preview-markdown-toggle','#preview-source-query'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
  const doc={querySelector:el,createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
  const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
@@ -494,6 +494,35 @@ test('Markdown preview is explicit and inert, and returning preserves the source
  assert.deepEqual(reading.children,[]);
  h.api.dismiss();
  assert.equal(toggle.hidden,true);
+});
+
+test('Ctrl+F switches Markdown reading to source and selects the existing Find query',async()=>{
+ const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),query=h.el('#preview-source-query');
+ const toggle=h.el('#preview-markdown-toggle'),reading=h.el('#preview-markdown');
+ toggle.setAttribute=(name,value)=>{toggle[name]=value;};
+ const source='# Heading\n\nWord shown in Markdown';
+ h.el('#preview-single').files=[{name:'readme.md',size:bytes(source).byteLength,arrayBuffer:async()=>bytes(source)}];
+ h.el('#preview-single').handlers.change();
+ h.el('#preview-files').value='readme.md';
+ await h.el('#preview-show').handlers.click();
+ query.value='Word';query.handlers.input();
+ h.el('#preview-source-next').handlers.click();
+ toggle.handlers.click();toggle.focus();
+ let consumed=0,selected=0;
+ query.select=()=>{selected++;};
+ const chord={key:'f',ctrlKey:true,preventDefault(){consumed++;},stopPropagation(){}};
+ panel.handlers.keydown({...chord,isComposing:true});
+ panel.handlers.keydown({...chord,repeat:true});
+ assert.equal(reading.hidden,false);
+ assert.deepEqual([consumed,selected],[1,0]);
+ panel.handlers.keydown(chord);
+ assert.deepEqual([consumed,selected],[2,1]);
+ assert.equal(reading.hidden,true);
+ assert.equal(h.el('#preview-source-tools').hidden,false);
+ assert.equal(query.focused,true);
+ assert.equal(query.value,'Word');
+ assert.equal(body.children[1].textContent,'Word');
+ assert.equal(h.el('#preview-source-find-status').textContent,'Match 1 of 1');
 });
 
 test('Markdown formatting uses a bounded fixed element vocabulary and loses no tail text',()=>{

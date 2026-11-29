@@ -31,9 +31,9 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const markdownToggle = document.querySelector('#preview-markdown-toggle');
  const markdownView = document.querySelector('#preview-markdown');
  let markdown = false, formatted = false, sourceScroll = 0;
- markdownToggle?.addEventListener('click', () => {
-  if (!source || !markdown || !markdownView) return;
-  formatted = !formatted;
+ function setMarkdownFormat(enabled) {
+  if (!source || !markdown || !markdownView || formatted === enabled) return;
+  formatted = enabled;
   if (formatted) {
    sourceScroll = panel.scrollTop;
    renderMarkdownPreview(document, markdownView, source.text);
@@ -42,6 +42,12 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   markdownView.hidden = !formatted;
   tools.hidden = body.hidden = formatted;
   panel.scrollTop = formatted ? 0 : sourceScroll;
+ }
+ markdownToggle?.addEventListener('click', () => {
+  setMarkdownFormat(!formatted);
+  // Some WebKit configurations do not focus buttons on pointer activation.
+  // Keep sidebar keyboard shortcuts available after changing the mode.
+  if (markdown && !panel.hidden) markdownToggle.focus({preventScroll:true});
  });
  let source = null, hits = [], activeMatch = -1, truncated = false, referenceLine = null;
 
@@ -183,9 +189,10 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  });
  panel.addEventListener('keydown',event=>{
   if(panel.hidden||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.shiftKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
-  if(event.ctrlKey&&event.key?.toLowerCase()==='f'&&source&&query&&!tools?.hidden){
+  if(event.ctrlKey&&event.key?.toLowerCase()==='f'&&source&&query&&(formatted||!tools?.hidden)){
    event.preventDefault();event.stopPropagation();
    if(!event.repeat){
+    if(formatted)setMarkdownFormat(false);
     panel.scrollTop=0;
     query.focus({preventScroll:true});query.select();
    }
