@@ -1,4 +1,5 @@
 import {CELL_HEIGHT, CELL_WIDTH} from './frames.js';
+import {admittedRows,rowCell} from './channel-rows.js';
 
 function sameSurface(a, b) {
   return a?.session === b.session && a.epoch === b.epoch &&
@@ -17,29 +18,35 @@ function cellAt(frame, canvas, event, clamp) {
     col = Math.max(0, Math.min(frame.cols - 1, col));
     row = Math.max(0, Math.min(frame.rows.length - 1, row));
   }
-  const cell = frame.rows[row]?.[col];
+  const cells = admittedRows(frame.rows)[row];
+  const cell = cells && rowCell(cells,col);
   if (!cell) return null;
   return row * frame.cols + col - Number(cell.width === 0);
 }
 
-function selectionRows(frame, range) {
+function selectionRows(frame, range, rows = admittedRows(frame.rows)) {
   const first = Math.min(range.anchor, range.active);
   const last = Math.max(range.anchor, range.active);
   const top = Math.floor(first / frame.cols);
   const bottom = Math.floor(last / frame.cols);
   const left = first % frame.cols;
   const lastCol = last % frame.cols;
-  const right = lastCol + frame.rows[bottom][lastCol].width;
+  const right = lastCol + rowCell(rows[bottom],lastCol).width;
   return {top, bottom, left, right};
 }
 
 function selectedText(frame, range, joinWrappedRows) {
-  const {top, bottom, left, right} = selectionRows(frame, range);
+  const rows = admittedRows(frame.rows);
+  const {top, bottom, left, right} = selectionRows(frame, range, rows);
   let text = '';
   for (let row = top; row <= bottom; row++) {
-    if (row > top && !(joinWrappedRows && (frame.row_wrapped?.[row - 1] ?? frame.rows[row - 1].wrapped))) text += '\n';
-    const cells = frame.rows[row].slice(row === top ? left : 0, row === bottom ? right : frame.cols);
-    for (const cell of cells) {
+    if (row > top && !(joinWrappedRows && (frame.row_wrapped?.[row - 1] ?? rows[row - 1].wrapped))) text += '\n';
+    const cells = rows[row], first = row === top ? left : 0;
+    // Match slice's end clipping without copying row references or creating
+    // the public array view of a native dense row.
+    const end = Math.min(row === bottom ? right : frame.cols,cells.length);
+    for (let column = first; column < end; column++) {
+      const cell = rowCell(cells,column);
       if (cell.width !== 0) text += cell.text;
     }
   }

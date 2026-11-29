@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {acceptFull, acceptUpdate} from '../web/frames.js';
 import {installTerminalSelection} from '../web/terminal-selection.js';
+import {acceptChannelFrame} from '../web/frames-v4.js';
+import {admittedRows,DenseChannelRow} from '../web/channel-rows.js';
+import {packedRow} from './fixtures/packed-channel.js';
 
 const point = (row, col, extra = {}) => ({
   isPrimary: true,
@@ -28,7 +31,7 @@ const frame = (revision, overrides = {}) => ({
   ...overrides,
 });
 
-function harness() {
+function harness(bounds={left:0,top:0,width:40,height:60}) {
   const handlers = new Map(), frames = [], availability = [];
   let pointer = null, created = 0, styleWrites = 0, replacements = 0;
   const canvas = {
@@ -36,7 +39,7 @@ function harness() {
     setPointerCapture(id) {pointer = id;},
     hasPointerCapture(id) {return pointer === id;},
     releasePointerCapture() {pointer = null;},
-    getBoundingClientRect() {return {left:0, top:0, width:40, height:60};},
+    getBoundingClientRect() {return bounds;},
   };
   const overlay = {replaceChildren(...rectangles) {replacements++;this.rectangles = rectangles;}};
   const selection = installTerminalSelection({
@@ -232,4 +235,56 @@ test('a changed glyph paint width rebuilds selection geometry without changing c
  h.event('pointerdown',point(0,1));h.event('pointerup',point(0,2));
  assert.notEqual(h.overlay.rectangles[0],held);assert.equal(h.overlay.rectangles[0].style.width,'24px');
  h.selection.present(null);assert.deepEqual(h.overlay.rectangles,[],'missing visible output clears a current range');
+});
+
+
+test('typed packed and dense selection validates body updates without row slices or dense array views',()=>{
+ const cell=text=>({text,width:1,style:0,foreground:'#ffffff',background:'#112233'});
+ const logical=Array.from({length:24},(_,index)=>({wrapped:index===0,
+  cells:Array.from({length:80},()=>cell(String.fromCharCode(65+index)))}));
+ logical[0].cells[1]={...cell('界'),width:2};logical[0].cells[2]={...cell(' '),width:0};
+ logical[0].cells[3]=cell('e\u0301');
+ const owner={session:'typed-selection',epoch:1};
+ const at=(row,column)=>point(row,column,{clientX:column*12+1,clientY:row*24+1});
+ const expected=logical.slice(0,11).map((row,index)=>(index>1?'\n':'')+
+  row.cells.filter(cell=>cell.width!==0).map(cell=>cell.text).join('')).join('');
+ for(const version of [8,9]){
+  const encode=row=>version===8?packedRow(row):{wrapped:row.wrapped,columns:80,
+   text:row.cells.map(cell=>cell.text).join(''),cell_bytes:Buffer.from(row.cells.flatMap(cell=>[
+    255,255,255,17,34,51,0,cell.width,cell.text.length])).toString('base64')};
+  const stamp={version,session:owner.session,epoch:'1',resource_generation:'1',revision:'1',layout:'1',
+   screen:'primary',cursor_row:23,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+  const admit=(previous,data)=>acceptChannelFrame(previous,JSON.stringify(data),owner);
+  let current=admit(null,{kind:'snapshot',stamp,cols:80,rows:logical.map(encode)});
+  const selectedRows=new WeakSet(admittedRows(current.rows).slice(0,11));
+  const slice=Array.prototype.slice,denseSlice=DenseChannelRow.prototype.slice;
+  let rowSlices=0,denseSlices=0;
+  Array.prototype.slice=function(...args){if(selectedRows.has(this))rowSlices++;return slice.apply(this,args);};
+  DenseChannelRow.prototype.slice=function(...args){denseSlices++;return denseSlice.apply(this,args);};
+  try{
+   const h=harness({left:0,top:0,width:960,height:576});h.selection.present(current);
+   h.event('pointerdown',at(0,0));h.event('pointerup',at(10,79));
+   assert.equal(h.selection.snapshot().text,expected);
+   for(let revision=2;revision<=101;revision++){
+    const body={...logical[23],cells:logical[23].cells.map((cell,index)=>index?cell:{...cell,text:String(revision%10)})};
+    current=admit(current,{kind:'delta',stamp:{...stamp,revision:String(revision)},base_revision:String(revision-1),
+     rows:[{index:23,row:encode(body)}]});
+    h.selection.present(current);
+   }
+   assert.equal(h.selection.snapshot().text,expected);assert.equal(h.frames.length,101);
+   assert.equal(rowSlices,0,'selected immutable packed arrays are never sliced');
+   assert.equal(denseSlices,0,'native rows never materialize public array views');
+   const changed={...logical[0],cells:logical[0].cells.map((cell,index)=>index?cell:{...cell,text:'Z'})};
+   current=admit(current,{kind:'delta',stamp:{...stamp,revision:'102'},base_revision:'101',rows:[{index:0,row:encode(changed)}]});
+   h.selection.present(current);assert.deepEqual(h.overlay.rectangles,[],'selected source checks still clear changed text');
+   assert.equal(h.selection.snapshot().text,expected);
+  }finally{Array.prototype.slice=slice;DenseChannelRow.prototype.slice=denseSlice;}
+ }
+});
+
+test('indexed fallback copy still clips short middle rows and preserves hard line boundaries',()=>{
+ const h=harness();
+ h.selection.present(frame(1,{row_wrapped:[false,false,false],rows:[cells('ABCD'),cells('EF'),cells('GHIJ')]}));
+ h.event('pointerdown',point(0,0));h.event('pointerup',point(2,3));
+ assert.equal(h.selection.snapshot().text,'ABCD\nEF\nGHIJ');
 });
