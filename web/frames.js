@@ -156,7 +156,7 @@ function paintUnderline(g, cell, x, y, width) {
   }
 }
 
-function paintCellInk(g, cell, x, y) {
+function paintCellInk(g, cell, x, y, baseFontReady = false) {
   if (cell.width === 0 || (cell.style & CELL_CONCEALED)) return;
   const space = cell.text === ' ';
   if (space && !(cell.style & CELL_DECORATIONS) && !cell.underline && !cell.hyperlink_id) return;
@@ -167,7 +167,9 @@ function paintCellInk(g, cell, x, y) {
     g.globalAlpha = cell.style & 16 ? 0.5 : 1;
     g.fillStyle = cssColor(cell.foreground);
     if (!space) {
-      g.font = `${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}18px monospace`;
+      if (!baseFontReady || (cell.style & 3)) {
+        g.font = `${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}18px monospace`;
+      }
       g.fillText(cell.text,x,y+CELL_TEXT_TOP);
     }
     if (cell.style & CELL_OVERLINE) g.fillRect(x,y+1,width,1);
@@ -601,6 +603,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     g.drawImage(canvas,0,move.from*rowPixels,width,move.count*rowPixels,
       0,move.to*rowPixels,width,move.count*rowPixels);
   }
+  // Main fallback ink can retain this font; atlas/mask setup writes only
+  // its own offscreen contexts, and each styled glyph restores this state.
   g.font = '18px monospace'; g.textBaseline = 'top';
   // Integer backing pixels allow a pixel-for-pixel copy of an opaque tile.
   const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale) : null;
@@ -641,7 +645,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
         const top = Math.floor(pos / columns) * height;
         g.drawImage(source,left,top,width*span,height,x*cw,y*ch,cw*span,ch);
       } else if (!rasterized || !canRasterizeInk(row[x])) {
-        paintCellInk(g,row[x],x*cw,y*ch);
+        paintCellInk(g,row[x],x*cw,y*ch,true);
       }
     }
   }

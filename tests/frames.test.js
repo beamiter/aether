@@ -729,3 +729,32 @@ test('owned aligned multi-span opaque paint skips clears with identical pixels a
  const failed=owned.clears();paint(owned.canvas,next,1,undefined,options);
  assert.ok(owned.clears()>failed,'failed paint requires full recovery clear');
 });
+
+
+test('main normal glyphs retain the initialized font while styled ink restores it',()=>{
+ const writes=[],ink=[],stack=[];let font='10px sans-serif';
+ const g={globalAlpha:1,setTransform(){},clearRect(){},beginPath(){},rect(){},clip(){},fillRect(){},
+  get font(){return font;},set font(value){font=value;writes.push(value);},
+  save(){stack.push({font,alpha:this.globalAlpha});},
+  restore(){const saved=stack.pop();font=saved.font;this.globalAlpha=saved.alpha;},
+  fillText(text){ink.push([text,font,this.globalAlpha]);}};
+ const canvas={style:{},getContext:()=>g};
+ const raw=smallPaintFrame({cols:8,rows:1,cursor_visible:false});
+ const normal=raw.rows[0][0];
+ const row=[{...normal,text:'A'},{...normal,text:'B',style:1},{...normal,text:'C'},
+  {...normal,text:'D',style:2},{...normal,text:'E',style:16},{...normal,text:'F',style:3},
+  {...normal,text:'界',width:2},{...normal,text:' ',width:0}];
+ const initial=acceptFull(null,{...raw,rows:[row]});
+ paint(canvas,initial,1);
+ assert.deepEqual(writes,['18px monospace','bold 18px monospace','italic 18px monospace','italic bold 18px monospace']);
+ assert.deepEqual(ink,[
+  ['A','18px monospace',1],['B','bold 18px monospace',1],['C','18px monospace',1],
+  ['D','italic 18px monospace',1],['E','18px monospace',.5],['F','italic bold 18px monospace',1],
+  ['界','18px monospace',1],
+ ]);
+ assert.equal(stack.length,0);assert.equal(font,'18px monospace');
+ writes.length=ink.length=0;
+ paint(canvas,deltaFrom(initial,{rows:[{index:0,cells:row.map((cell,index)=>index===2?{...cell,text:'Z'}:cell)}]}),1);
+ assert.deepEqual(writes,['18px monospace'],'a sparse normal repaint assigns the base font only once');
+ assert.deepEqual(ink,[['Z','18px monospace',1]]);
+});
