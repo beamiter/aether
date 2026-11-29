@@ -1711,6 +1711,11 @@ function describeCursor(frame=visibleLiveFrame()){
 function hyperlinkAt(event,frame=visibleLiveFrame()){
   if(!owner||owner.session===sshSession||!supportsChannelRendition(frame?.version)||
       frame.session!==owner.session||frame.epoch!==owner.epoch)return null;
+  // Admitted tables contain only referenced links. No geometry is needed
+  // when the visible frame has none; retain the pointer for a later OSC8 delta.
+  let hasLinks=false;
+  for(const id in frame.hyperlinks){hasLinks=true;break;}
+  if(!hasLinks)return null;
   const point=terminalCellAt(frame,canvas,event.clientX,event.clientY);
   if(!point)return null;
   const cells=frame.rows[point.row];

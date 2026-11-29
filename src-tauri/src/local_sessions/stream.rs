@@ -451,8 +451,6 @@ mod tests {
         ) -> (Attachment, EncodedChannelFrame, LocalShellStatus) {
             let mut bridge = LiveBridge::local_desktop();
             bridge.enable_inline_graphics(LiveFrameFormat::Dense);
-            let epoch = bridge.open(8, 32).unwrap();
-            let owner = bridge.attachment(epoch).unwrap();
             let mut output = String::from(r"\033[2J");
             if cells {
                 output.push_str(r"\033[2;1H");
@@ -465,10 +463,17 @@ mod tests {
                 r"\033[H\033_Ga=T,i=3,f=24,s=1,v=1,c=1,r=1,C=1;{rgb}\033\\"
             )
             .unwrap();
-            let command = format!("printf '{output}'; read -r _\n");
-            bridge
-                .write_owned_raw(owner.clone(), command.into_bytes())
+            let argv = [
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"printf '%b' "$1"; IFS= read -r _"#.into(),
+                "aether-image-fixture".into(),
+                output.into(),
+            ];
+            let epoch = bridge
+                .open_prepared_editor(8, 32, &argv, &std::env::current_dir().unwrap(), &[])
                 .unwrap();
+            let owner = bridge.attachment(epoch).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 bridge.pump_attached_io(epoch).unwrap();

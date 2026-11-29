@@ -487,7 +487,8 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
   }
  },undefined,undefined,undefined,{},testChannel(),{mouseCanvas:true});
  const canvas=h.el('canvas');
- canvas.getBoundingClientRect=()=>({left:0,top:0,width:raw.cols*12,height:raw.rows.length*24});
+ let rectReads=0;
+ canvas.getBoundingClientRect=()=>{rectReads++;return {left:0,top:0,width:raw.cols*12,height:raw.rows.length*24};};
  const frame=(sequence,linked)=> {
   const payload=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision:sequence}));
   if(linked){
@@ -496,20 +497,26 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
   }
   return outgoing({owner,kind:'update',sequence:String(sequence),frame:JSON.stringify(payload),status:channelHealth(1)});
  };
- await h.click('#open');await frame(1,true);
- canvas.handlers.pointermove({clientX:2,clientY:2,ctrlKey:true});
- assert.equal(canvas.title,`Ctrl-click to open ${target}`);
- assert.equal(canvas.style.cursor,'pointer');
+ await h.click('#open');await frame(1,false);
+ const initialReads=rectReads;
+ for(let i=0;i<100;i++)canvas.handlers.pointermove({clientX:2,clientY:2,ctrlKey:true});
+ assert.equal(rectReads,initialReads,'empty admitted links avoid hover geometry');
+ assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
  await frame(2,true);
- assert.equal(canvas.title,`Ctrl-click to open ${target}`);
+ assert.equal(canvas.title,`Ctrl-click to open ${target}`,'stationary pointer discovers incoming OSC8');
  assert.equal(canvas.style.cursor,'pointer');
- await frame(3,false);
- assert.equal(canvas.title,'');
- await frame(4,true);
+ assert.ok(rectReads>initialReads);
+ await frame(3,true);
+ assert.equal(canvas.title,`Ctrl-click to open ${target}`);
+ const linkedReads=rectReads;
+ await frame(4,false);
+ assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
+ assert.equal(rectReads,linkedReads,'removal clears the hint without geometry');
+ await frame(5,true);
  assert.equal(canvas.title,`Ctrl-click to open ${target}`);
  canvas.handlers.pointerleave({});
- await frame(5,true);
- assert.equal(canvas.title,'');
+ await frame(6,true);
+ assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
  assert.equal(opened,0);
 });
 
