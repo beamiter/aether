@@ -292,7 +292,7 @@ export function installWorkspace(document,invoke){
       }
       const wasWritable=view.writable;
       view.writable=update.writable&&!view.locked;
-      if(!view.locked)status.textContent=update.status;
+      if(!view.locked&&status.textContent!==update.status)status.textContent=update.status;
       if(!update.writable){
         paste.reset();
         if(wasWritable)ime.reset();

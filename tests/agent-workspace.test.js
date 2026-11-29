@@ -348,3 +348,50 @@ test('same-title Workspace choices distinguish source profiles without revealing
   await h.act('attach');
   assert.deepEqual(h.calls.at(-1),['workspace_attach',{request:2,conversation:second,catalogGeneration:1}]);
 });
+
+
+test('idle Workspace polls retain status text and publish each changed status once',async t=>{
+  let tick;
+  const timer={};
+  t.mock.method(globalThis,'setInterval',(callback,delay)=>{
+    assert.equal(delay,50);tick=callback;return timer;
+  });
+  t.mock.method(globalThis,'clearInterval',value=>assert.equal(value,timer));
+  const owner={session:'c'.repeat(32),epoch:1,generation:1};
+  const identity={conversation:first,owner};
+  const frame={version:3,session:owner.session,epoch:1,revision:1,layout:1,cols:1,
+    rows:[[{text:'a',foreground:'#ffffff',background:'#000000',width:1,style:0}]],
+    cursor_row:0,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+  let currentStatus='Fixture ready.',polls=0;
+  const h=catalogHarness((command,args)=>{
+    if(command==='workspace_catalog')return {generation:1,rows:[row(first)],next_before:null};
+    if(command==='workspace_attach')return {identity,frame};
+    if(args.operation.operation==='poll'){
+      polls++;
+      return {kind:'polled',update:{frame:null,writable:true,status:currentStatus}};
+    }
+    return {kind:'receipt'};
+  });
+  await h.act('refresh');
+  await h.act('attach');
+  const status=h.button('status');
+  let text=status.textContent,writes=0;
+  Object.defineProperty(status,'textContent',{
+    get:()=>text,set:value=>{writes++;text=value;},configurable:true,
+  });
+  const poll=async()=>{tick();await new Promise(setImmediate);};
+  try{
+    const initialPolls=polls;
+    for(let i=0;i<8;i++)await poll();
+    assert.equal(polls,initialPolls+8);
+    assert.equal(writes,0,'identical null polls must not replace status text');
+    currentStatus='Fixture finished.';
+    await poll();
+    assert.equal(text,currentStatus);
+    assert.equal(writes,1);
+    for(let i=0;i<8;i++)await poll();
+    assert.equal(writes,1,'a new status is published only once');
+  }finally{
+    await h.act('detach');
+  }
+});
