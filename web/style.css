@@ -310,6 +310,15 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 #terminal-panes .fit-terminal {scrollbar-gutter: stable;}
 #terminal-chat-transcript {min-height: 0; overflow: auto;}
 #focus-peer-pane {align-self: flex-start; margin: 5px 8px 0;}
+/* Keep each stacked PTY at the same height when its input owner changes. */
+#terminal-panes:is([data-split="top"], [data-split="bottom"]):not([data-maximized="true"]) > :is(#active-pane, #peer-pane) {
+  padding-block-start: 2.5rem;
+}
+#terminal-panes:is([data-split="top"], [data-split="bottom"]) #focus-peer-pane {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+}
 #terminal-panes[data-triple="true"] {
   grid-template:
     minmax(0, var(--top-stack-share, 1fr)) minmax(0, var(--bottom-stack-share, 1fr)) /
