@@ -595,3 +595,35 @@ test('dense sparse paints copy damaged cells only and match full-array wide/care
   check({...disjoint,selection:[{row:0,first:0,last:2}]},1);
   check({...disjoint,revision:String(BigInt(disjoint.revision)+1n)},1);
 });
+
+
+test('dense adjacent plain spaces reuse frozen cells without crossing paint or glyph boundaries', () => {
+  const columns=14;
+  const bytes=Buffer.concat(Array.from({length:columns},()=>Buffer.from([1,2,3,4,5,6,0,1,1])));
+  bytes[2*9+3]=7;bytes[4*9+6]=1;
+  bytes[7*9+7]=2;bytes[8*9+7]=0;bytes[11*9+8]=2;
+  const glyphs=Array(columns).fill(' ');glyphs[7]='界';glyphs[11]=' \u0301';
+  const row={wrapped:false,columns,cell_bytes:bytes.toString('base64'),text:glyphs.join(''),
+    attributes:[{column:5,underline:'single'},{column:6,hyperlink_id:22}]};
+  const metadata={kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,cursor_row:0},
+    cols:columns,rows:[row],hyperlinks};
+  const frame=accept(null,metadata),cells=frame.rows[0];
+  assert.equal(cells[0],cells[1]);
+  assert.notEqual(cells[1],cells[2],'changed background remains distinct');
+  assert.notEqual(cells[0],cells[3],'reuse is adjacent and bounded to one slot');
+  for(const index of [4,5,6,8,11])assert.notEqual(cells[index],cells[3]);
+  assert.equal(cells[4].style,1);
+  assert.equal(cells[5].underline,'single');
+  assert.equal(cells[6].hyperlink_id,22);
+  assert.equal(frame.hyperlinks[22],hyperlinks[0].target);
+  assert.equal(cells[8].width,0);
+  assert.equal(cells[11].text,' \u0301');
+  assert.equal(cells[9],cells[10]);
+  assert.equal(cells[12],cells[13]);
+  assert.notEqual(cells[9],cells[12],'a cluster interrupts adjacency');
+  assert.ok(cells.every(Object.isFrozen));
+  assert.throws(()=>{cells[0].background=0;},TypeError);
+  assert.equal(cells[1].background,0x040506);
+  const invalid=Buffer.from(bytes);invalid[10*9+7]=0;
+  assert.throws(()=>accept(null,{...metadata,rows:[{...row,cell_bytes:invalid.toString('base64')}]}),/wide span/);
+});

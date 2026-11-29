@@ -314,7 +314,7 @@ function validateDenseRow(row, cols, links, referenced, supportsImages, binary, 
     styles.set(column, {underline,underline_color,hyperlink_id});
   }
   const decoded = [], rowLinks = new Set();
-  let offset = 0, textBytes = 0, lead = false;
+  let offset = 0, textBytes = 0, lead = false, blank;
   for (let column = first, start = 0; column < last; column++, start += denseCellStride) {
     // Dense colors are already RGB bytes. Keep them as integers until a
     // consumer needs CSS, and pass them directly to the raster painter.
@@ -340,7 +340,15 @@ function validateDenseRow(row, cols, links, referenced, supportsImages, binary, 
       rowLinks.add(hyperlink_id);
       referenced.add(hyperlink_id);
     }
-    decoded.push(Object.freeze({text:glyph,width,style,foreground,background,underline,underline_color,hyperlink_id}));
+    const plainBlank = glyph === ' ' && width === 1 && style === 0 &&
+      underline === undefined && underline_color === undefined && hyperlink_id === undefined;
+    if (plainBlank && blank?.foreground === foreground && blank.background === background) {
+      decoded.push(blank);
+    } else {
+      const cell = Object.freeze({text:glyph,width,style,foreground,background,underline,underline_color,hyperlink_id});
+      decoded.push(cell);
+      blank = plainBlank ? cell : undefined;
+    }
   }
   if (lead || offset !== text.length) throw new Error('invalid dense Channel row width');
   let cells = decoded;
