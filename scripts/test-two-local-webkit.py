@@ -4145,6 +4145,97 @@ def open_three_pane_fixture_shell(driver, number, backend, state):
             pass
 
 
+def exercise_three_partial_restore(driver, owned, backend, binary, survivor):
+    """A real archive lease refuses the fourth tab, with no test hooks in the app."""
+    draft = owned / "partial-restore-must-not-run"
+    driver.type("#input", f"printf replayed > {shlex.quote(str(draft))}")
+    driver.close()
+    wait_for(lambda: birth(survivor[0]) != survivor[1], "old shell survived partial-restore restart")
+    driver.open(binary)
+    pane_id = "71" * 16
+    history_root = owned / "data" / "local.jterm.frame-lab" / "completed-command-panes"
+    history_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock_path = history_root / f"{pane_id}.lock"
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        seeded = driver.execute("""
+            const storage = window.localStorage;
+            const modern = storage.getItem('aether.local-shell-layout.v5');
+            const legacy = storage.getItem('aether.local-shell-layout');
+            const layout = JSON.parse(modern ?? 'null')?.layout;
+            if (layout?.version !== 5 || layout.tabs.length !== 3 ||
+                !layout.tabs.every(tab => tab.shell === 'plain')) return false;
+            const tabs = [...layout.tabs, {...layout.tabs[2], shell:'jsh', paneId:arguments[0]}];
+            const source = JSON.stringify([modern, legacy, storage.getItem('aether.split-axis') === 'vertical']);
+            const preview = JSON.stringify({version:1, source,
+                layout:{version:5, tabs, active:2, split:false, panes:[], triple:[0,1,2]}});
+            storage.setItem('aether.local-shell-layout.preview-v1', preview);
+            return true;
+        """, [pane_id])
+        assert seeded, "could not prepare the isolated four-tab restore fixture"
+        origin = driver.execute("return performance.timeOrigin;")
+        driver.execute("location.reload();")
+        wait_for(lambda: opened_page(driver) and driver.execute("return performance.timeOrigin;") != origin
+                 and driver.execute(READ)["restore_layout"], "partial restore preview did not reopen")
+        driver.execute("""
+            const status = document.querySelector('#status');
+            const saved = () => localStorage.getItem('aether.local-shell-layout.preview-v1');
+            window.aetherPartialRestore = {previous:saved(), modern:localStorage.getItem('aether.local-shell-layout.v5'),
+                attempts:0};
+            const observer = new MutationObserver(records => {
+                for (const record of records) {
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType === Node.TEXT_NODE && node.nodeValue === 'Opening shell tab…')
+                            window.aetherPartialRestore.attempts = Math.min(9, window.aetherPartialRestore.attempts + 1);
+                    }
+                }
+            });
+            observer.observe(status, {childList:true});
+        """)
+        driver.click("#restore-local-layout")
+        recovered = wait_for(lambda: value if (value := driver.execute(READ))["status"].startswith(
+            "Shell layout restore incomplete.") and value["writable"] else None,
+            "real archive lease did not leave the restored tabs writable")
+        assert "Cannot own completed pane history" in recovered["status"]
+        tabs = recovered["tabs"]
+        assert len(tabs) == 3 and len(set(tabs)) == 3 and recovered["current_tab"] == tabs[2]
+        assert recovered["draft"] == "" and not draft.exists()
+        receipt = driver.execute("""
+            const result = window.aetherPartialRestore;
+            return {attempts:result.attempts,
+                    unchanged:result.previous === localStorage.getItem('aether.local-shell-layout.preview-v1')};
+        """)
+        # Two successful tab opens after the first shell, then one refusal.
+        assert receipt == {"attempts": 3, "unchanged": True}, receipt
+        driver.click("#split-three-local", trace_hit=True)
+        wait_for(lambda: driver.execute("""
+            const button = document.querySelector('#save-recovered-layout');
+            return !button.hidden && !button.disabled &&
+                document.querySelector('#terminal-panes').dataset.triple === 'true';
+        """), "recovered three-pane save did not await observer readiness")
+        driver.click("#save-recovered-layout")
+        wait_for(lambda: driver.execute("return document.querySelector('#save-recovered-layout').hidden;"),
+                 "explicit recovered save did not complete")
+        saved = driver.execute("""
+            const read = key => localStorage.getItem(key);
+            const raw = read('aether.local-shell-layout.preview-v1');
+            const layout = JSON.parse(raw)?.layout;
+            return {replaced:raw !== window.aetherPartialRestore.previous, tabs:layout?.tabs.length,
+                    triple:layout?.triple, active:layout?.active,
+                    fallback:window.aetherPartialRestore.modern === read('aether.local-shell-layout.v5')};
+        """)
+        assert saved == {"replaced": True, "tabs": 3, "triple": [0, 1, 2], "active": 2, "fallback": True}, saved
+        assert write_from_current_tab(driver, owned / "partial-recovery-active.pid") != survivor
+        assert not draft.exists() and not (history_root / f"{pane_id}.json").exists()
+    finally:
+        os.close(lock_fd)
+    print(json.dumps({"case": "AETHER.THREE_PANES.PARTIAL_RESTORE", "backend": backend,
+                      "real_archive_refusal": True, "one_refused_open": True,
+                      "saved_only_on_explicit_action": True, "legacy_fallback_unchanged": True,
+                      "survivors_writable": True, "no_draft_replay": True}), flush=True)
+
+
 def exercise_three_shells(driver, owned, backend, binary):
     """Three real PTYs, two independently updated passive canvases and one writer."""
     assert driver.execute("return document.querySelector('#split-three-local').hidden;")
@@ -4411,6 +4502,7 @@ def exercise_three_shells(driver, owned, backend, binary):
                       "horizontal_split_preserved": True,
                       "survivors_and_parked_pty_identity_preserved": True,
                       "focus_after_close_stays_in_split": True}), flush=True)
+    exercise_three_partial_restore(driver, owned, backend, binary, parked_id)
 
 
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
