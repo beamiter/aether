@@ -2439,6 +2439,12 @@ while IFS= read -r line; do
         printf '\\033[2K\\rWORKSPACE_LAST_OUTPUT\\n'
         exit 7
     fi
+    if [ "$line" = grapheme-fixture ]; then
+        printf '\\033[2K\\r\\033[38;2;19;71;113m%s' 'WORKSPACE_GRAPHEMES:é|❤️|👩‍💻|x'
+        while [ ! -e "$AETHER_WORKSPACE_GRAPHEME_GATE" ]; do sleep 0.02; done
+        printf '%s' '́'
+        continue
+    fi
     if [ "$line" = query-fixture ]; then
         query_once 7
         printf '\\033[2K\\rWORKSPACE_QUERY_REPLY_OK\\n'
@@ -2477,6 +2483,7 @@ done
         "AETHER_WORKSPACE_INPUT": str(owned / "provider-input"),
         "AETHER_WORKSPACE_QUERY_GATE": str(owned / "provider-query-gate"),
         "AETHER_WORKSPACE_QUERY_RESULT": str(owned / "provider-query-result"),
+        "AETHER_WORKSPACE_GRAPHEME_GATE": str(owned / "provider-grapheme-gate"),
     })
     return transcripts
 
@@ -2611,6 +2618,38 @@ def exercise_workspace(driver, owned, binary, env, transcripts):
         shows("WORKSPACE_DETACHED_REPLY_OK")
         driver.type("#workspace-input", "from-aether" + "\ue007")
         shows("WORKSPACE_REPLY:from-aether")
+        # Intercept the prototype so offscreen glyph atlases count as well as
+        # direct canvas ink. Record only our exact, bounded fixture glyphs.
+        driver.execute("""
+            const prototype = CanvasRenderingContext2D.prototype;
+            const original = prototype.fillText;
+            const expected = new Set(['e\\u0301', '❤️', '👩\\u200d💻', 'x\\u0301']);
+            window.__workspaceGraphemeInk = new Set();
+            window.__restoreWorkspaceGraphemeInk = () => {
+                prototype.fillText = original;
+                delete window.__workspaceGraphemeInk;
+                delete window.__restoreWorkspaceGraphemeInk;
+            };
+            prototype.fillText = function(text, ...args) {
+                if (expected.has(text)) window.__workspaceGraphemeInk.add(text);
+                return original.call(this, text, ...args);
+            };
+        """)
+        try:
+            driver.type("#workspace-input", "grapheme-fixture" + "\ue007")
+            shows("WORKSPACE_GRAPHEMES:e\u0301|❤️|👩\u200d💻|x")
+            wait_for(lambda: driver.execute("""
+                return ['e\\u0301', '❤️', '👩\\u200d💻'].every(
+                    text => window.__workspaceGraphemeInk.has(text));
+            """), "Workspace did not paint intact grapheme heads")
+            # The provider now writes only a combining mark: no cursor control,
+            # base-scalar rewrite, or newline can conceal a cluster-only update.
+            Path(env["AETHER_WORKSPACE_GRAPHEME_GATE"]).touch()
+            shows("WORKSPACE_GRAPHEMES:e\u0301|❤️|👩\u200d💻|x\u0301")
+            wait_for(lambda: driver.execute("return window.__workspaceGraphemeInk.has('x\\u0301');"),
+                     "Workspace did not paint the cluster-only delta")
+        finally:
+            driver.execute("window.__restoreWorkspaceGraphemeInk?.();")
         driver.type("#workspace-input", "query-fixture" + "\ue007")
         shows("WORKSPACE_QUERY_REPLY_OK")
         driver.type("#workspace-input", "paste-fixture" + "\ue007")
@@ -2664,7 +2703,7 @@ def exercise_workspace(driver, owned, binary, env, transcripts):
         shows("WORKSPACE_LAST_OUTPUT")
         assert received.read_text().splitlines() == [
             "from-existing-terminal", "legacy-query-fixture", "detached-query-fixture",
-            "from-aether", "query-fixture", "paste-fixture", "exit-fixture",
+            "from-aether", "grapheme-fixture", "query-fixture", "paste-fixture", "exit-fixture",
         ]
         assert trace.read_text().splitlines() == starts
         print(json.dumps({
@@ -2673,6 +2712,7 @@ def exercise_workspace(driver, owned, binary, env, transcripts):
             "native_workspace_conflicting_cli_lease_refused": True,
             "native_workspace_reopens_existing_provider_pty": True,
             "native_workspace_provider_input_and_exit_once": True,
+            "native_workspace_grapheme_clusters_and_delta": True,
             "native_workspace_protocol_reply_bytes": True,
             "native_workspace_reviewed_paste_matches_exact_pty_bytes": True,
             "native_workspace_final_output_before_exit": True,
