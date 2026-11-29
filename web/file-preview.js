@@ -1,4 +1,5 @@
 import {MAX_IMAGE_BYTES,rasterInfo,decodeRaster} from './raster-preview.js';
+import {admittedRows,rowCell} from './channel-rows.js';
 // Host-owned, opt-in local snapshot preview. No terminal output grants access:
 // only File objects supplied by the user's directory picker may be read.
 const MAX_FILES=2048, MAX_TEXT_BYTES=256*1024;
@@ -75,7 +76,7 @@ export function createFilePreview({render,onError,decodeImage=decodeRaster}){
 // Match only exact names in the explicitly selected snapshot. This is not a
 // generic path parser or OSC 8 resolver. Positive location suffixes belong
 // only to the matched browser-authorized file.
-// Authorized literal numeric-colon filenames win over location interpretations. Wrapped paths still wait for trusted source identity.
+// Authorized literal numeric-colon filenames win over location interpretations.
 export function selectedPathAtCell(frame,row,column,paths){
  return selectedReferenceAtCell(frame,row,column,paths)?.path??null;
 }
@@ -94,11 +95,38 @@ function referenceLocation(text,offset){
  return {end:offset+match[0].length,line,byteColumn};
 }
 
+function referenceTextAtCell(frame,row,column){
+ const rows=admittedRows(frame.rows);
+ let first=row,last=row;
+ if(Number.isInteger(frame.version)&&frame.version>=4){
+  // Only admitted Channel rows carry an authoritative wrap into the next row.
+  while(first>0&&rows[first-1].wrapped===true)first--;
+  while(last+1<rows.length&&rows[last].wrapped===true)last++;
+  if(rows[last].wrapped===true)return null;
+ }
+ let text='',at=-1;
+ for(let index=first;index<=last;index++){
+  const cells=rows[index];
+  if(index<last){
+   const edge=rowCell(cells,cells.length-1);
+   // The visible frame cannot distinguish an actual space at this edge
+   // from the synthetic gap left when a wide glyph had to wrap early.
+   if(edge.width===1&&edge.text===' '&&rowCell(rows[index+1],0).width===2)return null;
+  }
+  for(let col=0;col<cells.length;col++){
+   const cell=rowCell(cells,col);
+   if(index===row&&col===column)at=cell.width===0?Math.max(0,text.length-1):text.length;
+   if(cell.width!==0)text+=cell.text;
+  }
+ }
+ return at<0?null:{text,at};
+}
+
 export function selectedReferenceAtCell(frame,row,column,paths){
  if(!frame||!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||column>=frame.cols||!frame.rows[row])return null;
- let text='',at=-1;
- frame.rows[row].forEach((cell,col)=>{if(cell.width===0){if(col===column)at=Math.max(0,text.length-1);return;}if(col===column)at=text.length;text+=cell.text;});
- if(at<0)return null;
+ const reference=referenceTextAtCell(frame,row,column);
+ if(!reference)return null;
+ const {text,at}=reference;
  const boundary=char=>char===undefined||/[\s`'"()[\]{}「」『』“”‘’《》]/u.test(char);
  const afterPunctuation=offset=>{
   while(offset<text.length&&/[.,;!?，。；！？、]/u.test(text[offset]))offset++;

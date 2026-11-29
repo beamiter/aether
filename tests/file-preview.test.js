@@ -104,6 +104,34 @@ test('malformed exterior locations cannot select a bare sibling or partial coord
   assert.equal(selectedPathAtCell(frame(text),0,text.indexOf('Me.md'),paths),null,text);
  }
 });
+test('admitted soft-wrapped rows keep the enclosing path and exterior coordinates on both rows',()=>{
+ const left=frame('      "Read ').rows[0],right=frame('Me.md":3:2  ').rows[0];
+ const visible={version:4,cols:12,rows:[left,right]};
+ const paths=['Read Me.md','Me.md'];
+ left.wrapped=true;
+ for(const version of [4,9]){
+  for(const [row,col] of [[0,7],[1,0],[1,9]]){
+   assert.deepEqual(selectedReferenceAtCell({...visible,version},row,col,paths),{path:'Read Me.md',line:3,column:2});
+  }
+ }
+ assert.equal(selectedPathAtCell(visible,1,5,paths),null,'closing quote');
+ assert.equal(selectedPathAtCell({...visible,version:3},0,7,paths),null,'legacy wrap metadata');
+ left.wrapped=false;
+ assert.equal(selectedPathAtCell(visible,0,7,paths),null,'hard line break');
+ assert.deepEqual(selectedReferenceAtCell(visible,1,0,paths),{path:'Me.md',line:null,column:null});
+});
+test('a clipped wrap or ambiguous wide margin does not authorize an overlapping fragment',()=>{
+ const left=frame('      "Read ').rows[0];
+ const right=[{text:'界',width:2},{text:' ',width:0},...frame('.md":3:2  ').rows[0]];
+ left.wrapped=true;
+ const visible={version:4,cols:12,rows:[left,right]};
+ const paths=['Read界.md','Read 界.md','界.md'];
+ assert.equal(selectedPathAtCell(visible,1,0,paths),null,'wide leading cell');
+ assert.equal(selectedPathAtCell(visible,1,1,paths),null,'wide continuation');
+ assert.equal(selectedPathAtCell(visible,0,7,paths),null,'path before the wide margin');
+ right.wrapped=true;
+ assert.equal(selectedPathAtCell({...visible,rows:[right]},0,0,paths),null,'missing next row');
+});
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){
