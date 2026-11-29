@@ -88,7 +88,10 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
     context.font = `${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${line * .75}px monospace`;
     if (run.text.length === run.cells && /^[\x20-\x7e]+$/.test(run.text)) {
       for (let index = 0; index < run.cells; index++) {
-        context.fillText(run.text[index], startX + index * cell, startY + line / 2, cell);
+        // Background and whole-run decorations are painted separately.
+        if (run.text[index] !== ' ') {
+          context.fillText(run.text[index], startX + index * cell, startY + line / 2, cell);
+        }
       }
     } else {
       context.fillText(run.text, startX, startY + line / 2, runWidth);

@@ -155,3 +155,28 @@ test('a failed clipped Vim paint resets the backing once before a same-size retr
   paintVim9(canvas,frame,metrics,1);
   assert.deepEqual(writes,[],'successful recovery restores the ordinary retained backing path');
 });
+
+
+test('literal ASCII spaces skip ink while backgrounds, decorations and Unicode clusters remain', () => {
+  const calls=[];
+  const context=new Proxy({}, {get:(object,name)=>object[name]??((...args)=>calls.push([name,...args]))});
+  const canvas={style:{},getContext:()=>context};
+  const runs=[
+    {row:0,column:1,cells:7,text:'  A B  ',style:{background:0x223344,underline:true,strikethrough:true}},
+    {row:1,column:1,cells:4,text:'    ',style:{background:0x334455,undercurl:true,special:0xaabbcc}},
+    {row:2,column:1,cells:1,text:' \u0301',style:{}},
+    {row:2,column:3,cells:2,text:'👩\u200d💻',style:{}},
+  ];
+  paintVim9(canvas,{...frame,cursor:null,runs},metrics,1.25);
+  assert.deepEqual(calls.filter(([name])=>name==='fillText'),[
+    ['fillText','A',36,12,12],['fillText','B',60,12,12],
+    ['fillText',' \u0301',12,60,12],['fillText','👩\u200d💻',36,60,24],
+  ]);
+  const fills=calls.filter(([name,x])=>name==='fillRect'&&x===12);
+  assert.deepEqual(fills,[
+    ['fillRect',12,0,84,24],['fillRect',12,24,48,24],['fillRect',12,48,12,24],
+    ['fillRect',12,21,84,1],['fillRect',12,12,84,1],
+  ],'run backgrounds and line decorations span literal spaces');
+  assert.equal(calls.filter(([name])=>name==='stroke').length,1,'all-space undercurl remains');
+  assert.equal(calls.filter(([name])=>name==='lineTo').length,48);
+});
