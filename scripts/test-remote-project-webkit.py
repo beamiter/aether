@@ -122,6 +122,7 @@ def exercise_files(driver, owned, *, wayland_env=None):
     driver.click("#preview-close")
     exercise_local_raster_size(driver, owned)
     exercise_local_source_find(driver, owned, wayland_env=wayland_env)
+    exercise_local_markdown_reading(driver, owned)
     print(json.dumps({"ssh_files_native": ["local/remote source isolation", "versioned preview and download",
           "mkdir", "binary upload and download", "existing file preserved", "close"]}), flush=True)
 
@@ -346,6 +347,46 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
     print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND_SHORTCUT",
                       "input": input_path, "trusted_ctrl_f": True, "query_focused": True,
                       "outer_scroll_unchanged": True, "escape_closed": True}), flush=True)
+
+
+def exercise_local_markdown_reading(driver, owned):
+    path = owned / "reading.md"
+    heading = "Aether Markdown 中文"
+    image = '<img src="https://example.invalid/never-load">'
+    source = f"# {heading}\n\n- [Not a link](https://example.invalid)\n\n~~~html\n{image}\n~~~\n"
+    path.write_text(source, encoding="utf-8")
+    driver.type("#preview-single", str(path))
+    driver.click("#preview-show")
+
+    def view():
+        return driver.execute("""
+            const get = id => document.getElementById(id);
+            const pane = get('preview-markdown'), source = get('preview-source');
+            return {text: source.textContent, textVisible: !source.hidden,
+                    formatted: !pane.hidden, heading: pane.querySelector('h2')?.textContent,
+                    code: pane.querySelector('code')?.textContent,
+                    list: pane.querySelector('li')?.textContent,
+                    interactive: pane.querySelectorAll('a, img, iframe, script, style').length,
+                    button: get('preview-markdown-toggle').getAttribute('aria-pressed'),
+                    find: !get('preview-source-tools').hidden};
+        """)
+
+    wait(lambda: view()["text"] == source, "Markdown source snapshot did not open")
+    assert view()["textVisible"] and view()["find"] and not view()["formatted"]
+    driver.click("#preview-markdown-toggle")
+    formatted = wait(lambda: (current := view())["formatted"] and current,
+                     "Markdown reading view did not open")
+    assert not formatted["textVisible"] and not formatted["find"] and formatted["button"] == "true"
+    assert formatted["heading"] == heading and formatted["code"] == image
+    assert formatted["list"] == "[Not a link](https://example.invalid)" and formatted["interactive"] == 0
+    driver.click("#preview-markdown-toggle")
+    restored = wait(lambda: (current := view())["textVisible"] and current,
+                    "Markdown source view did not return")
+    assert restored["text"] == source and restored["find"] and not restored["formatted"]
+    assert restored["button"] == "false"
+    driver.click("#preview-close")
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.MARKDOWN_READING",
+                      "source_restored": True, "no_active_markup": True}), flush=True)
 
 
 def exercise_workspace(driver, binary, host_id, store):

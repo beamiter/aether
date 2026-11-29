@@ -445,3 +445,7 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
   .terminal-actions {justify-content: flex-start;}
   #terminal-panes {height: max(17rem, calc(100vh - 179px));}
 }
+
+#preview-markdown{overflow-wrap:anywhere;unicode-bidi:plaintext;line-height:1.55}
+#preview-markdown pre{white-space:pre-wrap;padding:.75rem;background:#17212c;border:1px solid #52627a;border-radius:.35rem}
+#preview-markdown-toggle{margin-block:.25rem .75rem}

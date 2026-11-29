@@ -55,10 +55,11 @@ test('Vim receives a location only when it belongs to the chosen snapshot path',
  assert.equal(selectedReferenceAtCell(frame('a.md:0'),0,1,['a.md']),null);
 });
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
+import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){
  const elements=new Map();let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1};
  const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
- const doc={querySelector:el,createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {}};
+ const doc={querySelector:el,createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
  const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
  return {el,api,click,setEpoch:e=>epoch=e,setFrame:f=>current=f};
@@ -461,4 +462,53 @@ test('pending source shows a loading state, never a searchable or linked placeho
  assert.equal(query.value,'');
  assert.equal(status.textContent,'Referenced line 1');
  assert.equal(body.children[1].textContent,'real source');
+});
+
+test('Markdown preview is explicit and inert, and returning preserves the source Find state',async()=>{
+ const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),query=h.el('#preview-source-query');
+ const toggle=h.el('#preview-markdown-toggle'),reading=h.el('#preview-markdown');
+ toggle.setAttribute=(name,value)=>{toggle[name]=value;};
+ const source='# 中文\n\n- [Link](https://example.invalid)\n\n~~~html\n<img src="https://example.invalid/a">\n~~~\n';
+ h.el('#preview-single').files=[{name:'Notes.MD',size:bytes(source).byteLength,arrayBuffer:async()=>bytes(source)}];
+ h.el('#preview-single').handlers.change();
+ h.el('#preview-files').value='Notes.MD';
+ await h.el('#preview-show').handlers.click();
+ assert.equal(toggle.hidden,false);
+ assert.equal(reading.hidden,true);
+ assert.equal(body.textContent,source);
+ query.value='中文';query.handlers.input();
+ h.el('#preview-source-next').handlers.click();
+ panel.scrollTop=73;
+ toggle.handlers.click();
+ assert.equal(toggle['aria-pressed'],'true');
+ assert.equal(body.hidden,true);
+ assert.equal(h.el('#preview-source-tools').hidden,true);
+ assert.equal(panel.scrollTop,0);
+ assert.equal(reading.children[0].textContent,'中文');
+ toggle.handlers.click();
+ assert.equal(toggle['aria-pressed'],'false');
+ assert.equal(body.hidden,false);
+ assert.equal(panel.scrollTop,73);
+ assert.equal(query.value,'中文');
+ assert.equal(body.children[1].textContent,'中文');
+ assert.deepEqual(reading.children,[]);
+ h.api.dismiss();
+ assert.equal(toggle.hidden,true);
+});
+
+test('Markdown formatting uses a bounded fixed element vocabulary and loses no tail text',()=>{
+ const made=[];
+ const doc={createElement(tag){made.push(tag);return {children:[],append(child){this.children.push(child);}};}};
+ const root={replaceChildren(...children){this.children=children;}};
+ const input='# Hello\n\n- [Link](https://example.invalid)\n\n~~~html\n<img src="evil">\n~~~\n<p>not HTML</p>';
+ renderMarkdownPreview(doc,root,input);
+ assert.deepEqual(made,['h2','ul','li','pre','code','p']);
+ assert.equal(root.children[1].children[0].textContent,'[Link](https://example.invalid)');
+ assert.equal(root.children[2].children[0].textContent,'<img src="evil">');
+ assert.equal(root.children[3].textContent,'<p>not HTML</p>');
+ made.length=0;
+ const lines=Array.from({length:520},(_,i)=>'- item '+i);
+ renderMarkdownPreview(doc,root,lines.join('\n'));
+ assert.equal(made.length,513);
+ assert.equal(root.children.at(-1).textContent,lines.slice(511).join('\n'));
 });

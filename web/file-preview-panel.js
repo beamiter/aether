@@ -1,6 +1,7 @@
 import {createFilePreview,selectedReferenceAtCell} from './file-preview.js';
 import {nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
+import {renderMarkdownPreview} from './file-preview-markdown.js';
 // This panel is explicitly local and independent of terminal/Codex output.
 // Directory selection grants a snapshot, not arbitrary path or remote access.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
@@ -27,6 +28,21 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const previous = document.querySelector('#preview-source-prev');
  const next = document.querySelector('#preview-source-next');
  const findStatus = document.querySelector('#preview-source-find-status');
+ const markdownToggle = document.querySelector('#preview-markdown-toggle');
+ const markdownView = document.querySelector('#preview-markdown');
+ let markdown = false, formatted = false, sourceScroll = 0;
+ markdownToggle?.addEventListener('click', () => {
+  if (!source || !markdown || !markdownView) return;
+  formatted = !formatted;
+  if (formatted) {
+   sourceScroll = panel.scrollTop;
+   renderMarkdownPreview(document, markdownView, source.text);
+  } else markdownView.replaceChildren();
+  markdownToggle.setAttribute('aria-pressed', String(formatted));
+  markdownView.hidden = !formatted;
+  tools.hidden = body.hidden = formatted;
+  panel.scrollTop = formatted ? 0 : sourceScroll;
+ });
  let source = null, hits = [], activeMatch = -1, truncated = false, referenceLine = null;
 
  function markRange(start, end) {
@@ -88,7 +104,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   snapshot=admitted;editControl();
   const active=document.activeElement;
   const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&
-   (active===body||active===rasterOriginal||active===rasterViewport));
+   (active===body||active===rasterOriginal||active===rasterViewport||active===markdownToggle));
   confirmation.hidden=true;
   sizeRaster(false);
   rasterTools.hidden=rasterViewport.hidden=true;
@@ -98,6 +114,14 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const loading = !!item && !item.bitmap && !admitted;
   panel.setAttribute?.('aria-busy', String(loading));
   source = admitted ? sourceDocument(item.text) : null;
+  if (formatted) markdownView.replaceChildren();
+  markdown = !!source && /\.(?:md|markdown)$/i.test(item.path);
+  formatted = body.hidden = false;
+  if (markdownView) markdownView.hidden = true;
+  if (markdownToggle) {
+   markdownToggle.hidden = !markdown;
+   markdownToggle.setAttribute?.('aria-pressed', 'false');
+  }
   referenceLine = source && origin !== null && origin === getOwner() && item.path === location?.path ? location.line : null;
   body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : item?.text ?? '');
   if (tools && query && matchCase && previous && next && findStatus) {
