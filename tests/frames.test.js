@@ -212,9 +212,35 @@ test('glyph atlas packs ordinary glyphs, wide glyphs and underlines into opaque 
  const next=deltaFrom(frame,{rows:[{index:0,cells:changed}]});
  paint(canvas,next,1);
  assert.deepEqual(draws.filter(([kind])=>kind==='text').map(draw=>draw[3]),['Z']);
+ paint(canvas,next,2);
+ const warmedInk=atlasGlyphs.length;
+ assert.ok(warmedInk>6);
+ copies.length=0;
+ const warmed=deltaFrom(next,{rows:[{index:1,cells:rows[1].map((_,x)=>palette[(x+1)%palette.length])}]});
+ paint(canvas,warmed,2);
+ assert.equal(copies.length,40,'a small row reuses only warmed glyph tiles');
+ assert.deepEqual(draws.filter(([kind])=>kind==='text'),[]);
+ assert.equal(atlasGlyphs.length,warmedInk,'small paints never rasterize new texture ink');
+ copies.length=0;
+ const missed=deltaFrom(warmed,{rows:[{index:2,cells:rows[2].map(cell=>({...cell,text:'Q'}))}]});
+ paint(canvas,missed,2);
+ assert.equal(copies.length,0,'an unknown glyph keeps the ordinary small-paint path');
+ assert.equal(draws.filter(([kind])=>kind==='text').length,40);
+ assert.equal(atlasGlyphs.length,warmedInk);
+ canvas.ownerDocument.fonts={status:'loading'};
+ const loading=deltaFrom(missed,{rows:[{index:1,cells:rows[1]}]});
+ paint(canvas,loading,2);
+ assert.equal(copies.length,0,'loading fonts cannot reuse warmed ink');
+ assert.equal(atlasGlyphs.length,warmedInk);
+ canvas.ownerDocument.fonts.status='loaded';
+ canvas.closest=()=>({lang:'different'});
+ const language=deltaFrom(loading,{rows:[{index:1,cells:warmed.rows[1]}]});
+ paint(canvas,language,2);
+ assert.equal(copies.length,0,'language changes cannot reuse warmed ink');
+ assert.equal(atlasGlyphs.length,warmedInk);
  paint(canvas,next,1.25);
  assert.equal(copies.length,0);
- assert.equal(atlasGlyphs.length,6);
+ assert.equal(atlasGlyphs.length,warmedInk);
 });
 
 test('palette bands read existing tiles, append misses and regenerate after font changes',()=>{

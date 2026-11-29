@@ -104,6 +104,7 @@ const MIN_CELL_DAMAGE_GAP = 4;
 const CELL_DECORATIONS = 4 | 8 | CELL_OVERLINE;
 const GLYPH_ATLAS_COLUMNS = 16;
 const GLYPH_ATLAS_MIN_DAMAGE = 512;
+const WARM_GLYPH_ATLAS_MIN_DAMAGE = 16;
 const GLYPH_ATLAS_SAMPLE = 768;
 const CELL_TEXT_TOP = 2;
 const paintPalette = createPalettePainter();
@@ -266,13 +267,52 @@ function frequentGlyphPlan(frame,damage,geometry,damagedCells) {
   return {...geometry,tiles};
 }
 
+function matchingGlyphLayout(cache, canvas, g, scale,
+  language = canvas.closest?.('[lang]')?.lang ?? canvas.ownerDocument.documentElement?.lang ?? '',
+  fontsReady = canvas.ownerDocument.fonts?.status !== 'loading') {
+  const layout = cache?.layout;
+  return fontsReady && layout?.scale === scale &&
+    layout.language === language && layout.textBaseline === g.textBaseline &&
+    layout.textAlign === g.textAlign && layout.direction === g.direction ? layout : undefined;
+}
+
+function warmGlyphPlan(canvas, g, frame, damage, scale) {
+  const layout = matchingGlyphLayout(glyphCanvases.get(canvas.ownerDocument), canvas, g, scale);
+  if (!layout) return null;
+  const tiles = [], keys = new Map();
+  let slots;
+  for (const {y,first,last} of damage) {
+    const row = frame.rows[y];
+    for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
+      const key = glyphKey(row,x,limit);
+      if (key === undefined) continue;
+      // Small paints only reuse existing ink; a miss keeps the ordinary path.
+      if (!layout.byKey.has(key)) return null;
+      let slot = keys.get(key);
+      if (slot === undefined) {
+        slot = tiles.length;
+        keys.set(key,slot);
+        tiles.push(glyphTile(row,x,key));
+      }
+      slots ??= new Uint16Array(frame.cols * frame.rows.length);
+      slots[y*frame.cols+x] = slot+1;
+    }
+  }
+  return slots ? {slots,tiles,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,
+    columns:GLYPH_ATLAS_COLUMNS,atlasRows:Math.floor(GLYPH_ATLAS_COLUMNS*4/(scale*scale)),cacheOnly:true} : null;
+}
+
 function planGlyphAtlas(canvas, g, frame, damage, scale) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
       g.globalAlpha !== 1 || g.globalCompositeOperation !== 'source-over') return null;
   let damagedCells = 0;
   for (const {first,last} of damage) damagedCells += last - first;
-  if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) return null;
+  if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
+    // At 2x, copying already-rasterized tiles avoids reshaping the row.
+    return scale === 2 && damagedCells >= WARM_GLYPH_ATLAS_MIN_DAMAGE
+      ? warmGlyphPlan(canvas,g,frame,damage,scale) : null;
+  }
 
   // Limit the raster to the size of a 16 by 16 atlas at 2x DPR.
   const atlasRows = Math.floor(GLYPH_ATLAS_COLUMNS * 4 / (scale * scale));
@@ -325,10 +365,11 @@ function placeGlyphTiles(tiles, columns, layout) {
   return {positions,missing,used};
 }
 
-function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows}) {
+function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cacheOnly}) {
   const document = canvas.ownerDocument;
   let cache = glyphCanvases.get(document);
   if (!cache) {
+    if (cacheOnly) return null;
     const source = document.createElement('canvas');
     cache = {source};
     glyphCanvases.set(document,cache);
@@ -341,12 +382,11 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows}) {
   const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
   const {textBaseline,textAlign,direction} = g;
   const fontsReady = document.fonts?.status !== 'loading';
-  let layout = cache.layout;
-  if (!fontsReady || layout?.scale !== scale || layout.language !== language ||
-      layout.textBaseline !== textBaseline || layout.textAlign !== textAlign || layout.direction !== direction) {
-    layout = undefined;
-  }
+  let layout = matchingGlyphLayout(cache,canvas,g,scale,language,fontsReady);
+  if (cacheOnly && !layout) return null;
   let placement = placeGlyphTiles(tiles,columns,layout);
+  if (cacheOnly && (placement.missing.length || source.width !== columns*width ||
+      placement.used > source.height/height*columns)) return null;
   if (layout && placement.used > source.height/height*columns) {
     layout = undefined;
     placement = placeGlyphTiles(tiles,columns);
@@ -565,7 +605,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Integer backing pixels allow a pixel-for-pixel copy of an opaque tile.
   const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale) : null;
   const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan));
-  const batched = plan && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles);
+  const batched = plan && !plan.cacheOnly && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles);
   const canvasAtlas = plan && !batched && drawTiles(plan.tiles);
   const slots = batched || canvasAtlas ? plan.slots : null;
   const rasterized = mergeBackgrounds && !slots && paintTruecolor(canvas,g,frame,damage,scale);
