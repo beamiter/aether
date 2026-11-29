@@ -57,13 +57,13 @@ test('Vim receives a location only when it belongs to the chosen snapshot path',
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){
- const elements=new Map();let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1,screen:'primary'};
- const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster','#preview-markdown-toggle','#preview-source-query'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
- const doc={querySelector:el,createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
+ const elements=new Map(),documentHandlers={};let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1,screen:'primary'};
+ const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;documentHandlers.focusin?.({target:this});},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster','#preview-markdown-toggle','#preview-source-query'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
+ const doc={querySelector:el,addEventListener(name,fn){documentHandlers[name]=fn;},createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
  const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
  const pointer=(phase,extra={})=>el('canvas').handlers[phase]({button:0,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,clientX:30,clientY:10,...extra});
- return {el,api,click,pointer,setEpoch:e=>epoch=e,setFrame:f=>current=f};
+ return {el,api,click,pointer,documentEvent:(name,event)=>documentHandlers[name](event),activeElement:()=>doc.activeElement,setEpoch:e=>epoch=e,setFrame:f=>current=f};
 }
 test('a verified editor request carries the original raw byte digest and the selected local origin',async()=>{
  const opened=[];let isLocal=true;
@@ -303,7 +303,7 @@ test('drive-relative prefixes are rejected before numeric filename suffix parsin
  assert.equal(localSnapshotPath('root/a.md:12'),'root/a.md:12');
  assert.equal(localSnapshotPath('root/C:12'),'root/C:12');
 });
-test('preview Escape dismisses only plain unhandled non-IME keys and restores safe focus',()=>{
+test('plain preview Escape returns to the originating terminal only after key release',()=>{
  let restored=0;
  const h=panelHarness({restoreTerminalFocus:()=>{restored++;h.el('#ime-input').focus();return true;}});
  h.el('#preview-folder').files=[file('root/src/App.tsx','text')];h.el('#preview-folder').handlers.change();h.click();
@@ -318,13 +318,33 @@ test('preview Escape dismisses only plain unhandled non-IME keys and restores sa
  assert.equal(panel.hidden,false);
  h.el('#preview-confirm-local').focus();
  let stopped=false;
- panel.handlers.keydown({key:'Escape',preventDefault(){},stopPropagation(){stopped=true;}});
+ panel.handlers.keydown({key:'Escape',isTrusted:true,preventDefault(){},stopPropagation(){stopped=true;}});
  assert.equal(panel.hidden,true);assert.equal(stopped,true);assert.equal(h.el('#preview-show').focused,true);assert.equal(h.el('#preview-notice').textContent,'Preview closed. No terminal input sent.');
- panel.handlers.keydown({key:'Escape',repeat:true,preventDefault(){assert.fail('hidden repeat must remain on preview button');},stopPropagation(){assert.fail('hidden repeat');}});
+ let repeats=0;
+ h.documentEvent('keydown',{key:'Escape',isTrusted:true,repeat:true,preventDefault(){repeats++;},stopPropagation(){}});
+ assert.equal(repeats,1);
+ assert.equal(h.activeElement(),h.el('#preview-show'));
  assert.equal(restored,0);
+ h.documentEvent('keyup',{key:'Escape',isTrusted:false,stopPropagation(){assert.fail('synthetic release must not affect focus');}});
+ assert.equal(restored,0);
+ h.documentEvent('keyup',{key:'Escape',isTrusted:true,stopPropagation(){}});
+ assert.equal(restored,1);assert.equal(h.activeElement(),h.el('#ime-input'));
+ h.documentEvent('keyup',{key:'Escape',isTrusted:true,stopPropagation(){assert.fail('release already handled');}});
  h.click();h.el('#preview-close').handlers.click();assert.equal(h.el('#ime-input').focused,true);
  h.click();h.setEpoch(2);h.el('#preview-close').handlers.click();
- assert.equal(restored,1);assert.equal(h.el('#preview-show').focused,true);
+ assert.equal(restored,2);assert.equal(h.el('#preview-show').focused,true);
+});
+
+test('preview Escape leaves focus alone after another interaction or attachment change',()=>{
+ for(const change of [h=>h.setEpoch(2),h=>h.el('#other-control').focus(),
+  h=>h.documentEvent('pointerdown',{}),h=>h.documentEvent('keydown',{key:'Tab',isTrusted:true})]){
+  const h=panelHarness({restoreTerminalFocus:()=>assert.fail('stale Escape release must not move focus')});
+  h.el('#preview-folder').files=[file('root/src/App.tsx','text')];h.el('#preview-folder').handlers.change();h.click();
+  h.el('#file-preview').handlers.keydown({key:'Escape',isTrusted:true,preventDefault(){},stopPropagation(){}});
+  change(h);const focused=h.activeElement();
+  h.documentEvent('keyup',{key:'Escape',isTrusted:true,stopPropagation(){assert.fail('unowned key release was consumed');}});
+  assert.equal(h.activeElement(),focused);
+ }
 });
 test('Escape invalidates pending preview and late text cannot reopen sidebar',async()=>{
  const h=panelHarness();let finish;const pending=new Promise(r=>finish=r);

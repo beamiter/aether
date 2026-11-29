@@ -7,6 +7,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false}={}){
  let paths=[],origin=null,selectionError=false,location=null,snapshot=null,opening=false;
  let pressed=null,released=null;
+ let escapeFocus=null;
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  const terminalCanvas=document.querySelector('canvas');
  const raster=document.querySelector('#preview-raster');
@@ -202,7 +203,32 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   }
   if(event.key!=='Escape'||event.ctrlKey)return;
   event.preventDefault();event.stopPropagation();closeFromPanel(true);
+  if(event.isTrusted&&origin!==null&&origin===getOwner()){
+   escapeFocus={owner:origin,target:document.activeElement};
+  }
  });
+ // Keep Escape repeats off the PTY, then return focus on the physical release.
+ // A different interaction or terminal attachment cancels the pending return.
+ const cancelEscapeFocus=()=>{escapeFocus=null;};
+ document.addEventListener?.('keydown',event=>{
+  if(!escapeFocus)return;
+  if(event.isTrusted&&event.key==='Escape'&&event.repeat){
+   event.preventDefault();event.stopPropagation();
+  }else cancelEscapeFocus();
+ },true);
+ document.addEventListener?.('keyup',event=>{
+  if(!escapeFocus||!event.isTrusted||event.key!=='Escape')return;
+  const {owner,target}=escapeFocus;
+  cancelEscapeFocus();
+  if(event.defaultPrevented||document.activeElement!==target||getOwner()!==owner)return;
+  event.stopPropagation();
+  restoreTerminalFocus();
+ },true);
+ document.addEventListener?.('pointerdown',cancelEscapeFocus,true);
+ document.addEventListener?.('focusin',event=>{
+  if(escapeFocus&&event.target!==escapeFocus.target)cancelEscapeFocus();
+ },true);
+ document.defaultView?.addEventListener('blur',cancelEscapeFocus);
  document.querySelector('#preview-clear').addEventListener('click',()=>{
   pressed=released=null;
   preview.clear();paths=[];origin=null;picker.value='';single.value='';choices.replaceChildren();choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
