@@ -1122,6 +1122,7 @@ fn try_uniform_ascii_packed_row<'a>(
         1,
         None,
         None,
+        None,
     ));
     let mut text = String::with_capacity(row.cells.len());
     for cell in row.cells.iter() {
@@ -1365,10 +1366,15 @@ impl<'a> Projection<'a> {
         width: u8,
         underline_color: Option<RgbColor>,
         hyperlink_id: Option<u16>,
+        painted_pair: Option<(RgbColor, RgbColor)>,
     ) -> EncodedCell<'a> {
         let flags = cell.flags;
-        let mut foreground = paint_rgb(cell.foreground, true, self.colors);
-        let mut background = paint_rgb(cell.background, false, self.colors);
+        let (mut foreground, mut background) = painted_pair.unwrap_or_else(|| {
+            (
+                paint_rgb(cell.foreground, true, self.colors),
+                paint_rgb(cell.background, false, self.colors),
+            )
+        });
         if flags.inverse() {
             std::mem::swap(&mut foreground, &mut background);
         }
@@ -1413,6 +1419,23 @@ impl<'a> Projection<'a> {
         let columns = row.cells.len();
         let mut cells = Vec::with_capacity(columns);
         let mut next_cluster = clusters.next();
+        // Probe only a fixed prefix: alternating palettes/truecolor should
+        // retain ordinary painting rather than pay a cache check per cell.
+        let reuse_pairs = columns >= 16
+            && row
+                .cells
+                .windows(2)
+                .take(8)
+                .filter(|pair| {
+                    pair[0].foreground == pair[1].foreground
+                        && pair[0].background == pair[1].background
+                })
+                .take(3)
+                .count()
+                == 3;
+        #[cfg(test)]
+        let reuse_pairs = reuse_pairs && !tests::LEGACY_RGB_PAIR.with(|legacy| legacy.get());
+        let mut previous_pair = None;
         for (column, cell) in row.cells.iter().enumerate() {
             // Columns are visited in order, so each color run only
             // needs to be found once per row.
@@ -1468,7 +1491,26 @@ impl<'a> Projection<'a> {
                 }
                 Some(id)
             };
-            cells.push(self.paint_cell(cell, text, width, underline_color, hyperlink_id));
+            if reuse_pairs {
+                let raw = (cell.foreground, cell.background);
+                let painted = previous_pair
+                    .filter(|(key, _)| *key == raw)
+                    .map(|(_, pair)| pair);
+                let projected =
+                    self.paint_cell(cell, text, width, underline_color, hyperlink_id, painted);
+                if painted.is_none() {
+                    // Cache before inverse, which may change independently
+                    // while raw colors stay equal across adjacent cells.
+                    let mut pair = (projected.foreground, projected.background);
+                    if cell.flags.inverse() {
+                        pair = (pair.1, pair.0);
+                    }
+                    previous_pair = Some((raw, pair));
+                }
+                cells.push(projected);
+            } else {
+                cells.push(self.paint_cell(cell, text, width, underline_color, hyperlink_id, None));
+            }
         }
         Ok(cells)
     }
@@ -1554,6 +1596,44 @@ mod tests {
 
     std::thread_local! {
         pub(super) static LEGACY_DENSE_SPAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    std::thread_local! {
+        pub(super) static LEGACY_RGB_PAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn consecutive_rgb_pairs_keep_inverse_palette_and_resource_bytes() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let binary = BinaryChannelParts {
+            cells: true,
+            rasters: true,
+            cell_spans: true,
+        };
+        let mut t = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+        t.enable_grapheme_clusters();
+        t.enable_underline_colors();
+        t.enable_hyperlinks(|_, _| true);
+        t.feed("A".repeat(120).as_bytes()).unwrap();
+        for update in [
+            "\x1b[1;1HAAAA\x1b[7mBBBB\x1b[27;4:3;58;2;17;34;51mCCCC\x1b[m",
+            "\x1b[1;20H\x1b]8;;https://example.test\x07link\x1b]8;;\x07中e\u{301}",
+            "\x1b]4;1;rgb:12/34/56\x07\x1b[1;40H\x1b[31mred\x1b[7minverse\x1b[m",
+        ] {
+            t.feed(update.as_bytes()).unwrap();
+            let frame = t.frame().unwrap();
+            LEGACY_RGB_PAIR.set(true);
+            let (_, old) = scratch
+                .encode_frame(None, &frame, "rgb-test", DENSE_FRAME_VERSION, binary)
+                .unwrap();
+            LEGACY_RGB_PAIR.set(false);
+            let (_, direct) = scratch
+                .encode_frame(None, &frame, "rgb-test", DENSE_FRAME_VERSION, binary)
+                .unwrap();
+            assert_eq!(old.as_json(), direct.as_json());
+            assert_eq!(old.into_binary_parts(), direct.into_binary_parts());
+        }
     }
 
     #[test]

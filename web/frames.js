@@ -741,7 +741,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const batched = plan && !plan.cacheOnly && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles);
   const canvasAtlas = plan && !batched && drawTiles(plan.tiles);
   const slots = batched || canvasAtlas ? plan.slots : null;
-  const rasterized = mergeBackgrounds && !slots && paintTruecolor(canvas,g,frame,damage,scale);
+  const rasterized = mergeBackgrounds && !slots && paintTruecolor.withCoverage(canvas,g,frame,damage,scale);
   // Only our explicitly owned context guarantees no outside clip. Integer
   // opaque backgrounds then replace every damaged pixel without a prior clear.
   const covered = !rasterized && !batched && options?.ownedOpaqueContext === true && !full && !copy &&
@@ -766,52 +766,54 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
   if (!rasterized && !batched && (!backgroundBands || !paintBackgroundBand(g,frame,damage)))
     paintBackgrounds(g,frame,damage,mergeBackgrounds);
-  // Styled ink restores this actual outer alpha after each glyph. Atlas
-  // textures keep their independent explicit alpha setup.
-  const baseAlphaReady = !batched && g.globalAlpha === 1;
-  const stripBlits = canvasAtlas && plan.tiles.length > 1 && options?.ownedOpaqueContext === true &&
-    mergeBackgrounds && baseAlphaReady && g.globalCompositeOperation === 'source-over' &&
-    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
-  const useInkSpans = covered && !slots && !frame.selection;
-  for (const {y,first,last} of damage) {
-    const row = frame.rows[y];
-    if (useInkSpans && row[first]?.text === ' ' && paintPlainUnderlineSpan(g,row,first,last,y)) continue;
-    // Matching endpoints justify preparing a common color without scanning the span.
-    // Each interior cell can still select its own foreground.
-    const head = row[first], tail = row[last-1];
-    const foregroundReady = useInkSpans && last-first >= 4 && head?.width === 1 && tail?.width === 1 &&
-      head.text !== ' ' && tail.text !== ' ' && head.style === 0 && tail.style === 0 &&
-      head.foreground === tail.foreground ? head.foreground : undefined;
-    const outerFill = foregroundReady !== undefined ? g.fillStyle : undefined;
-    if (foregroundReady !== undefined) g.fillStyle = cssColor(foregroundReady);
-    try {
-      for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
-        const index = slots?.[y*frame.cols+x];
-        if (index) {
-          if (batched) continue;
-          const {source,width,height,columns,positions} = canvasAtlas;
-          const pos = positions[index-1], span = row[x].width;
-          const left = pos % columns * width;
-          const top = Math.floor(pos / columns) * height;
-          let columnsToDraw = span;
-          if (stripBlits && span === 1) {
-            const sourceEnd = (Math.floor(pos/columns)+1)*columns;
-            while (x+columnsToDraw < limit && pos+columnsToDraw < sourceEnd) {
-              const next = slots[y*frame.cols+x+columnsToDraw];
-              if (!next || row[x+columnsToDraw].width !== 1 || positions[next-1] !== pos+columnsToDraw) break;
-              columnsToDraw++;
+  if (!(rasterized && rasterized.completeInk)) {
+    // Styled ink restores this actual outer alpha after each glyph. Atlas
+    // textures keep their independent explicit alpha setup.
+    const baseAlphaReady = !batched && g.globalAlpha === 1;
+    const stripBlits = canvasAtlas && plan.tiles.length > 1 && options?.ownedOpaqueContext === true &&
+      mergeBackgrounds && baseAlphaReady && g.globalCompositeOperation === 'source-over' &&
+      (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
+    const useInkSpans = covered && !slots && !frame.selection;
+    for (const {y,first,last} of damage) {
+      const row = frame.rows[y];
+      if (useInkSpans && row[first]?.text === ' ' && paintPlainUnderlineSpan(g,row,first,last,y)) continue;
+      // Matching endpoints justify preparing a common color without scanning the span.
+      // Each interior cell can still select its own foreground.
+      const head = row[first], tail = row[last-1];
+      const foregroundReady = useInkSpans && last-first >= 4 && head?.width === 1 && tail?.width === 1 &&
+        head.text !== ' ' && tail.text !== ' ' && head.style === 0 && tail.style === 0 &&
+        head.foreground === tail.foreground ? head.foreground : undefined;
+      const outerFill = foregroundReady !== undefined ? g.fillStyle : undefined;
+      if (foregroundReady !== undefined) g.fillStyle = cssColor(foregroundReady);
+      try {
+        for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
+          const index = slots?.[y*frame.cols+x];
+          if (index) {
+            if (batched) continue;
+            const {source,width,height,columns,positions} = canvasAtlas;
+            const pos = positions[index-1], span = row[x].width;
+            const left = pos % columns * width;
+            const top = Math.floor(pos / columns) * height;
+            let columnsToDraw = span;
+            if (stripBlits && span === 1) {
+              const sourceEnd = (Math.floor(pos/columns)+1)*columns;
+              while (x+columnsToDraw < limit && pos+columnsToDraw < sourceEnd) {
+                const next = slots[y*frame.cols+x+columnsToDraw];
+                if (!next || row[x+columnsToDraw].width !== 1 || positions[next-1] !== pos+columnsToDraw) break;
+                columnsToDraw++;
+              }
             }
+            // Neutral, pixel-aligned adjacent tiles share the same 1:1 sampling.
+            // Never cross an atlas row, dirty interval, missing slot or wide glyph.
+            g.drawImage(source,left,top,width*columnsToDraw,height,x*cw,y*ch,cw*columnsToDraw,ch);
+            x += columnsToDraw-span;
+          } else if (!rasterized || !canRasterizeInk(row[x])) {
+            paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered,foregroundReady);
           }
-          // Neutral, pixel-aligned adjacent tiles share the same 1:1 sampling.
-          // Never cross an atlas row, dirty interval, missing slot or wide glyph.
-          g.drawImage(source,left,top,width*columnsToDraw,height,x*cw,y*ch,cw*columnsToDraw,ch);
-          x += columnsToDraw-span;
-        } else if (!rasterized || !canRasterizeInk(row[x])) {
-          paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered,foregroundReady);
         }
+      } finally {
+        if (foregroundReady !== undefined) g.fillStyle = outerFill;
       }
-    } finally {
-      if (foregroundReady !== undefined) g.fillStyle = outerFill;
     }
   }
   paintImages(canvas,g,frame,damage,cw,ch,mergeBackgrounds);

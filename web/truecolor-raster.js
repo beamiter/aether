@@ -176,7 +176,7 @@ function masksForPitch(atlas, width) {
 
 export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
   const documents = new WeakMap();
-  return (canvas, g, frame, damage, scale) => {
+  const withCoverage = (canvas, g, frame, damage, scale) => {
     const document = canvas.ownerDocument;
     if (!document || scale > 2 || typeof g.putImageData !== 'function' || typeof g.createImageData !== 'function' || g.globalAlpha !== 1 ||
         g.globalCompositeOperation !== 'source-over' || g.direction !== 'ltr' || g.textAlign !== 'start' ||
@@ -200,6 +200,7 @@ export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
     const cw = cellWidth*scale, ch = cellHeight*scale, width = frame.cols*cw;
     const masks = masksForPitch(cache.atlas,width);
     const {data,pixels,rowsPerBand} = rasterBand(cache,g,width,ch,frame.rows.length);
+    let completeInk = true;
     for (let start=0; start<damage.length;) {
       const {y,first,last} = damage[start];
       const end = contiguousRows(damage,start,rowsPerBand);
@@ -214,7 +215,8 @@ export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
         }
         for (let x=first; x<last; x++) {
           const cell = row[x];
-          if (!canRasterizeInk(cell) || cell.text === ' ') continue;
+          if (!canRasterizeInk(cell)) {completeInk = false;continue;}
+          if (cell.text === ' ') continue;
           const foreground = rgbValue(cell.foreground);
           const points = masks[maskIndex(foreground,cell.text.charCodeAt(0))];
           const left = line+x*cw;
@@ -233,6 +235,11 @@ export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
       g.putImageData(data,0,y*ch,first*cw,0,(last-first)*cw,(end-start)*ch);
       start = end;
     }
-    return true;
+    return {completeInk};
   };
+  // Preserve the existing boolean painter while offering a per-call witness.
+  // Keeping coverage on the result also remains safe under reentrant paints.
+  const paint = (...args) => Boolean(withCoverage(...args));
+  paint.withCoverage = withCoverage;
+  return paint;
 }

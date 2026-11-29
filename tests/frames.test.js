@@ -1,3 +1,4 @@
+import {createTruecolorPainter} from '../web/truecolor-raster.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {acceptFull,acceptUpdate,clearPaint,paint} from '../web/frames.js';
 import {cursorTarget} from '../web/viewport.js';
@@ -448,8 +449,9 @@ test('truecolor bands overwrite opaque backgrounds and blend partial glyph pixel
  Object.assign(g,{globalAlpha:1,globalCompositeOperation:'source-over',direction:'ltr',textAlign:'start'});
  g.clearRect=()=>assert.fail('successful opaque raster writes already cover the damage');
  g.createImageData=(width,height)=>({data:new Uint8ClampedArray(width*height*4),width,height});
- let firstPixels;
+ let firstPixels,afterLastBand=false,widthReadsAfterRaster=0;
  g.putImageData=(image,x,y,left,top,width,height)=>{
+  if(y+height>=24*24)afterLastBand=true;
   if(y===0) {
    assert.deepEqual([x,left,top,width],[0,0,0,canvas.width]);
    assert.ok(height>=24);
@@ -461,18 +463,61 @@ test('truecolor bands overwrite opaque backgrounds and blend partial glyph pixel
  const rows=raw.rows.map((row,y)=>row.map((cell,x)=>({
   ...cell,foreground:'#1f7bd3',background:'#'+(0x234567+y*raw.cols+x).toString(16),
  })));
- paint(canvas,acceptFull(null,{...raw,rows}),1,undefined,{ownedOpaqueContext:true});
+ const plain=acceptFull(null,{...raw,rows});
+ const observe=frame=>({...frame,rows:frame.rows.map(row=>Object.assign(row.map(cell=>new Proxy(cell,{get(target,key,receiver){if(afterLastBand&&key==='width')widthReadsAfterRaster++;return Reflect.get(target,key,receiver);}})),{imageSlices:row.imageSlices}))});
+ paint(canvas,observe(plain),1,undefined,{ownedOpaqueContext:true});
+ assert.equal(widthReadsAfterRaster,0,'complete raster skips all residual cell predicates');
  const fg=[31,123,211], bg=[35,69,103];
  assert.deepEqual(firstPixels,[...fg,255,...fg.map((value,i)=>blend(value,bg[i],67)),255,...bg,255]);
- assert.equal(afterRasterReads.globalAlpha,1,'outer ink alpha still checks the actual context');
+ assert.equal(afterRasterReads.globalAlpha,0,'complete raster needs no residual ink context checks');
  for(const [name,count] of Object.entries(afterRasterReads))if(name!=='globalAlpha')assert.equal(count,0,name);
  const mixed=rows.map(row=>row.map(cell=>({...cell})));
  mixed[20][17]={...mixed[20][17],text:'Ω',style:1};
  for(const name of Object.keys(afterRasterReads))afterRasterReads[name]=0;
- paint(canvas,acceptFull(null,{...raw,rows:mixed,revision:raw.revision+1,layout:raw.layout+1}),1,undefined,{ownedOpaqueContext:true});
+ afterLastBand=false;widthReadsAfterRaster=0;
+ const partial=acceptFull(null,{...raw,rows:mixed,revision:raw.revision+1,layout:raw.layout+1});
+ paint(canvas,observe(partial),1,undefined,{ownedOpaqueContext:true});
+ assert.ok(widthReadsAfterRaster>=raw.cols*raw.rows.length,'unsupported ink retains the full residual pass');
  assert.ok(draws.some(([kind,,color,text])=>kind==='text'&&color==='#1f7bd3'&&text==='Ω'),'successful truecolor raster still paints unsupported ink afterward');
  assert.equal(afterRasterReads.globalAlpha,1);
  for(const [name,count] of Object.entries(afterRasterReads))if(name!=='globalAlpha')assert.equal(count,0,name);
+ let negativeLayout=partial.layout+1;
+ for(const change of [{text:'界',width:2},{text:'e',grapheme:'e\u0301'},{style:16},{style:4},{style:8}]){
+  const negative=rows.map(row=>row.map(cell=>({...cell})));
+  negative[20][17]={...negative[20][17],...change};
+  if(change.width===2)negative[20][18]={...negative[20][18],text:' ',width:0};
+  const frame=acceptFull(null,{...raw,rows:negative,revision:partial.revision+1,layout:negativeLayout++});
+  afterLastBand=false;widthReadsAfterRaster=0;g.globalAlpha=1;
+  paint(canvas,observe(frame),1,undefined,{ownedOpaqueContext:true});
+  assert.ok(widthReadsAfterRaster>=raw.cols*raw.rows.length,'mixed wide/styled/cluster cell keeps fallback');
+ }
+ const put=g.putImageData;let bands=0;
+ g.putImageData=(...args)=>{if(++bands===2)throw Error('fixture band failure');return put(...args);};
+ assert.throws(()=>paint(canvas,{...plain,layout:99},1,undefined,{ownedOpaqueContext:true}),/fixture band failure/);
+ g.putImageData=put;afterLastBand=false;widthReadsAfterRaster=0;
+ paint(canvas,observe({...plain,layout:99}),1,undefined,{ownedOpaqueContext:true});
+ assert.equal(widthReadsAfterRaster,0,'retry computes a new complete witness after a partial write failure');
+ rects.length=ink.length=0;g.font='18px monospace';
+ const legacy=createTruecolorPainter(12,24,2),damage=plain.rows.map((row,y)=>({y,first:0,last:row.length}));
+ assert.equal(legacy(canvas,g,plain,damage,1),true,'existing painter API still returns a boolean');
+ assert.equal(legacy.withCoverage(canvas,g,plain,damage,1).completeInk,true);
+ afterLastBand=false;widthReadsAfterRaster=0;
+ paint(canvas,observe({...plain,layout:101,cursor_visible:true,cursor_shape:'beam',cursor_row:2,cursor_col:3}),1,undefined,{ownedOpaqueContext:true});
+ assert.equal(widthReadsAfterRaster,1,'complete raster leaves only the current cursor width read');
+ assert.ok(draws.some(([kind,,color,x,y,w,h])=>kind==='fill'&&color==='#9ac6ff'&&x===36&&y===48&&w===2&&h===24));
+ afterLastBand=false;widthReadsAfterRaster=0;
+ paint(canvas,observe({...plain,layout:102,selection:[{row:1,first:2,last:5}]}),1,undefined,{ownedOpaqueContext:true});
+ assert.equal(widthReadsAfterRaster,0);
+ assert.ok(draws.some(([kind,,color,x,y,w,h])=>kind==='fill'&&color==='#78a8f46b'&&x===24&&y===24&&w===36&&h===24));
+ canvas.ownerDocument.createElement=()=>({getContext:()=>({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),putImageData(){}})});
+ const imageDraws=[];g.drawImage=(...args)=>imageDraws.push(args);
+ const imageFrame={...plain,layout:103,rows:plain.rows.map((row,y)=>Object.assign(row.slice(),{imageSlices:y===2?[{id:'1',column:3,slice:0}]:[]})),
+  images:{'1':{id:'1',width:1,height:1,columns:2,rows:1,rgba:'/wAA/w==',bytes:4}}};
+ afterLastBand=false;widthReadsAfterRaster=0;
+ paint(canvas,observe(imageFrame),1,undefined,{ownedOpaqueContext:true});
+ assert.equal(widthReadsAfterRaster,0);assert.equal(imageDraws.length,1,'complete text raster still composes inline images');
+
+
 
 
 });
