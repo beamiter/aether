@@ -10,6 +10,7 @@ on:
       - 'scripts/install-native-ci-dependencies.sh'
       - 'scripts/native-codex-fixture.py'
       - 'scripts/test-two-local-webkit.py'
+      - 'scripts/test-native-vim-selection.py'
       - 'scripts/test-remote-project-webkit.py'
       - 'scripts/test-ssh-terminal-session.py'
       - 'scripts/test-ssh-terminal-webview.py'
@@ -65,6 +66,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustup toolchain install 1.100.0 --profile minimal
           python3 scripts/check-core-pin.py
+          /usr/bin/python3 -B scripts/test-native-vim-selection.py
           export CARGO_TARGET_DIR="${RUNNER_TEMP:?}/aether-native-build"
           cargo build --locked --manifest-path src-tauri/Cargo.toml --bin tauri-terminal-lab
           cargo build --locked --manifest-path bridge/Cargo.toml --bin aether-terminal-host

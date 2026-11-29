@@ -4556,6 +4556,49 @@ def exercise_three_shells(driver, owned, backend, binary, *, data_home):
     exercise_three_partial_restore(driver, owned, backend, binary, parked_id, data_home=data_home)
 
 
+def select_vim9(launch, env, explicit=None, caller_path=None):
+    """Probe candidates in the same private environment that launches the editor."""
+    candidates = [explicit] if explicit else [
+        Path(directory or os.curdir).absolute() / "vim"
+        for directory in (caller_path if caller_path is not None else os.environ.get("PATH", "")).split(os.pathsep)
+    ]
+    link = launch / "vim"
+    failures, seen = [], set()
+    for candidate in candidates:
+        candidate = Path(candidate).absolute()
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        link.unlink(missing_ok=True)
+        link.symlink_to(resolved)
+        try:
+            result = subprocess.run([str(resolved), "--version"], env=env, cwd=launch.parent,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, errors="replace", timeout=5)
+            output = result.stdout
+            version = re.search(r"VIM - Vi IMproved (\d+)\.(\d+)", output)
+            missing = [feature for feature in ("eval", "channel", "job", "timers")
+                       if not re.search(r"(?<!\S)\+" + feature + r"(?=\s|$)", output)]
+            if result.returncode == 0 and version and int(version[1]) >= 9 and not missing:
+                print(f"Native fixture using {version[0]} at {resolved}", flush=True)
+                return resolved
+            actual = output.splitlines()[0] if output.splitlines() else "no version output"
+            detail = f"{actual}. Exit code {result.returncode}"
+            if missing:
+                detail += ". Missing " + ", ".join("+" + feature for feature in missing)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            detail = str(error)
+        failures.append(f"{candidate}: {detail}")
+    link.unlink(missing_ok=True)
+    mode = f"explicit --vim-binary {explicit}" if explicit else "caller PATH"
+    raise RuntimeError(f"No compatible Vim 9 from {mode} in the fixture child environment. "
+                       + " | ".join(failures[:8])
+                       + ". Supply --vim-binary with Vim >=9 and +eval +channel +job +timers")
+
+
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
         inline_graphics_only=False, history_graphics_only=False, workspace_only=False, backend="x11",
         vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False):
@@ -4588,7 +4631,7 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
             env["PATH"] = f"{launch}:/usr/bin:/bin"
         if jsh:
             (launch / "jsh").symlink_to(jsh)
-        if jsh or vim9:
+        if jsh and not vim9:
             (launch / "vim").symlink_to(vim_binary or Path(shutil.which("vim")).resolve())
         if vim9:
             (launch / "rg").symlink_to(Path(shutil.which("rg")).resolve())
@@ -4610,6 +4653,8 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
             (Path(env["XDG_CONFIG_HOME"]) / "user-dirs.dirs").write_text(
                 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
         prepare_hyperlink_handler(owned, env)
+        if vim9:
+            select_vim9(launch, env, vim_binary)
         with socket.socket() as slot:
             slot.bind(("127.0.0.1", 0))
             port = slot.getsockname()[1]
