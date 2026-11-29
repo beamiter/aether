@@ -4141,7 +4141,12 @@ def three_pane_setup_state(driver, selector):
         const focused = document.activeElement;
         const inputDisabled = disabled('input'), sendDisabled = disabled('send');
         const tab = document.querySelector('#local-tab-list [aria-current]');
-        return {tab: tab?.dataset.epoch ?? null,
+        const status = document.getElementById('status')?.textContent ?? '';
+        const waiting = ['Wait for the current input request to finish before switching shells.',
+                         'Wait for the current shell input before switching tabs.'].includes(status);
+        const statusClass = waiting ? 'input-pending' : status === 'Opening shell tab…' ? 'opening' :
+            /^Local shell [0-9]+ active[.]$/.test(status) ? 'active' : 'other';
+        return {tab: tab?.dataset.epoch ?? null, statusClass,
                 activeTabPresent: Boolean(tab && tab.dataset.epoch),
                 tabCount: document.querySelectorAll('#local-tab-list button').length,
                 writable: !inputDisabled && !sendDisabled, inputDisabled, sendDisabled,
@@ -4168,11 +4173,43 @@ def open_three_pane_fixture_shell(driver, number, backend, state):
         }, {capture: true, signal: abort.signal});
     """, [selector])
     try:
+        def ready():
+            current = state()
+            if number and (not current["writable"] or current["draft"] != ""):
+                return False
+            return driver.execute("""
+                const button = document.querySelector(arguments[0]);
+                return Boolean(button && !button.disabled && button.getClientRects().length);
+            """, [selector])
+
+        wait_for(ready, f"shell {number} control did not become ready")
+        # Scroll the actual control into view, then require the same clipped
+        # center WebDriver clicks to hit it before issuing the single action.
+        driver.execute("document.querySelector(arguments[0]).scrollIntoView({block:'center',inline:'nearest'});",
+                       [selector])
+        def hit_ready():
+            if not ready():
+                return False
+            return driver.execute("""
+                const button = document.querySelector(arguments[0]);
+                const rect = button.getClientRects()[0];
+                if (!rect) return false;
+                const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+                const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+                return left < right && top < bottom && button.contains(document.elementFromPoint(
+                    Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)));
+            """, [selector])
+
+        wait_for(hit_ready, f"shell {number} control remained covered")
         driver.click(selector, trace_hit=True)
-        wait_for(lambda: state()["writable"] and len(state()["tabs"]) == number + 1,
-                 f"shell {number} did not acquire its attachment")
+        def opened():
+            current = state()
+            return current if (current["writable"] and len(current["tabs"]) == number + 1
+                               and str(current["current_tab"]) != str(before["tab"])) else None
+        return wait_for(opened, f"shell {number} did not acquire its attachment")["current_tab"]
     except (AssertionError, OSError, ProtocolError):
         try:
+            driver.click_hit_receipt(selector, "activation-failure")
             after = three_pane_setup_state(driver, selector)
             changed = after.pop("tab") != before["tab"]
             after.update(beforeCount=before["tabCount"], epochChanged=changed)
@@ -4389,13 +4426,7 @@ def exercise_three_shells(driver, owned, backend, binary, *, data_home):
 
     # Opening a fourth shell temporarily replaces the active leaf. Selecting
     # C again parks D outside the three-pane layout before the close.
-    wait_for(lambda: state()["draft"] == "", "third input receipt still pending")
-    # The resize and input form live below the terminal. Return the body
-    # scroll to the visible tab toolbar before clicking its actual button.
-    driver.execute("document.body.scrollTop = 0;")
-    driver.click("#new-local-tab", trace_hit=True)
-    parked = wait_for(lambda: state()["current_tab"] if state()["writable"] and
-                      len(state()["tabs"]) == 4 else None, "fourth shell did not open")
+    parked = open_three_pane_fixture_shell(driver, 3, backend, state)
     assert parked not in tabs
     parked_id = write_from_current_tab(driver, owned / "three-parked.pid")
     wait_for(lambda: state()["draft"] == "", "parked shell receipt still pending")
