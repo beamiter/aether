@@ -74,6 +74,13 @@ test('v9 wrap margin evidence is validated and bound to the current frame, inclu
   }
   const filled = [{...rows[0],cells:[rows[0].cells[0],{...cell,text:'z'}]},rows[1]];
   assert.throws(() => accept(null,{...initial,rows:filled}),/wrap margin cell/);
+  const resized = accept(null,{...initial,rows:filled,wrap_margins:[[0,'resized']]});
+  const retained = accept(resized,{...noPaint,wrap_margins:[[0,'resized']]});
+  assert.deepEqual(retained.wrap_margins,['resized']);
+  assert.equal(retained.rows,resized.rows);
+  assert.equal(retained.rows[0].wrapped,true);
+  assert.equal(retained.rows[0][1].text,'z');
+  assert.throws(() => accept(null,{...initial,wrap_margins:[[1,'resized']]}),/wrap margin cell/);
   assert.throws(() => accept(null,{...initial,stamp:{...stamp,version:CHANNEL_FRAME_VERSION}}),/wrap margins/);
 });
 

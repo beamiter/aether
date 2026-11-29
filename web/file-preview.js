@@ -97,14 +97,25 @@ function referenceLocation(text,offset){
 
 function referenceTextAtCell(frame,row,column){
  const rows=admittedRows(frame.rows);
- let first=row,last=row;
+ let first=row,last=row,explicitOnly=false,cutBefore=false,cutAfter=false;
  if(Number.isInteger(frame.version)&&frame.version>=4){
   // Only admitted Channel rows carry an authoritative wrap into the next row.
   while(first>0&&rows[first-1].wrapped===true)first--;
   while(last+1<rows.length&&rows[last].wrapped===true)last++;
-  if(rows[last].wrapped===true)return null;
+  for(let index=first;index<=last;index++){
+   if(frame.wrap_margins?.[index]!=='resized')continue;
+   // Physical cropping and padding leave the original wrap in place but no
+   // longer prove a filename across it, including bare fragments on either side.
+   explicitOnly=true;
+   cutBefore=row>first;
+   cutAfter=rows[row].wrapped===true;
+   first=last=row;
+   break;
+  }
+  if(!explicitOnly&&rows[last].wrapped===true)return null;
  }
- let text='',at=-1;
+ // No selected local path or delimiter can contain this cut marker.
+ let text=cutBefore?'\0':'',at=-1;
  for(let index=first;index<=last;index++){
   const cells=rows[index];
   let end=cells.length;
@@ -125,7 +136,7 @@ function referenceTextAtCell(frame,row,column){
    if(cell.width!==0)text+=cell.text;
   }
  }
- return at<0?null:{text,at};
+ return at<0?null:{text:cutAfter?text+'\0':text,at,explicitOnly};
 }
 
 function angleDestinationAt(text,at){
@@ -141,7 +152,7 @@ export function selectedReferenceAtCell(frame,row,column,paths){
  if(!frame||!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||column>=frame.cols||!frame.rows[row])return null;
  const reference=referenceTextAtCell(frame,row,column);
  if(!reference)return null;
- return selectedReferenceAtText(reference.text,reference.at,paths);
+ return selectedReferenceAtText(reference.text,reference.at,paths,reference.explicitOnly);
 }
 
 export function selectedReferenceAtHistoryCell(page,row,column,paths){

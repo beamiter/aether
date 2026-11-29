@@ -183,6 +183,21 @@ test('proven wrap margin spaces and gaps select their distinct exact authorized 
   assert.equal(selectedPathAtCell(frame,0,11,paths),proof==='written_space'?written:null);
  }
 });
+test('physical width changes cannot turn either side of a wrapped path into a selected decoy',()=>{
+ for(const [leftText,wrong] of [
+  [' help "Bounded.md"       "Read   ','Read   Me.md'],
+  [' help "Bounded.md" "Read.md      ','Read.md      Me.md'],
+ ]){
+  const cols=leftText.length;
+  const left=frame(leftText).rows[0],right=frame('Me.md"'.padEnd(cols)).rows[0];
+  left.wrapped=true;
+  const resized={version:9,cols,rows:[left,right],wrap_margins:['resized']};
+  const paths=['ReadMe.md','Read.md','Me.md',wrong,'Bounded.md'];
+  assert.equal(selectedPathAtCell(resized,0,leftText.lastIndexOf('Read'),paths),null);
+  assert.equal(selectedPathAtCell(resized,1,1,paths),null);
+  assert.equal(selectedPathAtCell(resized,0,leftText.indexOf('Bounded'),paths),'Bounded.md');
+ }
+});
 test('complete angle-delimited Markdown destinations select exact authorized local paths',()=>{
  for(const path of ['docs/Read Me.md','docs/中文 手册.md','docs/Read (draft).md']){
   const text=`[Read](<./${path}>)`;

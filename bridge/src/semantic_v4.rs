@@ -506,6 +506,7 @@ fn project_update<'a>(
                 WrapMargin::Unknown => continue,
                 WrapMargin::WrittenSpace => "written_space",
                 WrapMargin::SyntheticGap => "synthetic_gap",
+                WrapMargin::Resized => "resized",
             };
             wrap_margins.push((index as u16, kind));
         }
@@ -1768,6 +1769,17 @@ mod tests {
             .unwrap();
         let legacy: serde_json::Value = serde_json::from_str(&legacy).unwrap();
         assert!(legacy.get("wrap_margins").is_none());
+
+        terminal.resize(4, 5).unwrap();
+        let resized = terminal.frame().unwrap();
+        let (_, snapshot) = scratch
+            .encode(None, &resized, "wrap", DENSE_FRAME_VERSION)
+            .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(
+            snapshot["wrap_margins"],
+            serde_json::json!([[0, "resized"], [2, "resized"]])
+        );
     }
 
     #[test]

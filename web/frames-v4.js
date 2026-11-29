@@ -258,9 +258,9 @@ function validateWrapMargins(margins, rows, version) {
     if (!Array.isArray(entry) || entry.length !== 2) throw new Error('invalid Channel wrap margin');
     const [index,proof] = entry;
     if (!Number.isInteger(index) || index <= last || index >= rows.length ||
-        (proof !== 'written_space' && proof !== 'synthetic_gap')) throw new Error('invalid Channel wrap margin');
+        (proof !== 'written_space' && proof !== 'synthetic_gap' && proof !== 'resized')) throw new Error('invalid Channel wrap margin');
     const row = rows[index], edge = rowCell(row,row.length-1);
-    if (!row.wrapped || edge.width !== 1 || edge.text !== ' ')
+    if (!row.wrapped || (proof !== 'resized' && (edge.width !== 1 || edge.text !== ' ')))
       throw new Error('invalid Channel wrap margin cell');
     proofs[index] = proof;
     last = index;
