@@ -25,6 +25,20 @@ test('semantic deltas update only validated rows and require the exact base',()=
  const cursorOnly=acceptUpdate(full,{kind:'delta',frame:{...delta.frame,rows:[],cursor_col:2}});
  assert.equal(cursorOnly.cursor_col,2);assert.equal(cursorOnly.rows[0],full.rows[0]);
 });
+test('v3 screen identity carries across deltas and switches only with a snapshot',()=>{
+ const raw=demo(),legacy=acceptFull(null,raw);
+ assert.equal(legacy.screen,undefined);
+ const primary=acceptFull(null,{...raw,screen:'primary'});
+ const alternate=acceptFull(primary,{...raw,revision:primary.revision+1,screen:'alternate'});
+ assert.equal(alternate.layout,primary.layout);
+ assert.equal(alternate.screen,'alternate');
+ const delta={kind:'delta',frame:{...raw,base_revision:alternate.revision,
+  revision:alternate.revision+1,rows:[]}};
+ assert.equal(acceptUpdate(alternate,delta).screen,'alternate');
+ assert.equal(acceptUpdate(alternate,{kind:'delta',frame:{...delta.frame,screen:'alternate'}}).screen,'alternate');
+ assert.throws(()=>acceptUpdate(alternate,{kind:'delta',frame:{...delta.frame,screen:'primary'}}),/delta base/);
+ assert.throws(()=>acceptFull(null,{...raw,screen:'other'}),/frame screen/);
+});
 test('reject foreign session/epoch, stale revisions and invalid sizes atomically',()=>{const old=acceptFull(null,demo());for(const change of [{session:'other'},{epoch:2},{revision:0},{revision:1},{revision:2,cols:0},{revision:2,cursor_col:999}]){assert.throws(()=>acceptFull(old,{...demo(),...change}));assert.equal(old.revision,1);}});
 test('reject malformed cells and non-advanced layout resize',()=>{for(const text of ['\x1b','xx','']){const f=demo();f.rows[0][0].text=text;assert.throws(()=>acceptFull(null,f));}const f=demo();f.revision=2;f.rows.pop();assert.throws(()=>acceptFull(acceptFull(null,demo()),f));});
 test('paint uses cell-local canvas operations, no terminal interpretation',()=>{
@@ -316,7 +330,7 @@ test('palette bands read existing tiles, append misses and regenerate after font
  assert.equal(atlasDraws,3);
  assert.deepEqual(captures,[]);
  useBands();
- paint(canvas,withPalette([second,first,newTile],2),1);
+ paint(canvas,withPalette([second,first,newTile],2),1,undefined,{ownedOpaqueContext:true});
  assert.deepEqual(captures,[4]);
  assert.deepEqual(copied[0],[13,188,121,255,32,40,59,255]);
  assert.deepEqual(trailingPixels[0],[153,131,42,255]);
@@ -330,7 +344,7 @@ test('palette bands read existing tiles, append misses and regenerate after font
  assert.equal(atlasDraws,9);
  assert.deepEqual(captures,[4,5]);
  useBands();
- paint(canvas,withPalette([first,second,newTile],5),1);
+ paint(canvas,withPalette([first,second,newTile],5),1,undefined,{ownedOpaqueContext:true});
  assert.deepEqual(captures,[4,5,9]);
  assert.deepEqual(copied[2],[229,229,16,255,17,34,51,255]);
  assert.deepEqual(trailingPixels[2],trailingPixels[0]);
@@ -870,4 +884,91 @@ test('admitted sparse backgrounds reuse fillStyle across spans and preserve inte
  assert.deepEqual(interleaved.setters,[a,b,a]);
  assert.deepEqual(interleaved.fills,[[a,12,0,12,24],[a,240,0,12,24],[b,12,24,12,24],[a,240,24,12,24]]);
  assert.equal(interleaved.fill,a,'the final caller-visible style remains the last background');
+});
+
+test('owned neutral atlas blits join only adjacent width-one tiles with identical opaque pixels',()=>{
+ function model(){
+  let textureInk=0;
+  const document={fonts:{status:'loaded',addEventListener(){}},createElement:()=>surface(false).canvas};
+  function surface(main){
+   let width=0,height=0,data=new Uint32Array(),scale=1,fill='#000000',font='10px sans-serif',alpha=1,clip=null,pending=null;
+   const stack=[],draws=[];let nativeInk=0;
+   const color=()=>((0xff000000|parseInt(fill.slice(1),16))>>>0);
+   const rect=(x,y,w,h,value)=>{
+    for(let row=Math.max(0,Math.floor(y));row<Math.min(height,Math.ceil(y+h));row++)
+     for(let column=Math.max(0,Math.floor(x));column<Math.min(width,Math.ceil(x+w));column++)
+      if(!clip||(column>=clip[0]&&column<clip[0]+clip[2]&&row>=clip[1]&&row<clip[1]+clip[3]))data[row*width+column]=value;
+   };
+   const g={globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+    get globalAlpha(){return alpha;},set globalAlpha(value){alpha=value;},
+    get fillStyle(){return fill;},set fillStyle(value){fill=value;},
+    get font(){return font;},set font(value){font=value;},
+    setTransform(value){scale=value;},clearRect(x,y,w,h){rect(x*scale,y*scale,w*scale,h*scale,0);},
+    save(){stack.push([fill,font,alpha,clip]);},restore(){[fill,font,alpha,clip]=stack.pop();},
+    beginPath(){pending=null;},rect(x,y,w,h){pending=[x*scale,y*scale,w*scale,h*scale];},clip(){clip=pending;},
+    fillRect(x,y,w,h){rect(x*scale,y*scale,w*scale,h*scale,color());},
+    fillText(text,x,y){if(main)nativeInk++;else textureInk++;
+     rect((x+1)*scale,(y+1)*scale,scale,scale,color()^text.charCodeAt(0));
+     if(text==='界')rect((x+14)*scale,(y+1)*scale,scale,scale,color());},
+    drawImage(source,sx,sy,sw,sh,dx,dy,dw,dh){
+     assert.equal(sw,dw*scale);assert.equal(sh,dh*scale);
+     assert.ok(sx>=0&&sy>=0&&sx+sw<=source.width&&sy+sh<=source.height);
+     draws.push([sx,sy,sw,sh,dx,dy,dw,dh]);
+     const pixels=source.words();
+     for(let row=0;row<sh;row++)for(let column=0;column<sw;column++)
+      rect(dx*scale+column,dy*scale+row,1,1,pixels[(sy+row)*source.width+sx+column]);
+    }};
+   const canvas={style:{},ownerDocument:document,getContext:()=>g,words:()=>data,
+    get width(){return width;},set width(value){width=value;data=new Uint32Array(width*height);},
+    get height(){return height;},set height(value){height=value;data=new Uint32Array(width*height);}};
+   return {canvas,g,draws,words:()=>data,ink:()=>nativeInk};
+  }
+  return {...surface(true),textureInk:()=>textureInk};
+ }
+ function admitted(text,wide=false){
+  const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
+  const rows=raw.rows.map(row=>row.map((cell,index)=>({...cell,text:text[index]})));
+  if(wide){rows[0][5]={...rows[0][5],text:'界',width:2};rows[0][6]={...rows[0][6],text:' ',width:0};}
+  return acceptFull(null,{...raw,rows});
+ }
+ const options={ownedOpaqueContext:true},pattern='0123456789ABCDEF'.repeat(5);
+ for(const [text,expected]of [[pattern,40],['INFO worker=01234567 step=abcdefgh status=ready '.repeat(2).slice(0,80),280]]){
+  const frame=admitted(text),shared=model(),owned=model();
+  paint(shared.canvas,frame,1);paint(owned.canvas,frame,1,undefined,options);
+  assert.equal(owned.draws.length,expected);assert.ok(owned.draws.length<shared.draws.length);
+  assert.deepEqual(owned.words(),shared.words());assert.equal(owned.textureInk(),shared.textureInk());
+  assert.equal(owned.ink(),0);
+ }
+ const frame=admitted(pattern),shared=model(),owned=model();
+ paint(shared.canvas,frame,2);paint(owned.canvas,frame,2,undefined,options);
+ shared.draws.length=owned.draws.length=0;
+ const alphabet='0123456789ABCDEF';
+ const next=deltaFrom(frame,{rows:[{index:0,cells:frame.rows[0].map((cell,index)=>({...cell,text:alphabet[(index+1)%16]}))}]});
+ paint(shared.canvas,next,2);paint(owned.canvas,next,2,undefined,options);
+ assert.equal(shared.draws.length,80);assert.equal(owned.draws.length,6);
+ assert.deepEqual(owned.words(),shared.words());assert.equal(owned.textureInk(),16,'warm strips add no texture ink');
+ const wide=admitted(pattern,true),wideShared=model(),wideOwned=model();
+ paint(wideShared.canvas,wide,1);paint(wideOwned.canvas,wide,1,undefined,options);
+ assert.deepEqual(wideOwned.words(),wideShared.words());
+ assert.ok(wideOwned.draws.some(draw=>draw[4]===60&&draw[2]===24&&draw[6]===24),'wide glyph keeps its standalone original blit');
+ for(const [label,configure,scale]of [
+  ['fractional',()=>{},1.25],['filter',g=>{g.filter='blur(1px)';},1],
+  ['shadow',g=>{g.shadowOffsetX=1;},1],['alpha',g=>{g.globalAlpha=.75;},1],
+  ['composite',g=>{g.globalCompositeOperation='copy';},1],
+ ]){
+  const baseline=model(),candidate=model();configure(baseline.g);configure(candidate.g);
+  paint(baseline.canvas,frame,scale);paint(candidate.canvas,frame,scale,undefined,options);
+  assert.deepEqual(candidate.draws,baseline.draws,label+' retains individual/native fallback draws');
+  assert.deepEqual(candidate.words(),baseline.words());
+ }
+ const repeated=admitted('X'.repeat(80)),repeatedCanvas=model();
+ paint(repeatedCanvas.canvas,repeated,1,undefined,options);
+ assert.equal(repeatedCanvas.draws.length,640,'one repeated tile cannot form a contiguous source strip');
+ const noisy=acceptFull(null,{...frame,rows:frame.rows.map((row,y)=>row.map((cell,x)=>({...cell,
+  foreground:'#'+(y*80+x).toString(16).padStart(6,'0')})))});
+ const noisyCanvas=model();paint(noisyCanvas.canvas,noisy,1,undefined,options);
+ assert.equal(noisyCanvas.draws.length,0);assert.equal(noisyCanvas.ink(),640,'unique colors retain native ink fallback');
+ const tiny=smallPaintFrame({cols:8,rows:1,cursor_visible:false}),tinyCanvas=model();
+ paint(tinyCanvas.canvas,tiny,1,undefined,options);
+ assert.equal(tinyCanvas.draws.length,0);assert.equal(tinyCanvas.ink(),8);
 });

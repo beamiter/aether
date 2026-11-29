@@ -23,6 +23,9 @@ function validateStamp(previous, frame, expected) {
   if (previous && (frame.revision <= previous.revision || frame.layout < previous.layout)) {
     throw new Error('stale frame');
   }
+  if (frame.screen != null && frame.screen !== 'primary' && frame.screen !== 'alternate') {
+    throw new Error('invalid frame screen');
+  }
 }
 
 function validateRow(row, cols) {
@@ -57,13 +60,14 @@ function validateRow(row, cols) {
   return Object.freeze(cells);
 }
 
-function finishFrame(frame, cols, rows) {
+function finishFrame(frame, cols, rows, screen = frame.screen) {
   if (frame.cursor_color !== undefined && (typeof frame.cursor_color !== 'string' || !/^#[a-f0-9]{6}$/i.test(frame.cursor_color))) throw new Error('cursor color');
   if (typeof frame.cursor_visible !== 'boolean' || typeof frame.pending_wrap !== 'boolean' ||
       !['block','underline','beam'].includes(frame.cursor_shape)) throw new Error('cursor visibility');
   if (!Number.isInteger(frame.cursor_row) || !Number.isInteger(frame.cursor_col) ||
       frame.cursor_row<0 || frame.cursor_row>=rows.length || frame.cursor_col<0 || frame.cursor_col>=cols) throw new Error('cursor');
   return Object.freeze({version:3,session:frame.session,epoch:frame.epoch,revision:frame.revision,layout:frame.layout,cols,
+    ...(screen == null ? {} : {screen}),
     rows:Object.freeze(rows),cursor_row:frame.cursor_row,cursor_col:frame.cursor_col,
     cursor_visible:frame.cursor_visible,cursor_shape:frame.cursor_shape,cursor_color:frame.cursor_color,pending_wrap:frame.pending_wrap});
 }
@@ -85,7 +89,10 @@ export function acceptUpdate(previous, update, expected = {session:'frame-demo',
   const frame = update.frame;
   validateStamp(previous, frame, expected);
   if (previous.session!==frame.session || previous.epoch!==frame.epoch ||
-      frame.base_revision!==previous.revision || frame.layout!==previous.layout) throw new Error('delta base changed');
+      frame.base_revision!==previous.revision || frame.layout!==previous.layout ||
+      (previous.screen != null && frame.screen != null && previous.screen!==frame.screen)) {
+    throw new Error('delta base changed');
+  }
   if (!Array.isArray(frame.rows) || frame.rows.length > previous.rows.length) throw new Error('delta row count');
   const rows = previous.rows.slice(), seen = new Set();
   for (const row of frame.rows) {
@@ -95,7 +102,7 @@ export function acceptUpdate(previous, update, expected = {session:'frame-demo',
     rows[row.index] = validateRow(row.cells, previous.cols);
     seen.add(row.index);
   }
-  return finishFrame(frame, previous.cols, rows);
+  return finishFrame(frame, previous.cols, rows, frame.screen ?? previous.screen);
 }
 const painted = new WeakMap();
 const rasterCanvas = createRasterCanvasCache(32 * 1024 * 1024);
@@ -688,6 +695,9 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Styled ink restores this actual outer alpha after each glyph. Atlas
   // textures keep their independent explicit alpha setup.
   const baseAlphaReady = !batched && g.globalAlpha === 1;
+  const stripBlits = canvasAtlas && plan.tiles.length > 1 && options?.ownedOpaqueContext === true &&
+    mergeBackgrounds && baseAlphaReady && g.globalCompositeOperation === 'source-over' &&
+    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
     for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
@@ -698,7 +708,19 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
         const pos = positions[index-1], span = row[x].width;
         const left = pos % columns * width;
         const top = Math.floor(pos / columns) * height;
-        g.drawImage(source,left,top,width*span,height,x*cw,y*ch,cw*span,ch);
+        let columnsToDraw = span;
+        if (stripBlits && span === 1) {
+          const sourceEnd = (Math.floor(pos/columns)+1)*columns;
+          while (x+columnsToDraw < limit && pos+columnsToDraw < sourceEnd) {
+            const next = slots[y*frame.cols+x+columnsToDraw];
+            if (!next || row[x+columnsToDraw].width !== 1 || positions[next-1] !== pos+columnsToDraw) break;
+            columnsToDraw++;
+          }
+        }
+        // Neutral, pixel-aligned adjacent tiles share the same 1:1 sampling.
+        // Never cross an atlas row, dirty interval, missing slot or wide glyph.
+        g.drawImage(source,left,top,width*columnsToDraw,height,x*cw,y*ch,cw*columnsToDraw,ch);
+        x += columnsToDraw-span;
       } else if (!rasterized || !canRasterizeInk(row[x])) {
         paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered);
       }
