@@ -863,7 +863,10 @@ test('owned aligned literal-space rectangles omit cell clips without changing de
  shared.reset();owned.reset();
  paint(shared.canvas,next,1);paint(owned.canvas,next,1,undefined,{ownedOpaqueContext:true});
  assert.equal(shared.clips(),24);assert.equal(owned.clips(),0);
- assert.equal(owned.texts(),0);assert.deepEqual(owned.fills,shared.fills);
+ assert.equal(owned.texts(),0);
+ assert.equal(shared.fills.filter(fill=>fill[0]==='#17385a').length,24);
+ assert.equal(owned.fills.filter(fill=>fill[0]==='#17385a').length,1);
+ assert.deepEqual(owned.fills.filter(fill=>fill[0]!=='#17385a'),shared.fills.filter(fill=>fill[0]!=='#17385a'));
  assert.deepEqual(owned.pixels(),shared.pixels());assert.equal(owned.stack.length,0);
  for(const [label,change,scale,configure,options] of [
   ['curly',{underline:'curly'},1,()=>{},{ownedOpaqueContext:true}],

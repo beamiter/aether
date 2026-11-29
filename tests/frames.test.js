@@ -972,3 +972,51 @@ test('owned neutral atlas blits join only adjacent width-one tiles with identica
  paint(tinyCanvas.canvas,tiny,1,undefined,options);
  assert.equal(tinyCanvas.draws.length,0);assert.equal(tinyCanvas.ink(),8);
 });
+
+test('owned neutral background bands merge only adjacent complete uniform dirty spans',()=>{
+ function model(alpha=1){
+  let pixels=new Uint32Array(),scale=1;const fills=[];
+  const canvas={width:0,height:0,style:{},getContext:()=>g};
+  const g={globalAlpha:alpha,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+   setTransform(value){scale=value;},
+   clearRect(x,y,w,h){if(pixels.length!==canvas.width*canvas.height)pixels=new Uint32Array(canvas.width*canvas.height);for(let row=y;row<y+h;row++)pixels.fill(0,row*canvas.width+x,row*canvas.width+x+w);},
+   fillRect(x,y,w,h){fills.push([x,y,w,h]);const color=parseInt(this.fillStyle.slice(1),16);
+    for(let row=y*scale;row<(y+h)*scale;row++)for(let column=x*scale;column<(x+w)*scale;column++){
+     const at=row*canvas.width+column,previous=pixels[at];let result=0;
+     for(const shift of [0,8,16])result|=Math.round(((color>>>shift)&255)*this.globalAlpha+((previous>>>shift)&255)*(1-this.globalAlpha))<<shift;
+     pixels[at]=result;
+    }},
+  };
+  return {canvas,g,fills,pixels:()=>pixels};
+ }
+ const raw=smallPaintFrame({cols:40,rows:24,cursor_visible:false,text:' '});
+ const base=acceptFull(null,{...raw,rows:raw.rows.map(row=>row.map(cell=>({...cell})))});
+ function updated(kind){
+  const edits=[];
+  for(let y=0;y<24;y++){
+   if((kind==='gap'&&y===5)||(kind==='small'&&y>=7))continue;
+   const first=kind==='shifted'&&y===5?11:10;
+   const cells=base.rows[y].map((cell,x)=>x>=first&&x<first+16?{...cell,background:kind==='tail'&&y===23?'#778899':'#445566'}:cell);
+   if(kind==='mixed'&&y===5)cells[16]={...cells[16],background:'#778899'};
+   edits.push({index:y,cells});
+  }
+  const next=acceptUpdate(base,{kind:'delta',frame:{...raw,revision:base.revision+1,base_revision:base.revision,rows:edits}});
+  if(kind!=='short')return next;
+  const rows=next.rows.slice();rows[5]=rows[5].slice(0,20);return {...next,rows};
+ }
+ for(const [kind,expected]of [['column',[24,1]],['gap',[23,23]],['mixed',[26,26]],['short',[25,25]],['small',[7,7]],['shifted',[24,24]],['tail',[24,24]]]){
+  const a=model(),b=model(),next=updated(kind);
+  paint(a.canvas,base,1);paint(b.canvas,base,1,undefined,{ownedOpaqueContext:true});a.fills.length=b.fills.length=0;
+  paint(a.canvas,next,1);paint(b.canvas,next,1,undefined,{ownedOpaqueContext:true});
+  assert.deepEqual([a.fills.length,b.fills.length],expected,kind);
+  assert.deepEqual(a.pixels(),b.pixels(),kind+' exact pixels');
+  if(kind!=='column')assert.deepEqual(b.fills,a.fills,kind+' retains the exact original fill sequence');
+ }
+ for(const [scale,alpha,effect]of [[1,.5,{}],[1.25,1,{}],[1,1,{filter:'blur(1px)'}],[1,1,{shadowBlur:2}]]){
+  const a=model(alpha),b=model(alpha);Object.assign(a.g,effect);Object.assign(b.g,effect);
+  const next=updated('column');paint(a.canvas,base,scale);paint(b.canvas,base,scale,undefined,{ownedOpaqueContext:true});a.fills.length=b.fills.length=0;
+  paint(a.canvas,next,scale);paint(b.canvas,next,scale,undefined,{ownedOpaqueContext:true});
+  assert.deepEqual(b.fills,a.fills,'nonneutral/fractional operations stay unchanged');
+  assert.deepEqual(b.pixels(),a.pixels());
+ }
+});

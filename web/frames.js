@@ -548,6 +548,31 @@ export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio 
   return {width, height, cssWidth, cssHeight, scale, mergeBackgrounds};
 }
 
+// All-or-nothing proof keeps arbitrary damage shapes on the original pass.
+function paintBackgroundBand(g, frame, damage) {
+  if (damage.length < 8) return false;
+  const {y,first,last} = damage[0], tail = damage[damage.length-1];
+  if (first < 0 || first >= last || last > frame.cols || tail.y !== y+damage.length-1 ||
+      tail.first !== first || tail.last !== last || frame.rows[y].length < last ||
+      frame.rows[tail.y].length < last) return false;
+  const background = frame.rows[y][first].background;
+  if (frame.rows[tail.y][last-1].background !== background) return false;
+  for (let index=0; index<damage.length; index++) {
+    const span = damage[index], row = frame.rows[span.y];
+    if (span.y !== y+index || span.first !== first || span.last !== last || row.length < last ||
+        row[first].background !== background || row[last-1].background !== background) return false;
+  }
+  for (const span of damage) {
+    const row = frame.rows[span.y];
+    for (let column=first+1; column<last-1; column++) {
+      if (row[column].background !== background) return false;
+    }
+  }
+  g.fillStyle = cssColor(background);
+  g.fillRect(first*CELL_WIDTH,y*CELL_HEIGHT,(last-first)*CELL_WIDTH,damage.length*CELL_HEIGHT);
+  return true;
+}
+
 function paintBackgrounds(g, frame, damage, merge) {
   const cw = CELL_WIDTH, ch = CELL_HEIGHT;
   let backgroundSet = false, previousBackground;
@@ -703,7 +728,11 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   }
   g.setTransform(scale, 0, 0, scale, 0, 0);
   // A wide glyph can cover its trailing cell, so its background goes down first.
-  if (!rasterized && !batched) paintBackgrounds(g,frame,damage,mergeBackgrounds);
+  const backgroundBands = options?.ownedOpaqueContext === true && mergeBackgrounds &&
+    g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' &&
+    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
+  if (!rasterized && !batched && (!backgroundBands || !paintBackgroundBand(g,frame,damage)))
+    paintBackgrounds(g,frame,damage,mergeBackgrounds);
   // Styled ink restores this actual outer alpha after each glyph. Atlas
   // textures keep their independent explicit alpha setup.
   const baseAlphaReady = !batched && g.globalAlpha === 1;
