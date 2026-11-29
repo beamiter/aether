@@ -3864,18 +3864,27 @@ def exercise_vim9_overlays(driver, owned):
     print(json.dumps({"native_vim9_overlays": ["popup pixels and dismissal", "completion pixels", "selection in Vim's own buffer"]}), flush=True)
 
 
-def vim9_file_chooser(atspi, pid):
-    desktop = atspi.get_desktop(0)
-    for index in range(desktop.get_child_count()):
-        app = desktop.get_child_at_index(index)
-        if app is None or app.get_process_id() != pid:
-            continue
-        for child in range(app.get_child_count()):
-            window = app.get_child_at_index(child)
-            if (window is not None and window.get_name() == "Open local file in Vim9"
-                    and window.get_state_set().contains(atspi.StateType.SHOWING)):
-                return window
-    return None
+def vim9_file_chooser(atspi, pid, *, closed=False):
+    from gi.repository import GLib
+
+    try:
+        desktop = atspi.get_desktop(0)
+        for index in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(index)
+            if app is None or app.get_process_id() != pid:
+                continue
+            for child in range(app.get_child_count()):
+                window = app.get_child_at_index(child)
+                if (window is not None and window.get_name() == "Open local file in Vim9"
+                        and window.get_state_set().contains(atspi.StateType.SHOWING)):
+                    return None if closed else window
+        return closed
+    except GLib.GError as error:
+        # AT-SPI may retain a window that vanished between enumeration and
+        # Get(Name). Retry a fresh tree; never count this as confirmed closure.
+        if error.domain != "atspi_error" or "does not exist" not in error.message:
+            raise
+        return None
 
 
 def accept_vim9_file(atspi, dialog, path):
@@ -3924,7 +3933,7 @@ def exercise_vim9_workbench(driver, owned):
         subprocess.run(["xdotool", "windowfocus", "--sync", chooser], check=True, timeout=5)
         subprocess.run(["xdotool", "key", "ctrl+l"], check=True, timeout=5)
         accept_vim9_file(Atspi, dialog, path)
-        wait_for(lambda: not vim9_file_chooser(Atspi, pid), "GTK file chooser did not accept the selected file")
+        wait_for(lambda: vim9_file_chooser(Atspi, pid, closed=True), "GTK file chooser did not accept the selected file")
 
     def editor():
         return driver.execute("""
