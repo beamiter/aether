@@ -42,8 +42,19 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
             const rows = [...archived, ...frame.rows.slice(0, height - archived.length)];
             // Retained rows may still use the width at which they were written.
             canvas.style.backgroundColor = cssColor(frame.rows[0][0].background);
-            paint(canvas, {...frame, rows, cursor_visible: false, selection: undefined,
-              images: {...frame.images, ...page.images}});
+            const shown = {...frame, rows, cursor_visible: false, selection: undefined,
+              images: {...frame.images, ...page.images}};
+            const previous = current.painted;
+            let retained;
+            if (previous?.page === page && previous.frame.layout === frame.layout &&
+                previous.frame.cols === frame.cols && previous.frame.rows.length === height) {
+              const shift = top - previous.top, count = height - Math.abs(shift);
+              if (shift && count > 0) retained = {
+                base:previous.frame, from:Math.max(0,shift), to:Math.max(0,-shift), count,
+              };
+            }
+            paint(canvas, shown, undefined, retained);
+            current.painted = {page,frame:shown,top};
             canvas.hidden = false;
             canvas.style.display = 'block';
             return;
