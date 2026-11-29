@@ -883,7 +883,7 @@ const pasteReview=installPasteReview({panel:pasteReviewPanel,preview:document.qu
 const history=installHistory({older:document.querySelector('#history-older'),newer:document.querySelector('#history-newer'),refresh:document.querySelector('#history-refresh'),output:document.querySelector('#history-output'),label:document.querySelector('#history-label'),
  invoke:(command,{owner:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),
  getOwner:()=>changingTab?null:owner,
- visual:{viewport:document.querySelector('#history-viewport'),spacer:document.querySelector('#history-grid-size'),canvas:document.querySelector('#history-canvas')},
+ visual:{viewport:document.querySelector('#history-viewport'),spacer:document.querySelector('#history-grid-size'),canvas:document.querySelector('#history-canvas'),overlay:document.querySelector('#history-selection')},
  copyControls:{button:document.querySelector('#history-copy'),status:document.querySelector('#history-copy-status'),
   write:text=>invoke('copy_terminal_text',{text})},
  enableProjection:attachment=>typeof Channel==='function'&&attachment.session!==sshSession,

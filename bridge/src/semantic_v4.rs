@@ -1205,12 +1205,29 @@ fn pack_row(row: wire::RowData<EncodedCell<'_>>) -> EncodedRow<'_> {
         };
     }
     let mut runs = Vec::new();
-    for (cell, index) in row.cells.into_iter().zip(indices.iter().copied()) {
+    let mut remaining = row.cells.into_iter();
+    let mut column = 0;
+    while let Some(cell) = remaining.next() {
+        let index = indices[column];
+        column += 1;
         if let (1, EncodedText::Scalar(character), Some(last)) =
             (cell.width, &cell.text, runs.last_mut())
         {
             match last {
                 wire::PackedRun::Scalars(style, text) if *style == index => {
+                    let reserve_tail = text.capacity() - text.len() < character.len_utf8();
+                    #[cfg(test)]
+                    let reserve_tail =
+                        reserve_tail && !tests::LEGACY_PACK_GROWTH.with(|legacy| legacy.get());
+                    if reserve_tail {
+                        reserve_scalar_tail(
+                            text,
+                            *character,
+                            remaining.as_slice(),
+                            &indices[column..],
+                            index,
+                        );
+                    }
                     text.push(*character);
                     continue;
                 }
@@ -1233,6 +1250,27 @@ fn pack_row(row: wire::RowData<EncodedCell<'_>>) -> EncodedRow<'_> {
         runs,
         image_slices: row.image_slices,
     })
+}
+
+// Only entered at an existing String growth boundary. Count precisely the
+// remaining bytes in this same narrow-scalar run; clusters, widths and palette
+// transitions retain their original separate PackedRun shape.
+#[cold]
+fn reserve_scalar_tail(
+    text: &mut String,
+    current: char,
+    remaining: &[EncodedCell<'_>],
+    indices: &[u16],
+    style: u16,
+) {
+    let mut additional = current.len_utf8();
+    for (cell, &index) in remaining.iter().zip(indices) {
+        match (index == style, cell.width, &cell.text) {
+            (true, 1, EncodedText::Scalar(character)) => additional += character.len_utf8(),
+            _ => break,
+        }
+    }
+    text.reserve_exact(additional);
 }
 
 #[derive(serde::Serialize)]
@@ -1601,6 +1639,60 @@ mod tests {
 
     std::thread_local! {
         pub(super) static LEGACY_RGB_PAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    std::thread_local! {
+        pub(super) static LEGACY_PACK_GROWTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn packed_growth_lookahead_keeps_utf8_and_run_boundaries() {
+        for length in [2, 7, 8, 9, 16, 33, 64] {
+            for tail in ["", "\x1b[32mB", "中", "e\u{301}"] {
+                for glyph in ["A", "é"] {
+                    let mut t = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+                    t.enable_grapheme_clusters();
+                    t.feed("X".repeat(120).as_bytes()).unwrap();
+                    t.feed(
+                        format!("\x1b[1;2H\x1b[31m{}{tail}\x1b[m", glyph.repeat(length)).as_bytes(),
+                    )
+                    .unwrap();
+                    let frame = t.frame().unwrap();
+                    let encode = || {
+                        let mut projection = Projection {
+                            extended_rendition: true,
+                            ..Projection::default()
+                        };
+                        pack_row(wire_row(&frame, 0, &mut projection).unwrap())
+                    };
+                    LEGACY_PACK_GROWTH.set(true);
+                    let old = encode();
+                    LEGACY_PACK_GROWTH.set(false);
+                    let direct = encode();
+                    assert_eq!(
+                        serde_json::to_vec(&old).unwrap(),
+                        serde_json::to_vec(&direct).unwrap(),
+                        "{length}/{glyph}/{tail:?}"
+                    );
+                    if let (EncodedRow::Packed(old), EncodedRow::Packed(direct)) = (&old, &direct) {
+                        for (old, direct) in old.runs.iter().zip(&direct.runs) {
+                            if let (
+                                wire::PackedRun::Scalars(_, old),
+                                wire::PackedRun::Scalars(_, direct),
+                            ) = (old, direct)
+                            {
+                                assert!(direct.capacity() <= old.capacity());
+                                if old.len() <= 8 {
+                                    assert_eq!(old.capacity(), direct.capacity());
+                                }
+                            }
+                        }
+                    } else {
+                        panic!("mixed two-pen row must pack");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

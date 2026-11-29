@@ -481,3 +481,56 @@ test('unselected same-page history scroll copies retained rows and falls back ac
  const again=refresh.handlers.click();requests[1].resolve(projection);await again;
  scroll(8);assert.equal(copies.length,0,'a new immutable page cannot copy an old tile');
 });
+
+test('owned history selection overlay retains base pixels and exact wide text across lifecycle changes',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},children:[],selectionStart:0,selectionEnd:0,
+  setSelectionRange(start,end,direction='forward'){Object.assign(this,{selectionStart:start,selectionEnd:end,selectionDirection:direction});},
+  addEventListener(name,handle){this.handlers[name]=handle;},replaceChildren(...children){this.children=children;}});
+ const fontEvents=new Map(),document={documentElement:{lang:'en',dir:'ltr'},defaultView:{getComputedStyle:()=>({direction:'ltr'})},fonts:{status:'loaded',addEventListener(name,fn){fontEvents.set(name,fn);}},
+  createElement:tag=>tag==='canvas'?{getContext:()=>({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),putImageData(){}})}:element()};
+ let mutations=0,leftOffset=0,owner={session:'overlay-history',epoch:1,generation:1};
+ const output=element(),refresh=element(),viewport={...element(),scrollTop:0,clientHeight:96};
+ const context={globalAlpha:1,globalCompositeOperation:'source-over',direction:'ltr',textAlign:'start',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+  setTransform(){mutations++;},clearRect(){mutations++;},fillRect(){mutations++;},fillText(){mutations++;},drawImage(){mutations++;},save(){},restore(){},beginPath(){},rect(){},clip(){}};
+ const canvas={...element(),ownerDocument:document,getContext:()=>context,getBoundingClientRect(){return {left:leftOffset,top:(Number.parseFloat(this.style.top)||0)-viewport.scrollTop,width:Number.parseFloat(this.style.width)||this.width||300,height:Number.parseFloat(this.style.height)||this.height||150};}},overlay={...element(),ownerDocument:document};
+ let text='';const rows=Array.from({length:40},(_,index)=>{
+  const start=text.length,label=String.fromCharCode(65+index%26);text+=label+'界e\u0301'+(index===39?'':'\n');
+  return {source:{row:String(index+1),column:0},text_offsets:[start,start+1,start+2,start+2,start+4],paint:packedRow({wrapped:false,cells:[
+   {text:label,width:1,style:0,foreground:'#123456',background:'#102030',hyperlink_id:22},
+   {text:'界',width:2,style:0,foreground:'#abcdef',background:'#102030'},
+   {text:' ',width:0,style:0,foreground:'#abcdef',background:'#102030'},
+   {text:'e\u0301',width:1,style:0,foreground:'#abcdef',background:'#102030'},
+  ],...(index===2?{image_slices:[{id:'1',column:0,slice:0}]}:{})})};
+ });
+ const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'19',cols:4,offset:0,total_rows:40,rows,text,
+  hyperlinks:[{id:22,target:'https://example.test/history'}],images:[{id:'1',width:1,height:1,columns:1,rows:1,rgba:'/wAA/w=='}]});
+ const ui=installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas,overlay},enableProjection:()=>true,invoke:async()=>projection});
+ const originalScale=globalThis.devicePixelRatio;globalThis.devicePixelRatio=1;
+ try{
+  await refresh.handlers.click();assert.ok(mutations>0);
+  const select=(start,end,direction)=>{mutations=0;output.setSelectionRange(start,end,direction);output.handlers.select();};
+  select(1,2);assert.equal(mutations,0);assert.deepEqual(overlay.children[0].style,{left:'12px',top:'0px',width:'24px',height:'24px'});
+  select(1,4);assert.equal(mutations,0);assert.equal(overlay.children[0].style.width,'36px');
+  context.direction='inherit';select(1,5);assert.ok(mutations>0);
+  select(1,4);assert.equal(mutations,0,'effective LTR inherited context also uses the overlay');
+  select(1,9,'backward');assert.equal(mutations,0);assert.equal(output.value.slice(1,9),'界e\u0301\nB界e\u0301');assert.equal(output.selectionDirection,'backward');
+  assert.equal(overlay.children.length,2);assert.equal(overlay.style.top,canvas.style.top);
+  select(0,0);assert.equal(mutations,0);assert.equal(overlay.children.length,0);assert.equal(overlay.hidden,true);
+  mutations=0;viewport.scrollTop=9*24;viewport.handlers.scroll();assert.ok(mutations>0);assert.equal(canvas.dataset.firstRow,'6');
+  select(31,34);assert.equal(mutations,0);assert.equal(overlay.style.top,'144px');assert.equal(overlay.children[0].style.top,'0px');
+  mutations=0;viewport.clientHeight=120;viewport.handlers.scroll();assert.ok(mutations>0);assert.equal(overlay.style.height,canvas.height+'px');
+  globalThis.devicePixelRatio=2;mutations=0;viewport.handlers.scroll();assert.ok(mutations>0);assert.equal(overlay.hidden,true);
+  select(31,35);assert.ok(mutations>0,'unsupported DPR retains baked selection rendering');
+  globalThis.devicePixelRatio=1;mutations=0;viewport.handlers.scroll();assert.ok(mutations>0);assert.equal(overlay.hidden,false);
+  select(31,34);assert.equal(mutations,0);
+  leftOffset=.5;select(31,35);assert.ok(mutations>0);assert.equal(overlay.hidden,true,'fractional physical origin keeps baked highlight');
+  leftOffset=0;select(31,34);assert.ok(mutations>0);assert.equal(overlay.hidden,false);
+  select(31,35);assert.equal(mutations,0);
+  document.documentElement.lang='ja';select(31,35);assert.ok(mutations>0,'language change refreshes base pixels');
+  select(31,34);assert.equal(mutations,0);
+  mutations=0;fontEvents.get('loadingdone')();await tick();assert.ok(mutations>0,'font completion refreshes base after glyph cache listeners');
+  select(31,35);assert.equal(mutations,0);
+  ui.reset();assert.equal(overlay.hidden,true);assert.equal(overlay.children.length,0);assert.equal(viewport.hidden,true);
+ }finally{if(originalScale===undefined)delete globalThis.devicePixelRatio;else globalThis.devicePixelRatio=originalScale;}
+});

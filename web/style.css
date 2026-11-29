@@ -40,6 +40,8 @@ input:is([type="checkbox"],[type="radio"]) {width: auto; accent-color: var(--acc
 #history-viewport{position:relative;padding:0;max-height:288px;margin-block:8px}
 #history-grid-size{position:relative}
 #history-canvas{position:absolute;left:0;cursor:text;touch-action:pan-x pan-y}
+#history-selection{position:absolute;left:0;pointer-events:none;overflow:hidden}
+#history-selection span{position:absolute;background:#78a8f46b}
 #command-blocks:not([hidden]){margin:12px 0}
 #command-block-panel{margin:8px 0}
 .command-block-controls{display:flex;flex-wrap:wrap;gap:8px}

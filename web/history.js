@@ -44,9 +44,32 @@ function remapSelection(previous,next,start,end){
   return null;
 }
 
-function historyGrid({viewport,spacer,canvas},output) {
+function historyGrid({viewport,spacer,canvas,overlay},output) {
   const overscan = 3;
-  let page = null, tile = null, pointer = null;
+  let page = null, tile = null, pointer = null, layoutKey = Symbol();
+  const document = overlay?.ownerDocument;
+  let fontRevision = 0;
+  function clearOverlay() {
+    if (!overlay) return;
+    overlay.replaceChildren();overlay.hidden=true;
+  }
+  function showOverlay(selection,first,height) {
+    const boxes=[];
+    for (const range of selection ?? []) {
+      const previous=boxes.at(-1);
+      if(previous && previous.first===range.first && previous.last===range.last && previous.row+previous.rows===range.row)previous.rows++;
+      else boxes.push({...range,rows:1});
+    }
+    overlay.style.top=`${first*CELL_HEIGHT}px`;
+    overlay.style.width=`${page.cols*CELL_WIDTH}px`;
+    overlay.style.height=`${height*CELL_HEIGHT}px`;
+    overlay.replaceChildren(...boxes.map(({row,first,last,rows})=>{
+      const box=document.createElement('span');
+      Object.assign(box.style,{left:`${first*CELL_WIDTH}px`,top:`${row*CELL_HEIGHT}px`,width:`${(last-first)*CELL_WIDTH}px`,height:`${rows*CELL_HEIGHT}px`});
+      return box;
+    }));
+    overlay.hidden=boxes.length===0;
+  }
 
   function render() {
     if (!page?.rows.length) return;
@@ -55,9 +78,24 @@ function historyGrid({viewport,spacer,canvas},output) {
     const first = Math.max(0,top-overscan), end = Math.min(page.rows.length,top+visible+overscan);
     const start = output.selectionStart, stop = output.selectionEnd;
     const scale = globalThis.devicePixelRatio || 1;
-    if (tile?.page === page && tile.first === first && tile.end === end && tile.start === start &&
-        tile.stop === stop && tile.scale === scale) return;
-    const rows = page.rows.slice(first,end);
+    const context=document?canvas.getContext('2d'):null;
+    const rect=document?canvas.getBoundingClientRect():null;
+    const aligned=rect && Number.isInteger(rect.left) && Number.isInteger(rect.top) &&
+      rect.width===(Number.parseFloat(canvas.style.width)||canvas.width) &&
+      rect.height===(Number.parseFloat(canvas.style.height)||canvas.height);
+    const direction=context?.direction;
+    const effectiveDirection=direction==='inherit'?document.defaultView?.getComputedStyle?.(canvas)?.direction:direction;
+    const layered=Boolean(document && aligned && scale===1 && document.fonts?.status!=='loading' &&
+      context.globalAlpha===1 && context.globalCompositeOperation==='source-over' &&
+      (!context.filter||context.filter==='none') && !context.shadowBlur && !context.shadowOffsetX && !context.shadowOffsetY &&
+      effectiveDirection==='ltr' && context.textAlign==='start');
+    const appearance=document?[fontRevision,canvas.closest?.('[lang]')?.lang??document.documentElement?.lang??'',document.documentElement?.dir??'',direction,effectiveDirection,context.textAlign].join(':'):null;
+    const sameBase=tile?.page===page && tile.first===first && tile.end===end && tile.scale===scale &&
+      tile.layered===layered && tile.appearance===appearance;
+    if (sameBase && tile.start===start && tile.stop===stop) return;
+    // Invalidate the paint cache without resetting the owned context's state.
+    if(tile && tile.appearance!==appearance)layoutKey=Symbol();
+    const rows = sameBase && layered ? tile.frame.rows : page.rows.slice(first,end);
     let selection;
     if (stop > start) for (let index = first; index < end; index++) {
       const bounds = page.offsets[index];
@@ -69,8 +107,8 @@ function historyGrid({viewport,spacer,canvas},output) {
       }
       if(selected!==-1)(selection ??= []).push({row:index-first,first:selected,last});
     }
-    canvas.style.top = `${first*CELL_HEIGHT}px`;
-    const frame = {...page, rows, layout:page.revision, selection};
+    if(!(sameBase && layered))canvas.style.top = `${first*CELL_HEIGHT}px`;
+    const frame = sameBase && layered ? tile.frame : {...page, rows, layout:layoutKey, selection:layered?undefined:selection};
     let retained;
     if (tile?.page === page && tile.stop <= tile.start && stop <= start &&
         tile.scale === scale && tile.end - tile.first === rows.length) {
@@ -79,9 +117,10 @@ function historyGrid({viewport,spacer,canvas},output) {
         base:tile.frame, from:Math.max(0,shift), to:Math.max(0,-shift), count,
       };
     }
-    paint(canvas,frame,scale,retained);
-    canvas.dataset.firstRow = String(first);
-    tile = {page,frame,first,end,start,stop,scale};
+    if (!(sameBase && layered))paint(canvas,frame,scale,retained);
+    if(layered)showOverlay(selection,first,rows.length);else clearOverlay();
+    if(!(sameBase && layered))canvas.dataset.firstRow = String(first);
+    tile = {page,frame,first,end,start,stop,scale,layered,appearance};
   }
 
   function hit(event) {
@@ -100,6 +139,9 @@ function historyGrid({viewport,spacer,canvas},output) {
     render();
   }
 
+  const fontChanged=()=>{fontRevision++;if(page)void Promise.resolve().then(()=>{if(page)render();});};
+  document?.fonts?.addEventListener?.('loadingdone',fontChanged);
+  document?.fonts?.addEventListener?.('loadingerror',fontChanged);
   viewport.addEventListener('scroll',render);
   output.addEventListener('select',render);
   globalThis.addEventListener?.('resize',render);
@@ -124,7 +166,7 @@ function historyGrid({viewport,spacer,canvas},output) {
       return point&&{frame:page,row:point.row+tile.first,col:point.col};
     },
     show(next, match=null){
-      page=next;tile=null;pointer=null;
+      page=next;tile=null;pointer=null;layoutKey=Symbol();clearOverlay();
       viewport.hidden=!page?.rows.length;
       if(viewport.hidden){clearPaint(canvas);return;}
       spacer.style.width=`${page.cols*CELL_WIDTH}px`;
