@@ -622,3 +622,26 @@ test('optional cursor color validates and repaints an otherwise empty delta',()=
  paint(canvas,reset,1);
  assert.equal(colors.at(-1),'#9ac6ff');
 });
+
+test('local retained-row hints require the exact painted base and aligned unselected backing',()=>{
+ const base=smallPaintFrame({cols:2,rows:4,cursor_visible:false});
+ const next={...base,revision:base.revision+1,rows:[...base.rows.slice(1),base.rows[0]]};
+ const hint={base,from:1,to:0,count:3};
+ for(const scale of [1,1.25,1.1]){
+  const {canvas,g}=observedCanvas();let copies=0;
+  g.drawImage=()=>copies++;
+  paint(canvas,base,scale);paint(canvas,next,scale,hint);
+  assert.equal(copies,scale===1?1:0);
+ }
+ const {canvas,g}=observedCanvas();let copies=0;
+ g.drawImage=()=>copies++;
+ paint(canvas,base,1);
+ paint(canvas,next,1,{...hint,base:{...base}});
+ assert.equal(copies,0,'equal metadata cannot substitute another painted base');
+ clearPaint(canvas);paint(canvas,next,1,hint);
+ assert.equal(copies,0,'cleared paint state cannot satisfy a retained hint');
+ const selected={...next,selection:[{row:0,first:0,last:1}]};
+ paint(canvas,selected,1);
+ paint(canvas,base,1,{base:selected,from:1,to:0,count:3});
+ assert.equal(copies,0,'previous selection requires a full repaint');
+});

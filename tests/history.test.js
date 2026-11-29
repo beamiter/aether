@@ -427,3 +427,56 @@ test('projected history preserves exact backward selection while reflowing overl
  assert.equal(output.value,'A中BC\nD');
  assert.deepEqual([output.selectionStart,output.selectionEnd],[0,0]);
 });
+
+
+test('unselected same-page history scroll copies retained rows and falls back across paint boundaries',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
+  selectionStart:0,selectionEnd:0,
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,handle){this.handlers[name]=handle;}});
+ const owner={session:'history-scroll',epoch:1,generation:1},requests=[];
+ const output=element(),refresh=element(),viewport={...element(),scrollTop:0,clientHeight:96};
+ const copies=[],glyphs=[],clears=[];
+ const context={setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){},fillRect(){},
+  clearRect(...args){clears.push(args);},fillText(text){glyphs.push(text);},
+  drawImage(...args){copies.push(args);}};
+ const canvas={...element(),getContext:()=>context};
+ installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas},enableProjection:()=>true,
+  invoke:(_,args)=>new Promise(resolve=>requests.push({args,resolve}))});
+ let text='';
+ const rows=Array.from({length:40},(_,index)=>{
+  const start=text.length,label=String.fromCharCode(65+index%26);
+  const wide=index%2?'界':'海',cluster=index%2?'e\u0301':'o\u0301';
+  text+=label+wide+cluster+(index===39?'':'\n');
+  const paint=packedRow({wrapped:false,cells:[
+   {text:label,width:1,style:0,foreground:'#123456',background:'#102030',hyperlink_id:22},
+   {text:wide,width:2,style:0,foreground:'#abcdef',background:'#102030'},
+   {text:' ',width:0,style:0,foreground:'#abcdef',background:'#102030'},
+   {text:cluster,width:1,style:0,foreground:'#abcdef',background:'#102030'},
+  ]});
+  return {source:{row:String(index+1),column:0},text_offsets:[start,start+1,start+2,start+2,start+4],paint};
+ });
+ const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'19',cols:4,
+  offset:0,total_rows:40,rows,text,hyperlinks:[{id:22,target:'https://example.test/history'}]});
+ const loaded=refresh.handlers.click();requests[0].resolve(projection);await loaded;
+ assert.equal(output.value,text);
+ const scroll=row=>{copies.length=glyphs.length=clears.length=0;viewport.scrollTop=row*24;viewport.handlers.scroll();};
+ scroll(8); // Stable overscan height, outside the top edge.
+ scroll(9);
+ assert.equal(copies.length,1);
+ assert.equal(glyphs.length,3,'only one revealed row paints its three complete glyphs');
+ assert.deepEqual(copies[0].slice(1),[0,24,48,240,0,0,48,240]);
+ scroll(8);
+ assert.equal(copies.length,1);
+ assert.equal(glyphs.length,3,'reverse scroll also paints only the revealed row');
+ scroll(8);assert.equal(copies.length,0);assert.equal(glyphs.length,0);
+ output.setSelectionRange(0,3);output.handlers.select();
+ scroll(9);assert.equal(copies.length,0,'active source selection disables copying even outside tile');
+ output.setSelectionRange(0,0);output.handlers.select();
+ scroll(10);assert.equal(copies.length,1,'collapsed selection re-enables later clean scrolls');
+ scroll(30);assert.equal(copies.length,0,'nonoverlapping windows repaint');
+ viewport.clientHeight=120;scroll(29);assert.equal(copies.length,0,'resized tiles repaint');
+ const again=refresh.handlers.click();requests[1].resolve(projection);await again;
+ scroll(8);assert.equal(copies.length,0,'a new immutable page cannot copy an old tile');
+});

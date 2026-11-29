@@ -58,7 +58,7 @@ function historyGrid({viewport,spacer,canvas},output) {
     if (tile?.page === page && tile.first === first && tile.end === end && tile.start === start &&
         tile.stop === stop && tile.scale === scale) return;
     const rows = page.rows.slice(first,end);
-    const selection = [];
+    let selection;
     if (stop > start) for (let index = first; index < end; index++) {
       const bounds = page.offsets[index];
       let selected = -1, last = 0;
@@ -67,11 +67,19 @@ function historyGrid({viewport,spacer,canvas},output) {
         if(selected===-1)selected=col;
         last=col+page.rows[index][col].width;
       }
-      if(selected!==-1)selection.push({row:index-first,first:selected,last});
+      if(selected!==-1)(selection ??= []).push({row:index-first,first:selected,last});
     }
     canvas.style.top = `${first*CELL_HEIGHT}px`;
     const frame = {...page, rows, layout:page.revision, selection};
-    paint(canvas,frame,scale);
+    let retained;
+    if (tile?.page === page && tile.stop <= tile.start && stop <= start &&
+        tile.scale === scale && tile.end - tile.first === rows.length) {
+      const shift = first - tile.first, count = rows.length - Math.abs(shift);
+      if (shift && count > 0) retained = {
+        base:tile.frame, from:Math.max(0,shift), to:Math.max(0,-shift), count,
+      };
+    }
+    paint(canvas,frame,scale,retained);
     canvas.dataset.firstRow = String(first);
     tile = {page,frame,first,end,start,stop,scale};
   }

@@ -466,7 +466,7 @@ function paintBackgrounds(g, frame, damage, merge) {
   }
 }
 
-export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1) {
+export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows) {
   const sourceFrame = frame;
   const rows = admittedRows(frame.rows);
   if (rows !== frame.rows) frame = {...frame,rows};
@@ -490,8 +490,15 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const oldCursorRow = cursorMoved && previous.cursor_visible ? previous.cursor_row : -1;
   const newCursorRow = cursorMoved && frame.cursor_visible ? frame.cursor_row : -1;
   const canPaintCells = !full && !frame.selection && Number.isInteger(cellPixels);
+  // Local history tiles may retain rows from the exact source last painted.
+  // Wire moves remain revision-bound; neither hint can bypass paint guards.
+  const retained = retainedRows && previous && retainedRows.base === previous &&
+    [retainedRows.from,retainedRows.to,retainedRows.count].every(Number.isInteger) &&
+    retainedRows.from >= 0 && retainedRows.to >= 0 && retainedRows.count > 0 &&
+    retainedRows.from + retainedRows.count <= previous.rows.length &&
+    retainedRows.to + retainedRows.count <= frame.rows.length ? retainedRows : undefined;
   const move = !full && mergeBackgrounds && !frame.selection
-    ? rowMoveForBase(sourceFrame,previous.revision) : undefined;
+    ? rowMoveForBase(sourceFrame,previous.revision) ?? retained : undefined;
   // Only an already-sized backing can have a matching row-copy base.
   const moveContext = move ? canvas.getContext('2d') : null;
   const canCopyRows = typeof moveContext?.drawImage === 'function';
