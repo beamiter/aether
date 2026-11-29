@@ -128,6 +128,18 @@ function observedCanvas() {
   get height(){return h;},set height(x){h=x;scale=1;level=0;draws.length=0;writes.push(['height',x]);}};
  return {canvas,g,writes,css,draws,get clipDepth(){return level;}};
 }
+function observeAfterRasterReads(g) {
+ const reads=Object.fromEntries(['globalAlpha','globalCompositeOperation','filter','shadowBlur','shadowOffsetX','shadowOffsetY'].map(name=>[name,0]));
+ let raster=false,font=g.font;
+ for(const name of Object.keys(reads)){
+  let value=g[name] ?? (name==='filter'?'none':name==='globalAlpha'?1:name==='globalCompositeOperation'?'source-over':0);
+  Object.defineProperty(g,name,{get(){if(raster)reads[name]++;return value;},set(next){value=next;},configurable:true});
+ }
+ Object.defineProperty(g,'font',{get(){return font;},set(value){font=value;raster=false;},configurable:true});
+ const put=g.putImageData;
+ g.putImageData=function(...args){const result=put.apply(this,args);raster=true;return result;};
+ return reads;
+}
 function smallPaintFrame({cols=2,rows=2,cursor_visible=true,background='#112233',text='X'}={}) {
  const cell={text,width:1,style:0,foreground:'#ffffff',background};
  return acceptFull(null,{...demo(),cols,rows:Array.from({length:rows},()=>Array(cols).fill(cell)),
@@ -314,6 +326,7 @@ test('palette bands read existing tiles, append misses and regenerate after font
    trailingPixels.push([...band.data.subarray(tail,tail+4)]);
   }
  };
+ const afterRasterReads=observeAfterRasterReads(g);
  const raw=smallPaintFrame({cols:40,rows:16,cursor_visible:false});
  const first={...raw.rows[0][0],foreground:'#e5e510',style:17};
  const second={...first,foreground:'#0dbc79',background:'#20283b',text:'Y',style:2};
@@ -348,6 +361,7 @@ test('palette bands read existing tiles, append misses and regenerate after font
  assert.deepEqual(captures,[4,5,9]);
  assert.deepEqual(copied[2],[229,229,16,255,17,34,51,255]);
  assert.deepEqual(trailingPixels[2],trailingPixels[0]);
+ assert.ok(Object.values(afterRasterReads).every(count=>count===0),JSON.stringify(afterRasterReads));
 });
 
 test('palette atlas finds recurring glyphs below a mostly unique prefix',()=>{
@@ -408,7 +422,7 @@ test('a failed truecolor pixel probe keeps drawing through Canvas2D without repe
 });
 
 test('truecolor bands overwrite opaque backgrounds and blend partial glyph pixels exactly',()=>{
- const {canvas,g}=observedCanvas();
+ const {canvas,g,draws}=observedCanvas();
  const rects=[], ink=[];
  const channels=color=>color.slice(1).match(/../g).map(part=>parseInt(part,16));
  const blend=(fg,bg,alpha)=>Math.floor(fg*(alpha+1)/256)+Math.floor(bg*(256-alpha)/256);
@@ -442,13 +456,25 @@ test('truecolor bands overwrite opaque backgrounds and blend partial glyph pixel
    firstPixels=[...image.data.subarray(0,12)];
   }
  };
+ const afterRasterReads=observeAfterRasterReads(g);
  const raw=smallPaintFrame({cols:80,rows:24,cursor_visible:false});
  const rows=raw.rows.map((row,y)=>row.map((cell,x)=>({
   ...cell,foreground:'#1f7bd3',background:'#'+(0x234567+y*raw.cols+x).toString(16),
  })));
- paint(canvas,acceptFull(null,{...raw,rows}),1);
+ paint(canvas,acceptFull(null,{...raw,rows}),1,undefined,{ownedOpaqueContext:true});
  const fg=[31,123,211], bg=[35,69,103];
  assert.deepEqual(firstPixels,[...fg,255,...fg.map((value,i)=>blend(value,bg[i],67)),255,...bg,255]);
+ assert.equal(afterRasterReads.globalAlpha,1,'outer ink alpha still checks the actual context');
+ for(const [name,count] of Object.entries(afterRasterReads))if(name!=='globalAlpha')assert.equal(count,0,name);
+ const mixed=rows.map(row=>row.map(cell=>({...cell})));
+ mixed[20][17]={...mixed[20][17],text:'Ω',style:1};
+ for(const name of Object.keys(afterRasterReads))afterRasterReads[name]=0;
+ paint(canvas,acceptFull(null,{...raw,rows:mixed,revision:raw.revision+1,layout:raw.layout+1}),1,undefined,{ownedOpaqueContext:true});
+ assert.ok(draws.some(([kind,,color,text])=>kind==='text'&&color==='#1f7bd3'&&text==='Ω'),'successful truecolor raster still paints unsupported ink afterward');
+ assert.equal(afterRasterReads.globalAlpha,1);
+ for(const [name,count] of Object.entries(afterRasterReads))if(name!=='globalAlpha')assert.equal(count,0,name);
+
+
 });
 
 function paintCalls(frame,scale) {

@@ -605,9 +605,28 @@ fn project_update<'a>(
     };
     // Prepare the row encodings once. The exact base may still be cheaper
     // even when every row changed, for example when only one column changed.
+    // Stop probing once several consecutive rows need the general
+    // projector. Long runs of mixed pens should only pay a bounded cost.
+    let mut probe_uniform = dense && binary.cells;
+
+    let mut uniform_misses = 0;
     let rows: Vec<_> = (0..frame.rows().len())
         .map(|index| {
-            let row = prepare_row(wire_row(frame, index, &mut projection)?);
+            let row = if probe_uniform {
+                match try_uniform_ascii_packed_row(frame, index, &mut projection)? {
+                    Some(row) => {
+                        uniform_misses = 0;
+                        row
+                    }
+                    None => {
+                        uniform_misses += 1;
+                        probe_uniform = uniform_misses < 4;
+                        prepare_row(wire_row(frame, index, &mut projection)?)
+                    }
+                }
+            } else {
+                prepare_row(wire_row(frame, index, &mut projection)?)
+            };
             Ok::<_, String>(if full_delta_base.is_some() {
                 row
             } else {
@@ -1036,6 +1055,87 @@ fn encode_dense_row<'a>(
     })
 }
 
+#[inline(never)]
+fn try_uniform_ascii_packed_row<'a>(
+    frame: &'a CellFrame,
+    index: usize,
+    projection: &mut Projection<'a>,
+) -> Result<Option<EncodedRow<'a>>, String> {
+    let row = &frame.rows()[index];
+    let [first, middle @ .., last] = row.cells.as_ref() else {
+        return Ok(None);
+    };
+    let same_colors = |cell: &jterm_engine::grid::TerminalCell| {
+        cell.foreground == first.foreground && cell.background == first.background
+    };
+    // Colored output commonly leaves default padding at the far edge.
+    // Reject visibly mixed pens before inspecting metadata or scanning text.
+    if !same_colors(last)
+        || middle
+            .get(middle.len() / 2)
+            .is_some_and(|cell| !same_colors(cell))
+        || first.flags.wide()
+        || first.flags.wide_continuation()
+        || !frame.underline_color_runs(index).is_empty()
+        || (frame.has_annotations()
+            && (frame.row_clusters(index).next().is_some()
+                || frame.inline_image_rows(index).next().is_some()))
+    {
+        return Ok(None);
+    }
+    // Copy-only printed-space/tab bits do not affect the wire pen. Usually
+    // the complete flags already match, avoiding this expanded comparison.
+    let pen = |flags: jterm_engine::grid::StyleFlags| {
+        (
+            flags.bold(),
+            flags.italic(),
+            flags.strikethrough(),
+            flags.dim(),
+            flags.blink(),
+            flags.protected(),
+            flags.concealed(),
+            flags.overline(),
+            flags.underline(),
+            flags.inverse(),
+        )
+    };
+    let first_pen = pen(first.flags);
+    if !row.cells.iter().all(|cell| {
+        matches!(cell.character, ' '..='~')
+            && cell.hyperlink_id.is_none()
+            && same_colors(cell)
+            && (cell.flags == first.flags
+                || (!cell.flags.wide()
+                    && !cell.flags.wide_continuation()
+                    && pen(cell.flags) == first_pen))
+    }) {
+        return Ok(None);
+    }
+    let text_bytes = projection.text_bytes + row.cells.len();
+    if text_bytes > wire::MAX_TEXT_BYTES {
+        return Err("terminal frame exceeds text limit".into());
+    }
+    projection.text_bytes = text_bytes;
+    let style = packed_style(&projection.paint_cell(
+        first,
+        EncodedText::Scalar(first.character),
+        1,
+        None,
+        None,
+    ));
+    let mut text = String::with_capacity(row.cells.len());
+    for cell in row.cells.iter() {
+        text.push(cell.character);
+    }
+    Ok(Some(EncodedRow::Packed(wire::PackedRow {
+        wrapped: row.wrapped,
+        columns: row.cells.len() as u16,
+        styles: vec![style],
+        runs: vec![wire::PackedRun::Scalars(0, text)],
+        image_slices: Vec::new(),
+    })))
+}
+
 fn packed_style(cell: &EncodedCell<'_>) -> wire::PackedStyle<RgbColor> {
     wire::PackedStyle {
         foreground: cell.foreground,
@@ -1257,6 +1357,52 @@ impl<'a> Projection<'a> {
             })
             .collect()
     }
+    #[inline]
+    fn paint_cell(
+        &self,
+        cell: &jterm_engine::grid::TerminalCell,
+        text: EncodedText<'a>,
+        width: u8,
+        underline_color: Option<RgbColor>,
+        hyperlink_id: Option<u16>,
+    ) -> EncodedCell<'a> {
+        let flags = cell.flags;
+        let mut foreground = paint_rgb(cell.foreground, true, self.colors);
+        let mut background = paint_rgb(cell.background, false, self.colors);
+        if flags.inverse() {
+            std::mem::swap(&mut foreground, &mut background);
+        }
+        let rendition = if self.extended_rendition {
+            (u8::from(flags.concealed()) * wire::STYLE_CONCEALED)
+                | (u8::from(flags.overline()) * wire::STYLE_OVERLINE)
+        } else {
+            0
+        };
+        wire::CellData {
+            text,
+            foreground,
+            background,
+            width,
+            style: u8::from(flags.bold())
+                | (u8::from(flags.italic()) << 1)
+                | (u8::from(flags.strikethrough()) << 3)
+                | (u8::from(flags.dim()) << 4)
+                | (u8::from(flags.blink()) << 5)
+                | (u8::from(flags.protected()) << 6)
+                | rendition,
+            underline: match flags.underline() {
+                UnderlineStyle::None => None,
+                UnderlineStyle::Single => Some(wire::Underline::Single),
+                UnderlineStyle::Double => Some(wire::Underline::Double),
+                UnderlineStyle::Curly => Some(wire::Underline::Curly),
+                UnderlineStyle::Dotted => Some(wire::Underline::Dotted),
+                UnderlineStyle::Dashed => Some(wire::Underline::Dashed),
+            },
+            underline_color,
+            hyperlink_id,
+        }
+    }
+
     fn cells(
         &mut self,
         row: &Row,
@@ -1322,40 +1468,7 @@ impl<'a> Projection<'a> {
                 }
                 Some(id)
             };
-            let mut foreground = paint_rgb(cell.foreground, true, self.colors);
-            let mut background = paint_rgb(cell.background, false, self.colors);
-            if flags.inverse() {
-                std::mem::swap(&mut foreground, &mut background);
-            }
-            let rendition = if self.extended_rendition {
-                (u8::from(flags.concealed()) * wire::STYLE_CONCEALED)
-                    | (u8::from(flags.overline()) * wire::STYLE_OVERLINE)
-            } else {
-                0
-            };
-            cells.push(wire::CellData {
-                text,
-                foreground,
-                background,
-                width,
-                style: u8::from(flags.bold())
-                    | (u8::from(flags.italic()) << 1)
-                    | (u8::from(flags.strikethrough()) << 3)
-                    | (u8::from(flags.dim()) << 4)
-                    | (u8::from(flags.blink()) << 5)
-                    | (u8::from(flags.protected()) << 6)
-                    | rendition,
-                underline: match flags.underline() {
-                    UnderlineStyle::None => None,
-                    UnderlineStyle::Single => Some(wire::Underline::Single),
-                    UnderlineStyle::Double => Some(wire::Underline::Double),
-                    UnderlineStyle::Curly => Some(wire::Underline::Curly),
-                    UnderlineStyle::Dotted => Some(wire::Underline::Dotted),
-                    UnderlineStyle::Dashed => Some(wire::Underline::Dashed),
-                },
-                underline_color,
-                hyperlink_id,
-            });
+            cells.push(self.paint_cell(cell, text, width, underline_color, hyperlink_id));
         }
         Ok(cells)
     }
@@ -1441,6 +1554,77 @@ mod tests {
 
     std::thread_local! {
         pub(super) static LEGACY_DENSE_SPAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn uniform_ascii_packed_rows_keep_legacy_shape_styles_and_budget() {
+        for columns in [1, 2, 3, 120] {
+            for pen in [
+                "",
+                "\x1b[1;3;4;5;7;8;9;53m",
+                "\x1b[4:3;38;2;17;34;51;48;2;68;85;102m",
+            ] {
+                let mut t = jterm_engine::terminal::Terminal::new(2, columns).unwrap();
+                t.enable_grapheme_clusters();
+                t.feed(format!("{pen}{}", "A".repeat(columns)).as_bytes())
+                    .unwrap();
+                // Mix printed space/tab flags with ordinary cells without
+                // changing the wire pen. Quotes retain normal JSON escaping.
+                if columns == 120 {
+                    t.feed(b"\x1b[1;1HA B\t\"\\").unwrap();
+                }
+                let frame = t.frame().unwrap();
+                let mut direct_projection = Projection {
+                    extended_rendition: true,
+                    ..Projection::default()
+                };
+                let direct =
+                    try_uniform_ascii_packed_row(&frame, 0, &mut direct_projection).unwrap();
+                if columns == 1 {
+                    assert!(direct.is_none());
+                    continue;
+                }
+                let mut old_projection = Projection {
+                    extended_rendition: true,
+                    ..Projection::default()
+                };
+                let old = pack_row(wire_row(&frame, 0, &mut old_projection).unwrap());
+                assert_eq!(
+                    serde_json::to_vec(&direct.unwrap()).unwrap(),
+                    serde_json::to_vec(&old).unwrap()
+                );
+                assert_eq!(direct_projection.text_bytes, old_projection.text_bytes);
+                let mut limited = Projection {
+                    text_bytes: wire::MAX_TEXT_BYTES - columns + 1,
+                    ..Projection::default()
+                };
+                assert_eq!(
+                    try_uniform_ascii_packed_row(&frame, 0, &mut limited)
+                        .err()
+                        .as_deref(),
+                    Some("terminal frame exceeds text limit")
+                );
+            }
+        }
+        for text in [
+            "é",
+            "中",
+            "e\u{301}",
+            "\x1b[31mB",
+            "\x1b]8;;https://example.test\x07L\x1b]8;;\x07",
+        ] {
+            let mut t = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+            t.enable_grapheme_clusters();
+            t.enable_hyperlinks(|_, _| true);
+            t.feed("A".repeat(120).as_bytes()).unwrap();
+            t.feed(format!("\x1b[1;60H{text}").as_bytes()).unwrap();
+            let frame = t.frame().unwrap();
+            let mut projection = Projection::default();
+            assert!(try_uniform_ascii_packed_row(&frame, 0, &mut projection)
+                .unwrap()
+                .is_none());
+            assert_eq!(projection.text_bytes, 0);
+        }
     }
 
     #[test]

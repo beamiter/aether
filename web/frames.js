@@ -761,7 +761,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   }
   g.setTransform(scale, 0, 0, scale, 0, 0);
   // A wide glyph can cover its trailing cell, so its background goes down first.
-  const backgroundBands = options?.ownedOpaqueContext === true && mergeBackgrounds &&
+  const backgroundBands = !rasterized && !batched && options?.ownedOpaqueContext === true && mergeBackgrounds &&
     g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' &&
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
   if (!rasterized && !batched && (!backgroundBands || !paintBackgroundBand(g,frame,damage)))

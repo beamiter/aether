@@ -1721,10 +1721,21 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     def requested_size():
         # Fit writes the geometry requested for this viewport to these
         # controls before the PTY resize and the held frame publication finish.
+        # They can still describe the previous viewport after native window
+        # resize; require the production fit projection to agree before settling.
         receipt = geometry_receipt(driver, "#active-pane canvas")
         rows, cols = receipt.get("rows"), receipt.get("cols")
         viewport = receipt.get("inner")
-        if (receipt.get("fit") and rows and cols and viewport
+        measured = driver.command("POST", "/execute/async", {"args": [], "script": """
+            const finish = arguments[0];
+            import('./viewport.js').then(({viewportDimensions}) => {
+                const viewport = document.querySelector('#active-pane .viewport');
+                finish(viewport && viewportDimensions(viewport, getComputedStyle(viewport)));
+            }).catch(error => finish({error: String(error)}));
+        """})
+        assert not (measured and measured.get("error")), measured
+        if (receipt.get("fit") and rows and cols and viewport and measured
+                and measured.get("rows") == rows and measured.get("cols") == cols
                 and all(current < previous for current, previous in zip(viewport, initial_viewport))):
             return f"{rows} {cols}"
         return None
