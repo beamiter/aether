@@ -2,6 +2,7 @@ const decimal=value=>typeof value==='string'&&/^[0-9]{1,20}$/.test(value);
 const chatId=id=>typeof id==='string'&&id.startsWith('jterm:api:')&&id.length<=4096;
 const bounded=(value,max)=>typeof value==='string'&&value.length<=max;
 const live=job=>['Starting','Running','Stopping'].includes(job?.state);
+const needsPoll=view=>live(view.job)||view.refreshPending;
 const states=new Set(['Starting','Running','Stopping','Completed','Cancelled','Failed','Interrupted']);
 const same=(a,b)=>a?.conversation===b?.conversation&&a?.generation===b?.generation;
 const encoder=new TextEncoder();
@@ -70,7 +71,11 @@ export function installWorkspaceChat(document,invoke){
     if(busy)return;
     busy=true;controls();
     return task().catch(error=>{status.textContent=String(error?.message??error);})
-      .finally(()=>{busy=false;controls();});
+      .finally(()=>{
+        busy=false;
+        if(active)syncPolling(active);
+        controls();
+      });
   }
 
   function node(tag,text){
@@ -146,11 +151,10 @@ export function installWorkspaceChat(document,invoke){
       throw new Error('API conversation selection changed.');
     }
     const view={identity:chat.identity,server:null,job:null,edited:0,saved:0,polling:false,
-      refreshPending:!!chat.job&&!live(chat.job)};
+      refreshPending:!!chat.job&&!live(chat.job),timer:null};
     active=view;
     applyChat(view,chat,true);
     panel.hidden=false;
-    view.timer=setInterval(()=>void poll(view),200);
     status.textContent='';
   }
 
@@ -196,8 +200,17 @@ export function installWorkspaceChat(document,invoke){
     status.textContent='Request admitted by the Workspace host.';
   }
 
+  function syncPolling(view){
+    if(active===view&&needsPoll(view)){
+      if(view.timer===null)view.timer=setInterval(()=>void poll(view),200);
+    }else if(view.timer!==null){
+      clearInterval(view.timer);
+      view.timer=null;
+    }
+  }
+
   async function poll(view){
-    if(busy||view.polling||active!==view||(!live(view.job)&&!view.refreshPending))return;
+    if(busy||view.polling||active!==view||!needsPoll(view))return;
     view.polling=true;
     try{
       if(view.refreshPending){
@@ -215,7 +228,11 @@ export function installWorkspaceChat(document,invoke){
       }
     }catch(error){
       if(active===view&&!busy)status.textContent=String(error?.message??error);
-    }finally{view.polling=false;controls();}
+    }finally{
+      view.polling=false;
+      syncPolling(view);
+      controls();
+    }
   }
 
   async function release(){
@@ -226,7 +243,7 @@ export function installWorkspaceChat(document,invoke){
     }
     const reply=await call({operation:'detach',identity:view.identity});
     if(reply?.kind!=='ack')throw new Error('API conversation detach could not be confirmed.');
-    clearInterval(view.timer);active=null;panel.hidden=true;history.replaceChildren();draft.value='';
+    active=null;syncPolling(view);panel.hidden=true;history.replaceChildren();draft.value='';
     prompt.textContent=preview.textContent=jobStatus.textContent='';
     status.textContent='Conversation detached.';
   }

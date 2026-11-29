@@ -8,9 +8,15 @@ pub(crate) use history::HistoryRequest;
 use history::{HistoryWriter, PaneHistory};
 use std::{
     collections::{btree_map::Entry, BTreeMap},
-    sync::{Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
+    time::Duration,
 };
-pub(crate) use stream::{Counter, FrameDelivery, ObserverTarget, StreamEvent};
+pub(crate) use stream::{
+    Counter, FrameDelivery, ObserverTarget, PreviewAcknowledgement, StreamEvent,
+};
 use stream::{Delivery, LocalStream, Receipt, MAX_OBSERVERS};
 use tauri::ipc::Channel;
 use tauri_terminal_frame_bridge::{
@@ -18,7 +24,7 @@ use tauri_terminal_frame_bridge::{
     semantic::{Attachment, Resume, SessionSelector, Update},
     snapshot_encoder, LiveFrameFormat, LocalSnapshot, WireFrame,
 };
-use worker::LocalWorker;
+use worker::{LocalWorker, TICK};
 
 const MAX_LOCAL_SHELLS: usize = 8;
 
@@ -141,7 +147,7 @@ struct OwnedLocalPty {
     bridge: LiveBridge,
     history: Option<PaneHistory>,
     target: SessionSelector,
-    pump_candidate: bool,
+    output_ready: Arc<AtomicBool>,
     parked_input: bool,
 }
 
@@ -337,7 +343,7 @@ impl LocalSessions {
         } else {
             None
         };
-        worker.watch(&bridge)?;
+        let output_ready = worker.watch(&bridge)?;
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {
             bridge,
@@ -346,7 +352,7 @@ impl LocalSessions {
                 session: owner.session.clone(),
                 epoch,
             },
-            pump_candidate: false,
+            output_ready,
             parked_input: false,
         };
         Ok((owned, owner))
@@ -422,7 +428,6 @@ impl LocalSessions {
                 snapshot_encoder(format),
             )?;
             owned.bridge.enable_inline_graphics(format);
-            owned.pump_candidate = false;
             owned.parked_input = false;
             activated
         } else {
@@ -487,7 +492,6 @@ impl LocalSessions {
                         .attach_read_only_with(target, snapshot_encoder(format))?
                         .ok_or("terminal session closed")?;
                     owned.bridge.enable_inline_graphics(format);
-                    owned.pump_candidate = false;
                     owned.parked_input = false;
                     Ok(view)
                 })?;
@@ -538,7 +542,7 @@ impl LocalSessions {
     fn retire_view(&mut self, owner: &Attachment, parked_input: bool) -> Result<(), String> {
         self.registry.detach(&owner.session, |owned| {
             owned.bridge.detach(owner)?;
-            owned.pump_candidate = true;
+            owned.output_ready.store(true, Ordering::Relaxed);
             owned.parked_input = parked_input;
             Ok(())
         })?;
@@ -554,7 +558,7 @@ impl LocalSessions {
     }
 
     fn pump_detached(&mut self) -> bool {
-        let eligible = |owned: &OwnedLocalPty| owned.pump_candidate;
+        let eligible = |owned: &OwnedLocalPty| owned.output_ready.load(Ordering::Relaxed);
         let Some((id, owned)) = self
             .registry
             .next_inactive(self.pump_after.as_deref(), eligible)
@@ -564,14 +568,15 @@ impl LocalSessions {
         if self.pump_after.as_deref() != Some(id) {
             self.pump_after = Some(id.clone());
         }
-        owned.pump_candidate = owned.bridge.pump_detached_idle().unwrap_or(false);
-        // If the selected owner stopped, another inactive PTY may still be
-        // admitted. It will get the next tick, never a second read this tick.
-        owned.pump_candidate
-            || self
-                .registry
-                .next_inactive(self.pump_after.as_deref(), eligible)
-                .is_some()
+        // Clear before draining so a concurrent PTY wake keeps the pane eligible.
+        owned.output_ready.store(false, Ordering::Relaxed);
+        if owned.bridge.pump_detached_retry().unwrap_or(false) {
+            owned.output_ready.store(true, Ordering::Relaxed);
+        }
+        // Give the next ready pane a turn without waiting for new PTY activity.
+        self.registry
+            .next_inactive(self.pump_after.as_deref(), eligible)
+            .is_some()
     }
 
     fn retire_stale_stream(&mut self, current: &Attachment) {
@@ -620,34 +625,46 @@ impl LocalSessions {
         Ok(())
     }
 
-    fn pump(&mut self) -> (bool, Option<Delivery>) {
-        let (mut active, delivery) = self.pump_terminals();
+    fn pump(&mut self) -> (Option<Duration>, Option<Delivery>) {
+        let (terminal_wait, delivery) = self.pump_terminals();
+        let mut retry_history = false;
         if let Some(writer) = &self.history_writer {
             for pane in self.registry.sessions.values_mut() {
                 if let Some(history) = &mut pane.history {
-                    active |= history.update(writer, &pane.bridge, pane.target.epoch);
+                    retry_history |= history.update(writer, &pane.bridge, pane.target.epoch);
                 }
             }
         }
-        (active, delivery)
+        let wait = terminal_wait
+            .into_iter()
+            .chain(retry_history.then_some(TICK))
+            .min();
+        (wait, delivery)
     }
 
-    fn pump_terminals(&mut self) -> (bool, Option<Delivery>) {
-        let detached = self.pump_detached();
+    fn pump_terminals(&mut self) -> (Option<Duration>, Option<Delivery>) {
+        let detached_wait = self.pump_detached().then_some(TICK);
+        let mut retry_preview = false;
         let preview = self.stream.as_ref().and_then(|stream| {
             stream.observations().find_map(|(target, revision)| {
                 self.retained_bridge(target.epoch)
                     .and_then(|bridge| {
-                        bridge.observe_encoded_channel_frame(
+                        bridge.observe_channel_with_base(
                             target.epoch,
                             revision,
                             stream.format,
                             stream.frame_delivery.binary(),
+                            stream.frame_delivery.preview_deltas(),
+                            stream.observer_base(target),
                         )
                     })
                     .ok()
-                    .flatten()
-                    .map(|(revision, frame)| (target, revision, frame))
+                    .and_then(|(result, base)| {
+                        retry_preview |= result.retry;
+                        result
+                            .frame
+                            .map(|(revision, frame)| (target, revision, frame, base))
+                    })
             })
         });
         let Some(stream) = self.stream.as_mut() else {
@@ -656,19 +673,24 @@ impl LocalSessions {
                 .reader
                 .as_ref()
                 .and_then(|id| self.registry.sessions.get_mut(id))
-                .is_some_and(|owned| owned.bridge.pump_unpublished().unwrap_or(false));
-            return (active || detached, None);
+                .is_some_and(|owned| owned.bridge.pump_unpublished_retry().unwrap_or(false));
+            return (active.then_some(TICK).or(detached_wait), None);
         };
         let Ok(owned) = self.registry.reader(&stream.owner.session) else {
             self.stream = None;
-            return (detached, None);
+            return (detached_wait, None);
         };
         if owned.bridge.validate_attachment(&stream.owner).is_err() {
             self.stream = None;
-            return (detached, None);
+            return (detached_wait, None);
         }
-        let (active, delivery) = stream.pump(&mut owned.bridge, preview);
-        (active || detached, delivery)
+        let (stream_wait, delivery) = stream.pump(&mut owned.bridge, preview);
+        let wait = stream_wait
+            .into_iter()
+            .chain(detached_wait)
+            .chain(retry_preview.then_some(TICK))
+            .min();
+        (wait, delivery)
     }
 
     fn validate_observers(
@@ -747,12 +769,24 @@ impl LocalSessions {
             .ok_or_else(|| "no such retained local shell".into())
     }
 
+    #[cfg(test)]
     pub(crate) fn acknowledge_stream(
         &mut self,
         owner: &Attachment,
         stream_id: u32,
         sequence: Counter,
         revision: Option<Counter>,
+    ) -> Result<(), String> {
+        self.acknowledge_stream_with_preview(owner, stream_id, sequence, revision, None)
+    }
+
+    pub(crate) fn acknowledge_stream_with_preview(
+        &mut self,
+        owner: &Attachment,
+        stream_id: u32,
+        sequence: Counter,
+        revision: Option<Counter>,
+        preview: Option<PreviewAcknowledgement>,
     ) -> Result<(), String> {
         let owned = self.registry.reader(&owner.session)?;
         owned.bridge.validate_attachment(owner)?;
@@ -761,7 +795,11 @@ impl LocalSessions {
             .as_mut()
             .filter(|stream| stream.owner == *owner && stream.id() == stream_id)
             .ok_or("stale local stream")?;
-        stream.acknowledge(&mut owned.bridge, Receipt { sequence, revision })?;
+        stream.acknowledge_with_preview(
+            &mut owned.bridge,
+            Receipt { sequence, revision },
+            preview,
+        )?;
         self.worker.as_ref().unwrap().wake();
         Ok(())
     }
@@ -834,7 +872,11 @@ impl LocalSessions {
 
     pub(crate) fn write_raw(&mut self, owner: Attachment, bytes: Vec<u8>) -> Result<usize, String> {
         let owned = self.registry.reader(&owner.session)?;
-        owned.bridge.write_owned_raw(owner, bytes)
+        let result = owned.bridge.write_owned_raw(owner, bytes);
+        if let Some(worker) = &self.worker {
+            worker.wake();
+        }
+        result
     }
 
     pub(crate) fn close(&mut self, owner: &Attachment) -> Result<CloseStatus, String> {
@@ -863,7 +905,68 @@ impl LocalSessions {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registry, MAX_LOCAL_SHELLS};
+    use super::{LocalSessions, Registry, MAX_LOCAL_SHELLS};
+    use std::{
+        sync::{atomic::Ordering, Arc, Mutex},
+        thread,
+        time::{Duration, Instant},
+    };
+    use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    #[test]
+    fn idle_detached_pty_wakes_to_deliver_output_and_exit() {
+        let fixture = tempfile::tempdir().unwrap();
+        let release = fixture.path().join("release");
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let format = SnapshotFormat::Channel.into();
+        let owner = {
+            let mut sessions = local.lock().unwrap();
+            let owner = sessions
+                .open(false, format, None, None, shared.clone())
+                .unwrap()
+                .owner;
+            let path = jterm_core::process::shell_quote_path(release.to_str().unwrap());
+            let command = format!("stty -echo; while [ ! -f {path} ]; do sleep 0.01; done; printf '\\n%s%s\\n' DETACHED_ WAKE; exit\n");
+            assert_eq!(
+                sessions
+                    .write_raw(owner.clone(), command.as_bytes().to_vec())
+                    .unwrap(),
+                command.len()
+            );
+            sessions.detach(&owner, shared).unwrap();
+            owner
+        };
+        let wait_for = |predicate: &dyn Fn(&LocalSessions) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !predicate(&local.lock().unwrap()) {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for(&|sessions| {
+            let pane = &sessions.registry.sessions[&owner.session];
+            !pane.output_ready.load(Ordering::Relaxed)
+                && !pane.bridge.status(owner.epoch).unwrap().drained
+        });
+        std::fs::write(release, b"").unwrap();
+        wait_for(&|sessions| {
+            let pane = &sessions.registry.sessions[&owner.session];
+            pane.bridge.status(owner.epoch).unwrap().drained
+        });
+        let mut sessions = local.lock().unwrap();
+        let frame = sessions
+            .observe_snapshot(owner.epoch, None)
+            .unwrap()
+            .unwrap();
+        assert!(frame.rows.iter().any(|row| {
+            row.iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>()
+                .contains("DETACHED_WAKE")
+        }));
+        sessions.close(&owner).unwrap();
+    }
 
     #[test]
     fn bounded_tab_registry_admits_three_without_changing_single_reader_rules() {

@@ -193,6 +193,7 @@ async fn subscribe_local_shell<R: tauri::Runtime>(
     binary_rasters: Option<bool>,
     binary_cells: Option<bool>,
     cell_spans: Option<bool>,
+    preview_deltas: Option<bool>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
     require_terminal_window(&window)?;
@@ -208,7 +209,13 @@ async fn subscribe_local_shell<R: tauri::Runtime>(
         cell_spans: cell_spans.unwrap_or(false),
     };
     let delivery = if direct_frames.unwrap_or(false) || binary.cells || binary.rasters {
-        local_sessions::FrameDelivery::Structured(binary)
+        local_sessions::FrameDelivery::Structured {
+            binary,
+            preview_deltas: preview_deltas.unwrap_or(false)
+                && format == LiveFrameFormat::Dense
+                && binary.cells
+                && binary.cell_spans,
+        }
     } else {
         local_sessions::FrameDelivery::Quoted
     };
@@ -271,11 +278,12 @@ async fn ack_local_stream<R: tauri::Runtime>(
     stream_id: u32,
     sequence: local_sessions::Counter,
     revision: Option<local_sessions::Counter>,
+    preview: Option<local_sessions::PreviewAcknowledgement>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
     require_terminal_window(&window)?;
     run_bridge(bridge.inner().clone(), move |bridge| {
-        bridge.acknowledge_stream(&owner, stream_id, sequence, revision)
+        bridge.acknowledge_stream_with_preview(&owner, stream_id, sequence, revision, preview)
     })
     .await
 }

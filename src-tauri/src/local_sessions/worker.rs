@@ -1,13 +1,16 @@
 //! One bounded worker for local PTY drainage and active frame publication.
 use super::LocalSessions;
 use std::{
-    sync::{Mutex, TryLockError, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, TryLockError, Weak,
+    },
     thread::{self, Thread},
     time::Duration,
 };
 use tauri_terminal_frame_bridge::live::LiveBridge;
 
-const TICK: Duration = Duration::from_millis(25);
+pub(super) const TICK: Duration = Duration::from_millis(25);
 const LOCK_RETRY: Duration = Duration::from_millis(1);
 
 pub(super) struct LocalWorker(Thread);
@@ -22,10 +25,7 @@ impl LocalWorker {
                 let (wait, delivery) = {
                     let Some(owner) = owner.upgrade() else { break };
                     let result = match owner.try_lock() {
-                        Ok(mut local) => {
-                            let (check_again, delivery) = local.pump();
-                            (check_again.then_some(TICK), delivery)
-                        }
+                        Ok(mut local) => local.pump(),
                         Err(TryLockError::WouldBlock) => (Some(LOCK_RETRY), None),
                         Err(TryLockError::Poisoned(_)) => break,
                     };
@@ -52,9 +52,15 @@ impl LocalWorker {
         self.0.clone()
     }
 
-    pub(super) fn watch(&self, bridge: &LiveBridge) -> Result<(), String> {
+    pub(super) fn watch(&self, bridge: &LiveBridge) -> Result<Arc<AtomicBool>, String> {
         let thread = self.0.clone();
-        bridge.notify_on_output(move || thread.unpark())
+        let pending = Arc::new(AtomicBool::new(false));
+        let mark = pending.clone();
+        bridge.notify_on_output(move || {
+            mark.store(true, Ordering::Relaxed);
+            thread.unpark();
+        })?;
+        Ok(pending)
     }
 }
 

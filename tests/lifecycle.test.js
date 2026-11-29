@@ -64,7 +64,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const context={paneInputIntent,directionalPaneNeighbor,retainedPaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installInlineHistory,
  plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
- setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,...animation};
+ setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
@@ -436,6 +436,31 @@ function channelSnapshot(frame,firstDense=false){
 function directFrame(encoded){
  return {frame:JSON.parse(encoded),frame_bytes:Buffer.byteLength(encoded)};
 }
+function passiveDelta(snapshot,revision){
+ const {stamp,rows}=JSON.parse(snapshot);
+ return directFrame(JSON.stringify({kind:'delta',stamp:{...stamp,revision},base_revision:stamp.revision,
+  rows:[{index:0,row:rows[0]}]}));
+}
+test('a passive delta applies only to the painted frame of its current binding',()=>{
+ const canvas={};
+ const session='a'.repeat(32);
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const frame={...raw,session,epoch:1,revision:1};
+ const painted=[];
+ const surfaces=makePassiveSurfaces({paint:(_canvas,view)=>painted.push(view.revision),clear:()=>{}});
+ const binding={leaf:'test-pane',epoch:1,session,canvas};
+ const [{layout}]=surfaces.reconcile([binding]);
+ const snapshot=channelSnapshot(frame);
+ assert.equal(surfaces.prepare({layout,...directFrame(snapshot)},CHANNEL_DENSE_VERSION)(),true);
+ assert.equal(surfaces.prepare({layout,...passiveDelta(snapshot,'2')},CHANNEL_DENSE_VERSION)(),true);
+ const next=channelSnapshot({...frame,revision:2});
+ const commit=surfaces.prepare({layout,...passiveDelta(next,'3')},CHANNEL_DENSE_VERSION);
+ const [newTarget]=surfaces.reconcile([{...binding,invalidate:true}]);
+ assert.equal(commit(),false);
+ assert.equal(surfaces.prepare({layout,...passiveDelta(next,'3')},CHANNEL_DENSE_VERSION),null);
+ assert.equal(surfaces.prepare({layout:newTarget.layout,...directFrame(next)},CHANNEL_DENSE_VERSION)(),true);
+ assert.deepEqual(painted,['1','2','2']);
+});
 function testChannel(){
  let number=40;
  return class {constructor(){this.id=++number;}};
@@ -552,34 +577,180 @@ test('local Channel paints and acknowledges exact revisions, fencing a retired a
  const first={session:'a'.repeat(32),epoch:1,generation:1},next={...first,generation:3};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const frame={...raw,session:first.session};
- const sent=[],receivers=[],painted=[],scheduled=new Map();let animation=0;
+ const sent=[],receivers=[],painted=[],scheduled=new Map(),presentation=[];
+ let animation=0,now=0;
  const h=harness(async(name,args)=>{
   switch(name){
    case 'open_shell':return first;
    case 'subscribe_local_shell':assert.equal(args.frameVersion,CHANNEL_DENSE_VERSION);assert.equal(args.directFrames,true);assert.equal(args.binaryRasters,true);assert.equal(args.binaryCells,true);assert.equal(args.cellSpans,true);receivers.push(args.stream.onmessage);return null;
-   case 'ack_local_stream':sent.push(args);return null;
+   case 'ack_local_stream':sent.push(args);presentation.push(['ack',args.revision]);return null;
    case 'detach_shell':case 'ack_shell':return null;
    case 'attach_shell':assert.equal(args.frameVersion,CHANNEL_DENSE_VERSION);return {owner:next,frame:channelSnapshot(frame)};
    default:throw Error('unexpected local IPC '+name);
   }
- },undefined,undefined,(_canvas,frame)=>painted.push(frame.revision),{},testChannel(),{
+ },undefined,undefined,(_canvas,frame)=>{painted.push(frame.revision);presentation.push(['paint',frame.revision]);}, {},testChannel(),{
   requestAnimationFrame:fn=>{scheduled.set(++animation,fn);return animation;},
   cancelAnimationFrame:id=>scheduled.delete(id),
+  performance:{now:()=>now},
  });
+ const deliver=(sequence,revision,attachment=first)=>receivers[attachment===first?0:1]({
+  owner:attachment,kind:'update',sequence,frame:channelSnapshot({...frame,revision}),status:channelHealth(1),
+ });
+ const animate=async()=>{
+  assert.equal(scheduled.size,1);
+  const [id,draw]=scheduled.entries().next().value;
+  scheduled.delete(id);draw();await tick();
+ };
  await h.click('#open');
  const revision='9007199254740993';
- await receivers[0]({owner:first,kind:'update',sequence:'1',frame:channelSnapshot({...frame,revision}),status:channelHealth(1)});
+ await deliver('1',revision);
  assert.equal(sent.length,0);assert.equal(painted.length,0);
- const draw=scheduled.get(1);scheduled.delete(1);draw();await tick();
+ await animate();
  assert.equal(h.el('#health').dataset.transport,'channel');
  assert.deepEqual(sent.map(({owner,streamId,sequence,revision})=>[owner.generation,streamId,sequence,revision]),[[1,41,'1',revision]]);
- await receivers[0]({owner:first,kind:'update',sequence:'2',frame:channelSnapshot({...frame,revision:'9007199254740994'}),status:channelHealth(1)});
+
+ now=20;
+ const active=deliver('2','9007199254740994');
+ assert.equal(painted.length,1,'Channel callback returns before painting');
+ assert.equal(scheduled.size,0,'isolated active update skips the animation callback');
+ await active;
+ assert.deepEqual(presentation.slice(-2),[['paint','9007199254740994'],['ack','9007199254740994']]);
+
+ now=21;
+ await deliver('3','9007199254740995');
+ assert.equal(sent.length,2,'burst update is paced by animation');
+ await animate();
+ assert.deepEqual(presentation.slice(-2),[['paint','9007199254740995'],['ack','9007199254740995']]);
+
+ now=40;
+ await receivers[0]({owner:first,kind:'update',sequence:'4',frame:null,
+  preview:{layout:1,frame:channelSnapshot(frame)},status:channelHealth(1)});
  assert.equal(scheduled.size,1);
  await h.click('#detach');assert.equal(scheduled.size,0);await h.click('#attach');
- await receivers[0]({owner:first,kind:'update',sequence:'2',frame:null,status:channelHealth(1)});
- assert.equal(sent.length,1);assert.equal(painted.length,2);
+ await receivers[0]({owner:first,kind:'update',sequence:'4',frame:null,status:channelHealth(1)});
+ assert.equal(sent.length,3);assert.equal(painted.length,4);
  await receivers[1]({owner:next,kind:'update',sequence:'1',frame:null,status:channelHealth(1)});
- assert.deepEqual(sent.map(({owner,streamId,sequence,revision})=>[owner.generation,streamId,sequence,revision]),[[1,41,'1',revision],[3,42,'1',null]]);
+ assert.deepEqual(sent.map(({owner,streamId,sequence,revision})=>[owner.generation,streamId,sequence,revision]),[
+  [1,41,'1',revision],[1,41,'2','9007199254740994'],[1,41,'3','9007199254740995'],[3,42,'1',null],
+ ]);
+
+ await deliver('2','9007199254740996',next);
+ assert.equal(sent.length,4,'new attachment still waits for its first snapshot');
+ await animate();
+ const beforeDetach=[painted.length,sent.length];
+ now=60;
+ const retiring=deliver('3','9007199254740997',next);
+ const detached=h.click('#detach');
+ await retiring;await detached;
+ assert.deepEqual([painted.length,sent.length],beforeDetach,'retired pending paint does not send an acknowledgement');
+});
+
+test('a passive Channel paint preserves the active frame deadline',async()=>{
+ const peer={session:'a'.repeat(32),epoch:1,generation:1},active={session:'b'.repeat(32),epoch:2,generation:2};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const snapshot=(owner,revision)=>channelSnapshot({...raw,session:owner.session,epoch:owner.epoch,revision});
+ const receivers=[],animations=new Map(),receipts=[];
+ let layout,now=0,id=0;
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return peer;
+   case 'activate_local_tab':return {Ok:{owner:active,frame:snapshot(active,1),input_allowed:true}};
+   case 'subscribe_local_shell':receivers.push(args.stream.onmessage);return null;
+   case 'set_local_observer':layout=args.observer.layout;return null;
+   case 'ack_local_stream':receipts.push([args.sequence,args.revision,args.preview?.revision]);return null;
+   case 'ack_shell':return null;
+   default:throw Error('unexpected local IPC '+name);
+  }
+ },undefined,undefined,()=>{}, {},testChannel(),{
+  performance:{now:()=>now},
+  requestAnimationFrame:draw=>{animations.set(++id,draw);return id;},
+  cancelAnimationFrame:handle=>animations.delete(handle),
+ });
+ const event=(sequence,frame,preview)=>({owner:active,kind:'update',sequence,frame,preview,status:channelHealth(2)});
+ const animate=async()=>{
+  assert.equal(animations.size,1);
+  const [handle,draw]=animations.entries().next().value;
+  animations.delete(handle);draw();await tick();
+ };
+ await h.click('#open');await h.click('#new-local-tab');await h.click('#split-local');
+ const receive=receivers[1];
+ await receive(event('1',snapshot(active,1),null));
+ await animate();
+
+ now=20;
+ await receive(event('2',null,{layout,...directFrame(snapshot(peer,1))}));
+ await animate();
+ now=21;
+ await receive(event('3',snapshot(active,2),null));
+ assert.equal(animations.size,0);
+ assert.deepEqual(receipts,[['1','1',undefined],['2',null,'1'],['3','2',undefined]]);
+});
+
+test('recent local input gives a paced Channel frame one paint deadline',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const animations=new Map(),deadlines=new Map(),paints=[],receipts=[];
+ let receive,now=0,id=0;
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':receive=args.stream.onmessage;return null;
+   case 'ack_local_stream':receipts.push(args.revision);return null;
+   case 'key_event_shell':case 'detach_shell':return null;
+   default:throw Error('unexpected local IPC '+name);
+  }
+ },undefined,undefined,(_canvas,frame)=>paints.push(frame.revision),{},testChannel(),{
+  performance:{now:()=>now},
+  requestAnimationFrame(draw){animations.set(++id,draw);return id;},
+  cancelAnimationFrame(id){animations.delete(id);},
+  setTimeout(callback,delay){deadlines.set(++id,{callback,delay});return id;},
+  clearTimeout(id){deadlines.delete(id);},
+ });
+ const deliver=sequence=>receive({owner,kind:'update',sequence:String(sequence),
+  frame:channelSnapshot({...raw,session:owner.session,revision:String(sequence)}),status:channelHealth(1)});
+ const animation=()=>animations.values().next().value;
+ async function runAnimation(){
+  const [handle,draw]=animations.entries().next().value;
+  animations.delete(handle);draw();await tick();
+ }
+ function runDeadline(){
+  const [handle,{callback}]=deadlines.entries().next().value;
+  deadlines.delete(handle);callback();
+ }
+ await h.click('#open');
+ await deliver(1);
+ assert.equal(deadlines.size,0,'the first frame waits for animation');
+ await runAnimation();
+
+ now=1;
+ h.el('canvas').handlers.keydown({key:'ArrowUp',preventDefault(){}});
+ await tick();
+ await deliver(2);
+ assert.equal(deadlines.size,1);
+ assert.equal(deadlines.values().next().value.delay,15);
+ const lateDraw=animation();
+ now=16;runDeadline();lateDraw();await tick();
+ assert.equal(animations.size,0);
+ assert.deepEqual(receipts,['1','2']);
+
+ now=17;await deliver(3);
+ const lateDeadline=deadlines.values().next().value.callback;
+ await runAnimation();lateDeadline();await tick();
+ assert.equal(deadlines.size,0);
+ assert.deepEqual(receipts,['1','2','3']);
+
+ now=18;await deliver(4);
+ h.visibility(true);runDeadline();await tick();
+ assert.deepEqual(receipts,['1','2','3'],'a hidden view waits for animation');
+ h.visibility(false);await runAnimation();
+
+ now=19;await deliver(5);
+ const retiredDraw=animation(),retiredDeadline=deadlines.values().next().value.callback;
+ await h.click('#detach');
+ assert.equal(animations.size,0);assert.equal(deadlines.size,0);
+ retiredDraw();retiredDeadline();await tick();
+ assert.deepEqual(paints,['1','2','3','4']);
+ assert.deepEqual(receipts,paints);
 });
 
 test('a rejected stream snapshot requires recovery before compatibility polling can resume',async()=>{
@@ -638,7 +809,7 @@ test('split observations paint the inactive shell and cannot claim live input',a
  const returned={...a,generation:3};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const frame=owner=>({...raw,session:owner.session,epoch:owner.epoch});
- const events=[],observers=[],painted=[],adopted=[],writes=[];
+ const events=[],observers=[],painted=[],adopted=[],writes=[],previewReceipts=[];
  const prefs=new Map([['aether.split-share.columns.v1','58'],['aether.split-share.rows.v1','09'],
   ['aether.local-shell-layout','keep an old roster byte for byte']]);
  const localStorage={getItem:key=>prefs.get(key)??null,setItem:(key,value)=>prefs.set(key,value)};
@@ -647,7 +818,8 @@ test('split observations paint the inactive shell and cannot claim live input',a
    case 'open_shell':return a;
    case 'subscribe_local_shell':events.push(args.stream.onmessage);return null;
    case 'set_local_observer':observers.push(args.observer);return null;
-   case 'ack_shell':case 'ack_local_stream':return null;
+   case 'ack_shell':return null;
+   case 'ack_local_stream':previewReceipts.push(args.preview);return null;
    case 'activate_local_tab':{
     const owner=args.targetEpoch===null?b:returned;
     adopted.push(owner.epoch);
@@ -704,15 +876,21 @@ test('split observations paint the inactive shell and cannot claim live input',a
  balance.value='91';balance.handlers.input();balance.handlers.change();
  assert.equal(panes.style['--first-pane-share'],'64fr');
  assert.equal(prefs.get('aether.split-share.columns.v1'),'64','invalid input cannot replace saved width');
- await events[1]({owner:b,kind:'update',sequence:'1',frame:null,preview:{layout,...directFrame(channelSnapshot(frame(a)))},status:channelHealth(2)});
+ const peerSnapshot=channelSnapshot(frame(a));
+ await events[1]({owner:b,kind:'update',sequence:'1',frame:null,preview:{layout,...directFrame(peerSnapshot)},status:channelHealth(2)});
  assert.equal(painted.at(-1).canvas,h.el('#peer-canvas'));assert.equal(painted.at(-1).epoch,1);
+ const peerRevision=String(BigInt(raw.revision)+1n);
+ await events[1]({owner:b,kind:'update',sequence:'2',frame:null,preview:{layout,...passiveDelta(peerSnapshot,peerRevision)},status:channelHealth(2)});
+ assert.equal(painted.at(-1).canvas,h.el('#peer-canvas'));assert.equal(painted.at(-1).epoch,1);
+ assert.equal(previewReceipts.at(-1).layout,layout);
+ assert.equal(previewReceipts.at(-1).revision,peerRevision);
  assert.deepEqual(adopted,[2]);
  h.el('#input').value='send B';await h.submit();
  await h.click('#focus-peer-pane');
  assert.equal(panes.dataset.split,'left');
  assert.equal(balance.value,'64','balance belongs to the physical side, not the writer');
  assert.equal(h.el('#peer-canvas').dataset.geometry,undefined);
- await events[1]({owner:b,kind:'update',sequence:'2',frame:null,preview:{layout,frame:channelSnapshot(frame(a))},status:channelHealth(2)});
+ await events[1]({owner:b,kind:'update',sequence:'3',frame:null,preview:{layout,frame:channelSnapshot(frame(a))},status:channelHealth(2)});
  assert.equal(h.el('#peer-canvas').dataset.geometry,undefined);
  await events[2]({owner:returned,kind:'update',sequence:'1',frame:null,preview:{layout,frame:channelSnapshot(frame(b))},status:channelHealth(1)});
  assert.equal(painted.at(-1).canvas,h.el('#peer-canvas'));assert.equal(painted.at(-1).epoch,2);
@@ -1550,6 +1728,73 @@ for (const cancel of [null,'new input','focus change','input failure']) {
    [['Enter','press',1],['Enter','release',1],...(cancel==='new input'?[['ArrowUp','press',1]]:
      cancel===null?[['activate',1,null]]:[])]);
   assert.equal(h.el('#terminal-panes').dataset.split,cancel?'':'bottom');
+ });
+}
+
+for (const cancel of [null,'new input','focus change','detach','input failure']) {
+ test(`tab cycling waits for modifier receipts${cancel?` and cancels on ${cancel}`:''}`,async()=>{
+  const own=(epoch,generation)=>({session:String(epoch).repeat(32),epoch,generation});
+  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+  const log=[];
+  let receipt=deferred(), generation=1;
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return own(1,1);
+   if(name==='activate_local_tab'){
+    const target=args.targetEpoch??2,owner=own(target,++generation);
+    log.push(['activate',target,args.owner.epoch]);
+    return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch:target}),input_allowed:true}};
+   }
+   if(name==='key_event_shell'){
+    const {name,phase}=args.event;
+    log.push([name,phase,args.epoch]);
+    return name==='Control'&&phase==='press'?receipt.promise:true;
+   }
+   return null;
+  },undefined,undefined,undefined,{},testChannel());
+  h.el('#paste-review').hidden=true;
+  await h.click('#open');await h.click('#new-local-tab');
+  h.focus('#ime-input');
+  const ime=h.el('#ime-input');
+  Object.assign(ime,{closest:()=>ime});
+  const event=(key,code,modifiers)=>({key,code,target:ime,currentTarget:ime,...modifiers,
+   preventDefault(){this.defaultPrevented=true;}});
+  const down=key=>{h.keydown(key);ime.handlers.keydown(key);};
+  function cycle(reverse){
+   down(event('Control','ControlLeft',{ctrlKey:true}));
+   if(reverse)down(event('Shift','ShiftLeft',{ctrlKey:true,shiftKey:true}));
+   const chord=event('Tab','Tab',{ctrlKey:true,shiftKey:reverse});
+   down(chord);
+   assert.equal(chord.defaultPrevented,true);
+   ime.handlers.keyup(chord);
+   if(reverse)ime.handlers.keyup(event('Shift','ShiftLeft',{ctrlKey:true}));
+   ime.handlers.keyup(event('Control','ControlLeft'));
+  }
+  cycle(false);
+  await tick();
+  assert.deepEqual(log,[['activate',2,1],['Control','press',2]]);
+  if(cancel==='new input')down(event('ArrowUp','ArrowUp'));
+  if(cancel==='focus change')h.focus('#history-find-query');
+  if(cancel==='detach')await h.click('#detach');
+  if(cancel==='input failure')receipt.reject(Error('no receipt'));
+  else receipt.resolve(true);
+  await tick();await tick();
+  const initial=[['activate',2,1],['Control','press',2]];
+  if(cancel){
+   if(cancel==='new input'||cancel==='focus change')initial.push(['Control','release',2]);
+   if(cancel==='new input')initial.push(['ArrowUp','press',2]);
+   assert.deepEqual(log,initial);
+   return;
+  }
+  initial.push(['Control','release',2],['activate',1,2]);
+  assert.deepEqual(log,initial);
+  receipt=deferred();
+  cycle(true);
+  await tick();
+  initial.push(['Control','press',1]);
+  assert.deepEqual(log,initial);
+  receipt.resolve(true);
+  await tick();await tick();
+  assert.deepEqual(log,[...initial,['Shift','press',1],['Shift','release',1],['Control','release',1],['activate',2,1]]);
  });
 }
 

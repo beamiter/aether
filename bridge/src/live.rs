@@ -118,6 +118,17 @@ pub(crate) struct BackgroundActivity {
     pub retry: bool,
 }
 
+pub struct ChannelPoll {
+    pub frame: Option<(crate::protocol_v4::Counter, EncodedChannelFrame)>,
+    pub retry: bool,
+}
+
+/// Retained paint for a single acknowledged observer binding.
+pub struct ObserverFrame {
+    session: String,
+    frame: RetainedCellFrame,
+}
+
 #[derive(Default)]
 pub struct LiveBridge {
     session: Option<Session>,
@@ -606,21 +617,26 @@ impl LiveBridge {
     /// This can finish a queued focus release from the retired viewer while
     /// leaving the frame acknowledgement state intact.
     #[doc(hidden)]
-    pub fn pump_detached_idle(&mut self) -> Result<bool, String> {
+    pub fn pump_detached_retry(&mut self) -> Result<bool, String> {
         if !self.local_desktop || self.input_attached {
             return Ok(false);
         }
         if self.focus_retiring {
-            let active = self.pump_unpublished()?;
+            let activity = self.pump_unpublished_with_activity()?;
             self.focus_retiring = self.session.as_ref().is_some_and(|session| {
                 !session.input_idle() && session.write_error().is_none() && !session.is_exited()
             });
-            return Ok(active);
+            return Ok(activity.retry);
         }
-        match &mut self.session {
-            Some(session) => session.poll_detached_idle(),
-            None => Ok(false),
+        let Some(session) = self.session.as_mut() else {
+            return Ok(false);
+        };
+        if !session.input_idle() || session.is_drained() {
+            return Ok(false);
         }
+        let output = session.drive()?;
+        let held = !session.is_drained() && session.terminal().publication_held();
+        Ok(held || self.io_needs_retry(output))
     }
 
     /// Keep a local attached PTY advancing while publication is backpressured.
@@ -630,11 +646,32 @@ impl LiveBridge {
         Ok(!self.session.as_ref().unwrap().is_drained())
     }
 
+    /// Drain PTY traffic while waiting for a Channel acknowledgement. An idle
+    /// actor supplies its own wake on output and exit.
+    pub fn pump_attached_retry(&mut self, epoch: u32) -> Result<bool, String> {
+        self.check(epoch)?;
+        let output = self.poll_io(false)?;
+        Ok(self.io_needs_retry(output))
+    }
+
+    fn io_needs_retry(&self, output: usize) -> bool {
+        // A bounded read may stop with data still behind the current wake.
+        self.session.as_ref().is_some_and(|session| {
+            !session.is_drained() && (output != 0 || session.needs_write_retry())
+        })
+    }
+
     /// Advance the owner while no receiver is issuing publications. Retain
     /// the last paint boundary across synchronized-output holds.
     pub fn pump_unpublished(&mut self) -> Result<bool, String> {
         self.pump_unpublished_with_activity()
             .map(|activity| activity.active)
+    }
+
+    /// Drain an attached owner with no subscriber and report only pending work.
+    pub fn pump_unpublished_retry(&mut self) -> Result<bool, String> {
+        self.pump_unpublished_with_activity()
+            .map(|activity| activity.retry)
     }
 
     pub(crate) fn needs_write_retry(&self) -> bool {
@@ -666,7 +703,7 @@ impl LiveBridge {
         let active = !session.is_drained();
         let held = active && session.terminal().publication_held();
         // A bounded read can leave output queued after its wake was consumed.
-        let retry = active && (held || output_bytes != 0 || session.needs_write_retry());
+        let retry = held || self.io_needs_retry(output_bytes);
         let frame = if !held {
             Some(session.terminal().frame()?)
         } else {
@@ -721,23 +758,37 @@ impl LiveBridge {
     }
 
     fn poll_frame(&mut self, epoch: u32, snapshot: bool) -> Result<Option<CellFrame>, String> {
+        self.poll_frame_with_retry(epoch, snapshot)
+            .map(|(frame, _)| frame)
+    }
+
+    fn poll_frame_with_retry(
+        &mut self,
+        epoch: u32,
+        snapshot: bool,
+    ) -> Result<(Option<CellFrame>, bool), String> {
         self.check(epoch)?;
-        self.poll_io(self.flight.is_none())?;
-        if self.flight.is_some() || self.resize_held(Instant::now()) {
-            return Ok(None);
+        let output = self.poll_io(self.flight.is_none())?;
+        let retry_io = self.io_needs_retry(output);
+        if self.flight.is_some() {
+            return Ok((None, retry_io));
+        }
+        if self.resize_held(Instant::now()) {
+            return Ok((None, true));
         }
         let completed = self.take_completed_frame();
         let session = self.session.as_ref().unwrap();
-        let frame = if !session.is_drained() && session.terminal().publication_held() {
+        let held = !session.is_drained() && session.terminal().publication_held();
+        let frame = if held {
             match completed {
                 Some(frame) => frame,
                 None if snapshot || self.unpublished_background => {
                     let Some(stable) = self.stable.as_deref() else {
-                        return Ok(None);
+                        return Ok((None, true));
                     };
                     stable.clone()
                 }
-                None => return Ok(None),
+                None => return Ok((None, true)),
             }
         } else {
             session.terminal().frame()?
@@ -748,9 +799,9 @@ impl LiveBridge {
                 .as_ref()
                 .is_some_and(|last| frame.stamp().revision == last.stamp().revision)
         {
-            return Ok(None);
+            return Ok((None, held || retry_io));
         }
-        Ok(Some(frame))
+        Ok((Some(frame), held || retry_io))
     }
 
     fn record_stable(&mut self, frame: CellFrame) {
@@ -834,6 +885,18 @@ impl LiveBridge {
         format: impl Into<LiveFrameFormat>,
         binary: BinaryChannelParts,
     ) -> Result<Option<(crate::protocol_v4::Counter, EncodedChannelFrame)>, String> {
+        self.poll_encoded_channel_frame_with_retry(epoch, snapshot, format, binary)
+            .map(|result| result.frame)
+    }
+
+    /// Return whether another pass is needed without a PTY or input wake.
+    pub fn poll_encoded_channel_frame_with_retry(
+        &mut self,
+        epoch: u32,
+        snapshot: bool,
+        format: impl Into<LiveFrameFormat>,
+        binary: BinaryChannelParts,
+    ) -> Result<ChannelPoll, String> {
         self.poll_channel_with_scratch(
             epoch,
             snapshot,
@@ -850,7 +913,7 @@ impl LiveBridge {
         format: impl Into<LiveFrameFormat>,
         binary: BinaryChannelParts,
         scratch: Option<crate::semantic_v4::FrameScratch>,
-    ) -> Result<Option<(crate::protocol_v4::Counter, EncodedChannelFrame)>, String> {
+    ) -> Result<ChannelPoll, String> {
         let version = format
             .into()
             .channel_version()
@@ -871,7 +934,11 @@ impl LiveBridge {
             BinaryChannelParts::default(),
             crate::semantic_v4::FrameScratch::acquire(),
         )
-        .map(|update| update.map(|(revision, frame)| (revision, frame.into_json())))
+        .map(|result| {
+            result
+                .frame
+                .map(|(revision, frame)| (revision, frame.into_json()))
+        })
     }
 
     fn poll_channel_with_version(
@@ -881,20 +948,27 @@ impl LiveBridge {
         version: u8,
         binary: BinaryChannelParts,
         scratch: Option<crate::semantic_v4::FrameScratch>,
-    ) -> Result<Option<(crate::protocol_v4::Counter, EncodedChannelFrame)>, String> {
+    ) -> Result<ChannelPoll, String> {
         let Some(scratch) = scratch else {
             self.check(epoch)?;
             // Encoding is deferrable. Keep advancing the owner, including
             // its last completed synchronized paint boundary, and leave the
             // existing delivery/ack state alone.
             self.pump_unpublished()?;
-            return Ok(None);
+            return Ok(ChannelPoll {
+                frame: None,
+                retry: true,
+            });
         };
-        let Some(frame) = self.poll_frame(epoch, snapshot)? else {
-            return Ok(None);
+        let (frame, retry) = self.poll_frame_with_retry(epoch, snapshot)?;
+        let Some(frame) = frame else {
+            return Ok(ChannelPoll { frame: None, retry });
         };
         let Some(frame) = self.reserve_publication(frame) else {
-            return Ok(None);
+            return Ok(ChannelPoll {
+                frame: None,
+                retry: true,
+            });
         };
         let previous = if snapshot {
             None
@@ -903,7 +977,10 @@ impl LiveBridge {
         };
         let update = scratch.encode_frame(previous, &frame, &self.id, version, binary)?;
         self.publish(frame);
-        Ok(Some(update))
+        Ok(ChannelPoll {
+            frame: Some(update),
+            retry,
+        })
     }
     /// Explicit full-snapshot recovery after lost delivery/ACK. Never changes PTY or input.
     /// Caller must discard older outstanding transport callbacks before applying this frame.
@@ -957,21 +1034,78 @@ impl LiveBridge {
         format: impl Into<LiveFrameFormat>,
         binary: BinaryChannelParts,
     ) -> Result<Option<(crate::protocol_v4::Counter, EncodedChannelFrame)>, String> {
+        self.observe_encoded_channel_frame_with_retry(epoch, revision, format, binary)
+            .map(|result| result.frame)
+    }
+
+    /// Allow a changed passive frame to retry when the shared encoder is busy.
+    pub fn observe_encoded_channel_frame_with_retry(
+        &self,
+        epoch: u32,
+        revision: Option<crate::protocol_v4::Counter>,
+        format: impl Into<LiveFrameFormat>,
+        binary: BinaryChannelParts,
+    ) -> Result<ChannelPoll, String> {
+        self.observe_channel_with_base(epoch, revision, format, binary, false, None)
+            .map(|(poll, _)| poll)
+    }
+
+    pub fn observe_channel_with_base(
+        &self,
+        epoch: u32,
+        revision: Option<crate::protocol_v4::Counter>,
+        format: impl Into<LiveFrameFormat>,
+        binary: BinaryChannelParts,
+        retain_base: bool,
+        base: Option<&ObserverFrame>,
+    ) -> Result<(ChannelPoll, Option<ObserverFrame>), String> {
         let version = format
             .into()
             .channel_version()
             .ok_or("terminal Channel version required")?;
         self.check(epoch)?;
-        let Some(scratch) = crate::semantic_v4::FrameScratch::acquire() else {
-            return Ok(None);
-        };
         let frame = self.current_snapshot()?;
         if revision.is_some_and(|revision| revision.get() >= frame.stamp().revision) {
-            return Ok(None);
+            return Ok((
+                ChannelPoll {
+                    frame: None,
+                    retry: false,
+                },
+                None,
+            ));
         }
-        scratch
-            .encode_frame(None, &frame, &self.id, version, binary)
-            .map(Some)
+        let Some(scratch) = crate::semantic_v4::FrameScratch::acquire() else {
+            return Ok((
+                ChannelPoll {
+                    frame: None,
+                    retry: true,
+                },
+                None,
+            ));
+        };
+        let previous = base
+            .filter(|base| {
+                retain_base
+                    && base.session == self.id
+                    && revision.is_some_and(|id| id.get() == base.frame.stamp().revision)
+            })
+            .map(|base| &*base.frame);
+        let encoded = scratch.encode_frame(previous, &frame, &self.id, version, binary)?;
+        let retained = if retain_base {
+            self.reserve_publication(frame).map(|frame| ObserverFrame {
+                session: self.id.clone(),
+                frame,
+            })
+        } else {
+            None
+        };
+        Ok((
+            ChannelPoll {
+                frame: Some(encoded),
+                retry: false,
+            },
+            retained,
+        ))
     }
 
     fn current_snapshot(&self) -> Result<CellFrame, String> {
@@ -1716,16 +1850,16 @@ mod tests {
         let owner = bridge.attachment(epoch).unwrap();
         let timeout = Instant::now() + Duration::from_secs(3);
         loop {
-            assert!(bridge
+            let publication = bridge
                 .poll_channel_with_scratch(
                     epoch,
                     true,
                     SnapshotFormat::Channel,
                     BinaryChannelParts::default(),
-                    None
+                    None,
                 )
-                .unwrap()
-                .is_none());
+                .unwrap();
+            assert!(publication.frame.is_none() && publication.retry);
             assert!(!bridge.has_unacknowledged_frame());
             if bridge.session.as_ref().unwrap().is_drained() {
                 break;

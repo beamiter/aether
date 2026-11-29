@@ -1,7 +1,8 @@
 //! A single delivery credit for the active local view. The PTY keeps draining
 //! while the WebView validates, paints and acknowledges the current envelope.
+use super::worker::TICK;
 use super::LocalShellStatus;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
     sync::{
@@ -14,8 +15,10 @@ use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
 pub(crate) use tauri_terminal_frame_bridge::protocol::ObserverTarget;
 pub(crate) use tauri_terminal_frame_bridge::protocol_v4::{Counter, Receipt};
 use tauri_terminal_frame_bridge::{
-    live::LiveBridge, protocol_v4, semantic::Attachment, BinaryChannelParts, EncodedChannelFrame,
-    LiveFrameFormat,
+    live::{LiveBridge, ObserverFrame},
+    protocol_v4,
+    semantic::Attachment,
+    BinaryChannelParts, EncodedChannelFrame, LiveFrameFormat,
 };
 
 type QuotedEvent = protocol_v4::StreamEvent<LocalShellStatus>;
@@ -24,15 +27,28 @@ pub(crate) struct StreamEvent(StreamBody);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameDelivery {
     Quoted,
-    Structured(BinaryChannelParts),
+    Structured {
+        binary: BinaryChannelParts,
+        preview_deltas: bool,
+    },
 }
 
 impl FrameDelivery {
     pub(super) fn binary(self) -> BinaryChannelParts {
         match self {
             Self::Quoted => BinaryChannelParts::default(),
-            Self::Structured(binary) => binary,
+            Self::Structured { binary, .. } => binary,
         }
+    }
+
+    pub(super) fn preview_deltas(self) -> bool {
+        matches!(
+            self,
+            Self::Structured {
+                preview_deltas: true,
+                ..
+            }
+        )
     }
 }
 
@@ -167,11 +183,29 @@ const HEARTBEAT: Duration = Duration::from_secs(2);
 pub(super) const MAX_OBSERVERS: usize = 2;
 
 type ObserverCursor = (ObserverTarget, Option<Counter>);
-pub(super) type Preview = (ObserverTarget, Counter, EncodedChannelFrame);
+pub(super) type Preview = (
+    ObserverTarget,
+    Counter,
+    EncodedChannelFrame,
+    Option<ObserverFrame>,
+);
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub(crate) struct PreviewAcknowledgement {
+    pub layout: u32,
+    pub revision: Counter,
+}
+
+struct PendingPreview {
+    target: ObserverTarget,
+    revision: Counter,
+    frame: Option<ObserverFrame>,
+}
 
 #[derive(Default)]
 struct Observers {
     cursors: Vec<ObserverCursor>,
+    frames: Vec<(ObserverTarget, ObserverFrame)>,
     next: usize,
 }
 
@@ -191,7 +225,26 @@ impl Observers {
                 (*target, revision)
             })
             .collect();
+        self.frames.retain(|(target, _)| targets.contains(target));
         self.next = 0;
+    }
+
+    fn base(&self, target: ObserverTarget) -> Option<&ObserverFrame> {
+        self.frames
+            .iter()
+            .find_map(|(entry, frame)| (*entry == target).then_some(frame))
+    }
+
+    fn confirm(&mut self, pending: PendingPreview, rendered: bool) {
+        let target = pending.target;
+        // A skipped paint clears the base while keeping idle revision suppression.
+        self.frames.retain(|(entry, _)| *entry != target);
+        if let Some(frame) = pending
+            .frame
+            .filter(|_| rendered && self.cursors.iter().any(|(entry, _)| *entry == target))
+        {
+            self.frames.push((target, frame));
+        }
     }
 
     fn candidates(&self) -> impl Iterator<Item = ObserverCursor> + '_ {
@@ -235,6 +288,7 @@ pub(super) struct LocalStream {
     failed: Arc<AtomicBool>,
     sequence: u64,
     pending: Option<Receipt>,
+    pending_preview: Option<PendingPreview>,
     acknowledged: Option<Receipt>,
     last_status: Option<LocalShellStatus>,
     last_sent: Instant,
@@ -258,6 +312,7 @@ impl LocalStream {
             failed: Arc::new(AtomicBool::new(false)),
             sequence: 0,
             pending: None,
+            pending_preview: None,
             acknowledged: None,
             last_status: None,
             last_sent: Instant::now(),
@@ -285,10 +340,24 @@ impl LocalStream {
             .take(if can_send { MAX_OBSERVERS } else { 0 })
     }
 
+    pub(super) fn observer_base(&self, target: ObserverTarget) -> Option<&ObserverFrame> {
+        self.observers.base(target)
+    }
+
+    #[cfg(test)]
     pub(super) fn acknowledge(
         &mut self,
         bridge: &mut LiveBridge,
         receipt: Receipt,
+    ) -> Result<(), String> {
+        self.acknowledge_with_preview(bridge, receipt, None)
+    }
+
+    pub(super) fn acknowledge_with_preview(
+        &mut self,
+        bridge: &mut LiveBridge,
+        receipt: Receipt,
+        preview: Option<PreviewAcknowledgement>,
     ) -> Result<(), String> {
         if self.acknowledged == Some(receipt) {
             return Ok(());
@@ -296,8 +365,20 @@ impl LocalStream {
         if self.pending != Some(receipt) {
             return Err("wrong local stream acknowledgement".into());
         }
+        if self.frame_delivery.preview_deltas()
+            && preview.is_some_and(|preview| {
+                !self.pending_preview.as_ref().is_some_and(|pending| {
+                    preview.layout == pending.target.layout && preview.revision == pending.revision
+                })
+            })
+        {
+            return Err("wrong local stream preview acknowledgement".into());
+        }
         if let Some(revision) = receipt.revision {
             bridge.acknowledge_publication(self.owner.epoch, revision.get())?;
+        }
+        if let Some(pending) = self.pending_preview.take() {
+            self.observers.confirm(pending, preview.is_some());
         }
         self.pending = None;
         self.acknowledged = Some(receipt);
@@ -308,20 +389,26 @@ impl LocalStream {
         &mut self,
         bridge: &mut LiveBridge,
         preview: Option<Preview>,
-    ) -> (bool, Option<Delivery>) {
+    ) -> (Option<Duration>, Option<Delivery>) {
         let epoch = self.owner.epoch;
         if self.stopped || self.failed.load(Ordering::Relaxed) {
-            return (bridge.pump_attached_io(epoch).unwrap_or(false), None);
+            return (
+                bridge
+                    .pump_attached_retry(epoch)
+                    .unwrap_or(false)
+                    .then_some(TICK),
+                None,
+            );
         }
         if self.pending.is_some() {
             if self.error.is_some() {
-                return (false, None);
+                return (None, None);
             }
-            return match bridge.pump_attached_io(epoch) {
-                Ok(ready) => (ready, None),
+            return match bridge.pump_attached_retry(epoch) {
+                Ok(retry) => (retry.then_some(TICK), None),
                 Err(error) => {
                     self.error = Some(error);
-                    (false, None)
+                    (None, None)
                 }
             };
         }
@@ -339,27 +426,30 @@ impl LocalStream {
         &mut self,
         bridge: &mut LiveBridge,
         preview: Option<Preview>,
-    ) -> Result<(bool, Option<Delivery>), String> {
-        let frame = bridge.poll_encoded_channel_frame(
+    ) -> Result<(Option<Duration>, Option<Delivery>), String> {
+        let publication = bridge.poll_encoded_channel_frame_with_retry(
             self.owner.epoch,
             self.sequence == 0,
             self.format,
             self.frame_delivery.binary(),
         )?;
+        let frame = publication.frame;
+        let retry = publication.retry.then_some(TICK);
         // An initial publication can be deferred under encoder pressure. Do
         // not let a status-only update consume the sequence for the full base.
         if self.sequence == 0 && frame.is_none() {
-            return Ok((true, None));
+            return Ok((Some(TICK), None));
         }
         let status = LocalShellStatus::read(bridge, self.owner.epoch)?;
         let now = Instant::now();
-        let ready = !status.drained();
+        let heartbeat = (!status.drained())
+            .then(|| HEARTBEAT.saturating_sub(now.duration_since(self.last_sent)));
         if frame.is_none()
             && preview.is_none()
             && self.last_status.as_ref() == Some(&status)
-            && (!ready || now.duration_since(self.last_sent) < HEARTBEAT)
+            && heartbeat != Some(Duration::ZERO)
         {
-            return Ok((ready, None));
+            return Ok((retry.or(heartbeat), None));
         }
         let sequence = self
             .sequence
@@ -373,12 +463,19 @@ impl LocalStream {
         });
         self.last_status = Some(status.clone());
         self.last_sent = now;
-        if let Some((target, revision, _)) = &preview {
-            self.observers.published(*target, *revision);
-        }
         let owner = self.owner.clone();
         let frame = frame.map(|(_, frame)| frame);
-        let preview = preview.map(|(target, _, frame)| (target.layout, frame));
+        let preview = preview.map(|(target, revision, encoded, frame)| {
+            self.observers.published(target, revision);
+            if self.frame_delivery.preview_deltas() {
+                self.pending_preview = Some(PendingPreview {
+                    target,
+                    revision,
+                    frame,
+                });
+            }
+            (target.layout, encoded)
+        });
         let body = if self.frame_delivery != FrameDelivery::Quoted {
             StreamBody::Direct(DirectUpdate {
                 owner,
@@ -401,13 +498,13 @@ impl LocalStream {
                 status,
             })
         };
-        Ok((ready, Some(self.delivery(StreamEvent(body)))))
+        Ok((retry, Some(self.delivery(StreamEvent(body)))))
     }
 
-    fn stop(&mut self, message: String) -> (bool, Option<Delivery>) {
+    fn stop(&mut self, message: String) -> (Option<Duration>, Option<Delivery>) {
         self.stopped = true;
         (
-            true,
+            Some(TICK),
             Some(
                 self.delivery(StreamEvent(StreamBody::Quoted(QuotedEvent::Stopped {
                     owner: self.owner.clone(),
@@ -431,8 +528,44 @@ mod tests {
     use super::*;
     use crate::local_sessions::{LocalSessions, TabActivation};
     use serde_json::Value;
-    use std::sync::{mpsc, Mutex};
+    use std::{
+        ffi::OsString,
+        sync::{mpsc, Mutex},
+    };
     use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    #[test]
+    fn quiet_channel_waits_for_acknowledgement_or_heartbeat() {
+        let argv = ["/bin/sh", "-c", "read -r ignored"].map(OsString::from);
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_prepared_editor(4, 40, &argv, &std::env::temp_dir(), &[])
+            .unwrap();
+        let mut stream = LocalStream::new(
+            bridge.attachment(epoch).unwrap(),
+            Channel::new(|_| Ok(())),
+            SnapshotFormat::Channel.into(),
+            FrameDelivery::Quoted,
+        );
+        assert!(stream.pump(&mut bridge, None).1.is_some());
+        let (delay, delivery) = stream.pump(&mut bridge, None);
+        assert!(delay.is_none() && delivery.is_none());
+
+        stream
+            .acknowledge(&mut bridge, stream.pending.unwrap())
+            .unwrap();
+        let (delay, delivery) = stream.pump(&mut bridge, None);
+        assert!(delivery.is_none());
+        assert!(delay.is_some_and(|delay| delay > TICK && delay <= HEARTBEAT));
+
+        stream.last_sent -= HEARTBEAT;
+        let (delay, delivery) = stream.pump(&mut bridge, None);
+        assert!(delay.is_none() && delivery.is_some());
+        assert!(stream
+            .pending
+            .is_some_and(|receipt| receipt.revision.is_none()));
+        bridge.close(epoch).unwrap();
+    }
 
     #[test]
     fn binary_delivery_places_active_pixels_before_preview_pixels() {
@@ -583,6 +716,63 @@ mod tests {
     }
 
     #[test]
+    fn skipped_preview_keeps_its_publication_cursor() {
+        let argv = ["/bin/sh", "-c", "read -r ignored"].map(OsString::from);
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_prepared_editor(4, 40, &argv, &std::env::temp_dir(), &[])
+            .unwrap();
+        let mut stream = LocalStream::new(
+            bridge.attachment(epoch).unwrap(),
+            Channel::new(|_| Ok(())),
+            LiveFrameFormat::Dense,
+            FrameDelivery::Structured {
+                binary: BinaryChannelParts::default(),
+                preview_deltas: true,
+            },
+        );
+        let target = ObserverTarget {
+            epoch: 8,
+            layout: 20,
+        };
+        let revision = Counter::new(3).unwrap();
+        let receipt = Receipt {
+            sequence: Counter::new(1).unwrap(),
+            revision: None,
+        };
+        stream.observers.set(&[target]);
+        stream.observers.published(target, revision);
+        stream.pending = Some(receipt);
+        stream.pending_preview = Some(PendingPreview {
+            target,
+            revision,
+            frame: None,
+        });
+
+        let wrong = PreviewAcknowledgement {
+            layout: 21,
+            revision,
+        };
+        assert!(stream
+            .acknowledge_with_preview(&mut bridge, receipt, Some(wrong))
+            .is_err());
+        assert_eq!(stream.pending, Some(receipt));
+        stream
+            .acknowledge_with_preview(&mut bridge, receipt, None)
+            .unwrap();
+        assert_eq!(
+            stream
+                .observers
+                .candidates()
+                .next()
+                .map(|(target, revision)| (target.epoch, target.layout, revision)),
+            Some((target.epoch, target.layout, Some(revision)))
+        );
+        assert!(stream.observer_base(target).is_none());
+        bridge.close(epoch).unwrap();
+    }
+
+    #[test]
     fn two_retained_ptys_share_one_delivery_credit_and_never_gain_input() {
         exercise_retained_ptys(false);
     }
@@ -676,7 +866,10 @@ mod tests {
                 None,
                 format,
                 if direct_frames {
-                    FrameDelivery::Structured(BinaryChannelParts::default())
+                    FrameDelivery::Structured {
+                        binary: BinaryChannelParts::default(),
+                        preview_deltas: false,
+                    }
                 } else {
                     FrameDelivery::Quoted
                 },

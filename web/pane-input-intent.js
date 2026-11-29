@@ -1,4 +1,4 @@
-// Hold at most one explicit split request while its original input drains.
+// Hold at most one explicit pane request while its original input drains.
 // No input is replayed, and a receipt from a retired attachment cannot run it.
 export function paneInputIntent({schedule = setTimeout, unschedule = clearTimeout, maxWait = 1000} = {}) {
   let slot = null;

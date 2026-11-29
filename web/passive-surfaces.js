@@ -39,7 +39,8 @@ export function makePassiveSurfaces({paint, clear, allocate}) {
     const current = slots.find(slot => slot.target.layout === preview?.layout);
     if (!current) return null;
     const {canvas, epoch, session, frame:previous} = current;
-    const frame = acceptChannelPayload(null, preview, {session, epoch, frameVersion}, true);
+    const delta = preview.frame?.kind === 'delta';
+    const frame = acceptChannelPayload(delta ? previous : null, preview, {session, epoch, frameVersion}, !delta);
     if (previous && channelCounter(previous.revision) >= channelCounter(frame.revision)) return null;
     return () => {
       if (!slots.includes(current) || current.frame !== previous) return false;

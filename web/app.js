@@ -203,10 +203,10 @@ terminalChatSend.addEventListener('mousedown',event=>event.preventDefault());
 document.addEventListener?.('keydown',event=>{
   if(event.key==='Tab'&&!event.isComposing&&event.keyCode!==229&&ime.isComposing())ime.reset();
 },true);
-globalThis.addEventListener?.('blur',()=>{ime.reset();terminalKeys.reset();splitIntent.cancel();});
+globalThis.addEventListener?.('blur',()=>{ime.reset();terminalKeys.reset();paneIntent.cancel();});
 imeInput.addEventListener('blur',terminalKeys.reset);
 canvas.addEventListener('blur',terminalKeys.reset);
-document.addEventListener?.('visibilitychange',()=>{if(document.hidden){terminalKeys.reset();splitIntent.cancel();}});
+document.addEventListener?.('visibilitychange',()=>{if(document.hidden){terminalKeys.reset();paneIntent.cancel();}});
 canvas.addEventListener('click',event=>{if(!event.defaultPrevented&&!event.ctrlKey)imeInput.focus();});
 const resize=document.querySelector('#resize');
 const invoke=globalThis.__TAURI__?.core?.invoke;
@@ -635,7 +635,8 @@ function validatePeerFrame(frame,target){
 function validateChannelPeer(preview,target,frameVersion){
   const session=localTabOwners.get(target.epoch)?.session;
   if(typeof session!=='string'||!/^[a-f0-9]{32}$/.test(session))throw new Error('invalid inactive shell');
-  const next=acceptChannelPayload(null,preview,{session,epoch:target.epoch,frameVersion},true);
+  const delta=preview.frame?.kind==='delta';
+  const next=acceptChannelPayload(delta?peerState:null,preview,{session,epoch:target.epoch,frameVersion},!delta);
   return peerState?.epoch===next.epoch&&BigInt(peerState.revision)>=BigInt(next.revision)?null:next;
 }
 function paintPeer(frame){
@@ -696,25 +697,27 @@ passivePanes.forEach(({focus,canvas:surface},index)=>{
   focus.addEventListener('click',select);
   surface.addEventListener('click',select);
 });
-const splitIntent=paneInputIntent();
+const paneIntent=paneInputIntent();
+function deferPaneIntent(available,run,expired){
+  const queue=keyQueue, attachment=owner, focus=document.activeElement, layout=splitLayout;
+  if(queue.pending===0||queue.locked||input.disabled)return false;
+  paneIntent.defer(queue,
+    ()=>ownsInput(attachment,queue)&&!queue.locked&&!input.disabled&&
+      !document.hidden&&!terminalPanel.hidden&&pasteReviewPanel.hidden&&!commandPalette.isOpen()&&
+      !ime.isComposing()&&document.activeElement===focus&&splitLayout===layout&&available(),
+    run,expired);
+  return true;
+}
 async function setSplit(axis){
-  splitIntent.cancel();
+  paneIntent.cancel();
   if(splitToggle.disabled)return;
   if(axis&&localTabEpochs.size<2){
     const configuration=localShellKinds.get(owner.session)==='jsh'?jshLocalTab:plainLocalTab;
     const start=()=>startLocalTab(null,{configuration,focusTerminal:true,splitOnActivate:axis});
-    const queue=keyQueue, attachment=owner, focus=document.activeElement, layout=splitLayout;
     // Ctrl+Shift+D can arrive while Enter (or its release) still has a PTY
     // receipt outstanding. Respect the existing no-switch-before-ACK gate.
-    if(queue.pending>0&&!queue.locked&&!input.disabled){
-      splitIntent.defer(queue,
-        ()=>ownsInput(attachment,queue)&&!queue.locked&&!input.disabled&&!splitToggle.disabled&&
-          !document.hidden&&!terminalPanel.hidden&&pasteReviewPanel.hidden&&!commandPalette.isOpen()&&
-          !ime.isComposing()&&document.activeElement===focus&&splitLayout===layout&&localTabEpochs.size===1,
-        ()=>void start(),
-        ()=>{status.textContent='Input is still finishing. Try splitting again.';});
-      return;
-    }
+    if(deferPaneIntent(()=>!splitToggle.disabled&&localTabEpochs.size===1,start,
+      ()=>{status.textContent='Input is still finishing. Try splitting again.';}))return;
     return start();
   }
   if(axis&&splitEnabled&&splitAxis===axis&&!tripleIsVisible())return;
@@ -1026,7 +1029,12 @@ function stopTransport(){
   terminalMouse?.frameChanged();
   clearInterval(timer);
   if(localStream){
-    if(localStream.animation!==null)cancelAnimationFrame(localStream.animation);
+    if(localStream.animation!==null){
+      cancelAnimationFrame(localStream.animation);localStream.animation=null;
+    }
+    if(localStream.paintDeadline!==null){
+      clearTimeout(localStream.paintDeadline);localStream.paintDeadline=null;
+    }
     localStream.channel.onmessage=()=>{};
   }
   localStream=null;
@@ -1045,6 +1053,8 @@ function suspendLocalOutput(error,recoverFrame=false){
   refreshTerminalControls();
   status.textContent=`Local output stream paused: ${String(error?.message??error)}. Recover the output snapshot to continue.`;
 }
+const localPaintTime=()=>globalThis.performance?.now?.()??Date.now();
+const LOCAL_ACTIVE_PAINT_MS=16, LOCAL_INPUT_PAINT_WINDOW_MS=48;
 async function receiveLocalStream(stream,event){
   if(localStream!==stream||owner!==stream.owner)return;
   let sequence=null,recoverFrame=false;
@@ -1067,11 +1077,16 @@ async function receiveLocalStream(stream,event){
       paintLiveFrame(next);state=next;stream.frame=next;revision=next.revision;describeCursor();
     }
     paintPeer(peer);
-    commitPassive?.();
+    const passivePainted=commitPassive?.()===true;
+    const previewPainted=!!peer||passivePainted;
+    const preview=previewPainted&&event.preview?.frame?.stamp
+      ?{layout:event.preview.layout,revision:event.preview.frame.stamp.revision}:null;
     recoverFrame=false;
     showShellStatus(event.status,'channel');
+    if(event.frame)stream.lastActivePaint=localPaintTime();
     stream.sequence=sequence;stream.lastSeen=Date.now();
-    const acknowledging=invoke('ack_local_stream',{owner:stream.owner,streamId:stream.channel.id,sequence:event.sequence,revision});
+    const acknowledging=invoke('ack_local_stream',{owner:stream.owner,streamId:stream.channel.id,sequence:event.sequence,revision,
+      ...(preview?{preview}:{})});
     stream.acknowledging=acknowledging;
     await acknowledging;
     if(stream.acknowledging===acknowledging)stream.acknowledging=null;
@@ -1086,11 +1101,38 @@ function queueLocalStream(stream,event){
   if(localStream!==stream||owner!==stream.owner)return;
   if(event?.kind!=='update'||(!event.frame&&!event.preview)||typeof requestAnimationFrame!=='function')
     return receiveLocalStream(stream,event);
-  if(stream.animation!==null){failLocalStream(stream,new Error('local stream delivered another frame before acknowledgement'));return;}
-  stream.animation=requestAnimationFrame(()=>{
+  if(stream.animation!==null||stream.paintQueued){failLocalStream(stream,new Error('local stream delivered another frame before acknowledgement'));return;}
+  // Pace active bursts by the last active paint. A passive-only update
+  // keeps its animation callback without consuming the active deadline.
+  const active=!document.hidden&&stream.frame!==null&&event.frame;
+  const now=localPaintTime(), remaining=LOCAL_ACTIVE_PAINT_MS-(now-stream.lastActivePaint);
+  if(active&&remaining<=0){
+    stream.paintQueued=true;
+    return Promise.resolve().then(()=>{
+      stream.paintQueued=false;
+      return receiveLocalStream(stream,event);
+    });
+  }
+  const paint=()=>{
+    if(stream.animation!==animation)return;
     stream.animation=null;
+    if(stream.paintDeadline!==null){
+      clearTimeout(stream.paintDeadline);stream.paintDeadline=null;
+    }
     void receiveLocalStream(stream,event);
-  });
+  };
+  const animation=requestAnimationFrame(paint);
+  stream.animation=animation;
+  // Let a recent input get a paint at the active frame deadline even when
+  // WebKit delays its animation callback. Both callbacks own the same frame.
+  if(active&&now<stream.inputPaintUntil){
+    stream.paintDeadline=setTimeout(()=>{
+      if(stream.animation!==animation)return;
+      if(document.hidden){stream.paintDeadline=null;return;}
+      cancelAnimationFrame(animation);
+      paint();
+    },Math.ceil(remaining));
+  }
 }
 async function startTransport(onFirstPoll){
   if(!owner||localTransport==='recovery')return;
@@ -1106,7 +1148,8 @@ async function startTransport(onFirstPoll){
     }
     timer=setInterval(poll,50);return poll(onFirstPoll);
   }
-  const stream={owner,channel,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),animation:null,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
+  const stream={owner,channel,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
+    animation:null,paintDeadline:null,inputPaintUntil:0,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
     if(localStream!==stream||owner!==stream.owner)return;
@@ -1118,7 +1161,7 @@ async function startTransport(onFirstPoll){
       failLocalStream(stream,new Error('no local output heartbeat'));
   },1000);
   try{await invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,observer:stream.observers.targets[0],
-    frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true});}
+    frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true,previewDeltas:true});}
   catch(error){failLocalStream(stream,error);}
   if(localStream===stream){
     stream.ready=true;renderSplit();
@@ -1200,7 +1243,7 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,config
     return;
   }
   const preserveInput=owner!==null&&!keyQueue.locked&&(fromRestore||!input.disabled);
-  splitIntent.cancel();
+  paneIntent.cancel();
   changingTab={source:owner,targetEpoch,preserveInput,resizeDisabled:resize.disabled,hadChannel:localStream!==null||localTransport==='recovery',focusTerminal,configuration,
     previousFrame:state,busy:false,view:null,splitOnActivate};
   if(owner)rememberLocalDraft(owner);
@@ -1618,7 +1661,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
   // jsh's interactive line editor consumes the physical Enter byte.
   const enter=localShellKinds.get(owner?.session)==='jsh'?'\r':'\n';
   const bytes=new TextEncoder().encode(input.value+enter);if(bytes.length>4096){status.textContent='Input exceeds 4096-byte bound';return;}
-  splitIntent.cancel();
+  paneIntent.cancel();
   send.disabled=true;input.disabled=true;const current=epoch,attachment=owner,queue=keyQueue;let at=0;let failed=false;
   try{await queue.chain;if(!ownsInput(attachment,queue))return;if(queue.locked)throw new Error('input unavailable');for(let attempts=0;at<bytes.length&&attempts<128;attempts++){
     if(!ownsInput(attachment,queue))return;
@@ -1799,7 +1842,7 @@ function enqueueLogical(command,payload,onReceipt,permit){
   const mouse=command==='mouse_shell';
   const advisoryKey=command==='key_event_shell' &&
     (payload.event.phase==='release'||modifierKey(payload.event.name));
-  if(!advisoryKey)splitIntent.cancel();
+  if(!advisoryKey)paneIntent.cancel();
   if(!mouse&&!advisoryKey)inlineHistory.reset();
   if (mouse && (!canReportMouse(owner) || queue.pending >= (payload.report.kind === 'release' ? 128 : 126))) return;
   if(queue.pending>=128){pasteReview.reset();queue.locked=true;status.textContent='Keyboard queue full; input locked. Close/reopen before retrying.';input.disabled=send.disabled=true;return;}
@@ -1808,6 +1851,8 @@ function enqueueLogical(command,payload,onReceipt,permit){
   queue.chain=queue.chain.then(async()=>{
     if(!ownsInput(attachment,queue)||queue.locked||mouse&&!canReportMouse(attachment)||permit&&!permit())return;
     try{
+      if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell'))
+        localStream.inputPaintUntil=localPaintTime()+LOCAL_INPUT_PAINT_WINDOW_MS;
       const result=await invokeAttached(command,{epoch:current,...payload},attachment);
       if(ownsInput(attachment,queue))onReceipt?.(result);
     }
@@ -1815,7 +1860,7 @@ function enqueueLogical(command,payload,onReceipt,permit){
   }).finally(()=>{
     queue.pending--;
     if(queue.pending===0&&ownsInput(attachment,queue))commandPalette.refreshAvailability();
-    splitIntent.settle(queue);
+    paneIntent.settle(queue);
     if (queue.pending === 125) terminalFocus.refresh();
   });
   return queue.chain;
@@ -2131,19 +2176,9 @@ function cycleTabs(step){
   const target=ordered[selected];
   if(target===epoch)return;
   const start=()=>startLocalTab(target,{focusTerminal:true});
-  const queue=keyQueue,attachment=owner,focus=document.activeElement,layout=splitLayout;
-  // A Ctrl press can still await its keyboard receipt when Tab is captured.
-  // Drain modifier and release events under the current attachment before
-  // switching shells.
-  if(queue.pending>0&&!queue.locked&&!input.disabled){
-    splitIntent.defer(queue,
-      ()=>ownsInput(attachment,queue)&&!queue.locked&&!input.disabled&&canCycleTabs()&&
-        !document.hidden&&!terminalPanel.hidden&&pasteReviewPanel.hidden&&!commandPalette.isOpen()&&
-        !ime.isComposing()&&document.activeElement===focus&&splitLayout===layout&&localTabEpochs.has(target),
-      ()=>void start(),
-      ()=>{status.textContent='Input is still finishing. Try switching shells again.';});
-    return;
-  }
+  // Drain current keyboard receipts before changing the pane attachment.
+  if(deferPaneIntent(()=>canCycleTabs()&&localTabEpochs.has(target),start,
+    ()=>{status.textContent='Input is still finishing. Try switching shells again.';}))return;
   return start();
 }
 const canCycleTabs=()=>!tabs.hidden&&!changingTab&&!recovery&&!restoringLocalLayout&&

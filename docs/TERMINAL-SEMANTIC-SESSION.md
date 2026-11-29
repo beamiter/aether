@@ -71,10 +71,12 @@ canonical base64 image data. It validates the cluster, total text, grid and
 raster budgets before applying the update. Frame revision, layout,
 publication sequence and ACK use canonical positive u64 decimal strings. The
 WebView compares them at full precision and validates the attachment, sequence,
-frame and status. It applies and paints the frame at the next animation callback
-before sending `ack_local_stream` with the channel ID, sequence and frame
-revision, when present. An idle healthy session sends a status heartbeat. A slow
-view holds one envelope in flight.
+frame and status. An established visible stream can paint an active frame in a
+microtask after 16 ms without an active paint. Startup, passive-only and more
+frequent updates wait for an animation callback. The WebView paints before
+sending `ack_local_stream` with the channel ID, sequence and frame revision,
+when present. An idle healthy session sends a status heartbeat. A slow view
+holds one envelope in flight.
 The worker keeps parsing and draining the PTY, then publishes the latest grid
 against the acknowledged base. Local tab activation, attach and recovery can
 negotiate Channel full snapshots and acknowledge their decimal revision before
@@ -140,11 +142,14 @@ its parked grant. Tab processes and drafts live only in the current desktop
 process.
 
 **Split panes** places two local shells side by side in stable tab order. The
-inactive shell contributes a read-only snapshot to the active Channel delivery.
-The envelope uses the same single delivery credit for both panes. Compatibility
-polling reads the inactive snapshot separately. Clicking the inactive pane
-selects it through the same tab-activation and input lease path. Only the
-selected shell accepts input and manual geometry changes.
+inactive shell contributes a read-only frame to the active Channel delivery.
+The envelope uses the same single delivery credit for both panes. A dense
+Channel with binary cell spans can negotiate preview deltas. Its acknowledgement
+identifies each painted preview by layout and revision. A new binding or an
+unconfirmed preview starts with a full frame when output changes.
+Compatibility polling reads the inactive snapshot separately. Clicking the
+inactive pane selects it through the same tab-activation and input lease path.
+Only the selected shell accepts input and manual geometry changes.
 
 The WebView profile stores a versioned shell layout with the tab count,
 selected position, and split choice. Version one records open in single-pane

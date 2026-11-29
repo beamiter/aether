@@ -5,7 +5,7 @@ import {acceptChannelFrame, acceptChannelPayload, acceptHistoryProjection, chann
   CHANNEL_RENDITION_VERSION, CELL_CONCEALED, SSH_DENSE_FRAME_VERSION} from '../web/frames-v4.js';
 import {paint} from '../web/frames.js';
 import {DenseChannelRow} from '../web/channel-rows.js';
-import {binaryChannelEvent} from './fixtures/packed-channel.js';
+import {binaryChannelEvent, packedRow} from './fixtures/packed-channel.js';
 
 const owner = {session:'isolated', epoch:7};
 const stamp = {version:4, session:owner.session, epoch:'7', revision:'9007199254740992',
@@ -306,6 +306,40 @@ test('binary dense delta spans merge immutable cells without splitting wide glyp
   assert.throws(() => acceptChannelFrame(base,JSON.stringify({...frame,rows:[{
     index:0,row:{...patch,cell_bytes:Buffer.from(changed).toString('base64')},
   }]}),expected),/dense Channel cell span/);
+});
+
+test('a binary cell span retains the other cells and resources of a packed base row', () => {
+  const cols = 64;
+  const expected = {...imageOwner,frameVersion:SSH_DENSE_FRAME_VERSION};
+  const baseStamp = {...imageSnapshot.stamp,version:SSH_DENSE_FRAME_VERSION,cursor_row:0};
+  const cells = Array.from({length:cols}, () => ({...cell,text:'A'}));
+  cells[0] = {...cells[0],hyperlink_id:22};
+  cells[39] = {...cells[39],text:'中',width:2};
+  cells[40] = {...cell,width:0};
+  const slices = [{column:51,id:imageId,slice:0}];
+  const base = acceptChannelFrame(null,JSON.stringify({
+    kind:'snapshot',stamp:baseStamp,cols,images:[image],hyperlinks,
+    rows:[packedRow({wrapped:false,cells,image_slices:slices})],
+  }),expected);
+  const bytes = Uint8Array.of(255,255,255,0,0,0,0,1,1, 255,255,255,0,0,0,0,1,1);
+  const frame = {kind:'delta',stamp:{...baseStamp,revision:String(BigInt(base.revision)+1n)},
+    base_revision:base.revision,hyperlinks,rows:[{index:0,row:{
+      wrapped:false,columns:cols,cell_bytes:null,cell_span:[15,2],text:'XY',image_slices:slices,
+    }}],
+  };
+  const event = decodeLocalChannelEvent(binaryChannelEvent({
+    kind:'update',frame,frame_bytes:Buffer.byteLength(JSON.stringify(frame)),cell_bytes:bytes.length,
+  },bytes));
+  const next = acceptChannelPayload(base,event,expected);
+  assert.equal(next.rows[0].map(({text})=>text).join(''),
+    cells.map(({text},index)=>index===15?'X':index===16?'Y':text).join(''));
+  for (let i=0; i<cols; i++) {
+    if (i===15||i===16) continue;
+    assert.equal(next.rows[0][i],base.rows[0][i]);
+  }
+  assert.deepEqual(next.hyperlinks,base.hyperlinks);
+  assert.deepEqual(next.rows[0].imageSlices,base.rows[0].imageSlices);
+  assert.equal(next.images[imageId],base.images[imageId]);
 });
 
 test('dense row views preserve array identity and repaint all edits when a paint skips a delta', () => {

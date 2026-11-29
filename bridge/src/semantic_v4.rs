@@ -490,9 +490,22 @@ fn project_update<'a>(
             let rows = rows
                 .into_iter()
                 .map(|index| {
-                    let row = prepare_row(wire_row(frame, index, &mut projection)?);
-                    let span = if cell_spans && matches!(row, EncodedRow::Cells(_)) {
+                    let row = wire_row(frame, index, &mut projection)?;
+                    let span = if cell_spans {
                         changed_cell_span(base, frame, index)
+                    } else {
+                        None
+                    };
+                    let row = if span
+                        .as_ref()
+                        .is_some_and(|span| packed_row_prefers_cell_span(&row.cells, span))
+                    {
+                        EncodedRow::Cells(row)
+                    } else {
+                        prepare_row(row)
+                    };
+                    let span = if matches!(row, EncodedRow::Cells(_)) {
+                        span
                     } else {
                         None
                     };
@@ -768,6 +781,21 @@ fn changed_cell_span(base: &CellFrame, next: &CellFrame, row: usize) -> Option<R
     }
     // Omitting eight cells saves at least 72 bytes, even before their text.
     (end - first + 8 <= columns).then_some(first..end)
+}
+
+fn packed_row_prefers_cell_span(cells: &[EncodedCell<'_>], span: &Range<usize>) -> bool {
+    // The packed row carries at least one byte of text per cell. Reserve
+    // space for the span metadata and use this bound for unescaped ASCII.
+    span.len() * (DENSE_CELL_BYTES + 1) + 32 <= cells.len()
+        && cells[span.clone()].iter().all(|cell| {
+            matches!(cell.text, EncodedText::Scalar(' '..='~'))
+                && !matches!(cell.text, EncodedText::Scalar('"' | '\\'))
+                && cell.width == 1
+                && cell.style == 0
+                && cell.underline.is_none()
+                && cell.underline_color.is_none()
+                && cell.hyperlink_id.is_none()
+        })
 }
 
 fn encode_dense_row<'a>(
@@ -1998,6 +2026,59 @@ mod tests {
         assert_eq!(hyperlinks.len(), 1);
         assert_eq!(hyperlinks[0].target, "https://second.test");
         assert_eq!(rows[0].row.cells[0].hyperlink_id, Some(hyperlinks[0].id));
+    }
+
+    #[test]
+    fn packed_row_uses_a_short_binary_span_when_negotiated() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let mut terminal = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+        terminal.enable_hyperlinks(|_, target| target.starts_with("https://"));
+        terminal.feed("A".repeat(100).as_bytes()).unwrap();
+        terminal
+            .feed(b"\x1b[1;40H\x1b]8;;https://retained.test\x07L\x1b]8;;\x07")
+            .unwrap();
+        let before = terminal.frame().unwrap();
+        terminal.feed(b"\x1b[1;16HXY").unwrap();
+        let after = terminal.frame().unwrap();
+
+        let binary = BinaryChannelParts {
+            cells: true,
+            cell_spans: true,
+            ..BinaryChannelParts::default()
+        };
+        let encode = |base, options| {
+            scratch
+                .encode_frame(base, &after, "packed-span", DENSE_FRAME_VERSION, options)
+                .unwrap()
+                .1
+        };
+        let snapshot = encode(None, binary);
+        let snapshot: serde_json::Value = serde_json::from_str(snapshot.as_json()).unwrap();
+        assert!(snapshot["rows"][0]["runs"].is_array());
+
+        let delta = encode(Some(&before), binary);
+        let patch: serde_json::Value = serde_json::from_str(delta.as_json()).unwrap();
+        let row = &patch["rows"][0]["row"];
+        assert_eq!(patch["kind"], "delta");
+        assert_eq!(patch["rows"][0]["index"], 0);
+        assert_eq!(row["cell_span"], serde_json::json!([15, 2]));
+        assert_eq!(row["text"], "XY");
+        assert!(row["cell_bytes"].is_null());
+        assert_eq!(delta.cell_bytes(), 2 * DENSE_CELL_BYTES);
+        assert_eq!(patch["hyperlinks"][0]["target"], "https://retained.test");
+
+        let full = encode(
+            Some(&before),
+            BinaryChannelParts {
+                cell_spans: false,
+                ..binary
+            },
+        );
+        let full_row: serde_json::Value = serde_json::from_str(full.as_json()).unwrap();
+        assert!(full_row["rows"][0]["row"]["runs"].is_array());
+        assert_eq!(full.cell_bytes(), 0);
+        assert!(delta.as_json().len() + delta.cell_bytes() < full.as_json().len());
     }
 
     #[test]
