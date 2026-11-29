@@ -4,9 +4,9 @@ import {terminalCellAt} from './viewport.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 // Directory selection grants a local snapshot. Terminal output only suggests what to preview.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
- getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false,historySurfaces=[]}={}){
+ getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false,historySurfaces=[],inactiveSurface=null}={}){
  let paths=[],origin=null,completedOrigin=null,selectionError=false,location=null,snapshot=null,opening=false;
- let pressed=null,released=null;
+ let pressed=null,released=null,observedIntent=null;
  let escapeFocus=null;
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  const terminalCanvas=document.querySelector('canvas');
@@ -146,7 +146,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  },onError(message){selectionError=true;notice.textContent=message;}});
  const single=document.querySelector('#preview-single');
  function populate(selected){
-  pressed=released=null;
+  pressed=released=observedIntent=null;
   origin=completedOrigin=null;location=null;choices.replaceChildren();
   for(const path of selected){const option=document.createElement('option');option.value=path;option.textContent=path;choices.append(option);}
   choices.disabled=!selected.length;showButton.disabled=!selected.length;
@@ -163,14 +163,14 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   populate(selected);
   if(!selectionError)notice.textContent=selected.length?'One explicit local file selected. Use Preview selected file. Terminal matching requires a bounded folder snapshot.':'No single file selected.';
  });
- choices.addEventListener('change',()=>{origin=completedOrigin=null;location=null;preview.dismiss();});
+ choices.addEventListener('change',()=>{observedIntent=null;origin=completedOrigin=null;location=null;preview.dismiss();});
  async function show(){
   if(origin!==null&&(origin!==getOwner()||completedOrigin&&!completedOrigin.current())){
    preview.dismiss();
    notice.textContent=completedOrigin?'Command output changed. Select a local file explicitly again.':'Terminal session changed. Select a local file explicitly again.';
    return;
   }
-  notice.textContent='';await preview.show(choices.value);
+  observedIntent=null;notice.textContent='';await preview.show(choices.value);
  }
  showButton.addEventListener('click',show);
  confirm.addEventListener('click',()=>{if(!confirmation.hidden)return show();});
@@ -222,6 +222,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  // A different interaction or terminal attachment cancels the pending return.
  const cancelEscapeFocus=()=>{escapeFocus=null;};
  document.addEventListener?.('keydown',event=>{
+  observedIntent=null;
   if(!escapeFocus)return;
   if(event.isTrusted&&event.key==='Escape'&&event.repeat){
    event.preventDefault();event.stopPropagation();
@@ -235,17 +236,28 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   event.stopPropagation();
   returnToSource(source);
  },true);
- document.addEventListener?.('pointerdown',cancelEscapeFocus,true);
+ document.addEventListener?.('pointerdown',()=>{observedIntent=null;cancelEscapeFocus();},true);
  document.addEventListener?.('focusin',event=>{
   if(escapeFocus&&event.target!==escapeFocus.target)cancelEscapeFocus();
  },true);
- document.defaultView?.addEventListener('blur',cancelEscapeFocus);
+ function cancelObservedPointer(){
+  observedIntent=null;
+  if(pressed?.inactive)pressed=null;
+  if(released?.inactive)released=null;
+ }
+ document.defaultView?.addEventListener('blur',()=>{cancelObservedPointer();cancelEscapeFocus();});
+ document.addEventListener?.('visibilitychange',()=>{if(document.hidden)cancelObservedPointer();});
  document.querySelector('#preview-clear').addEventListener('click',()=>{
-  pressed=released=null;
+  pressed=released=observedIntent=null;
   preview.clear();paths=[];origin=completedOrigin=null;picker.value='';single.value='';choices.replaceChildren();choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
  });
  function terminalPoint(event){
   const epoch=getEpoch(),owner=getOwner();
+  if(inactiveSurface&&event.currentTarget===inactiveSurface.canvas){
+   if(event.ctrlKey||!isLocalTerminal()||owner===null||epoch===null)return null;
+   const point=inactiveSurface.hit(event);
+   return point&&{...point,inactive:true};
+  }
   if(histories.has(event.currentTarget)){
    if(event.ctrlKey||!isLocalTerminal()||owner===null||epoch===null)return null;
    const point=histories.get(event.currentTarget)(event);
@@ -269,7 +281,11 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   return cells[lead].hyperlink_id===undefined?point:null;
  }
  function samePoint(before,after){
-  return before&&after&&before.owner===after.owner&&before.frame===after.frame&&before.row===after.row&&before.col===after.col;
+  return before&&after&&before.owner===after.owner&&before.frame===after.frame&&before.row===after.row&&before.col===after.col&&
+   before.inactive===after.inactive&&before.target===after.target&&before.layout===after.layout;
+ }
+ function moved(point,event){
+  return Math.abs(point.x-event.clientX)>3||Math.abs(point.y-event.clientY)>3;
  }
  function offer(reference,owner,completed=null){
   const path=reference?.path;
@@ -284,19 +300,28 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  }
  // Record the painted cell before selection capture can freeze the screen.
  // The existing click capture handlers suppress drags and PTY mouse reports.
- for(const surface of [terminalCanvas,...histories.keys()]){
+ const surfaces=[terminalCanvas,...histories.keys()];
+ if(inactiveSurface)surfaces.push(inactiveSurface.canvas);
+ for(const surface of surfaces){
   surface.addEventListener('pointerdown',event=>{
    pressed=released=null;
    if(event.defaultPrevented||!event.isPrimary||event.pointerType!=='mouse')return;
    const point=localPoint(event);
-   if(point)pressed={...point,pointerId:event.pointerId};
+   if(point)pressed={...point,pointerId:event.pointerId,x:event.clientX,y:event.clientY};
   },true);
   surface.addEventListener('pointerup',event=>{
    const start=pressed;
    pressed=released=null;
-   if(event.pointerId===start?.pointerId&&samePoint(start,localPoint(event)))released=start;
+   if(event.pointerId===start?.pointerId&&samePoint(start,localPoint(event))&&
+      (!start.inactive||!event.defaultPrevented&&!moved(start,event)))released=start;
   },true);
   surface.addEventListener('pointercancel',()=>{pressed=released=null;});
+  if(surface===inactiveSurface?.canvas){
+   surface.addEventListener('pointermove',event=>{
+    if(pressed?.inactive&&event.pointerId===pressed.pointerId&&moved(pressed,event))pressed=null;
+   },true);
+   surface.addEventListener('pointerleave',()=>{if(pressed?.inactive)pressed=null;});
+  }
   surface.addEventListener('click',event=>{
    const release=released;
    pressed=released=null;
@@ -307,10 +332,22 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    // them as preview candidates. Single-file mode has no terminal authority.
    const matcher=target.history?selectedReferenceAtHistoryCell:selectedReferenceAtCell;
    const reference=matcher(target.frame,target.row,target.col,preview.authorizedPaths());
-   if(offer(reference,target.owner))event.preventDefault();
+   if(target.inactive){
+    if(event.detail!==1||moved(release,event)||!paths.includes(reference?.path))return;
+    observedIntent={...target,paths,reference};
+    event.preventDefault();inactiveSurface.activate(observedIntent);
+   }else if(offer(reference,target.owner))event.preventDefault();
   });
  }
- return {...preview,offerCompletedReference(text,at,source){
+ return {...preview,offerObservedReference(intent,frame){
+  if(observedIntent!==intent)return false;
+  observedIntent=null;
+  const owner=getOwner(),original=intent.frame;
+  if(!owner||document.hidden||document.hasFocus?.()===false||!isLocalTerminal()||intent.paths!==paths||
+     !frame||frame.session!==getSession()||frame.epoch!==getEpoch()||frame.session!==original.session||frame.epoch!==original.epoch||
+     String(frame.revision)!==String(original.revision)||String(frame.layout)!==String(original.layout)||frame.screen!=='primary')return false;
+  return offer(intent.reference,owner);
+ },offerCompletedReference(text,at,source){
   const owner=getOwner();
   if(owner===null||getEpoch()===null||!paths.length||!isLocalTerminal()||!source.current())return false;
   return offer(selectedReferenceAtCompletedText(text,at,preview.authorizedPaths()),owner,source);

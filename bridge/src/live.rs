@@ -8,7 +8,7 @@ use crate::{
     BinaryChannelParts, EncodedChannelFrame, LiveFrameFormat, SnapshotFormat, WireFrame,
 };
 use jterm_engine::{
-    frame::CellFrame,
+    frame::{CellFrame, Screen},
     frame_retention::{process_frame_budget, RetainedCellFrame},
     history_reflow::HistoryAnchor,
     input::{KeypadKey, Modifiers},
@@ -1440,6 +1440,24 @@ impl LiveBridge {
         self.check(epoch)?;
         self.session.as_mut().unwrap().submit_input(bytes)
     }
+    /// A preview may follow a pane activation only from its exact primary
+    /// snapshot, while the terminal is not consuming pointer input.
+    pub fn activation_file_reference_ready(&self) -> bool {
+        if !self.local_desktop || self.resize_held(Instant::now()) {
+            return false;
+        }
+        self.session.as_ref().is_some_and(|session| {
+            let terminal = session.terminal();
+            !terminal.publication_held()
+                && terminal.mouse_report_profile().is_none()
+                && self.flight.as_ref().is_some_and(|snapshot| {
+                    let stamp = snapshot.stamp();
+                    stamp.screen == Screen::Primary
+                        && terminal.frame().is_ok_and(|frame| frame.stamp() == stamp)
+                })
+        })
+    }
+
     pub fn mouse_view(&self, epoch: u32) -> Result<Option<MouseView>, String> {
         self.check(epoch)?;
         if !self.input_attached || self.resize_held(Instant::now()) {

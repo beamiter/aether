@@ -151,6 +151,7 @@ const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,ge
   getOwner:()=>!changingTab&&!recovery&&owner?JSON.stringify([owner.session,owner.epoch,owner.generation]):null,isLocalTerminal:()=>!sshSession,
   historySurfaces:[{canvas:historyCanvas,hit:event=>inlineHistory.previewPoint(event)},
     {canvas:document.querySelector('#history-canvas'),hit:event=>history.previewPoint(event)}],
+  inactiveSurface:{canvas:peerCanvas,hit:peerPreviewPoint,activate:selectPeer},
   openInVim:typeof openVim9Snapshot==='function'?openVim9Snapshot:null,
   restoreTerminalFocus:()=>{
     if(terminalPanel.hidden||input.disabled||restoringLocalLayout||ime.isComposing())return false;
@@ -752,12 +753,26 @@ async function setSplit(axis){
   finally{settingSplit=false;renderSplit();recordLocalLayout();}
 }
 splitToggle.addEventListener('click',()=>setSplit(splitEnabled||tripleIsVisible()?null:'horizontal'));
-function selectPeer(){
-  const target=observerTarget();
-  if(target&&!focusPeer.disabled)return startLocalTab(target.epoch,{focusTerminal:true});
+function peerPreviewPoint(event){
+  const source=localView(),observation=observerTarget(),frame=peerState;
+  if(!source||!observation||!frame||focusPeer.disabled||panelObscuresPeer())return null;
+  const target=localTabOwners.get(observation.epoch);
+  if(!target||frame.epoch!==target.epoch||frame.session!==target.session)return null;
+  const point=terminalCellAt(frame,peerCanvas,event.clientX,event.clientY);
+  return point&&{frame,owner:source,target,layout:observation.layout,...point};
 }
-focusPeer.addEventListener('click',selectPeer);
-peerCanvas.addEventListener('click',selectPeer);
+function panelObscuresPeer(){
+  return terminalPanel.hidden||maximizedPane!==null||peerPane.hidden||document.hidden||document.hasFocus?.()===false;
+}
+function selectPeer(pointerReference=null){
+  const target=observerTarget();
+  if(!target||focusPeer.disabled)return;
+  if(pointerReference&&(pointerReference.owner!==owner||pointerReference.layout!==target.layout||
+      pointerReference.target!==localTabOwners.get(target.epoch)||pointerReference.frame!==peerState))return;
+  return startLocalTab(target.epoch,{focusTerminal:true,pointerReference});
+}
+focusPeer.addEventListener('click',()=>selectPeer());
+peerCanvas.addEventListener('click',event=>{if(!event?.defaultPrevented)selectPeer();});
 function setTabRoster(records){
   // A passive leaf can disappear from the runtime roster independently of
   // Close. Preserve the current writer and collapse only the missing leaf.
@@ -1247,7 +1262,7 @@ function setActiveControls(writable){
 function localTabInputPending(){
   return !!owner&&(keyQueue.pending>0||(!keyQueue.locked&&input.disabled));
 }
-function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,configuration=plainLocalTab,splitOnActivate=null}={}) {
+function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,configuration=plainLocalTab,splitOnActivate=null,pointerReference=null}={}) {
   if(sshSession!==null||changingTab||recovery||restoringLocalLayout&&!fromRestore||
       (!owner&&(showLocal.disabled||targetEpoch===null)))return;
   if(!fromRestore&&localTabInputPending()){
@@ -1257,7 +1272,7 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,config
   const preserveInput=owner!==null&&!keyQueue.locked&&(fromRestore||!input.disabled);
   paneIntent.cancel();
   changingTab={source:owner,targetEpoch,preserveInput,resizeDisabled:resize.disabled,hadChannel:localStream!==null||localTransport==='recovery',focusTerminal,configuration,
-    previousFrame:state,busy:false,view:null,splitOnActivate};
+    previousFrame:state,busy:false,view:null,splitOnActivate,pointerReference};
   if(owner)rememberLocalDraft(owner);
   transport++;polling=null;stopTransport();
   filePreview.dismiss();pasteReview.reset();ime.reset();history.reset();
@@ -1304,7 +1319,7 @@ async function attemptLocalTab(){
         throw new Error('Invalid local shell tab response');
       }
       change.view={owner:next,frame:acceptAttachedSnapshot(result.frame,next,options),
-        writable:result.input_allowed,paneId:acceptLocalPane(result)};
+        writable:result.input_allowed,paneId:acceptLocalPane(result),pointerFileReady:result.pointer_file_ready===true};
     }
     const next=change.view;
     paintLiveFrame(next.frame);
@@ -1322,12 +1337,17 @@ async function attemptLocalTab(){
     status.textContent=`Local shell ${epoch} active${next.writable?'.':' in view-only mode.'}`;
     changingTab=null;reportPaintedWindowPixels(state);recordLocalLayout();renderLocalTabs(!change.focusTerminal);
     if(change.focusTerminal)focusTerminal();
+    const reference=change.pointerReference;
+    if(reference&&next.pointerFileReady&&localView()===next.owner&&reference.owner===change.source&&
+       reference.target.session===next.owner.session&&reference.target.epoch===next.owner.epoch&&
+       splitLayout===reference.layout&&!panelObscuresPeer())filePreview.offerObservedReference(reference,visibleLiveFrame());
     await startTransport();
     if(owner===next.owner&&change.splitOnActivate)await setSplit(change.splitOnActivate);
   }catch(e){
     if(changingTab!==change)return;
     clearTerminalPaint();
     status.textContent=`Shell tab activation unconfirmed: ${String(e?.message??e)}. Retry the switch to recover the view.`;
+    change.pointerReference=null;
     change.busy=false;renderLocalTabs();retryTab.focus();
   }
 }

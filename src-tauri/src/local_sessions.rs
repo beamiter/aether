@@ -176,6 +176,7 @@ pub(crate) struct AttachedView {
     #[serde(flatten)]
     view: Resume<LocalSnapshot>,
     input_allowed: bool,
+    pointer_file_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pane_history_id: Option<String>,
 }
@@ -410,6 +411,7 @@ impl LocalSessions {
                         .pending_local_tab_with(&pending.target, snapshot_encoder(format))?,
                 },
                 input_allowed: pending.input_allowed,
+                pointer_file_ready: owned.bridge.activation_file_reference_ready(),
                 pane_history_id: owned.bridge.completed_pane_id().map(str::to_owned),
             });
         }
@@ -478,10 +480,9 @@ impl LocalSessions {
         }
         let target = &view.owner;
         self.registry.reader = Some(target.session.clone());
-        let pane_history_id = self
-            .retained_bridge(target.epoch)?
-            .completed_pane_id()
-            .map(str::to_owned);
+        let bridge = self.retained_bridge(target.epoch)?;
+        let pane_history_id = bridge.completed_pane_id().map(str::to_owned);
+        let pointer_file_ready = target_epoch.is_some() && bridge.activation_file_reference_ready();
         self.pending_tab = Some(PendingTab {
             source: owner.cloned(),
             requested_epoch: target_epoch,
@@ -494,6 +495,7 @@ impl LocalSessions {
         Ok(AttachedView {
             view,
             input_allowed,
+            pointer_file_ready,
             pane_history_id,
         })
     }
@@ -897,6 +899,7 @@ impl LocalSessions {
         Ok(AttachedView {
             view,
             input_allowed,
+            pointer_file_ready: false,
             pane_history_id,
         })
     }

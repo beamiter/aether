@@ -292,6 +292,44 @@ test('ordinary file click belongs to one trusted gesture on the same primary fra
   assert.equal(h.el('#file-preview').hidden,true);
  }
 });
+test('a peer file gesture keeps the exact frame and selected folder until activation',async()=>{
+ const peer={handlers:{},addEventListener(name,handler){this.handlers[name]=handler;}};
+ const parked={...frame('src/App.tsx'),session:'peer',epoch:2,screen:'primary',revision:'7',layout:'3'};
+ let owner='first',session='pty-demo',displayed=parked,intent=null,reads=0;
+ const h=panelHarness({getOwner:()=>owner,getSession:()=>session,inactiveSurface:{canvas:peer,
+  hit:()=>({owner,frame:displayed,target:'peer-attachment',layout:5,row:0,col:2}),
+  activate:selection=>{intent=selection;}}});
+ const fixture={...file('root/src/App.tsx','one'),arrayBuffer:async()=>{reads++;return bytes('one');}};
+ const select=()=>{h.el('#preview-folder').files=[fixture];h.el('#preview-folder').handlers.change();};
+ function gesture(phase,extra={}){
+  const event={button:0,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,detail:1,
+   currentTarget:peer,clientX:30,clientY:10,preventDefault(){this.defaultPrevented=true;},...extra};
+  peer.handlers[phase](event);
+  return event.defaultPrevented;
+ }
+ const click=()=>{
+  owner='first';session='pty-demo';h.setEpoch(1);displayed=parked;intent=null;
+  gesture('pointerdown');gesture('pointerup');
+  return gesture('click');
+ };
+ const activate=frame=>{
+  owner='next';session='peer';h.setEpoch(2);
+  return h.api.offerObservedReference(intent,frame);
+ };
+ select();
+ gesture('pointerdown');gesture('pointermove',{clientX:35});gesture('pointerup');gesture('click');
+ assert.equal(intent,null,'a drag cannot offer a file');
+ gesture('pointerdown');displayed={...parked,revision:'8'};gesture('pointerup');gesture('click');
+ assert.equal(intent,null,'a different painted frame cannot inherit the click');
+ assert.equal(click(),true);assert.equal(activate({...parked,revision:'8'}),false,'activation advanced the frame');
+ assert.equal(click(),true);select();assert.equal(activate(parked),false,'reselecting the same name invalidates the older folder');
+ assert.equal(click(),true);h.documentEvent('keydown',{key:'Escape'});assert.equal(activate(parked),false);
+ assert.equal(click(),true);assert.equal(reads,0);assert.equal(h.el('#file-preview').hidden,true);
+ assert.equal(activate({...parked}),true);
+ assert.equal(h.el('#preview-title').textContent,'src/App.tsx');
+ assert.equal(h.el('#preview-confirm-local').focused,true);assert.equal(reads,0);
+ await h.el('#preview-confirm-local').handlers.click();assert.equal(reads,1);
+});
 test('panel rejects wrong clicks and stale session confirmation without reading',async()=>{
  let reads=0;const h=panelHarness();h.el('#preview-folder').files=[{webkitRelativePath:'root/src/App.tsx',size:1,arrayBuffer:async()=>{reads++;return bytes('x');}}];h.el('#preview-folder').handlers.change();
  for(const extra of [{button:1},{ctrlKey:false},{altKey:true},{shiftKey:true},{metaKey:true},{defaultPrevented:true},{clientX:-1}]){h.click(extra);assert.equal(h.el('#file-preview').hidden,true);}
