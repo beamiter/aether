@@ -57,12 +57,13 @@ test('Vim receives a location only when it belongs to the chosen snapshot path',
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){
- const elements=new Map();let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1};
+ const elements=new Map();let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1,screen:'primary'};
  const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster','#preview-markdown-toggle','#preview-source-query'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
  const doc={querySelector:el,createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
  const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
- return {el,api,click,setEpoch:e=>epoch=e,setFrame:f=>current=f};
+ const pointer=(phase,extra={})=>el('canvas').handlers[phase]({button:0,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,clientX:30,clientY:10,...extra});
+ return {el,api,click,pointer,setEpoch:e=>epoch=e,setFrame:f=>current=f};
 }
 test('a verified editor request carries the original raw byte digest and the selected local origin',async()=>{
  const opened=[];let isLocal=true;
@@ -84,6 +85,46 @@ test('actual panel controller requires explicit local confirmation after Ctrl-le
  assert.equal(reads,0);assert.equal(h.el('#file-preview').hidden,false);assert.equal(h.el('#preview-title').textContent,'src/App.tsx');assert.equal(h.el('#preview-confirm-local').focused,true);
  await h.el('#preview-confirm-local').handlers.click();assert.equal(reads,1);assert.equal(h.el('#preview-source').textContent,'<script>not executed</script>');
  h.api.dismiss();assert.equal(h.el('#file-preview').hidden,true);assert.equal(h.el('#preview-source').textContent,'');
+});
+test('ordinary local terminal click selects a folder-authorized path and still asks before reading',async()=>{
+ const h=panelHarness();let reads=0;
+ h.el('#preview-folder').files=[{...file('root/src/App.tsx','one'),arrayBuffer:async()=>{reads++;return bytes('one');}}];
+ h.el('#preview-folder').handlers.change();
+ h.pointer('pointerdown');h.pointer('pointerup');h.click({ctrlKey:false,isTrusted:true});
+ assert.equal(h.el('#preview-title').textContent,'src/App.tsx');
+ assert.equal(h.el('#preview-confirm-local').focused,true);
+ assert.equal(reads,0);
+ await h.el('#preview-confirm-local').handlers.click();
+ assert.equal(reads,1);assert.equal(h.el('#preview-source').textContent,'one');
+});
+test('ordinary file click belongs to one trusted gesture on the same primary frame, owner and cell',()=>{
+ let owner='first',local=true;
+ const h=panelHarness({getOwner:()=>owner,isLocalTerminal:()=>local});
+ const row={...frame('src/App.tsx'),session:'pty-demo',epoch:1,screen:'primary'};
+ h.el('#preview-folder').files=[file('root/src/App.tsx','source')];
+ const reset=()=>{owner='first';local=true;h.setFrame(row);h.el('#preview-folder').handlers.change();};
+ const click=(extra={})=>h.click({ctrlKey:false,isTrusted:true,...extra});
+ for(const [name,act] of [
+  ['released on another cell',()=>h.pointer('pointerup',{clientX:70})],
+  ['another pointer released',()=>h.pointer('pointerup',{pointerId:9})],
+  ['terminal owner changed',()=>{owner='new';h.pointer('pointerup');}],
+  ['visible frame changed',()=>{h.setFrame({...row});h.pointer('pointerup');}],
+  ['snapshot changed',()=>{h.el('#preview-folder').handlers.change();h.pointer('pointerup');}],
+  ['gesture was cancelled',()=>{h.pointer('pointercancel');h.pointer('pointerup');}],
+ ]){
+  reset();h.pointer('pointerdown');act();click();
+  assert.equal(h.el('#file-preview').hidden,true,name);
+ }
+ for(const [name,extra] of [['synthetic click',{isTrusted:false}],['PTY or drag owns click',{defaultPrevented:true}],['modifier changed',{shiftKey:true}]]){
+  reset();h.pointer('pointerdown');h.pointer('pointerup');click(extra);
+  assert.equal(h.el('#file-preview').hidden,true,name);
+ }
+ reset();local=false;h.pointer('pointerdown');h.pointer('pointerup');click();
+ assert.equal(h.el('#file-preview').hidden,true,'remote view');
+ for(const f of [{...row,screen:'alternate'}, {...row,rows:[row.rows[0].map((cell,index)=>index===2?{...cell,hyperlink_id:'1'}:cell)]}]){
+  reset();h.setFrame(f);h.pointer('pointerdown');h.pointer('pointerup');click();
+  assert.equal(h.el('#file-preview').hidden,true);
+ }
 });
 test('panel rejects wrong clicks and stale session confirmation without reading',async()=>{
  let reads=0;const h=panelHarness();h.el('#preview-folder').files=[{webkitRelativePath:'root/src/App.tsx',size:1,arrayBuffer:async()=>{reads++;return bytes('x');}}];h.el('#preview-folder').handlers.change();
