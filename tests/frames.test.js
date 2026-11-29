@@ -806,3 +806,34 @@ test('default underlines retain glyph fillStyle while explicit and nullish color
  assert.equal(pixel(13,21),pixel(13,23),'dim double underline retains both stripes');
  assert.equal(stack.length,0);
 });
+
+
+test('main ink omits alpha-one assignments only for a neutral outer context',()=>{
+ function fixture(outer){
+  let alpha=outer,font='10px sans-serif';const writes=[],ink=[],decorations=[],stack=[];
+  const g={setTransform(){},clearRect(){},beginPath(){},rect(){},clip(){},fillStyle:'#000000',
+   get globalAlpha(){return alpha;},set globalAlpha(value){alpha=value;writes.push(value);},
+   get font(){return font;},set font(value){font=value;},
+   save(){stack.push([alpha,font,this.fillStyle]);},
+   restore(){[alpha,font,this.fillStyle]=stack.pop();},
+   fillText(text){ink.push([text,alpha]);},
+   fillRect(x,y,w,h){if(y>0)decorations.push([alpha,x,y,w,h]);}};
+  return {canvas:{style:{},getContext:()=>g},writes,ink,decorations,stack,alpha:()=>alpha};
+ }
+ const base=smallPaintFrame({cols:6,rows:1,cursor_visible:false}),normal=base.rows[0][0];
+ const rows=[[{...normal,text:'A'},{...normal,text:'B',style:16},
+  {...normal,text:'C'},{...normal,text:' ',style:4},
+  {...normal,text:'界',width:2},{...normal,text:' ',width:0}]];
+ for(const outer of [1,.75]){
+  const view=fixture(outer);
+  paint(view.canvas,{...base,rows},1);
+  assert.deepEqual(view.ink,[['A',1],['B',.5],['C',1],['界',1]]);
+  assert.deepEqual(view.writes,outer===1?[.5]:[1,.5,1,1,1]);
+  assert.ok(view.decorations.some(([alpha,x,y])=>alpha===1&&x===36&&y===21));
+  assert.equal(view.alpha(),outer,'the caller alpha survives normal and dim glyphs');
+  assert.equal(view.stack.length,0);
+ }
+ const ordinary=fixture(1);
+ paint(ordinary.canvas,base,1);
+ assert.deepEqual(ordinary.writes,[],'an ordinary row performs zero alpha setters');
+});

@@ -158,7 +158,7 @@ function paintUnderline(g, cell, x, y, width) {
   }
 }
 
-function paintCellInk(g, cell, x, y, baseFontReady = false) {
+function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = false) {
   if (cell.width === 0 || (cell.style & CELL_CONCEALED)) return;
   const space = cell.text === ' ';
   if (space && !(cell.style & CELL_DECORATIONS) && !cell.underline && !cell.hyperlink_id) return;
@@ -166,7 +166,7 @@ function paintCellInk(g, cell, x, y, baseFontReady = false) {
   g.save();
   try {
     g.beginPath();g.rect(x,y,width,CELL_HEIGHT);g.clip();
-    g.globalAlpha = cell.style & 16 ? 0.5 : 1;
+    if (!baseAlphaReady || (cell.style & 16)) g.globalAlpha = cell.style & 16 ? 0.5 : 1;
     g.fillStyle = cssColor(cell.foreground);
     if (!space) {
       if (!baseFontReady || (cell.style & 3)) {
@@ -635,6 +635,9 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   g.setTransform(scale, 0, 0, scale, 0, 0);
   // A wide glyph can cover its trailing cell, so its background goes down first.
   if (!rasterized && !batched) paintBackgrounds(g,frame,damage,mergeBackgrounds);
+  // Styled ink restores this actual outer alpha after each glyph. Atlas
+  // textures keep their independent explicit alpha setup.
+  const baseAlphaReady = !batched && g.globalAlpha === 1;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
     for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
@@ -647,7 +650,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
         const top = Math.floor(pos / columns) * height;
         g.drawImage(source,left,top,width*span,height,x*cw,y*ch,cw*span,ch);
       } else if (!rasterized || !canRasterizeInk(row[x])) {
-        paintCellInk(g,row[x],x*cw,y*ch,true);
+        paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady);
       }
     }
   }
