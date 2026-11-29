@@ -784,3 +784,61 @@ test('aligned consecutive image slices share one draw while unsafe and interrupt
  grouped.draws.length=0;paint(grouped.surface,next,1);
  assert.deepEqual(grouped.draws.map(draw=>draw.clip),[[12,0,24,24],[12,48,24,24]],'dirty row gaps retain separate draws');
 });
+
+
+test('owned aligned literal-space rectangles omit cell clips without changing decoration pixels',()=>{
+ const kinds=[{style:8},{style:128},{underline:'single'},{underline:'double'},
+  {underline:'dotted'},{underline:'dashed'},{style:8|16},{hyperlink_id:17}];
+ function frames(change={}){
+  const rows=Array.from({length:24},(_,row)=>({wrapped:false,cells:Array.from({length:6},()=>({
+   text:' ',width:1,style:0,foreground:'#123456',background:'#173859',...kinds[row%kinds.length],...change}))}));
+  const raw={kind:'snapshot',stamp:{...stamp,version:CHANNEL_RENDITION_VERSION,
+   cursor_row:0,cursor_col:0,cursor_visible:false},cols:6,rows,
+   hyperlinks:[{id:17,target:'https://example.test/blank'}]};
+  const base=accept(null,raw);
+  const next=accept(base,{kind:'delta',stamp:{...raw.stamp,revision:String(BigInt(base.revision)+1n)},
+   base_revision:base.revision,rows:rows.map((row,index)=>({index,row:{...row,
+    cells:row.cells.map((cell,column)=>column===2?{...cell,background:'#17385a'}:cell)}})),hyperlinks:raw.hyperlinks});
+  return [base,next];
+ }
+ function context(){
+  const fills=[],stack=[];let clips=0,texts=0,pixels;
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+   setTransform(){},beginPath(){},rect(){},clip(){clips++;},fillText(){texts++;},
+   moveTo(){},quadraticCurveTo(){},stroke(){},clearRect(){},
+   save(){stack.push([this.fillStyle,this.globalAlpha]);},restore(){[this.fillStyle,this.globalAlpha]=stack.pop();},
+   fillRect(x,y,w,h){
+    fills.push([this.fillStyle,this.globalAlpha,x,y,w,h]);
+    pixels??=new Uint32Array(canvas.width*canvas.height);
+    const value=parseInt(this.fillStyle.slice(1),16);
+    for(let row=y;row<y+h;row++)for(let column=x;column<x+w;column++)pixels[row*canvas.width+column]=value;
+   }};
+  const canvas={style:{},getContext:()=>g};
+  return {canvas,g,fills,clips:()=>clips,texts:()=>texts,pixels:()=>pixels,
+   reset(){clips=texts=0;fills.length=0;},stack};
+ }
+ const [base,next]=frames(),shared=context(),owned=context();
+ paint(shared.canvas,base,1);paint(owned.canvas,base,1,undefined,{ownedOpaqueContext:true});
+ shared.reset();owned.reset();
+ paint(shared.canvas,next,1);paint(owned.canvas,next,1,undefined,{ownedOpaqueContext:true});
+ assert.equal(shared.clips(),24);assert.equal(owned.clips(),0);
+ assert.equal(owned.texts(),0);assert.deepEqual(owned.fills,shared.fills);
+ assert.deepEqual(owned.pixels(),shared.pixels());assert.equal(owned.stack.length,0);
+ for(const [label,change,scale,configure,options] of [
+  ['curly',{underline:'curly'},1,()=>{},{ownedOpaqueContext:true}],
+  ['combining',{text:' \u0301'},1,()=>{},{ownedOpaqueContext:true}],
+  ['glyph',{text:'A'},1,()=>{},{ownedOpaqueContext:true}],
+  ['fractional',{},1.25,()=>{},{ownedOpaqueContext:true}],
+  ['outer alpha',{},1,g=>{g.globalAlpha=.5;},{ownedOpaqueContext:true}],
+  ['shadow',{},1,g=>{g.shadowBlur=1;},{ownedOpaqueContext:true}],
+  ['filter',{},1,g=>{g.filter='blur(1px)';},{ownedOpaqueContext:true}],
+  ['unowned',{},1,()=>{},undefined],
+ ]){
+  const [before,after]=frames(change),current=context();
+  paint(current.canvas,before,scale,undefined,options);current.reset();configure(current.g);
+  paint(current.canvas,after,scale,undefined,options);
+  assert.equal(current.clips(),24,label+' retains each cell clip');
+  if(label==='combining'||label==='glyph')assert.equal(current.texts(),24);
+  assert.equal(current.stack.length,0);
+ }
+});

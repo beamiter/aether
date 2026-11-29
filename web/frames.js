@@ -183,14 +183,19 @@ function paintUnderline(g, cell, x, y, width) {
   }
 }
 
-function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = false) {
+function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = false, boundedSpacesReady = false) {
   if (cell.width === 0 || (cell.style & CELL_CONCEALED)) return;
   const space = cell.text === ' ';
   if (space && !(cell.style & CELL_DECORATIONS) && !cell.underline && !cell.hyperlink_id) return;
   const width = CELL_WIDTH * cell.width;
   g.save();
   try {
-    g.beginPath();g.rect(x,y,width,CELL_HEIGHT);g.clip();
+    const underline = boundedSpacesReady && space ? underlineKind(cell) : null;
+    const boundedSpace = boundedSpacesReady && space && (underline == null || underline === 'single' ||
+      underline === 'double' || underline === 'dotted' || underline === 'dashed');
+    // Literal spaces have no glyph ink. Their rectangular decorations fit the
+    // cell; curly strokes and all actual glyphs still need the cell clip.
+    if (!boundedSpace) {g.beginPath();g.rect(x,y,width,CELL_HEIGHT);g.clip();}
     if (!baseAlphaReady || (cell.style & 16)) g.globalAlpha = cell.style & 16 ? 0.5 : 1;
     g.fillStyle = cssColor(cell.foreground);
     if (!space) {
@@ -681,7 +686,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
         const top = Math.floor(pos / columns) * height;
         g.drawImage(source,left,top,width*span,height,x*cw,y*ch,cw*span,ch);
       } else if (!rasterized || !canRasterizeInk(row[x])) {
-        paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady);
+        paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered);
       }
     }
   }
