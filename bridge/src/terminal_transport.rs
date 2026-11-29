@@ -369,8 +369,15 @@ impl Host {
                     if activity.output_bytes != 0 {
                         *last_used = now;
                     }
-                    if activity.retry {
-                        retry = Some(IO_RETRY);
+                    let delay = activity.retry.then(|| {
+                        if bridge.needs_immediate_read_retry() {
+                            Duration::ZERO
+                        } else {
+                            IO_RETRY
+                        }
+                    });
+                    if let Some(delay) = delay {
+                        retry = Some(retry.map_or(delay, |previous: Duration| previous.min(delay)));
                     }
                 }
                 Err(_) => {

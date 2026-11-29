@@ -634,9 +634,9 @@ impl LiveBridge {
         if !session.input_idle() || session.is_drained() {
             return Ok(false);
         }
-        let output = session.drive()?;
+        session.drive()?;
         let held = !session.is_drained() && session.terminal().publication_held();
-        Ok(held || self.io_needs_retry(output))
+        Ok(held || self.io_needs_retry())
     }
 
     /// Keep a local attached PTY advancing while publication is backpressured.
@@ -650,14 +650,16 @@ impl LiveBridge {
     /// actor supplies its own wake on output and exit.
     pub fn pump_attached_retry(&mut self, epoch: u32) -> Result<bool, String> {
         self.check(epoch)?;
-        let output = self.poll_io(false)?;
-        Ok(self.io_needs_retry(output))
+        self.poll_io(false)?;
+        Ok(self.io_needs_retry())
     }
 
-    fn io_needs_retry(&self, output: usize) -> bool {
-        // A bounded read may stop with data still behind the current wake.
+    fn io_needs_retry(&self) -> bool {
+        // The reader wakes after enqueue. Only confirmed queued reads or
+        // unfinished writes need a retry after the current drive.
         self.session.as_ref().is_some_and(|session| {
-            !session.is_drained() && (output != 0 || session.needs_write_retry())
+            !session.is_drained()
+                && (session.needs_immediate_read_retry() || session.needs_write_retry())
         })
     }
 
@@ -672,6 +674,14 @@ impl LiveBridge {
     pub fn pump_unpublished_retry(&mut self) -> Result<bool, String> {
         self.pump_unpublished_with_activity()
             .map(|activity| activity.retry)
+    }
+
+    /// Output already queued by the PTY actor can make progress without a
+    /// timer or another readable notification. This does not cover writes.
+    pub fn needs_immediate_read_retry(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(Session::needs_immediate_read_retry)
     }
 
     pub(crate) fn needs_write_retry(&self) -> bool {
@@ -703,7 +713,7 @@ impl LiveBridge {
         let active = !session.is_drained();
         let held = active && session.terminal().publication_held();
         // A bounded read can leave output queued after its wake was consumed.
-        let retry = held || self.io_needs_retry(output_bytes);
+        let retry = held || self.io_needs_retry();
         let frame = if !held {
             Some(session.terminal().frame()?)
         } else {
@@ -768,8 +778,8 @@ impl LiveBridge {
         snapshot: bool,
     ) -> Result<(Option<CellFrame>, bool), String> {
         self.check(epoch)?;
-        let output = self.poll_io(self.flight.is_none())?;
-        let retry_io = self.io_needs_retry(output);
+        self.poll_io(self.flight.is_none())?;
+        let retry_io = self.io_needs_retry();
         if self.flight.is_some() {
             return Ok((None, retry_io));
         }

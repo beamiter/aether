@@ -28,6 +28,16 @@ use worker::{LocalWorker, TICK};
 
 const MAX_LOCAL_SHELLS: usize = 8;
 
+fn io_retry_delay(bridge: &LiveBridge, retry: bool) -> Option<Duration> {
+    retry.then(|| {
+        if bridge.needs_immediate_read_retry() {
+            Duration::ZERO
+        } else {
+            TICK
+        }
+    })
+}
+
 /// Stable PTY ownership and the single reader lease. View generations and
 /// input permissions remain inside each bridge, not in the table key.
 struct Registry<T, const LIMIT: usize> {
@@ -557,14 +567,11 @@ impl LocalSessions {
         Ok(())
     }
 
-    fn pump_detached(&mut self) -> bool {
+    fn pump_detached(&mut self) -> Option<Duration> {
         let eligible = |owned: &OwnedLocalPty| owned.output_ready.load(Ordering::Relaxed);
-        let Some((id, owned)) = self
+        let (id, owned) = self
             .registry
-            .next_inactive(self.pump_after.as_deref(), eligible)
-        else {
-            return false;
-        };
+            .next_inactive(self.pump_after.as_deref(), eligible)?;
         if self.pump_after.as_deref() != Some(id) {
             self.pump_after = Some(id.clone());
         }
@@ -573,10 +580,21 @@ impl LocalSessions {
         if owned.bridge.pump_detached_retry().unwrap_or(false) {
             owned.output_ready.store(true, Ordering::Relaxed);
         }
-        // Give the next ready pane a turn without waiting for new PTY activity.
-        self.registry
-            .next_inactive(self.pump_after.as_deref(), eligible)
+        // Retain round-robin turns, but only spin immediately for queued
+        // readable events. Publication holds and blocked writes stay timed.
+        if self
+            .registry
+            .next_inactive(self.pump_after.as_deref(), |owned| {
+                eligible(owned) && owned.bridge.needs_immediate_read_retry()
+            })
             .is_some()
+        {
+            Some(Duration::ZERO)
+        } else {
+            self.registry
+                .next_inactive(self.pump_after.as_deref(), eligible)
+                .map(|_| TICK)
+        }
     }
 
     fn retire_stale_stream(&mut self, current: &Attachment) {
@@ -643,7 +661,7 @@ impl LocalSessions {
     }
 
     fn pump_terminals(&mut self) -> (Option<Duration>, Option<Delivery>) {
-        let detached_wait = self.pump_detached().then_some(TICK);
+        let detached_wait = self.pump_detached();
         let mut retry_preview = false;
         let preview = self.stream.as_ref().and_then(|stream| {
             stream.observations().find_map(|(target, revision)| {
@@ -673,8 +691,14 @@ impl LocalSessions {
                 .reader
                 .as_ref()
                 .and_then(|id| self.registry.sessions.get_mut(id))
-                .is_some_and(|owned| owned.bridge.pump_unpublished_retry().unwrap_or(false));
-            return (active.then_some(TICK).or(detached_wait), None);
+                .and_then(|owned| {
+                    owned
+                        .bridge
+                        .pump_unpublished_retry()
+                        .ok()
+                        .and_then(|retry| io_retry_delay(&owned.bridge, retry))
+                });
+            return (active.into_iter().chain(detached_wait).min(), None);
         };
         let Ok(owned) = self.registry.reader(&stream.owner.session) else {
             self.stream = None;

@@ -1,7 +1,7 @@
 //! A single delivery credit for the active local view. The PTY keeps draining
 //! while the WebView validates, paints and acknowledges the current envelope.
-use super::worker::TICK;
 use super::LocalShellStatus;
+use super::{io_retry_delay, worker::TICK};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
@@ -395,8 +395,8 @@ impl LocalStream {
             return (
                 bridge
                     .pump_attached_retry(epoch)
-                    .unwrap_or(false)
-                    .then_some(TICK),
+                    .ok()
+                    .and_then(|retry| io_retry_delay(bridge, retry)),
                 None,
             );
         }
@@ -405,7 +405,7 @@ impl LocalStream {
                 return (None, None);
             }
             return match bridge.pump_attached_retry(epoch) {
-                Ok(retry) => (retry.then_some(TICK), None),
+                Ok(retry) => (io_retry_delay(bridge, retry), None),
                 Err(error) => {
                     self.error = Some(error);
                     (None, None)
@@ -434,11 +434,11 @@ impl LocalStream {
             self.frame_delivery.binary(),
         )?;
         let frame = publication.frame;
-        let retry = publication.retry.then_some(TICK);
+        let retry = io_retry_delay(bridge, publication.retry);
         // An initial publication can be deferred under encoder pressure. Do
         // not let a status-only update consume the sequence for the full base.
         if self.sequence == 0 && frame.is_none() {
-            return Ok((Some(TICK), None));
+            return Ok((retry.or(Some(TICK)), None));
         }
         let status = LocalShellStatus::read(bridge, self.owner.epoch)?;
         let now = Instant::now();
@@ -449,7 +449,7 @@ impl LocalStream {
             && self.last_status.as_ref() == Some(&status)
             && heartbeat != Some(Duration::ZERO)
         {
-            return Ok((retry.or(heartbeat), None));
+            return Ok((retry.into_iter().chain(heartbeat).min(), None));
         }
         let sequence = self
             .sequence
@@ -536,10 +536,20 @@ mod tests {
 
     #[test]
     fn quiet_channel_waits_for_acknowledgement_or_heartbeat() {
-        let argv = ["/bin/sh", "-c", "read -r ignored"].map(OsString::from);
+        let fixture = tempfile::tempdir().unwrap();
+        let gate = fixture.path().join("release");
+        let argv = [
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from(
+                r#"while [ ! -e "$1" ]; do sleep 0.01; done; printf QUEUED; read -r held"#,
+            ),
+            OsString::from("queued-output-fixture"),
+            gate.as_os_str().to_owned(),
+        ];
         let mut bridge = LiveBridge::local_desktop();
         let epoch = bridge
-            .open_prepared_editor(4, 40, &argv, &std::env::temp_dir(), &[])
+            .open_prepared_editor(4, 40, &argv, fixture.path(), &[])
             .unwrap();
         let mut stream = LocalStream::new(
             bridge.attachment(epoch).unwrap(),
@@ -564,6 +574,32 @@ mod tests {
         assert!(stream
             .pending
             .is_some_and(|receipt| receipt.revision.is_none()));
+
+        let pending = stream.pending;
+        std::fs::write(gate, b"").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !bridge.needs_immediate_read_retry() {
+            assert!(Instant::now() < deadline, "PTY output was not queued");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(io_retry_delay(&bridge, true), Some(Duration::ZERO));
+        let (delay, delivery) = stream.pump(&mut bridge, None);
+        assert_eq!(
+            delay, None,
+            "the final read must not arm an empty timed turn"
+        );
+        assert!(delivery.is_none());
+        assert_eq!(
+            stream.pending, pending,
+            "drainage must not spend the pending receipt"
+        );
+        assert!(!bridge.needs_immediate_read_retry());
+        let frame = bridge.observe_frame(epoch, None).unwrap().unwrap();
+        let row: String = frame.rows[0]
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect();
+        assert!(row.starts_with("QUEUED"));
         bridge.close(epoch).unwrap();
     }
 
