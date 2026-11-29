@@ -110,18 +110,43 @@ const CELL_TEXT_TOP = 2;
 const paintPalette = createPalettePainter();
 const paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
 
-function paintImages(canvas, g, frame, damage, cw, ch) {
-  for (const {y} of damage) for (const {id,column,slice} of frame.rows[y].imageSlices ?? []) {
-    const image = frame.images[id];
-    const source = rasterCanvas(canvas.ownerDocument,image);
-    const x = column * cw, width = image.columns * cw;
-    g.save();
-    try {
-      g.beginPath();g.rect(x,y*ch,width,ch);g.clip();
-      g.drawImage(source,x,(y-slice)*ch,width,image.rows*ch);
-    } finally {
-      g.restore();
+function paintImages(canvas, g, frame, damage, cw, ch, aligned) {
+  let safeComposition;
+  for (let index=0; index<damage.length; index++) {
+    const {y,first,last} = damage[index];
+    const slices = frame.rows[y].imageSlices ?? [];
+    let count = 1;
+    if (aligned && safeComposition !== false && slices.length === 1 && first === 0 && last === frame.cols) {
+      const source = slices[0], image = frame.images[source.id];
+      if (source.column + image.columns <= frame.cols) {
+        let end = index+1;
+        for (; end<damage.length; end++) {
+          const next = damage[end], row = frame.rows[next.y].imageSlices;
+          if (next.y !== y+end-index || next.first !== 0 || next.last !== frame.cols || row?.length !== 1 ||
+              row[0].id !== source.id || row[0].column !== source.column || row[0].slice !== source.slice+end-index) break;
+        }
+        if (end>index+1) {
+          safeComposition ??= g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' &&
+            (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
+          if (safeComposition) count = end-index;
+        }
+      }
     }
+    for (const {id,column,slice} of slices) {
+      const image = frame.images[id];
+      const source = rasterCanvas(canvas.ownerDocument,image);
+      const x = column * cw, width = image.columns * cw;
+      g.save();
+      try {
+        // Adjacent slices share the exact full-image sampling transform. Only
+        // integer backing edges can merge their clips without changing seams.
+        g.beginPath();g.rect(x,y*ch,width,ch*count);g.clip();
+        g.drawImage(source,x,(y-slice)*ch,width,image.rows*ch);
+      } finally {
+        g.restore();
+      }
+    }
+    index += count-1;
   }
 }
 
@@ -660,7 +685,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       }
     }
   }
-  paintImages(canvas,g,frame,damage,cw,ch);
+  paintImages(canvas,g,frame,damage,cw,ch,mergeBackgrounds);
   if (frame.selection) {
     g.fillStyle = '#78a8f46b';
     for (const {row,first,last} of frame.selection) g.fillRect(first*cw,row*ch,(last-first)*cw,ch);

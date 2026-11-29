@@ -723,3 +723,64 @@ test('compact history copy runs recover exact UTF16 offsets with legacy row fall
  assert.throws(()=>admit({...compact,rows:[{...rows[0],text_offset_runs:[[2,1]]},rows[1]]}),/copy range/);
  assert.throws(()=>admit({...compact,text:'🐍Xe\u0301'}),/copy boundary/);
 });
+
+
+test('aligned consecutive image slices share one draw while unsafe and interrupted runs stay separate',()=>{
+ const rgba=Buffer.from(Array.from({length:16},(_,pixel)=>[pixel*13,50,90,pixel%2?128:255]).flat()).toString('base64');
+ const resource={id:'1',width:2,height:8,columns:2,rows:8,rgba};
+ const imageCell={text:' ',width:1,style:0,foreground:'#ffffff',background:'#112233'};
+ const metadata={kind:'snapshot',stamp:{...imageSnapshot.stamp,cursor_row:0,cursor_col:0},cols:6,
+  rows:Array.from({length:8},(_,slice)=>({wrapped:false,cells:Array(6).fill(imageCell),
+   image_slices:[{id:'1',column:1,slice}]})),images:[resource]};
+ const admit=raw=>acceptChannelFrame(null,JSON.stringify(raw),imageOwner);
+ const base=admit(metadata);
+ function canvas(){
+  const draws=[],stack=[];let clip=null,pending=null,scale=1,created=0;
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+   setTransform(value){scale=value;},clearRect(){},fillRect(){},fillText(){},
+   save(){stack.push(clip);},restore(){clip=stack.pop();},beginPath(){},
+   rect(...bounds){pending=bounds;},clip(){clip=pending;},
+   drawImage(source,...bounds){draws.push({source,clip,bounds,scale});}};
+  const document={createElement:()=>({tag:created++,getContext:()=>({
+   createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),putImageData(){}})})};
+  return {surface:{style:{},ownerDocument:document,getContext:()=>g},g,draws,stack};
+ }
+ const grouped=canvas();paint(grouped.surface,base,1);
+ assert.equal(grouped.draws.length,1);
+ assert.deepEqual(grouped.draws[0].clip,[12,0,24,192]);
+ assert.deepEqual(grouped.draws[0].bounds,[12,0,24,192]);
+ assert.equal(grouped.stack.length,0);
+ for(const [label,change,scale] of [
+  ['fractional',()=>{},1.25],['alpha',g=>{g.globalAlpha=.5;},1],
+  ['blend',g=>{g.globalCompositeOperation='copy';},1],['filter',g=>{g.filter='blur(1px)';},1],
+  ['shadow',g=>{g.shadowOffsetY=1;},1],
+ ]){
+  const current=canvas();change(current.g);paint(current.surface,base,scale);
+  assert.equal(current.draws.length,8,label);
+  assert.ok(current.draws.every(draw=>draw.clip[3]===24));
+  assert.ok(current.draws.every(draw=>draw.bounds[1]===0));
+  assert.equal(current.stack.length,0);
+ }
+ const doubled=canvas();paint(doubled.surface,base,2);
+ assert.equal(doubled.draws.length,1);assert.equal(doubled.draws[0].scale,2);
+ const discontinuous=admit({...metadata,rows:metadata.rows.map((row,index)=>index===2
+  ?{...row,image_slices:[{id:'1',column:1,slice:1}]}:row)});
+ const discontinuousCanvas=canvas();paint(discontinuousCanvas.surface,discontinuous,1);
+ assert.deepEqual(discontinuousCanvas.draws.map(draw=>draw.clip),[[12,0,24,48],[12,48,24,24],[12,72,24,120]]);
+ assert.deepEqual(discontinuousCanvas.draws.map(draw=>draw.bounds[1]),[0,24,0]);
+ const gap=admit({...metadata,rows:metadata.rows.map((row,index)=>index===3?{...row,image_slices:[]}:row)});
+ const gapCanvas=canvas();paint(gapCanvas.surface,gap,1);
+ assert.deepEqual(gapCanvas.draws.map(draw=>draw.clip),[[12,0,24,72],[12,96,24,96]]);
+ const overlap=admit({...metadata,images:[resource,{...resource,id:'2'}],
+  rows:metadata.rows.map((row,index)=>index===2?{...row,image_slices:[...row.image_slices,{id:'2',column:2,slice:2}]}:row)});
+ const overlapCanvas=canvas();paint(overlapCanvas.surface,overlap,1);
+ assert.deepEqual(overlapCanvas.draws.map(draw=>[draw.source.tag,draw.clip]),[
+  [0,[12,0,24,48]],[0,[12,48,24,24]],[1,[24,48,24,24]],[0,[12,72,24,120]],
+ ]);
+ const dirty={kind:'delta',stamp:{...metadata.stamp,revision:String(BigInt(base.revision)+1n)},
+  base_revision:base.revision,rows:[0,2].map(index=>({index,row:{...metadata.rows[index],
+   cells:metadata.rows[index].cells.map((cell,column)=>column===0?{...cell,text:'X'}:cell)}}))};
+ const next=acceptChannelFrame(base,JSON.stringify(dirty),imageOwner);
+ grouped.draws.length=0;paint(grouped.surface,next,1);
+ assert.deepEqual(grouped.draws.map(draw=>draw.clip),[[12,0,24,24],[12,48,24,24]],'dirty row gaps retain separate draws');
+});
