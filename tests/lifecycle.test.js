@@ -3224,3 +3224,23 @@ test('lost alternate snapshot recovers the same PTY and fences its retired prima
   assert.deepEqual(actions, ['open_shell','subscribe_local_shell','ack_local_stream',
     'recover_shell','ack_shell','subscribe_local_shell','ack_local_stream']);
 });
+
+test('visible wrapped copy omits certified growth padding and clears proofs on metadata-only deltas',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};let outgoing;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell'){outgoing=args.stream.onmessage;return null;}
+  if(name==='ack_local_stream')return null;
+  throw Error(name);
+ },undefined,undefined,undefined,{},testChannel());
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const cells=text=>[...text].map(text=>({text,width:1,style:0,foreground:'#123456',background:'#654321'}));
+ const payload=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision:1,cols:6,
+  rows:[cells('AB    '),cells('CD    ')],cursor_row:1,cursor_col:0}));
+ payload.rows[0].wrapped=true;payload.wrap_margins=[[0,'resized']];payload.wrap_copy_ends=[[0,3]];
+ await h.click('#open');await outgoing({owner,kind:'update',sequence:'1',frame:JSON.stringify(payload),status:channelHealth(1)});
+ await h.click('#copy-visible');assert.equal(h.el('#history-output').value,'AB CD');
+ const delta={kind:'delta',stamp:{...payload.stamp,revision:'2'},base_revision:'1',rows:[],wrap_margins:[[0,'resized']]};
+ await outgoing({owner,kind:'update',sequence:'2',frame:JSON.stringify(delta),status:channelHealth(1)});
+ await h.click('#copy-visible');assert.equal(h.el('#history-output').value,'AB    CD','omitting complete proof metadata restores physical-copy fallback');
+});

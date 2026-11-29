@@ -40,7 +40,7 @@ dependencies = [
 [[package]]
 name = "jterm_engine"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=cf56839b3b53c3ab507df7f7c59304076694e7d7#cf56839b3b53c3ab507df7f7c59304076694e7d7"
+source = "git+https://github.com/beamiter/jterm_core?rev=eb7fcf992408212fb48a08f3a5d21e8eb3af7028#eb7fcf992408212fb48a08f3a5d21e8eb3af7028"
 dependencies = [
  "smallvec",
  "unicode-normalization",
@@ -51,7 +51,7 @@ dependencies = [
 [[package]]
 name = "jterm_runtime"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=cf56839b3b53c3ab507df7f7c59304076694e7d7#cf56839b3b53c3ab507df7f7c59304076694e7d7"
+source = "git+https://github.com/beamiter/jterm_core?rev=eb7fcf992408212fb48a08f3a5d21e8eb3af7028#eb7fcf992408212fb48a08f3a5d21e8eb3af7028"
 dependencies = [
  "crossbeam-channel",
  "jterm_engine",

@@ -847,3 +847,14 @@ test('Markdown formatting uses a bounded fixed element vocabulary and loses no t
  assert.equal(made.length,513);
  assert.equal(root.children.at(-1).textContent,lines.slice(511).join('\n'));
 });
+
+test('copy-end caps omit only certified padding and never override resized reference boundaries',()=>{
+ const left=frame('docs/Re   ').rows[0],right=frame('ad.md     ').rows[0];left.wrapped=true;
+ const visible={version:9,cols:10,rows:[left,right],wrap_copy_ends:[7]};
+ assert.equal(selectedPathAtCell(visible,1,1,['docs/Read.md']),'docs/Read.md');
+ assert.equal(selectedPathAtCell(visible,0,8,['docs/Read.md']),null,'allocated padding is not clickable text');
+ assert.equal(selectedPathAtCell({...visible,wrap_margins:['resized']},1,1,['docs/Read.md']),null);
+ const genuine=frame('"Read Me.    ').rows[0];genuine.wrapped=true;
+ const joined={version:9,cols:12,rows:[genuine,frame('md" tail    ').rows[0]],wrap_copy_ends:[9]};
+ assert.equal(selectedPathAtCell(joined,0,6,['Read Me.md']),'Read Me.md','genuine interior spaces remain filename text');
+});

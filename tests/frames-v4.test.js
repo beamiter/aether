@@ -1366,3 +1366,31 @@ test('owned fallback text rows reuse the prepared foreground and restore it thro
  failed.fail(false);paint(failed.canvas,after,1,undefined,{ownedOpaqueContext:true});
  const fresh=context();paint(fresh.canvas,after,1,undefined,{ownedOpaqueContext:true});assert.ok(failed.pixels().every((value,index)=>value===fresh.pixels()[index]));
 });
+
+test('v9 complete wrap copy ends certify only blank suffixes without changing paint',()=>{
+ const cols=6,version=SSH_DENSE_FRAME_VERSION;
+ const blank={...cell,foreground:'#123456',background:'#654321',style:1|2|16};
+ const rows=[{wrapped:true,cells:[{...cell,text:'A'},blank,blank,blank,blank,blank]},
+  {wrapped:false,cells:Array(cols).fill({...cell,text:'Z'})}];
+ const raw={...snapshot,stamp:{...stamp,version,cursor_row:0},cols,rows,hyperlinks:[],wrap_margins:[[0,'resized']],wrap_copy_ends:[[0,2]]};
+ const first=accept(null,raw);
+ assert.deepEqual(first.wrap_copy_ends,[2]);assert.ok(Object.isFrozen(first.wrap_copy_ends));
+ assert.deepEqual(first.rows[0].map(c=>c.text),['A',' ',' ',' ',' ',' ']);assert.deepEqual(first.wrap_margins,['resized']);
+ const delta={kind:'delta',stamp:{...raw.stamp,revision:String(BigInt(raw.stamp.revision)+1n)},base_revision:raw.stamp.revision,rows:[],hyperlinks:[],wrap_copy_ends:[[0,2]]};
+ assert.equal(accept(first,delta).rows,first.rows);assert.deepEqual(accept(first,delta).wrap_copy_ends,[2]);
+ assert.equal(accept(first,{...delta,wrap_copy_ends:undefined}).wrap_copy_ends,undefined);
+ assert.deepEqual(accept(first,{...delta,wrap_copy_ends:[]}).wrap_copy_ends,[]);
+ const allBlank=accept(null,{...raw,rows:[{wrapped:true,cells:Array(cols).fill(blank)},rows[1]],wrap_copy_ends:[[0,0]]});
+ assert.deepEqual(allBlank.wrap_copy_ends,[0]);
+ for(const wrap_copy_ends of [null,{},[[0,-1]],[[0,cols]],[[0,1.5]],[[0,2],[0,3]],[[1,0]],[[2,0]],[[0,2,3]]])
+  assert.throws(()=>accept(null,{...raw,wrap_copy_ends}),/wrap copy/);
+ for(const changed of [{text:'x'},{text:' \u0301'},{width:0},{style:8},{style:128},{underline:'single'},{hyperlink_id:17}]){
+  const cells=rows[0].cells.map((c,i)=>i===3?{...c,...changed}:c);
+  assert.throws(()=>accept(null,{...raw,rows:[{...rows[0],cells},rows[1]],hyperlinks:changed.hyperlink_id?[{id:17,target:'https://example.test/link'}]:[]}),/wrap copy|wide span/);
+ }
+ assert.throws(()=>accept(null,{...raw,stamp:{...raw.stamp,version:CHANNEL_RENDITION_VERSION},wrap_margins:undefined}),/wrap copy ends/);
+ const image={id:'1',width:1,height:1,columns:2,rows:1,rgba:'/wAA/w=='};
+ const overlap=accept(null,{...raw,images:[image],rows:[{...rows[0],image_slices:[{id:'1',column:3,slice:0}]},rows[1]]});
+ assert.deepEqual(overlap.wrap_copy_ends,[],'raster overlap suppresses proof while retaining valid pixels');
+ assert.equal(overlap.rows[0].imageSlices.length,1);assert.equal(overlap.images['1'].id,'1');
+});

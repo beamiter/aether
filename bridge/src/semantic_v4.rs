@@ -149,6 +149,7 @@ fn encode_update(
         update,
         rasters,
         wrap_margins,
+        wrap_copy_ends,
     } = projected;
     let revision = update.revision();
     let frame_budget = wire::MAX_ENCODED_FRAME_BYTES
@@ -159,7 +160,7 @@ fn encode_update(
             images
         }
     };
-    if rasters.is_empty() && wrap_margins.is_empty() {
+    if rasters.is_empty() && wrap_margins.is_empty() && wrap_copy_ends.is_empty() {
         return Ok((
             revision,
             EncodedChannelFrame {
@@ -177,12 +178,15 @@ fn encode_update(
         images: Option<Vec<&'a RasterMetadata>>,
         #[serde(skip_serializing_if = "<[WrapMarginEntry]>::is_empty")]
         wrap_margins: &'a [WrapMarginEntry],
+        #[serde(skip_serializing_if = "<[WrapCopyEnd]>::is_empty")]
+        wrap_copy_ends: &'a [WrapCopyEnd],
     }
     let metadata = FrameMetadata {
         update: &update,
         images: (!rasters.is_empty())
             .then(|| rasters.iter().map(|image| &image.metadata).collect()),
         wrap_margins: &wrap_margins,
+        wrap_copy_ends: &wrap_copy_ends,
     };
     if rasters.is_empty() {
         return Ok((
@@ -451,11 +455,13 @@ fn encode_history_rows<'a, R: serde::Serialize>(
 }
 
 type WrapMarginEntry = (u16, &'static str);
+type WrapCopyEnd = (u16, u16);
 
 struct ProjectedUpdate<'a> {
     update: wire::UpdateRows<EncodedRow<'a>>,
     rasters: Vec<ProjectedRaster<'a>>,
     wrap_margins: Vec<WrapMarginEntry>,
+    wrap_copy_ends: Vec<WrapCopyEnd>,
 }
 
 fn project_update<'a>(
@@ -500,8 +506,12 @@ fn project_update<'a>(
     // These proofs belong to the current frame, even when a row's paint is
     // retained from the base. Every v9 update carries all of its known margins.
     let mut wrap_margins = Vec::new();
+    let mut wrap_copy_ends = Vec::new();
     if dense {
         for index in 0..frame.rows().len() {
+            if let Some(end) = frame.synthetic_copy_suffix_start(index) {
+                wrap_copy_ends.push((index as u16, end as u16));
+            }
             let kind = match frame.wrap_margin(index) {
                 WrapMargin::Unknown => continue,
                 WrapMargin::WrittenSpace => "written_space",
@@ -592,6 +602,7 @@ fn project_update<'a>(
                 },
                 rasters,
                 wrap_margins,
+                wrap_copy_ends,
             });
         }
         full_delta_base = cell_spans.then_some(base);
@@ -676,6 +687,7 @@ fn project_update<'a>(
         update,
         rasters,
         wrap_margins,
+        wrap_copy_ends,
     })
 }
 
@@ -1829,6 +1841,87 @@ mod tests {
                 "{before:?} -> {after:?}"
             );
         }
+    }
+
+    #[test]
+    fn absent_copy_suffix_keeps_exact_existing_v9_body() {
+        #[derive(serde::Serialize)]
+        struct PreviousMetadata<'a, R> {
+            #[serde(flatten)]
+            update: &'a wire::UpdateRows<R>,
+            #[serde(skip_serializing_if = "<[WrapMarginEntry]>::is_empty")]
+            wrap_margins: &'a [WrapMarginEntry],
+        }
+        for input in [b"abc".as_slice(), b"abcd  X".as_slice()] {
+            let mut terminal = jterm_engine::terminal::Terminal::new(3, 6).unwrap();
+            terminal.feed(input).unwrap();
+            let frame = terminal.frame().unwrap();
+            let mut cells = Vec::new();
+            let projected = project_update(
+                None,
+                &frame,
+                "copy",
+                DENSE_FRAME_VERSION,
+                BinaryChannelParts::default(),
+                &mut cells,
+                pack_row,
+            )
+            .unwrap();
+            assert!(projected.wrap_copy_ends.is_empty());
+            assert!(projected.rasters.is_empty());
+            let images = match &projected.update {
+                wire::UpdateRows::Snapshot { images, .. }
+                | wire::UpdateRows::Delta { images, .. } => images,
+            };
+            let expected = encode_json(
+                &PreviousMetadata {
+                    update: &projected.update,
+                    wrap_margins: &projected.wrap_margins,
+                },
+                images,
+                wire::MAX_ENCODED_FRAME_BYTES,
+            )
+            .unwrap();
+            let actual = encode_update(projected, cells).unwrap().1.into_json();
+            assert_eq!(actual, expected);
+            assert!(!actual.contains("wrap_copy_ends"));
+        }
+    }
+
+    #[test]
+    fn width_growth_copy_ends_are_complete_v9_metadata_and_preserve_paint() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let mut terminal = jterm_engine::terminal::Terminal::new(3, 6).unwrap();
+        terminal.feed(b"\x1b[?1049habcd  ").unwrap();
+        terminal.resize(3, 10).unwrap();
+        terminal.feed(b"X").unwrap();
+        let grown = terminal.frame().unwrap();
+        assert_eq!(grown.synthetic_copy_suffix_start(0), Some(6));
+        let (_, encoded) = scratch
+            .encode(None, &grown, "copy", DENSE_FRAME_VERSION)
+            .unwrap();
+        let encoded: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(encoded["wrap_copy_ends"], serde_json::json!([[0, 6]]));
+        assert_eq!(encoded["wrap_margins"], serde_json::json!([[0, "resized"]]));
+        terminal.feed(b"\x1b[2;4H").unwrap();
+        let moved = terminal.frame().unwrap();
+        let (_, delta) = scratch
+            .encode(Some(&grown), &moved, "copy", DENSE_FRAME_VERSION)
+            .unwrap();
+        let delta: serde_json::Value = serde_json::from_str(&delta).unwrap();
+        assert_eq!(delta["rows"], serde_json::json!([]));
+        assert_eq!(delta["wrap_copy_ends"], serde_json::json!([[0, 6]]));
+        let (_, legacy) = scratch
+            .encode(None, &moved, "copy", wire::RENDITION_VERSION)
+            .unwrap();
+        let legacy: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+        assert!(legacy.get("wrap_copy_ends").is_none());
+        let (_, pixels) = scratch
+            .encode(None, &moved, "copy", DENSE_FRAME_VERSION)
+            .unwrap();
+        let pixels: serde_json::Value = serde_json::from_str(&pixels).unwrap();
+        assert_eq!(pixels["rows"], encoded["rows"]);
     }
 
     #[test]

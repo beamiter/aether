@@ -288,3 +288,14 @@ test('indexed fallback copy still clips short middle rows and preserves hard lin
  h.event('pointerdown',point(0,0));h.event('pointerup',point(2,3));
  assert.equal(h.selection.snapshot().text,'ABCD\nEF\nGHIJ');
 });
+
+test('certified resize padding is omitted only while copying a joined wrapped row',()=>{
+ const make=()=>frame(1,{cols:6,rows:[cells('AB    '),cells('CDEF  '),cells('GHIJ  ')],row_wrapped:[true,false,false],wrap_copy_ends:[3]});
+ const h=harness({left:0,top:0,width:60,height:60});h.selection.present(make());
+ h.event('pointerdown',point(0,0));h.event('pointermove',point(1,1));h.event('pointerup',point(1,1));
+ assert.equal(h.selection.snapshot().text,'AB CD','one genuine space survives and three allocated blanks do not');
+ const physical=harness({left:0,top:0,width:60,height:60});physical.selection.present(make());
+ physical.event('pointerdown',point(0,3));physical.event('pointermove',point(0,5));physical.event('pointerup',point(0,5));
+ assert.equal(physical.selection.snapshot().text,'   ','single physical-row selection preserves selected blank cells');
+ assert.equal(physical.overlay.rectangles[0].style.width,'36px','copy metadata never changes selection geometry');
+});

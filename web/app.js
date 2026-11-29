@@ -1988,7 +1988,8 @@ document.querySelector('#copy-visible').addEventListener('click',()=>{
   // Match Rust archive copy: strip ASCII blank padding, not displayed
   // Unicode spaces such as NBSP or the wide ideographic space.
   output.value=frame.rows.map((row,index)=>{
-    const text=row.filter(cell=>cell.width!==0).map(cell=>cell.text).join('');
+    const end=frame.session!==sshSession&&row.wrapped&&index+1<frame.rows.length?frame.wrap_copy_ends?.[index]:undefined;
+    const text=(end===undefined?row:row.slice(0,end)).filter(cell=>cell.width!==0).map(cell=>cell.text).join('');
     return frame.session!==sshSession&&row.wrapped
       ? text : text.replace(/ +$/,'')+(index+1<frame.rows.length?'\n':'');
   }).join('');

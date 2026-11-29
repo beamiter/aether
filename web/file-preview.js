@@ -118,13 +118,13 @@ function referenceTextAtCell(frame,row,column){
  let text=cutBefore?'\0':'',at=-1;
  for(let index=first;index<=last;index++){
   const cells=rows[index];
-  let end=cells.length;
+  let end=frame.wrap_copy_ends?.[index]??cells.length;
   if(index<last){
    const margin=frame.wrap_margins?.[index];
-   if(margin==='synthetic_gap'){
+   if(margin==='synthetic_gap'&&end===cells.length){
     end--;
     if(index===row&&column===end)return null;
-   }else if(margin!=='written_space'){
+   }else if(margin!=='written_space'||end!==cells.length){
     const edge=rowCell(cells,end-1);
     // Without provenance, a rendered blank can be a printed space or a gap.
     if(edge.width===1&&edge.text===' '&&rowCell(rows[index+1],0).width===2)return null;
