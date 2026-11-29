@@ -660,7 +660,7 @@ def alternate_screen_drag(driver, owned, primary_pixel, shell_pid, transport):
                      "the active drag kept the primary Canvas visible after DECSET 1049")
             assert selection() == [0, True], "the alternate screen inherited the primary selection"
         finally:
-            driver.command("DELETE", "/actions")
+            pointer([{"type": "pointerUp", "button": 0}])
         assert selection() == [0, True], "pointer release committed a retired primary selection"
         snapshot = recover_alternate(driver, transport)
         assert driver.execute(READ)["pixel"] == alternate_pixel and selection() == [0, True]
@@ -676,9 +676,23 @@ def alternate_screen_drag(driver, owned, primary_pixel, shell_pid, transport):
              "DECRST 1049 did not restore the original primary Canvas")
     state = driver.execute(READ)
     assert state["transport"] == transport and state["writable"]
+    receipt = owned / "after-recovery-input"
+    driver.type("#ime-input", f"printf '%s' \"$$\" > {shlex.quote(str(receipt))}\ue007")
+    wait_for(lambda: receipt.exists() and receipt.read_text() == str(shell_pid),
+             "the recovered attachment did not deliver fresh keyboard input to the original PTY")
     print(json.dumps({"case": "AETHER.ALTERNATE.DRAG_RECOVERY", "pty": shell_pid,
                       "transport": transport, "revision": snapshot["revision"],
-                      "generation": snapshot["owner"]["generation"]}), flush=True)
+                      "generation": snapshot["owner"]["generation"], "input_confirmed": True}), flush=True)
+
+
+def exercise_channel_drag(driver, owned):
+    driver.click("#open")
+    wait_for(lambda: driver.execute(READ)["writable"], "the Channel shell did not open")
+    color = [206, 48, 70, 255]
+    pid, started = write_from_current_tab(driver, owned / "channel.pid", color)
+    assert started
+    alternate_screen_drag(driver, owned, color, pid, "channel")
+    assert birth(pid) == started, "channel recovery replaced the owned shell"
 
 
 def exercise(driver, owned):
@@ -774,7 +788,8 @@ def exercise(driver, owned):
     marker_on_screen(a, b, red)
     a_pid, a_birth = shell_identity(a_pid_path)
     assert a_birth is not None
-    alternate_screen_drag(driver, owned, red, a_pid, "channel")
+    driver.click("#recover")
+    wait_for(lambda: state()["status"].startswith("Output snapshot recovered"), "local channel snapshot recovery did not complete")
     assert birth(a_pid) == a_birth, "channel recovery replaced the owned shell"
     wait_for(lambda: state()["writable"] and state()["draft"] == "", "first command adoption not settled")
     old_pixel = state()["fifth_row_pixel"]
@@ -4837,7 +4852,8 @@ def select_vim9(launch, env, explicit=None, caller_path=None):
 
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
         inline_graphics_only=False, history_graphics_only=False, workspace_only=False, backend="x11",
-        vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False, family_probe=None):
+        vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False, family_probe=None,
+        channel_drag_only=False):
     executable = shutil.which("WebKitWebDriver")
     if not executable:
         raise RuntimeError("run with official WebKitWebDriver")
@@ -4912,6 +4928,9 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
                 wait_for(ready, "loopback WebKitWebDriver not ready")
                 driver.open(binary, fit=shell_chrome_only)
                 wait_for(lambda: opened_page(driver), "embedded Aether tauri: page did not load")
+                if channel_drag_only:
+                    exercise_channel_drag(driver, owned)
+                    return
                 if three_shells_only:
                     exercise_three_shells(driver, owned, backend, binary, data_home=Path(env["XDG_DATA_HOME"]))
                     return
@@ -4987,6 +5006,8 @@ if __name__ == "__main__":
     parser.add_argument("--history-graphics-only", action="store_true", help="exercise projected history rendering and selection")
     parser.add_argument("--family-probe", nargs=2, type=Path, metavar=("SCRIPT", "REPORT"),
                         help="run the pinned core application probe inside the live Aether PTY")
+    parser.add_argument("--channel-drag-only", action="store_true",
+                        help="exercise alternate drag recovery in a fresh native Channel session")
     parser.add_argument("--shell-chrome-only", action="store_true", help="exercise the native terminal controls and shortcuts")
     parser.add_argument("--three-shells-only", action="store_true", help="verify three native PTYs and two passive canvases")
     args = parser.parse_args()
@@ -5015,4 +5036,5 @@ if __name__ == "__main__":
         args.output_review, args.vim9, args.inline_graphics_only, args.history_graphics_only,
         workspace_only=args.workspace_only, backend=args.backend,
         vim_binary=args.vim_binary.resolve() if args.vim_binary else None, workflow_only=args.workflow_only,
-        shell_chrome_only=args.shell_chrome_only, three_shells_only=args.three_shells_only, family_probe=args.family_probe)
+        shell_chrome_only=args.shell_chrome_only, three_shells_only=args.three_shells_only, family_probe=args.family_probe,
+        channel_drag_only=args.channel_drag_only)

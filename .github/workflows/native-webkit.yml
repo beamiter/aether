@@ -132,6 +132,13 @@ jobs:
           name: aether-x11-v3-tui-cases
           path: ${{ runner.temp }}/aether-tui-cases.json
           if-no-files-found: ignore
+      - name: Alternate drag and recovery in a dedicated native Channel window
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24 -nolisten tcp" \
+            dbus-run-session -- /usr/bin/python3 -B scripts/test-two-local-webkit.py \
+              "$CARGO_TARGET_DIR/debug/tauri-terminal-lab" --channel-drag-only
       - name: Real PTY archived graphics, reflow and selection on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 2
