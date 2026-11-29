@@ -109,6 +109,7 @@ const tripleShares={
 };
 const selectionOverlay = document.querySelector('#terminal-selection');
 const copySelection = document.querySelector('#copy-selection');
+let liveFramePaintDepth=0;
 const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'function'
   ? installTerminalSelection({
     canvas, overlay: selectionOverlay, document,
@@ -116,14 +117,21 @@ const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'f
     onFrame(frame) {
       if (frame) paintTerminalFrame(frame);
       else clearPaint(canvas);
-      describeCursor(frame);
+      // Stream callers describe after committing their frame/owner. Direct
+      // selection gestures still refresh the newly visible frozen frame here.
+      if(!liveFramePaintDepth)describeCursor(frame);
     },
     onSelection(available) { if (copySelection) copySelection.disabled = !available; },
   })
   : null;
 function paintLiveFrame(frame) {
-  if (liveSelection) liveSelection.present(frame);
-  else paintTerminalFrame(frame);
+  liveFramePaintDepth++;
+  try {
+    if (liveSelection) liveSelection.present(frame);
+    else paintTerminalFrame(frame);
+  } finally {
+    liveFramePaintDepth--;
+  }
 }
 const visibleLiveFrame = () => liveSelection?.visibleFrame() ?? state;
 const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,getEpoch:()=>changingTab?null:epoch,getSession:()=>changingTab?null:owner?.session,

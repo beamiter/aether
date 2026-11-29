@@ -767,16 +767,22 @@ test('a rejected stream snapshot requires recovery before compatibility polling 
    case 'ack_shell':case 'poll_shell':return null;
    default:throw Error('unexpected local IPC '+name);
   }
- },undefined,undefined,(_canvas,frame)=>painted.push(frame.revision),{},testChannel());
+ },undefined,undefined,(_canvas,frame)=>painted.push(frame.revision),{},testChannel(),{mouseCanvas:true});
+ let descriptions=0,description='';
+ Object.defineProperty(h.el('#cursor-status'),'textContent',{
+  get:()=>description,set:value=>{descriptions++;description=value;},configurable:true,
+ });
  await h.click('#open');
  await outgoing({owner:first,kind:'update',sequence:'1',frame:channelSnapshot(frame),status:{}});
  assert.equal(painted.length,0);assert.equal(h.el('#input').disabled,true);
+ assert.equal(descriptions,0,'a rejected frame must not publish cursor metadata');
  assert.match(h.el('#status').textContent,/Recover the output snapshot/);
  assert.deepEqual(calls,['open_shell','subscribe_local_shell']);
  await h.click('#recover');
  assert.equal(h.el('#input').disabled,false);assert.equal(h.el('#health').dataset.transport,'poll');
  assert.deepEqual(calls,['open_shell','subscribe_local_shell','recover_shell','ack_shell','poll_shell']);
  assert.deepEqual(painted,[frame.revision]);
+ assert.equal(descriptions,1,'compatibility recovery describes only after its committed paint');
 });
 
 test('a missing image resource requests a fresh graphics snapshot on the same PTY',async()=>{
@@ -3099,3 +3105,51 @@ for(const shift of [false,true]){
   assert.equal(h.el('#status').textContent,'Local shell 1 active.');
  });
 }
+
+test('real selection describes accepted frames once and directly describes released frozen output',async()=>{
+ const owner={session:'d'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const target='https://aether-hyperlink.test/frozen';
+ let receive;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell'){receive=args.stream.onmessage;return null;}
+  if(name==='ack_local_stream')return null;
+  throw Error(name);
+ },undefined,undefined,undefined,{},testChannel(),{mouseCanvas:true});
+ let descriptions=0,description='';
+ Object.defineProperty(h.el('#cursor-status'),'textContent',{
+  get:()=>description,set:value=>{descriptions++;description=value;},configurable:true,
+ });
+ const canvas=h.el('canvas');let rectReads=0;
+ canvas.getBoundingClientRect=()=>{rectReads++;return {left:0,top:0,width:raw.cols*12,height:raw.rows.length*24};};
+ const deliver=async(sequence,linked,column)=>{
+  const payload=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision:sequence,cursor_col:column}));
+  if(linked){payload.rows[0]=denseChannelRow(raw.rows[0].map((cell,index)=>index<3?{...cell,hyperlink_id:17}:cell));
+   payload.hyperlinks=[{id:17,target}];}
+  const before=descriptions;
+  await receive({owner,kind:'update',sequence:String(sequence),frame:JSON.stringify(payload),status:channelHealth(1)});
+  assert.equal(descriptions,before+1,'each accepted frame describes after its commit');
+ };
+ await h.click('#open');
+ await deliver(1,true,2);
+ assert.match(description,/column 3/);
+ canvas.handlers.pointermove({clientX:2,clientY:2,ctrlKey:true});
+ const beforeRects=rectReads;
+ await deliver(2,true,3);
+ assert.equal(rectReads,beforeRects+1,'one metadata pass performs one stationary OSC8 hit test');
+ assert.match(description,/column 4/);
+ assert.equal(canvas.title,`Ctrl-click to open ${target}`);
+ h.pointer('pointerdown',{clientX:2,clientY:2});
+ h.pointer('pointermove',{clientX:30,clientY:2,buttons:1});
+ await deliver(3,false,4);
+ assert.match(description,/column 4/,'a drag retains visible cursor metadata');
+ assert.equal(canvas.title,`Ctrl-click to open ${target}`,'OSC8 follows the frozen visible frame');
+ const held=descriptions;
+ h.pointer('pointerup',{clientX:30,clientY:2});
+ assert.equal(descriptions,held+1,'user release describes newly visible output without another stream delivery');
+ assert.match(description,/column 5/);
+ assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
+ await deliver(4,false,5);
+ assert.match(description,/column 6/);
+});
