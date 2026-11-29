@@ -349,6 +349,7 @@ impl LocalSessions {
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
         let epoch = bridge.open_with_window_pixels(24, 80, integrated, window_pixels)?;
+        bridge.set_terminal_version(crate::TERMINAL_VERSION)?;
         let history = if let Some((history, checkpoint)) = history {
             history.restore(&mut bridge, epoch, checkpoint)?;
             Some(history)

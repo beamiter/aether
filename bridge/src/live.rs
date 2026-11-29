@@ -190,6 +190,13 @@ impl LiveBridge {
         self.hyperlink_policy = Some(policy);
     }
 
+    pub fn set_terminal_version(&mut self, label: &str) -> Result<(), String> {
+        self.session
+            .as_mut()
+            .ok_or("terminal session is closed")?
+            .set_terminal_version(label)
+    }
+
     pub fn enable_inline_graphics(&mut self, format: impl Into<LiveFrameFormat>) {
         if !self.local_desktop || !format.into().supports_images() || self.inline_graphics {
             return;

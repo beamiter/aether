@@ -441,6 +441,7 @@ impl Editor {
             &launch.cwd,
             &env.into_iter().collect::<Vec<_>>(),
         )?;
+        terminal.set_terminal_version(crate::TERMINAL_VERSION)?;
         let attachment = terminal.attachment(epoch)?;
         Ok(Self {
             vim,
