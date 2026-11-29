@@ -541,16 +541,90 @@ def set_split_balance_with_keys(driver, left, right, share, *, control="#split-b
     wait_for(resized_split, "native range keys did not resize both visible panes")
 
 
+# Observe the two Linux Tauri IPC replies without consuming their bodies or
+# changing what the application receives. Retain only owner and stamp data.
+RECOVERY_RECEIPT = """
+const original = window.fetch;
+const trace = {requests: [], acks: []};
+window.__aetherRecoveryReceipt = trace;
+window.__aetherStopRecoveryReceipt = () => {
+    window.fetch = original;
+    delete window.__aetherRecoveryReceipt;
+    delete window.__aetherStopRecoveryReceipt;
+};
+window.fetch = function(url, init) {
+    const pending = original.apply(this, arguments);
+    const path = String(url);
+    const recover = path === 'ipc://localhost/recover_shell';
+    if (!recover && path !== 'ipc://localhost/ack_shell') return pending;
+    const request = JSON.parse(init.body);
+    if (recover) trace.requests.push(request.owner);
+    pending.then(async response => {
+        const ok = response.headers.get('Tauri-Response') === 'ok';
+        if (!ok) {
+            trace.error = (await response.clone().text()).slice(0, 200);
+        } else if (recover) {
+            const {owner, frame} = await response.clone().json();
+            const packed = typeof frame === 'string';
+            const grid = packed ? JSON.parse(frame) : frame;
+            const stamp = packed ? grid.stamp : grid;
+            trace.snapshot = {owner, session: stamp.session, epoch: String(stamp.epoch),
+                version: stamp.version, revision: String(stamp.revision), screen: stamp.screen,
+                full: packed ? grid.kind === 'snapshot' : Array.isArray(grid.rows) && !('base_revision' in grid)};
+        } else if (trace.acks.length < 16) {
+            trace.acks.push({owner: request.owner, revision: String(request.revision)});
+        }
+    }).catch(error => {trace.error = String(error);});
+    return pending;
+};
+"""
+
+
+def recover_alternate(driver, transport):
+    driver.execute(RECOVERY_RECEIPT)
+    try:
+        assert driver.execute("return !document.querySelector('#recover').disabled"), "Recover is disabled"
+        # Keep activation independent of the preceding pointer capture.
+        driver.type("#recover", "\ue007")
+        def acknowledged():
+            receipt = driver.execute("return window.__aetherRecoveryReceipt")
+            if receipt.get("error"):
+                raise AssertionError(receipt)
+            snapshot = receipt.get("snapshot")
+            if not snapshot:
+                return None
+            assert len(receipt["requests"]) == 1, receipt
+            previous, owner = receipt["requests"][0], snapshot["owner"]
+            assert previous["session"] == owner["session"] == snapshot["session"], receipt
+            assert previous["epoch"] == owner["epoch"] == int(snapshot["epoch"]), receipt
+            assert previous["generation"] < owner["generation"], receipt
+            assert snapshot["full"] and snapshot["screen"] == "alternate", receipt
+            assert (snapshot["version"] == 3) == (transport == "poll"), receipt
+            ack = {"owner": owner, "revision": snapshot["revision"]}
+            return snapshot if ack in receipt["acks"] else None
+        try:
+            return wait_for(acknowledged, "the native alternate recovery snapshot was not acknowledged")
+        except AssertionError as error:
+            trace = driver.execute("return window.__aetherRecoveryReceipt")
+            raise AssertionError(str(error), trace, driver.execute(READ)["status"]) from error
+    finally:
+        driver.execute("window.__aetherStopRecoveryReceipt()")
+
+
 def alternate_screen_drag(driver, owned, primary_pixel, shell_pid, transport):
     """Switch an owned PTY while a real pointer is still dragging on its Canvas."""
     entering, leaving, ready = (owned / name for name in ("enter-alt", "leave-alt", "ready-alt"))
     enter_path, leave_path, ready_path = (shlex.quote(str(path)) for path in (entering, leaving, ready))
+    continued = owned / "continue-alt"
+    continue_path = shlex.quote(str(continued))
     r, g, b, _ = primary_pixel
     command = (
         f"printf '\\033[H\\033[48;2;{r};{g};{b}m  \\033[0m'; "
         f"printf '%s' \"$$\" > {ready_path}; "
         f"while [ ! -e {enter_path} ]; do sleep .05; done; "
         "printf '\\033[?1049h\\033[H\\033[48;2;91;135;47m  \\033[0mAETHER_ALT_DRAG\\r\\n'; "
+        f"while [ ! -e {continue_path} ]; do sleep .05; done; "
+        "printf '\\033[H\\033[48;2;143;97;62m  \\033[0mAETHER_AFTER_RECOVERY\\r\\n'; "
         f"while [ ! -e {leave_path} ]; do sleep .05; done; printf '\\033[?1049l'"
     )
     driver.type("#input", command)
@@ -588,18 +662,24 @@ def alternate_screen_drag(driver, owned, primary_pixel, shell_pid, transport):
         finally:
             driver.command("DELETE", "/actions")
         assert selection() == [0, True], "pointer release committed a retired primary selection"
-        driver.click("#recover")
-        wait_for(lambda: driver.execute(READ)["status"].startswith("Output snapshot recovered"),
-                 "recovery did not acknowledge the alternate snapshot")
+        snapshot = recover_alternate(driver, transport)
         assert driver.execute(READ)["pixel"] == alternate_pixel and selection() == [0, True]
+        continued.touch()
+        wait_for(lambda: driver.execute(READ)["pixel"] == [143, 97, 62, 255],
+                 "the recovered attachment did not paint fresh alternate PTY output")
+        driver.click("#copy-visible")
+        assert "AETHER_AFTER_RECOVERY" in driver.execute(READ)["dump"].splitlines()[0]
     finally:
         entering.touch(exist_ok=True)
+        continued.touch(exist_ok=True)
         leaving.touch(exist_ok=True)
     wait_for(lambda: driver.execute(READ)["pixel"] == primary_pixel,
              "DECRST 1049 did not restore the original primary Canvas")
-    assert driver.execute(READ)["transport"] == transport
+    state = driver.execute(READ)
+    assert state["transport"] == transport and state["writable"]
     print(json.dumps({"case": "AETHER.ALTERNATE.DRAG_RECOVERY", "pty": shell_pid,
-                      "transport": transport}), flush=True)
+                      "transport": transport, "revision": snapshot["revision"],
+                      "generation": snapshot["owner"]["generation"]}), flush=True)
 
 
 def exercise(driver, owned):
