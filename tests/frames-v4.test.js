@@ -1236,3 +1236,74 @@ test('empty v9 deltas retain frozen row views while validating all metadata and 
  assert.notEqual(accept(legacy,{...delta,stamp:{...delta.stamp,version:CHANNEL_RENDITION_VERSION,cursor_col:1}}).rows,legacy.rows);
 
 });
+
+test('plain single-underlined blank spans share opaque ink while all other cells retain fallback',()=>{
+ function context(){
+  const fills=[],stack=[];let saves=0,fill='',scale=1,pixels;
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+   setTransform(value){scale=value;},clearRect(x,y,w,h){if(!pixels||pixels.length!==canvas.width*canvas.height)pixels=new Uint32Array(canvas.width*canvas.height);for(let row=Math.floor(y);row<Math.ceil(y+h);row++)pixels.fill(0,row*canvas.width+Math.floor(x),row*canvas.width+Math.ceil(x+w));},beginPath(){},rect(){},clip(){},fillText(){},
+   get fillStyle(){return fill;},set fillStyle(value){fill=value;},
+   save(){saves++;stack.push([fill,this.globalAlpha]);},restore(){[fill,this.globalAlpha]=stack.pop();},
+   fillRect(x,y,w,h){fills.push([fill,this.globalAlpha,x,y,w,h]);pixels??=new Uint32Array(canvas.width*canvas.height);
+    const color=parseInt(fill.slice(1),16);for(let row=Math.floor(y*scale);row<Math.ceil((y+h)*scale);row++)for(let column=Math.floor(x*scale);column<Math.ceil((x+w)*scale);column++)pixels[row*canvas.width+column]=color;
+   },moveTo(){},quadraticCurveTo(){},stroke(){}};
+  const canvas={style:{},getContext:()=>g};
+  return {canvas,g,fills,pixels:()=>pixels,saves:()=>saves,reset(){saves=0;fills.length=0;}};
+ }
+ function frames(change={},neighbor,fieldLength=16){
+  const cols=40,rows=24;
+  const make=foreground=>Array.from({length:rows},()=>({wrapped:false,cells:Array.from({length:cols},(_,column)=>({
+   text:' ',width:1,style:0,foreground:column>=10&&column<10+fieldLength?foreground:'#ffffff',background:'#173859',...(column>=10&&column<10+fieldLength?{underline:'single',...change,...(column===18?neighbor:{})}:{}),
+  }))}));
+  const metadata={kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,revision:'1',cursor_row:0,cursor_visible:false},cols,rows:make('#445566'),hyperlinks:change.hyperlink_id||neighbor?.hyperlink_id?[{id:17,target:'https://example.test/blank'}]:[]};
+  const base=accept(null,metadata),after=make('#aabbcc');
+  const next=accept(base,{kind:'delta',stamp:{...metadata.stamp,revision:'2'},base_revision:'1',rows:after.map((row,index)=>({index,row})),hyperlinks:metadata.hyperlinks});
+  return [base,next];
+ }
+ const [base,next]=frames(),shared=context(),owned=context();
+ paint(shared.canvas,base,1);paint(owned.canvas,base,1,undefined,{ownedOpaqueContext:true});shared.reset();owned.reset();
+ paint(shared.canvas,next,1);paint(owned.canvas,next,1,undefined,{ownedOpaqueContext:true});
+ assert.equal(shared.saves(),384);assert.equal(owned.saves(),24);
+ assert.equal(shared.fills.filter(fill=>fill[5]===1).length,384);assert.equal(owned.fills.filter(fill=>fill[5]===1).length,24);
+ assert.ok(owned.pixels().every((value,index)=>value===shared.pixels()[index]),'merged underline pixels equal original');
+ for(const [change,scale,effect,options]of [
+  [{style:16},1,{}, {ownedOpaqueContext:true}],
+  [{style:1},1,{}, {ownedOpaqueContext:true}],
+  [{style:2},1,{}, {ownedOpaqueContext:true}],
+  [{style:8},1,{}, {ownedOpaqueContext:true}],
+  [{style:128},1,{}, {ownedOpaqueContext:true}],
+  [{hyperlink_id:17},1,{}, {ownedOpaqueContext:true}],
+  [{text:'A'},1,{}, {ownedOpaqueContext:true}],
+  [{text:' \u0301'},1,{}, {ownedOpaqueContext:true}],
+  [{underline:'double'},1,{}, {ownedOpaqueContext:true}],
+  [{underline:'curly'},1,{}, {ownedOpaqueContext:true}],
+  [{underline:'dashed'},1,{}, {ownedOpaqueContext:true}],
+  [{underline:'dotted'},1,{}, {ownedOpaqueContext:true}],
+  [{},1.25,{}, {ownedOpaqueContext:true}],
+  [{},1,{globalAlpha:.5}, {ownedOpaqueContext:true}],
+  [{},1,{shadowBlur:2}, {ownedOpaqueContext:true}],
+  [{},1,{filter:'blur(1px)'}, {ownedOpaqueContext:true}],
+  [{},1,{},undefined],
+ ]){
+  const [before,after]=frames(change),a=context(),b=context();paint(a.canvas,before,scale);paint(b.canvas,before,scale,undefined,options);a.reset();b.reset();Object.assign(a.g,effect);Object.assign(b.g,effect);
+  paint(a.canvas,after,scale);paint(b.canvas,after,scale,undefined,options);
+  assert.equal(b.saves(),a.saves());assert.ok(b.pixels().every((value,index)=>value===a.pixels()[index]),'fallback pixels equal original');
+ }
+ for(const neighbor of [{foreground:'#778899'},{background:'#223344'},{underline_color:'#223344'},{style:1},{hyperlink_id:17}]){
+  const [before,after]=frames({},neighbor),a=context(),b=context();paint(a.canvas,before,1);paint(b.canvas,before,1,undefined,{ownedOpaqueContext:true});a.reset();b.reset();
+  paint(a.canvas,after,1);paint(b.canvas,after,1,undefined,{ownedOpaqueContext:true});
+  assert.equal(b.saves(),a.saves(),'neighbor metadata keeps the original ink pass');
+  assert.ok(b.pixels().every((value,index)=>value===a.pixels()[index]));
+ }
+ for(const color of ['#000000',0]){
+  let [before,after]=frames({underline_color:'#000000'});
+  if(color===0){const numeric=frame=>({...frame,rows:frame.rows.map(row=>row.map(cell=>cell.underline?{...cell,underline_color:0}:cell))});before=numeric(before);after=numeric(after);}
+  const a=context(),b=context();paint(a.canvas,before,1);paint(b.canvas,before,1,undefined,{ownedOpaqueContext:true});a.reset();b.reset();paint(a.canvas,after,1);paint(b.canvas,after,1,undefined,{ownedOpaqueContext:true});
+  assert.equal(b.saves(),24);assert.ok(b.pixels().every((value,index)=>value===a.pixels()[index]),'explicit black remains black');
+ }
+ const [shortBefore,shortAfter]=frames({},undefined,1),short=context();
+ paint(short.canvas,shortBefore,1,undefined,{ownedOpaqueContext:true});short.reset();paint(short.canvas,shortAfter,1,undefined,{ownedOpaqueContext:true});assert.equal(short.saves(),24,'single cells keep the original path');
+ const selection=Object.freeze([{row:0,first:0,last:1}]),selected=context();
+ paint(selected.canvas,{...base,selection},1,undefined,{ownedOpaqueContext:true});selected.reset();paint(selected.canvas,{...next,selection},1,undefined,{ownedOpaqueContext:true});assert.equal(selected.saves(),384,'selection keeps the original ink pass');
+
+});

@@ -4,7 +4,6 @@ use super::LocalShellStatus;
 use super::{io_retry_delay, worker::TICK};
 use serde::{Deserialize, Serialize};
 use std::{
-    fmt::Write as _,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -80,12 +79,8 @@ struct DirectHeader<'a> {
 }
 
 impl DirectUpdate {
-    fn json(&self) -> serde_json::Result<String> {
-        let active = self
-            .frame
-            .as_ref()
-            .map_or("null", EncodedChannelFrame::as_json);
-        let mut json = serde_json::to_string(&DirectHeader {
+    fn header_json(&self) -> serde_json::Result<String> {
+        serde_json::to_string(&DirectHeader {
             kind: "update",
             owner: &self.owner,
             sequence: self.sequence,
@@ -101,72 +96,130 @@ impl DirectUpdate {
                 .as_ref()
                 .map(EncodedChannelFrame::image_bytes)
                 .filter(|bytes| *bytes != 0),
-        })?;
+        })
+    }
+
+    fn json(&self) -> serde_json::Result<String> {
+        let mut json = self.header_json()?;
         json.reserve_exact(
-            active.len()
+            self.frame.as_ref().map_or(4, |frame| frame.as_json().len())
                 + self
                     .preview
                     .as_ref()
                     .map_or(0, |(_, frame)| frame.as_json().len())
                 + 128,
         );
-        // The header is a serialized object. Append only JSON from the
-        // bounded frame encoder and numeric preview metadata.
         json.pop();
-        json.push_str(",\"frame\":");
-        json.push_str(active);
-        if let Some((layout, frame)) = &self.preview {
-            write!(
-                json,
-                ",\"preview\":{{\"layout\":{layout},\"frame_bytes\":{}",
-                frame.as_json().len()
-            )
-            .expect("writing numbers to a String succeeds");
-            if frame.cell_bytes() != 0 {
-                write!(json, ",\"cell_bytes\":{}", frame.cell_bytes())
-                    .expect("writing numbers to a String succeeds");
-            }
-            if frame.image_bytes() != 0 {
-                write!(json, ",\"image_bytes\":{}", frame.image_bytes())
-                    .expect("writing numbers to a String succeeds");
-            }
-            json.push_str(",\"frame\":");
-            json.push_str(frame.as_json());
-            json.push('}');
-        }
-        json.push('}');
+        append_frame_json(
+            &mut json,
+            self.frame
+                .as_ref()
+                .map_or("null", EncodedChannelFrame::as_json),
+            self.preview.as_ref().map(|(layout, frame)| {
+                (
+                    *layout,
+                    frame.as_json(),
+                    frame.cell_bytes(),
+                    frame.image_bytes(),
+                )
+            }),
+        );
         Ok(json)
     }
 
     fn into_body(self) -> tauri::Result<InvokeResponseBody> {
-        let json = self.json()?;
-        let (active_cells, active_images) = self
+        // Keep the JSON-only path unchanged and retain exact header lengths
+        // before consuming any of the frame's owned binary parts.
+        let has_binary = self
             .frame
-            .map(EncodedChannelFrame::into_binary_parts)
+            .as_ref()
+            .is_some_and(|f| f.cell_bytes() != 0 || f.image_bytes() != 0)
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|(_, f)| f.cell_bytes() != 0 || f.image_bytes() != 0);
+        if !has_binary {
+            return Ok(InvokeResponseBody::Json(self.json()?));
+        }
+        let mut header = self.header_json()?;
+        header.pop();
+        let (active_json, active_cells, active_images) = self
+            .frame
+            .map(EncodedChannelFrame::into_parts)
             .unwrap_or_default();
-        let (peer_cells, peer_images) = self
+        let peer = self
             .preview
-            .map(|(_, frame)| frame.into_binary_parts())
-            .unwrap_or_default();
+            .map(|(layout, frame)| (layout, frame.into_parts()));
+        let preview = peer.as_ref().map(|(layout, (json, cells, images))| {
+            (*layout, json.as_str(), cells.len(), images.len())
+        });
+        let preview_lengths = preview.map(|(layout, _, cells, images)| (layout, cells, images));
+        let active_json = if active_json.is_empty() {
+            "null"
+        } else {
+            &active_json
+        };
+        let (peer_json, peer_cells, peer_images) = peer.map(|(_, parts)| parts).unwrap_or_default();
         let has_cells = !(active_cells.is_empty() && peer_cells.is_empty());
         let parts = [active_cells, active_images, peer_cells, peer_images];
         let total = parts.iter().map(Vec::len).sum::<usize>();
         let mut parts = parts.into_iter().filter(|part| !part.is_empty());
-        let Some(mut bytes) = parts.next() else {
-            return Ok(InvokeResponseBody::Json(json));
-        };
-        let metadata_len = u32::try_from(json.len())
-            .map_err(|_| std::io::Error::other("binary Channel metadata too large"))?;
-        bytes.reserve_exact(total - bytes.len() + json.len() + 8);
+        let mut bytes = parts.next().expect("binary presence checked above");
+        let json_capacity = header.len() + active_json.len() + peer_json.len() + 128;
+        bytes.reserve_exact(total - bytes.len() + json_capacity + 8);
         for part in parts {
             bytes.extend_from_slice(&part);
         }
-        // Active then passive, cells before RGBA8 in each frame, followed
-        // by JSON and its trailer. Raster-only events keep their v1 layout.
-        bytes.extend_from_slice(json.as_bytes());
+        let metadata_start = bytes.len();
+        bytes.extend_from_slice(header.as_bytes());
+        append_frame_json(
+            &mut JsonBytes(&mut bytes),
+            active_json,
+            preview_lengths
+                .map(|(layout, cells, images)| (layout, peer_json.as_str(), cells, images)),
+        );
+        let metadata_len = u32::try_from(bytes.len() - metadata_start)
+            .map_err(|_| std::io::Error::other("binary Channel metadata too large"))?;
         bytes.extend_from_slice(&metadata_len.to_le_bytes());
         bytes.extend_from_slice(if has_cells { b"JTR2" } else { b"JTR1" });
         Ok(InvokeResponseBody::Raw(bytes))
+    }
+}
+
+// The bounded frame JSON is already encoded; use the same suffix formatter
+// for String envelopes and metadata appended directly to binary delivery.
+fn append_frame_json(
+    json: &mut impl std::fmt::Write,
+    active: &str,
+    preview: Option<(u32, &str, usize, usize)>,
+) {
+    json.write_str(",\"frame\":").unwrap();
+    json.write_str(active).unwrap();
+    if let Some((layout, frame, cells, images)) = preview {
+        write!(
+            json,
+            ",\"preview\":{{\"layout\":{layout},\"frame_bytes\":{}",
+            frame.len()
+        )
+        .unwrap();
+        if cells != 0 {
+            write!(json, ",\"cell_bytes\":{cells}").unwrap();
+        }
+        if images != 0 {
+            write!(json, ",\"image_bytes\":{images}").unwrap();
+        }
+        json.write_str(",\"frame\":").unwrap();
+        json.write_str(frame).unwrap();
+        json.write_char('}').unwrap();
+    }
+    json.write_char('}').unwrap();
+}
+
+struct JsonBytes<'a>(&'a mut Vec<u8>);
+impl std::fmt::Write for JsonBytes<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.extend_from_slice(text.as_bytes());
+        Ok(())
     }
 }
 
@@ -549,6 +602,7 @@ mod tests {
     use crate::local_sessions::{LocalSessions, TabActivation};
     use serde_json::Value;
     use std::{
+        fmt::Write as _,
         ffi::OsString,
         sync::{mpsc, Mutex},
     };
@@ -697,15 +751,15 @@ mod tests {
 
         let (owner, active, status) = image_frame("/wAA", cells);
         let (_, preview, _) = image_frame("AAD/", cells);
-        let body = DirectUpdate {
+        let update = DirectUpdate {
             owner,
             sequence: Counter::new(1).unwrap(),
             frame: Some(active),
             preview: Some((7, preview)),
             status,
-        }
-        .into_body()
-        .unwrap();
+        };
+        let expected_json = update.json().unwrap();
+        let body = update.into_body().unwrap();
         let InvokeResponseBody::Raw(body) = body else {
             panic!("an image-bearing delivery must be binary");
         };
@@ -713,6 +767,11 @@ mod tests {
         assert_eq!(&body[trailer + 4..], if cells { b"JTR2" } else { b"JTR1" });
         let metadata_size =
             u32::from_le_bytes(body[trailer..trailer + 4].try_into().unwrap()) as usize;
+        assert_eq!(metadata_size, expected_json.len());
+        assert_eq!(
+            &body[trailer - metadata_size..trailer],
+            expected_json.as_bytes()
+        );
         let cell_bytes = if cells { 32 * 9 } else { 0 };
         let pane_bytes = cell_bytes + 4;
         assert_eq!(trailer - metadata_size, 2 * pane_bytes);

@@ -63,6 +63,11 @@ impl EncodedChannelFrame {
         self.cells.len()
     }
 
+    /// Consume the encoded frame without discarding its bounded JSON metadata.
+    pub fn into_parts(self) -> (String, Vec<u8>, Vec<u8>) {
+        (self.json, self.cells, self.rgba)
+    }
+
     pub fn into_binary_parts(self) -> (Vec<u8>, Vec<u8>) {
         (self.cells, self.rgba)
     }

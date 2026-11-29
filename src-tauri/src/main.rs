@@ -411,6 +411,7 @@ async fn resize_shell(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri binds the top-level IPC fields separately.
 async fn resize_observed_local_pane<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,

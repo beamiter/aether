@@ -224,6 +224,28 @@ function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = fal
   }
 }
 
+// Only literal blanks with one identical opaque underline can share ink.
+// The caller supplies the same owned/aligned/neutral proof as bounded spaces.
+function paintPlainUnderlineSpan(g, row, first, last, y) {
+  if (last-first < 2 || last > row.length) return false;
+  const cell = row[first];
+  if (cell.width !== 1 || cell.style !== 0 || cell.underline !== 'single' || cell.hyperlink_id !== undefined) return false;
+  for (let column=first+1; column<last; column++) {
+    const next = row[column];
+    if (next.text !== ' ' || next.width !== 1 || next.style !== 0 || next.underline !== 'single' ||
+        next.hyperlink_id !== undefined || next.foreground !== cell.foreground || next.background !== cell.background ||
+        next.underline_color !== cell.underline_color) return false;
+  }
+  g.save();
+  try {
+    g.fillStyle = cssColor(cell.underline_color ?? cell.foreground);
+    g.fillRect(first*CELL_WIDTH,y*CELL_HEIGHT+CELL_HEIGHT-3,(last-first)*CELL_WIDTH,1);
+  } finally {
+    g.restore();
+  }
+  return true;
+}
+
 function glyphTileStart(used, span, columns) {
   const available = columns-used%columns;
   return span <= available ? used : used+available;
@@ -750,8 +772,10 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const stripBlits = canvasAtlas && plan.tiles.length > 1 && options?.ownedOpaqueContext === true &&
     mergeBackgrounds && baseAlphaReady && g.globalCompositeOperation === 'source-over' &&
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
+  const underlineSpans = covered && !slots && !frame.selection;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
+    if (underlineSpans && row[first]?.text === ' ' && paintPlainUnderlineSpan(g,row,first,last,y)) continue;
     for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
       const index = slots?.[y*frame.cols+x];
       if (index) {
