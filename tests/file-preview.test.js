@@ -132,6 +132,43 @@ test('a clipped wrap or ambiguous wide margin does not authorize an overlapping 
  right.wrapped=true;
  assert.equal(selectedPathAtCell({...visible,rows:[right]},0,0,paths),null,'missing next row');
 });
+test('complete angle-delimited Markdown destinations select exact authorized local paths',()=>{
+ for(const path of ['docs/Read Me.md','docs/中文 手册.md','docs/Read (draft).md']){
+  const text=`[Read](<./${path}>)`;
+  const visible=frame(text);
+  const selected=new Set([path,path.split('/').at(-1)]);
+  assert.deepEqual(selectedReferenceAtCell(visible,0,text.indexOf(path),selected),{path,line:null,column:null});
+  for(const cell of [text.indexOf(']'),text.indexOf('('),text.indexOf('<'),text.lastIndexOf('>'),text.lastIndexOf(')')]){
+   assert.equal(selectedPathAtCell(visible,0,cell,selected),null,text);
+  }
+ }
+ const path='docs/Read Me.md',literal=path+':3:2',text=`[Read](<./${literal}>)`;
+ assert.deepEqual(selectedReferenceAtCell(frame(text),0,text.indexOf('Read Me'),[path,literal]),{path:literal,line:null,column:null});
+ assert.equal(selectedPathAtCell(frame(text),0,text.indexOf('Read Me'),[path]),null);
+ const exterior=`[Read](<./${path}>):3:2`;
+ assert.deepEqual(selectedReferenceAtCell(frame(exterior),0,exterior.indexOf(path),[path]),{path,line:null,column:null});
+ assert.equal(selectedPathAtCell(frame(exterior),0,exterior.indexOf(':3:2'),[path]),null);
+});
+test('an unauthorized or unsafe angle destination reserves its cells without opening a bare sibling',()=>{
+ for(const text of ['[Read](<./docs/long file.md other>)','[Read](<https://example.test/long file.md other>)',
+  '[Read](<../docs/long file.md other>)','[Read](</docs/long file.md other>)']){
+  assert.equal(selectedPathAtCell(frame(text),0,text.indexOf('file.md'),['file.md']),null,text);
+ }
+ const bare='<./docs/Read Me.md>';
+ assert.equal(selectedPathAtCell(frame(bare),0,bare.indexOf('Read'),['docs/Read Me.md']),null);
+});
+test('angle-delimited Markdown destinations retain visual offsets across an admitted soft wrap',()=>{
+ const text='[Read](<./docs/Read ',path='docs/Read Me.md';
+ const left=frame(text).rows[0],right=frame('Me.md>)'.padEnd(left.length)).rows[0];
+ const visible={version:9,cols:left.length,rows:[left,right]};
+ const paths=[path,'Me.md'];
+ left.wrapped=true;
+ assert.equal(selectedPathAtCell(visible,0,text.lastIndexOf('Read'),paths),path);
+ assert.equal(selectedPathAtCell(visible,1,0,paths),path);
+ assert.equal(selectedPathAtCell(visible,1,5,paths),null,'closing angle');
+ left.wrapped=false;
+ assert.equal(selectedPathAtCell(visible,0,text.lastIndexOf('Read'),paths),null,'hard line break');
+});
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){

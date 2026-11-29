@@ -122,11 +122,30 @@ function referenceTextAtCell(frame,row,column){
  return at<0?null:{text,at};
 }
 
+function angleDestinationAt(text,at){
+ for(const match of text.matchAll(/\]\(<([^<>\r\n]*)>\)/gu)){
+  const start=match.index+3,end=start+match[1].length;
+  if(at<match.index||at>=end+2)continue;
+  return at>=start&&at<end?match[1]:null;
+ }
+ return undefined;
+}
+
 export function selectedReferenceAtCell(frame,row,column,paths){
  if(!frame||!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||column>=frame.cols||!frame.rows[row])return null;
  const reference=referenceTextAtCell(frame,row,column);
  if(!reference)return null;
  const {text,at}=reference;
+ const destination=angleDestinationAt(text,at);
+ if(destination!==undefined){
+  // A complete Markdown destination owns its cells even when the exact
+  // local target was not authorized. Its delimiters stay outside the hit.
+  if(destination===null)return null;
+  const path=destination.startsWith('./')?destination.slice(2):destination;
+  if(!localSnapshotPath(path))return null;
+  for(const selected of paths)if(selected===path)return {path,line:null,column:null};
+  return null;
+ }
  const boundary=char=>char===undefined||/[\s`'"()[\]{}「」『』“”‘’《》]/u.test(char);
  const afterPunctuation=offset=>{
   while(offset<text.length&&/[.,;!?，。；！？、]/u.test(text[offset]))offset++;
