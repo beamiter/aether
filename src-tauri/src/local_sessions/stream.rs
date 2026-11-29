@@ -602,8 +602,8 @@ mod tests {
     use crate::local_sessions::{LocalSessions, TabActivation};
     use serde_json::Value;
     use std::{
-        fmt::Write as _,
         ffi::OsString,
+        fmt::Write as _,
         sync::{mpsc, Mutex},
     };
     use tauri_terminal_frame_bridge::SnapshotFormat;
