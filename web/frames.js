@@ -144,13 +144,15 @@ function paintImages(canvas, g, frame, damage, cw, ch, aligned) {
     }
     for (const {id,column,slice} of slices) {
       const image = frame.images[id];
+      const left = Math.max(first,column), right = Math.min(last,column+image.columns);
+      if (left >= right) continue;
       const source = rasterCanvas(canvas.ownerDocument,image);
       const x = column * cw, width = image.columns * cw;
       g.save();
       try {
         // Adjacent slices share the exact full-image sampling transform. Only
         // integer backing edges can merge their clips without changing seams.
-        g.beginPath();g.rect(x,y*ch,width,ch*count);g.clip();
+        g.beginPath();g.rect(left*cw,y*ch,(right-left)*cw,ch*count);g.clip();
         g.drawImage(source,x,(y-slice)*ch,width,image.rows*ch);
       } finally {
         g.restore();
@@ -484,6 +486,13 @@ function sameCellPaint(before, after) {
     before.underline_color === after.underline_color && before.hyperlink_id === after.hyperlink_id);
 }
 
+function sameImagePaint(previous, frame, y) {
+  const before = previous.rows[y].imageSlices, after = frame.rows[y].imageSlices;
+  return (before?.length ?? 0) === (after?.length ?? 0) && (!before?.length || before.every(
+    ({id,column,slice},index) => id === after[index].id && column === after[index].column &&
+      slice === after[index].slice && previous.images[id] === frame.images[id]));
+}
+
 function cursorWidth(frame) {
   return frame.rows[frame.cursor_row][frame.cursor_col].width === 2 ? 2 : 1;
 }
@@ -623,7 +632,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       // The copy can cover this row with source images or an old cursor.
     } else if (!changed) continue;
     if (canPaintCells && !inMove && before.length === frame.cols && after.length === frame.cols &&
-        !before.imageSlices?.length && !after.imageSlices?.length) {
+        sameImagePaint(previous,frame,y)) {
       appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow);
     } else {
       damage.push({y, first: 0, last: frame.cols});

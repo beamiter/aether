@@ -1199,6 +1199,8 @@ def png_chunk(kind, data):
 
 try:
     tty.setraw(fd)
+    if os.environ.get('TERM_PROGRAM') != 'aether-kitty':
+        raise RuntimeError('the local shell did not advertise Kitty graphics')
     send(b'\x1b[3J\x1b[2J\x1b[H\x1b[?25l\x1b_Ga=q,i=31,f=24,s=1,v=1;AAAA\x1b\\')
     expect(b'\x1b_Gi=31;OK\x1b\\')
     # Multiple solid source pixels on each side keep sampled centers exact
@@ -1212,6 +1214,12 @@ try:
     send(b'\x1b[5;5H\x1b_Ga=T,i=42,c=2,r=1,f=100,C=1;' + base64.b64encode(png) + b'\x1b\\')
     expect(b'\x1b_Gi=42;OK\x1b\\')
     (root / 'inline-ready').write_text(str(os.getpid()))
+    wait_for_file('inline-enter-alternate')
+    alternate = base64.b64encode(bytes([218, 159, 36]))
+    send(b'\x1b[?1049h\x1b[5;5H\x1b_Ga=T,i=42,c=2,r=1,f=24,s=1,v=1,C=1;' + alternate + b'\x1b\\')
+    expect(b'\x1b_Gi=42;OK\x1b\\')
+    wait_for_file('inline-leave-alternate')
+    send(b'\x1b[?1049l')
     wait_for_file('inline-scroll')
     send(b'\x1b[1S')
     wait_for_file('inline-erase')
@@ -1227,6 +1235,7 @@ finally:
 ''')
     error = owned / "inline-error"
     red, green, blue = [240, 28, 80, 255], [34, 193, 91, 255], [31, 111, 243, 255]
+    amber = [218, 159, 36, 255]
     driver.click("#open")
     original = wait_for(lambda: (state := driver.execute(READ))["writable"] and state["transport"] == "channel" and state,
                         "graphics fixture did not attach to the real local Channel")
@@ -1255,6 +1264,11 @@ finally:
     child = int(ready.read_text())
     child_birth = birth(child)
     assert child_birth is not None
+    (owned / "inline-enter-alternate").touch()
+    wait_for(lambda: (painted := pixels(4))[2] == amber and painted[0] != red and painted[1] != green,
+             "alternate screen did not show its own Kitty image")
+    (owned / "inline-leave-alternate").touch()
+    wait_for(lambda: pixels(4) == [red, green, blue], "leaving alternate screen lost the primary images")
     (owned / "inline-scroll").touch()
     wait_for(lambda: pixels(3) == [red, green, blue] and pixels(4)[1] != green,
              "canvas row patches did not move both image resources with PTY scroll")
@@ -1281,6 +1295,7 @@ finally:
     wait_for(lambda: driver.execute(READ)["status"].startswith("Terminal closed"), "graphics fixture did not close")
     print(json.dumps({"native_inline_graphics_raw_and_png_pixels": True,
                       "native_inline_graphics_pty_reply_order": True,
+                      "native_inline_graphics_local_discovery_and_screen_isolation": True,
                       "native_inline_graphics_scroll_resize_erase": True,
                       "native_inline_graphics_readonly_reconnect_same_pty": True,
                       "device_pixel_ratio": driver.execute("return devicePixelRatio")}), flush=True)

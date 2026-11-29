@@ -807,11 +807,23 @@ test('aligned consecutive image slices share one draw while unsafe and interrupt
   [0,[12,0,24,48]],[0,[12,48,24,24]],[1,[24,48,24,24]],[0,[12,72,24,120]],
  ]);
  const dirty={kind:'delta',stamp:{...metadata.stamp,revision:String(BigInt(base.revision)+1n)},
-  base_revision:base.revision,rows:[0,2].map(index=>({index,row:{...metadata.rows[index],
-   cells:metadata.rows[index].cells.map((cell,column)=>column===0?{...cell,text:'X'}:cell)}}))};
+  base_revision:base.revision,rows:[0,2,3].map(index=>({index,row:{...metadata.rows[index],
+   cells:metadata.rows[index].cells.map((cell,column)=>column===(index===3?0:2)?{...cell,text:'X'}:cell)}}))};
  const next=acceptChannelFrame(base,JSON.stringify(dirty),imageOwner);
  grouped.draws.length=0;paint(grouped.surface,next,1);
- assert.deepEqual(grouped.draws.map(draw=>draw.clip),[[12,0,24,24],[12,48,24,24]],'dirty row gaps retain separate draws');
+ assert.deepEqual(grouped.draws.map(draw=>draw.clip),[[24,0,12,24],[24,48,12,24]],
+  'redraw only the image pixels intersecting dirty cells');
+ assert.ok(grouped.draws.every(draw=>draw.bounds[0]===12 && draw.bounds[2]===24),
+  'partial repaint keeps the original full-image sampling transform');
+ const removed=acceptChannelFrame(next,JSON.stringify({...dirty,
+  stamp:{...dirty.stamp,revision:String(BigInt(next.revision)+1n)},base_revision:next.revision,
+  rows:[{index:0,row:{...dirty.rows[0].row,image_slices:[]}}]}),imageOwner);
+ grouped.draws.length=0;
+ const cleared=[];
+ grouped.g.clearRect=(...rect)=>cleared.push(rect);
+ paint(grouped.surface,removed,1);
+ assert.deepEqual(cleared,[[0,0,72,24]],'deletion repaints the pixels behind the old placement');
+ assert.equal(grouped.draws.length,0);
 });
 
 

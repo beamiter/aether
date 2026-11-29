@@ -51,10 +51,13 @@ full snapshot includes every visible resource. A delta can reference a resource
 in the exact acknowledged base. The WebView rejects missing resources and drops
 a resource when its last visible slice leaves the current grid. Image IDs use
 canonical decimal strings and share the session incarnation with hyperlinks.
-The engine admits up to 32 raster resources and 2 MiB of RGBA per local PTY,
+The engine admits up to 32 raster resources and 4 MiB of RGBA per local PTY,
 including resources referenced by retained history or immutable frames. The
-local canvas displays static direct Kitty RGB, RGBA, and PNG transfers on the
-primary screen.
+local canvas displays static direct Kitty RGB, RGBA, and PNG transfers on both
+screens. An image-capable local shell advertises `TERM_PROGRAM=aether-kitty` so
+the Codex CLI can select Kitty graphics for sidebar image previews. Terminal
+updates alongside an unchanged image redraw only the image pixels in damaged
+cells.
 
 The local history request uses the same Channel cell and raster types in a
 read-only page. Each paint row carries its original archive anchor and the
