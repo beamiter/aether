@@ -335,7 +335,43 @@ def run(args):
             return next((entry.name for entry in runtime.glob("wayland-*") if entry.is_socket()), None)
 
         env["WAYLAND_DISPLAY"] = wait_for(wayland_display, "Sway headless output did not start")
-        spawn([args.wtype, "-s", "600000", "-k", "F24"], "seat.log")
+        swaymsg = Path(args.sway).with_name("swaymsg")
+
+        def compositor_ready():
+            if sway.poll() is not None:
+                raise RuntimeError((root / "sway.log").read_text(errors="replace"))
+            ipc = next((entry for entry in runtime.glob("sway-ipc.*.sock") if entry.is_socket()), None)
+            if ipc is None:
+                return None
+            try:
+                subprocess.check_output([swaymsg, "-s", str(ipc), "-t", "get_version"],
+                                        env=compositor_env, timeout=1)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            return ipc
+
+        compositor_ipc = wait_for(compositor_ready, "private Sway IPC did not become ready")
+
+        def compositor(*arguments):
+            return json.loads(subprocess.check_output([swaymsg, "-s", str(compositor_ipc), *arguments],
+                                                      env=compositor_env, timeout=5))
+
+        held_keyboard = spawn([args.wtype, "-s", "600000", "-k", "F24"], "seat.log")
+
+        def keyboard_ready():
+            if held_keyboard.poll() is not None:
+                raise RuntimeError("held virtual keyboard exited: " + (root / "seat.log").read_text(errors="replace"))
+            return any(device.get("type") == "keyboard" and device.get("name") == "virtual keyboard"
+                       for device in compositor("-t", "get_inputs"))
+
+        wait_for(keyboard_ready, "private virtual keyboard did not attach")
+
+        def keyboard(*arguments):
+            if held_keyboard.poll() is not None:
+                raise RuntimeError("held virtual keyboard exited: " + (root / "seat.log").read_text(errors="replace"))
+            # Each wtype invocation installs a new keymap. Let the focused
+            # WebKit client receive it before emitting the first actual key.
+            subprocess.run([args.wtype, "-s", "100", *arguments], env=env, check=True, timeout=5)
         if args.companion_daemon:
             profile = root / "eva-profile"
             profile.mkdir(mode=0o700)
@@ -401,16 +437,6 @@ def run(args):
             print(json.dumps(result), flush=True)
             return
         if args.vim9:
-            compositor_ipc = wait_for(lambda: next(runtime.glob("sway-ipc.*.sock"), None),
-                                      "no private compositor IPC")
-
-            def compositor(*arguments):
-                return json.loads(subprocess.check_output([swaymsg, "-s", compositor_ipc, *arguments],
-                                                          env=compositor_env, timeout=5))
-
-            def keyboard(*arguments):
-                subprocess.run([args.wtype, "-s", "70", *arguments], env=env, check=True, timeout=5)
-
             result = exercise_vim9(driver, fixtures, root, control, ime, keyboard, compositor)
             result.update(backend="wayland", binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
             (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -523,7 +549,7 @@ def run(args):
         assert receipt.read_bytes() == expected and other_receipt.read_bytes() == b""
         fixtures["stop_driver"](abandoned_ime)
         focus_ime()
-        subprocess.run([args.wtype, "z"], env=env, timeout=5, check=True)
+        keyboard("z")
         wait_for(lambda: other_receipt.read_bytes() == b"z", "fresh input did not reach the selected second PTY")
         assert receipt.read_bytes() == expected
 
@@ -552,7 +578,7 @@ def run(args):
         fixtures["stop_driver"](blurred_ime)
         assert control_compositor("workspace", shlex.quote(original_workspace))[0]["success"]
         focus_ime()
-        subprocess.run([args.wtype, "w"], env=env, timeout=5, check=True)
+        keyboard("w")
         wait_for(lambda: other_receipt.read_bytes() == b"zw", "returning to the window changed PTY input")
         assert receipt.read_bytes() == expected
 
