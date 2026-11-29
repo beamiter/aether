@@ -20,6 +20,7 @@ function selectStyledRange(document, target, start, end) {
 }
 
 export function installBlockSearch(document, {getOwner, scan, cardFor}) {
+  const panel = document.querySelector('#command-block-panel');
   const form = document.querySelector('#command-block-search');
   const input = document.querySelector('#command-block-query');
   const results = document.querySelector('#command-block-matches');
@@ -63,12 +64,12 @@ export function installBlockSearch(document, {getOwner, scan, cardFor}) {
       return;
     }
     card.open = true;
+    current.focusTarget = output ? target : target.parentElement;
+    current.focusTarget.focus();
     if (output) {
-      target.focus();
       if (textarea) target.setSelectionRange(hit.start, hit.end);
       else selectStyledRange(document, target, hit.start, hit.end);
     } else {
-      target.parentElement.focus();
       const range = document.createRange();
       range.setStart(target.firstChild, hit.start);
       range.setEnd(target.firstChild, hit.end);
@@ -112,6 +113,16 @@ export function installBlockSearch(document, {getOwner, scan, cardFor}) {
   });
   previous.addEventListener('click', () => { if (request?.index > 0) select(request, request.index - 1); });
   next.addEventListener('click', () => { if (request) select(request, request.index + 1); });
+  panel.addEventListener('keydown', event => {
+    const current = request;
+    if (event.defaultPrevented || event.key !== 'F3' || event.ctrlKey || event.altKey || event.metaKey ||
+        event.isComposing || event.keyCode === 229 || form.hidden || !current?.hits?.length ||
+        getOwner() !== current.owner) return;
+    // Don't capture F3 on the live terminal, saved comparisons, or unrelated card actions.
+    if (!form.contains(event.target) && !results.contains(event.target) && event.target !== current.focusTarget) return;
+    event.preventDefault();
+    select(current, current.index + (event.shiftKey ? -1 : 1));
+  });
   input.addEventListener('input', clear);
   document.querySelector('#command-block-query-clear').addEventListener('click', reset);
   return {

@@ -156,8 +156,8 @@
     <form id="command-block-search" hidden>
       <label>Find in completed commands <input id="command-block-query" type="search" maxlength="128" autocomplete="off" spellcheck="false" required></label>
       <button type="submit">Find</button>
-      <button id="command-block-match-previous" type="button" disabled>Previous result</button>
-      <button id="command-block-match-next" type="button" disabled>Next result</button>
+      <button id="command-block-match-previous" type="button" aria-keyshortcuts="Shift+F3" disabled title="Previous result (Shift+F3)">Previous result</button>
+      <button id="command-block-match-next" type="button" aria-keyshortcuts="F3" disabled title="Next result (F3)">Next result</button>
       <button id="command-block-query-clear" type="button">Clear search</button>
     </form>
     <p id="command-block-search-status" role="status"></p>
