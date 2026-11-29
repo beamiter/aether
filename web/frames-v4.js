@@ -481,7 +481,10 @@ export function acceptChannelFrame(previous, encoded, expected, snapshotOnly = f
   const expectedVersion = expected.frameVersion ?? previous?.version;
   const limit = maxEncodedBytes + (supportsChannelImages(expectedVersion) ? maxEncodedImageBytes : 0);
   if (typeof encoded !== 'string' || encoded.length > limit) throw new Error('Channel frame byte limit');
-  const wireBytes = encodedUtf8Bytes(encoded);
+  // The scalar wire counter is needed only when the conservative UTF-16
+  // bound cannot prove the base frame budget. Parsed strings have no binary cells.
+  const upperBytes = encoded.length * 3;
+  const wireBytes = upperBytes <= maxEncodedBytes ? upperBytes : encodedUtf8Bytes(encoded);
   if (wireBytes > limit) throw new Error('Channel frame byte limit');
   return acceptChannelUpdate(previous,JSON.parse(encoded),expected,snapshotOnly,wireBytes);
 }

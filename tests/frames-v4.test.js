@@ -967,3 +967,34 @@ test('owned row copies repair bounded source cursor cells instead of whole uncha
  failed.g.drawImage=draw;failed.reset();paint(failed.surface,next,1,undefined,options);
  assert.equal(failed.glyphs(),32);assert.equal(failed.copies(),0,'failed copy cannot leave a usable cursor/base marker');
 });
+
+
+test('string Channel frames use safe upper bounds and retain exact large UTF8 and image scans',()=>{
+ function counted(run){
+  const search=String.prototype.search;let scanned=0;
+  String.prototype.search=function(...args){scanned+=String(this).length;return search.apply(this,args);};
+  try{return {frame:run(),scanned};}finally{String.prototype.search=search;}
+ }
+ for(const [raw,expected]of [[snapshot,owner],[imageSnapshot,imageOwner]]){
+  const encoded=JSON.stringify(raw),result=counted(()=>acceptChannelFrame(null,encoded,expected));
+  assert.ok(encoded.length*3<=8*1024*1024);
+  assert.equal(result.scanned,0,'small Unicode/image strings need no exact wire scan');
+  assert.deepEqual(result.frame,acceptChannelPayload(null,{frame:raw,frame_bytes:Buffer.byteLength(encoded)},expected));
+ }
+ const multibyte=JSON.stringify({...snapshot,padding:'é'.repeat(2_800_000)});
+ assert.ok(multibyte.length*3>8*1024*1024);assert.ok(Buffer.byteLength(multibyte)<8*1024*1024);
+ const exact=counted(()=>acceptChannelFrame(null,multibyte,owner));
+ assert.equal(exact.scanned,multibyte.length);assert.deepEqual(exact.frame,accept(null,snapshot));
+ const over=JSON.stringify({...snapshot,padding:'é'.repeat(4_194_304)});
+ assert.ok(over.length<8*1024*1024);assert.ok(Buffer.byteLength(over)>8*1024*1024);
+ const refused=counted(()=>assert.throws(()=>acceptChannelFrame(null,over,owner),/frame byte limit/));
+ assert.ok(refused.scanned>0,'multibyte overflow cannot be accepted from its unit count');
+ const largeImage={...image,width:512,height:1024,rgba:'A'.repeat(2796203)+'='};
+ const imageFrame={...imageSnapshot,images:[largeImage]},encodedImage=JSON.stringify(imageFrame);
+ assert.ok(encodedImage.length*3>8*1024*1024);
+ const raster=counted(()=>acceptChannelFrame(null,encodedImage,imageOwner));
+ assert.equal(raster.scanned,encodedImage.length,'large image JSON retains exact scanning');
+ assert.equal(raster.frame.images[imageId].bytes,2*1024*1024);
+ const history=counted(()=>acceptHistoryProjection(JSON.stringify(archive),archiveOwner));
+ assert.ok(history.scanned>0,'history admission keeps its existing scanner');
+});
