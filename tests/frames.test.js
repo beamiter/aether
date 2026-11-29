@@ -33,6 +33,31 @@ test('paint uses cell-local canvas operations, no terminal interpretation',()=>{
  assert.equal(canvas.width,1536);
 });
 
+test('bounded v3 grapheme extensions paint intact in snapshots and changed rows',()=>{
+ const raw=demo();
+ const row=raw.rows[0];
+ const glyphs=['e\u0301','\u2764\ufe0f','\u{1f469}\u200d\u{1f4bb}'];
+ row[0]={...row[0],text:'e',grapheme:glyphs[0],width:1};
+ row[1]={...row[1],text:'\u2764',grapheme:glyphs[1],width:2};
+ row[2]={...row[2],text:' ',width:0};
+ row[3]={...row[3],text:'\u{1f469}',grapheme:glyphs[2],width:2};
+ row[4]={...row[4],text:' ',width:0};
+ const full=acceptFull(null,raw);
+ assert.deepEqual(full.rows[0].slice(0,5).map(cell=>cell.text),
+  [glyphs[0],glyphs[1],' ',glyphs[2],' ']);
+ assert.deepEqual(paintCalls(full,1).glyphs.filter(([text])=>glyphs.includes(text)).map(([text])=>text),glyphs);
+ const cells=row.map((cell,index)=>index===0?{...cell,text:'x',grapheme:'x\u0301'}:cell);
+ const delta={kind:'delta',frame:{...raw,base_revision:full.revision,revision:full.revision+1,rows:[{index:0,cells}]}};
+ assert.equal(acceptUpdate(full,delta).rows[0][0].text,'x\u0301');
+ for(const invalid of [null,'e','x\u0301','e\x1b','e\ud800','e'+'\u0301'.repeat(32)]) {
+  const invalidCells=row.map((cell,index)=>index===0?{...cell,grapheme:invalid}:cell);
+  assert.throws(()=>acceptUpdate(full,{kind:'delta',frame:{...delta.frame,rows:[{index:0,cells:invalidCells}]}}),/cell grapheme/);
+ }
+ const orphan=row.map((cell,index)=>index===2?{...cell,grapheme:' \u0301'}:cell);
+ assert.throws(()=>acceptUpdate(full,{kind:'delta',frame:{...delta.frame,rows:[{index:0,cells:orphan}]}}),/cell grapheme/);
+ assert.equal(full.rows[0][0].text,glyphs[0]);
+});
+
 test('Rust-owned hidden cursor is not painted',()=>{let cursors=0;const g={setTransform(){},clearRect(){},scale(){},fillRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){},strokeRect(){cursors++}};const canvas={style:{},getContext:()=>g};paint(canvas,acceptFull(null,{...demo(),cursor_visible:false}));assert.equal(cursors,0);assert.throws(()=>acceptFull(null,{...demo(),cursor_visible:0}));});
 
 test('reject control and unpaired scalar cells; allow astral Unicode',()=>{for(const text of ['\u0085','\ud800','\udfff']){const f=demo();f.rows[0][0].text=text;assert.throws(()=>acceptFull(null,f));}const f=demo();f.rows[0][0].text='😀';assert.equal(acceptFull(null,f).rows[0][0].text,'😀');});

@@ -10,6 +10,9 @@ export const CELL_WIDTH = 12, CELL_HEIGHT = 24;
 // One Unicode scalar occupies at most two UTF-16 units.
 const singleScalar = text => typeof text === 'string' &&
   (text.length === 1 || (text.length === 2 && text.codePointAt(0) > 0xffff));
+const invalidText = /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u;
+const utf8 = new TextEncoder();
+const MAX_CELL_TEXT_BYTES = 64;
 const uint = x => Number.isInteger(x) && x >= 1 && x <= 0xffffffff;
 
 function validateStamp(previous, frame, expected) {
@@ -26,8 +29,18 @@ function validateRow(row, cols) {
   if (!Array.isArray(row) || row.length !== cols) throw new Error('row bounds');
   const cells = row.map(c => {
     if (!c || !Number.isInteger(c.width) || c.width<0 || c.width>2 || !Number.isInteger(c.style) ||
-        c.style<0 || c.style>31 || !singleScalar(c.text) || /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(c.text) ||
+        c.style<0 || c.style>31 || !singleScalar(c.text) || invalidText.test(c.text) ||
         !/^#[a-f0-9]{6}$/i.test(c.foreground) || !/^#[a-f0-9]{6}$/i.test(c.background)) throw new Error('cell');
+    let text = c.text;
+    if (c.grapheme !== undefined) {
+      const grapheme = c.grapheme;
+      if (c.width === 0 || typeof grapheme !== 'string' || grapheme.length <= text.length ||
+          grapheme.length > MAX_CELL_TEXT_BYTES || !grapheme.startsWith(text) ||
+          invalidText.test(grapheme) || utf8.encode(grapheme).length > MAX_CELL_TEXT_BYTES) {
+        throw new Error('cell grapheme');
+      }
+      text = grapheme;
+    }
     let style = c.style;
     if (c.rendition !== undefined) {
       const rendition = c.rendition;
@@ -35,7 +48,7 @@ function validateRow(row, cols) {
       if (rendition & 1) style |= CELL_CONCEALED;
       if (rendition & 2) style |= CELL_OVERLINE;
     }
-    return Object.freeze({text:c.text,foreground:c.foreground,background:c.background,width:c.width,style});
+    return Object.freeze({text,foreground:c.foreground,background:c.background,width:c.width,style});
   });
   for (let i=0;i<cells.length;i++) {
     if(cells[i].width===2 && (i+1===cells.length || cells[i+1].width!==0)) throw new Error('wide lead without continuation');

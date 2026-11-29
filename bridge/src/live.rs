@@ -2245,7 +2245,8 @@ os.write(1, b'\x1b[?9hREADY')
 expect(b'\x1b[M\x20\x23\x22\x1b[M\x22\x23\x22')
 os.write(1, b'\x1b[?1000;1006h\rNORMAL')
 expect(b'\x1b[<16;3;2M\x1b[<16;3;2m')
-os.write(1, b'\x1b[?1000l\rX10 AGAIN')
+# Reenable X10 after clearing normal mouse tracking.
+os.write(1, b'\x1b[?1000l\x1b[?9h\rX10 AGAIN')
 expect(b'\x1b[<1;3;2M')
 "#;
         let argv = ["/usr/bin/python3", "-c", child].map(OsString::from);
