@@ -294,7 +294,7 @@ fn encode_history_rows<'a, R: serde::Serialize>(
             }
             let cells = projection.cells(
                 row,
-                |column| page.cluster_text(index, column),
+                page.row_clusters(index),
                 |id| page.hyperlink_target(id),
                 page.underline_color_runs(index),
             )?;
@@ -992,12 +992,13 @@ impl<'a> Projection<'a> {
     fn cells(
         &mut self,
         row: &Row,
-        cluster: impl Fn(usize) -> Option<&'a str>,
+        mut clusters: impl Iterator<Item = (usize, &'a str)>,
         hyperlink: impl Fn(HyperlinkId) -> Option<&'a str>,
         mut underline_runs: &[UnderlineColorRun],
     ) -> Result<Vec<EncodedCell<'a>>, String> {
         let columns = row.cells.len();
         let mut cells = Vec::with_capacity(columns);
+        let mut next_cluster = clusters.next();
         for (column, cell) in row.cells.iter().enumerate() {
             // Columns are visited in order, so each color run only
             // needs to be found once per row.
@@ -1013,10 +1014,18 @@ impl<'a> Projection<'a> {
                 .map(|run| paint_rgb(run.color, true, self.colors));
             let flags = cell.flags;
             let width = cell_width(flags, column, columns);
+            // Sorted heads are visited once, including any ignored head on a
+            // continuation cell, which must retain its scalar blank on wire.
+            let cluster = next_cluster
+                .filter(|(at, _)| *at == column)
+                .map(|(_, text)| text);
+            if cluster.is_some() {
+                next_cluster = clusters.next();
+            }
             let text = if width == 0 {
                 EncodedText::Scalar(' ')
             } else {
-                cluster(column).map_or(EncodedText::Scalar(cell.character), EncodedText::Cluster)
+                cluster.map_or(EncodedText::Scalar(cell.character), EncodedText::Cluster)
             };
             self.text_bytes += text.len();
             if text.len() > wire::MAX_CLUSTER_BYTES || self.text_bytes > wire::MAX_TEXT_BYTES {
@@ -1107,7 +1116,7 @@ fn wire_row<'a>(
         wrapped: row.wrapped,
         cells: projection.cells(
             row,
-            |column| frame.cluster_text(index, column),
+            frame.row_clusters(index),
             |id| frame.hyperlink_target(id),
             frame.underline_color_runs(index),
         )?,
