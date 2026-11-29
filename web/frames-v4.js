@@ -11,7 +11,7 @@ export const CELL_CONCEALED = 256;
 export const CELL_OVERLINE = 128;
 const textChannelVersion = 4;
 const maxImages = 32;
-const maxImageBytes = 2 * 1024 * 1024;
+const maxImageBytes = 4 * 1024 * 1024;
 const maxImageDimension = 4096;
 const maxEncodedImageBytes = 4 * Math.ceil((maxImageBytes + 2 * maxImages) / 3);
 const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -513,13 +513,12 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
   const supportsImages = supportsChannelImages(stamp.version);
   const imageBase = update.kind === 'delta' ? previous : null;
   const {images: newImages, encodedBytes} = validatedImages(update.images,
-    supportsImages && stamp.screen === 'primary', imageBase, previous, incomingRasters.get(update));
+    supportsImages, imageBase, previous, incomingRasters.get(update));
   const cellData = incomingCells.get(update);
   if (wireBytes > maxEncodedBytes + encodedBytes - (cellData?.byteLength ?? 0)) throw new Error('Channel frame byte limit');
   const binary = cellData ? {data:cellData,offset:0} : undefined;
   const links = validatedHyperlinks(update.hyperlinks, previous), referenced = new Set();
 
-  const allowSlices = supportsImages && stamp.screen === 'primary';
   let cols, rows;
   if (update.kind === 'snapshot') {
     cols = update.cols;
@@ -527,7 +526,7 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
       throw new Error('Channel dimension limit');
     if (previous && previous.layout === stamp.layout && (cols !== previous.cols || update.rows.length !== previous.rows.length))
       throw new Error('Channel geometry requires new layout');
-    rows = update.rows.map(row => validateRow(row, cols, links, referenced, allowSlices, stamp.version,binary));
+    rows = update.rows.map(row => validateRow(row, cols, links, referenced, supportsImages, stamp.version,binary));
   } else {
     if (snapshotOnly || update.kind !== 'delta' || !previous ||
         update.base_revision !== previous.revision || stamp.layout !== previous.layout || stamp.screen !== previous.screen ||
@@ -551,7 +550,7 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
       const index = edit?.index;
       if (!Number.isInteger(index) || index < 0 || index >= rows.length || seen.has(index))
         throw new Error('invalid Channel row index');
-      rows[index] = validateRow(edit.row, cols, links, referenced, allowSlices, stamp.version,binary,baseRows[index]);
+      rows[index] = validateRow(edit.row, cols, links, referenced, supportsImages, stamp.version,binary,baseRows[index]);
       seen.add(index);
     }
   }

@@ -187,12 +187,14 @@ test('binary Channel rasters are bounded, isolated per pane, and retain image id
   const pixels = Buffer.from(rgba,'base64');
   const other = Uint8Array.of(10,20,30,255,40,50,60,255);
   const active = {frame,frame_bytes:Buffer.byteLength(JSON.stringify(frame)),image_bytes:pixels.length};
-  const preview = {...active,layout:7};
+  const alternate = {...frame,stamp:{...frame.stamp,screen:'alternate'}};
+  const preview = {...active,layout:7,frame:alternate,frame_bytes:Buffer.byteLength(JSON.stringify(alternate))};
   const metadata = {kind:'update',...active,preview};
   const packet = binaryChannelEvent(metadata,pixels,other);
   const event = decodeLocalChannelEvent(packet);
   const live = acceptChannelPayload(null,event,imageOwner);
   const peer = acceptChannelPayload(null,event.preview,imageOwner,true);
+  assert.equal(peer.screen,'alternate');
   assert.deepEqual([...channelRasterBytes(live.images[imageId])],[...pixels]);
   assert.deepEqual([...channelRasterBytes(peer.images[imageId])],[...other]);
   assert.ok(Object.isFrozen(live.images[imageId]));
@@ -505,7 +507,6 @@ test('resource generation, bounds, canonical RGBA and both resource byte budgets
   const check = (changes, error) => assert.throws(() => acceptImage(null,{...imageSnapshot,...changes}),error);
   check({stamp:{...imageSnapshot.stamp,resource_generation:'8'}},/foreign/);
   check({stamp:{...imageSnapshot.stamp,version:4}},/foreign/);
-  check({stamp:{...imageSnapshot.stamp,screen:'alternate'}},/count or version/);
   check({images:[{...image,columns:2}]},/out-of-bounds/);
   check({images:[{...image,rgba:'/wAA/wD/AP9='}]},/base64/);
   check({images:[{...image,width:4096,height:4096}]},/image byte limit/);
@@ -513,7 +514,7 @@ test('resource generation, bounds, canonical RGBA and both resource byte budgets
   check({images:[image,{...image,id:'4'}]},/unreferenced/);
   check({rows:[imageRow(first,2),imageRow(second,1)]},/out-of-bounds/);
   assert.throws(() => accept(null,{...snapshot,images:[image]}),/version/);
-  const large = {...image,width:512,height:1024,rows:1,rgba:'A'.repeat(2796203)+'='};
+  const large = {...image,width:1024,height:1024,rows:1,rgba:'A'.repeat(5592406)+'=='};
   const full = acceptImage(null,{...imageSnapshot,images:[large],rows:[first,imageRow(second,0)]});
   const small = {...image,id:'4'};
   assert.throws(() => acceptImage(full,{...imageDelta,images:[small],

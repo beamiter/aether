@@ -254,8 +254,18 @@ impl LiveBridge {
         pixels: Option<ViewportPixels>,
     ) -> Result<u32, String> {
         let pixels = pixels.map(ViewportPixels::native);
-        self.open_session(|epoch| {
-            Session::spawn_family_with_window_pixels(rows, cols, epoch, integrated, pixels)
+        let env = self
+            .inline_graphics
+            .then_some([("TERM_PROGRAM", "aether-kitty")]);
+        self.open_session(move |epoch| {
+            Session::spawn_family_with_environment(
+                rows,
+                cols,
+                epoch,
+                integrated,
+                pixels,
+                env.as_slice().as_flattened(),
+            )
         })
     }
 
