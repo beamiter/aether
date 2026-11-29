@@ -427,14 +427,23 @@ impl LocalStream {
         bridge: &mut LiveBridge,
         preview: Option<Preview>,
     ) -> Result<(Option<Duration>, Option<Delivery>), String> {
-        let publication = bridge.poll_encoded_channel_frame_with_retry(
+        let scheduled = bridge.poll_encoded_channel_frame_scheduled(
             self.owner.epoch,
             self.sequence == 0,
             self.format,
             self.frame_delivery.binary(),
         )?;
+        let publication = scheduled.publication;
         let frame = publication.frame;
-        let retry = io_retry_delay(bridge, publication.retry);
+        let retry = if publication.retry && scheduled.timed_publication_retry {
+            Some(if bridge.needs_immediate_read_retry() {
+                Duration::ZERO
+            } else {
+                TICK
+            })
+        } else {
+            io_retry_delay(bridge, publication.retry)
+        };
         // An initial publication can be deferred under encoder pressure. Do
         // not let a status-only update consume the sequence for the full base.
         if self.sequence == 0 && frame.is_none() {

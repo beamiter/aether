@@ -372,6 +372,8 @@ impl Host {
                     let delay = activity.retry.then(|| {
                         if bridge.needs_immediate_read_retry() {
                             Duration::ZERO
+                        } else if let Some(deadline) = bridge.raw_input_deadline() {
+                            deadline.saturating_duration_since(Instant::now())
                         } else {
                             IO_RETRY
                         }

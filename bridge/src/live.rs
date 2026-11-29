@@ -123,6 +123,12 @@ pub struct ChannelPoll {
     pub retry: bool,
 }
 
+/// Scheduling detail for desktop callers; does not change the public retry ABI.
+pub struct ScheduledChannelPoll {
+    pub publication: ChannelPoll,
+    pub timed_publication_retry: bool,
+}
+
 /// Retained paint for a single acknowledged observer binding.
 pub struct ObserverFrame {
     session: String,
@@ -684,6 +690,16 @@ impl LiveBridge {
             .is_some_and(Session::needs_immediate_read_retry)
     }
 
+    /// A caller-owned raw suffix can wait for its actual timeout rather than
+    /// polling. Publication holds retain their short cadence; the scheduled
+    /// Channel result reports encoding/resource contention separately.
+    pub fn raw_input_deadline(&self) -> Option<Instant> {
+        let session = self.session.as_ref()?;
+        let deadline = session.raw_input_deadline()?;
+        (!self.resize_held(Instant::now()) && !session.terminal().publication_held())
+            .then_some(deadline)
+    }
+
     pub(crate) fn needs_write_retry(&self) -> bool {
         self.session
             .as_ref()
@@ -899,6 +915,28 @@ impl LiveBridge {
             .map(|result| result.frame)
     }
 
+    /// Keep explicit encoding/resource contention timed even while the caller
+    /// owns an unfinished raw input suffix. The legacy retry result is unchanged.
+    pub fn poll_encoded_channel_frame_scheduled(
+        &mut self,
+        epoch: u32,
+        snapshot: bool,
+        format: impl Into<LiveFrameFormat>,
+        binary: BinaryChannelParts,
+    ) -> Result<ScheduledChannelPoll, String> {
+        let version = format
+            .into()
+            .channel_version()
+            .ok_or("terminal Channel version required")?;
+        self.poll_channel_with_version_scheduled(
+            epoch,
+            snapshot,
+            version,
+            binary,
+            crate::semantic_v4::FrameScratch::acquire(),
+        )
+    }
+
     /// Return whether another pass is needed without a PTY or input wake.
     pub fn poll_encoded_channel_frame_with_retry(
         &mut self,
@@ -959,25 +997,46 @@ impl LiveBridge {
         binary: BinaryChannelParts,
         scratch: Option<crate::semantic_v4::FrameScratch>,
     ) -> Result<ChannelPoll, String> {
+        self.poll_channel_with_version_scheduled(epoch, snapshot, version, binary, scratch)
+            .map(|result| result.publication)
+    }
+
+    fn poll_channel_with_version_scheduled(
+        &mut self,
+        epoch: u32,
+        snapshot: bool,
+        version: u8,
+        binary: BinaryChannelParts,
+        scratch: Option<crate::semantic_v4::FrameScratch>,
+    ) -> Result<ScheduledChannelPoll, String> {
         let Some(scratch) = scratch else {
             self.check(epoch)?;
             // Encoding is deferrable. Keep advancing the owner, including
             // its last completed synchronized paint boundary, and leave the
             // existing delivery/ack state alone.
             self.pump_unpublished()?;
-            return Ok(ChannelPoll {
-                frame: None,
-                retry: true,
+            return Ok(ScheduledChannelPoll {
+                publication: ChannelPoll {
+                    frame: None,
+                    retry: true,
+                },
+                timed_publication_retry: true,
             });
         };
         let (frame, retry) = self.poll_frame_with_retry(epoch, snapshot)?;
         let Some(frame) = frame else {
-            return Ok(ChannelPoll { frame: None, retry });
+            return Ok(ScheduledChannelPoll {
+                publication: ChannelPoll { frame: None, retry },
+                timed_publication_retry: false,
+            });
         };
         let Some(frame) = self.reserve_publication(frame) else {
-            return Ok(ChannelPoll {
-                frame: None,
-                retry: true,
+            return Ok(ScheduledChannelPoll {
+                publication: ChannelPoll {
+                    frame: None,
+                    retry: true,
+                },
+                timed_publication_retry: true,
             });
         };
         let previous = if snapshot {
@@ -987,9 +1046,12 @@ impl LiveBridge {
         };
         let update = scratch.encode_frame(previous, &frame, &self.id, version, binary)?;
         self.publish(frame);
-        Ok(ChannelPoll {
-            frame: Some(update),
-            retry,
+        Ok(ScheduledChannelPoll {
+            publication: ChannelPoll {
+                frame: Some(update),
+                retry,
+            },
+            timed_publication_retry: false,
         })
     }
     /// Explicit full-snapshot recovery after lost delivery/ACK. Never changes PTY or input.
@@ -1860,15 +1922,17 @@ mod tests {
         let owner = bridge.attachment(epoch).unwrap();
         let timeout = Instant::now() + Duration::from_secs(3);
         loop {
-            let publication = bridge
-                .poll_channel_with_scratch(
+            let scheduled = bridge
+                .poll_channel_with_version_scheduled(
                     epoch,
                     true,
-                    SnapshotFormat::Channel,
+                    SnapshotFormat::Channel.channel_version().unwrap(),
                     BinaryChannelParts::default(),
                     None,
                 )
                 .unwrap();
+            assert!(scheduled.timed_publication_retry);
+            let publication = scheduled.publication;
             assert!(publication.frame.is_none() && publication.retry);
             assert!(!bridge.has_unacknowledged_frame());
             if bridge.session.as_ref().unwrap().is_drained() {
@@ -1926,10 +1990,16 @@ mod tests {
         assert_eq!(bridge.attachment(epoch).unwrap(), owner);
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            assert!(bridge
-                .poll_channel_frame(epoch, true, SnapshotFormat::Channel)
-                .unwrap()
-                .is_none());
+            let scheduled = bridge
+                .poll_encoded_channel_frame_scheduled(
+                    epoch,
+                    true,
+                    SnapshotFormat::Channel,
+                    BinaryChannelParts::default(),
+                )
+                .unwrap();
+            assert!(scheduled.publication.frame.is_none());
+            assert!(scheduled.publication.retry && scheduled.timed_publication_retry);
             assert!(!bridge.has_unacknowledged_frame());
             if bridge.status(epoch).unwrap().drained {
                 break;

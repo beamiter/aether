@@ -32,6 +32,8 @@ fn io_retry_delay(bridge: &LiveBridge, retry: bool) -> Option<Duration> {
     retry.then(|| {
         if bridge.needs_immediate_read_retry() {
             Duration::ZERO
+        } else if let Some(deadline) = bridge.raw_input_deadline() {
+            deadline.saturating_duration_since(std::time::Instant::now())
         } else {
             TICK
         }
@@ -580,21 +582,16 @@ impl LocalSessions {
         if owned.bridge.pump_detached_retry().unwrap_or(false) {
             owned.output_ready.store(true, Ordering::Relaxed);
         }
-        // Retain round-robin turns, but only spin immediately for queued
-        // readable events. Publication holds and blocked writes stay timed.
-        if self
-            .registry
-            .next_inactive(self.pump_after.as_deref(), |owned| {
-                eligible(owned) && owned.bridge.needs_immediate_read_retry()
+        // Keep the round-robin cursor, while each ready pane contributes its
+        // actual drain/write deadline to the worker's next wake.
+        self.registry
+            .sessions
+            .iter()
+            .filter(|(id, owned)| {
+                self.registry.reader.as_deref() != Some(id.as_str()) && eligible(owned)
             })
-            .is_some()
-        {
-            Some(Duration::ZERO)
-        } else {
-            self.registry
-                .next_inactive(self.pump_after.as_deref(), eligible)
-                .map(|_| TICK)
-        }
+            .filter_map(|(_, owned)| io_retry_delay(&owned.bridge, true))
+            .min()
     }
 
     fn retire_stale_stream(&mut self, current: &Attachment) {
