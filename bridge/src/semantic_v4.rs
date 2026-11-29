@@ -11,7 +11,7 @@ use jterm_engine::{
     history_reflow::HistoryAnchor,
     retained_bytes::{RetainedBytes, RetainedBytesBudget},
     terminal::{HistoryPage, InlineImage},
-    HyperlinkId, UnderlineStyle,
+    HyperlinkId, UnderlineStyle, WrapMargin,
 };
 use jterm_protocol::{
     engine_projection::{paint_rgb, same_cell_colors},
@@ -140,7 +140,11 @@ fn encode_update(
     projected: ProjectedUpdate<'_>,
     cells: Vec<u8>,
 ) -> Result<(wire::Counter, EncodedChannelFrame), String> {
-    let ProjectedUpdate { update, rasters } = projected;
+    let ProjectedUpdate {
+        update,
+        rasters,
+        wrap_margins,
+    } = projected;
     let revision = update.revision();
     let frame_budget = wire::MAX_ENCODED_FRAME_BYTES
         .checked_sub(cells.len())
@@ -150,7 +154,7 @@ fn encode_update(
             images
         }
     };
-    if rasters.is_empty() {
+    if rasters.is_empty() && wrap_margins.is_empty() {
         return Ok((
             revision,
             EncodedChannelFrame {
@@ -161,15 +165,30 @@ fn encode_update(
         ));
     }
     #[derive(serde::Serialize)]
-    struct BinaryMetadata<'a, R> {
+    struct FrameMetadata<'a, R> {
         #[serde(flatten)]
         update: &'a wire::UpdateRows<R>,
-        images: Vec<&'a RasterMetadata>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<&'a RasterMetadata>>,
+        #[serde(skip_serializing_if = "<[WrapMarginEntry]>::is_empty")]
+        wrap_margins: &'a [WrapMarginEntry],
     }
-    let metadata = BinaryMetadata {
+    let metadata = FrameMetadata {
         update: &update,
-        images: rasters.iter().map(|image| &image.metadata).collect(),
+        images: (!rasters.is_empty())
+            .then(|| rasters.iter().map(|image| &image.metadata).collect()),
+        wrap_margins: &wrap_margins,
     };
+    if rasters.is_empty() {
+        return Ok((
+            revision,
+            EncodedChannelFrame {
+                json: encode_json(&metadata, images, frame_budget)?,
+                cells,
+                rgba: Vec::new(),
+            },
+        ));
+    }
     let json = encode_bounded_json(&metadata, frame_budget)?;
     let bytes = rasters.iter().map(|image| image.rgba.len()).sum::<usize>();
     // Reserve space for the frame metadata and Channel envelope so delivery
@@ -418,9 +437,12 @@ fn encode_history_rows<'a, R: serde::Serialize>(
     encode_json(&view, &view.images, wire::MAX_ENCODED_FRAME_BYTES)
 }
 
+type WrapMarginEntry = (u16, &'static str);
+
 struct ProjectedUpdate<'a> {
     update: wire::UpdateRows<EncodedRow<'a>>,
     rasters: Vec<ProjectedRaster<'a>>,
+    wrap_margins: Vec<WrapMarginEntry>,
 }
 
 fn project_update<'a>(
@@ -462,6 +484,19 @@ fn project_update<'a>(
         ..Projection::default()
     };
     let dense = version == DENSE_FRAME_VERSION;
+    // These proofs belong to the current frame, even when a row's paint is
+    // retained from the base. Every v9 update carries all of its known margins.
+    let mut wrap_margins = Vec::new();
+    if dense {
+        for index in 0..frame.rows().len() {
+            let kind = match frame.wrap_margin(index) {
+                WrapMargin::Unknown => continue,
+                WrapMargin::WrittenSpace => "written_space",
+                WrapMargin::SyntheticGap => "synthetic_gap",
+            };
+            wrap_margins.push((index as u16, kind));
+        }
+    }
     let cell_spans = dense && binary.cells && binary.cell_spans;
     let mut full_delta_base = None;
     if let Some((base, changed)) = previous
@@ -542,6 +577,7 @@ fn project_update<'a>(
                     images,
                 },
                 rasters,
+                wrap_margins,
             });
         }
         full_delta_base = cell_spans.then_some(base);
@@ -603,7 +639,11 @@ fn project_update<'a>(
             images,
         }
     };
-    Ok(ProjectedUpdate { update, rasters })
+    Ok(ProjectedUpdate {
+        update,
+        rasters,
+        wrap_margins,
+    })
 }
 
 fn full_delta_spans(
@@ -1385,6 +1425,38 @@ mod tests {
 
     std::thread_local! {
         pub(super) static LEGACY_DENSE_SPAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn dense_snapshots_and_cursor_deltas_carry_wrap_margin_proof() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let mut terminal = jterm_engine::terminal::Terminal::new(4, 6).unwrap();
+        terminal
+            .feed("abcde界Z\x1b[3;1Habcde 界Z".as_bytes())
+            .unwrap();
+        let frame = terminal.frame().unwrap();
+        let expected = serde_json::json!([[0, "synthetic_gap"], [2, "written_space"]]);
+        let (_, snapshot) = scratch
+            .encode(None, &frame, "wrap", DENSE_FRAME_VERSION)
+            .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(snapshot["wrap_margins"], expected);
+
+        terminal.feed(b"\x1b[4;5H").unwrap();
+        let later = terminal.frame().unwrap();
+        let (_, delta) = scratch
+            .encode(Some(&frame), &later, "wrap", DENSE_FRAME_VERSION)
+            .unwrap();
+        let delta: serde_json::Value = serde_json::from_str(&delta).unwrap();
+        assert_eq!(delta["rows"], serde_json::json!([]));
+        assert_eq!(delta["wrap_margins"], expected);
+
+        let (_, legacy) = scratch
+            .encode(None, &later, "wrap", wire::RENDITION_VERSION)
+            .unwrap();
+        let legacy: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+        assert!(legacy.get("wrap_margins").is_none());
     }
 
     #[test]

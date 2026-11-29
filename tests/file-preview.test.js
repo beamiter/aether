@@ -132,6 +132,20 @@ test('a clipped wrap or ambiguous wide margin does not authorize an overlapping 
  right.wrapped=true;
  assert.equal(selectedPathAtCell({...visible,rows:[right]},0,0,paths),null,'missing next row');
 });
+test('proven wrap margin spaces and gaps select their distinct exact authorized files',()=>{
+ const left=frame('      "Read ').rows[0];
+ const right=[{text:'界',width:2},{text:' ',width:0},...frame('.md":3:2  ').rows[0]];
+ left.wrapped=true;
+ const visible={version:9,cols:12,rows:[left,right]};
+ const written='Read 界.md',gap='Read界.md',paths=[gap,written,'界.md'];
+ for(const [proof,path] of [['written_space',written],['synthetic_gap',gap]]){
+  const frame={...visible,wrap_margins:[proof]};
+  for(const [row,col] of [[0,7],[1,0],[1,1],[1,8]]){
+   assert.deepEqual(selectedReferenceAtCell(frame,row,col,paths),{path,line:3,column:2},proof);
+  }
+  assert.equal(selectedPathAtCell(frame,0,11,paths),proof==='written_space'?written:null);
+ }
+});
 test('complete angle-delimited Markdown destinations select exact authorized local paths',()=>{
  for(const path of ['docs/Read Me.md','docs/中文 手册.md','docs/Read (draft).md']){
   const text=`[Read](<./${path}>)`;

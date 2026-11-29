@@ -248,6 +248,26 @@ function resolveImages(rows, cols, newImages, base, clipImages = false) {
   return Object.freeze(images);
 }
 
+function validateWrapMargins(margins, rows, version) {
+  if (margins === undefined) return undefined;
+  if (version !== CHANNEL_DENSE_VERSION || !Array.isArray(margins) || margins.length > rows.length)
+    throw new Error('invalid Channel wrap margins');
+  const proofs = [];
+  let last = -1;
+  for (const entry of margins) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw new Error('invalid Channel wrap margin');
+    const [index,proof] = entry;
+    if (!Number.isInteger(index) || index <= last || index >= rows.length ||
+        (proof !== 'written_space' && proof !== 'synthetic_gap')) throw new Error('invalid Channel wrap margin');
+    const row = rows[index], edge = rowCell(row,row.length-1);
+    if (!row.wrapped || edge.width !== 1 || edge.text !== ' ')
+      throw new Error('invalid Channel wrap margin cell');
+    proofs[index] = proof;
+    last = index;
+  }
+  return Object.freeze(proofs);
+}
+
 function validStyle(cell, links, extended) {
   return cell && Number.isInteger(cell.style) && cell.style >= 0 &&
     (extended ? cell.style <= 255 : cell.style <= 123 && (cell.style & 4) === 0) &&
@@ -639,9 +659,11 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
       !['block','underline','beam'].includes(cursor_shape) || typeof cursor_visible !== 'boolean' || typeof pending_wrap !== 'boolean')
     throw new Error('invalid Channel cursor');
   const images = resolveImages(rows, cols, newImages, imageBase);
+  const wrap_margins = validateWrapMargins(update.wrap_margins, rows, stamp.version);
   const frame = Object.freeze({version: stamp.version, session: stamp.session, epoch: expected.epoch,
     revision: stamp.revision, layout: stamp.layout, screen: stamp.screen, cols, rows: retainedRowView ?? channelRowView(rows),
-    hyperlinks:Object.freeze(hyperlinks), images, cursor_row, cursor_col, cursor_shape, cursor_visible, pending_wrap, cursor_color});
+    hyperlinks:Object.freeze(hyperlinks), images, cursor_row, cursor_col, cursor_shape, cursor_visible, pending_wrap, cursor_color,
+    ...(wrap_margins && {wrap_margins})});
   if (moves.length === 1) {
     const {from,to,count} = moves[0];
     frameMoves.set(frame,Object.freeze({base:update.base_revision,from,to,count}));

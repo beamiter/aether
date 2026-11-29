@@ -6,8 +6,8 @@ default-run = "tauri-terminal-frame-bridge"
 
 [dependencies]
 base64 = "0.22"
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "728b291ed9659cb50eb12a409ad6349794c198bd" }
-jterm_protocol = { git = "https://github.com/beamiter/jterm_core", rev = "728b291ed9659cb50eb12a409ad6349794c198bd", features = ["engine-projection"] }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "19445ccc5318eb6e44aba5c1e89de915e2fe8acb" }
+jterm_protocol = { git = "https://github.com/beamiter/jterm_core", rev = "19445ccc5318eb6e44aba5c1e89de915e2fe8acb", features = ["engine-projection"] }
 getrandom = "0.4"
 libc = "0.2"
 png = "0.18.1"

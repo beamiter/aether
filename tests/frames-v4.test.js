@@ -56,6 +56,27 @@ test('links resolve within the current resource generation and are reclaimed aft
   assert.equal(base.hyperlinks[hyperlink_id],hyperlinks[0].target);
 });
 
+test('v9 wrap margin evidence is validated and bound to the current frame, including retained rows', () => {
+  const rows = [{wrapped:true,cells:[{...cell,text:'x'},cell]},
+    {wrapped:false,cells:[{...cell,text:'界',width:2},{...cell,width:0}]}];
+  const version = SSH_DENSE_FRAME_VERSION;
+  const initial = {...snapshot,stamp:{...stamp,version},rows,hyperlinks:[],wrap_margins:[[0,'written_space']]};
+  const first = accept(null,initial);
+  assert.deepEqual(first.wrap_margins,['written_space']);
+  assert.ok(Object.isFrozen(first.wrap_margins));
+  const noPaint = {...delta,stamp:{...delta.stamp,version},rows:[],hyperlinks:[],wrap_margins:[[0,'synthetic_gap']]};
+  const next = accept(first,noPaint);
+  assert.equal(next.rows,first.rows);
+  assert.deepEqual(next.wrap_margins,['synthetic_gap']);
+  assert.equal(accept(first,{...noPaint,wrap_margins:undefined}).wrap_margins,undefined);
+  for (const wrap_margins of [[[0,'unknown']],[[0,'synthetic_gap'],[0,'written_space']],[[1,'written_space']],[[2,'synthetic_gap']]]) {
+    assert.throws(() => accept(null,{...initial,wrap_margins}),/wrap margin/);
+  }
+  const filled = [{...rows[0],cells:[rows[0].cells[0],{...cell,text:'z'}]},rows[1]];
+  assert.throws(() => accept(null,{...initial,rows:filled}),/wrap margin cell/);
+  assert.throws(() => accept(null,{...initial,stamp:{...stamp,version:CHANNEL_FRAME_VERSION}}),/wrap margins/);
+});
+
 test('dense rows preserve decorated wide glyphs and validate every cell boundary', () => {
   const bytes = Buffer.from([1,2,3,4,5,6,4,2,3, 10,11,12,4,5,6,0,0,1]);
   const row = {wrapped:true,columns:2,cell_bytes:bytes.toString('base64'),text:'🙂\u0301 ',

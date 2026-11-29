@@ -107,13 +107,19 @@ function referenceTextAtCell(frame,row,column){
  let text='',at=-1;
  for(let index=first;index<=last;index++){
   const cells=rows[index];
+  let end=cells.length;
   if(index<last){
-   const edge=rowCell(cells,cells.length-1);
-   // The visible frame cannot distinguish an actual space at this edge
-   // from the synthetic gap left when a wide glyph had to wrap early.
-   if(edge.width===1&&edge.text===' '&&rowCell(rows[index+1],0).width===2)return null;
+   const margin=frame.wrap_margins?.[index];
+   if(margin==='synthetic_gap'){
+    end--;
+    if(index===row&&column===end)return null;
+   }else if(margin!=='written_space'){
+    const edge=rowCell(cells,end-1);
+    // Without provenance, a rendered blank can be a printed space or a gap.
+    if(edge.width===1&&edge.text===' '&&rowCell(rows[index+1],0).width===2)return null;
+   }
   }
-  for(let col=0;col<cells.length;col++){
+  for(let col=0;col<end;col++){
    const cell=rowCell(cells,col);
    if(index===row&&col===column)at=cell.width===0?Math.max(0,text.length-1):text.length;
    if(cell.width!==0)text+=cell.text;
