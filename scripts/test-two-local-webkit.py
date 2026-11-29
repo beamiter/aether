@@ -4196,7 +4196,13 @@ def open_three_pane_fixture_shell(driver, number, backend, state):
                 if (!rect) return false;
                 const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
                 const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
-                return left < right && top < bottom && button.contains(document.elementFromPoint(
+                if (!(left < right && top < bottom)) {
+                    // Pending focus restoration can move the document after
+                    // the initial scroll. Reposition before the next hit test.
+                    button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+                    return false;
+                }
+                return button.contains(document.elementFromPoint(
                     Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)));
             """, [selector])
 

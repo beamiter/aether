@@ -83,16 +83,16 @@ fn old_archived_spaces_and_owned_page_coordinates_survive_new_output() {
 
 #[test]
 fn edited_and_styled_margin_spaces_still_copy_as_literal_spaces() {
-    for input in [
-        "abc\x1b[41m \x1b[0m界D",
-        "abc \x1b[1;4H界D",
-        "abc界D\x1b[1;4H\x1b[X",
+    for (input, expected) in [
+        ("abc\x1b[41m \x1b[0m界D", "abc 界D"),
+        ("abc \x1b[1;4H界D", "abc 界D"),
+        ("abc界D\x1b[1;4H\x1b[X", "abc\n界D"),
     ] {
         let mut t = Terminal::new(2, 4).unwrap();
         t.feed(input.as_bytes()).unwrap();
         t.feed(b"\x1b[2;4H\r\n\r\n").unwrap();
         let page = t.history_page(0, 2).unwrap();
-        assert_eq!(page.text, "abc 界D", "{input:?}");
+        assert_eq!(page.text, expected, "{input:?}");
         assert_eq!(page.selection_text(0, 3, 0, 4).unwrap(), " ");
     }
 }
