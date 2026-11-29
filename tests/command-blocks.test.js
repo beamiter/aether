@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
+import {capturedFileReferences,validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
 
 const owner={session:'a'.repeat(32),epoch:3,generation:2};
 const block={
@@ -9,6 +9,23 @@ const block={
   output:{kind:'text',text:'文\n'},
 };
 const snapshot={owner,enabled:true,blocks:[block],bookmarked:[]};
+
+test('only current captured literal command output exposes bounded file spans',()=>{
+  const output={kind:'text',text:'[x](<Read Me.md>)\n"文 档.md":3:2\nRead Me.md\n'};
+  const source={byte_start:'64',byte_end:'190',start_event:'8',end_event:'9',
+    start_size:[80,24],end_size:[80,24],resized:false,stream_id:'1'.repeat(32),execution_id:'2'.repeat(64)};
+  const admitted={...block,output,output_source:source};
+  const spans=capturedFileReferences(admitted,false);
+  assert.deepEqual(spans.map(({start,end})=>output.text.slice(start,end)),['Read Me.md','文 档.md']);
+  assert.deepEqual(capturedFileReferences(admitted,true),[]);
+  for(const change of [
+    {output_source:undefined},{output_source:{...source,stream_id:undefined,execution_id:undefined}},
+    {output_source:{...source,byte_end:'65'}},{output_source:{...source,resized:true}},
+    {output_annotations:{spans:[],links:[]}},
+    {output:{...output,text:output.text+'\t'}},{output:{...output,text:output.text+'\ufffd'}},
+    {output:{kind:'screen_operation'}},{provenance:'journal_recovered'},
+  ])assert.deepEqual(capturedFileReferences({...admitted,...change},false),[]);
+});
 
 test('command block records require exact attachment identity and bounded ordered observations',()=>{
   assert.doesNotThrow(()=>validateCommandBlockSnapshot(snapshot,owner));

@@ -1,11 +1,11 @@
-import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell} from './file-preview.js';
+import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell,selectedReferenceAtCompletedText} from './file-preview.js';
 import {nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 // Directory selection grants a local snapshot. Terminal output only suggests what to preview.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
  getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false,historySurfaces=[]}={}){
- let paths=[],origin=null,selectionError=false,location=null,snapshot=null,opening=false;
+ let paths=[],origin=null,completedOrigin=null,selectionError=false,location=null,snapshot=null,opening=false;
  let pressed=null,released=null;
  let escapeFocus=null;
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
@@ -147,7 +147,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const single=document.querySelector('#preview-single');
  function populate(selected){
   pressed=released=null;
-  origin=null;location=null;choices.replaceChildren();
+  origin=completedOrigin=null;location=null;choices.replaceChildren();
   for(const path of selected){const option=document.createElement('option');option.value=path;option.textContent=path;choices.append(option);}
   choices.disabled=!selected.length;showButton.disabled=!selected.length;
  }
@@ -163,22 +163,32 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   populate(selected);
   if(!selectionError)notice.textContent=selected.length?'One explicit local file selected. Use Preview selected file. Terminal matching requires a bounded folder snapshot.':'No single file selected.';
  });
- choices.addEventListener('change',()=>{origin=null;location=null;preview.dismiss();});
- async function show(){if(origin!==null&&origin!==getOwner()){preview.dismiss();notice.textContent='Terminal session changed. Select a local file explicitly again.';return;}notice.textContent='';await preview.show(choices.value);}
+ choices.addEventListener('change',()=>{origin=completedOrigin=null;location=null;preview.dismiss();});
+ async function show(){
+  if(origin!==null&&(origin!==getOwner()||completedOrigin&&!completedOrigin.current())){
+   preview.dismiss();
+   notice.textContent=completedOrigin?'Command output changed. Select a local file explicitly again.':'Terminal session changed. Select a local file explicitly again.';
+   return;
+  }
+  notice.textContent='';await preview.show(choices.value);
+ }
  showButton.addEventListener('click',show);
  confirm.addEventListener('click',()=>{if(!confirmation.hidden)return show();});
+ function returnToSource(referenceSource){
+  return referenceSource?referenceSource.current()&&referenceSource.focus():restoreTerminalFocus();
+ }
  function closeFromPanel(fromEscape=false){
   if(panel.hidden)return;
   preview.dismiss();notice.textContent='Preview closed. No terminal input sent.';
   // Escape stays away from the terminal so held-key repeat cannot send PTY
   // input. Explicit Close may restore only the same terminal session.
-  if(!fromEscape&&origin!==null&&origin===getOwner()&&restoreTerminalFocus())return;
+  if(!fromEscape&&origin!==null&&origin===getOwner()&&returnToSource(completedOrigin))return;
   showButton.focus({preventScroll:true});
  }
  document.querySelector('#preview-close').addEventListener('click',()=>closeFromPanel());
  edit.addEventListener('click',async()=>{
-  const source=snapshot, owner=origin, position=location;
-  const valid=()=>source===snapshot&&(owner===null||(owner===getOwner()&&isLocalTerminal()));
+  const source=snapshot, owner=origin, position=location, completed=completedOrigin;
+  const valid=()=>source===snapshot&&(owner===null||(owner===getOwner()&&isLocalTerminal()&&(!completed||completed.current())));
   if(!source||!openInVim||opening||!valid())return;
   opening=true;editControl();
   try{
@@ -205,7 +215,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(event.key!=='Escape'||event.ctrlKey)return;
   event.preventDefault();event.stopPropagation();closeFromPanel(true);
   if(event.isTrusted&&origin!==null&&origin===getOwner()){
-   escapeFocus={owner:origin,target:document.activeElement};
+   escapeFocus={owner:origin,target:document.activeElement,source:completedOrigin};
   }
  });
  // Keep Escape repeats off the PTY, then return focus on the physical release.
@@ -219,11 +229,11 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  },true);
  document.addEventListener?.('keyup',event=>{
   if(!escapeFocus||!event.isTrusted||event.key!=='Escape')return;
-  const {owner,target}=escapeFocus;
+  const {owner,target,source}=escapeFocus;
   cancelEscapeFocus();
   if(event.defaultPrevented||document.activeElement!==target||getOwner()!==owner)return;
   event.stopPropagation();
-  restoreTerminalFocus();
+  returnToSource(source);
  },true);
  document.addEventListener?.('pointerdown',cancelEscapeFocus,true);
  document.addEventListener?.('focusin',event=>{
@@ -232,7 +242,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  document.defaultView?.addEventListener('blur',cancelEscapeFocus);
  document.querySelector('#preview-clear').addEventListener('click',()=>{
   pressed=released=null;
-  preview.clear();paths=[];origin=null;picker.value='';single.value='';choices.replaceChildren();choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
+  preview.clear();paths=[];origin=completedOrigin=null;picker.value='';single.value='';choices.replaceChildren();choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
  });
  function terminalPoint(event){
   const epoch=getEpoch(),owner=getOwner();
@@ -261,6 +271,17 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  function samePoint(before,after){
   return before&&after&&before.owner===after.owner&&before.frame===after.frame&&before.row===after.row&&before.col===after.col;
  }
+ function offer(reference,owner,completed=null){
+  const path=reference?.path;
+  if(!path||!paths.includes(path))return false;
+  preview.dismiss();origin=owner;completedOrigin=completed;location=reference;choices.value=path;
+  // Output cannot assert local/remote identity. Require an explicit local
+  // confirmation before reading a same-named selected file.
+  panel.hidden=false;title.textContent=path;body.textContent='';
+  notice.textContent='Terminal reference selected. Verify it refers to this local folder, not a remote host. Use Preview selected file to confirm the local file; no bytes have been read.';
+  confirmation.hidden=false;confirm.focus();
+  return true;
+ }
  // Record the painted cell before selection capture can freeze the screen.
  // The existing click capture handlers suppress drags and PTY mouse reports.
  for(const surface of [terminalCanvas,...histories.keys()]){
@@ -285,16 +306,14 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    // Include unsupported names when detecting ambiguity, but never offer
    // them as preview candidates. Single-file mode has no terminal authority.
    const matcher=target.history?selectedReferenceAtHistoryCell:selectedReferenceAtCell;
-   const reference=matcher(target.frame,target.row,target.col,preview.authorizedPaths()),path=reference?.path;
-   if(!path||!paths.includes(path))return;
-   event.preventDefault();preview.dismiss();origin=target.owner;location=reference;choices.value=path;
-   // Output cannot assert local/remote identity. Require an explicit local
-   // confirmation before reading a same-named selected file.
-   panel.hidden=false;title.textContent=path;body.textContent='';
-   notice.textContent='Terminal reference selected. Verify it refers to this local folder, not a remote host. Use Preview selected file to confirm the local file; no bytes have been read.';
-   confirmation.hidden=false;confirm.focus();
+   const reference=matcher(target.frame,target.row,target.col,preview.authorizedPaths());
+   if(offer(reference,target.owner))event.preventDefault();
   });
  }
- return preview;
+ return {...preview,offerCompletedReference(text,at,source){
+  const owner=getOwner();
+  if(owner===null||getEpoch()===null||!paths.length||!isLocalTerminal()||!source.current())return false;
+  return offer(selectedReferenceAtCompletedText(text,at,preview.authorizedPaths()),owner,source);
+ }};
 }
 

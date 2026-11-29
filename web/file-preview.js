@@ -159,7 +159,26 @@ export function selectedReferenceAtHistoryCell(page,row,column,paths){
  return at>=0&&at<end-start?selectedReferenceAtText(page.text.slice(start,end),at,paths):null;
 }
 
-function selectedReferenceAtText(text,at,paths){
+// Completed cards expose literal spans of their captured text. Keep the
+// delimiters outside the clickable text and never bridge a captured newline.
+export function completedReferenceRanges(text){
+ const ranges=[];
+ for(const match of text.matchAll(/\]\(<[^<>\r\n]+>\)|`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+'|“[^”\r\n]+”|‘[^’\r\n]+’|「[^」\r\n]+」|『[^』\r\n]+』|《[^》\r\n]+》/gu)){
+  const angle=match[0].startsWith('](<');
+  const start=match.index+(angle?3:1),end=match.index+match[0].length-(angle?2:1);
+  const path=text.slice(start,end).replace(/^\.\//,'');
+  if(localSnapshotPath(path)&&(TEXT_EXT.test(path)||IMAGE_EXT.test(path)))ranges.push({start,end});
+ }
+ return ranges;
+}
+
+export function selectedReferenceAtCompletedText(text,at,paths){
+ if(!Number.isInteger(at)||at<0||at>=text.length||text[at]==='\n')return null;
+ const start=at===0?0:text.lastIndexOf('\n',at-1)+1,end=text.indexOf('\n',at);
+ return selectedReferenceAtText(text.slice(start,end===-1?text.length:end),at-start,paths,true);
+}
+
+function selectedReferenceAtText(text,at,paths,explicitOnly=false){
  const destination=angleDestinationAt(text,at);
  if(destination!==undefined){
   // A complete Markdown destination owns its cells even when the exact
@@ -215,7 +234,7 @@ function selectedReferenceAtText(text,at,paths){
  // A complete quote delimits a path with spaces, even if an authorized
  // suffix also looks like a bare path at the same cell.
  const quoted=matches.filter(match=>match.quoted);
- const scoped=(quoted.length?quoted:matches).filter(match=>match.valid);
+ const scoped=(explicitOnly||quoted.length?quoted:matches).filter(match=>match.valid);
  const candidates=scoped.filter(m=>m.line===null||!scoped.some(exact=>exact.line===null&&exact.start===m.start&&exact.end===m.end));
  const match=candidates.find(m=>at<m.end&&at!==m.quoteEnd);
  return match&&new Set(candidates.map(m=>m.path)).size===1?{path:match.path,line:match.line,column:match.byteColumn}:null;

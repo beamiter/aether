@@ -882,6 +882,7 @@ const keyboardView=()=>localView()??(!recovery&&owner===sshKeyboardOwner?owner:n
 const blocks=installCommandBlocks(document,{
   copyText:text=>invoke('copy_terminal_text',{text}),
   getOwner:localView,
+  previewOutput:(attachment,text,at,source)=>localView()===attachment&&filePreview.offerCompletedReference(text,at,source),
   read:attachment=>invokeAttached('local_command_blocks',{epoch:attachment.epoch},attachment),
   bookmark:(attachment,selection,bookmarked)=>invokeAttached('set_local_command_bookmark',{
     epoch:attachment.epoch,selection,bookmarked,

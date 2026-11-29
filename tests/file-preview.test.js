@@ -1,8 +1,20 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {createFilePreview,localSnapshotPath} from '../web/file-preview.js';
+import {createFilePreview,localSnapshotPath,selectedReferenceAtCompletedText} from '../web/file-preview.js';
 const bytes=text=>new TextEncoder().encode(text).buffer;
 function setup(){const shown=[],errors=[];return {shown,errors,...createFilePreview({render:x=>shown.push(x),onError:x=>errors.push(x)})};}
 const file=(path,text)=>({webkitRelativePath:path,size:new TextEncoder().encode(text).length,arrayBuffer:async()=>bytes(text)});
+test('completed command references require exact explicit syntax on one captured line',()=>{
+ const paths=['Read Me.md','Me.md','文 档.md','文 档.md:3:2'];
+ const quoted='「文 档.md」:3:2';
+ assert.deepEqual(selectedReferenceAtCompletedText(quoted,4,paths),{path:'文 档.md',line:3,column:2});
+ assert.deepEqual(selectedReferenceAtCompletedText('「文 档.md:3:2」',4,paths),{path:'文 档.md:3:2',line:null,column:null});
+ assert.deepEqual(selectedReferenceAtCompletedText('[x](<./Read Me.md>)',13,paths),{path:'Read Me.md',line:null,column:null});
+ for(const [text,at] of [
+  ['Read Me.md',6],['[x](<Read\nMe.md>)',11],['[x](<Read Me.md>)',15],
+  ['[x](<../Read Me.md>)',14],['[x](<other Me.md>)',13],['[x](<https://site/Me.md>)',19],
+  ['prefix"Me.md"',8],['"Me.md":invalid',3],
+ ])assert.equal(selectedReferenceAtCompletedText(text,at,paths),null,text);
+});
 test('only explicit root snapshots authorize bounded text reads',async()=>{
  const h=setup();await h.show('README.md');assert.equal(h.errors.length,1);
  assert.deepEqual(h.select([file('project/README.md','# Local'),file('project/src/App.tsx','<script>danger()</script>')]),['README.md','src/App.tsx']);

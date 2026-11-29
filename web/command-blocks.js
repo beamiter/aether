@@ -1,5 +1,6 @@
 import {installBlockSearch} from './command-block-search.js';
 import {annotatedOutput,decodeOutputAnnotations} from './command-output-annotations.js';
+import {completedReferenceRanges} from './file-preview.js';
 
 const MAX_BLOCKS=8;
 const MAX_OUTPUT_BYTES=16*1024;
@@ -73,7 +74,60 @@ export function validateFrozenReview(receipt,owner){
   }
 }
 
-export function installCommandBlocks(document,{getOwner,read,bookmark,find,compare,exportReview,recall,returnToTerminal,copyText}){
+export function capturedFileReferences(block,restored){
+  const source=block.output_source,text=block.output?.text;
+  if(restored||block.provenance!=='shell_reported'||block.output?.kind!=='text'||
+      typeof text!=='string'||!text||/[\t\ufffd]/u.test(text)||block.output_annotations!==undefined||
+      !validOutputSource(source)||!source.stream_id||source.resized||
+      BigInt(source.byte_end)-BigInt(source.byte_start)<BigInt(encoder.encode(text).length))return [];
+  return completedReferenceRanges(text);
+}
+
+function capturedOutput(document,text,ranges,current,offer){
+  const output=document.createElement('pre'),hits=new Map();
+  output.className='command-block-annotated-output';
+  output.tabIndex=0;
+  let end=0;
+  for(const range of ranges){
+    const span=document.createElement('span');
+    span.textContent=text.slice(range.start,range.end);
+    output.append(text.slice(end,range.start),span);
+    hits.set(span,range.start);
+    end=range.end;
+  }
+  output.append(text.slice(end));
+  const source={current:()=>current()&&output.textContent===text,focus:()=>{
+    output.focus({preventScroll:true});
+    return document.activeElement===output;
+  }};
+  let pressed=null,released=null;
+  const plain=event=>event.isTrusted&&!event.defaultPrevented&&event.button===0&&
+    !event.ctrlKey&&!event.altKey&&!event.shiftKey&&!event.metaKey&&!event.getModifierState?.('AltGraph');
+  const moved=event=>Math.abs(event.clientX-pressed.x)>3||Math.abs(event.clientY-pressed.y)>3;
+  output.addEventListener('pointerdown',event=>{
+    pressed=released=null;
+    if(plain(event)&&event.isPrimary&&event.pointerType==='mouse'&&hits.has(event.target)&&source.current()){
+      pressed={node:event.target,id:event.pointerId,x:event.clientX,y:event.clientY};
+    }
+  });
+  output.addEventListener('pointermove',event=>{if(pressed&&moved(event))pressed=null;});
+  output.addEventListener('pointerleave',()=>{pressed=released=null;});
+  output.addEventListener('pointercancel',()=>{pressed=released=null;});
+  output.addEventListener('pointerup',event=>{
+    released=pressed&&plain(event)&&event.pointerId===pressed.id&&event.target===pressed.node&&!moved(event)
+      ? pressed.node : null;
+    pressed=null;
+  });
+  output.addEventListener('click',event=>{
+    const selected=released;
+    released=null;
+    if(!plain(event)||event.detail!==1||event.target!==selected||!source.current()||document.getSelection()?.isCollapsed===false)return;
+    if(offer(text,hits.get(selected),source))event.preventDefault();
+  });
+  return output;
+}
+
+export function installCommandBlocks(document,{getOwner,read,bookmark,find,compare,exportReview,recall,returnToTerminal,copyText,previewOutput}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
   const panel=document.querySelector('#command-block-panel');
@@ -318,8 +372,13 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
       card.append(element('p','No output.'));
     }else{
       const styled=block.output_annotations!==undefined;
-      const output=styled?annotatedOutput(document,block.output.text,block.output_annotations):element('textarea');
-      if(!styled){
+      const references=previewOutput?capturedFileReferences(block,restored):[];
+      const current=()=>getOwner()===attachment&&!controls.hidden&&!panel.hidden&&
+        card.isConnected&&card.open&&!card.hidden&&cards.get(block.sequence)===card&&card.dataset.revision===block.revision;
+      const output=styled?annotatedOutput(document,block.output.text,block.output_annotations)
+        :references.length?capturedOutput(document,block.output.text,references,current,
+          (text,at,source)=>previewOutput(attachment,text,at,source)):element('textarea');
+      if(!styled&&!references.length){
         output.value=block.output.text;
         output.readOnly=true;
         output.rows=Math.min(10,Math.max(2,block.output.text.split('\n').length));
@@ -340,7 +399,7 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
         }catch{
           if(getOwner()!==attachment||panel.hidden||!output.isConnected)return;
           output.focus();
-          if(styled){
+          if(styled||references.length){
             const range=document.createRange();
             range.selectNodeContents(output);
             const selection=document.getSelection();
