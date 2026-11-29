@@ -2123,7 +2123,23 @@ function cycleTabs(step){
   const ordered=[...localTabEpochs].sort((a,b)=>a-b);
   const current=ordered.indexOf(epoch);
   const selected=current<0?(step>0?0:ordered.length-1):(ordered.length+current+step)%ordered.length;
-  if(ordered[selected]!==epoch)startLocalTab(ordered[selected],{focusTerminal:true});
+  const target=ordered[selected];
+  if(target===epoch)return;
+  const start=()=>startLocalTab(target,{focusTerminal:true});
+  const queue=keyQueue,attachment=owner,focus=document.activeElement,layout=splitLayout;
+  // A Ctrl press can still await its keyboard receipt when Tab is captured.
+  // Drain modifier and release events under the current attachment before
+  // switching shells.
+  if(queue.pending>0&&!queue.locked&&!input.disabled){
+    splitIntent.defer(queue,
+      ()=>ownsInput(attachment,queue)&&!queue.locked&&!input.disabled&&canCycleTabs()&&
+        !document.hidden&&!terminalPanel.hidden&&pasteReviewPanel.hidden&&!commandPalette.isOpen()&&
+        !ime.isComposing()&&document.activeElement===focus&&splitLayout===layout&&localTabEpochs.has(target),
+      ()=>void start(),
+      ()=>{status.textContent='Input is still finishing. Try switching shells again.';});
+    return;
+  }
+  return start();
 }
 const canCycleTabs=()=>!tabs.hidden&&!changingTab&&!recovery&&!restoringLocalLayout&&
   localTabEpochs.size>(owner?1:0);

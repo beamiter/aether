@@ -2807,3 +2807,43 @@ test('failed handoff without metadata never launches a saved layout while retain
   await h.click('#restore-local-layout');assert.equal(opens,0);assert.equal(h.el('#input').disabled,true);
  }
 });
+
+for(const shift of [false,true]){
+ test(`Ctrl+${shift?'Shift+':''}Tab waits for modifier press and release receipts before switching`,async()=>{
+  const press=deferred(),release=deferred(),log=[];
+  const first={session:'a'.repeat(32),epoch:1,generation:1};
+  const second={session:'b'.repeat(32),epoch:2,generation:2};
+  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return first;
+   if(name==='activate_local_tab'){
+    const owner=args.targetEpoch===null?second:{...first,generation:3};
+    log.push(['activate',args.targetEpoch]);
+    return {Ok:{owner,input_allowed:true,frame:{...raw,session:owner.session,epoch:owner.epoch}}};
+   }
+   if(name==='key_event_shell'){
+    log.push([args.event.name,args.event.phase,args.epoch]);
+    return args.event.phase==='press'?press.promise:release.promise;
+   }
+   return null;
+  });
+  h.el('#paste-review').hidden=true;
+  await h.click('#open');await h.click('#new-local-tab');log.length=0;
+  h.focus('#ime-input');
+  const ime=h.el('#ime-input');
+  const control={key:'Control',code:'ControlLeft',ctrlKey:true,currentTarget:ime,preventDefault(){}};
+  ime.handlers.keydown(control);
+  const chord={key:'Tab',code:'Tab',ctrlKey:true,shiftKey:shift,target:{closest:()=>true},
+   preventDefault(){this.defaultPrevented=true;}};
+  h.keydown(chord);
+  assert.equal(chord.defaultPrevented,true);
+  ime.handlers.keyup({...control,ctrlKey:false});
+  await tick();
+  assert.deepEqual(log,[['Control','press',2]]);
+  press.resolve(true);await tick();await tick();
+  assert.deepEqual(log,[['Control','press',2],['Control','release',2]]);
+  release.resolve(false);await tick();await tick();
+  assert.deepEqual(log,[['Control','press',2],['Control','release',2],['activate',1]]);
+  assert.equal(h.el('#status').textContent,'Local shell 1 active.');
+ });
+}
