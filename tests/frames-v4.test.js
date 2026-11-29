@@ -1050,3 +1050,81 @@ test('long uniform dense ASCII rows reuse exact frozen glyphs after every cell i
   assert.throws(()=>edit({cell_bytes:invalid.toString('base64')}),/wide span/);
   assert.throws(()=>edit({text:text.slice(0,6)+'\u0001'+text.slice(7)}),/dense Channel text/);
 });
+
+
+test('cursor-only dense deltas skip identical row gaps while preserving wide boundaries and pixels',()=>{
+ function canvas(){
+  let pixels=new Uint32Array(),scale=1,fill='',stroke='',font='10px sans-serif',glyphs=0,copies=0;
+  const clears=[],stack=[];
+  const ensure=()=>{if(pixels.length!==surface.width*surface.height)pixels=new Uint32Array(surface.width*surface.height);};
+  const rect=(x,y,width,height,color)=>{
+   ensure();for(let row=Math.max(0,Math.floor(y));row<Math.min(surface.height,Math.ceil(y+height));row++)
+    for(let column=Math.max(0,Math.floor(x));column<Math.min(surface.width,Math.ceil(x+width));column++)pixels[row*surface.width+column]=color;
+  };
+  const color=text=>(0xff000000|parseInt(text.slice(1),16))>>>0;
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,lineWidth:1,
+   setTransform(value){scale=value;},beginPath(){},rect(){},clip(){},
+   get fillStyle(){return fill;},set fillStyle(value){fill=value;},
+   get strokeStyle(){return stroke;},set strokeStyle(value){stroke=value;},
+   get font(){return font;},set font(value){font=value;},
+   save(){stack.push([fill,stroke,font,this.globalAlpha,this.lineWidth]);},
+   restore(){[fill,stroke,font,this.globalAlpha,this.lineWidth]=stack.pop();},
+   clearRect(...bounds){clears.push(bounds);rect(...bounds,0);},
+   fillRect(x,y,w,h){rect(x*scale,y*scale,w*scale,h*scale,color(fill));},
+   fillText(text,x,y){glyphs++;rect((x+1)*scale,(y+1)*scale,scale,scale,color(fill)^text.charCodeAt(0));
+    if(text==='界')rect((x+14)*scale,(y+1)*scale,scale,scale,color(fill));},
+   strokeRect(x,y,w,h){const left=x-.5,top=y-.5,width=w+1,height=h+1;
+    for(const bounds of [[left,top,width,1],[left,top+height-1,width,1],[left,top,1,height],[left+width-1,top,1,height]])
+     rect(bounds[0]*scale,bounds[1]*scale,bounds[2]*scale,bounds[3]*scale,color(stroke));},
+   drawImage(source,sx,sy,sw,sh,dx,dy,dw,dh){
+    assert.equal(source,surface);assert.equal(sx,0);assert.equal(dx,0);assert.equal(sw,dw);assert.equal(sh,dh);
+    copies++;pixels.copyWithin(dy*surface.width,sy*surface.width,(sy+sh)*surface.width);
+   }};
+  const surface={style:{},getContext:()=>g};
+  return {surface,g,pixels:()=>pixels,glyphs:()=>glyphs,copies:()=>copies,clears,
+   reset(){glyphs=copies=0;clears.length=0;}};
+ }
+
+ const columns=120;
+ function initial(shape='block',column=0,wide,image=false){
+  const bytes=Buffer.concat(Array.from({length:columns*2},()=>Buffer.from([255,255,255,17,34,51,0,1,1])));
+  const glyphs=Array.from({length:2},()=>Array(columns).fill('A'));
+  if(wide!==undefined){bytes[wide*9+7]=2;bytes[(wide+1)*9+7]=0;glyphs[0][wide]='界';glyphs[0][wide+1]=' ';}
+  const metadata={kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,revision:'1',
+    cursor_row:0,cursor_col:column,cursor_visible:true,cursor_shape:shape},cols:columns,
+    rows:glyphs.map((text,index)=>({wrapped:false,columns,cell_bytes:null,text:text.join(''),
+      ...(image&&index===0?{image_slices:[{id:'1',column:0,slice:0}]}:{})})),hyperlinks:[],
+    ...(image?{images:[{id:'1',width:1,height:1,columns,rows:1,rgba:'/wAA/w=='}]}:{})};
+  const event=decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame:metadata,frame_bytes:Buffer.byteLength(JSON.stringify(metadata)),cell_bytes:bytes.length},bytes));
+  return acceptChannelPayload(null,event,owner);
+ }
+ function move(base,change){
+  return accept(base,{kind:'delta',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,
+    revision:String(BigInt(base.revision)+1n),cursor_row:base.cursor_row,cursor_col:base.cursor_col,
+    cursor_shape:base.cursor_shape,cursor_visible:base.cursor_visible,...change},base_revision:base.revision,rows:[],hyperlinks:[]});
+ }
+ for(const shape of ['block','beam','underline'])for(const [oldColumn,newColumn,wide]of [[0,119,undefined],[119,0,undefined],[0,119,118],[119,0,118],[0,61,60],[0,2,undefined]]){
+  const base=initial(shape,oldColumn,wide),next=move(base,{cursor_col:newColumn}),current=canvas(),oracle=canvas();
+  paint(current.surface,base,1);current.reset();
+  const original=DenseChannelRow.prototype.cell;let reads=0;
+  DenseChannelRow.prototype.cell=function(...args){reads++;return original.apply(this,args);};
+  try{paint(current.surface,next,1);}finally{DenseChannelRow.prototype.cell=original;}
+  if(wide===undefined&&Math.abs(oldColumn-newColumn)>=5)
+   assert.ok(reads<=8,`ordinary far-gap reads ${reads}, ${oldColumn}→${newColumn}`);
+  else if(wide!==undefined)assert.ok(reads>14,'wide cursor cells retain the general scan');
+  paint(oracle.surface,next,1);assert.deepEqual(current.pixels(),oracle.pixels(),shape+' wide='+wide);
+ }
+ const base=initial();
+ for(const change of [{cursor_row:1,cursor_col:119},{cursor_visible:false},{cursor_shape:'underline'},{}]){
+  const next=move(base,change),current=canvas(),oracle=canvas();paint(current.surface,base,1);current.reset();
+  paint(current.surface,next,1);paint(oracle.surface,next,1);assert.deepEqual(current.pixels(),oracle.pixels());
+  if(!Object.keys(change).length)assert.equal(current.clears.length,0,'no change emits no canvas mutations');
+ }
+ const imageBase=initial('beam',0,undefined,true),imageNext=move(imageBase,{cursor_col:119}),current=canvas();
+ const texture={getContext:()=>({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),putImageData(){}})};
+ current.surface.ownerDocument={createElement:()=>texture};let images=0;
+ current.g.drawImage=()=>{images++;};
+ paint(current.surface,imageBase,1);images=0;paint(current.surface,imageNext,1);
+ assert.equal(images,2,'cursor damage preserves both clipped image redraws');
+
+});

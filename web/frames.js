@@ -508,6 +508,17 @@ function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow
   const start = Math.min(firstCell, oldCol < 0 ? cols : oldCol, newCol < 0 ? cols : newCol);
   const end = Math.max(endCell, oldCol+1, newCol+1);
   let first = -1, last = 0;
+  // A distant pair of ordinary visible cursor cells has exactly two spans.
+  // Everything wider, nearby, hidden or copied keeps the general loop below.
+  if (sameRow && sourceRow === y && previous.cursor_visible && frame.cursor_visible &&
+      oldCol >= 0 && oldCol < cols && newCol >= 0 && newCol < cols &&
+      Math.abs(oldCol-newCol)-1 >= MIN_CELL_DAMAGE_GAP && Object.isFrozen(after) &&
+      rowCell(after,oldCol)?.width === 1 && rowCell(after,newCol)?.width === 1 &&
+      rowCell(after,oldCol+1)?.width !== 0 && rowCell(after,newCol+1)?.width !== 0) {
+    const left = Math.min(oldCol,newCol), right = Math.max(oldCol,newCol);
+    damage.push({y,first:left,last:left+1},{y,first:right,last:right+1});
+    return;
+  }
   for (let x = start; x < end;) {
     if (x !== oldCol && x !== newCol && sameCellPaint(rowCell(before,x),rowCell(after,x))) {
       x++;
