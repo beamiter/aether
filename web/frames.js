@@ -496,6 +496,7 @@ export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio 
 
 function paintBackgrounds(g, frame, damage, merge) {
   const cw = CELL_WIDTH, ch = CELL_HEIGHT;
+  let backgroundSet = false, previousBackground;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
     const limit = Math.min(last,row.length);
@@ -503,7 +504,12 @@ function paintBackgrounds(g, frame, damage, merge) {
       const background = row[start].background;
       let end = start+1;
       if (merge) while (end<limit && row[end].background === background) end++;
-      g.fillStyle = cssColor(background);
+      // No other operation changes fillStyle during this background pass.
+      if (!backgroundSet || background !== previousBackground) {
+        g.fillStyle = cssColor(background);
+        previousBackground = background;
+        backgroundSet = true;
+      }
       g.fillRect(start*cw,y*ch,(end-start)*cw,ch);
       start = end;
     }

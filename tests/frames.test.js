@@ -837,3 +837,37 @@ test('main ink omits alpha-one assignments only for a neutral outer context',()=
  paint(ordinary.canvas,base,1);
  assert.deepEqual(ordinary.writes,[],'an ordinary row performs zero alpha setters');
 });
+
+
+test('admitted sparse backgrounds reuse fillStyle across spans and preserve interleaved colors',()=>{
+ const a='#173859',b='#552233';
+ function draw(rows,cols,edits){
+  const base=smallPaintFrame({cols,rows,cursor_visible:false,background:a});
+  const changed=base.rows.map((row,index)=>({index,cells:row.map((cell,column)=>{
+   const color=edits(index,column);
+   return color?{...cell,text:'Y',background:color}:cell;
+  })}));
+  const next=deltaFrom(base,{rows:changed});
+  const setters=[],fills=[],stack=[];let fill='',level=0;
+  const g={globalAlpha:1,setTransform(){},clearRect(){},beginPath(){},rect(){},clip(){},fillText(){},
+   get fillStyle(){return fill;},set fillStyle(value){fill=value;if(!level)setters.push(value);},
+   save(){stack.push(fill);level++;},restore(){fill=stack.pop();level--;},
+   fillRect(...bounds){if(!level)fills.push([fill,...bounds]);}};
+  const canvas={style:{},getContext:()=>g};
+  paint(canvas,base,1);
+  g.fillStyle='#fedcba'; // Each paint must initialize its first actual background.
+  setters.length=fills.length=0;
+  paint(canvas,next,1);
+  assert.equal(stack.length,0);
+  return {setters,fills,fill};
+ }
+ const ordinary=draw(24,6,(_,column)=>column===2?a:null);
+ assert.deepEqual(ordinary.setters,[a],'24 separated row fills select one repeated background');
+ assert.deepEqual(ordinary.fills,Array.from({length:24},(_,row)=>[a,24,row*24,12,24]));
+ const alternating=draw(8,6,(row,column)=>column===2?(row%2?b:a):null);
+ assert.deepEqual(alternating.setters,Array.from({length:8},(_,row)=>row%2?b:a));
+ const interleaved=draw(2,28,(row,column)=>column===1?(row?b:a):column===20?a:null);
+ assert.deepEqual(interleaved.setters,[a,b,a]);
+ assert.deepEqual(interleaved.fills,[[a,12,0,12,24],[a,240,0,12,24],[b,12,24,12,24],[a,240,24,12,24]]);
+ assert.equal(interleaved.fill,a,'the final caller-visible style remains the last background');
+});
