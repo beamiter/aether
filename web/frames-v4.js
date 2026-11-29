@@ -391,19 +391,39 @@ function validateDenseRow(row, cols, links, referenced, supportsImages, binary, 
   if (base) {
     cells = base.slice();
     textBytes += base.textBytes;
-    for (let column = first; column < last; column++) {
-      textBytes -= utf8Bytes(rowCell(base,column).text);
-      cells[column] = decoded[column-first];
+    let retainedLinks = base.links.length > 0 && rowLinks.size === 0;
+    if (retainedLinks) {
+      for (let column = first; column < last; column++) {
+        const before = rowCell(base,column);
+        textBytes -= utf8Bytes(before.text);
+        cells[column] = decoded[column-first];
+        if (before.hyperlink_id !== undefined) retainedLinks = false;
+      }
+    } else {
+      for (let column = first; column < last; column++) {
+        textBytes -= utf8Bytes(rowCell(base,column).text);
+        cells[column] = decoded[column-first];
+      }
     }
     if (base.links.length) {
       // An edited row still advertises every link it references. Include
       // retained cells in column order just as for a complete row.
       rowLinks.clear();
-      for (const {hyperlink_id} of cells) {
-        if (hyperlink_id === undefined) continue;
-        if (!links.has(hyperlink_id)) throw new Error('unresolved dense Channel hyperlink');
-        rowLinks.add(hyperlink_id);
-        referenced.add(hyperlink_id);
+      if (retainedLinks) {
+        // No old or new span cell carries a link, so original column order
+        // and membership remain exact. Still validate the current resource table.
+        for (const id of base.links) {
+          if (!links.has(id)) throw new Error('unresolved dense Channel hyperlink');
+          rowLinks.add(id);
+          referenced.add(id);
+        }
+      } else {
+        for (const {hyperlink_id} of cells) {
+          if (hyperlink_id === undefined) continue;
+          if (!links.has(hyperlink_id)) throw new Error('unresolved dense Channel hyperlink');
+          rowLinks.add(hyperlink_id);
+          referenced.add(hyperlink_id);
+        }
       }
     }
   }

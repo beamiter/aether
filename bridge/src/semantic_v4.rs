@@ -463,13 +463,6 @@ fn project_update<'a>(
     };
     let dense = version == DENSE_FRAME_VERSION;
     let cell_spans = dense && binary.cells && binary.cell_spans;
-    let mut encode_row = |row, span| {
-        if dense {
-            encode_dense_row(row, binary.cells.then_some(&mut *cells), span)
-        } else {
-            row
-        }
-    };
     let mut full_delta_base = None;
     if let Some((base, changed)) = previous
         .filter(|base| same_cell_colors(base.paint_colors(), colors))
@@ -495,12 +488,26 @@ fn project_update<'a>(
             let rows = rows
                 .into_iter()
                 .map(|index| {
-                    let row = wire_row(frame, index, &mut projection)?;
                     let span = if cell_spans {
                         changed_cell_span(base, frame, index)
                     } else {
                         None
                     };
+                    if let Some(span) = &span {
+                        if span.len() * (DENSE_CELL_BYTES + 1) + 32
+                            <= frame.rows()[index].cells.len()
+                        {
+                            if let Some(row) =
+                                try_plain_dense_span(frame, index, span, &mut projection, cells)?
+                            {
+                                return Ok(wire::ChangedRowWith {
+                                    index: index as u16,
+                                    row,
+                                });
+                            }
+                        }
+                    }
+                    let row = wire_row(frame, index, &mut projection)?;
                     let row = if span
                         .as_ref()
                         .is_some_and(|span| packed_row_prefers_cell_span(&row.cells, span))
@@ -516,7 +523,11 @@ fn project_update<'a>(
                     };
                     Ok(wire::ChangedRowWith {
                         index: index as u16,
-                        row: encode_row(row, span),
+                        row: if dense {
+                            encode_dense_row(row, binary.cells.then_some(&mut *cells), span)
+                        } else {
+                            row
+                        },
                     })
                 })
                 .collect::<Result<_, String>>()?;
@@ -536,6 +547,13 @@ fn project_update<'a>(
         full_delta_base = cell_spans.then_some(base);
     }
 
+    let mut encode_row = |row, span| {
+        if dense {
+            encode_dense_row(row, binary.cells.then_some(&mut *cells), span)
+        } else {
+            row
+        }
+    };
     // Prepare the row encodings once. The exact base may still be cheaper
     // even when every row changed, for example when only one column changed.
     let rows: Vec<_> = (0..frame.rows().len())
@@ -801,6 +819,95 @@ fn packed_row_prefers_cell_span(cells: &[EncodedCell<'_>], span: &Range<usize>) 
                 && cell.underline_color.is_none()
                 && cell.hyperlink_id.is_none()
         })
+}
+
+// A default binary span need not allocate projected cells that will be omitted.
+#[inline(never)]
+fn try_plain_dense_span<'a>(
+    frame: &'a CellFrame,
+    index: usize,
+    span: &Range<usize>,
+    projection: &mut Projection<'a>,
+    bytes: &mut Vec<u8>,
+) -> Result<Option<EncodedRow<'a>>, String> {
+    #[cfg(test)]
+    if tests::LEGACY_DENSE_SPAN.with(|legacy| legacy.get()) {
+        return Ok(None);
+    }
+    let row = &frame.rows()[index];
+    let columns = row.cells.len();
+    if span.start >= span.end
+        || span.end > columns
+        || span.len() * (DENSE_CELL_BYTES + 1) + 32 > columns
+        || frame.row_clusters(index).next().is_some()
+        || !frame.underline_color_runs(index).is_empty()
+        || frame.inline_image_rows(index).next().is_some()
+    {
+        return Ok(None);
+    }
+    let selected = &row.cells[span.clone()];
+    if !selected.iter().all(|cell| {
+        let flags = cell.flags;
+        matches!(cell.character, ' '..='~')
+            && !matches!(cell.character, '"' | '\\')
+            && !flags.wide()
+            && !flags.wide_continuation()
+            && cell.hyperlink_id.is_none()
+            && !flags.bold()
+            && !flags.italic()
+            && !flags.strikethrough()
+            && !flags.dim()
+            && !flags.blink()
+            && !flags.protected()
+            && !flags.concealed()
+            && !flags.overline()
+            && flags.underline() == UnderlineStyle::None
+    }) {
+        return Ok(None);
+    }
+    // With no clusters, Projection::cells uses one scalar per physical cell.
+    // cell_width returns zero exactly for wide continuations; those project
+    // a scalar space (one byte), irrespective of their stored character.
+    const _: () = assert!(wire::MAX_CLUSTER_BYTES >= 4);
+    let mut row_text_bytes = 0;
+    for cell in row.cells.iter() {
+        if !cell.hyperlink_id.is_none() {
+            return Ok(None);
+        }
+        row_text_bytes += if cell.flags.wide_continuation() {
+            1
+        } else {
+            cell.character.len_utf8()
+        };
+    }
+    // Omitted Unicode/scalar cells still consume their original text budget.
+    let text_bytes = projection.text_bytes + row_text_bytes;
+    if text_bytes > wire::MAX_TEXT_BYTES {
+        return Err("terminal frame exceeds text limit".into());
+    }
+    projection.text_bytes = text_bytes;
+    bytes.reserve(DENSE_CELL_BYTES * span.len());
+    let mut text = String::with_capacity(span.len());
+    for cell in selected {
+        let mut foreground = paint_rgb(cell.foreground, true, projection.colors);
+        let mut background = paint_rgb(cell.background, false, projection.colors);
+        if cell.flags.inverse() {
+            std::mem::swap(&mut foreground, &mut background);
+        }
+        let RgbColor(fr, fg, fb) = foreground;
+        let RgbColor(br, bg, bb) = background;
+        bytes.extend_from_slice(&[fr, fg, fb, br, bg, bb, 0, 1, 1]);
+        text.push(cell.character);
+    }
+    Ok(Some(EncodedRow::Dense(DenseRow {
+        wrapped: row.wrapped,
+        columns: columns as u16,
+        cell_bytes: None,
+        cell_span: Some([span.start as u16, span.len() as u16]),
+        text,
+        attributes: Vec::new(),
+        image_slices: Vec::new(),
+    })))
 }
 
 fn encode_dense_row<'a>(
@@ -1275,6 +1382,225 @@ mod tests {
         CursorShape, TerminalCell,
     };
     use std::{fmt::Write as _, sync::Arc};
+
+    std::thread_local! {
+        pub(super) static LEGACY_DENSE_SPAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn unicode_outside_plain_span_keeps_full_scalar_budget_and_legacy_bytes() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let options = BinaryChannelParts {
+            cells: true,
+            cell_spans: true,
+            rasters: true,
+        };
+        for outside in ["é", "中", "🙂", "\x1b[1m中é🙂\x1b[m"] {
+            for width in [1, 4, 8] {
+                let mut terminal = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+                terminal.enable_grapheme_clusters();
+                terminal.feed("A".repeat(121).as_bytes()).unwrap();
+                terminal
+                    .feed(format!("\x1b[1;1H{outside}").as_bytes())
+                    .unwrap();
+                let before = terminal.frame().unwrap();
+                terminal
+                    .feed(format!("\x1b[1;60H{}", "Z".repeat(width)).as_bytes())
+                    .unwrap();
+                let after = terminal.frame().unwrap();
+                assert!(after.row_clusters(0).next().is_none());
+                let span = changed_cell_span(&before, &after, 0).unwrap();
+                let mut old_projection = Projection {
+                    extended_rendition: true,
+                    ..Projection::default()
+                };
+                let old = wire_row(&after, 0, &mut old_projection).unwrap();
+                assert!(packed_row_prefers_cell_span(&old.cells, &span));
+                for (column, (raw, projected)) in
+                    after.rows()[0].cells.iter().zip(&old.cells).enumerate()
+                {
+                    assert_eq!(
+                        cell_width(raw.flags, column, 120) == 0,
+                        raw.flags.wide_continuation()
+                    );
+                    assert_eq!(
+                        projected.text.len(),
+                        if raw.flags.wide_continuation() {
+                            1
+                        } else {
+                            raw.character.len_utf8()
+                        }
+                    );
+                }
+                let expected_bytes = old_projection.text_bytes;
+                assert!(expected_bytes > 120);
+                let mut projection = Projection {
+                    text_bytes: 17,
+                    extended_rendition: true,
+                    ..Projection::default()
+                };
+                let mut bytes = Vec::new();
+                assert!(
+                    try_plain_dense_span(&after, 0, &span, &mut projection, &mut bytes)
+                        .unwrap()
+                        .is_some()
+                );
+                assert_eq!(projection.text_bytes, 17 + expected_bytes);
+                let (_, direct) = scratch
+                    .encode_frame(Some(&before), &after, "test", DENSE_FRAME_VERSION, options)
+                    .unwrap();
+                LEGACY_DENSE_SPAN.set(true);
+                let legacy = scratch.encode_frame(
+                    Some(&before),
+                    &after,
+                    "test",
+                    DENSE_FRAME_VERSION,
+                    options,
+                );
+                LEGACY_DENSE_SPAN.set(false);
+                let (_, legacy) = legacy.unwrap();
+                assert_eq!(direct.as_json(), legacy.as_json());
+                assert_eq!(direct.into_binary_parts(), legacy.into_binary_parts());
+
+                let near_limit = wire::MAX_TEXT_BYTES - expected_bytes + 1;
+                let mut old_limit = Projection {
+                    text_bytes: near_limit,
+                    extended_rendition: true,
+                    ..Projection::default()
+                };
+                let expected_error = wire_row(&after, 0, &mut old_limit).err().unwrap();
+                let mut new_limit = Projection {
+                    text_bytes: near_limit,
+                    extended_rendition: true,
+                    ..Projection::default()
+                };
+                let mut untouched = vec![1, 2, 3];
+                assert_eq!(
+                    try_plain_dense_span(&after, 0, &span, &mut new_limit, &mut untouched).err(),
+                    Some(expected_error)
+                );
+                assert_eq!(untouched, [1, 2, 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn plain_binary_spans_keep_legacy_json_rgb_and_admission() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let options = BinaryChannelParts {
+            cells: true,
+            cell_spans: true,
+            rasters: true,
+        };
+        for width in [1, 4, 8] {
+            for inverse in [false, true] {
+                let mut terminal = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+                terminal.enable_grapheme_clusters();
+                let pen = "\x1b[38;2;17;34;51;48;2;68;85;102m";
+                terminal
+                    .feed(
+                        format!(
+                            "{pen}{}{}\x1b[1;1H",
+                            if inverse { "\x1b[7m" } else { "" },
+                            "A".repeat(121)
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                let before = terminal.frame().unwrap();
+                terminal
+                    .feed(format!("\x1b[1;60H{}", "Z".repeat(width)).as_bytes())
+                    .unwrap();
+                let after = terminal.frame().unwrap();
+                assert!(after.rows()[0].wrapped);
+                let span = changed_cell_span(&before, &after, 0).unwrap();
+                let mut projection = Projection {
+                    colors: after.paint_colors(),
+                    extended_rendition: true,
+                    ..Projection::default()
+                };
+                let mut bytes = vec![9, 8, 7];
+                assert!(
+                    try_plain_dense_span(&after, 0, &span, &mut projection, &mut bytes)
+                        .unwrap()
+                        .is_some()
+                );
+                assert_eq!(projection.text_bytes, 120, "the omitted cells still count");
+                let rgb = if inverse {
+                    [68, 85, 102, 17, 34, 51, 0, 1, 1]
+                } else {
+                    [17, 34, 51, 68, 85, 102, 0, 1, 1]
+                };
+                assert_eq!(bytes[3..], rgb.repeat(width));
+                let (_, direct) = scratch
+                    .encode_frame(Some(&before), &after, "test", DENSE_FRAME_VERSION, options)
+                    .unwrap();
+                LEGACY_DENSE_SPAN.set(true);
+                let legacy = scratch.encode_frame(
+                    Some(&before),
+                    &after,
+                    "test",
+                    DENSE_FRAME_VERSION,
+                    options,
+                );
+                LEGACY_DENSE_SPAN.set(false);
+                let (_, legacy) = legacy.unwrap();
+                assert_eq!(direct.as_json(), legacy.as_json());
+                assert_eq!(direct.into_binary_parts(), legacy.into_binary_parts());
+
+                let mut limited = Projection {
+                    text_bytes: wire::MAX_TEXT_BYTES - 1,
+                    ..Projection::default()
+                };
+                let mut untouched = vec![1, 2, 3];
+                assert_eq!(
+                    try_plain_dense_span(&after, 0, &span, &mut limited, &mut untouched)
+                        .err()
+                        .as_deref(),
+                    Some("terminal frame exceeds text limit")
+                );
+                assert_eq!(untouched, [1, 2, 3]);
+            }
+        }
+        for rich in [
+            "é",
+            "中",
+            "e\u{301}",
+            "\x1b[1mB\x1b[m",
+            "\x1b]8;;https://example.test\x07L\x1b]8;;\x07",
+        ] {
+            let mut terminal = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+            terminal.enable_grapheme_clusters();
+            terminal.enable_hyperlinks(|_, _| true);
+            terminal.feed("A".repeat(100).as_bytes()).unwrap();
+            let before = terminal.frame().unwrap();
+            terminal
+                .feed(format!("\x1b[1;60H{rich}").as_bytes())
+                .unwrap();
+            let frame = terminal.frame().unwrap();
+            let mut projection = Projection::default();
+            let mut bytes = vec![1, 2, 3];
+            assert!(
+                try_plain_dense_span(&frame, 0, &(59..60), &mut projection, &mut bytes)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(projection.text_bytes, 0);
+            assert_eq!(bytes, [1, 2, 3]);
+            let (_, direct) = scratch
+                .encode_frame(Some(&before), &frame, "test", DENSE_FRAME_VERSION, options)
+                .unwrap();
+            LEGACY_DENSE_SPAN.set(true);
+            let legacy =
+                scratch.encode_frame(Some(&before), &frame, "test", DENSE_FRAME_VERSION, options);
+            LEGACY_DENSE_SPAN.set(false);
+            let (_, legacy) = legacy.unwrap();
+            assert_eq!(direct.as_json(), legacy.as_json());
+            assert_eq!(direct.into_binary_parts(), legacy.into_binary_parts());
+        }
+    }
 
     #[test]
     fn compact_offset_admission_matches_exact_json_sizes() {

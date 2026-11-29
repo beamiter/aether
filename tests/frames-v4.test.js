@@ -4,7 +4,7 @@ import {acceptChannelFrame, acceptChannelPayload, acceptHistoryProjection, chann
   decodeLocalChannelEvent, CHANNEL_FRAME_VERSION,
   CHANNEL_RENDITION_VERSION, CELL_CONCEALED, SSH_DENSE_FRAME_VERSION} from '../web/frames-v4.js';
 import {paint, clearPaint} from '../web/frames.js';
-import {DenseChannelRow} from '../web/channel-rows.js';
+import {DenseChannelRow,admittedRows} from '../web/channel-rows.js';
 import {binaryChannelEvent, packedRow} from './fixtures/packed-channel.js';
 
 const owner = {session:'isolated', epoch:7};
@@ -1127,4 +1127,48 @@ test('cursor-only dense deltas skip identical row gaps while preserving wide bou
  paint(current.surface,imageBase,1);images=0;paint(current.surface,imageNext,1);
  assert.equal(images,2,'cursor damage preserves both clipped image redraws');
 
+});
+
+test('link-free dense spans preserve retained hyperlink order without rescanning untouched cells',()=>{
+ const cols=120,bytes=Buffer.concat(Array.from({length:cols},()=>Buffer.from([255,255,255,17,34,51,0,1,1])));
+ const links=[{id:18,target:'https://example.test/second'},{id:17,target:'https://example.test/first'}];
+ const row={wrapped:false,columns:cols,cell_bytes:null,text:'A'.repeat(cols),
+  attributes:[{column:100,hyperlink_id:18},{column:3,hyperlink_id:17}]};
+ const metadata={kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,revision:'1',cursor_row:0},cols,rows:[row],hyperlinks:links};
+ const fullEvent=decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame:metadata,
+  frame_bytes:Buffer.byteLength(JSON.stringify(metadata)),cell_bytes:bytes.length},bytes));
+ const base=acceptChannelPayload(null,fullEvent,owner);
+ function edit(first,text,attributes=[],hyperlinks=links){
+  const raw=Buffer.concat(Array.from({length:text.length},()=>Buffer.from([255,255,255,17,34,51,0,1,1])));
+  const delta={kind:'delta',stamp:{...metadata.stamp,revision:'2'},base_revision:'1',rows:[{index:0,row:{
+   wrapped:false,columns:cols,cell_bytes:null,text,cell_span:[first,text.length],attributes}}],hyperlinks};
+  const event=decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame:delta,
+   frame_bytes:Buffer.byteLength(JSON.stringify(delta)),cell_bytes:raw.length},raw));
+  const iterate=Array.prototype[Symbol.iterator];let scanned=0;
+  Array.prototype[Symbol.iterator]=function*(){
+   const cells=this.length===cols&&typeof this[0]?.text==='string'&&Number.isInteger(this[0]?.width);
+   for(const item of iterate.call(this)){if(cells)scanned++;yield item;}
+  };
+  try{return {next:acceptChannelPayload(base,event,owner),scanned};}
+  finally{Array.prototype[Symbol.iterator]=iterate;}
+ }
+ const {next,scanned}=edit(60,'WXYZ');
+ assert.equal(scanned,0,'only the changed span and retained IDs need inspection');
+ const before=admittedRows(base.rows)[0],after=admittedRows(next.rows)[0];
+ assert.deepEqual(after.links,[17,18]);assert.deepEqual(next.hyperlinks,base.hyperlinks);
+ assert.equal(after.textBytes,before.textBytes);
+ for(let column=0;column<cols;column++){
+  assert.equal(after.cell(column).text,column>=60&&column<64?'WXYZ'[column-60]:'A');
+  if(column<60||column>=64)assert.equal(after.cell(column),before.cell(column));
+ }
+ assert.throws(()=>edit(60,'WXYZ',[],links.slice(0,1)),/unresolved dense Channel hyperlink/);
+ assert.throws(()=>edit(60,'WXYZ',[],[...links,{id:19,target:'https://example.test/unused'}]),/unreferenced Channel hyperlinks/);
+ const removed=edit(3,'X',[],links.filter(link=>link.id===18));
+ assert.equal(removed.scanned,cols);assert.deepEqual(admittedRows(removed.next.rows)[0].links,[18]);
+ const inserted=edit(60,'WXYZ',[{column:60,hyperlink_id:19}],
+  [...links,{id:19,target:'https://example.test/new'}]);
+ assert.equal(inserted.scanned,cols);assert.deepEqual(admittedRows(inserted.next.rows)[0].links,[17,19,18]);
+ const changed=edit(3,'X',[{column:3,hyperlink_id:19}],
+  [links[0],{id:19,target:'https://example.test/replacement'}]);
+ assert.equal(changed.scanned,cols);assert.deepEqual(admittedRows(changed.next.rows)[0].links,[19,18]);
 });
