@@ -245,6 +245,32 @@ test('a verified editor request carries the original raw byte digest and the sel
  assert.deepEqual(opened[0],[{source:'local_snapshot',directory:'root',path:'src/App.tsx',version:{bytes:6,sha256:expected}},2,1]);
  h.api.dismiss();await edit.handlers.click();assert.equal(opened.length,1);
 });
+test('launching the native editor parks keyboard focus on the visible preview',async()=>{
+ for(const formatted of [false,true]){
+  let cancel,show;
+  const chooser=new Promise(resolve=>{cancel=resolve;});
+  const chooserOpened=new Promise(resolve=>{show=resolve;});
+  const h=panelHarness({openInVim:()=>{show();return chooser;}});
+  h.el('#preview-folder').files=[file('root/README.md','# Heading')];
+  h.el('#preview-folder').handlers.change();
+  h.el('#preview-files').value='README.md';
+  await h.el('#preview-show').handlers.click();
+  const toggle=h.el('#preview-markdown-toggle'),edit=h.el('#preview-vim9');
+  toggle.setAttribute=(name,value)=>{toggle[name]=value;};
+  if(formatted)toggle.handlers.click();
+  edit.focus();
+  const opening=edit.handlers.click();
+  assert.equal(h.activeElement(),formatted?toggle:h.el('#preview-source'));
+  assert.equal(edit.disabled,true);
+  await chooserOpened;
+  const terminal=h.el('#ime-input');
+  terminal.focus();
+  cancel(false);
+  await opening;
+  assert.equal(h.activeElement(),terminal);
+  assert.equal(edit.disabled,false);
+ }
+});
 test('actual panel controller requires explicit local confirmation after Ctrl-left-click',async()=>{
  let reads=0;const h=panelHarness(),f=file('root/src/App.tsx','<script>not executed</script>');f.arrayBuffer=async()=>{reads++;return bytes('<script>not executed</script>');};
  h.el('#preview-folder').files=[f];h.el('#preview-folder').handlers.change();h.click();

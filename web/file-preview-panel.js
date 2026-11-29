@@ -190,7 +190,13 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const source=snapshot, owner=origin, position=location, completed=completedOrigin;
   const valid=()=>source===snapshot&&(owner===null||(owner===getOwner()&&isLocalTerminal()&&(!completed||completed.current())));
   if(!source||!openInVim||opening||!valid())return;
-  opening=true;editControl();
+  opening=true;
+  // Disabling a focused button drops browser focus before the native chooser opens.
+  if(document.activeElement===edit){
+   const focusTarget=formatted?markdownToggle:body;
+   focusTarget.focus({preventScroll:true});
+  }
+  editControl();
   try{
    const digest=await globalThis.crypto.subtle.digest('SHA-256',source.bytes);
    if(!valid())return;
