@@ -30,7 +30,7 @@ const frame = (revision, overrides = {}) => ({
 
 function harness() {
   const handlers = new Map(), frames = [], availability = [];
-  let pointer = null;
+  let pointer = null, created = 0, styleWrites = 0, replacements = 0;
   const canvas = {
     addEventListener(name, handler) {handlers.set(name, handler);},
     setPointerCapture(id) {pointer = id;},
@@ -38,14 +38,18 @@ function harness() {
     releasePointerCapture() {pointer = null;},
     getBoundingClientRect() {return {left:0, top:0, width:40, height:60};},
   };
-  const overlay = {replaceChildren(...rectangles) {this.rectangles = rectangles;}};
+  const overlay = {replaceChildren(...rectangles) {replacements++;this.rectangles = rectangles;}};
   const selection = installTerminalSelection({
-    canvas, overlay, document:{createElement: () => ({style:{}})},
+    canvas, overlay, document:{createElement: () => {
+      created++;
+      return {style:new Proxy({}, {set(target,key,value){styleWrites++;target[key]=value;return true;}})};
+    }},
     onFrame: frame => frames.push(frame?.revision),
     onSelection: available => availability.push(available),
   });
   return {
     selection, overlay, frames, availability,
+    work: () => ({created,styleWrites,replacements}),
     event(name, event) {handlers.get(name)(event); return event.defaultPrevented;},
     pointer: () => pointer,
   };
@@ -171,4 +175,61 @@ test('v3 drags follow a proven screen through updates and stop at a screen or at
   h.selection.present(recovered, 2);
   assert.equal(h.pointer(), null);
   assert.equal(h.selection.visibleFrame(), recovered);
+});
+
+test('admitted body-only frames preserve owned overlay nodes while source checks still run',()=>{
+ const paintCell=cell=>({foreground:'#ffffff',background:'#112233',style:0,...cell});
+ const source={...frame(1),version:3,cursor_row:2,cursor_col:0,cursor_visible:false,
+  cursor_shape:'block',pending_wrap:false,rows:frame(1).rows.map(row=>row.map(paintCell))};
+ const expected={session:source.session,epoch:source.epoch};
+ let current=acceptFull(null,source,expected);
+ const h=harness();h.selection.present(current);
+ h.event('pointerdown',point(0,0));h.event('pointerup',point(0,3));
+ const selected=h.overlay.rectangles[0],work=h.work();
+ for(let revision=2;revision<=101;revision++){
+  current=acceptUpdate(current,{kind:'delta',frame:{...source,base_revision:revision-1,revision,
+   rows:[{index:2,cells:source.rows[2].map((cell,index)=>index?cell:{...cell,text:String.fromCharCode(65+revision%26)})}]}},expected);
+  h.selection.present(current);
+ }
+ assert.equal(h.overlay.rectangles[0],selected);
+ assert.deepEqual(h.work(),work,'100 body frames allocate no spans, styles or replacements');
+ assert.equal(h.frames.length,101,'every accepted frame still reaches the canvas callback');
+ assert.deepEqual(h.selection.snapshot(),{text:'A界B',revision:1});
+ current=acceptUpdate(current,{kind:'delta',frame:{...source,base_revision:101,revision:102,
+  rows:[{index:0,cells:source.rows[0].map((cell,index)=>index?cell:{...cell,text:'Z'})}]}},expected);
+ h.selection.present(current);
+ assert.deepEqual(h.overlay.rectangles,[],'changed selected source removes the visual range');
+ assert.equal(h.work().replacements,work.replacements+1);
+ assert.deepEqual(h.selection.snapshot(),{text:'A界B',revision:1},'copy snapshot remains frozen');
+ const cleared=h.work();h.selection.present(null);h.selection.reset();
+ assert.deepEqual(h.work(),cleared,'already empty/missing output needs no repeated child replacement');
+ const nextOwner={...source,session:'new-pty',epoch:2};
+ h.selection.present(acceptFull(null,nextOwner,{session:nextOwner.session,epoch:2}));
+ h.event('pointerdown',point(0,0));h.event('pointerup',point(0,3));
+ assert.notEqual(h.overlay.rectangles[0],selected,'new selections rebuild after owned clearing');
+ const rotated={...source,session:'third-pty',epoch:3};
+ h.selection.present(acceptFull(null,rotated,{session:rotated.session,epoch:3}));
+ assert.deepEqual(h.overlay.rectangles,[],'a new owner cannot reuse selected overlay geometry');
+});
+
+test('a changed glyph paint width rebuilds selection geometry without changing copied text',()=>{
+ const cell=value=>({foreground:'#ffffff',background:'#112233',style:0,...value});
+ const raw={...frame(1),version:3,cursor_row:2,cursor_col:0,cursor_visible:false,cursor_shape:'block',
+  pending_wrap:false,rows:frame(1).rows.map(row=>row.map(cell))};
+ const expected={session:raw.session,epoch:1},base=acceptFull(null,raw,expected),h=harness();
+ h.selection.present(base);h.event('pointerdown',point(0,1));h.event('pointerup',point(0,2));
+ const original=h.overlay.rectangles[0],before=h.work();
+ assert.equal(original.style.width,'24px');
+ const narrowed=raw.rows[0].map((value,index)=>index===1?{...value,width:1}:index===2?{...value,width:1}:value);
+ const next=acceptUpdate(base,{kind:'delta',frame:{...raw,base_revision:1,revision:2,rows:[{index:0,cells:narrowed}]}},expected);
+ h.selection.present(next);
+ assert.equal(h.selection.snapshot().text,'界');
+ assert.notEqual(h.overlay.rectangles[0],original);assert.equal(h.overlay.rectangles[0].style.width,'12px');
+ assert.equal(h.work().created,before.created+1);
+ const held=h.overlay.rectangles[0];
+ h.selection.present(acceptFull(null,{...raw,revision:3,layout:2},expected));
+ assert.deepEqual(h.overlay.rectangles,[],'layout transition clears the geometry cache');
+ h.event('pointerdown',point(0,1));h.event('pointerup',point(0,2));
+ assert.notEqual(h.overlay.rectangles[0],held);assert.equal(h.overlay.rectangles[0].style.width,'24px');
+ h.selection.present(null);assert.deepEqual(h.overlay.rectangles,[],'missing visible output clears a current range');
 });

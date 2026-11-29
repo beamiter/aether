@@ -53,14 +53,20 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
   let drag = null;
   let selection = null;
   let suppressClick = false;
+  // This adapter exclusively owns the overlay children. Keep their geometry
+  // while new immutable frames preserve the same validated selection.
+  let renderedSelection;
 
   function drawSelection() {
     const range = drag?.moved ? drag.range : selection?.range;
     if (!range) {
-      overlay.replaceChildren();
+      if (renderedSelection !== null) overlay.replaceChildren();
+      renderedSelection = null;
       return;
     }
     const {top, bottom, left, right} = selectionRows(visible, range);
+    if (renderedSelection && renderedSelection.top === top && renderedSelection.bottom === bottom &&
+        renderedSelection.left === left && renderedSelection.right === right && renderedSelection.cols === visible.cols) return;
     const rectangles = [];
     function add(row, col, rows, cols) {
       const rectangle = document.createElement('span');
@@ -78,6 +84,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       add(bottom, 0, 1, right);
     }
     overlay.replaceChildren(...rectangles);
+    renderedSelection = {top,bottom,left,right,cols:visible.cols};
   }
 
   function showLatest() {
