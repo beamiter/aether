@@ -2337,6 +2337,72 @@ test('late geometry after a partial restore cannot replace the last complete sav
   {...plainLocalTab,geometry},{...plainLocalTab,geometry:{rows:24,cols:79}}],active:1,split:true,panes:[0,1]});
 });
 
+test('explicitly saving a recovered three-pane layout replaces only the preview record',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const geometry={rows:raw.rows.length,cols:raw.cols},tab={...plainLocalTab,geometry,paneId:undefined};
+ const layout={tabs:[tab,tab,tab,tab],active:0,triple:[2,0,1]};
+ const legacy={tabs:[tab],active:0,split:false,panes:[]};
+ const storage=layoutStorage(legacy);
+ const preview='aether.local-shell-layout.preview-v1',modern='aether.local-shell-layout.v5';
+ storage.localStorage.setItem('aether.preview-three-panes','1');
+ assert.equal(saveThreePaneLayout(layout,storage),true);
+ const previous=storage.localStorage.getItem(preview),fallback=storage.localStorage.getItem(modern);
+ const observed=deferred(),configured=deferred(),calls=[];
+ let next=0;
+ const frame=owner=>channelSnapshot({...raw,session:owner.session,epoch:owner.epoch});
+ const create=()=>{const epoch=++next;return {session:String(epoch).repeat(32),epoch,generation:1};};
+ const h=harness(async(name,args)=>{
+  calls.push(name);
+  if(name==='list_local_shells')return [];
+  if(name==='open_shell')return create();
+  if(name==='activate_local_tab'){
+   if(next===3)return {Err:'fourth PTY unavailable'};
+   const owner=create();
+   return {Ok:{owner,frame:frame(owner),input_allowed:true}};
+  }
+  if(name==='subscribe_local_shell'){
+   await args.stream.onmessage({owner:args.owner,kind:'update',sequence:'1',frame:frame(args.owner),
+    preview:null,status:channelHealth(args.owner.epoch)});
+   return null;
+  }
+  if(name==='recover_shell'){
+   const owner={session:String(args.epoch).repeat(32),epoch:args.epoch,generation:2};
+   return {owner,frame:frame(owner),input_allowed:true};
+  }
+  if(name==='set_local_observers'){configured.resolve();return observed.promise;}
+  if(['ack_shell','ack_local_stream','set_local_observer'].includes(name))return null;
+  throw Error(name);
+ },undefined,undefined,undefined,storage,testChannel(),storage);
+ await tick();
+ await h.click('#restore-local-layout');
+ assert.match(h.el('#status').textContent,/fourth PTY unavailable/);
+ assert.equal(calls.filter(name=>name==='activate_local_tab').length,3,'refused open is not retried');
+ assert.equal(h.el('#local-tab-list').options.length,3);
+ assert.equal(storage.localStorage.getItem(preview),previous);
+ const enabling=h.click('#split-three-local');
+ await configured.promise;
+ assert.equal(h.el('#save-recovered-layout').disabled,true);
+ await h.click('#save-recovered-layout');
+ assert.equal(storage.localStorage.getItem(preview),previous,'no save before observers confirm');
+ observed.resolve();await enabling;
+ assert.equal(h.el('#terminal-panes').dataset.triple,'true');
+ assert.equal(storage.localStorage.getItem(preview),previous,'preview never replaces a good record automatically');
+ const save=h.el('#save-recovered-layout');
+ assert.equal(save.hidden,false);assert.equal(save.disabled,false);
+ const write=storage.localStorage.setItem;
+ storage.localStorage.setItem=(key,value)=>{if(key===preview)throw Error('storage full');write(key,value);};
+ await h.click('#save-recovered-layout');
+ assert.match(h.el('#status').textContent,/previous layout is retained/);
+ assert.equal(storage.localStorage.getItem(preview),previous);
+ assert.equal(save.hidden,false);
+ storage.localStorage.setItem=write;
+ await h.click('#save-recovered-layout');
+ assert.equal(save.hidden,true);
+ assert.deepEqual(readThreePaneLayout(storage),{tabs:[tab,tab,tab],active:2,triple:[0,1,2]});
+ assert.equal(storage.localStorage.getItem(modern),fallback);
+ assert.ok(!calls.some(name=>['write_shell','key_event_shell','text_shell','paste_shell'].includes(name)));
+});
+
 test('a lost first restore reply discovers the retained shell without launching again',async()=>{
  const storage=layoutStorage({tabs:[plainLocalTab],active:0,split:false});
  let openCalls=0;

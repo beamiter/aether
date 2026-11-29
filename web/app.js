@@ -296,8 +296,12 @@ function setLocalTools(available) {
 }
 function canSaveRecoveredLayout(){
   return protectSavedLayout&&!!owner&&sshSession===null&&!restoringLocalLayout&&!changingTab&&!recovery&&
-    !settingSplit&&!tripleEpochs.length&&localTabEpochs.has(epoch)&&
+    !settingSplit&&localTabEpochs.has(epoch)&&(!tripleEpochs.length||canSaveRecoveredTriple())&&
     [...localTabEpochs].every(value=>localTabOwners.has(value)&&localTabGeometry.has(value));
+}
+function canSaveRecoveredTriple(){
+  return tripleIsVisible()&&localStream?.ready&&localStream.owner===owner&&!localStream.adjusting&&
+    sameObservers(localStream.observers,desiredObservers());
 }
 function renderSavedLayout(){
   saveRecoveredLayout.hidden=!protectSavedLayout||!owner||sshSession!==null;
@@ -368,12 +372,14 @@ function persistLocalLayout(deliberate){
     next.panes=split?splitEpochs.map(number=>epochs.indexOf(number)):[];
   }
   if(threePanePreview&&tripleEpochs.length){
-    if(deliberate||!complete||!epochs.includes(epoch))return false;
+    if(!complete||!epochs.includes(epoch)||(deliberate&&!canSaveRecoveredTriple()))return false;
     const triple=tripleEpochs.map(number=>epochs.indexOf(number));
     if(triple.some(index=>index<0))return false;
     const preview={tabs:next.tabs,active,triple};
     if(!saveThreePaneLayout(preview))return false;
-    savedLayout=preview;renderSavedLayout();return true;
+    savedLayout=preview;
+    if(deliberate)protectSavedLayout=false;
+    renderSavedLayout();return true;
   }
   const stored=saveLocalShellLayout(next)&&(!threePanePreview||saveThreePaneLayout(null));
   if(deliberate&&!stored)return false;
@@ -670,7 +676,7 @@ async function toggleTriple(){
   splitLayout=allocateLayoutToken();
   tripleEpochs=old.length?[]:known.slice(0,3);
   if(tripleEpochs.length&&!tripleEpochs.includes(epoch))tripleEpochs[2]=epoch;
-  settingSplit=true;renderSplit();
+  settingSplit=true;renderSplit();renderSavedLayout();
   try{await syncObserver(stream);}
   catch(error){
     if(owner===attachment&&localStream===stream){
@@ -1329,7 +1335,9 @@ restoreLayout.addEventListener('click',async()=>{
       const previous=owner;
       await startLocalTab(null,{fromRestore:true,configuration});
       if(changingTab)return;
-      if(owner===previous||keyQueue.locked)throw new Error(status.textContent);
+      // Recovery after a refused open can rotate the old attachment's generation.
+      // Only a different shell epoch confirms a new tab; never retry a refused open.
+      if(!owner||owner.epoch===previous.epoch||keyQueue.locked)throw new Error(status.textContent);
       created.push(owner.epoch);
       await restoreLocalGeometry(configuration);
     }
