@@ -304,16 +304,21 @@ fn compact_text_offsets(offsets: &[u32], start: u32) -> Option<Vec<[u32; 2]>> {
             number.ilog10() as usize + 1
         }
     };
-    let legacy_size = "\"text_offsets\":[".len()
-        + offsets.iter().copied().map(digits).sum::<usize>()
-        + offsets.len().saturating_sub(1)
-        + 1;
     let compact_size = "\"text_offset_runs\":[".len()
         + runs
             .iter()
             .map(|run| digits(run[0]) + digits(run[1]) + 3)
             .sum::<usize>()
         + runs.len().saturating_sub(1)
+        + 1;
+    // Each boundary needs at least one digit; commas and the closing bracket
+    // add exactly one more byte per boundary. The start check proves nonempty.
+    if compact_size < "\"text_offsets\":[".len() + 2 * offsets.len() {
+        return Some(runs);
+    }
+    let legacy_size = "\"text_offsets\":[".len()
+        + offsets.iter().copied().map(digits).sum::<usize>()
+        + offsets.len().saturating_sub(1)
         + 1;
     (compact_size < legacy_size).then_some(runs)
 }
@@ -1270,6 +1275,55 @@ mod tests {
         CursorShape, TerminalCell,
     };
     use std::{fmt::Write as _, sync::Arc};
+
+    #[test]
+    fn compact_offset_admission_matches_exact_json_sizes() {
+        for start in [0u32, 9, 99, 10_000, 4_000_000_000] {
+            for width in [0, 1, 2, 7, 8, 32, 120, 256] {
+                for pattern in 0..6 {
+                    let mut offsets = vec![start];
+                    let mut reference: Vec<[u32; 2]> = Vec::new();
+                    for column in 0..width {
+                        let delta = match pattern {
+                            0 => 0,
+                            1 => 1,
+                            2 => 2,
+                            3 => column % 2,
+                            4 => {
+                                if column % 2 == 0 {
+                                    4096
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => 1_000_000,
+                        };
+                        let Some(next) = offsets.last().unwrap().checked_add(delta) else {
+                            break;
+                        };
+                        offsets.push(next);
+                        match reference.last_mut() {
+                            Some(run) if run[1] == delta => run[0] += 1,
+                            _ => reference.push([1, delta]),
+                        }
+                    }
+                    let legacy = serde_json::json!({"text_offsets": offsets});
+                    let compact = serde_json::json!({"text_offset_runs": reference});
+                    let smaller = serde_json::to_vec(&compact).unwrap().len()
+                        < serde_json::to_vec(&legacy).unwrap().len();
+                    let actual = compact_text_offsets(&offsets, start);
+                    assert_eq!(actual.as_ref(), smaller.then_some(&reference));
+                    let encoded =
+                        actual.map_or(legacy, |runs| serde_json::json!({"text_offset_runs": runs}));
+                    if smaller {
+                        assert_eq!(encoded, compact);
+                    }
+                }
+            }
+        }
+        assert!(compact_text_offsets(&[], 0).is_none());
+        assert!(compact_text_offsets(&[0, 2, 1], 0).is_none());
+    }
 
     #[test]
     fn history_offset_runs_preserve_utf16_boundaries_and_legacy_json() {

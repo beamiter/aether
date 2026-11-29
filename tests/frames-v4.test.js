@@ -503,6 +503,34 @@ test('image slices reuse the exact base resource and release it with the last vi
     images:[{...image,rgba:'AAAAAAAAAAA='}]}),/changed Channel image/);
 });
 
+test('alternate Channel frames retain a four MiB raster until the screen changes', () => {
+  const limit = 4 * 1024 * 1024;
+  const pixels = new Uint8Array(limit);
+  pixels[0] = 43;
+  pixels[limit-1] = 255;
+  const frame = {...imageSnapshot,
+    stamp:{...imageSnapshot.stamp,screen:'alternate',layout:'1',revision:'1'},
+    images:[{id:imageId,width:1024,height:1024,columns:1,rows:2}]};
+  const packet = (value, raster) => binaryChannelEvent({kind:'update',
+    frame:value,frame_bytes:Buffer.byteLength(JSON.stringify(value)),image_bytes:raster.length},raster);
+  const live = acceptChannelPayload(null,decodeLocalChannelEvent(packet(frame,pixels)),imageOwner);
+  const image = live.images[imageId];
+  const bytes = channelRasterBytes(image);
+  assert.equal(bytes.length,limit);
+  assert.equal(bytes[0],43);
+  assert.equal(bytes[limit-1],255);
+  assert.equal(live.rows[0].imageSlices[0].id,imageId);
+  assert.throws(() => decodeLocalChannelEvent(packet(frame,new Uint8Array(limit+4))),/image length/);
+
+  const delta = {...imageDelta,base_revision:live.revision,
+    stamp:{...frame.stamp,revision:'2'}};
+  const trimmed = acceptImage(live,delta);
+  assert.equal(trimmed.images[imageId],image);
+  const restored = acceptImage(trimmed,{...snapshot,stamp:{...frame.stamp,
+    screen:'primary',layout:'2',revision:'3'},rows:[first,second]});
+  assert.deepEqual(Object.keys(restored.images),[]);
+});
+
 test('resource generation, bounds, canonical RGBA and both resource byte budgets are enforced', () => {
   const check = (changes, error) => assert.throws(() => acceptImage(null,{...imageSnapshot,...changes}),error);
   check({stamp:{...imageSnapshot.stamp,resource_generation:'8'}},/foreign/);
