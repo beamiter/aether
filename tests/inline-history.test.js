@@ -24,6 +24,7 @@ test('inline paging and wheel share a retained viewport and return to the live f
     canvas, viewport, getOwner: () => owner, getFrame: () => frame, focus() {},
     async fetchHistory(attachment, request) {
       assert.equal(attachment, owner);
+      assert.equal(request.compactOffsets, true);
       requests.push(request);
       const size = 4;
       const start = request.anchor
@@ -35,7 +36,7 @@ test('inline paging and wheel share a retained viewport and return to the live f
         offset: history.length - (start + size), text: characters.join('\n'),
         rows: characters.map((ch, index) => ({
           source: {row: String(start + index + 1), column: 0},
-          text_offsets: [index * 2, index * 2 + 1],
+          text_offset_runs: [[1,1]],
           paint: packedRow({cells: [cell(ch)], wrapped: false}),
         })),
       });

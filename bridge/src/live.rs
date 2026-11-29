@@ -1039,6 +1039,20 @@ impl LiveBridge {
         shift: i32,
         version: u8,
     ) -> Result<String, String> {
+        self.history_projection_at_version_with_compact_offsets(
+            epoch, offset, anchor, shift, version, false,
+        )
+    }
+
+    pub fn history_projection_at_version_with_compact_offsets(
+        &self,
+        epoch: u32,
+        offset: usize,
+        anchor: Option<HistorySource>,
+        shift: i32,
+        version: u8,
+        compact_offsets: bool,
+    ) -> Result<String, String> {
         let owner = self.attachment(epoch)?;
         let terminal = self.session.as_ref().unwrap().terminal();
         let (layout, first, page) = projected_history_page(terminal, offset, anchor, shift)?;
@@ -1049,7 +1063,7 @@ impl LiveBridge {
             page.revision,
             &page.text,
             |row| layout.anchor_at(first + row),
-            version,
+            (version, compact_offsets),
         )
     }
 
@@ -1086,11 +1100,24 @@ impl LiveBridge {
         request: HistorySearchRequest,
         format: SnapshotFormat,
     ) -> Result<HistorySearchResponse, String> {
+        self.search_history_with_compact_offsets(epoch, request, format, false)
+    }
+
+    pub fn search_history_with_compact_offsets(
+        &mut self,
+        epoch: u32,
+        request: HistorySearchRequest,
+        format: SnapshotFormat,
+        compact_offsets: bool,
+    ) -> Result<HistorySearchResponse, String> {
         self.check(epoch)?;
         request.validate()?;
         let projection = format
             .history_version()
-            .map(|version| self.attachment(epoch).map(|owner| (owner, version)))
+            .map(|version| {
+                self.attachment(epoch)
+                    .map(|owner| (owner, version, compact_offsets))
+            })
             .transpose()?;
         if request.restart {
             if self
@@ -2951,5 +2978,81 @@ os.write(1, b'\x1b[?2026l')
         assert!(next > epoch);
         assert!(bridge.poll(epoch).is_err());
         bridge.close(next).unwrap();
+    }
+    #[test]
+    fn local_history_compact_offsets_are_opt_in_for_pagination_and_each_search_request() {
+        use std::ffi::OsString;
+        let argv = ["/bin/sh", "-c", "printf '%s\r\n' 'needle needle abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz' tail tail tail"].map(OsString::from);
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_prepared_editor(2, 80, &argv, std::path::Path::new("/"), &[])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while bridge.pump_attached_io(epoch).unwrap() {
+            assert!(Instant::now() < deadline, "history child did not drain");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let version = crate::protocol_v4::IMAGE_VERSION;
+        let legacy = bridge
+            .history_projection_at_version(epoch, 0, None, 0, version)
+            .unwrap();
+        assert_eq!(
+            legacy,
+            bridge
+                .history_projection_at_version_with_compact_offsets(
+                    epoch, 0, None, 0, version, false
+                )
+                .unwrap()
+        );
+        let compact = bridge
+            .history_projection_at_version_with_compact_offsets(epoch, 0, None, 0, version, true)
+            .unwrap();
+        let legacy_value: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+        let compact_value: serde_json::Value = serde_json::from_str(&compact).unwrap();
+        assert_eq!(legacy_value["text"], compact_value["text"]);
+        assert!(legacy_value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("text_offsets").is_some() && row.get("text_offset_runs").is_none()));
+        assert!(compact_value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.get("text_offset_runs").is_some()));
+        for (restart, compact) in [(true, true), (false, false)] {
+            let request = HistorySearchRequest {
+                id: 1,
+                query: "needle".into(),
+                restart,
+            };
+            let response = if compact {
+                bridge.search_history_with_compact_offsets(
+                    epoch,
+                    request,
+                    SnapshotFormat::ChannelImages,
+                    true,
+                )
+            } else {
+                bridge.search_history(epoch, request, SnapshotFormat::ChannelImages)
+            }
+            .unwrap();
+            let HistorySearchResponse::Match {
+                projection: Some(projection),
+                ..
+            } = response
+            else {
+                panic!("missing match");
+            };
+            let value: serde_json::Value = serde_json::from_str(&projection).unwrap();
+            assert_eq!(
+                value["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.get("text_offset_runs").is_some()),
+                compact
+            );
+        }
     }
 }

@@ -367,6 +367,7 @@ test('a removed projected source discards both its displayed selection and super
    {text,foreground:'#ffffff',background:'#000000',width:1,style:0}]})}]});
  const first=refresh.handlers.click();
  assert.equal(requests[0].args.frameVersion,CHANNEL_RENDITION_VERSION);
+ assert.equal(requests[0].args.compactOffsets,true);
  requests[0].resolve(projection('10','Z'));await first;
  assert.equal(output.value,'Z');assert.equal(viewport.hidden,false);
  output.setSelectionRange(0,1);

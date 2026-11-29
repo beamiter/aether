@@ -66,13 +66,13 @@ impl HistorySearch {
         &mut self,
         terminal: &Terminal,
         epoch: u32,
-        projection: Option<(Attachment, u8)>,
+        projection: Option<(Attachment, u8, bool)>,
     ) -> Result<HistorySearchResponse, String> {
         let id = self.id;
         Ok(match self.search.step(terminal)? {
             HistorySearchProgress::Match(found) => {
                 let projection = projection
-                    .map(|(owner, version)| {
+                    .map(|(owner, version, compact_offsets)| {
                         // The search cursor already checked that its original raw
                         // extent survived. Read the same owned rows at their
                         // original widths so a resize cannot shift match offsets.
@@ -92,7 +92,7 @@ impl HistorySearch {
                                     column: 0,
                                 })
                             },
-                            version,
+                            (version, compact_offsets),
                         )
                     })
                     .transpose()?;
@@ -158,7 +158,7 @@ mod tests {
             .step(
                 &terminal,
                 1,
-                Some((owner.clone(), crate::protocol_v4::IMAGE_VERSION)),
+                Some((owner.clone(), crate::protocol_v4::IMAGE_VERSION, false)),
             )
             .unwrap()
         else {
@@ -301,5 +301,64 @@ mod tests {
         assert!(snapshot.text.len() <= MAX_HISTORY_SNAPSHOT_BYTES);
         let units: Vec<_> = snapshot.text.encode_utf16().collect();
         assert_eq!(String::from_utf16(&units[start..end]).unwrap(), "needle");
+    }
+    #[test]
+    fn compact_offsets_is_selected_per_search_step_without_changing_search_progress() {
+        let mut terminal = Terminal::new(2, 160).unwrap();
+        terminal
+            .feed(format!("needle needle {}\r\n", "x".repeat(80)).as_bytes())
+            .unwrap();
+        terminal.feed(&b"filler\r\n".repeat(65)).unwrap();
+        let owner = Attachment {
+            session: "compact-search".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let mut search = HistorySearch::new(1, "needle".into()).unwrap();
+        assert!(matches!(
+            search
+                .step(
+                    &terminal,
+                    1,
+                    Some((owner.clone(), crate::protocol_v4::IMAGE_VERSION, true))
+                )
+                .unwrap(),
+            HistorySearchResponse::More { .. }
+        ));
+        let mut starts = Vec::new();
+        for compact in [false, true] {
+            let response = loop {
+                let response = search
+                    .step(
+                        &terminal,
+                        1,
+                        Some((owner.clone(), crate::protocol_v4::IMAGE_VERSION, compact)),
+                    )
+                    .unwrap();
+                if !matches!(response, HistorySearchResponse::More { .. }) {
+                    break response;
+                }
+            };
+            let HistorySearchResponse::Match {
+                projection: Some(projection),
+                start,
+                ..
+            } = response
+            else {
+                panic!("missing match");
+            };
+            starts.push(start);
+            let value: serde_json::Value = serde_json::from_str(&projection).unwrap();
+            let rows = value["rows"].as_array().unwrap();
+            assert_eq!(
+                rows.iter().any(|row| row.get("text_offset_runs").is_some()),
+                compact
+            );
+            if !compact {
+                assert!(rows.iter().all(|row| row.get("text_offsets").is_some()));
+                let _: crate::protocol_v4::HistoryView = serde_json::from_str(&projection).unwrap();
+            }
+        }
+        assert!(starts[1] < starts[0]);
     }
 }

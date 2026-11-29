@@ -591,6 +591,12 @@ export const MAX_PROJECTED_HISTORY_ROWS = 65536;
 const maxHistoryTextBytes = 131200;
 const historyBlank = Object.freeze({text:' ',foreground:'#d9e5ef',background:'#111820',width:1,style:0});
 
+function matchesHistoryCell(text, offset, length, {text:glyph,width}) {
+  if (length === 0) return width === 0 || glyph === ' ';
+  if (width === 0 || length !== glyph.length) return false;
+  return length === 1 ? text[offset] === glyph : text.startsWith(glyph,offset);
+}
+
 // The browser selects from the same immutable text that supplied these paint
 // rows. A search window can also carry a short prefix of the following window.
 export function acceptHistoryProjection(encoded, owner, search = false, expectedVersion) {
@@ -637,14 +643,37 @@ export function acceptHistoryProjection(encoded, owner, search = false, expected
     if (!Number.isInteger(width) || width < 0 || width > cols) throw new Error('invalid history row width');
     const row = validateRow(entry.paint,width,links,referenced,true,view.version);
     paintBytes += row.textBytes;
-    const bounds = entry.text_offsets;
-    if (!Array.isArray(bounds) || bounds.length !== width + 1 || bounds[0] !== end + Number(!wraps) ||
-        (!wraps && text[end] !== '\n')) throw new Error('invalid history copy boundary');
-    for (let i = 0; i < width; i++) {
-      const first = bounds[i], last = bounds[i + 1], {text: glyph, width: span} = row[i];
-      if (!Number.isInteger(last) || last < first || last > text.length ||
-          (last === first ? span !== 0 && glyph !== ' ' : span === 0 || text.slice(first,last) !== glyph))
-        throw new Error('invalid history copy range');
+    const runs = entry.text_offset_runs;
+    if ((entry.text_offsets !== undefined) === (runs !== undefined))
+      throw new Error('invalid history copy encoding');
+    const start = end + Number(!wraps);
+    if (!wraps && text[end] !== '\n') throw new Error('invalid history copy boundary');
+    let bounds = entry.text_offsets;
+    if (runs !== undefined) {
+      if (!Array.isArray(runs) || runs.length > width) throw new Error('invalid history copy runs');
+      let column = 0, offset = start;
+      bounds = [offset];
+      for (const run of runs) {
+        if (!Array.isArray(run) || run.length !== 2) throw new Error('invalid history copy run');
+        const [count,delta] = run;
+        if (!Number.isInteger(count) || count <= 0 || count > width-column ||
+            !Number.isInteger(delta) || delta < 0 || delta > maxClusterBytes ||
+            delta*count > text.length-offset) throw new Error('invalid history copy run');
+        const stop = column + count;
+        for (; column < stop; column++) {
+          if (!matchesHistoryCell(text,offset,delta,row[column])) throw new Error('invalid history copy range');
+          bounds.push(offset += delta);
+        }
+      }
+      if (column !== width) throw new Error('invalid history copy runs');
+    } else {
+      if (!Array.isArray(bounds) || bounds.length !== width + 1 || bounds[0] !== start)
+        throw new Error('invalid history copy boundary');
+      for (let i=0; i<width; i++) {
+        const first = bounds[i], last = bounds[i+1];
+        if (!Number.isInteger(last) || last < first || last > text.length ||
+            !matchesHistoryCell(text,first,last-first,row[i])) throw new Error('invalid history copy range');
+      }
     }
     end = bounds[width];wraps = row.wrapped;
     offsets.push(Object.freeze(bounds));

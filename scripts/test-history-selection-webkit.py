@@ -167,11 +167,15 @@ def run(args):
 
         def select_rows():
             first = driver.execute("""
-                const page=window.historyFixtureProjection;
-                const start=page.text.indexOf(%s), viewport=document.querySelector('#history-viewport');
-                const first=page.rows.findIndex(row=>row.text_offsets[0]===start);
-                viewport.scrollIntoView({block:'center'}); viewport.scrollTop=Math.max(0,(first-1)*24);
-                return first;
+                return (async()=>{
+                  const wire=window.historyFixtureProjection;
+                  const {acceptHistoryProjection}=await import('./frames-v4.js');
+                  const page=acceptHistoryProjection(JSON.stringify(wire),wire.owner);
+                  const start=page.text.indexOf(%s), viewport=document.querySelector('#history-viewport');
+                  const first=page.offsets.findIndex(bounds=>bounds[0]===start);
+                  viewport.scrollIntoView({block:'center'}); viewport.scrollTop=Math.max(0,(first-1)*24);
+                  return first;
+                })();
             """ % json.dumps(ROWS[0]))
             assert first >= 0
 
@@ -226,6 +230,8 @@ def run(args):
             driver.click('#history-refresh')
             wait(lambda: ROWS[0] in read()['text'] and ROWS[-1] in read()['text'] and
                  driver.execute('return Boolean(window.historyFixtureProjection);'), 'seeded rows not in archive window')
+            assert driver.execute('return window.historyFixtureProjection.rows.some(row => Array.isArray(row.text_offset_runs));'), \
+                'the native archive did not return compact copy offsets'
             selected = select_rows()
 
             (owned / 'start-live').touch()
@@ -315,6 +321,7 @@ def run(args):
               'binary_sha256': args.sha256, 'selected_text': EXPECTED, 'clipboard_hex': EXPECTED.encode().hex(),
               'actual_pty_before_resize': before, 'actual_pty_after_resize': after, 'actual_pty_after_paging': latest,
               'anchored_archive_range_after_resize': after_resize['label'], 'older_archive_range': after_page['label'],
+              'compact_copy_offsets_received': True,
               'selection_survived_reflow_and_paging': True, 'native_clipboard_poison_replaced': True,
               'both_copy_shortcut_and_visible_button_write_exact_bytes': True,
               'archive_stayed_off_live_until_explicit_snapshot': True, 'same_pty_final_output_painted': True,

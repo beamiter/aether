@@ -516,11 +516,13 @@ async fn text_shell(
     .await
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri binds the top-level IPC fields separately.
 async fn history_shell<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
     offset: usize,
     frame_version: Option<u8>,
+    compact_offsets: Option<bool>,
     anchor: Option<tauri_terminal_frame_bridge::protocol_v4::HistorySource>,
     shift: Option<i32>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
@@ -531,12 +533,13 @@ async fn history_shell<R: tauri::Runtime>(
         require_terminal_window(&window)?;
         return run_attached(bridge.inner().clone(), owner, move |bridge, epoch| {
             bridge
-                .history_projection_at_version(
+                .history_projection_at_version_with_compact_offsets(
                     epoch,
                     offset,
                     anchor,
                     shift.unwrap_or_default(),
                     version,
+                    compact_offsets.unwrap_or(false),
                 )
                 .map(LocalHistorySnapshot::Projection)
         })
@@ -587,12 +590,18 @@ async fn search_local_history<R: tauri::Runtime>(
     owner: Attachment,
     search: HistorySearchRequest,
     frame_version: Option<u8>,
+    compact_offsets: Option<bool>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<HistorySearchResponse, String> {
     require_terminal_window(&window)?;
     let format = SnapshotFormat::negotiate(frame_version)?;
     run_attached(bridge.inner().clone(), owner, move |bridge, epoch| {
-        bridge.search_history(epoch, search, format)
+        bridge.search_history_with_compact_offsets(
+            epoch,
+            search,
+            format,
+            compact_offsets.unwrap_or(false),
+        )
     })
     .await
 }

@@ -227,7 +227,7 @@ pub(crate) fn encode_history(
     revision: u64,
     text: &str,
     source_at: impl Fn(usize) -> Option<HistoryAnchor>,
-    version: u8,
+    (version, compact_offsets): (u8, bool),
 ) -> Result<String, String> {
     if (version != wire::IMAGE_VERSION && !wire::supports_packed_rows(version))
         || !(1..=wire::MAX_COLUMNS).contains(&cols)
@@ -247,12 +247,75 @@ pub(crate) fn encode_history(
         revision,
         text,
         version,
+        compact_offsets,
     };
     if wire::supports_packed_rows(version) {
         encode_history_rows(history, source_at, pack_row)
     } else {
         encode_history_rows(history, source_at, std::convert::identity)
     }
+}
+
+#[derive(serde::Serialize)]
+struct HistoryRowEncoding<R> {
+    source: wire::HistorySource,
+    paint: R,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_offsets: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_offset_runs: Option<Vec<[u32; 2]>>,
+}
+
+#[derive(serde::Serialize)]
+struct HistoryViewEncoding<R> {
+    version: u8,
+    owner: crate::semantic::Attachment,
+    revision: wire::Counter,
+    offset: u32,
+    total_rows: u32,
+    cols: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_background: Option<RgbColor>,
+    text: String,
+    rows: Vec<HistoryRowEncoding<R>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hyperlinks: Vec<wire::Hyperlink>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    images: Vec<wire::ImageResource>,
+}
+
+fn compact_text_offsets(offsets: &[u32], start: u32) -> Option<Vec<[u32; 2]>> {
+    if offsets.first().copied() != Some(start) {
+        return None;
+    }
+    let mut runs: Vec<[u32; 2]> = Vec::new();
+    for pair in offsets.windows(2) {
+        let delta = pair[1].checked_sub(pair[0])?;
+        if let Some(run) = runs.last_mut().filter(|run| run[1] == delta) {
+            run[0] += 1;
+        } else {
+            runs.push([1, delta]);
+        }
+    }
+    let digits = |number: u32| {
+        if number == 0 {
+            1
+        } else {
+            number.ilog10() as usize + 1
+        }
+    };
+    let legacy_size = "\"text_offsets\":[".len()
+        + offsets.iter().copied().map(digits).sum::<usize>()
+        + offsets.len().saturating_sub(1)
+        + 1;
+    let compact_size = "\"text_offset_runs\":[".len()
+        + runs
+            .iter()
+            .map(|run| digits(run[0]) + digits(run[1]) + 3)
+            .sum::<usize>()
+        + runs.len().saturating_sub(1)
+        + 1;
+    (compact_size < legacy_size).then_some(runs)
 }
 
 struct HistoryEncoding<'a> {
@@ -262,6 +325,7 @@ struct HistoryEncoding<'a> {
     revision: u64,
     text: &'a str,
     version: u8,
+    compact_offsets: bool,
 }
 
 fn encode_history_rows<'a, R: serde::Serialize>(
@@ -276,6 +340,7 @@ fn encode_history_rows<'a, R: serde::Serialize>(
         revision,
         text,
         version,
+        compact_offsets,
     } = history;
     let mut projection = Projection {
         images_enabled: true,
@@ -283,6 +348,7 @@ fn encode_history_rows<'a, R: serde::Serialize>(
         extended_rendition: version == wire::RENDITION_VERSION,
         ..Projection::default()
     };
+    let mut next_start = 0;
     let rows = page
         .copy_offsets_utf16()?
         .into_iter()
@@ -307,7 +373,12 @@ fn encode_history_rows<'a, R: serde::Serialize>(
                 .row
                 .checked_add(1)
                 .ok_or("history source exhausted")?;
-            Ok(wire::HistoryRowWith {
+            let runs = compact_offsets
+                .then(|| compact_text_offsets(&text_offsets, next_start))
+                .flatten();
+            next_start =
+                text_offsets.last().copied().unwrap_or(next_start) + u32::from(!row.wrapped);
+            Ok(HistoryRowEncoding {
                 source: wire::HistorySource {
                     row: counter(row_id)?,
                     column: source.column,
@@ -317,13 +388,14 @@ fn encode_history_rows<'a, R: serde::Serialize>(
                     cells,
                     image_slices,
                 }),
-                text_offsets,
+                text_offsets: runs.is_none().then_some(text_offsets),
+                text_offset_runs: runs,
             })
         })
         .collect::<Result<_, String>>()?;
     let (hyperlinks, rasters) = projection.into_resources();
     let images = rasters.into_iter().map(ProjectedRaster::base64).collect();
-    let view = wire::HistoryViewRows {
+    let view = HistoryViewEncoding {
         owner,
         revision: counter(revision)?,
         version,
@@ -1170,6 +1242,64 @@ mod tests {
         CursorShape, TerminalCell,
     };
     use std::{fmt::Write as _, sync::Arc};
+
+    #[test]
+    fn history_offset_runs_preserve_utf16_boundaries_and_legacy_json() {
+        let mut start = 0;
+        for (deltas, wrapped) in [
+            (vec![1; 80], true),
+            ([vec![2; 20], vec![0; 20], vec![3; 20]].concat(), false),
+            (vec![0; 80], false),
+        ] {
+            let mut offsets = vec![start];
+            for delta in deltas {
+                offsets.push(offsets.last().unwrap() + delta);
+            }
+            let runs = compact_text_offsets(&offsets, start).unwrap();
+            let mut restored = vec![start];
+            for [count, delta] in runs {
+                for _ in 0..count {
+                    restored.push(restored.last().unwrap() + delta);
+                }
+            }
+            assert_eq!(restored, offsets);
+            let source = || wire::HistorySource {
+                row: counter(1).unwrap(),
+                column: 0,
+            };
+            let legacy = wire::HistoryRowWith {
+                source: source(),
+                paint: serde_json::json!({"wrapped": wrapped}),
+                text_offsets: offsets.clone(),
+            };
+            let encoded = HistoryRowEncoding {
+                source: source(),
+                paint: serde_json::json!({"wrapped": wrapped}),
+                text_offsets: Some(offsets.clone()),
+                text_offset_runs: None,
+            };
+            assert_eq!(
+                serde_json::to_string(&legacy).unwrap(),
+                serde_json::to_string(&encoded).unwrap()
+            );
+            start = offsets.last().unwrap() + u32::from(!wrapped);
+        }
+        assert!(compact_text_offsets(&[0, 1], 0).is_none());
+        assert!(compact_text_offsets(&[1, 2, 3], 0).is_none());
+        assert!(compact_text_offsets(&[0, 2, 1], 0).is_none());
+        let row = HistoryRowEncoding {
+            source: wire::HistorySource {
+                row: counter(1).unwrap(),
+                column: 0,
+            },
+            paint: (),
+            text_offsets: None,
+            text_offset_runs: Some(vec![[80, 1]]),
+        };
+        let value = serde_json::to_value(row).unwrap();
+        assert!(value.get("text_offsets").is_none());
+        assert_eq!(value["text_offset_runs"], serde_json::json!([[80, 1]]));
+    }
 
     fn update(
         previous: Option<&CellFrame>,

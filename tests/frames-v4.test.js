@@ -663,3 +663,29 @@ test('history text budgets preserve ASCII, block-boundary pairs and exact UTF8 l
  assert.equal(Buffer.byteLength(over.text),131201);
  assert.throws(()=>admit(over),/bounds/);
 });
+
+
+test('compact history copy runs recover exact UTF16 offsets with legacy row fallback',()=>{
+ const rows=archive.rows.map(({text_offsets,...row})=>({...row,
+  text_offset_runs:text_offsets.slice(1).map((last,index)=>[1,last-text_offsets[index]])}));
+ const compact={...archive,rows};
+ const admit=(value,search=false)=>acceptHistoryProjection(JSON.stringify(value),archiveOwner,search);
+ assert.deepEqual(admit(compact),admit(archive));
+ assert.ok(admit(compact).offsets.every(Object.isFrozen));
+ assert.deepEqual(admit({...compact,rows:[rows[0],archive.rows[1]]}),admit(archive));
+ assert.equal(admit({...compact,text:archive.text+'\nmore'},true).text,archive.text+'\nmore');
+ const wrapped={...compact,text:'🐍e\u0301',rows:[{...rows[0],paint:{...rows[0].paint,wrapped:true}},rows[1]]};
+ assert.deepEqual(admit(wrapped).offsets,[[0,2,2],[2,4]]);
+ const empty={...archive,text:'',total_rows:1,images:[],rows:[{
+  source:{row:'1',column:0},paint:{wrapped:false,cells:[]},text_offset_runs:[]} ]};
+ assert.deepEqual(admit(empty).offsets,[[0]]);
+ for(const runs of [null,{},[[0,2]],[[1,-1]],[[1,.5]],[[1,65]],[[3,1]],[[1,2]],
+   [[1,2,0]],[[1,Number.MAX_SAFE_INTEGER]],[[1,2],[0,0]],[[1,2],[1,0],[1,0]]]){
+  assert.throws(()=>admit({...compact,rows:[{...rows[0],text_offset_runs:runs},rows[1]]}),/history copy/);
+ }
+ assert.throws(()=>admit({...compact,rows:[{...rows[0],text_offsets:[0,2,2]},rows[1]]}),/encoding/);
+ const {text_offset_runs,...missing}=rows[0];
+ assert.throws(()=>admit({...compact,rows:[missing,rows[1]]}),/encoding/);
+ assert.throws(()=>admit({...compact,rows:[{...rows[0],text_offset_runs:[[2,1]]},rows[1]]}),/copy range/);
+ assert.throws(()=>admit({...compact,text:'🐍Xe\u0301'}),/copy boundary/);
+});

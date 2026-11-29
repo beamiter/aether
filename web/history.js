@@ -136,7 +136,7 @@ function historyGrid({viewport,spacer,canvas},output) {
 export function installHistory({older,newer,refresh,output,label,invoke,getOwner,searchControls,copyControls,visual,enableProjection}) {
   let group=null,activeSearch=null,searchId=0,retained=null;
   const grid=visual?historyGrid(visual,output):null;
-  const format=owner=>grid&&enableProjection?.(owner)?{frameVersion:CHANNEL_RENDITION_VERSION}:{};
+  const format=owner=>grid&&enableProjection?.(owner)?{frameVersion:CHANNEL_RENDITION_VERSION,compactOffsets:true}:{};
   const sameSource=(a,b)=>a?.row===b?.row&&a?.column===b?.column;
   const sameShell=(a,b)=>a?.session===b?.session&&a?.epoch===b?.epoch;
   const expired='History source expired. Refresh to view retained rows.';

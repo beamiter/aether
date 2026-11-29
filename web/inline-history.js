@@ -58,7 +58,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
         const first = page ? page.total_rows - page.offset - page.rows.length : 0;
         const position = anchor ? {anchor, shift: current.requestedTop - first} : {};
         const value = await fetchHistory(current.owner, {
-          frameVersion: CHANNEL_RENDITION_VERSION, offset: 0, ...position,
+          frameVersion: CHANNEL_RENDITION_VERSION, compactOffsets: true, offset: 0, ...position,
         });
         if (!isCurrent()) return;
         const next = acceptHistoryProjection(value, current.owner, false, CHANNEL_RENDITION_VERSION);
