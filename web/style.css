@@ -307,7 +307,7 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 #terminal-panes[data-split]:not([data-split=""]) #active-pane {border-color: #55786d;}
 #terminal-panes .viewport {flex: 1 1 0; min-height: 0; max-height: none; border: 0; border-radius: 0; padding: 8px;}
 #terminal-panes #active-pane[data-chat-surface="prompt"] .viewport {max-height: min(14rem, 35vh);}
-#active-pane .fit-terminal {scrollbar-gutter: stable;}
+#terminal-panes .fit-terminal {scrollbar-gutter: stable;}
 #terminal-chat-transcript {min-height: 0; overflow: auto;}
 #focus-peer-pane {align-self: flex-start; margin: 5px 8px 0;}
 #terminal-panes[data-triple="true"] {

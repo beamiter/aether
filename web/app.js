@@ -571,7 +571,6 @@ splitBalance.addEventListener('input',()=>{
   if(triple)tripleShares.columns=share;
   else splitShares[splitAxis]=share;
   renderSplitBalance(triple);
-  // The existing viewport observer fits only the current writable PTY.
 });
 splitStackBalance.addEventListener('input',()=>{
   if(splitStackBalance.disabled||!tripleIsVisible())return;
@@ -678,7 +677,7 @@ async function syncObserver(stream){
       stream.observers=wanted;wanted=desiredObservers();
     }
   })();
-  try{await stream.adjusting;}finally{stream.adjusting=null;}
+  try{await stream.adjusting;}finally{stream.adjusting=null;requestFit();}
 }
 async function toggleTriple(){
   if(tripleToggle.disabled)return;
@@ -1698,9 +1697,32 @@ colsInput.value ||= '100';rowsInput.value ||= '24';
 const sizes=resizeQueue({getEpoch:()=>changingTab||recovery?null:owner,invoke:(command,{epoch:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),onDone:async()=>{await poll();await history.refreshProjection();},onError:e=>{status.textContent=String(e?.message??e);}});
 const fitSize = document.querySelector('#fit-size');
 const fitViewport = document.querySelector('#active-pane .viewport');
+const peerViewport = document.querySelector('#peer-pane .viewport');
+let peerFit = null;
+function peerFitScope(){
+  const stream=localStream,target=observerTarget();
+  if(!fitSize?.checked||!stream?.ready||stream.owner!==owner||changingTab||recovery||maximizedPane||
+     !target||stream.observers.multi||!sameObservation(target,stream.observers.targets[0]))return peerFit=null;
+  if(peerFit?.stream!==stream||!sameObservation(peerFit.target,target))peerFit={stream,target,size:null};
+  return peerFit;
+}
+const peerSizes=resizeQueue({getEpoch:peerFitScope,invoke:(_,{epoch:{stream,target},rows,cols})=>
+  invoke('resize_observed_local_pane',{owner:stream.owner,streamId:stream.channel.id,
+    observer:target,rows,cols,windowPixels:windowPixels(rows,cols)}),onDone:()=>{},
+  onError:error=>{status.textContent=`Split pane resize unavailable: ${String(error?.message??error)}`;}});
+function requestPeerFit(){
+  const attached=peerFitScope();
+  if(!attached)return;
+  const size=viewportDimensions(peerViewport,globalThis.getComputedStyle?.(peerViewport));
+  if(!size||(attached.size?.rows===size.rows&&attached.size.cols===size.cols))return;
+  attached.size=size;
+  void peerSizes.request(size.rows,size.cols);
+}
+const fitViewports=[fitViewport,peerViewport];
 let lastFit = null;
 function requestFit() {
   if (!fitSize?.checked || !owner || changingTab || recovery || resize.disabled) return;
+  requestPeerFit();
   const size = viewportDimensions(fitViewport, globalThis.getComputedStyle?.(fitViewport));
   if (!size || (lastFit?.owner === owner && lastFit.rows === size.rows && lastFit.cols === size.cols)) return;
   lastFit = {owner, ...size};
@@ -1714,16 +1736,23 @@ function setFit(enabled){
   fitSize.checked=enabled;
   writePreference('aether.fit-terminal',enabled?'on':'off');
   lastFit=null;
-  fitViewport.classList.toggle('fit-terminal',enabled);
+  fitViewports.forEach(viewport=>viewport.classList.toggle('fit-terminal',enabled));
   if(enabled)requestFit();
-  else sizes.cancelPending();
+  else{
+    peerFit=null;
+    sizes.cancelPending();
+    peerSizes.cancelPending();
+  }
 }
 if (fitSize && fitViewport) {
   fitSize.disabled = !invoke;
   fitSize.checked = readPreference('aether.fit-terminal') !== 'off';
-  fitViewport.classList.toggle('fit-terminal', fitSize.checked);
+  fitViewports.forEach(viewport=>viewport.classList.toggle('fit-terminal',fitSize.checked));
   fitSize.addEventListener('change',()=>setFit(fitSize.checked));
-  if (invoke && typeof ResizeObserver === 'function') new ResizeObserver(requestFit).observe(fitViewport);
+  if(invoke&&typeof ResizeObserver==='function'){
+    const observer=new ResizeObserver(requestFit);
+    fitViewports.forEach(viewport=>observer.observe(viewport));
+  }
 }
 function refreshTerminalScale() {
   const frame = visibleLiveFrame();

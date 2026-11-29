@@ -677,11 +677,13 @@ impl LiveBridge {
         if !self.local_desktop || self.input_attached {
             return Ok(false);
         }
-        if self.focus_retiring {
+        if self.focus_retiring || self.resize_repaint.is_some() {
             let activity = self.pump_unpublished_with_activity()?;
-            self.focus_retiring = self.session.as_ref().is_some_and(|session| {
-                !session.input_idle() && session.write_error().is_none() && !session.is_exited()
-            });
+            if self.focus_retiring {
+                self.focus_retiring = self.session.as_ref().is_some_and(|session| {
+                    !session.input_idle() && session.write_error().is_none() && !session.is_exited()
+                });
+            }
             return Ok(activity.retry);
         }
         let Some(session) = self.session.as_mut() else {

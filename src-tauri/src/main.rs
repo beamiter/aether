@@ -411,6 +411,24 @@ async fn resize_shell(
 }
 
 #[tauri::command]
+async fn resize_observed_local_pane<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    stream_id: u32,
+    observer: local_sessions::ObserverTarget,
+    rows: usize,
+    cols: usize,
+    window_pixels: ViewportPixels,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        bridge.resize_observed_pane(&owner, stream_id, observer, rows, cols, window_pixels)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn set_shell_window_pixels<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
@@ -756,6 +774,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             recover_shell,
             write_shell,
             resize_shell,
+            resize_observed_local_pane,
             set_shell_window_pixels,
             key_shell,
             key_event_shell,

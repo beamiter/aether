@@ -330,6 +330,17 @@ impl LocalStream {
         self.observers.set(targets);
     }
 
+    pub(super) fn observes(&self, target: ObserverTarget) -> bool {
+        !self.stopped
+            && self.error.is_none()
+            && !self.failed.load(Ordering::Relaxed)
+            && self
+                .observers
+                .cursors
+                .iter()
+                .any(|(entry, _)| *entry == target)
+    }
+
     pub(super) fn observations(&self) -> impl Iterator<Item = ObserverCursor> + '_ {
         let can_send = !self.stopped
             && self.pending.is_none()
@@ -994,15 +1005,63 @@ mod tests {
             }
         }
 
-        let mut sessions = local.lock().unwrap();
-        for owner in [&first, &second, &active] {
-            sessions.close(owner).unwrap();
-        }
         assert_eq!(
             seen,
             [71, 72],
             "both retained PTYs must publish a preview in order"
         );
+
+        let mut sessions = local.lock().unwrap();
+        let pixels = tauri_terminal_frame_bridge::live::ViewportPixels {
+            width: 600,
+            height: 432,
+        };
+        let stale_layout = ObserverTarget {
+            layout: first_target.layout + 9,
+            ..first_target
+        };
+        sessions
+            .set_observers(&active, id, &[first_target])
+            .unwrap();
+        for (owner, stream, target) in [
+            (&first, id, first_target),
+            (&active, id.wrapping_add(1), first_target),
+            (&active, id, stale_layout),
+            (&active, id, second_target),
+        ] {
+            assert!(sessions
+                .resize_observed_pane(owner, stream, target, 18, 50, pixels)
+                .is_err());
+        }
+        sessions
+            .resize_observed_pane(&active, id, first_target, 18, 50, pixels)
+            .unwrap();
+        assert!(sessions.input(&first, |_, _| Ok(())).is_err());
+        drop(sessions);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let sessions = local.lock().unwrap();
+            let frame = sessions
+                .observe_snapshot(first.epoch, None)
+                .unwrap()
+                .unwrap();
+            if (frame.rows.len(), frame.cols) == (18, 50) {
+                let other = sessions
+                    .observe_snapshot(second.epoch, None)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((other.rows.len(), other.cols), (24, 80));
+                break;
+            }
+            assert!(Instant::now() < deadline, "parked PTY resize never settled");
+            drop(sessions);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut sessions = local.lock().unwrap();
+        for owner in [&first, &second, &active] {
+            sessions.close(owner).unwrap();
+        }
     }
 
     #[test]

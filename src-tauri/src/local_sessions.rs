@@ -764,6 +764,33 @@ impl LocalSessions {
         Ok(())
     }
 
+    pub(crate) fn resize_observed_pane(
+        &mut self,
+        owner: &Attachment,
+        stream_id: u32,
+        target: ObserverTarget,
+        rows: usize,
+        cols: usize,
+        window_pixels: ViewportPixels,
+    ) -> Result<(), String> {
+        self.registry
+            .reader(&owner.session)?
+            .bridge
+            .validate_input(owner)?;
+        if !self.stream.as_ref().is_some_and(|stream| {
+            stream.owner == *owner && stream.id() == stream_id && stream.observes(target)
+        }) {
+            return Err("stale split pane observation".into());
+        }
+        let target = self.target_for_epoch(target.epoch)?;
+        let pane = self.registry.owned(&target.session)?;
+        pane.bridge
+            .resize_with_window_pixels(target.epoch, rows, cols, Some(window_pixels))?;
+        pane.output_ready.store(true, Ordering::Relaxed);
+        self.worker.as_ref().unwrap().wake();
+        Ok(())
+    }
+
     pub(crate) fn observe_shell(
         &mut self,
         owner: &Attachment,
