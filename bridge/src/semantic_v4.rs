@@ -1991,7 +1991,12 @@ mod tests {
         );
         let snapshot_cells = snapshot.into_binary_parts().0;
         let delta_cells = delta.into_binary_parts().0;
-        for (row, chunk) in delta_cells.chunks_exact(DENSE_CELL_BYTES).enumerate() {
+        for (row, chunk) in delta_cells
+            .as_chunks::<DENSE_CELL_BYTES>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let start = (row * cols + 16) * DENSE_CELL_BYTES;
             assert_eq!(chunk, &snapshot_cells[start..start + DENSE_CELL_BYTES]);
         }
