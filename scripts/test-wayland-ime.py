@@ -356,13 +356,17 @@ def run(args):
             return json.loads(subprocess.check_output([swaymsg, "-s", str(compositor_ipc), *arguments],
                                                       env=compositor_env, timeout=5))
 
-        held_keyboard = spawn([args.wtype, "-s", "600000", "-k", "F24"], "seat.log")
+        def keyboard_count():
+            return sum(device.get("type") == "keyboard" for device in compositor("-t", "get_inputs"))
+
+        keyboards_before = keyboard_count()
+        # Register the keymap before the long sleep, while no app owns focus.
+        held_keyboard = spawn([args.wtype, "-k", "F24", "-s", "600000"], "seat.log")
 
         def keyboard_ready():
             if held_keyboard.poll() is not None:
                 raise RuntimeError("held virtual keyboard exited: " + (root / "seat.log").read_text(errors="replace"))
-            return any(device.get("type") == "keyboard" and device.get("name") == "virtual keyboard"
-                       for device in compositor("-t", "get_inputs"))
+            return keyboard_count() > keyboards_before
 
         wait_for(keyboard_ready, "private virtual keyboard did not attach")
 

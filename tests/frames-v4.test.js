@@ -1172,3 +1172,46 @@ test('link-free dense spans preserve retained hyperlink order without rescanning
   [links[0],{id:19,target:'https://example.test/replacement'}]);
  assert.equal(changed.scanned,cols);assert.deepEqual(admittedRows(changed.next.rows)[0].links,[19,18]);
 });
+
+test('empty v9 deltas retain frozen row views while validating all metadata and resources',()=>{
+ const cols=120,height=40,bytes=Buffer.concat(Array.from({length:cols*height},(_,i)=>Buffer.from([i%256,(i*17)%256,(i*23)%256,17,34,51,0,1,1])));
+ const links=[{id:17,target:'https://example.test/retained'}];
+ const image={id:'1',width:1,height:1,columns:1,rows:1,rgba:'/wAA/w=='};
+ const metadata={kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,revision:'1',layout:'1',cursor_row:0},cols,
+  rows:Array.from({length:height},(_,index)=>({wrapped:false,columns:cols,cell_bytes:null,text:'A'.repeat(cols),
+   ...(index===0?{attributes:[{column:0,hyperlink_id:17}],image_slices:[{id:'1',column:5,slice:0}]}:{})})),hyperlinks:links,images:[image]};
+ const event=decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame:metadata,
+  frame_bytes:Buffer.byteLength(JSON.stringify(metadata)),cell_bytes:bytes.length},bytes));
+ const base=acceptChannelPayload(null,event,owner);
+ const delta={kind:'delta',stamp:{...metadata.stamp,revision:'2',cursor_col:119,cursor_visible:true},base_revision:'1',rows:[]};
+ const view=Object.defineProperty,slice=Array.prototype.slice;let getters=0,copies=0;
+ Object.defineProperty=function(target,key,descriptor){if(Array.isArray(target)&&descriptor.get)getters++;return view(target,key,descriptor);};
+ Array.prototype.slice=function(...args){if(this.length===height)copies++;return slice.apply(this,args);};
+ let next;
+ try{next=accept(base,delta);}finally{Object.defineProperty=view;Array.prototype.slice=slice;}
+ assert.equal(getters,0);assert.equal(copies,0);
+ assert.equal(next.rows,base.rows);assert.equal(admittedRows(next.rows),admittedRows(base.rows));
+ assert.ok(Object.isFrozen(next.rows));assert.ok(Object.isFrozen(admittedRows(next.rows)));
+ assert.equal(next.cursor_col,119);assert.equal(next.cursor_visible,true);
+ assert.deepEqual(next.hyperlinks,base.hyperlinks);assert.equal(next.images['1'],base.images['1']);
+ const explicit=accept(base,{...delta,hyperlinks:[],images:[]});
+ assert.equal(explicit.rows,base.rows);assert.deepEqual(explicit.hyperlinks,base.hyperlinks);assert.equal(explicit.images['1'],base.images['1']);
+ for(const changes of [
+  {base_revision:'0'},{stamp:{...delta.stamp,layout:'2'}},{stamp:{...delta.stamp,screen:'alternate'}},
+  {stamp:{...delta.stamp,cursor_col:120}},{hyperlinks:links},
+  {images:[image]},{images:[{...image,id:'2'}]},
+ ])assert.throws(()=>accept(base,{...delta,...changes}));
+ const moved=accept(base,{...delta,moves:[{from:1,to:2,count:1}]});
+ assert.notEqual(moved.rows,base.rows,'real row moves retain the ordinary view admission');
+ const row={wrapped:false,columns:cols,cell_bytes:bytes.subarray(0,cols*9).toString('base64'),text:'B'.repeat(cols)};
+ const edited=accept(base,{...delta,rows:[{index:1,row}]});
+ assert.notEqual(edited.rows,base.rows,'real row edits retain the ordinary view admission');
+ const packed=accept(null,{...metadata,images:[],hyperlinks:[],rows:[packedRow({wrapped:false,cells:Array(cols).fill(cell)})]});
+ assert.equal(accept(packed,{...delta,stamp:{...delta.stamp,cursor_row:0,cursor_col:1}}).rows,packed.rows);
+ const mutable={...base,rows:base.rows.slice()};
+ assert.notEqual(accept(mutable,delta).rows,mutable.rows,'unfrozen caller row arrays keep the original copy');
+ const legacy=accept(null,{...metadata,stamp:{...metadata.stamp,version:CHANNEL_RENDITION_VERSION},
+  images:[],hyperlinks:[],rows:[packedRow({wrapped:false,cells:Array(cols).fill(cell)})]});
+ assert.notEqual(accept(legacy,{...delta,stamp:{...delta.stamp,version:CHANNEL_RENDITION_VERSION,cursor_col:1}}).rows,legacy.rows);
+
+});

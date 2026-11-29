@@ -578,7 +578,7 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
   const binary = cellData ? {data:cellData,offset:0} : undefined;
   const links = validatedHyperlinks(update.hyperlinks, previous), referenced = new Set();
 
-  let cols, rows;
+  let cols, rows, retainedRowView;
   if (update.kind === 'snapshot') {
     cols = update.cols;
     if (!Number.isInteger(cols) || cols < 1 || cols > 256 || !update.rows.length || cols * update.rows.length > 32768)
@@ -592,7 +592,11 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
         stamp.version !== previous.version || update.rows.length > previous.rows.length) throw new Error('invalid Channel delta base');
     cols = previous.cols;
     const baseRows = admittedRows(previous.rows);
-    rows = baseRows.slice();
+    if (stamp.version === CHANNEL_DENSE_VERSION && !update.rows.length && !moves.length &&
+        Object.isFrozen(baseRows) && Object.isFrozen(previous.rows)) {
+      rows = baseRows;
+      retainedRowView = previous.rows;
+    } else rows = baseRows.slice();
     const seen = new Set();
     for (const move of moves) {
       const {from, to, count} = move ?? {};
@@ -636,7 +640,7 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
     throw new Error('invalid Channel cursor');
   const images = resolveImages(rows, cols, newImages, imageBase);
   const frame = Object.freeze({version: stamp.version, session: stamp.session, epoch: expected.epoch,
-    revision: stamp.revision, layout: stamp.layout, screen: stamp.screen, cols, rows: channelRowView(rows),
+    revision: stamp.revision, layout: stamp.layout, screen: stamp.screen, cols, rows: retainedRowView ?? channelRowView(rows),
     hyperlinks:Object.freeze(hyperlinks), images, cursor_row, cursor_col, cursor_shape, cursor_visible, pending_wrap, cursor_color});
   if (moves.length === 1) {
     const {from,to,count} = moves[0];
