@@ -1765,6 +1765,7 @@ mod tests {
                 paint: serde_json::json!({"wrapped": wrapped}),
                 text_offsets: Some(offsets.clone()),
                 text_offset_runs: None,
+                uncertain_reference_boundary: None,
             };
             assert_eq!(
                 serde_json::to_string(&legacy).unwrap(),
@@ -1783,10 +1784,12 @@ mod tests {
             paint: (),
             text_offsets: None,
             text_offset_runs: Some(vec![[80, 1]]),
+            uncertain_reference_boundary: Some(true),
         };
         let value = serde_json::to_value(row).unwrap();
         assert!(value.get("text_offsets").is_none());
         assert_eq!(value["text_offset_runs"], serde_json::json!([[80, 1]]));
+        assert_eq!(value["uncertain_reference_boundary"], true);
     }
 
     fn update(
