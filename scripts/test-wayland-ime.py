@@ -379,7 +379,8 @@ def run(args):
         cleanup.callback(driver.close)
         wait_for(lambda: fixtures["opened_page"](driver), "embedded Aether page did not load")
         if args.three_shells_preview:
-            fixtures["exercise_three_shells"](driver, root, "wayland", binary)
+            fixtures["exercise_three_shells"](driver, root, "wayland", binary,
+                                               data_home=Path(env["XDG_DATA_HOME"]))
             return
         swaymsg = Path(args.sway).with_name("swaymsg")
         if args.companion_daemon:

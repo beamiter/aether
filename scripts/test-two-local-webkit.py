@@ -4145,7 +4145,7 @@ def open_three_pane_fixture_shell(driver, number, backend, state):
             pass
 
 
-def exercise_three_partial_restore(driver, owned, backend, binary, survivor):
+def exercise_three_partial_restore(driver, owned, backend, binary, survivor, *, data_home):
     """A real archive lease refuses the fourth tab, with no test hooks in the app."""
     draft = owned / "partial-restore-must-not-run"
     driver.type("#input", f"printf replayed > {shlex.quote(str(draft))}")
@@ -4153,7 +4153,9 @@ def exercise_three_partial_restore(driver, owned, backend, binary, survivor):
     wait_for(lambda: birth(survivor[0]) != survivor[1], "old shell survived partial-restore restart")
     driver.open(binary)
     pane_id = "71" * 16
-    history_root = owned / "data" / "local.jterm.frame-lab" / "completed-command-panes"
+    data_home = data_home.resolve(strict=True)
+    assert data_home.is_dir() and data_home.parent == owned.resolve(strict=True), "unowned fixture data directory"
+    history_root = data_home / "local.jterm.frame-lab" / "completed-command-panes"
     history_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock_path = history_root / f"{pane_id}.lock"
     lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -4197,7 +4199,7 @@ def exercise_three_partial_restore(driver, owned, backend, binary, survivor):
         recovered = wait_for(lambda: value if (value := driver.execute(READ))["status"].startswith(
             "Shell layout restore incomplete.") and value["writable"] else None,
             "real archive lease did not leave the restored tabs writable")
-        assert "Cannot own completed pane history" in recovered["status"]
+        assert "Cannot own completed pane history" in recovered["status"], "restore did not reach the owned archive lease"
         tabs = recovered["tabs"]
         assert len(tabs) == 3 and len(set(tabs)) == 3 and recovered["current_tab"] == tabs[2]
         assert recovered["draft"] == "" and not draft.exists()
@@ -4236,7 +4238,7 @@ def exercise_three_partial_restore(driver, owned, backend, binary, survivor):
                       "survivors_writable": True, "no_draft_replay": True}), flush=True)
 
 
-def exercise_three_shells(driver, owned, backend, binary):
+def exercise_three_shells(driver, owned, backend, binary, *, data_home):
     """Three real PTYs, two independently updated passive canvases and one writer."""
     assert driver.execute("return document.querySelector('#split-three-local').hidden;")
     origin = driver.execute("return performance.timeOrigin;")
@@ -4502,7 +4504,7 @@ def exercise_three_shells(driver, owned, backend, binary):
                       "horizontal_split_preserved": True,
                       "survivors_and_parked_pty_identity_preserved": True,
                       "focus_after_close_stays_in_split": True}), flush=True)
-    exercise_three_partial_restore(driver, owned, backend, binary, parked_id)
+    exercise_three_partial_restore(driver, owned, backend, binary, parked_id, data_home=data_home)
 
 
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
@@ -4581,7 +4583,7 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
                 driver.open(binary, fit=shell_chrome_only)
                 wait_for(lambda: opened_page(driver), "embedded Aether tauri: page did not load")
                 if three_shells_only:
-                    exercise_three_shells(driver, owned, backend, binary)
+                    exercise_three_shells(driver, owned, backend, binary, data_home=Path(env["XDG_DATA_HOME"]))
                     return
                 if shell_chrome_only:
                     exercise_terminal_shell(driver, owned)
