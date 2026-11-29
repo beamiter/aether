@@ -7,6 +7,7 @@ import {canPaintVim9, paintVim9} from './vim9-canvas.js';
 import {installProjectTools} from './vim9-project.js';
 
 const POLL_MS = 96;
+const VIM9_PAINT_OPTIONS=Object.freeze({ownedOpaqueContext:true});
 const utf8 = new TextEncoder();
 
 function installVim9(document, invoke) {
@@ -92,7 +93,7 @@ function installVim9(document, invoke) {
     guiCanvas.hidden = !showNative;
     const scale = globalThis.devicePixelRatio || 1;
     if (showNative && (paintedRender !== frame || paintedScale !== scale)) {
-      paintVim9(guiCanvas, frame, native.metrics, scale);
+      paintVim9(guiCanvas, frame, native.metrics, scale, VIM9_PAINT_OPTIONS);
       paintedRender = frame;
       paintedScale = scale;
     }

@@ -180,3 +180,86 @@ test('literal ASCII spaces skip ink while backgrounds, decorations and Unicode c
   assert.equal(calls.filter(([name])=>name==='stroke').length,1,'all-space undercurl remains');
   assert.equal(calls.filter(([name])=>name==='lineTo').length,48);
 });
+
+test('owned aligned Vim base backgrounds omit only fills proven untouched by earlier runs',()=>{
+ const owned={ownedOpaqueContext:true};
+ function model(){
+  let width=0,height=0,data=new Uint32Array(),scale=1,fill='#000000',clip=null,path=[];
+  const stack=[],fills=[];
+  const inside=(x,y)=>!clip||clip.some(([left,top,w,h])=>x>=left&&x<left+w&&y>=top&&y<top+h);
+  const rect=(x,y,w,h,value)=>{
+   for(let row=Math.max(0,Math.floor(y));row<Math.min(height,Math.ceil(y+h));row++)
+    for(let column=Math.max(0,Math.floor(x));column<Math.min(width,Math.ceil(x+w));column++)
+     if(inside(column,row))data[row*width+column]=value;
+  };
+  const color=()=>((0xff000000|parseInt(fill.slice(1),16))>>>0);
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+   get fillStyle(){return fill;},set fillStyle(value){fill=value;},
+   setTransform(value){scale=value;},clearRect(x,y,w,h){rect(x*scale,y*scale,w*scale,h*scale,0);},
+   save(){stack.push([clip,fill]);},restore(){[clip,fill]=stack.pop();},beginPath(){path=[];},
+   rect(x,y,w,h){path.push([x*scale,y*scale,w*scale,h*scale]);},
+   clip(){
+    clip=clip?clip.flatMap(([x,y,w,h])=>path.map(([a,b,c,d])=>{
+     const left=Math.max(x,a),top=Math.max(y,b);return [left,top,Math.max(0,Math.min(x+w,a+c)-left),Math.max(0,Math.min(y+h,b+d)-top)];
+    })):path;
+   },
+   fillRect(x,y,w,h){fills.push([fill,x,y,w,h]);rect(x*scale,y*scale,w*scale,h*scale,color());},
+   fillText(text,x,y){rect((x+1)*scale,(y-1)*scale,scale,scale,color()^text.charCodeAt(0));},
+   moveTo(){},lineTo(){},stroke(){},strokeRect(){}};
+  const reset=()=>{data=new Uint32Array(width*height);clip=null;stack.length=0;
+   Object.assign(g,{globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0});};
+  const canvas={style:{},getContext:()=>g,
+   get width(){return width;},set width(value){width=value;reset();},
+   get height(){return height;},set height(value){height=value;reset();}};
+  return {canvas,g,fills,words:()=>data,pixel:(x,y)=>data[y*width+x],stack};
+ }
+ const scene={...frame,rows:4,columns:8,cursor:null,view:{row:0,column:0,rows:3,columns:8},
+  default_style:{foreground:0xffffff,background:0x112233},
+  runs:Array.from({length:3},(_,row)=>({row,column:0,cells:8,text:'~'+' '.repeat(7),style:{foreground:0x445566}}))};
+ for(const dpr of [1,2]){
+  const baseline=model(),candidate=model();
+  paintVim9(baseline.canvas,scene,metrics,dpr);paintVim9(candidate.canvas,scene,metrics,dpr,owned);
+  assert.equal(baseline.fills.length,4);assert.equal(candidate.fills.length,1);
+  assert.deepEqual(candidate.words(),baseline.words());
+  assert.equal(candidate.pixel(1,95*dpr),0,'outside Vim windows remains transparent');
+  assert.equal(candidate.stack.length,0);
+ }
+ const mixed={...scene,windows:[{view:{row:0,column:0,rows:2,columns:3}},
+  {view:{row:1,column:4,rows:2,columns:4}}],runs:[
+   {row:0,column:0,cells:8,text:'        ',style:{background:0xcc2200}},
+   {row:0,column:1,cells:2,text:'ab'},
+   {row:1,column:0,cells:2,text:'cd'},
+   {row:1,column:4,cells:4,text:'efgh',style:{foreground:0x44cc55,reverse:true}},
+   {row:1,column:5,cells:2,text:'ij'},
+   {row:2,column:6,cells:2,text:'kl',style:{background:0xaaaa22}},
+   {row:2,column:0,cells:4,text:'mnop'},
+  ]};
+ const old=model(),next=model();paintVim9(old.canvas,mixed,metrics,1);paintVim9(next.canvas,mixed,metrics,1,owned);
+ assert.deepEqual(next.words(),old.words());
+ assert.ok(next.fills.some(fill=>JSON.stringify(fill)===JSON.stringify(['#112233',60,24,24,24])),
+  'a later default run must erase overlapping non-base/reverse background');
+ assert.equal(next.pixel(65,26),0xff112233);assert.equal(next.pixel(40,26),0,'window union gaps stay transparent');
+ const completion={view:{row:2,column:1,rows:1,columns:4},default_style:{background:0x334455},
+  runs:[{row:2,column:1,cells:4,text:'ABCD'}]};
+ const overlays={...scene,completion},a=model(),b=model();
+ paintVim9(a.canvas,overlays,metrics,1);paintVim9(b.canvas,overlays,metrics,1,owned);
+ assert.deepEqual(a.words(),b.words());
+ assert.equal(b.fills.filter(fill=>fill[0]==='#334455').length,2,'overlay base and run fills are unchanged');
+ for(const [label,geometry,dpr,effect]of [
+  ['fractional',metrics,1.25,()=>{}],['origin',{...metrics,origin_x:.5},1,()=>{}],
+  ['cell metrics',{...metrics,cell_width:11.5},1,()=>{}],
+  ['filter',metrics,1,g=>{g.filter='blur(1px)';}],['shadow',metrics,1,g=>{g.shadowBlur=2;}],
+ ]){
+  const control=model(),candidate=model();
+  paintVim9(control.canvas,scene,geometry,dpr);paintVim9(candidate.canvas,scene,geometry,dpr,owned);
+  control.fills.length=candidate.fills.length=0;effect(control.g);effect(candidate.g);
+  const update={...scene,revision:scene.revision+1};
+  paintVim9(control.canvas,update,geometry,dpr);paintVim9(candidate.canvas,update,geometry,dpr,owned);
+  assert.deepEqual(candidate.fills,control.fills,label+' keeps complete backgrounds');
+  assert.deepEqual(candidate.words(),control.words());
+ }
+ const large={...scene,rows:24,columns:80,view:{row:0,column:0,rows:23,columns:80},
+  runs:Array.from({length:23},(_,row)=>({row,column:0,cells:80,text:'~'+' '.repeat(79)}))};
+ const empty=model();paintVim9(empty.canvas,large,metrics,1,owned);
+ assert.equal(empty.fills.length,1,'default 80x24 empty buffer removes 23 duplicate row fills');
+});

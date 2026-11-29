@@ -34,7 +34,7 @@ function colors(style, inherit) {
   return style.reverse ? {foreground: background, background: foreground} : {foreground, background};
 }
 
-export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRatio || 1) {
+export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRatio || 1, options) {
   const {origin_x: left, origin_y: top, cell_width: cell, line_height: line} = metrics;
   const width = left + frame.columns * cell, height = top + frame.rows * line;
   const scale = Math.min(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 4, Math.sqrt(MAX_BACKING_PIXELS / (width * height)));
@@ -75,11 +75,27 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
   context.clip();
   context.fillStyle = base.background;
   context.fillRect(0, 0, width, height);
-  function paintRun(run, inherit, text) {
+  // Only our owned, integer-aligned base window layer proves opaque coverage.
+  // Overlay layers keep their original ordering and complete background pass.
+  const baseCoverage = options?.ownedOpaqueContext === true && frame.supported === true &&
+    Number.isFinite(dpr) && Number.isInteger(dpr) && dpr > 0 && scale === dpr &&
+    [left*scale,top*scale,cell*scale,line*scale,width*scale,height*scale].every(Number.isInteger) &&
+    context.globalAlpha === 1 && context.globalCompositeOperation === 'source-over' &&
+    (!context.filter || context.filter === 'none') && !context.shadowBlur && !context.shadowOffsetX && !context.shadowOffsetY &&
+    rectangles.every(view=>[view.row,view.column,view.rows,view.columns].every(Number.isInteger)) &&
+    frame.runs.every(run=>Number.isInteger(run.row) && run.row >= 0 && run.row < frame.rows &&
+      Number.isInteger(run.column) && run.column >= 0 && Number.isInteger(run.cells) && run.cells > 0 &&
+      run.column+run.cells <= frame.columns);
+  function paintRun(run, inherit, text, altered) {
     const style = run.style || {};
     const palette = colors(style, inherit);
     const startX = x(run.column), startY = y(run.row), runWidth = run.cells * cell;
     if (!text) {
+      if (altered) {
+        const end = altered.get(run.row) ?? 0;
+        if (palette.background === inherit.background && run.column >= end) return;
+        if (palette.background !== inherit.background) altered.set(run.row,Math.max(end,run.column+run.cells));
+      }
       context.fillStyle = palette.background;
       context.fillRect(startX, startY, runWidth, line);
       return;
@@ -120,13 +136,15 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
       context.fillRect(startX, startY + line / 2, runWidth, lineWidth);
     }
   }
-  function paintRuns(runs, inherit) {
-    // Overlays can contain whole-row backgrounds followed by individual glyphs.
+  function paintRuns(runs, inherit, covered = false) {
+    // Track only the furthest non-base paint on each row. A default run beyond
+    // it cannot erase earlier styling; possible overlaps keep their full fill.
+    const altered = covered ? new Map() : null;
     context.textBaseline = 'middle';
-    for (const run of runs) paintRun(run, inherit, false);
+    for (const run of runs) paintRun(run, inherit, false, altered);
     for (const run of runs) paintRun(run, inherit, true);
   }
-  paintRuns(frame.runs, base);
+  paintRuns(frame.runs, base, baseCoverage);
   const cursor = frame.cursor;
   if (cursor?.visible) {
     const startX = x(cursor.column), startY = y(cursor.row), cursorWidth = Math.max(1, cursor.width) * cell;
