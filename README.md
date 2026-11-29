@@ -324,6 +324,8 @@ Install and launch Aether after setting up Rust and the system libraries above.
 
 The installer builds the desktop and SSH helper with their locked Cargo
 dependencies and puts `aether` and `aether-terminal-host` in `~/.local/bin`.
+Run `npm ci --ignore-scripts` before building from source. The release build
+bundles the desktop's startup modules using the locked esbuild version.
 It registers an **Aether Terminal** desktop entry and icon. Use
 `--no-desktop` for a binary-only install, `--prefix` or `--bin-dir` for a
 custom location, or `--dry-run` to preview the commands. For a prebuilt
@@ -339,8 +341,7 @@ and SSH host from the same checkout. The package installs `tauri-terminal-lab`,
 ```sh
 npm ci --ignore-scripts
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin tauri-terminal-lab
-cargo build --release --locked --manifest-path bridge/Cargo.toml --bin aether-terminal-host
+scripts/build-release.sh
 scripts/package-linux-deb.sh "$CARGO_TARGET_DIR/release/tauri-terminal-lab" \
   "$CARGO_TARGET_DIR/release/aether-terminal-host" ./target/packages
 ```
