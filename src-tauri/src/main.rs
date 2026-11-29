@@ -24,6 +24,7 @@ mod ssh_terminal;
 mod vim9_workbench;
 
 const TERMINAL_VERSION: &str = concat!("Aether(", env!("CARGO_PKG_VERSION"), ")");
+const TERMINAL_PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tauri::command]
 async fn demo_frame(bridge: tauri::State<'_, Arc<Mutex<DemoBridge>>>) -> Result<WireFrame, String> {

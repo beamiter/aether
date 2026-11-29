@@ -348,7 +348,13 @@ impl LocalSessions {
         let mut bridge = LiveBridge::local_desktop_after(prev_epoch);
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
-        let epoch = bridge.open_with_window_pixels(24, 80, integrated, window_pixels)?;
+        let epoch = bridge.open_desktop_shell(
+            24,
+            80,
+            integrated,
+            window_pixels,
+            crate::TERMINAL_PROGRAM_VERSION,
+        )?;
         bridge.set_terminal_version(crate::TERMINAL_VERSION)?;
         let history = if let Some((history, checkpoint)) = history {
             history.restore(&mut bridge, epoch, checkpoint)?;

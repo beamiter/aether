@@ -260,19 +260,52 @@ impl LiveBridge {
         integrated: bool,
         pixels: Option<ViewportPixels>,
     ) -> Result<u32, String> {
-        let pixels = pixels.map(ViewportPixels::native);
         let env = self
             .inline_graphics
             .then_some([("TERM_PROGRAM", "aether-kitty")]);
+        self.open_shell(
+            rows,
+            cols,
+            integrated,
+            pixels,
+            env.as_slice().as_flattened(),
+        )
+    }
+
+    /// Start a shell owned by the Aether desktop with its own PTY identity.
+    pub fn open_desktop_shell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        let program = if self.inline_graphics {
+            "aether-kitty"
+        } else {
+            "aether"
+        };
+        self.open_shell(
+            rows,
+            cols,
+            integrated,
+            pixels,
+            &[("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)],
+        )
+    }
+
+    fn open_shell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        env: &[(&str, &str)],
+    ) -> Result<u32, String> {
+        let pixels = pixels.map(ViewportPixels::native);
         self.open_session(move |epoch| {
-            Session::spawn_family_with_environment(
-                rows,
-                cols,
-                epoch,
-                integrated,
-                pixels,
-                env.as_slice().as_flattened(),
-            )
+            Session::spawn_family_with_environment(rows, cols, epoch, integrated, pixels, env)
         })
     }
 

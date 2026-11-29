@@ -1,3 +1,4 @@
+import {admittedRows,rowCell,DenseChannelRow} from '../web/channel-rows.js';
 import {paneInputIntent} from '../web/pane-input-intent.js';
 import {installTerminalKeys,modifierKey} from '../web/terminal-keys.js';
 import {directionalPaneNeighbor,retainedPaneTree} from '../web/pane-geometry.js';
@@ -61,7 +62,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const listen=events=>(name,fn)=>events.set(name,[...(events.get(name)??[]),fn]);
  const fire=(events,name)=>{for(const fn of events.get(name)??[])fn({target:document.activeElement});};
  const document={querySelector:el,querySelectorAll:()=>[],createElement:element,body:element(),activeElement:null,hidden:false,hasFocus:()=>true,addEventListener:listen(pageEvents)};
- const context={paneInputIntent,directionalPaneNeighbor,retainedPaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,retainedPaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installInlineHistory,
  plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
@@ -542,6 +543,33 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
  canvas.handlers.pointerleave({});
  await frame(6,true);
  assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
+ const binaryDelta=(sequence,target)=>{
+  const id=sequence+10;
+  const row=denseChannelRow(raw.rows[0].map((cell,index)=>index===0
+   ?{...cell,text:'界',width:2,...(target?{hyperlink_id:id}:{})}
+   :index===1?{...cell,text:' ',width:0}:cell));
+  const bytes=Buffer.from(row.cell_bytes,'base64');row.cell_bytes=null;
+  const payload={kind:'delta',stamp:JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision:sequence})).stamp,
+   base_revision:String(sequence-1),rows:[{index:0,row}],hyperlinks:target?[{id,target}]:[]};
+  return outgoing(binaryChannelEvent({owner,kind:'update',sequence:String(sequence),frame:payload,
+   frame_bytes:Buffer.byteLength(JSON.stringify(payload)),cell_bytes:bytes.length,status:channelHealth(1)},bytes));
+ };
+ const arrayView=DenseChannelRow.prototype.arrayView,slice=DenseChannelRow.prototype.slice;
+ let views=0,slices=0;
+ DenseChannelRow.prototype.arrayView=function(...args){views++;return arrayView.apply(this,args);};
+ DenseChannelRow.prototype.slice=function(...args){slices++;return slice.apply(this,args);};
+ try{
+  canvas.handlers.pointermove({clientX:14,clientY:2,ctrlKey:true});
+  views=slices=0;
+  await binaryDelta(7,target);
+  assert.equal(canvas.title,`Ctrl-click to open ${target}`,'wide continuation resolves its explicit lead link');
+  await binaryDelta(8,target+'/updated');
+  assert.equal(canvas.title,`Ctrl-click to open ${target}/updated`,'stationary binary delta refreshes the target');
+  await binaryDelta(9,null);
+  assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
+  assert.equal(views,0,'OSC8 hit testing never materializes a dense row array');
+  assert.equal(slices,0,'binary full-row updates and hover need no dense row copy');
+ }finally{DenseChannelRow.prototype.arrayView=arrayView;DenseChannelRow.prototype.slice=slice;}
  assert.equal(opened,0);
 });
 

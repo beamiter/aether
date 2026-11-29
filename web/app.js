@@ -1,3 +1,4 @@
+import {admittedRows,rowCell} from './channel-rows.js';
 import { installTerminalKeys, modifierKey } from './terminal-keys.js';
 import {paneInputIntent} from './pane-input-intent.js';
 import {directionalPaneNeighbor,retainedPaneTree} from './pane-geometry.js';
@@ -1770,8 +1771,9 @@ function hyperlinkAt(event,frame=visibleLiveFrame()){
   if(!hasLinks)return null;
   const point=terminalCellAt(frame,canvas,event.clientX,event.clientY);
   if(!point)return null;
-  const cells=frame.rows[point.row];
-  const cell=cells[point.col].width===0?cells[point.col-1]:cells[point.col];
+  const cells=admittedRows(frame.rows)[point.row];
+  const hit=rowCell(cells,point.col);
+  const cell=hit.width===0?rowCell(cells,point.col-1):hit;
   const target=frame.hyperlinks[cell.hyperlink_id];
   return target?{...point,target,revision:frame.revision}:null;
 }

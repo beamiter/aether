@@ -427,6 +427,12 @@ impl Editor {
         env.remove(std::ffi::OsStr::new("LINES"));
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
+        env.insert("TERM_PROGRAM".into(), "aether".into());
+        env.insert(
+            "TERM_PROGRAM_VERSION".into(),
+            crate::TERMINAL_PROGRAM_VERSION.into(),
+        );
+        env.remove(std::ffi::OsStr::new("VTE_VERSION"));
         for assignment in &launch.env {
             let (key, value) = assignment
                 .split_once('=')
