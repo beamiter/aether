@@ -411,8 +411,14 @@ def exercise_workspace(driver, binary, host_id, store):
                     hits:el('hits').childElementCount, text:el('text').textContent,
                     source:el('source').textContent, anchor:el('anchor').textContent,
                     open:!el('document').hidden, busy:el('refresh').disabled,
-                    next:!el('next').disabled, more:!el('more').hidden};
+                    next:!el('next').disabled, more:!el('more').hidden,
+                    connectReady:!el('connect').hidden && !el('host-id').disabled
+                        && !el('open').disabled && el('disconnect').disabled};
         """)
+    def disconnected():
+        current = state()
+        return current["connectReady"] and not current["source"] and not current["open"] and not current["text"]
+
     driver.click("#ssh-workspace > summary")
     driver.type("#rws-alias", "aether-qa")
     driver.type("#rws-executable", str(binary))
@@ -421,6 +427,7 @@ def exercise_workspace(driver, binary, host_id, store):
     wait(lambda: "identity" in state()["status"].lower() and not state()["busy"], "mismatched Workspace identity not rejected")
     assert "Loopback conversation" not in state()["options"]
     driver.click("#rws-disconnect")
+    wait(disconnected, "mismatched Workspace view did not disconnect before reconnect")
     driver.clear("#rws-host-id")
     driver.type("#rws-host-id", host_id)
     driver.click("#rws-open")
@@ -454,7 +461,7 @@ def exercise_workspace(driver, binary, host_id, store):
     wait(lambda: state()["text"] == new["text"], "remote evidence not opened")
     assert host_id in state()["source"] and "r2" in state()["anchor"]
     driver.click("#rws-disconnect")
-    wait(lambda: state()["text"] == "" and not state()["open"], "remote evidence not retired")
+    wait(disconnected, "remote evidence not retired and connection form not restored")
     print(json.dumps({"ssh_workspace_native": ["wrong identity rejected", "paged read-only catalog",
           "paged evidence search", "replaced revision refused", "exact document", "disconnect"]}), flush=True)
 
