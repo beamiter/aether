@@ -75,6 +75,35 @@ test('bare, incomplete, or competing quotations keep ambiguous overlaps closed',
  const nested='“prefix `sibling.md` tail.md”';
  assert.equal(selectedPathAtCell(frame(nested),0,nested.indexOf('sibling'),['prefix `sibling.md` tail.md','sibling.md']),null);
 });
+test('a complete quoted path accepts a location after its closing quote',()=>{
+ const path='Read Me.md',literal='Read Me.md:3:2',paths=['Me.md',literal,path];
+ for(const [open,close] of [['`','`'],["'","'"],['"','"'],['“','”'],['「','」']]){
+  const text=`open ${open}./${path}${close}:3:2, done`;
+  const visible=frame(text),closing=text.indexOf(close,text.indexOf(path));
+  for(const cell of [text.indexOf('Me.md'),closing+1,closing+4]){
+   assert.deepEqual(selectedReferenceAtCell(visible,0,cell,paths),{path,line:3,column:2},text);
+  }
+  assert.equal(selectedPathAtCell(visible,0,closing,paths),null,text);
+ }
+ const lineOnly='"Read Me.md":7';
+ assert.deepEqual(selectedReferenceAtCell(frame(lineOnly),0,7,paths),{path,line:7,column:null});
+ const quotedLiteral='"Read Me.md:3:2"';
+ assert.deepEqual(selectedReferenceAtCell(frame(quotedLiteral),0,7,paths),{path:literal,line:null,column:null});
+ const locatedLiteral=quotedLiteral+':4:1';
+ assert.deepEqual(selectedReferenceAtCell(frame(locatedLiteral),0,7,paths),{path:literal,line:4,column:1});
+ assert.equal(selectedPathAtCell(frame(locatedLiteral),0,7,[path]),null);
+});
+test('malformed exterior locations cannot select a bare sibling or partial coordinate',()=>{
+ const path='Read Me.md',paths=['Me.md',path];
+ for(const suffix of [':0',':3:0',':3:bad',':3:2:4',':4294967296',':3:4294967296',':3.2backup',':3:2z',':3:2/path']){
+  const text=`"${path}"${suffix}`;
+  assert.equal(selectedPathAtCell(frame(text),0,text.indexOf('Me.md'),paths),null,text);
+  assert.equal(selectedPathAtCell(frame(text),0,text.indexOf(suffix),paths),null,text);
+ }
+ for(const text of ['remote/"Read Me.md":3:2','“Read Me.md":3:2']){
+  assert.equal(selectedPathAtCell(frame(text),0,text.indexOf('Me.md'),paths),null,text);
+ }
+});
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 function panelHarness(options={}){

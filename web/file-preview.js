@@ -85,6 +85,15 @@ const QUOTE_CLOSE = new Map([
  ['「','」'], ['『','』'], ['《','》'],
 ]);
 
+function referenceLocation(text,offset){
+ // The caller checks the boundary after the complete numeric suffix.
+ const match=/^:([1-9][0-9]{0,9})(?::([1-9][0-9]{0,9}))?/.exec(text.slice(offset,offset+22));
+ if(!match)return null;
+ const line=Number(match[1]),byteColumn=match[2]?Number(match[2]):null;
+ if(line>4294967295||(byteColumn!==null&&byteColumn>4294967295))return null;
+ return {end:offset+match[0].length,line,byteColumn};
+}
+
 export function selectedReferenceAtCell(frame,row,column,paths){
  if(!frame||!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||column>=frame.cols||!frame.rows[row])return null;
  let text='',at=-1;
@@ -102,20 +111,28 @@ export function selectedReferenceAtCell(frame,row,column,paths){
    for(let start=text.indexOf(token);start!==-1;start=text.indexOf(token,start+1)){
     let end=start+token.length,line=null,byteColumn=null;
     if(text[end]===':'){
-     // Keep location parsing bounded and reject partial matches such as
-     // :0, :12:bad, :12:3:4, huge integers, or URI-like suffixes.
-     const location=/^:([1-9][0-9]{0,9})(?::([1-9][0-9]{0,9}))?/.exec(text.slice(end,end+22));
-     if(!location||Number(location[1])>4294967295||(location[2]&&Number(location[2])>4294967295))continue;
-     end+=location[0].length;line=Number(location[1]);byteColumn=location[2]?Number(location[2]):null;
+     const location=referenceLocation(text,end);
+     if(!location)continue;
+     ({end,line,byteColumn}=location);
+    }
+    const close=QUOTE_CLOSE.get(text[start-1]);
+    const quoteEnd=close!==undefined&&text[end]===close&&boundary(text[start-2])?end:-1;
+    let quoted=false,valid=true;
+    if(quoteEnd!==-1){
+     if(text[quoteEnd+1]===':'){
+      quoted=true;
+      // A literal colon name can take an exterior location. A reference
+      // that already parsed an interior location cannot take a second one.
+      const outside=line===null?referenceLocation(text,quoteEnd+1):null;
+      valid=outside!==null&&boundary(text[afterPunctuation(outside.end)]);
+      if(valid)({end,line,byteColumn}=outside);
+     }else quoted=boundary(text[afterPunctuation(quoteEnd+1)]);
     }
     // A punctuation suffix is prose only when the whole run reaches a
     // boundary. Never peel a prefix from README.md.js or README.md,backup.
     const contextEnd=afterPunctuation(end);
     if(at>=start&&at<contextEnd&&boundary(text[start-1])&&boundary(text[contextEnd])){
-     const close=QUOTE_CLOSE.get(text[start-1]);
-     const quoted=close!==undefined&&text[end]===close&&boundary(text[start-2])&&
-      boundary(text[afterPunctuation(end+1)]);
-     matches.push({path,end,line,byteColumn,start,quoted});
+     matches.push({path,end,line,byteColumn,start,quoted,quoteEnd,valid});
     }
 
    }
@@ -127,8 +144,8 @@ export function selectedReferenceAtCell(frame,row,column,paths){
  // A complete quote delimits a path with spaces, even if an authorized
  // suffix also looks like a bare path at the same cell.
  const quoted=matches.filter(match=>match.quoted);
- const scoped=quoted.length?quoted:matches;
+ const scoped=(quoted.length?quoted:matches).filter(match=>match.valid);
  const candidates=scoped.filter(m=>m.line===null||!scoped.some(exact=>exact.line===null&&exact.start===m.start&&exact.end===m.end));
- const match=candidates.find(m=>at<m.end);
+ const match=candidates.find(m=>at<m.end&&at!==m.quoteEnd);
  return match&&new Set(candidates.map(m=>m.path)).size===1?{path:match.path,line:match.line,column:match.byteColumn}:null;
 }
