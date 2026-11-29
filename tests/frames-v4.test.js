@@ -1010,3 +1010,40 @@ test('string Channel frames use safe upper bounds and retain exact large UTF8 an
  const history=counted(()=>acceptHistoryProjection(JSON.stringify(archive),archiveOwner));
  assert.ok(history.scanned>0,'history admission keeps its existing scanner');
 });
+
+test('long uniform dense ASCII rows reuse exact frozen glyphs after every cell is validated', () => {
+  const cols=120;
+  const text='abcdef'.repeat(20);
+  const bytes=Buffer.concat(Array.from({length:cols},()=>Buffer.from([1,2,3,4,5,6,0,1,1])));
+  const row={wrapped:false,columns:cols,cell_bytes:bytes.toString('base64'),text};
+  const metadata={kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,cursor_row:0},
+    cols,rows:[row],hyperlinks:[]};
+  const cells=accept(null,metadata).rows[0];
+  assert.equal(new Set(cells).size,6);
+  assert.equal(cells[0],cells[6]);
+  assert.ok(cells.every(Object.isFrozen));
+  for(let column=0;column<cols;column++)assert.deepEqual(cells[column],{
+    text:text[column],width:1,style:0,foreground:0x010203,background:0x040506,
+    underline:undefined,underline_color:undefined,hyperlink_id:undefined,
+  });
+  const other=accept(null,metadata).rows[0];
+  assert.notEqual(cells[0],other[0],'cache never crosses rows or admissions');
+  const edit=changed=>accept(null,{...metadata,rows:[{...row,...changed}]}).rows[0];
+  const interior=Buffer.from(bytes);interior[60*9+3]=7;
+  const mixed=edit({cell_bytes:interior.toString('base64')});
+  assert.notEqual(mixed[0],mixed[6],'interior paint change uses the complete generic path');
+  assert.equal(mixed[60].background,0x070506);
+  assert.notEqual(mixed[66],mixed[72],'interior paint change uses the generic path');
+  const endpoint=Buffer.from(bytes);endpoint[119*9+6]=1;
+  assert.equal(new Set(edit({cell_bytes:endpoint.toString('base64')})).size,cols);
+  const attributed=edit({attributes:[{column:10,underline:'curly'}]});
+  assert.equal(new Set(attributed).size,cols);
+  assert.equal(attributed[10].underline,'curly');
+  assert.equal(new Set(edit({text:'é'.repeat(cols)})).size,cols);
+  const shortBytes=bytes.subarray(0,32*9);
+  const short=accept(null,{...metadata,cols:32,rows:[{...row,columns:32,text:text.slice(0,32),cell_bytes:shortBytes.toString('base64')}]}).rows[0];
+  assert.equal(new Set(short).size,32);
+  const invalid=Buffer.from(bytes);invalid[6*9+7]=0;
+  assert.throws(()=>edit({cell_bytes:invalid.toString('base64')}),/wide span/);
+  assert.throws(()=>edit({text:text.slice(0,6)+'\u0001'+text.slice(7)}),/dense Channel text/);
+});

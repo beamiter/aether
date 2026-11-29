@@ -273,6 +273,24 @@ function decodeBase64Bytes(encoded) {
   return bytes;
 }
 
+// Prove the entire long row before sharing any populated glyph cells.
+// Rich colors and Unicode return before allocating a cache or DataView.
+function uniformDenseAscii(bytes, text, count, attributes) {
+  if (count < 64 || attributes.length || text.length !== count) return false;
+  const edge = (count-1)*denseCellStride;
+  if (bytes[7] !== 1 || bytes[8] !== 1 ||
+      bytes[0] !== bytes[edge] || bytes[1] !== bytes[edge+1] || bytes[2] !== bytes[edge+2] ||
+      bytes[3] !== bytes[edge+3] || bytes[4] !== bytes[edge+4] || bytes[5] !== bytes[edge+5] ||
+      bytes[6] !== bytes[edge+6]) return false;
+  if (/[^\x20-\x7e]/.test(text)) return false;
+  const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const first = view.getUint32(0), second = view.getUint32(4);
+  for (let start = denseCellStride; start < bytes.length; start += denseCellStride) {
+    if (view.getUint32(start) !== first || view.getUint32(start+4) !== second || bytes[start+8] !== 1) return false;
+  }
+  return true;
+}
+
 function validateDenseRow(row, cols, links, referenced, supportsImages, binary, previous) {
   const {wrapped, columns, cell_bytes, cell_span, text, attributes = []} = row;
   let first = 0, last = cols, base;
@@ -315,39 +333,57 @@ function validateDenseRow(row, cols, links, referenced, supportsImages, binary, 
   }
   const decoded = [], rowLinks = new Set();
   let offset = 0, textBytes = 0, lead = false, blank;
-  for (let column = first, start = 0; column < last; column++, start += denseCellStride) {
-    // Dense colors are already RGB bytes. Keep them as integers until a
-    // consumer needs CSS, and pass them directly to the raster painter.
-    const foreground = (bytes[start] << 16) | (bytes[start+1] << 8) | bytes[start+2];
-    const background = (bytes[start+3] << 16) | (bytes[start+4] << 8) | bytes[start+5];
-    const style = decodedStyle(bytes[start+6],true);
-    const width = bytes[start+7], units = bytes[start+8];
-    if (width > 2 || units === 0 || units > maxClusterBytes || offset + units > text.length)
-      throw new Error('invalid dense Channel cell');
-    const glyph = units === 1 ? text[offset] : text.slice(offset,offset+units);
-    const code = units === 1 ? text.charCodeAt(offset) : 0;
-    offset += units;
-    if (code >= 0x20 && code <= 0x7e) textBytes++;
-    else {
-      const size = utf8Bytes(glyph);
-      if (size > maxClusterBytes || invalidCellText.test(glyph)) throw new Error('invalid dense Channel text');
-      textBytes += size;
-    }
-    if (lead !== (width === 0) || (width === 0 && glyph !== ' ')) throw new Error('invalid Channel wide span');
-    lead = width === 2;
-    const {underline,underline_color,hyperlink_id} = styles?.get(column) ?? emptyAttributes;
-    if (hyperlink_id !== undefined) {
-      rowLinks.add(hyperlink_id);
-      referenced.add(hyperlink_id);
-    }
-    const plainBlank = glyph === ' ' && width === 1 && style === 0 &&
-      underline === undefined && underline_color === undefined && hyperlink_id === undefined;
-    if (plainBlank && blank?.foreground === foreground && blank.background === background) {
-      decoded.push(blank);
-    } else {
-      const cell = Object.freeze({text:glyph,width,style,foreground,background,underline,underline_color,hyperlink_id});
+  if (uniformDenseAscii(bytes,text,count,attributes)) {
+    const foreground = (bytes[0]<<16)|(bytes[1]<<8)|bytes[2];
+    const background = (bytes[3]<<16)|(bytes[4]<<8)|bytes[5];
+    const style = decodedStyle(bytes[6],true), asciiCells = [];
+    for (let index = 0; index < count; index++) {
+      const glyph = text[index], code = text.charCodeAt(index);
+      let cell = code === 32 ? (style === 0 ? blank : undefined) : asciiCells[code-33];
+      if (!cell) {
+        cell = Object.freeze({text:glyph,width:1,style,foreground,background,
+          underline:undefined,underline_color:undefined,hyperlink_id:undefined});
+        if (code !== 32) asciiCells[code-33] = cell;
+      }
       decoded.push(cell);
-      blank = plainBlank ? cell : undefined;
+      blank = code === 32 && style === 0 ? cell : undefined;
+    }
+    offset = textBytes = count;
+  } else {
+    for (let column = first, start = 0; column < last; column++, start += denseCellStride) {
+      // Dense colors are already RGB bytes. Keep them as integers until a
+      // consumer needs CSS, and pass them directly to the raster painter.
+      const foreground = (bytes[start] << 16) | (bytes[start+1] << 8) | bytes[start+2];
+      const background = (bytes[start+3] << 16) | (bytes[start+4] << 8) | bytes[start+5];
+      const style = decodedStyle(bytes[start+6],true);
+      const width = bytes[start+7], units = bytes[start+8];
+      if (width > 2 || units === 0 || units > maxClusterBytes || offset + units > text.length)
+        throw new Error('invalid dense Channel cell');
+      const glyph = units === 1 ? text[offset] : text.slice(offset,offset+units);
+      const code = units === 1 ? text.charCodeAt(offset) : 0;
+      offset += units;
+      if (code >= 0x20 && code <= 0x7e) textBytes++;
+      else {
+        const size = utf8Bytes(glyph);
+        if (size > maxClusterBytes || invalidCellText.test(glyph)) throw new Error('invalid dense Channel text');
+        textBytes += size;
+      }
+      if (lead !== (width === 0) || (width === 0 && glyph !== ' ')) throw new Error('invalid Channel wide span');
+      lead = width === 2;
+      const {underline,underline_color,hyperlink_id} = styles?.get(column) ?? emptyAttributes;
+      if (hyperlink_id !== undefined) {
+        rowLinks.add(hyperlink_id);
+        referenced.add(hyperlink_id);
+      }
+      const plainBlank = glyph === ' ' && width === 1 && style === 0 &&
+        underline === undefined && underline_color === undefined && hyperlink_id === undefined;
+      if (plainBlank && blank?.foreground === foreground && blank.background === background) {
+        decoded.push(blank);
+      } else {
+        const cell = Object.freeze({text:glyph,width,style,foreground,background,underline,underline_color,hyperlink_id});
+        decoded.push(cell);
+        blank = plainBlank ? cell : undefined;
+      }
     }
   }
   if (lead || offset !== text.length) throw new Error('invalid dense Channel row width');
