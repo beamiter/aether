@@ -478,9 +478,9 @@ function cursorWidth(frame) {
   return frame.rows[frame.cursor_row][frame.cursor_col].width === 2 ? 2 : 1;
 }
 
-function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow) {
-  const before = previous.rows[y], after = frame.rows[y], cols = frame.cols;
-  const oldCol = y === oldCursorRow ? previous.cursor_col : -1;
+function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow, sourceRow = y) {
+  const before = previous.rows[sourceRow], after = frame.rows[y], cols = frame.cols;
+  const oldCol = sourceRow === oldCursorRow ? previous.cursor_col : -1;
   const newCol = y === newCursorRow ? frame.cursor_col : -1;
   const sameRow = before === after;
   const span = sameRow ? undefined : cellSpanForBase(after,before);
@@ -508,6 +508,11 @@ function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow
     x = right;
   }
   if (first !== -1) damage.push({y, first, last});
+}
+
+function cellBoundedCursorContext(g) {
+  return g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' && g.lineWidth === 1 &&
+    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
 }
 
 export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio || 1) {
@@ -582,7 +587,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Only an already-sized backing can have a matching row-copy base.
   const moveContext = move ? canvas.getContext('2d') : null;
   const canCopyRows = typeof moveContext?.drawImage === 'function';
-  let copy = false;
+  let copy = false, cursorRepairReady;
   const damage = [];
   for (let y = 0; y < frame.rows.length; y++) {
     const before = previous?.rows[y], after = frame.rows[y];
@@ -591,10 +596,19 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     if (inMove) {
       const from = move.from + y - move.to;
       if (after === previous.rows[from] && !after.imageSlices?.length &&
-          !(previous.cursor_visible && previous.cursor_row === from) &&
           !(frame.cursor_visible && frame.cursor_row === y)) {
-        copy ||= changed;
-        continue;
+        if (!(previous.cursor_visible && previous.cursor_row === from)) {
+          copy ||= changed;
+          continue;
+        }
+        if (canPaintCells && after.length === frame.cols && options?.ownedOpaqueContext === true &&
+            last.cursorCellBounded && (cursorRepairReady ??= cellBoundedCursorContext(moveContext))) {
+          // The copied row is unchanged except for its old cursor pixels.
+          // Repair the source cursor cell, widening to whole glyph boundaries.
+          copy ||= changed;
+          appendCellDamage(damage,previous,frame,y,previous.cursor_row,-1,from);
+          continue;
+        }
       }
       // The copy can cover this row with source images or an old cursor.
     } else if (!changed) continue;
@@ -606,7 +620,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     }
   }
   if (!damage.length && !copy) {
-    painted.set(canvas, {frame, scale});
+    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true});
     return;
   }
   // Canvas mutations after this point can fail partway. A recovery must
@@ -695,12 +709,14 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     g.fillStyle = '#78a8f46b';
     for (const {row,first,last} of frame.selection) g.fillRect(first*cw,row*ch,(last-first)*cw,ch);
   }
+  let cursorCellBounded = frame.cursor_visible && last?.cursorCellBounded === true;
   if(frame.cursor_visible && damage.some(({y,first,last}) =>
       y===frame.cursor_row && frame.cursor_col>=first && frame.cursor_col<last)){
     const x=frame.cursor_col*cw,y=frame.cursor_row*ch,width=cw*cursorWidth(frame);g.fillStyle=g.strokeStyle=frame.cursor_color ?? '#9ac6ff';
     if(frame.cursor_shape==='beam')g.fillRect(x,y,2,ch);
     else if(frame.cursor_shape==='underline')g.fillRect(x,y+ch-2,width,2);
     else g.strokeRect(x+.5,y+.5,width-1,ch-1);
+    cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
   }
-  painted.set(canvas, {frame:admittedFrame, scale});
+  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded});
 }

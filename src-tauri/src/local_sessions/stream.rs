@@ -636,9 +636,11 @@ mod tests {
                     write!(output, r"\033[38;2;17;{column};23mX").unwrap();
                 }
             }
+            // The shell fixture leaves TTY echo enabled. A Kitty reply could
+            // echo into the image anchor before the binary frame is observed.
             write!(
                 output,
-                r"\033[H\033_Ga=T,i=3,f=24,s=1,v=1,c=1,r=1,C=1;{rgb}\033\\"
+                r"\033[H\033_Ga=T,i=3,f=24,s=1,v=1,c=1,r=1,C=1,q=2;{rgb}\033\\"
             )
             .unwrap();
             let argv = [

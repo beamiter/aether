@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {acceptChannelFrame, acceptChannelPayload, acceptHistoryProjection, channelCounter, channelRasterBytes,
   decodeLocalChannelEvent, CHANNEL_FRAME_VERSION,
   CHANNEL_RENDITION_VERSION, CELL_CONCEALED, SSH_DENSE_FRAME_VERSION} from '../web/frames-v4.js';
-import {paint} from '../web/frames.js';
+import {paint, clearPaint} from '../web/frames.js';
 import {DenseChannelRow} from '../web/channel-rows.js';
 import {binaryChannelEvent, packedRow} from './fixtures/packed-channel.js';
 
@@ -870,4 +870,100 @@ test('owned aligned literal-space rectangles omit cell clips without changing de
   if(label==='combining'||label==='glyph')assert.equal(current.texts(),24);
   assert.equal(current.stack.length,0);
  }
+});
+
+test('owned row copies repair bounded source cursor cells instead of whole unchanged rows',()=>{
+ const options={ownedOpaqueContext:true};
+ function frames(shape='block',direction='up',wideColumn,cursorChange={}){
+  const oldRow=direction==='up'?3:0;
+  const cells=Array.from({length:4},(_,row)=>Array.from({length:8},()=>({
+   text:String.fromCharCode(65+row),width:1,style:0,foreground:'#ffffff',background:'#112233'})));
+  if(wideColumn!==undefined){cells[oldRow][1]={...cells[oldRow][1],text:'界',width:2};
+   cells[oldRow][2]={...cells[oldRow][2],text:' ',width:0};}
+  const metadata={...stamp,version:6,revision:'1',cursor_row:oldRow,cursor_col:wideColumn??2,
+   cursor_shape:shape,cursor_visible:true,cursor_color:'#ee3311'};
+  const base=accept(null,{kind:'snapshot',stamp:metadata,cols:8,rows:cells.map(cells=>({wrapped:false,cells}))});
+  const exposed=direction==='up'?3:0;
+  const next=accept(base,{kind:'delta',stamp:{...metadata,revision:'2',...cursorChange},base_revision:'1',
+   moves:[direction==='up'?{from:1,to:0,count:3}:{from:0,to:1,count:3}],
+   rows:[{index:exposed,row:{wrapped:false,cells:cells[exposed].map(cell=>({...cell,text:'E',width:1}))}}]});
+  return [base,next];
+ }
+ function canvas(){
+  let pixels=new Uint32Array(),scale=1,fill='',stroke='',font='10px sans-serif',glyphs=0,copies=0;
+  const clears=[],stack=[];
+  const ensure=()=>{if(pixels.length!==surface.width*surface.height)pixels=new Uint32Array(surface.width*surface.height);};
+  const rect=(x,y,width,height,color)=>{
+   ensure();for(let row=Math.max(0,Math.floor(y));row<Math.min(surface.height,Math.ceil(y+height));row++)
+    for(let column=Math.max(0,Math.floor(x));column<Math.min(surface.width,Math.ceil(x+width));column++)pixels[row*surface.width+column]=color;
+  };
+  const color=text=>(0xff000000|parseInt(text.slice(1),16))>>>0;
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,lineWidth:1,
+   setTransform(value){scale=value;},beginPath(){},rect(){},clip(){},
+   get fillStyle(){return fill;},set fillStyle(value){fill=value;},
+   get strokeStyle(){return stroke;},set strokeStyle(value){stroke=value;},
+   get font(){return font;},set font(value){font=value;},
+   save(){stack.push([fill,stroke,font,this.globalAlpha,this.lineWidth]);},
+   restore(){[fill,stroke,font,this.globalAlpha,this.lineWidth]=stack.pop();},
+   clearRect(...bounds){clears.push(bounds);rect(...bounds,0);},
+   fillRect(x,y,w,h){rect(x*scale,y*scale,w*scale,h*scale,color(fill));},
+   fillText(text,x,y){glyphs++;rect((x+1)*scale,(y+1)*scale,scale,scale,color(fill)^text.charCodeAt(0));
+    if(text==='界')rect((x+14)*scale,(y+1)*scale,scale,scale,color(fill));},
+   strokeRect(x,y,w,h){const left=x-.5,top=y-.5,width=w+1,height=h+1;
+    for(const bounds of [[left,top,width,1],[left,top+height-1,width,1],[left,top,1,height],[left+width-1,top,1,height]])
+     rect(bounds[0]*scale,bounds[1]*scale,bounds[2]*scale,bounds[3]*scale,color(stroke));},
+   drawImage(source,sx,sy,sw,sh,dx,dy,dw,dh){
+    assert.equal(source,surface);assert.equal(sx,0);assert.equal(dx,0);assert.equal(sw,dw);assert.equal(sh,dh);
+    copies++;pixels.copyWithin(dy*surface.width,sy*surface.width,(sy+sh)*surface.width);
+   }};
+  const surface={style:{},getContext:()=>g};
+  return {surface,g,pixels:()=>pixels,glyphs:()=>glyphs,copies:()=>copies,clears,
+   reset(){glyphs=copies=0;clears.length=0;}};
+ }
+ for(const shape of ['block','beam','underline'])for(const direction of ['up','down']){
+  const [base,next]=frames(shape,direction),shared=canvas(),owned=canvas();
+  paint(shared.surface,base,1);paint(owned.surface,base,1,undefined,options);
+  shared.reset();owned.reset();paint(shared.surface,next,1);paint(owned.surface,next,1,undefined,options);
+  assert.equal(shared.glyphs(),16);assert.equal(owned.glyphs(),9);
+  assert.equal(owned.copies(),1);assert.deepEqual(owned.pixels(),shared.pixels(),shape+' '+direction);
+  assert.ok(owned.clears.some(bounds=>bounds[0]===24&&bounds[2]===12));
+ }
+ for(const column of [1,2]){
+  const [base,next]=frames('block','up',column),shared=canvas(),owned=canvas();
+  paint(shared.surface,base,1);paint(owned.surface,base,1,undefined,options);
+  shared.reset();owned.reset();paint(shared.surface,next,1);paint(owned.surface,next,1,undefined,options);
+  assert.equal(owned.glyphs(),9);assert.deepEqual(owned.pixels(),shared.pixels());
+  assert.ok(owned.clears.some(bounds=>JSON.stringify(bounds)===JSON.stringify([12,48,24,24])));
+ }
+ for(const cursorChange of [{cursor_color:'#11cc55'},{cursor_visible:false}]){
+  const [before,after]=frames('block','up',undefined,cursorChange),shared=canvas(),owned=canvas();
+  paint(shared.surface,before,1);paint(owned.surface,before,1,undefined,options);
+  shared.reset();owned.reset();paint(shared.surface,after,1);paint(owned.surface,after,1,undefined,options);
+  assert.equal(owned.glyphs(),9);assert.deepEqual(owned.pixels(),shared.pixels());
+ }
+ const [base,next]=frames();
+ for(const [label,before,after,scale,opts] of [
+  ['unowned',()=>{},()=>{},1,undefined],['fractional',()=>{},()=>{},1.25,options],
+  ['old wide stroke',g=>{g.lineWidth=3;},g=>{g.lineWidth=1;},1,options],
+  ['old shadow',g=>{g.shadowBlur=2;},g=>{g.shadowBlur=0;},1,options],
+  ['current alpha',()=>{},g=>{g.globalAlpha=.75;},1,options],
+  ['current shadow',()=>{},g=>{g.shadowBlur=2;},1,options],
+  ['current filter',()=>{},g=>{g.filter='blur(1px)';},1,options],
+ ]){
+  const current=canvas();before(current.g);paint(current.surface,base,scale,undefined,opts);
+  current.reset();after(current.g);paint(current.surface,next,scale,undefined,opts);
+  assert.equal(current.glyphs(),scale===1?16:32,label+' keeps full-row cursor repair');
+ }
+ const [overlapBase,overlapNext]=frames('block','up',undefined,{cursor_row:2});
+ const overlap=canvas();paint(overlap.surface,overlapBase,1,undefined,options);overlap.reset();
+ paint(overlap.surface,overlapNext,1,undefined,options);
+ assert.equal(overlap.glyphs(),16,'a current cursor in the copied row keeps full-row repair');
+ const cleared=canvas();paint(cleared.surface,base,1,undefined,options);
+ clearPaint(cleared.surface);cleared.reset();paint(cleared.surface,next,1,undefined,options);
+ assert.equal(cleared.glyphs(),32);assert.equal(cleared.copies(),0);
+ const failed=canvas();paint(failed.surface,base,1,undefined,options);
+ const draw=failed.g.drawImage;failed.g.drawImage=()=>{throw Error('fixture copy failure');};
+ assert.throws(()=>paint(failed.surface,next,1,undefined,options),/fixture copy failure/);
+ failed.g.drawImage=draw;failed.reset();paint(failed.surface,next,1,undefined,options);
+ assert.equal(failed.glyphs(),32);assert.equal(failed.copies(),0,'failed copy cannot leave a usable cursor/base marker');
 });
