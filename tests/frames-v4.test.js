@@ -1307,3 +1307,55 @@ test('plain single-underlined blank spans share opaque ink while all other cells
  paint(selected.canvas,{...base,selection},1,undefined,{ownedOpaqueContext:true});selected.reset();paint(selected.canvas,{...next,selection},1,undefined,{ownedOpaqueContext:true});assert.equal(selected.saves(),384,'selection keeps the original ink pass');
 
 });
+
+test('owned fallback text rows reuse the prepared foreground and restore it through errors',()=>{
+ function context(){
+  let fill='',font='',pixels,sets=0,scale=1,throwText=false;const stack=[];
+  const color=value=>Number.parseInt(value.slice(1),16);
+  const rect=(x,y,w,h,value)=>{pixels??=new Uint32Array(canvas.width*canvas.height);for(let row=Math.floor(y);row<Math.ceil(y+h);row++)pixels.fill(value,row*canvas.width+Math.floor(x),row*canvas.width+Math.ceil(x+w));};
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+   setTransform(value){scale=value;},beginPath(){},rect(){},clip(){},
+   get fillStyle(){return fill;},set fillStyle(value){sets++;fill=value;},
+   get font(){return font;},set font(value){font=value;},
+   save(){stack.push([fill,font,this.globalAlpha]);},restore(){[fill,font,this.globalAlpha]=stack.pop();},
+   clearRect(x,y,w,h){rect(x,y,w,h,0);},fillRect(x,y,w,h){rect(x*scale,y*scale,w*scale,h*scale,color(fill));},
+   fillText(text,x,y){if(throwText)throw Error('fixture ink error');rect((x+2)*scale,(y+2)*scale,scale,scale,color(fill)^text.codePointAt(0));},
+  };
+  const canvas={style:{},getContext:()=>g};
+  return {canvas,g,stack,pixels:()=>pixels,sets:()=>sets,reset(){sets=0;},fail(value){throwText=value;}};
+ }
+ function frames(mixed=false){
+  const cols=40,rows=24;
+  const cells=text=>Array.from({length:rows},()=>({wrapped:false,cells:Array.from({length:cols},(_,column)=>{
+   const cell={text:column>=10&&column<26?text[column-10]:' ',width:1,style:0,foreground:'#f0e0d0',background:'#173859'};
+   if(mixed&&column===12)cell.foreground='#123456';
+   if(mixed&&column===14)cell.style=1;
+   if(mixed&&column===16){cell.text='e\u0301';cell.style=16;}
+   if(mixed&&column===18){cell.underline='single';cell.underline_color='#00aa77';}
+   if(mixed&&column===20)cell.style=2;
+   if(mixed&&column===22){cell.text='界';cell.width=2;}
+   if(mixed&&column===23){cell.text=' ';cell.width=0;}
+   return cell;
+  })}));
+  const raw={kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,revision:'1',cursor_row:0,cursor_visible:false},cols,rows:cells('abcdefghijklmnop')};
+  const base=accept(null,raw),next=accept(base,{kind:'delta',stamp:{...raw.stamp,revision:'2'},base_revision:'1',rows:cells('ponmlkjihgfedcba').map((row,index)=>({index,row}))});
+  return [base,next];
+ }
+ for(const mixed of [false,true]){
+  const [before,after]=frames(mixed),a=context(),b=context();paint(a.canvas,before,1);paint(b.canvas,before,1,undefined,{ownedOpaqueContext:true});a.reset();b.reset();
+  paint(a.canvas,after,1);paint(b.canvas,after,1,undefined,{ownedOpaqueContext:true});
+  if(!mixed){assert.equal(a.sets(),385);assert.equal(b.sets(),49);}
+  assert.ok(b.pixels().every((value,index)=>value===a.pixels()[index]),'prepared foreground retains mixed glyph/decor pixels');
+  assert.equal(b.g.fillStyle,a.g.fillStyle);assert.equal(b.stack.length,0);
+ }
+ const [before,after]=frames();
+ for(const [scale,effect,options]of [[1.25,{}, {ownedOpaqueContext:true}],[1,{globalAlpha:.5},{ownedOpaqueContext:true}],[1,{shadowBlur:2},{ownedOpaqueContext:true}],[1,{},undefined]]){
+  const a=context(),b=context();paint(a.canvas,before,scale);paint(b.canvas,before,scale,undefined,options);a.reset();b.reset();Object.assign(a.g,effect);Object.assign(b.g,effect);
+  paint(a.canvas,after,scale);paint(b.canvas,after,scale,undefined,options);assert.equal(b.sets(),a.sets());assert.ok(b.pixels().every((value,index)=>value===a.pixels()[index]));
+ }
+ const failed=context();paint(failed.canvas,before,1,undefined,{ownedOpaqueContext:true});failed.fail(true);
+ assert.throws(()=>paint(failed.canvas,after,1,undefined,{ownedOpaqueContext:true}),/fixture ink error/);
+ assert.equal(failed.g.fillStyle,'#173859');assert.equal(failed.stack.length,0);
+ failed.fail(false);paint(failed.canvas,after,1,undefined,{ownedOpaqueContext:true});
+ const fresh=context();paint(fresh.canvas,after,1,undefined,{ownedOpaqueContext:true});assert.ok(failed.pixels().every((value,index)=>value===fresh.pixels()[index]));
+});

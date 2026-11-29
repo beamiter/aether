@@ -831,10 +831,13 @@ fn changed_cell_span(base: &CellFrame, next: &CellFrame, row: usize) -> Option<R
     let before = &base.rows()[row].cells;
     let after = &next.rows()[row].cells;
     let same_underlines = base.underline_color_runs(row) == next.underline_color_runs(row);
+    // Immutable frames without annotations cannot have per-cell cluster text.
+    // Keep the original lookup path whenever either frame has annotations.
+    let no_annotations = !base.has_annotations() && !next.has_annotations();
     let differs = |column: usize| {
         let cell = &before[column];
         cell != &after[column]
-            || base.cluster_text(row, column) != next.cluster_text(row, column)
+            || (!no_annotations && base.cluster_text(row, column) != next.cluster_text(row, column))
             || (!same_underlines
                 && base.underline_color(row, column) != next.underline_color(row, column))
             || (!cell.hyperlink_id.is_none()
@@ -1438,6 +1441,37 @@ mod tests {
 
     std::thread_local! {
         pub(super) static LEGACY_DENSE_SPAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn sparse_spans_preserve_unicode_cluster_and_link_changes() {
+        for (before, after, expected, annotated) in [
+            ("", "\x1b[1;60HZZZZ", 59..63, false),
+            ("\x1b[1;1H中é🙂", "\x1b[1;60HZ", 59..60, false),
+            ("\x1b[1;1He\u{301}", "\x1b[1;1He\u{300}", 0..1, true),
+            ("\x1b[1;1He\u{301}", "\x1b[1;60HZZZZ", 59..63, true),
+            (
+                "\x1b[1;60H\x1b]8;;https://example.test/a\x07L\x1b]8;;\x07",
+                "\x1b[1;60H\x1b]8;;https://example.test/b\x07L\x1b]8;;\x07",
+                59..60,
+                false,
+            ),
+        ] {
+            let mut terminal = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
+            terminal.enable_grapheme_clusters();
+            terminal.enable_hyperlinks(|_, _| true);
+            terminal.feed("A".repeat(120).as_bytes()).unwrap();
+            terminal.feed(before.as_bytes()).unwrap();
+            let base = terminal.frame().unwrap();
+            terminal.feed(after.as_bytes()).unwrap();
+            let next = terminal.frame().unwrap();
+            assert_eq!(base.has_annotations() || next.has_annotations(), annotated);
+            assert_eq!(
+                changed_cell_span(&base, &next, 0),
+                Some(expected),
+                "{before:?} -> {after:?}"
+            );
+        }
     }
 
     #[test]

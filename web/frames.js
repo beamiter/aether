@@ -195,7 +195,7 @@ function paintUnderline(g, cell, x, y, width) {
   }
 }
 
-function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = false, boundedSpacesReady = false) {
+function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = false, boundedSpacesReady = false, foregroundReady) {
   if (cell.width === 0 || (cell.style & CELL_CONCEALED)) return;
   const space = cell.text === ' ';
   if (space && !(cell.style & CELL_DECORATIONS) && !cell.underline && !cell.hyperlink_id) return;
@@ -209,7 +209,7 @@ function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = fal
     // cell; curly strokes and all actual glyphs still need the cell clip.
     if (!boundedSpace) {g.beginPath();g.rect(x,y,width,CELL_HEIGHT);g.clip();}
     if (!baseAlphaReady || (cell.style & 16)) g.globalAlpha = cell.style & 16 ? 0.5 : 1;
-    g.fillStyle = cssColor(cell.foreground);
+    if (cell.foreground !== foregroundReady) g.fillStyle = cssColor(cell.foreground);
     if (!space) {
       if (!baseFontReady || (cell.style & 3)) {
         g.font = `${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}18px monospace`;
@@ -772,34 +772,46 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const stripBlits = canvasAtlas && plan.tiles.length > 1 && options?.ownedOpaqueContext === true &&
     mergeBackgrounds && baseAlphaReady && g.globalCompositeOperation === 'source-over' &&
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
-  const underlineSpans = covered && !slots && !frame.selection;
+  const useInkSpans = covered && !slots && !frame.selection;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
-    if (underlineSpans && row[first]?.text === ' ' && paintPlainUnderlineSpan(g,row,first,last,y)) continue;
-    for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
-      const index = slots?.[y*frame.cols+x];
-      if (index) {
-        if (batched) continue;
-        const {source,width,height,columns,positions} = canvasAtlas;
-        const pos = positions[index-1], span = row[x].width;
-        const left = pos % columns * width;
-        const top = Math.floor(pos / columns) * height;
-        let columnsToDraw = span;
-        if (stripBlits && span === 1) {
-          const sourceEnd = (Math.floor(pos/columns)+1)*columns;
-          while (x+columnsToDraw < limit && pos+columnsToDraw < sourceEnd) {
-            const next = slots[y*frame.cols+x+columnsToDraw];
-            if (!next || row[x+columnsToDraw].width !== 1 || positions[next-1] !== pos+columnsToDraw) break;
-            columnsToDraw++;
+    if (useInkSpans && row[first]?.text === ' ' && paintPlainUnderlineSpan(g,row,first,last,y)) continue;
+    // Matching endpoints justify preparing a common color without scanning the span.
+    // Each interior cell can still select its own foreground.
+    const head = row[first], tail = row[last-1];
+    const foregroundReady = useInkSpans && last-first >= 4 && head?.width === 1 && tail?.width === 1 &&
+      head.text !== ' ' && tail.text !== ' ' && head.style === 0 && tail.style === 0 &&
+      head.foreground === tail.foreground ? head.foreground : undefined;
+    const outerFill = foregroundReady !== undefined ? g.fillStyle : undefined;
+    if (foregroundReady !== undefined) g.fillStyle = cssColor(foregroundReady);
+    try {
+      for (let x = first, limit = Math.min(last, row.length); x < limit; x++) {
+        const index = slots?.[y*frame.cols+x];
+        if (index) {
+          if (batched) continue;
+          const {source,width,height,columns,positions} = canvasAtlas;
+          const pos = positions[index-1], span = row[x].width;
+          const left = pos % columns * width;
+          const top = Math.floor(pos / columns) * height;
+          let columnsToDraw = span;
+          if (stripBlits && span === 1) {
+            const sourceEnd = (Math.floor(pos/columns)+1)*columns;
+            while (x+columnsToDraw < limit && pos+columnsToDraw < sourceEnd) {
+              const next = slots[y*frame.cols+x+columnsToDraw];
+              if (!next || row[x+columnsToDraw].width !== 1 || positions[next-1] !== pos+columnsToDraw) break;
+              columnsToDraw++;
+            }
           }
+          // Neutral, pixel-aligned adjacent tiles share the same 1:1 sampling.
+          // Never cross an atlas row, dirty interval, missing slot or wide glyph.
+          g.drawImage(source,left,top,width*columnsToDraw,height,x*cw,y*ch,cw*columnsToDraw,ch);
+          x += columnsToDraw-span;
+        } else if (!rasterized || !canRasterizeInk(row[x])) {
+          paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered,foregroundReady);
         }
-        // Neutral, pixel-aligned adjacent tiles share the same 1:1 sampling.
-        // Never cross an atlas row, dirty interval, missing slot or wide glyph.
-        g.drawImage(source,left,top,width*columnsToDraw,height,x*cw,y*ch,cw*columnsToDraw,ch);
-        x += columnsToDraw-span;
-      } else if (!rasterized || !canRasterizeInk(row[x])) {
-        paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered);
       }
+    } finally {
+      if (foregroundReady !== undefined) g.fillStyle = outerFill;
     }
   }
   paintImages(canvas,g,frame,damage,cw,ch,mergeBackgrounds);
