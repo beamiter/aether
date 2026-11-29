@@ -77,3 +77,81 @@ test('Vim undercurl preserves the special color and wave across highlight bounda
   assert.deepEqual(points[11].slice(1), calls.filter(call => call[0] === 'moveTo')[1].slice(1));
   assert.equal(points.at(-1)[1], 24);
 });
+
+
+test('Vim paints retain backing size but clear former window and popup pixels on every frame', () => {
+  let width=0,height=0,transform;
+  const writes=[],clears=[],glyphs=[];
+  const context={globalAlpha:1,globalCompositeOperation:'source-over',
+    setTransform(...value){transform=value;},
+    clearRect(...bounds){
+      assert.deepEqual(transform,[1,0,0,1,0,0]);
+      assert.deepEqual(bounds,[0,0,width,height]);
+      clears.push(bounds);
+    },
+    save(){},restore(){},beginPath(){},rect(){},clip(){},fillRect(){},strokeRect(){},
+    fillText(text){
+      assert.equal(this.textBaseline,'middle');
+      assert.equal(this.globalAlpha,1);
+      assert.equal(this.globalCompositeOperation,'source-over');
+      glyphs.push(text);
+    }};
+  const styleValues={},style=new Proxy(styleValues,{set(target,key,value){
+    writes.push(['style',key,value]);target[key]=value;return true;
+  }});
+  const canvas={style,getContext:()=>context,
+    get width(){return width;},set width(value){width=value;writes.push(['width',value]);},
+    get height(){return height;},set height(value){height=value;writes.push(['height',value]);}};
+  paintVim9(canvas,frame,metrics,1.25);
+  assert.deepEqual(writes,[['width',150],['height',120],['style','width','120px'],['style','height','96px']]);
+  assert.equal(clears.length,0);
+  assert.deepEqual(transform,[1.25,0,0,1.25,0,0]);
+  writes.length=0;
+  context.globalAlpha=.3;context.globalCompositeOperation='copy';
+  const smaller={...frame,revision:frame.revision+1,view:{row:1,column:2,rows:1,columns:4},
+    cursor:null,runs:[{row:1,column:2,cells:1,text:'Z'}],completion:null,popups:[]};
+  paintVim9(canvas,smaller,metrics,1.25);
+  assert.deepEqual(writes,[],'same-size updates must preserve backing and CSS dimensions');
+  assert.equal(clears.length,1,'old pixels outside a moved or smaller view must be cleared');
+  assert.equal(glyphs.at(-1),'Z');
+  paintVim9(canvas,smaller,metrics,2);
+  assert.deepEqual(writes,[['width',240],['height',192],['style','width','120px'],['style','height','96px']]);
+  assert.equal(clears.length,1,'resizing already clears the backing');
+  writes.length=0;
+  paintVim9(canvas,{...smaller,columns:11},metrics,2);
+  assert.deepEqual(writes,[['width',264],['height',192],['style','width','132px'],['style','height','96px']]);
+  writes.length=0;
+  paintVim9(canvas,smaller,metrics,Infinity);
+  assert.deepEqual([width,height],[120,96]);
+  assert.ok(width*height<=16*1024*1024);
+  paintVim9(canvas,{...smaller,rows:4096,columns:4096},metrics,1000);
+  assert.ok(width>0&&height>0&&width*height<=16*1024*1024);
+});
+
+
+test('a failed clipped Vim paint resets the backing once before a same-size retry', () => {
+  let width=0,height=0,clipped=false,fail=false;
+  const stack=[],writes=[];
+  const reset=()=>{clipped=false;stack.length=0;};
+  const context={setTransform(){},beginPath(){},rect(){},fillRect(){},strokeRect(){},
+    save(){stack.push(clipped);},restore(){clipped=stack.pop();},clip(){clipped=true;},
+    clearRect(){assert.equal(clipped,false,'full clear must escape a failed paint clip');},
+    fillText(){if(fail){fail=false;throw new Error('fixture draw failure');}}};
+  const canvas={style:{},getContext:()=>context,
+    get width(){return width;},set width(value){width=value;writes.push('width');reset();},
+    get height(){return height;},set height(value){height=value;writes.push('height');reset();}};
+  paintVim9(canvas,frame,metrics,1);
+  writes.length=0;
+  fail=true;
+  assert.throws(()=>paintVim9(canvas,frame,metrics,1),/fixture draw failure/);
+  assert.equal(clipped,true);
+  assert.equal(stack.length,1);
+  assert.deepEqual(writes,[]);
+  paintVim9(canvas,frame,metrics,1);
+  assert.deepEqual(writes,['width'],'one reset recovers the abandoned save/clip stack');
+  assert.equal(clipped,false);
+  assert.equal(stack.length,0);
+  writes.length=0;
+  paintVim9(canvas,frame,metrics,1);
+  assert.deepEqual(writes,[],'successful recovery restores the ordinary retained backing path');
+});

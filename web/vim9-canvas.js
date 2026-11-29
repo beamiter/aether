@@ -1,6 +1,7 @@
 // This layer paints Vim-owned buffer runs over the live terminal surface.
 // Scrollbars, status rows and fallback painting belong to the PTY view.
 const MAX_BACKING_PIXELS = 16 * 1024 * 1024;
+const incompletePaints = new WeakSet();
 const rgb = (color, fallback) => Number.isInteger(color) && color >= 0 && color <= 0xffffff
   ? `#${color.toString(16).padStart(6, '0')}` : fallback;
 const integerAtLeast = (value, minimum) => Number.isSafeInteger(value) && value >= minimum;
@@ -37,12 +38,32 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
   const {origin_x: left, origin_y: top, cell_width: cell, line_height: line} = metrics;
   const width = left + frame.columns * cell, height = top + frame.rows * line;
   const scale = Math.min(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 4, Math.sqrt(MAX_BACKING_PIXELS / (width * height)));
-  canvas.width = Math.max(1, Math.floor(width * scale));
-  canvas.height = Math.max(1, Math.floor(height * scale));
-  canvas.style.width = `${width}px`;
-  canvas.style.height = `${height}px`;
+  const backingWidth = Math.max(1, Math.floor(width * scale));
+  const backingHeight = Math.max(1, Math.floor(height * scale));
+  const resized = canvas.width !== backingWidth || canvas.height !== backingHeight;
+  const recovering = incompletePaints.has(canvas);
+  const cssWidth = `${width}px`, cssHeight = `${height}px`;
+  incompletePaints.add(canvas);
+  if (resized) {
+    canvas.width = backingWidth;
+    canvas.height = backingHeight;
+    canvas.style.width = cssWidth;
+    canvas.style.height = cssHeight;
+  } else {
+    // A backing reset recovers the saved clips of an interrupted draw.
+    if (recovering) canvas.width = backingWidth;
+    if (canvas.style.width !== cssWidth) canvas.style.width = cssWidth;
+    if (canvas.style.height !== cssHeight) canvas.style.height = cssHeight;
+  }
   const context = canvas.getContext('2d');
   if (!context) throw Error('Vim buffer canvas unavailable.');
+  // A backing reset already clears the pixels outside Vim's windows.
+  if (!resized && !recovering) {
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, backingWidth, backingHeight);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = 'source-over';
+  }
   context.setTransform(scale, 0, 0, scale, 0, 0);
   const base = colors(frame.default_style || {}, {foreground: '#d7e0e9', background: '#131a21'});
   const rectangles = frame.windows.length ? frame.windows.map(window => window.view) : [frame.view];
@@ -136,4 +157,5 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
   for (const popup of popups) if (popup.zindex < 100) paintOverlay(popup);
   if (frame.completion) paintOverlay(frame.completion);
   for (const popup of popups) if (popup.zindex >= 100) paintOverlay(popup);
+  incompletePaints.delete(canvas);
 }
