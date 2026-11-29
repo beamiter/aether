@@ -527,11 +527,18 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   painted.delete(canvas);
   const admittedFrame = frame;
   if (rows !== sourceFrame.rows && damage.length) {
-    // The drawing loops use indexed arrays. Only copy rows visited by a repaint.
+    // Drawing helpers read only damaged spans, including complete wide pairs.
+    // Keep full-row copies native; sparse edits need only their visited cells.
     const rasterRows = new Array(rows.length);
-    for (const {y} of damage) {
+    for (const {y,first,last} of damage) {
       const row = rows[y];
-      rasterRows[y] ??= Array.isArray(row) ? row : Object.assign(row.slice(), {imageSlices:row.imageSlices});
+      if (Array.isArray(row)) rasterRows[y] = row;
+      else if (first === 0 && last === row.length) {
+        rasterRows[y] = Object.assign(row.slice(), {imageSlices:row.imageSlices});
+      } else {
+        const raster = rasterRows[y] ??= Object.assign(new Array(row.length), {imageSlices:row.imageSlices});
+        for (let x=first; x<last; x++) raster[x] = row.cell(x);
+      }
     }
     frame = {...frame,rows:rasterRows};
   }

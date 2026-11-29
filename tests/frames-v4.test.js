@@ -4,6 +4,7 @@ import {acceptChannelFrame, acceptChannelPayload, acceptHistoryProjection, chann
   decodeLocalChannelEvent, CHANNEL_FRAME_VERSION,
   CHANNEL_RENDITION_VERSION, CELL_CONCEALED, SSH_DENSE_FRAME_VERSION} from '../web/frames-v4.js';
 import {paint} from '../web/frames.js';
+import {DenseChannelRow} from '../web/channel-rows.js';
 import {binaryChannelEvent} from './fixtures/packed-channel.js';
 
 const owner = {session:'isolated', epoch:7};
@@ -547,4 +548,50 @@ test('history padding uses the supplied default background and accepts legacy pa
  for(const default_background of [null,1,'white','#abc','#12345678']){
   assert.throws(()=>acceptHistoryProjection(JSON.stringify({...archive,default_background}),archiveOwner),/default background/);
  }
+});
+
+
+test('dense sparse paints copy damaged cells only and match full-array wide/caret drawing', t => {
+  const cols=32;
+  const bytes=Buffer.concat(Array.from({length:cols},()=>Buffer.from([17,34,51,4,5,6,0,1,1])));
+  bytes[6*9+7]=2;bytes[7*9+7]=0;
+  const chars=Array(cols).fill('X');chars[6]='界';chars[7]=' ';
+  const row=()=>({wrapped:false,columns:cols,cell_bytes:bytes.toString('base64'),text:chars.join('')});
+  const baseStamp={...stamp,version:SSH_DENSE_FRAME_VERSION,cursor_row:0,cursor_col:28,cursor_visible:true};
+  const base=accept(null,{kind:'snapshot',stamp:baseStamp,cols,rows:[row()]});
+  const observed=()=>{
+    const calls=[];
+    const context={setTransform(){},save(){},restore(){},beginPath(){},clip(){},
+      rect(...args){calls.push(['clip',...args]);},
+      clearRect(...args){calls.push(['clear',...args]);},
+      fillRect(...args){calls.push(['fill',this.fillStyle,...args]);},
+      fillText(...args){calls.push(['text',this.fillStyle,...args]);},
+      strokeRect(...args){calls.push(['cursor',this.strokeStyle,...args]);}};
+    return {canvas:{style:{},getContext:()=>context},calls};
+  };
+  const denseCanvas=observed(),arrayCanvas=observed();
+  const asArrays=frame=>({...frame,rows:frame.rows.map(row=>row.slice())});
+  const baselineSlice=DenseChannelRow.prototype.slice;
+  let slices=0;
+  t.mock.method(DenseChannelRow.prototype,'slice',function(){slices++;return baselineSlice.call(this);});
+  const check=(frame,expectedSlices)=>{
+    const array=asArrays(frame);
+    slices=0;denseCanvas.calls.length=arrayCanvas.calls.length=0;
+    paint(denseCanvas.canvas,frame,1.25);
+    assert.equal(slices,expectedSlices);
+    paint(arrayCanvas.canvas,array,1.25);
+    assert.deepEqual(denseCanvas.calls,arrayCanvas.calls);
+  };
+  check(base,1);
+  const edit=(previous,cursor=previous.cursor_col)=>accept(previous,{kind:'delta',
+    stamp:{...baseStamp,revision:String(BigInt(previous.revision)+1n),cursor_col:cursor},
+    base_revision:previous.revision,rows:[{index:0,row:row()}]});
+  chars[2]='Y';
+  const one=edit(base);check(one,0);
+  assert.equal(denseCanvas.calls.filter(([kind])=>kind==='text').length,1);
+  chars[2]='Z';chars[24]='Q';bytes[7*9+3]=91;
+  const disjoint=edit(one,7);check(disjoint,0);
+  assert.ok(denseCanvas.calls.some(([kind,,text])=>kind==='text'&&text==='界'));
+  check({...disjoint,selection:[{row:0,first:0,last:2}]},1);
+  check({...disjoint,revision:String(BigInt(disjoint.revision)+1n)},1);
 });
