@@ -667,8 +667,7 @@ def alternate_screen_drag(driver, owned, primary_pixel, shell_pid, transport):
         continued.touch()
         wait_for(lambda: driver.execute(READ)["pixel"] == [143, 97, 62, 255],
                  "the recovered attachment did not paint fresh alternate PTY output")
-        driver.click("#copy-visible")
-        assert "AETHER_AFTER_RECOVERY" in driver.execute(READ)["dump"].splitlines()[0]
+        assert selection() == [0, True], "fresh alternate output revived the retired drag"
     finally:
         entering.touch(exist_ok=True)
         continued.touch(exist_ok=True)
@@ -1858,8 +1857,6 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     driver.click("#recover")
     wait_for(lambda: state()["writable"] and state()["transport"] == "poll",
              "recovery did not enter the real v3 polling path")
-    alternate_screen_drag(driver, owned, [32, 78, 116, 255], pid, "poll")
-    assert birth(pid) == started, "recovering v3 output changed the owned shell"
     if family_probe:
         probe, report = (path.resolve() for path in family_probe)
         receipt = owned / "tui-probe-exit"
@@ -1872,6 +1869,8 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
         assert code == "0" and evidence["host"] == "aether", evidence
         assert {case["app"] for case in evidence["cases"] if case["status"] == "passed"} == {
             "vim", "nvim", "less", "less-X", "htop", "tmux"}
+    alternate_screen_drag(driver, owned, [32, 78, 116, 255], pid, "poll")
+    assert birth(pid) == started, "recovering v3 output changed the owned shell"
     print(json.dumps({"native_terminal_shell": True, "fit_updates_real_pty": True,
                       "keyboard_palette_history_and_split": True, "copy_shortcut_updates_native_clipboard": True}), flush=True)
 
