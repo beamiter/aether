@@ -758,3 +758,51 @@ test('main normal glyphs retain the initialized font while styled ink restores i
  assert.deepEqual(writes,['18px monospace'],'a sparse normal repaint assigns the base font only once');
  assert.deepEqual(ink,[['Z','18px monospace',1]]);
 });
+
+
+test('default underlines retain glyph fillStyle while explicit and nullish colors preserve pixels',()=>{
+ const foreground='#123456',background='#abcdef',writes=[],fills=[],strokes=[],clips=[],stack=[];
+ let fill='',pixels;
+ const rgb=color=>color.slice(1).match(/../g).map(value=>parseInt(value,16));
+ const g={globalAlpha:1,setTransform(){},beginPath(){},clip(){},font:'18px monospace',
+  get fillStyle(){return fill;},set fillStyle(value){fill=value;writes.push(value);},
+  save(){stack.push([fill,this.globalAlpha]);},restore(){[fill,this.globalAlpha]=stack.pop();},
+  rect(...bounds){clips.push(bounds);},clearRect(){pixels=new Uint32Array(canvas.width*canvas.height);},
+  fillText(){},moveTo(){},quadraticCurveTo(){},
+  stroke(){strokes.push([this.strokeStyle,this.globalAlpha]);},
+  fillRect(x,y,width,height){
+   fills.push([fill,this.globalAlpha,x,y,width,height]);
+   const color=rgb(fill);
+   for(let row=y;row<y+height;row++)for(let column=x;column<x+width;column++){
+    const at=row*canvas.width+column,prior=pixels[at];
+    const old=[prior>>>16,prior>>>8&255,prior&255];
+    const next=color.map((value,index)=>Math.round(value*this.globalAlpha+old[index]*(1-this.globalAlpha)));
+    pixels[at]=(next[0]<<16)|(next[1]<<8)|next[2];
+   }
+  }};
+ const canvas={style:{},getContext:()=>g};
+ const base=smallPaintFrame({cols:9,rows:1,cursor_visible:false,background});
+ const cell={...base.rows[0][0],foreground};
+ const row=[{...cell,text:'A',style:4},{...cell,text:'B',style:16|8|128,underline:'double'},
+  {...cell,text:' ',underline:'curly'},{...cell,text:'C',underline:'single',underline_color:'#ff2200'},
+  {...cell,text:'D',underline:'dotted',underline_color:0},
+  {...cell,text:'E',underline:'dashed',underline_color:null},
+  {...cell,text:'F',hyperlink_id:17},{...cell,text:'界',width:2,underline:'single'},
+  {...cell,text:' ',width:0}];
+ paint(canvas,{...base,rows:[row]},1);
+ assert.equal(writes.length,11,'one background, eight foregrounds and two explicit underline colors');
+ assert.equal(writes.filter(value=>value===foreground).length,8);
+ assert.deepEqual(strokes,[[foreground,1]],'curly space underline inherits glyph foreground');
+ const pixel=(x,y)=>pixels[y*canvas.width+x];
+ assert.equal(pixel(1,21),0x123456);
+ assert.equal(pixel(37,21),0xff2200);
+ assert.equal(pixel(48,21),0x000000,'numeric zero is an explicit black color');
+ assert.equal(pixel(60,21),0x123456,'null falls back to glyph foreground');
+ assert.equal(pixel(73,21),0x123456,'OSC8 implied underline follows the foreground');
+ assert.equal(pixel(107,21),0x123456,'wide underline covers both cells');
+ assert.deepEqual(clips.at(-1),[84,0,24,24]);
+ assert.ok(fills.some(([color,alpha,x,y])=>color===foreground&&alpha===.5&&x===12&&y===1));
+ assert.ok(fills.some(([color,alpha,x,y])=>color===foreground&&alpha===.5&&x===12&&y===12));
+ assert.equal(pixel(13,21),pixel(13,23),'dim double underline retains both stripes');
+ assert.equal(stack.length,0);
+});

@@ -137,7 +137,9 @@ function underlineKind(cell) {
 function paintUnderline(g, cell, x, y, width) {
   const kind = underlineKind(cell);
   if (!kind) return;
-  g.fillStyle = cssColor(cell.underline_color ?? cell.foreground);
+  // paintCellInk has already selected the glyph foreground, including for
+  // spaces and the preceding overline/strike decorations.
+  if (cell.underline_color != null) g.fillStyle = cssColor(cell.underline_color);
   if (kind === 'curly') {
     g.strokeStyle = g.fillStyle;
     g.lineWidth = 1;
