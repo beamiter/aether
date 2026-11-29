@@ -44,6 +44,29 @@ from the live PTY, creates and reorients a split, cycles tabs, searches PTY
 history, copies selected terminal cells into the native clipboard, and runs
 a command palette action using the keyboard.
 
+The active-drag case holds a physical WebDriver pointer on the primary Canvas
+while the owned shell writes DECSET 1049. The test observes the new Canvas
+pixel and cleared selection before releasing the pointer, recovers a full
+alternate snapshot and verifies the original primary pixel after DECRST 1049.
+The normal journey runs this over the native Tauri Channel. The
+`--shell-chrome-only` journey also replaces one Channel delivery with an invalid
+envelope and uses the real recovery control to repeat the case over v3 polling.
+
+To exercise the application matrix, add
+`--family-probe /path/to/jterm_core/tests/terminal-family/alternate/in_window.py /tmp/aether-tui-cases.json`
+to the shell chrome command, using a fresh output path and the checkout at
+Aether's pinned core revision. Install Vim, Neovim, less, htop and tmux for
+the application user. The probe runs in the active Aether PTY and writes
+per-case results, including the `less -X` control. The X11 workflow uploads
+the JSON receipt as `aether-x11-v3-tui-cases`. It installs the exact terminfo bytes exported
+by the built `aether-terminal-host terminfo` at
+`/usr/share/terminfo/j/jterm-256color`, matching the Debian package.
+Unpackaged and standalone SSH launches fall back to inline terminfo for
+ncurses. Neovim also needs a file-backed entry. A private install can place
+the helper's bytes at `$dir/j/jterm-256color` and include `$dir` in the
+terminal host's `TERMINFO_DIRS`; keeping an empty path component preserves
+the system defaults.
+
 The history journey searches text produced by a real PTY and selects the
 newest matching text in the native textarea. **Older match** reaches a prior
 history window, and searching the same term in the other shell finds no match.

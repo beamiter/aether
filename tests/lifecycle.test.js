@@ -3153,3 +3153,46 @@ test('real selection describes accepted frames once and directly describes relea
  await deliver(4,false,5);
  assert.match(description,/column 6/);
 });
+
+test('lost alternate snapshot recovers the same PTY and fences its retired primary stream', async () => {
+  const first = {session:'a'.repeat(32), epoch:1, generation:1};
+  const resumed = {...first, generation:2};
+  const demo = JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json', import.meta.url), 'utf8'));
+  const streams = [], actions = [], trace = [];
+  const full = (screen, revision) => {
+    const payload = JSON.parse(channelSnapshot({...demo, session:first.session, revision}));
+    payload.stamp.screen = screen;
+    return JSON.stringify(payload);
+  };
+  const update = (owner, sequence, frame) => ({
+    kind:'update', owner, sequence:String(sequence), frame, status:channelHealth(owner.epoch),
+  });
+  const app = harness(async (name, args) => {
+    actions.push(name);
+    switch (name) {
+      case 'open_shell': return first;
+      case 'subscribe_local_shell': streams.push(args.stream.onmessage); return null;
+      case 'ack_local_stream': trace.push('stream ACK ' + args.revision); return null;
+      case 'recover_shell': return {owner:resumed, frame:full('alternate',3), input_allowed:true};
+      case 'ack_shell': trace.push('snapshot ACK ' + args.revision); return null;
+      default: throw Error('unexpected IPC ' + name);
+    }
+  }, undefined, undefined, (_canvas, frame) => {
+    trace.push('paint ' + frame.screen + ' ' + frame.revision);
+  }, {}, testChannel());
+  await app.click('#open');
+  await streams[0](update(first, 1, full('primary', 1)));
+  // The decoder's last paint is revision 1. The sender refers to the missing alternate base 2.
+  const {stamp} = JSON.parse(full('alternate', 3));
+  const broken = JSON.stringify({kind:'delta', stamp, base_revision:'2', rows:[]});
+  await streams[0](update(first, 2, broken));
+  assert.equal(app.el('#input').disabled, true);
+  assert.deepEqual(trace, ['paint primary 1', 'stream ACK 1']);
+  await app.click('#recover');
+  await streams[0](update(first, 3, full('primary', 99))); // delayed former-generation callback
+  await streams[1](update(resumed, 1, full('primary', 4)));
+  assert.deepEqual(trace, ['paint primary 1', 'stream ACK 1', 'paint alternate 3',
+    'snapshot ACK 3', 'paint primary 4', 'stream ACK 4']);
+  assert.deepEqual(actions, ['open_shell','subscribe_local_shell','ack_local_stream',
+    'recover_shell','ack_shell','subscribe_local_shell','ack_local_stream']);
+});

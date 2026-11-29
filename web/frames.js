@@ -60,14 +60,17 @@ function validateRow(row, cols) {
   return Object.freeze(cells);
 }
 
-function finishFrame(frame, cols, rows, screen = frame.screen) {
+function finishFrame(frame, cols, rows, previous) {
+  const screen = frame.screen ?? previous?.screen;
   if (frame.cursor_color !== undefined && (typeof frame.cursor_color !== 'string' || !/^#[a-f0-9]{6}$/i.test(frame.cursor_color))) throw new Error('cursor color');
   if (typeof frame.cursor_visible !== 'boolean' || typeof frame.pending_wrap !== 'boolean' ||
       !['block','underline','beam'].includes(frame.cursor_shape)) throw new Error('cursor visibility');
   if (!Number.isInteger(frame.cursor_row) || !Number.isInteger(frame.cursor_col) ||
       frame.cursor_row<0 || frame.cursor_row>=rows.length || frame.cursor_col<0 || frame.cursor_col>=cols) throw new Error('cursor');
   return Object.freeze({version:3,session:frame.session,epoch:frame.epoch,revision:frame.revision,layout:frame.layout,cols,
-    ...(screen == null ? {} : {screen}),
+    // A legacy full frame can cross screens without changing geometry.
+    // Its exact-base deltas retain the same selection surface.
+    ...(screen == null ? {legacySurface:previous?.legacySurface ?? Symbol()} : {screen}),
     rows:Object.freeze(rows),cursor_row:frame.cursor_row,cursor_col:frame.cursor_col,
     cursor_visible:frame.cursor_visible,cursor_shape:frame.cursor_shape,cursor_color:frame.cursor_color,pending_wrap:frame.pending_wrap});
 }
@@ -102,7 +105,7 @@ export function acceptUpdate(previous, update, expected = {session:'frame-demo',
     rows[row.index] = validateRow(row.cells, previous.cols);
     seen.add(row.index);
   }
-  return finishFrame(frame, previous.cols, rows, frame.screen ?? previous.screen);
+  return finishFrame(frame, previous.cols, rows, previous);
 }
 const painted = new WeakMap();
 const rasterCanvas = createRasterCanvasCache(32 * 1024 * 1024);

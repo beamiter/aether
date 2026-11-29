@@ -127,7 +127,7 @@ const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'f
 function paintLiveFrame(frame) {
   liveFramePaintDepth++;
   try {
-    if (liveSelection) liveSelection.present(frame);
+    if (liveSelection) liveSelection.present(frame, owner?.generation);
     else paintTerminalFrame(frame);
   } finally {
     liveFramePaintDepth--;

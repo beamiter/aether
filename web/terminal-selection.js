@@ -2,7 +2,7 @@ import {CELL_HEIGHT, CELL_WIDTH} from './frames.js';
 
 function sameSurface(a, b) {
   return a?.session === b.session && a.epoch === b.epoch &&
-    a.layout === b.layout && a.screen === b.screen &&
+    a.layout === b.layout && a.screen === b.screen && a.legacySurface === b.legacySurface &&
     a.cols === b.cols && a.rows.length === b.rows.length;
 }
 
@@ -48,6 +48,7 @@ function selectedText(frame, range, joinWrappedRows) {
 
 export function installTerminalSelection({canvas, overlay, document, onFrame, onSelection, joinWrappedRows = () => true}) {
   let latest = null;
+  let generation;
   let visible = null;
   let drag = null;
   let selection = null;
@@ -113,6 +114,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     event.preventDefault();
     drag = {
       pointerId: event.pointerId,
+      generation,
       x: event.clientX,
       y: event.clientY,
       range: {anchor, active: anchor},
@@ -152,9 +154,10 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
   globalThis.addEventListener?.('blur', () => finish(false, true));
 
   return {
-    present(frame) {
+    present(frame, attachmentGeneration) {
       latest = frame;
-      if (drag && sameSurface(visible, frame)) return;
+      generation = attachmentGeneration;
+      if (drag && drag.generation === generation && sameSurface(visible, frame)) return;
       if (drag) finish(false, true);
       else showLatest();
     },

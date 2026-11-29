@@ -541,6 +541,67 @@ def set_split_balance_with_keys(driver, left, right, share, *, control="#split-b
     wait_for(resized_split, "native range keys did not resize both visible panes")
 
 
+def alternate_screen_drag(driver, owned, primary_pixel, shell_pid, transport):
+    """Switch an owned PTY while a real pointer is still dragging on its Canvas."""
+    entering, leaving, ready = (owned / name for name in ("enter-alt", "leave-alt", "ready-alt"))
+    enter_path, leave_path, ready_path = (shlex.quote(str(path)) for path in (entering, leaving, ready))
+    r, g, b, _ = primary_pixel
+    command = (
+        f"printf '\\033[H\\033[48;2;{r};{g};{b}m  \\033[0m'; "
+        f"printf '%s' \"$$\" > {ready_path}; "
+        f"while [ ! -e {enter_path} ]; do sleep .05; done; "
+        "printf '\\033[?1049h\\033[H\\033[48;2;91;135;47m  \\033[0mAETHER_ALT_DRAG\\r\\n'; "
+        f"while [ ! -e {leave_path} ]; do sleep .05; done; printf '\\033[?1049l'"
+    )
+    driver.type("#input", command)
+    driver.click("#send")
+    wait_for(lambda: ready.exists() and ready.read_text() == str(shell_pid),
+             "the owned shell did not reach the alternate-screen gate")
+    wait_for(lambda: driver.execute(READ)["pixel"] == primary_pixel,
+             "the drag fixture did not paint its primary Canvas")
+    assert driver.execute(READ)["transport"] == transport
+    driver.execute("document.querySelector('#active-pane canvas').scrollIntoView({block:'center'});")
+    point = visible_terminal_point(driver)
+
+    def pointer(actions):
+        driver.command("POST", "/actions", {"actions": [{
+            "type":"pointer", "id":"screen-drag", "parameters":{"pointerType":"mouse"}, "actions":actions,
+        }]})
+
+    def selection():
+        return driver.execute("""
+            return [document.querySelector('#terminal-selection').childElementCount,
+                    document.querySelector('#copy-selection').disabled];
+        """)
+
+    alternate_pixel = [91, 135, 47, 255]
+    try:
+        try:
+            pointer([{"type": "pointerMove", "duration": 0, **point},
+                     {"type": "pointerDown", "button": 0},
+                     {"type": "pointerMove", "duration": 60, "x": point["x"] + 36, "y": point["y"]}])
+            wait_for(lambda: selection()[0] > 0, "the real pointer did not start a primary selection")
+            entering.touch()
+            wait_for(lambda: driver.execute(READ)["pixel"] == alternate_pixel,
+                     "the active drag kept the primary Canvas visible after DECSET 1049")
+            assert selection() == [0, True], "the alternate screen inherited the primary selection"
+        finally:
+            driver.command("DELETE", "/actions")
+        assert selection() == [0, True], "pointer release committed a retired primary selection"
+        driver.click("#recover")
+        wait_for(lambda: driver.execute(READ)["status"].startswith("Output snapshot recovered"),
+                 "recovery did not acknowledge the alternate snapshot")
+        assert driver.execute(READ)["pixel"] == alternate_pixel and selection() == [0, True]
+    finally:
+        entering.touch(exist_ok=True)
+        leaving.touch(exist_ok=True)
+    wait_for(lambda: driver.execute(READ)["pixel"] == primary_pixel,
+             "DECRST 1049 did not restore the original primary Canvas")
+    assert driver.execute(READ)["transport"] == transport
+    print(json.dumps({"case": "AETHER.ALTERNATE.DRAG_RECOVERY", "pty": shell_pid,
+                      "transport": transport}), flush=True)
+
+
 def exercise(driver, owned):
     def state():
         return driver.execute(READ)
@@ -634,8 +695,7 @@ def exercise(driver, owned):
     marker_on_screen(a, b, red)
     a_pid, a_birth = shell_identity(a_pid_path)
     assert a_birth is not None
-    driver.click("#recover")
-    wait_for(lambda: state()["status"].startswith("Output snapshot recovered"), "local channel snapshot recovery did not complete")
+    alternate_screen_drag(driver, owned, red, a_pid, "channel")
     assert birth(a_pid) == a_birth, "channel recovery replaced the owned shell"
     wait_for(lambda: state()["writable"] and state()["draft"] == "", "first command adoption not settled")
     old_pixel = state()["fifth_row_pixel"]
@@ -984,9 +1044,9 @@ def geometry_receipt(driver, selector, point=None):
         return {"unavailable": True}
 
 
-def click_visible_terminal(driver):
+def visible_terminal_point(driver):
     try:
-        point = wait_for(lambda: driver.execute("""
+        return wait_for(lambda: driver.execute("""
             const canvas = document.querySelector('#active-pane canvas');
             const viewport = canvas?.closest('.viewport');
             if (!viewport) return null;
@@ -1000,6 +1060,10 @@ def click_visible_terminal(driver):
         """), "terminal canvas has no visible click target")
     except AssertionError as error:
         raise AssertionError(str(error), geometry_receipt(driver, "#active-pane canvas")) from error
+
+
+def click_visible_terminal(driver):
+    point = visible_terminal_point(driver)
     driver.command("POST", "/actions", {"actions": [{
         "type": "pointer", "id": "terminal-pointer", "parameters": {"pointerType": "mouse"},
         "actions": [
@@ -1508,7 +1572,7 @@ return finish?.() ?? null;
 """
 
 
-def exercise_terminal_shell(driver, owned):
+def exercise_terminal_shell(driver, owned, family_probe=None):
     def state():
         return driver.execute(READ)
 
@@ -1672,6 +1736,47 @@ def exercise_terminal_shell(driver, owned):
     wait_for(lambda: state()["tabs"] == [first] and not state()["current_tab"], "close affected the wrong shell")
     click_tab(driver, first)
     assert report_size("survivor-size")
+    # Corrupt one real Channel envelope on resubscription so the existing
+    # Recover control negotiates compatibility polling on the same live PTY.
+    identity = owned / "v3-drag.pid"
+    driver.type("#ime-input", f"printf '%s' \"$$\" > {shlex.quote(str(identity))}\ue007")
+    pid, started = wait_for(lambda: identity.is_file() and identity.stat().st_size and shell_identity(identity),
+                            "the compatibility fixture did not record its shell")
+    assert started
+    driver.execute("""
+        const proto = window.__TAURI__.core.Channel.prototype;
+        const original = Object.getOwnPropertyDescriptor(proto, 'onmessage');
+        Object.defineProperty(proto, 'onmessage', {...original, set(handler) {
+            if (!handler.length) return original.set.call(this, handler);
+            let first = true;
+            original.set.call(this, event => {
+                if (!first) return handler(event);
+                first = false;
+                Object.defineProperty(proto, 'onmessage', original);
+                return handler({});
+            });
+        }});
+    """)
+    driver.click("#recover")
+    wait_for(lambda: "Local output stream paused" in state()["status"],
+             "the injected Channel envelope was not rejected")
+    driver.click("#recover")
+    wait_for(lambda: state()["writable"] and state()["transport"] == "poll",
+             "recovery did not enter the real v3 polling path")
+    alternate_screen_drag(driver, owned, [32, 78, 116, 255], pid, "poll")
+    assert birth(pid) == started, "recovering v3 output changed the owned shell"
+    if family_probe:
+        probe, report = (path.resolve() for path in family_probe)
+        receipt = owned / "tui-probe-exit"
+        invocation = shlex.join(["/usr/bin/python3", str(probe), "--host", "aether", "--output", str(report)])
+        driver.type("#input", f"{invocation}; printf '%s' \"$?\" > {shlex.quote(str(receipt))}")
+        driver.click("#send")
+        code = wait_for(lambda: receipt.exists() and receipt.read_text(), "the TUI probe did not exit", timeout=240)
+        evidence = json.loads(report.read_text())
+        print(json.dumps(evidence, ensure_ascii=False), flush=True)
+        assert code == "0" and evidence["host"] == "aether", evidence
+        assert {case["app"] for case in evidence["cases"] if case["status"] == "passed"} == {
+            "vim", "nvim", "less", "less-X", "htop", "tmux"}
     print(json.dumps({"native_terminal_shell": True, "fit_updates_real_pty": True,
                       "keyboard_palette_history_and_split": True, "copy_shortcut_updates_native_clipboard": True}), flush=True)
 
@@ -4638,7 +4743,7 @@ def select_vim9(launch, env, explicit=None, caller_path=None):
 
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
         inline_graphics_only=False, history_graphics_only=False, workspace_only=False, backend="x11",
-        vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False):
+        vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False, family_probe=None):
     executable = shutil.which("WebKitWebDriver")
     if not executable:
         raise RuntimeError("run with official WebKitWebDriver")
@@ -4717,7 +4822,7 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
                     exercise_three_shells(driver, owned, backend, binary, data_home=Path(env["XDG_DATA_HOME"]))
                     return
                 if shell_chrome_only:
-                    exercise_terminal_shell(driver, owned)
+                    exercise_terminal_shell(driver, owned, family_probe)
                     return
                 if workspace_only:
                     exercise_workspace(driver, owned, binary, env, transcripts)
@@ -4786,6 +4891,8 @@ if __name__ == "__main__":
     parser.add_argument("--vim-binary", type=Path, help="exact Vim executable for an isolated native fixture")
     parser.add_argument("--inline-graphics-only", action="store_true", help="exercise real PTY image rendering and reconnect")
     parser.add_argument("--history-graphics-only", action="store_true", help="exercise projected history rendering and selection")
+    parser.add_argument("--family-probe", nargs=2, type=Path, metavar=("SCRIPT", "REPORT"),
+                        help="run the pinned core application probe inside the live Aether PTY")
     parser.add_argument("--shell-chrome-only", action="store_true", help="exercise the native terminal controls and shortcuts")
     parser.add_argument("--three-shells-only", action="store_true", help="verify three native PTYs and two passive canvases")
     args = parser.parse_args()
@@ -4794,6 +4901,9 @@ if __name__ == "__main__":
     if args.jsh and (not args.jsh.is_absolute() or not args.jsh.is_file() or not os.access(args.jsh, os.X_OK)
                      or not (args.vim_binary or shutil.which("vim"))):
         parser.error("--jsh requires an absolute installed jsh executable and Vim")
+    if args.family_probe and (not args.shell_chrome_only or not args.family_probe[0].is_file()
+                              or args.family_probe[1].exists()):
+        parser.error("--family-probe requires --shell-chrome-only, the core script and a fresh output path")
     if args.output_review and not args.jsh:
         parser.error("--output-review requires --jsh")
     if args.workflow_only and (not args.jsh or args.workspace_only):
@@ -4811,4 +4921,4 @@ if __name__ == "__main__":
         args.output_review, args.vim9, args.inline_graphics_only, args.history_graphics_only,
         workspace_only=args.workspace_only, backend=args.backend,
         vim_binary=args.vim_binary.resolve() if args.vim_binary else None, workflow_only=args.workflow_only,
-        shell_chrome_only=args.shell_chrome_only, three_shells_only=args.three_shells_only)
+        shell_chrome_only=args.shell_chrome_only, three_shells_only=args.three_shells_only, family_probe=args.family_probe)
