@@ -72,3 +72,18 @@ test('modifier releases include the effect of the remaining side',()=>{
     ['press',true],['press',true],['release',true],['release',false],
   ]);
 });
+
+test('Shift Space preserves matched physical text, while composition commits stay plain',()=>{
+  const h=harness();
+  const space={key:' ',code:'Space',shiftKey:true};
+  assert.equal(h.keys.down(space,true),false);
+  h.keys.text(' ',h.owner());
+  assert.equal(h.queued.length,1);
+  assert.deepEqual([h.queued[0].event.name,h.queued[0].event.code,h.queued[0].event.shift,h.queued[0].event.text],
+    [' ','Space',true,' ']);
+  h.keys.down(space,true);
+  h.keys.clearText(); // app onCompose callback retires physical association.
+  h.keys.text(' ',h.owner());
+  assert.equal(h.queued.length,1);
+  assert.equal(h.raw[0].text,' ');
+});

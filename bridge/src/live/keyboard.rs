@@ -235,6 +235,17 @@ impl Keyboard {
                 position,
                 locks.num_lock,
             )?
+        } else if event.code == "Space"
+            && event.name == " "
+            && text == Some(" ")
+            && modifiers.shift
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.super_key
+        {
+            // A matching physical Shift+Space commit retains its key identity
+            // for modifyOtherKeys. Composition commits arrive as plain text.
+            terminal.encode_key_with_base(" ", base, true, false, false)?
         } else if let Some(text) = text {
             terminal.encode_text(text)?
         } else if event.name == "Unidentified" {
@@ -439,6 +450,64 @@ mod tests {
             focus_generation: 1,
             text: (phase != KeyPhase::Release).then(|| "a".into()),
             native_time: None,
+        }
+    }
+
+    #[test]
+    fn associated_shift_space_uses_live_terminal_policy_without_reencoding_other_text() {
+        for level in 0..=2 {
+            for format in 0..=1 {
+                let mut terminal = Terminal::new(6, 16).unwrap();
+                terminal
+                    .feed(format!("\x1b[>4;{level}m\x1b[>4;{format}f").as_bytes())
+                    .unwrap();
+                let mut keyboard = Keyboard::default();
+                let mut down = event(KeyPhase::Press);
+                down.name = " ".into();
+                down.code = "Space".into();
+                down.shift = true;
+                down.text = Some(" ".into());
+                let expected = if level == 2 {
+                    if format == 1 {
+                        b"\x1b[32;2u".as_slice()
+                    } else {
+                        b"\x1b[27;2;32~".as_slice()
+                    }
+                } else {
+                    b" ".as_slice()
+                };
+                assert_eq!(
+                    keyboard.prepare(&terminal, &down, None).unwrap().bytes,
+                    expected
+                );
+                down.shift = false;
+                assert_eq!(
+                    keyboard.prepare(&terminal, &down, None).unwrap().bytes,
+                    b" "
+                );
+                down.shift = true;
+                down.name = "A".into();
+                down.code = "KeyA".into();
+                down.text = Some("A".into());
+                assert_eq!(
+                    keyboard.prepare(&terminal, &down, None).unwrap().bytes,
+                    b"A"
+                );
+                down.name = " ".into();
+                down.code = "Space".into();
+                down.text = Some(" ".into());
+                terminal.feed(b"\x1b[>4n").unwrap();
+                assert_eq!(
+                    keyboard.prepare(&terminal, &down, None).unwrap().bytes,
+                    b" "
+                );
+                terminal.enable_native_keyboard_reporting();
+                terminal.feed(b"\x1b[=8u").unwrap();
+                assert_eq!(
+                    keyboard.prepare(&terminal, &down, None).unwrap().bytes,
+                    b"\x1b[32;2u"
+                );
+            }
         }
     }
 
