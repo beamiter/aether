@@ -506,7 +506,7 @@ function paintBackgrounds(g, frame, damage, merge) {
   }
 }
 
-export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows) {
+export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows, options) {
   const sourceFrame = frame;
   const rows = admittedRows(frame.rows);
   if (rows !== frame.rows) frame = {...frame,rows};
@@ -609,9 +609,16 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const canvasAtlas = plan && !batched && drawTiles(plan.tiles);
   const slots = batched || canvasAtlas ? plan.slots : null;
   const rasterized = mergeBackgrounds && !slots && paintTruecolor(canvas,g,frame,damage,scale);
-  // putImageData already overwrote each damaged pixel with an opaque
-  // background. Canvas fallback needs the clear in backing coordinates.
-  if (!rasterized && !batched) {
+  // Only our explicitly owned context guarantees no outside clip. Integer
+  // opaque backgrounds then replace every damaged pixel without a prior clear.
+  const covered = !rasterized && !batched && options?.ownedOpaqueContext === true && !full && !copy &&
+    damage.length >= 8 && mergeBackgrounds && g.globalAlpha === 1 &&
+    g.globalCompositeOperation === 'source-over' && (!g.filter || g.filter === 'none') &&
+    !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY &&
+    damage.every(({y,first,last}) => first >= 0 && last <= frame.cols && last <= frame.rows[y].length);
+  // Raster bands already overwrite opaque pixels. Shared Canvas callers keep
+  // their arbitrary-clip-compatible clear even with neutral blend properties.
+  if (!rasterized && !batched && !covered) {
     if (damage.length === frame.rows.length && damage.every(span => span.first === 0 && span.last === frame.cols)) {
       g.clearRect(0, 0, width, height);
     } else for (const {y,first,last} of damage) {

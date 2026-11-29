@@ -226,6 +226,7 @@ const reportWindowPixels = windowPixelQueue({
   getOwner: windowPixelOwner,
   update: (attachment, geometry) => invoke('set_shell_window_pixels', {owner:attachment, ...geometry}),
 });
+const LIVE_CANVAS_PAINT_OPTIONS=Object.freeze({ownedOpaqueContext:true});
 let lastPaintScale = null;
 function reportPaintedWindowPixels(frame) {
   const active = windowPixelOwner();
@@ -237,7 +238,7 @@ function reportPaintedWindowPixels(frame) {
 }
 function paintTerminalFrame(frame) {
   lastPaintScale = globalThis.devicePixelRatio || 1;
-  paint(canvas, frame, lastPaintScale);
+  paint(canvas, frame, lastPaintScale, undefined, LIVE_CANVAS_PAINT_OPTIONS);
   reportPaintedWindowPixels(frame);
 }
 function windowPixels(rows, cols) {

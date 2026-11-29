@@ -671,3 +671,61 @@ test('local retained-row hints require the exact painted base and aligned unsele
  paint(canvas,base,1,{base:selected,from:1,to:0,count:3});
  assert.equal(copies,0,'previous selection requires a full repaint');
 });
+
+
+test('owned aligned multi-span opaque paint skips clears with identical pixels and conservative fallbacks',()=>{
+ const options={ownedOpaqueContext:true};
+ const base=acceptFull(null,{...smallPaintFrame({cols:6,rows:8}),cursor_shape:'beam',cursor_col:1});
+ const next=deltaFrom(base,{cursor_visible:false,rows:base.rows.map((row,index)=>({index,
+  cells:row.map((cell,column)=>column===2?{...cell,text:'Y',background:'#552233'}:cell)}))});
+ function model(){
+  const {canvas,g}=observedCanvas();let scale=1,pixels=new Uint32Array(),clears=0,fail=false;
+  Object.assign(g,{globalAlpha:1,globalCompositeOperation:'source-over',filter:'none',
+   shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0});
+  const ensure=()=>{if(pixels.length!==canvas.width*canvas.height)pixels=new Uint32Array(canvas.width*canvas.height);};
+  const rect=(x,y,width,height,value)=>{
+   ensure();
+   for(let row=Math.max(0,Math.floor(y));row<Math.min(canvas.height,Math.ceil(y+height));row++)
+    for(let column=Math.max(0,Math.floor(x));column<Math.min(canvas.width,Math.ceil(x+width));column++)
+     pixels[row*canvas.width+column]=value;
+  };
+  g.setTransform=(a)=>{scale=a;};
+  g.clearRect=(...bounds)=>{clears++;rect(...bounds,0);};
+  g.fillRect=function(x,y,width,height){rect(x*scale,y*scale,width*scale,height*scale,
+   (0xff000000|parseInt(this.fillStyle.slice(1),16))>>>0);};
+  g.fillText=function(text,x,y){
+   if(fail){fail=false;throw Error('fixture ink failure');}
+   rect((x+1)*scale,(y+1)*scale,scale,scale,
+    (0xff000000|(parseInt(this.fillStyle.slice(1),16)^text.charCodeAt(0)))>>>0);
+  };
+  return {canvas,g,pixels:()=>pixels,clears:()=>clears,fail:()=>{fail=true;}};
+ }
+ const baseline=model(),owned=model();
+ paint(baseline.canvas,base,1);paint(owned.canvas,base,1,undefined,options);
+ const before=baseline.clears(),ownedBefore=owned.clears();
+ paint(baseline.canvas,next,1);paint(owned.canvas,next,1,undefined,options);
+ assert.equal(baseline.clears()-before,8);
+ assert.equal(owned.clears()-ownedBefore,0);
+ assert.deepEqual(owned.pixels(),baseline.pixels(),'old cursor, glyphs and backgrounds are replaced exactly');
+ for(const [label,configure,scale] of [
+  ['alpha',g=>{g.globalAlpha=.5;},1],
+  ['composite',g=>{g.globalCompositeOperation='copy';},1],
+  ['filter',g=>{g.filter='blur(1px)';},1],
+  ['shadow blur',g=>{g.shadowBlur=1;},1],
+  ['shadow offset',g=>{g.shadowOffsetX=1;},1],
+  ['fractional',()=>{},1.25],
+ ]){
+  const current=model();paint(current.canvas,base,scale,undefined,options);
+  configure(current.g);const old=current.clears();
+  paint(current.canvas,next,scale,undefined,options);
+  assert.ok(current.clears()>old,label+' retains clearing');
+ }
+ const short=model();paint(short.canvas,base,1,undefined,options);
+ const shortBefore=short.clears();
+ paint(short.canvas,{...next,rows:next.rows.map(row=>row.slice(0,4))},1,undefined,options);
+ assert.ok(short.clears()>shortBefore,'short rows must clear uncovered tails');
+ owned.fail();
+ assert.throws(()=>paint(owned.canvas,base,1,undefined,options),/fixture ink failure/);
+ const failed=owned.clears();paint(owned.canvas,next,1,undefined,options);
+ assert.ok(owned.clears()>failed,'failed paint requires full recovery clear');
+});
