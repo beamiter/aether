@@ -71,7 +71,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
     overlay.hidden=boxes.length===0;
   }
 
-  function render() {
+  function render(fromScroll=false) {
     if (!page?.rows.length) return;
     const top = Math.floor(viewport.scrollTop/CELL_HEIGHT);
     const visible = Math.ceil(viewport.clientHeight/CELL_HEIGHT)+1;
@@ -79,17 +79,22 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
     const start = output.selectionStart, stop = output.selectionEnd;
     const scale = globalThis.devicePixelRatio || 1;
     const context=document?canvas.getContext('2d'):null;
+    const direction=context?.direction;
+    const effectiveDirection=direction==='inherit'?document.defaultView?.getComputedStyle?.(canvas)?.direction:direction;
+    const appearance=document?[fontRevision,canvas.closest?.('[lang]')?.lang??document.documentElement?.lang??'',document.documentElement?.dir??'',direction,effectiveDirection,context.textAlign].join(':'):null;
+    // Scrolling moves an already-correct unselected bitmap in the compositor.
+    // Layer eligibility/physical alignment is rechecked before any real paint
+    // or selection; font/direction changes must still refresh the bitmap now.
+    if(fromScroll===true && document && tile?.page===page && tile.first===first && tile.end===end &&
+        tile.scale===scale && tile.appearance===appearance && start===tile.start && stop===tile.stop && stop<=start) return;
     const rect=document?canvas.getBoundingClientRect():null;
     const aligned=rect && Number.isInteger(rect.left) && Number.isInteger(rect.top) &&
       rect.width===(Number.parseFloat(canvas.style.width)||canvas.width) &&
       rect.height===(Number.parseFloat(canvas.style.height)||canvas.height);
-    const direction=context?.direction;
-    const effectiveDirection=direction==='inherit'?document.defaultView?.getComputedStyle?.(canvas)?.direction:direction;
     const layered=Boolean(document && aligned && scale===1 && document.fonts?.status!=='loading' &&
       context.globalAlpha===1 && context.globalCompositeOperation==='source-over' &&
       (!context.filter||context.filter==='none') && !context.shadowBlur && !context.shadowOffsetX && !context.shadowOffsetY &&
       effectiveDirection==='ltr' && context.textAlign==='start');
-    const appearance=document?[fontRevision,canvas.closest?.('[lang]')?.lang??document.documentElement?.lang??'',document.documentElement?.dir??'',direction,effectiveDirection,context.textAlign].join(':'):null;
     const sameBase=tile?.page===page && tile.first===first && tile.end===end && tile.scale===scale &&
       tile.layered===layered && tile.appearance===appearance;
     if (sameBase && tile.start===start && tile.stop===stop) return;
@@ -142,7 +147,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
   const fontChanged=()=>{fontRevision++;if(page)void Promise.resolve().then(()=>{if(page)render();});};
   document?.fonts?.addEventListener?.('loadingdone',fontChanged);
   document?.fonts?.addEventListener?.('loadingerror',fontChanged);
-  viewport.addEventListener('scroll',render);
+  viewport.addEventListener('scroll',()=>render(true));
   output.addEventListener('select',render);
   globalThis.addEventListener?.('resize',render);
   canvas.addEventListener('pointerdown',event=>{

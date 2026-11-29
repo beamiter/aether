@@ -488,11 +488,13 @@ test('owned history selection overlay retains base pixels and exact wide text ac
   addEventListener(name,handle){this.handlers[name]=handle;},replaceChildren(...children){this.children=children;}});
  const fontEvents=new Map(),document={documentElement:{lang:'en',dir:'ltr'},defaultView:{getComputedStyle:()=>({direction:'ltr'})},fonts:{status:'loaded',addEventListener(name,fn){fontEvents.set(name,fn);}},
   createElement:tag=>tag==='canvas'?{getContext:()=>({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),putImageData(){}})}:element()};
- let mutations=0,leftOffset=0,owner={session:'overlay-history',epoch:1,generation:1};
+ let mutations=0,boxes=0,styleWrites=0,dataWrites=0,leftOffset=0,owner={session:'overlay-history',epoch:1,generation:1};
  const output=element(),refresh=element(),viewport={...element(),scrollTop:0,clientHeight:96};
  const context={globalAlpha:1,globalCompositeOperation:'source-over',direction:'ltr',textAlign:'start',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
   setTransform(){mutations++;},clearRect(){mutations++;},fillRect(){mutations++;},fillText(){mutations++;},drawImage(){mutations++;},save(){},restore(){},beginPath(){},rect(){},clip(){}};
- const canvas={...element(),ownerDocument:document,getContext:()=>context,getBoundingClientRect(){return {left:leftOffset,top:(Number.parseFloat(this.style.top)||0)-viewport.scrollTop,width:Number.parseFloat(this.style.width)||this.width||300,height:Number.parseFloat(this.style.height)||this.height||150};}},overlay={...element(),ownerDocument:document};
+ const canvas={...element(),ownerDocument:document,getContext:()=>context,getBoundingClientRect(){boxes++;return {left:leftOffset,top:(Number.parseFloat(this.style.top)||0)-viewport.scrollTop,width:Number.parseFloat(this.style.width)||this.width||300,height:Number.parseFloat(this.style.height)||this.height||150};}},overlay={...element(),ownerDocument:document};
+ canvas.style=new Proxy(canvas.style,{set(target,key,value){styleWrites++;target[key]=value;return true;}});
+ canvas.dataset=new Proxy(canvas.dataset,{set(target,key,value){dataWrites++;target[key]=value;return true;}});
  let text='';const rows=Array.from({length:40},(_,index)=>{
   const start=text.length,label=String.fromCharCode(65+index%26);text+=label+'界e\u0301'+(index===39?'':'\n');
   return {source:{row:String(index+1),column:0},text_offsets:[start,start+1,start+2,start+2,start+4],paint:packedRow({wrapped:false,cells:[
@@ -502,15 +504,33 @@ test('owned history selection overlay retains base pixels and exact wide text ac
    {text:'e\u0301',width:1,style:0,foreground:'#abcdef',background:'#102030'},
   ],...(index===2?{image_slices:[{id:'1',column:0,slice:0}]}:{})})};
  });
- const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'19',cols:4,offset:0,total_rows:40,rows,text,
+ let projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'19',cols:4,offset:0,total_rows:40,rows,text,
   hyperlinks:[{id:22,target:'https://example.test/history'}],images:[{id:'1',width:1,height:1,columns:1,rows:1,rgba:'/wAA/w=='}]});
- const ui=installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
-  visual:{viewport,spacer:element(),canvas,overlay},enableProjection:()=>true,invoke:async()=>projection});
+ let resize,ui;const addEventListener=globalThis.addEventListener;
+ globalThis.addEventListener=(name,handler)=>{if(name==='resize')resize=handler;};
+ try{ui=installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas,overlay},enableProjection:()=>true,invoke:async()=>projection});}
+ finally{if(addEventListener===undefined)delete globalThis.addEventListener;else globalThis.addEventListener=addEventListener;}
  const originalScale=globalThis.devicePixelRatio;globalThis.devicePixelRatio=1;
  try{
   await refresh.handlers.click();assert.ok(mutations>0);
+  const resetWork=()=>{boxes=mutations=styleWrites=dataWrites=0;};
+  resetWork();for(let i=0;i<40;i++){viewport.scrollTop=i/2;viewport.handlers.scroll();}
+  assert.deepEqual([boxes,mutations,styleWrites,dataWrites],[0,0,0,0],'empty selection scroll within one row does no geometry or canvas work');
+  viewport.scrollTop=0;viewport.handlers.scroll();
+  resetWork();resize({type:'resize'});assert.ok(boxes>0,'resize event always rechecks geometry even inside the same tile');
+  context.direction='rtl';resetWork();viewport.handlers.scroll();assert.ok(boxes>0&&mutations>0,'direction change still refreshes text');
+  context.direction='ltr';resetWork();viewport.handlers.scroll();assert.ok(boxes>0&&mutations>0);
+  document.documentElement.lang='fr';resetWork();viewport.handlers.scroll();assert.ok(boxes>0&&mutations>0,'language change is not skipped');
+  document.documentElement.lang='en';viewport.handlers.scroll();
+  context.filter='blur(1px)';resetWork();viewport.handlers.scroll();assert.equal(boxes,0);assert.equal(context.filter,'blur(1px)','no-op scroll preserves context state');
+
   const select=(start,end,direction)=>{mutations=0;output.setSelectionRange(start,end,direction);output.handlers.select();};
+  select(1,2);assert.ok(mutations>0);assert.equal(overlay.hidden,true,'real selection rechecks deferred context eligibility');
+  context.filter='none';select(0,0);resetWork();
+
   select(1,2);assert.equal(mutations,0);assert.deepEqual(overlay.children[0].style,{left:'12px',top:'0px',width:'24px',height:'24px'});
+  boxes=0;viewport.scrollTop=1;viewport.handlers.scroll();assert.ok(boxes>0,'active selection still checks physical alignment');viewport.scrollTop=0;viewport.handlers.scroll();
   select(1,4);assert.equal(mutations,0);assert.equal(overlay.children[0].style.width,'36px');
   context.direction='inherit';select(1,5);assert.ok(mutations>0);
   select(1,4);assert.equal(mutations,0,'effective LTR inherited context also uses the overlay');
@@ -532,5 +552,9 @@ test('owned history selection overlay retains base pixels and exact wide text ac
   mutations=0;fontEvents.get('loadingdone')();await tick();assert.ok(mutations>0,'font completion refreshes base after glyph cache listeners');
   select(31,35);assert.equal(mutations,0);
   ui.reset();assert.equal(overlay.hidden,true);assert.equal(overlay.children.length,0);assert.equal(viewport.hidden,true);
+  owner={...owner,epoch:2};const replaced=JSON.parse(projection);replaced.owner=owner;projection=JSON.stringify(replaced);
+  resetWork();await refresh.handlers.click();assert.ok(boxes>0&&mutations>0,'new owner paints its own archive');
+  resetWork();viewport.scrollTop=1;viewport.handlers.scroll();assert.equal(boxes,0,'new owner has an independent valid empty-selection tile');
+
  }finally{if(originalScale===undefined)delete globalThis.devicePixelRatio;else globalThis.devicePixelRatio=originalScale;}
 });
