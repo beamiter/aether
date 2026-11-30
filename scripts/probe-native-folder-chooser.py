@@ -45,7 +45,7 @@ def send(window, *action):
         raise RuntimeError("GTK dialog input failed")
 
 
-def choose(path):
+def choose(path, *, cancel_only=False):
     if not (os.environ.get("DISPLAY") and os.environ.get("XAUTHORITY")):
         raise RuntimeError("use an authenticated private Xvfb display")
     if path.name != "folder-probe" or not path.parent.name.startswith("aether-folder-probe-"):
@@ -57,6 +57,10 @@ def choose(path):
         return "dialog-not-found"
     if xdo("windowfocus", "--sync", window).returncode:
         return "dialog-focus-failed"
+    if cancel_only:
+        send(window, "key", "--clearmodifiers", "Escape")
+        return ("control-dialog-cancelled" if wait(lambda: unique_dialog() != window, 4)
+                else "control-dialog-still-open")
     send(window, "key", "--clearmodifiers", "ctrl+l")
     send(window, "type", "--clearmodifiers", "--", str(path))
     send(window, "key", "--clearmodifiers", "Return")
@@ -72,10 +76,13 @@ def choose(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
+    parser.add_argument("--cancel-only", action="store_true")
     args = parser.parse_args()
-    outcome = choose(args.fixture.resolve(strict=True))
-    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NATIVE_FOLDER_DIALOG", "outcome": outcome}), flush=True)
-    return 0 if outcome == "dialog-closed-check-filelist" else 1
+    outcome = choose(args.fixture.resolve(strict=True), cancel_only=args.cancel_only)
+    variant = "SINGLE_FILE_CONTROL_DIALOG" if args.cancel_only else "NATIVE_FOLDER_DIALOG"
+    print(json.dumps({"case": f"AETHER.LOCAL_PREVIEW.{variant}", "outcome": outcome}), flush=True)
+    success = "control-dialog-cancelled" if args.cancel_only else "dialog-closed-check-filelist"
+    return 0 if outcome == success else 1
 
 
 if __name__ == "__main__":

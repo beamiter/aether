@@ -26,12 +26,12 @@ def folder_state(driver):
     """)
 
 
-def folder_pointer(driver):
+def picker_pointer(driver, selector):
     # Element Click rejects a file-upload input. A pointer action can
     # instead hit the actual browser control, without setting its value.
-    driver.element_path("#preview-folder")
+    driver.element_path(selector)
     point = driver.execute("""
-        const input = document.querySelector('#preview-folder');
+        const input = document.querySelector(arguments[0]);
         input.scrollIntoView({block: 'center', inline: 'nearest'});
         const rect = input.getBoundingClientRect();
         const x = Math.floor(rect.left + Math.min(24, rect.width / 2));
@@ -43,14 +43,14 @@ def folder_pointer(driver):
             window.aetherFolderProbeClicks[event.isTrusted ? 'trusted' : 'untrusted']++;
         }, {capture: true});
         return [x, y];
-    """)
+    """, [selector])
     if not point:
         raise AssertionError("No unobscured file input target in the native viewport")
     return point
 
 
-def probe(driver, project, chooser_command):
-    x, y = folder_pointer(driver)
+def activate_picker(driver, project, chooser_command, *, control=False):
+    x, y = picker_pointer(driver, "#preview-single" if control else "#preview-folder")
     child = subprocess.Popen(chooser_command + [str(project)], stdin=subprocess.DEVNULL)
     try:
         driver.command("POST", "/actions", {"actions": [{
@@ -60,27 +60,43 @@ def probe(driver, project, chooser_command):
         }]})
         outcome = child.wait(timeout=18)
         clicks = driver.execute("return window.aetherFolderProbeClicks;")
-        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NATIVE_FOLDER_ACTIVATION",
+        variant = "SINGLE_FILE_CONTROL_ACTIVATION" if control else "NATIVE_FOLDER_ACTIVATION"
+        print(json.dumps({"case": f"AETHER.LOCAL_PREVIEW.{variant}",
                           "trusted_clicks": clicks["trusted"], "untrusted_clicks": clicks["untrusted"]}),
               flush=True)
         assert clicks == {"trusted": 1, "untrusted": 0}, "the file control did not receive one trusted click"
-        if outcome:
-            raise AssertionError("GTK folder chooser did not accept the controlled fixture")
-        def selected():
-            state = folder_state(driver)
-            return state if state["count"] else None
-
-        receipt = wait(selected, "GTK choice did not return a FileList")
-        assert receipt["count"] == 2, receipt
-        assert sorted(receipt["paths"]) == ["folder-probe/root.md", "folder-probe/src/probe.tsx"], receipt
-        assert receipt["options"] == ["root.md", "src/probe.tsx"] and receipt["previewClosed"], receipt
-        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NATIVE_FOLDER_CHOOSER",
-                          "backend": "x11", "exact_relative_paths": True,
-                          "offered_files": 2, "preview_remained_closed": True}), flush=True)
+        return outcome
     finally:
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+def positive_control(driver, project, chooser_command):
+    outcome = activate_picker(driver, project, chooser_command + ["--cancel-only"], control=True)
+    assert outcome == 0, "GTK single-file picker control did not open and cancel"
+    untouched = driver.execute("""
+        return document.querySelector('#preview-single').files.length === 0 &&
+            document.querySelector('#preview-files').options.length === 0 &&
+            document.querySelector('#file-preview').hidden;
+    """)
+    assert untouched, "cancelled single-file picker changed preview authority"
+
+
+def probe(driver, project, chooser_command):
+    if activate_picker(driver, project, chooser_command):
+        raise AssertionError("GTK folder chooser did not accept the controlled fixture")
+    def selected():
+        state = folder_state(driver)
+        return state if state["count"] else None
+
+    receipt = wait(selected, "GTK choice did not return a FileList")
+    assert receipt["count"] == 2, receipt
+    assert sorted(receipt["paths"]) == ["folder-probe/root.md", "folder-probe/src/probe.tsx"], receipt
+    assert receipt["options"] == ["root.md", "src/probe.tsx"] and receipt["previewClosed"], receipt
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NATIVE_FOLDER_CHOOSER",
+                      "backend": "x11", "exact_relative_paths": True,
+                      "offered_files": 2, "preview_remained_closed": True}), flush=True)
 
 
 def main():
@@ -127,7 +143,9 @@ def main():
             try:
                 wait(ready, "private WebKitWebDriver")
                 driver.open(binary)
-                probe(driver, project, ["/usr/bin/python3", str(helper)])
+                command = ["/usr/bin/python3", str(helper)]
+                positive_control(driver, project, command)
+                probe(driver, project, command)
             finally:
                 try:
                     driver.close()
