@@ -2310,7 +2310,7 @@ def prepare_workflows(owned, env):
         'name: YAML check\ncommand: printf yaml\n', encoding="utf-8")
 
 
-def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True):
+def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True, search_shortcut=None):
     terminal = "#ime-input"
     receipt = owned / "workflow-result"
 
@@ -2362,7 +2362,7 @@ def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True):
     wait_for(lambda: receipt.is_file() and receipt.read_text() == expected,
              "the workflow did not stay editable in the selected jsh prompt")
     if verify_bookmarks:
-        exercise_completed_block_search(driver)
+        exercise_completed_block_search(driver, search_shortcut=search_shortcut)
         bookmarked = bookmark_selected_command(driver)
 
     wait_for(lambda: view()["available"], "workflows did not follow the next shell prompt")
@@ -2419,7 +2419,7 @@ def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True):
     return witnesses
 
 
-def exercise_completed_block_search(driver):
+def exercise_completed_block_search(driver, *, search_shortcut=None):
     command = r"printf '\360\237\220\207 %s%s\n' alpha aetherKeyboardSuffix"
     driver.type("#ime-input", command + "\ue007")
     wait_for(lambda: driver.execute(r"""
@@ -2446,10 +2446,15 @@ def exercise_completed_block_search(driver):
         return hits.join(',') === 'Command,Output';
     """), "the keyboard fixture did not expose the command and output hits in order")
 
-    def shortcut(*chord):
+    def shortcut(reverse=False):
+        if search_shortcut is not None:
+            search_shortcut(reverse)
+            return
+        chord = ("\ue008", "\ue033") if reverse else ("\ue033",)
         actions = [{"type": "keyDown", "value": key} for key in chord]
         actions.extend({"type": "keyUp", "value": key} for key in reversed(chord))
         driver.command("POST", "/actions", {"actions": [{"type": "key", "id": "block-search", "actions": actions}]})
+        driver.command("DELETE", "/actions")
 
     def command_hit(position):
         return driver.execute("""
@@ -2461,22 +2466,50 @@ def exercise_completed_block_search(driver):
                 status.startsWith(arguments[0]);
         """, (position,))
 
-    shortcut("\ue033")
-    assert command_hit("Match 1 of 2"), "F3 did not move from the query to the command hit"
-    shortcut("\ue033")
-    assert driver.execute(r"""
-        const output = document.activeElement;
-        const status = document.querySelector('#command-block-search-status').textContent;
-        return output.matches('#command-block-list textarea') &&
-            output.value === '🐇 alphaaetherKeyboardSuffix\n' &&
-            output.selectionStart === 8 &&
-            output.value.slice(output.selectionStart, output.selectionEnd) === 'aetherKeyboardSuffix' &&
-            status.startsWith('Match 2 of 2');
-    """), "F3 did not move from the command summary to the exact output range"
-    shortcut("\ue008", "\ue033")
-    assert command_hit("Match 1 of 2"), "Shift+F3 did not move from output back to the command"
+    def output_hit():
+        return driver.execute(r"""
+            const output = document.activeElement;
+            const status = document.querySelector('#command-block-search-status').textContent;
+            return output.matches('#command-block-list textarea') &&
+                output.value === '🐇 alphaaetherKeyboardSuffix\n' && output.selectionStart === 8 &&
+                output.value.slice(output.selectionStart, output.selectionEnd) === 'aetherKeyboardSuffix' &&
+                status.startsWith('Match 2 of 2');
+        """)
+
+    driver.execute(r"""
+        window.aetherNativeBlockSearchKeys=[];
+        window.aetherNativeBlockSearchAbort=new AbortController();
+        for(const name of ['keydown','keyup'])document.addEventListener(name,event=>{
+            if(event.key==='F3'||event.code==='F3'||event.key==='Shift')
+                window.aetherNativeBlockSearchKeys.push({type:name,key:event.key,shift:event.shiftKey,
+                    trusted:event.isTrusted,target:event.target?.tagName});
+        },{capture:true,signal:window.aetherNativeBlockSearchAbort.signal});
+    """)
+    try:
+        shortcut()
+        wait_for(lambda: command_hit("Match 1 of 2"), "F3 did not move from the query to the command hit")
+        shortcut()
+        wait_for(output_hit, "F3 did not move from the command summary to the exact output range")
+        shortcut(reverse=True)
+        wait_for(lambda: command_hit("Match 1 of 2"), "Shift+F3 did not move from output back to the command")
+        keys = driver.execute("""
+            return window.aetherNativeBlockSearchKeys.filter(event => event.type==='keydown' && event.key==='F3');
+        """)
+        assert [(key["trusted"], key["shift"]) for key in keys] == [
+            (True, False), (True, False), (True, True),
+        ], keys
+    except AssertionError:
+        print("AETHER_SEARCH_SHORTCUT_FAILURE "+json.dumps(driver.execute(r"""
+            const active=document.activeElement, selection=document.getSelection();
+            return {keys:window.aetherNativeBlockSearchKeys,active:active?.tagName,
+                selected:selection?.toString(),status:document.querySelector('#command-block-search-status').textContent};
+        """)),flush=True)
+        raise
+    finally:
+        driver.execute("window.aetherNativeBlockSearchAbort.abort();")
     print(json.dumps({"case": "AETHER.COMMAND_BLOCK_SEARCH.NATIVE_KEYS",
-                      "web_driver": "webkitgtk", "next_command": True, "next_output": True,
+                      "web_driver": "webkitgtk", "key_source": "wayland-seat" if search_shortcut else "webdriver",
+                      "next_command": True, "next_output": True,
                       "previous_command": True}), flush=True)
     driver.click("#command-block-query-clear")
     driver.type("#command-block-query", "%s%s\ue007")
@@ -2552,6 +2585,11 @@ def exercise_bookmark_retention(driver, card):
         if not state["open"]:
             driver.click(card + " summary")
             wait_for(lambda: card_state()["open"], "the original card did not expand")
+        # Scrolling the document alone can leave the button clipped inside
+        # the transcript's own scrolling region after the filter changes.
+        driver.execute("document.querySelector(arguments[0]).scrollIntoView({block:'center',inline:'nearest'});",
+                       [pin])
+        wait_for(lambda: card_state()["pinHit"], "the bookmark is covered after clearing the filter")
         driver.click(pin)
     except (AssertionError, ProtocolError) as error:
         raise AssertionError(f"could not click the original bookmark again: {card_state()}") from error

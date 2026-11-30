@@ -637,7 +637,16 @@ def run(args):
             result["terminal_chat_ime_commit_preserved_and_sent_once"] = True
             driver.click("#close")
             wait_for(lambda: fixtures["opened_page"](driver), "the integrated Chat shell did not close")
-            result.update(fixtures["exercise_terminal_workflows"](driver, root))
+            def search_shortcut(reverse):
+                # The native seat delivers the complete modifier chord. In
+                # this IME session WebDriver can release Shift without ever
+                # dispatching its keydown or F3 to the focused WebKit page.
+                if reverse:
+                    keyboard("-M", "shift", "-k", "F3", "-m", "shift")
+                else:
+                    keyboard("-k", "F3")
+
+            result.update(fixtures["exercise_terminal_workflows"](driver, root, search_shortcut=search_shortcut))
             fixtures["exercise_restart"](driver, root, binary, integrated=True)
             result["native_restart_restores_jsh_terminal_chat_and_workflows"] = True
         (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
