@@ -71,8 +71,14 @@ def child(owned):
     view = WebKit2.WebView.new_with_user_content_manager(agent)
     window.add(view)
     fixture = owned / "folder-probe"
+    pending = None
 
     def choose_directory(_view, request):
+        nonlocal pending
+        if pending is not None:
+            request.cancel()
+            record("dialog", "overlap-refused")
+            return True
         dialog = Gtk.FileChooserNative.new("Choose Folder", window, Gtk.FileChooserAction.SELECT_FOLDER,
                                           "Select", "Cancel")
         dialog.set_local_only(True)
@@ -80,6 +86,7 @@ def child(owned):
         dialog.set_current_folder(str(owned))
 
         def complete(sender, response):
+            nonlocal pending
             try:
                 if response != Gtk.ResponseType.ACCEPT:
                     request.cancel()
@@ -93,10 +100,15 @@ def child(owned):
                 request.select_files([path])
                 record("chooser", "accepted")
             finally:
-                sender.destroy()
+                try:
+                    sender.destroy()
+                finally:
+                    pending = None
 
         dialog.connect("response", complete)
+        pending = dialog
         dialog.show()
+        record("dialog", "shown" if dialog.get_visible() else "not-visible")
         return True
 
     def load_changed(_view, event):
@@ -155,7 +167,11 @@ def exercise(owned):
             assert xdo("mousemove", "--window", window, "45", str(y), "click", "1").returncode == 0
 
         click(29)
-        assert chooser["choose"](fixture, cancel_only=True) == "control-dialog-cancelled"
+        cancelled = chooser["choose"](fixture, cancel_only=True)
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_GTK_CANCEL", "outcome": cancelled,
+                          "dialog": receipts("dialog")}), flush=True)
+        assert cancelled == "control-dialog-cancelled", "Dedicated GTK Cancel did not close the chooser"
+        assert receipts("dialog") == ["shown"], "Expected one visible GTK dialog before Cancel"
         assert wait(lambda: receipts("chooser") == ["cancelled"], 4), "Native cancellation not observed"
         click(77)
         assert wait(lambda: receipts("snapshot") == [[]], 4), "Cancelled picker changed the file list"
@@ -165,6 +181,7 @@ def exercise(owned):
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_GTK_SELECT_FOLDER", "outcome": outcome}), flush=True)
         assert outcome == "dialog-closed-check-filelist", "Dedicated GTK action did not accept the folder"
         assert wait(lambda: receipts("chooser") == ["cancelled", "accepted"], 4), "Wrong GTK responses"
+        assert receipts("dialog") == ["shown", "shown"], "Expected one visible GTK dialog per request"
         assert wait(lambda: receipts("change") == [EXPECTED], 8), "Wrong WebKit relative file list"
         assert not receipts("read"), "File bytes read without explicit confirmation"
         click(125)
