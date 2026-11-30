@@ -383,16 +383,21 @@ impl Driver {
             view,
             &self.wake,
         );
-        // Keep the native surface mapped while it may still hold old pixels.
-        // The WebKit entry remains available once admission is established.
+        // Narrowing parks eligibility without withdrawing the work card. If
+        // the lease is revoked, remap the original slot so the compositor can
+        // confirm a full blank paint on the same native surface.
         let hide_row = compact
             && !state.closing
-            && !state.presentation.holds_body()
-            && state.client.as_ref().is_some_and(|client| {
-                client.gate.admits_work_card() && client.gate.possible_body_token().is_none()
-            });
+            && state.clearance_requested.is_none()
+            && state
+                .client
+                .as_ref()
+                .is_some_and(|client| client.gate.admits_work_card());
         if row.is_visible() == hide_row {
             row.set_visible(!hide_row);
+            if !hide_row {
+                area.queue_draw();
+            }
         }
         let message = state.status(enabled);
         if status.text().as_str() != message {

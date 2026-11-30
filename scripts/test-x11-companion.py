@@ -892,6 +892,7 @@ def run(args):
     wait_for = fixtures["wait_for"]
     external_badge = getattr(args, "work_card_external_badge", False)
     compact_body = getattr(args, "compact_body", False)
+    compact_peer = getattr(args, "compact_peer_forge", None)
     env = {name: os.environ[name] for name in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "PATH")}
     binary, daemon, jwm, jsh = (path.resolve(strict=True) for path in (args.binary, args.daemon, args.jwm, args.jsh))
     root = args.output.resolve()
@@ -929,7 +930,7 @@ def run(args):
         env[name] = str(directory)
     performance = bool(args.key_to_pixel or args.idle_sample)
     env["AT_SPI_BUS_ADDRESS"] = os.environ["AT_SPI_BUS_ADDRESS"] = fixtures["private_accessibility_address"]()
-    if args.peer_forge:
+    if args.peer_forge or compact_peer:
         config = Path(env["XDG_CONFIG_HOME"]) / "forge"
         config.mkdir(mode=0o700)
         (config / "config.toml").write_text('shell = "/bin/sh"\njsh_update_check = "never"\neva_companion_enabled = true\n')
@@ -1008,20 +1009,23 @@ def run(args):
             active_window(process)
             jwm_command("kill_client")
 
+        def presented(prefix, previous):
+            state = json.loads((profile / "residence.json").read_text())
+            body = state["possible_body"]
+            if (state["phase"] == "active" and body and body["host_id"].startswith(prefix)
+                    and previous in state["retired_tokens"]):
+                assert body["companion_id"] == previous["companion_id"]
+                return body
+            return None
+
+        def open_forge(binary, previous):
+            spawn("forge", binary.resolve(strict=True), "--no-restore", "--mode", "block")
+            return wait_for(lambda: presented("forge-", previous),
+                            "Forge did not receive Eva after Aether retired")
+
         def handoff(process, initial):
             aether_window = active_window(process)
-            spawn("forge", args.peer_forge.resolve(strict=True), "--no-restore", "--mode", "block")
-
-            def presented(prefix, previous):
-                state = json.loads((profile / "residence.json").read_text())
-                body = state["possible_body"]
-                if (state["phase"] == "active" and body and body["host_id"].startswith(prefix)
-                        and previous in state["retired_tokens"]):
-                    assert body["companion_id"] == initial["companion_id"]
-                    return body
-                return None
-
-            forge_token = wait_for(lambda: presented("forge-", initial), "Forge did not receive Eva after Aether retired")
+            forge_token = open_forge(args.peer_forge, initial)
             command("xdotool", "windowactivate", "--sync", aether_window)
             token = wait_for(lambda: presented("aether-", forge_token), "Aether did not receive Eva after Forge retired")
             assert token["host_id"] == initial["host_id"] and token != initial
@@ -1040,27 +1044,50 @@ def run(args):
             def journal():
                 return json.loads((profile / "residence.json").read_text())
 
-            def compacted():
-                state = journal()
-                return (state["phase"] == "unplaced" and state["possible_body"] is None
-                        and initial in state["retired_tokens"] and not native_entry_visible())
-
             resize(360)
-            wait_for(compacted, "the original slot did not retire before it disappeared at 360 pixels")
+            try:
+                wait_for(lambda: not native_entry_visible(),
+                         "the GTK Eva footer was still visible at 360 pixels")
+            finally:
+                state = journal()
+                state["native_footer_visible"] = native_entry_visible()
+                (root / "compact-residence.json").write_text(json.dumps(state, indent=2) + "\n")
+                command("import", "-window", "root", str(root / "compact-body.png"))
+            assert state["phase"] == "active" and state["possible_body"] == initial
+            assert initial not in state["retired_tokens"]
             driver.click("#eva-open")
             wait_for(lambda: driver.execute("return !document.querySelector('#eva-message').disabled"),
                      "the compact native window lost its work-card entry")
             driver.type("#eva-message", "Unsent compact draft")
-            command("import", "-window", "root", str(root / "compact-body.png"))
+            command("import", "-window", "root", str(root / "compact-card.png"))
             driver.type("#eva-message", "\ue00c")
+            forge_token = None
+            if compact_peer:
+                forge_token = open_forge(compact_peer, initial)
+                wait_for(lambda: not native_entry_visible(), "the footer stayed visible after retirement")
+                (root / "compact-handoff-residence.json").write_text(json.dumps(journal(), indent=2) + "\n")
+                command("import", "-window", "root", str(root / "compact-handoff.png"))
+                command("xdotool", "windowactivate", "--sync", window)
+                deadline = time.monotonic() + 1.5
+                while time.monotonic() < deadline:
+                    state = journal()
+                    assert state["phase"] == "active" and state["possible_body"] == forge_token
+                    assert forge_token not in state["retired_tokens"] and not native_entry_visible()
+                    time.sleep(.04)
             resize(880)
 
             def restored():
                 state = journal()
                 token = state["possible_body"]
                 if state["phase"] == "active" and native_entry_visible() and token:
-                    assert token["companion_id"] == initial["companion_id"]
-                    assert token["host_id"] == initial["host_id"] and token["epoch"] > initial["epoch"]
+                    if forge_token:
+                        if token == forge_token:
+                            return None
+                        assert token["host_id"] == initial["host_id"] and token["epoch"] > forge_token["epoch"]
+                        assert token["companion_id"] == initial["companion_id"]
+                        assert forge_token in state["retired_tokens"]
+                    else:
+                        assert token == initial
                     return token
                 return None
 
@@ -1139,7 +1166,12 @@ def run(args):
                 result.update(aether_forge_round_trip=True,
                               forge_sha256=hashlib.sha256(args.peer_forge.read_bytes()).hexdigest())
             if compact_body:
-                result.update(compact_entry_at_360=True, same_body_restored_at_880=True, draft_preserved=True)
+                result.update(compact_entry_at_360=True, draft_preserved=True)
+                if compact_peer:
+                    result.update(compact_forge_round_trip=True,
+                                  forge_sha256=hashlib.sha256(compact_peer.read_bytes()).hexdigest())
+                else:
+                    result["same_token_restored_at_880"] = True
         result.update(backend="x11", compositor="jwm", gdk_scale=args.gdk_scale, binary_sha256=binary_sha, **{
             name + "_sha256": hashlib.sha256(path.read_bytes()).hexdigest()
             for name, path in (("daemon", daemon), ("jwm", jwm), ("jsh", jsh))
@@ -1168,7 +1200,9 @@ if __name__ == "__main__":
                          help="verify the closed Eva badge after an independent genuine Workspace save")
     variant.add_argument("--work-card-code", action="store_true", help="verify display-only fenced code and its native copy")
     variant.add_argument("--compact-body", action="store_true",
-                         help="verify native body retirement and draft retention through the 360px compact layout")
+                         help="verify hidden body and draft retention through the 360px compact layout")
+    parser.add_argument("--compact-peer-forge", type=Path,
+                        help="also hand off the narrow Aether body to Forge and return it after widening")
     variant.add_argument("--idle-sample", type=int, metavar="SECONDS")
     variant.add_argument("--key-to-pixel", type=Path, metavar="PROBE", help="use the shared 120 × 40 X11 input witness")
     parser.add_argument("--input-samples", type=int, default=100)
@@ -1180,6 +1214,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.without_eva and args.idle_sample is None and not args.key_to_pixel:
         parser.error("--without-eva requires --idle-sample or --key-to-pixel")
+    if args.compact_peer_forge and not args.compact_body:
+        parser.error("--compact-peer-forge requires --compact-body")
     if not 1 <= args.input_samples <= 10000:
         parser.error("--input-samples must be between 1 and 10000")
     if args.idle_sample is not None and not 1 <= args.idle_sample <= 900:
