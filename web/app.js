@@ -50,6 +50,7 @@ const emptyTerminal=document.querySelector('#terminal-empty');
 const sessionIndicator=document.querySelector('#session-indicator');
 const sessionState=document.querySelector('#session-state');
 const terminalSize=document.querySelector('#terminal-size');
+const cursorStatus=document.querySelector('#cursor-status'),health=document.querySelector('#health');
 const sshConnect=document.querySelector('#show-ssh-connection');
 const recoverButton=document.querySelector('#recover');
 let roster=[],localListRequest=0;
@@ -1008,8 +1009,7 @@ function validateShellStatus(info,expectedEpoch){
   }
 }
 function showShellStatus(info,mode){
-  const health=document.querySelector('#health');
-  health.dataset.transport=mode;
+  if(health.dataset.transport!==mode)health.dataset.transport=mode;
   if(owner&&owner.session!==sshSession&&typeof info.command_blocks_enabled==='boolean'){
     const shell=info.command_blocks_enabled?'jsh':'plain';
     const pane=info.pane_history_id;
@@ -1020,8 +1020,9 @@ function showShellStatus(info,mode){
       recordLocalLayout();
     }
   }
-  health.textContent=`Unsupported sequences: ${info.unsupported}. Dropped reply bytes: ${info.dropped_reply_bytes}. Shell ${info.exited?'exited; output remains visible':'running'}.${info.write_error?' Input disabled: '+info.write_error:''}`;
-  if(info.exit_output_notice)health.textContent+=' '+info.exit_output_notice;
+  const notice=info.exit_output_notice?' '+info.exit_output_notice:'';
+  const message=`Unsupported sequences: ${info.unsupported}. Dropped reply bytes: ${info.dropped_reply_bytes}. Shell ${info.exited?'exited; output remains visible':'running'}.${info.write_error?' Input disabled: '+info.write_error:''}${notice}`;
+  if(health.textContent!==message)health.textContent=message;
   if(info.exited||info.write_error){
     const wasWritable=!keyQueue.locked;
     pasteReview.reset();keyQueue.locked=true;input.disabled=send.disabled=resize.disabled=true;
@@ -1600,8 +1601,8 @@ function clearTerminalPaint(){
   else clearPaint(canvas);
   canvas.title='';canvas.style.cursor='';
   rememberLocalGeometry(state);
-  document.querySelector('#cursor-status').textContent='';
-  const health=document.querySelector('#health');health.textContent='';delete health.dataset.transport;
+  cursorStatus.textContent='';
+  health.textContent='';delete health.dataset.transport;
   renderTerminalStage();
 }
 async function detachView(){
@@ -1813,7 +1814,8 @@ function describeCursor(frame=visibleLiveFrame()){
   rememberLocalGeometry(state);
   const size=`${frame.cols} × ${frame.rows.length}`;
   if(terminalSize.textContent!==size)terminalSize.textContent=size;
-  document.querySelector('#cursor-status').textContent=`${frame.cols} × ${frame.rows.length} cells · cursor row ${frame.cursor_row+1}, column ${frame.cursor_col+1} · ${frame.cursor_shape}${frame.cursor_visible?'':' (hidden)'}${frame.pending_wrap?' · wrap pending':''}`;
+  const description=`${size} cells · cursor row ${frame.cursor_row+1}, column ${frame.cursor_col+1} · ${frame.cursor_shape}${frame.cursor_visible?'':' (hidden)'}${frame.pending_wrap?' · wrap pending':''}`;
+  if(cursorStatus.textContent!==description)cursorStatus.textContent=description;
 }
 function hyperlinkAt(event,frame=visibleLiveFrame()){
   if(!owner||owner.session===sshSession||!supportsChannelRendition(frame?.version)||
@@ -1836,7 +1838,8 @@ function refreshHyperlinkHint(frame=visibleLiveFrame()){
   if(!owner||owner!==pointer?.attachment||!frame)hoveredLinkPoint=null;
   const link=hoveredLinkPoint?hyperlinkAt(pointer,frame):null;
   const visible=link&&(!document.elementFromPoint||document.elementFromPoint(pointer.clientX,pointer.clientY)===canvas);
-  canvas.title=visible?`Ctrl-click to open ${link.target}`:'';
+  const title=visible?`Ctrl-click to open ${link.target}`:'';
+  if(canvas.title!==title)canvas.title=title;
   canvas.style.cursor=visible&&pointer.ctrlKey?'pointer':'';
 }
 canvas.addEventListener('pointermove',event=>{

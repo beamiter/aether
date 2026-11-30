@@ -3135,7 +3135,7 @@ for(const shift of [false,true]){
  });
 }
 
-test('real selection describes accepted frames once and directly describes released frozen output',async()=>{
+test('real selection publishes changed metadata and describes released frozen output',async()=>{
  const owner={session:'d'.repeat(32),epoch:1,generation:1};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const target='https://aether-hyperlink.test/frozen';
@@ -3150,28 +3150,36 @@ test('real selection describes accepted frames once and directly describes relea
  Object.defineProperty(h.el('#cursor-status'),'textContent',{
   get:()=>description,set:value=>{descriptions++;description=value;},configurable:true,
  });
- const canvas=h.el('canvas');let rectReads=0;
+ let healthWrites=0,health='';
+ Object.defineProperty(h.el('#health'),'textContent',{
+  get:()=>health,set:value=>{healthWrites++;health=value;},configurable:true,
+ });
+ const canvas=h.el('canvas');let rectReads=0,titleWrites=0,title=canvas.title;
+ Object.defineProperty(canvas,'title',{
+  get:()=>title,set:value=>{titleWrites++;title=value;},configurable:true,
+ });
  canvas.getBoundingClientRect=()=>{rectReads++;return {left:0,top:0,width:raw.cols*12,height:raw.rows.length*24};};
- const deliver=async(sequence,linked,column)=>{
+ const deliver=async(sequence,linked,column,descriptionChanged=true)=>{
   const payload=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision:sequence,cursor_col:column}));
   if(linked){payload.rows[0]=denseChannelRow(raw.rows[0].map((cell,index)=>index<3?{...cell,hyperlink_id:17}:cell));
    payload.hyperlinks=[{id:17,target}];}
   const before=descriptions;
   await receive({owner,kind:'update',sequence:String(sequence),frame:JSON.stringify(payload),status:channelHealth(1)});
-  assert.equal(descriptions,before+1,'each accepted frame describes after its commit');
+  assert.equal(descriptions,before+Number(descriptionChanged),'publish the visible cursor description after commit');
  };
  await h.click('#open');
  await deliver(1,true,2);
  assert.match(description,/column 3/);
  canvas.handlers.pointermove({clientX:2,clientY:2,ctrlKey:true});
- const beforeRects=rectReads;
+ const beforeRects=rectReads,stableTitle=titleWrites,stableHealth=healthWrites;
  await deliver(2,true,3);
  assert.equal(rectReads,beforeRects+1,'one metadata pass performs one stationary OSC8 hit test');
  assert.match(description,/column 4/);
+ assert.equal(titleWrites,stableTitle,'an unchanged hyperlink does not rewrite the tooltip');
  assert.equal(canvas.title,`Ctrl-click to open ${target}`);
  h.pointer('pointerdown',{clientX:2,clientY:2});
  h.pointer('pointermove',{clientX:30,clientY:2,buttons:1});
- await deliver(3,false,4);
+ await deliver(3,false,4,false);
  assert.match(description,/column 4/,'a drag retains visible cursor metadata');
  assert.equal(canvas.title,`Ctrl-click to open ${target}`,'OSC8 follows the frozen visible frame');
  const held=descriptions;
@@ -3181,6 +3189,9 @@ test('real selection describes accepted frames once and directly describes relea
  assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
  await deliver(4,false,5);
  assert.match(description,/column 6/);
+ await deliver(5,false,5,false);
+ assert.equal(titleWrites,stableTitle+1,'selection release clears the tooltip once');
+ assert.equal(healthWrites,stableHealth,'the shell status remains unchanged across these updates');
 });
 
 test('lost alternate snapshot recovers the same PTY and fences its retired primary stream', async () => {

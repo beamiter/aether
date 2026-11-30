@@ -508,8 +508,8 @@ function sameCellPaint(before, after) {
     before.underline_color === after.underline_color && before.hyperlink_id === after.hyperlink_id);
 }
 
-function sameImagePaint(previous, frame, y) {
-  const before = previous.rows[y].imageSlices, after = frame.rows[y].imageSlices;
+function sameImagePaint(previous, frame, y, sourceRow = y) {
+  const before = previous.rows[sourceRow].imageSlices, after = frame.rows[y].imageSlices;
   return (before?.length ?? 0) === (after?.length ?? 0) && (!before?.length || before.every(
     ({id,column,slice},index) => id === after[index].id && column === after[index].column &&
       slice === after[index].slice && previous.images[id] === frame.images[id]));
@@ -667,7 +667,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Only an already-sized backing can have a matching row-copy base.
   const moveContext = move ? canvas.getContext('2d') : null;
   const canCopyRows = typeof moveContext?.drawImage === 'function';
-  let copy = false, cursorRepairReady;
+  let copy = false, cursorRepairReady, imageCopyReady;
   const damage = [];
   for (let y = 0; y < frame.rows.length; y++) {
     const before = previous?.rows[y], after = frame.rows[y];
@@ -675,9 +675,16 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     const inMove = canCopyRows && y >= move.to && y < move.to + move.count;
     if (inMove) {
       const from = move.from + y - move.to;
-      if (after === previous.rows[from] && !after.imageSlices?.length &&
+      // Private cursor-layer ownership pins fonts/context across this exact
+      // base and never changes image sampling. Full-width RGB rows are opaque.
+      if (after === previous.rows[from] &&
+          (!after.imageSlices?.length || (cursorLayer && last.cursorLayer && after.length === frame.cols &&
+            options?.ownedOpaqueContext === true && (imageCopyReady ??= cellBoundedCursorContext(moveContext)) &&
+            sameImagePaint(previous,frame,y,from))) &&
           !(frame.cursor_visible && frame.cursor_row === y)) {
         if (!(previous.cursor_visible && previous.cursor_row === from)) {
+          // Certified image rows already contain the exact composited pixels;
+          // the same integer row translation preserves their sampling phase.
           copy ||= changed;
           continue;
         }

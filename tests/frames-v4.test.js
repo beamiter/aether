@@ -1394,3 +1394,81 @@ test('v9 complete wrap copy ends certify only blank suffixes without changing pa
  assert.deepEqual(overlap.wrap_copy_ends,[],'raster overlap suppresses proof while retaining valid pixels');
  assert.equal(overlap.rows[0].imageSlices.length,1);assert.equal(overlap.images['1'].id,'1');
 });
+
+test('owned cursor-free row moves reuse exact composited image pixels in either direction',()=>{
+ function surface(){
+  let width=0,height=0,pixels=new Uint8ClampedArray(),scale=1,fill='#000000',clip=null,pending;const stack=[],stats={copy:0,image:0,glyph:0,clear:0};
+  const rgba=value=>[...value.slice(1).match(/../g).map(x=>parseInt(x,16)),...(value.length===7?[255]:[])];
+  const inside=(x,y)=>x>=0&&y>=0&&x<width&&y<height&&(!clip||(x>=clip[0]&&y>=clip[1]&&x<clip[0]+clip[2]&&y<clip[1]+clip[3]));
+  function put(x,y,color,alpha=1){if(!inside(x,y))return;const at=(y*width+x)*4,a=color[3]/255*alpha,b=pixels[at+3]/255,out=a+b*(1-a);for(let c=0;c<3;c++)pixels[at+c]=out?Math.round((color[c]*a+pixels[at+c]*b*(1-a))/out):0;pixels[at+3]=Math.round(out*255);}
+  function rect(x,y,w,h,color,alpha=1){for(let row=Math.floor(y);row<Math.ceil(y+h);row++)for(let col=Math.floor(x);col<Math.ceil(x+w);col++)put(col,row,color,alpha);}
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1,filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+   setTransform(value){scale=value;},get fillStyle(){return fill;},set fillStyle(value){fill=value;},
+   save(){stack.push([fill,clip,this.globalAlpha]);},restore(){[fill,clip,this.globalAlpha]=stack.pop();},beginPath(){},rect(x,y,w,h){pending=[x*scale,y*scale,w*scale,h*scale];},
+   clip(){if(!clip)clip=pending;else{const x=Math.max(clip[0],pending[0]),y=Math.max(clip[1],pending[1]);clip=[x,y,Math.max(0,Math.min(clip[0]+clip[2],pending[0]+pending[2])-x),Math.max(0,Math.min(clip[1]+clip[3],pending[1]+pending[3])-y)];}},
+   clearRect(x,y,w,h){stats.clear++;for(let row=y;row<y+h;row++)for(let col=x;col<x+w;col++)if(inside(col,row))pixels.fill(0,(row*width+col)*4,(row*width+col+1)*4);},
+   fillRect(x,y,w,h){rect(x*scale,y*scale,w*scale,h*scale,rgba(fill),this.globalAlpha);},
+   fillText(text,x,y){stats.glyph++;rect((x+1)*scale,(y+1)*scale,scale,scale,rgba(fill),this.globalAlpha);if(text==='界')rect((x+14)*scale,(y+1)*scale,scale,scale,rgba(fill),this.globalAlpha);},
+   drawImage(source,...bounds){
+    const own=source===canvas;if(own)stats.copy++;else stats.image++;
+    let sx=0,sy=0,sw=source.width,sh=source.height,dx,dy,dw,dh;
+    if(bounds.length===8)[sx,sy,sw,sh,dx,dy,dw,dh]=bounds;else[dx,dy,dw,dh]=bounds;
+    const data=own?pixels.slice():source.data;dx*=scale;dy*=scale;dw*=scale;dh*=scale;
+    for(let y=Math.max(0,Math.floor(dy));y<Math.min(height,Math.ceil(dy+dh));y++)for(let x=Math.max(0,Math.floor(dx));x<Math.min(width,Math.ceil(dx+dw));x++){
+     const u=Math.max(0,Math.min(source.width-1,Math.floor(sx+(x+.5-dx)*sw/dw))),v=Math.max(0,Math.min(source.height-1,Math.floor(sy+(y+.5-dy)*sh/dh)));
+     put(x,y,data.subarray((v*source.width+u)*4,(v*source.width+u+1)*4),this.globalAlpha);
+    }
+   },strokeRect(){},
+  };
+  const document={createElement:()=>{const source={width:0,height:0,data:null,getContext:()=>({createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),putImageData(image){source.data=image.data.slice();}})};return source;}};
+  const canvas={style:{},ownerDocument:document,getContext:()=>g,get width(){return width;},set width(value){width=value;pixels=new Uint8ClampedArray(width*height*4);clip=null;},get height(){return height;},set height(value){height=value;pixels=new Uint8ClampedArray(width*height*4);clip=null;}};
+  return{canvas,g,stats,pixels:()=>pixels,reset(){for(const key in stats)stats[key]=0;}};
+ }
+ const owner={session:'retained-image',epoch:1},columns=8;
+ const baseStamp={...stamp,version:SSH_DENSE_FRAME_VERSION,session:owner.session,epoch:'1',resource_generation:'1',revision:'1',layout:'1',cursor_row:5,cursor_col:0,cursor_visible:false};
+ const rawPixels=Buffer.from(Array.from({length:10},(_,i)=>[i*23,240-i*17,40+i*9,i%3===0?0:i%2?128:255]).flat()).toString('base64');
+ const resource={id:'1',width:2,height:5,columns:3,rows:3,rgba:rawPixels};
+ const cell=text=>({text,width:1,style:0,foreground:'#abcdef',background:'#173859'});
+ function frames(direction,overlap=false){
+  const resources=[resource,...(overlap?[{...resource,id:'2',columns:2,rows:2}]:[])];
+  const rows=Array.from({length:6},(_,y)=>packedRow({wrapped:false,cells:[cell(String.fromCharCode(65+y)),{...cell('界'),width:2},{...cell(' '),width:0},cell('e\u0301'),...Array(4).fill(cell('Q'))],
+   ...(y>=2&&y<=4?{image_slices:[{id:'1',column:1,slice:y-2},...(overlap&&y<4?[{id:'2',column:2,slice:y-2}]:[])]}:{})}));
+  const before=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp:baseStamp,cols:columns,rows,images:resources}),owner);
+  const movement=direction==='up'?{from:1,to:0,count:5}:direction==='down'?{from:0,to:1,count:5}:direction==='topclip'?{from:3,to:0,count:3}:{from:0,to:3,count:3};
+  const exposed=Array.from({length:6},(_,y)=>y).filter(y=>y<movement.to||y>=movement.to+movement.count);
+  const after=acceptChannelFrame(before,JSON.stringify({kind:'delta',stamp:{...baseStamp,revision:'2'},base_revision:'1',moves:[movement],rows:exposed.map(index=>({index,row:packedRow({wrapped:false,cells:Array(8).fill(cell('Z'))})}))}),owner);
+  return[before,after];
+ }
+ const options={ownedOpaqueContext:true,cursorLayer:true};
+ for(const scale of [1,2])for(const direction of ['up','down','topclip','bottomclip'])for(const overlap of [false,true]){
+  const [before,after]=frames(direction,overlap),fast=surface(),old=surface(),fresh=surface();
+  paint(fast.canvas,before,scale,undefined,options);paint(old.canvas,before,scale,undefined,{ownedOpaqueContext:true});fast.reset();old.reset();
+  paint(fast.canvas,after,scale,undefined,options);paint(old.canvas,after,scale,undefined,{ownedOpaqueContext:true});paint(fresh.canvas,after,scale,undefined,options);
+  assert.equal(fast.stats.copy,1);assert.equal(fast.stats.image,0,`${direction} images were already composited in the copied rows`);
+  assert.ok(old.stats.image>0);assert.ok(fast.stats.glyph<old.stats.glyph);
+  assert.ok(fast.pixels().every((value,index)=>value===old.pixels()[index]),`${direction}/${scale}/${overlap} old-path pixels`);
+  assert.ok(fast.pixels().every((value,index)=>value===fresh.pixels()[index]),`${direction}/${scale}/${overlap} full-frame pixels`);
+ }
+ const [before,after]=frames('up');
+ for(const [label,setup,scale,opts]of [
+  ['unowned',()=>{},1,{cursorLayer:true}],['baked',()=>{},1,{ownedOpaqueContext:true}],
+  ['fractional',()=>{},1.25,options],['alpha',g=>{g.globalAlpha=.5;},1,options],
+  ['blend',g=>{g.globalCompositeOperation='copy';},1,options],['filter',g=>{g.filter='blur(1px)';},1,options],['shadow',g=>{g.shadowOffsetX=1;},1,options],
+ ]){
+  const current=surface();paint(current.canvas,before,scale,undefined,opts);setup(current.g);current.reset();paint(current.canvas,after,scale,undefined,opts);
+  assert.ok(current.stats.image>0,label+' retains image painting');
+ }
+ const changed={...before,images:{...before.images,'1':{...before.images['1']}}},current=surface();
+ paint(current.canvas,changed,1,undefined,options);current.reset();paint(current.canvas,after,1,undefined,options);
+ assert.equal(current.stats.copy,1);assert.ok(current.stats.image>0,'resource identity mismatch retains image painting');
+ for(const kind of ['slice','pixels']){
+  const rows=before.rows.slice(),source=rows[2];
+  rows[2]=Object.assign(source.map((cell,column)=>kind==='pixels'&&column===0?{...cell,text:'X'}:cell),
+   {imageSlices:kind==='slice'?source.imageSlices.map(slice=>({...slice,slice:1})):source.imageSlices});
+  const altered={...before,rows},fallback=surface(),oracle=surface();
+  paint(fallback.canvas,altered,1,undefined,options);fallback.reset();paint(fallback.canvas,after,1,undefined,options);paint(oracle.canvas,after,1,undefined,options);
+  assert.equal(fallback.stats.copy,1);assert.ok(fallback.stats.image>0,kind+' mismatch is repainted');
+  assert.ok(fallback.pixels().every((value,index)=>value===oracle.pixels()[index]),kind+' fallback repairs the destination exactly');
+ }
+
+});
