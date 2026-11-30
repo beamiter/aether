@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Observe chooser dialogs in a normally launched Aether on an isolated X11 display."""
+import argparse
+from collections import deque
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+native = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
+chooser = runpy.run_path(str(Path(__file__).with_name("probe-native-folder-chooser.py")))
+
+
+CONTROL = "Aether isolated GTK control"
+
+
+def nodes(root):
+    queue = deque([root])
+    for _ in range(1024):
+        if not queue:
+            return
+        item = queue.popleft()
+        yield item
+        for index in range(min(item.get_child_count(), 256)):
+            child = item.get_child_at_index(index)
+            if child is not None:
+                queue.append(child)
+
+
+def by_name(root, atspi, name):
+    matches = [
+        item for item in nodes(root)
+        if item.get_name() == name and item.get_state_set().contains(atspi.StateType.SHOWING)
+        and item.get_state_set().contains(atspi.StateType.VISIBLE)
+    ]
+    if len(matches) > 1:
+        raise AssertionError("Ambiguous accessible control; no input sent")
+    return matches[0] if matches else None
+
+
+def activate(item):
+    action = item.get_action_iface()
+    count = action.get_n_actions() if action is not None else 0
+    if not 0 <= count <= 16:
+        raise AssertionError("Unexpected accessible action count")
+    indexes = [i for i in range(count)
+               if (action.get_action_name(i) or "").casefold() in {"activate", "click", "press"}]
+    return len(indexes) == 1 and action.do_action(indexes[0])
+
+
+def open_control(atspi, root, name, *, mouse=False):
+    root.clear_cache()
+    item = native["wait_for"](lambda: by_name(root, atspi, name),
+                              "Named accessible control not available: " + name)
+    if not mouse:
+        assert activate(item), "Named accessible activation failed: " + name
+        return
+    component = item.get_component_iface()
+    assert component is not None, "Missing file input geometry"
+    box = component.get_extents(atspi.CoordType.SCREEN)
+    assert 0 < box.width <= 500 and 0 < box.height <= 120, "Unexpected file input geometry"
+    x, y = box.x + box.width // 2, box.y + box.height // 2
+    screen = chooser["xdo"]("getdisplaygeometry")
+    assert screen.returncode == 0, "Could not inspect private X11 geometry"
+    width, height = map(int, screen.stdout.split())
+    assert 0 <= x < width and 0 <= y < height, "File input is offscreen"
+    assert chooser["xdo"]("mousemove", "--sync", str(x), str(y), "click", "1").returncode == 0
+
+
+def app_by_pid(atspi, process):
+    assert process.poll() is None, "Test process exited before accessibility inspection"
+    desktop = atspi.get_desktop(0)
+    if desktop is None:
+        return None
+    desktop.clear_cache()
+    apps = [desktop.get_child_at_index(i) for i in range(desktop.get_child_count())]
+    matches = [app for app in apps if app is not None and app.get_process_id() == process.pid]
+    assert len(matches) <= 1, "Ambiguous application PID"
+    return matches[0] if matches else None
+
+
+def gtk_control(receipt):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    window = Gtk.Window(title=CONTROL)
+    button = Gtk.Button(label=CONTROL)
+    button.connect("clicked", lambda _: receipt.write_text("activated\n"))
+    window.connect("destroy", Gtk.main_quit)
+    window.add(button)
+    window.show_all()
+    Gtk.main()
+
+
+def verify_gtk_control(atspi, owned, env):
+    import sys
+    receipt = owned / "gtk-receipt"
+    process = subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()),
+                                "--gtk-control", str(receipt)], cwd=owned, env=env,
+                               start_new_session=True)
+    try:
+        root = native["wait_for"](lambda: app_by_pid(atspi, process), "GTK control unavailable")
+        open_control(atspi, root, CONTROL)
+        native["wait_for"](lambda: receipt.is_file() and receipt.read_text() == "activated\n",
+                           "GTK action did not produce its independent receipt")
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.GTK_ACCESSIBILITY_CONTROL",
+                          "activated": True}), flush=True)
+    finally:
+        native["stop_driver"](process)
+
+
+def exercise(binary, owned):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+
+    # Use generated fixtures and isolate runtime state for
+    # this test. Do not enable WebKit automation: it suppresses file dialogs.
+    env = {name: os.environ[name] for name in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")}
+    env.update({"HOME": str(owned), "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
+                "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
+                "AT_SPI_BUS_ADDRESS": native["private_accessibility_address"]()})
+    os.environ["AT_SPI_BUS_ADDRESS"] = env["AT_SPI_BUS_ADDRESS"]
+    for name in ("CACHE", "CONFIG", "DATA", "RUNTIME", "STATE"):
+        directory = owned / name.lower()
+        directory.mkdir(mode=0o700)
+        env["XDG_RUNTIME_DIR" if name == "RUNTIME" else f"XDG_{name}_HOME"] = str(directory)
+    fixture = owned / "folder-probe"
+    (fixture / "src").mkdir(parents=True)
+    (fixture / "src" / "probe.tsx").write_text("// isolated fixture\n")
+    (fixture / "root.md").write_text("isolated fixture\n")
+    Atspi.init()
+    verify_gtk_control(Atspi, owned, env)
+    with (owned / "app.log").open("wb") as log:
+        process = subprocess.Popen([str(binary)], cwd=owned, env=env, stdout=log,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            root = native["wait_for"](lambda: app_by_pid(Atspi, process),
+                                      "Aether accessibility tree unavailable")
+            open_control(Atspi, root, "Session")
+            open_control(Atspi, root, "Local file preview")
+            # Cancellation is the positive control; it must not select any file.
+            open_control(Atspi, root, "Select one file", mouse=True)
+            control = chooser["choose"](fixture, cancel_only=True)
+            print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_SINGLE_DIALOG", "outcome": control}), flush=True)
+            assert control == "control-dialog-cancelled", "Single file control did not open and cancel"
+            native["wait_for"](lambda: any((item.get_name() or "") == "No local files authorized."
+                                          for item in nodes(root)),
+                               "Cancelling did not leave preview access unchanged")
+            open_control(Atspi, root, "Select a local folder", mouse=True)
+            folder = chooser["choose"](fixture)
+            print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_DIALOG", "outcome": folder}), flush=True)
+            assert folder == "dialog-closed-check-filelist", "Directory selection did not close the chooser"
+            # Only assert a distinct scope acknowledgment after the app
+            # consumes the actual picker output; dialog closure alone is not admission.
+            def accepted():
+                return any((item.get_name() or "").startswith("2 local preview files available.")
+                           for item in nodes(root))
+
+            native["wait_for"](accepted, "No two-file snapshot notice after GTK selection")
+            print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_SCOPE_NOTICE",
+                              "two_file_scope_visible": True}), flush=True)
+        finally:
+            native["stop_driver"](process)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("aether", type=Path, nargs="?")
+    parser.add_argument("--gtk-control", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if any(not os.environ.get(name) for name in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")):
+        parser.error("run with authenticated disposable Xvfb and dbus-run-session")
+    if args.gtk_control is not None:
+        gtk_control(args.gtk_control)
+        return
+    if args.aether is None:
+        parser.error("supply the normally launched Aether binary")
+    binary = args.aether.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="aether-folder-probe-") as directory:
+        exercise(binary, Path(directory))
+
+
+if __name__ == "__main__":
+    main()

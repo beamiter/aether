@@ -12,6 +12,7 @@ on:
       - 'scripts/test-two-local-webkit.py'
       - 'scripts/probe-native-folder-preview.py'
       - 'scripts/probe-native-folder-chooser.py'
+      - 'scripts/probe-normal-folder-preview.py'
       - 'scripts/test-native-vim-selection.py'
       - 'scripts/test-remote-project-webkit.py'
       - 'scripts/test-ssh-terminal-session.py'
@@ -58,7 +59,7 @@ jobs:
             librsvg2-dev libxdo-dev libssl-dev webkit2gtk-driver \
             xvfb xauth dbus-daemon fonts-dejavu-core xdotool xclip imagemagick metacity ripgrep vim neovim less htop tmux \
             openssh-client openssh-server bubblewrap sway wtype wl-clipboard libwayland-dev \
-            python3-gi gir1.2-atspi-2.0 at-spi2-core fakeroot ncurses-bin nodejs
+            python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core fakeroot ncurses-bin nodejs
           command -v wl-paste
           sudo install -d -m 0755 /run/sshd
           dpkg-query -W libwebkit2gtk-4.1-0 webkit2gtk-driver xvfb nodejs
@@ -98,9 +99,9 @@ jobs:
               /usr/bin/python3 -B scripts/test-two-local-webkit.py "$app" \
                 --jsh "$RUNNER_TEMP/aether-shell-fixture/bin/jsh" \
                 --workspace --api-chat --native-task --notebook --output-review --vim9
-      - name: Observe the actual GTK folder picker on X11 (diagnostic only)
+      - name: Observe GTK file choosers without WebDriver on X11 (diagnostic only)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 1
+        timeout-minutes: 2
         continue-on-error: true
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -108,8 +109,8 @@ jobs:
           test -x "$app"
           test ! -L "$app"
           xvfb-run --auto-servernum --server-args="-screen 0 1600x1100x24 -nolisten tcp" \
-            dbus-run-session -- timeout --kill-after=5s 40s \
-              /usr/bin/python3 -B scripts/probe-native-folder-preview.py "$app"
+            dbus-run-session -- timeout --kill-after=5s 100s \
+              /usr/bin/python3 -B scripts/probe-normal-folder-preview.py "$app"
       - name: Opt-in three local PTYs and passive canvases on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 3
