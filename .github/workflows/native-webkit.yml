@@ -16,6 +16,7 @@ on:
       - 'scripts/probe-webkit-gtk-folder-transport.py'
       - 'scripts/test-native-vim-selection.py'
       - 'scripts/test-remote-project-webkit.py'
+      - 'tests/raster-fixtures.json'
       - 'scripts/test-ssh-terminal-session.py'
       - 'scripts/test-ssh-terminal-webview.py'
       - 'scripts/test-wayland-ime.py'

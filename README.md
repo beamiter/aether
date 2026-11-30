@@ -512,8 +512,10 @@ Only one file read or decode may be pending at a time, including across close or
 source changes. Late bitmaps are discarded and closed; canvas content is cleared
 on dismissal. A WebView without createImageBitmap fails closed. These are byte,
 dimension and concurrency limits, not a hard codec CPU timeout or replacement
-for the browser's native decoder security. Native image decoding remains to be
-validated in WebKit. Markdown,
+for the browser's native decoder security. The native WebKit desktop journey
+checks file-input preview, PNG sizing and scrolling, baseline JPEG pixels and
+canvas clearing. This does not cover the desktop file chooser or other codecs.
+Markdown,
 TSX, HTML and SVG are displayed as literal source via `textContent`, never rendered
 as HTML, executed, or opened with a shell. Closing, clearing/replacing the folder,
 and newer requests invalidate pending reads; session changes invalidate terminal

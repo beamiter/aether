@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise SSH Files and read-only Workspace over a private loopback OpenSSH server."""
 import argparse
+import base64
 import contextlib
 import hashlib
 import json
@@ -198,6 +199,29 @@ def exercise_local_raster_size(driver, owned):
     print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ORIGINAL_RASTER_SIZE",
                       "fit_css": fit["box"], "original_css": original["box"],
                       "edges": edges, "next_image_css": next_image["box"]}), flush=True)
+
+    fixture = Path(__file__).resolve().parents[1] / "tests" / "raster-fixtures.json"
+    jpeg = directory / "baseline.jpg"
+    jpeg.write_bytes(base64.b64decode(json.loads(fixture.read_text(encoding="utf-8"))["jpeg"],
+                                     validate=True))
+    image = show(jpeg, [2, 3])
+    assert not image["original"] and image["box"] == [2, 3] and image["scroll"] == [0, 0]
+    rgba = driver.execute("""
+        const canvas = document.querySelector('#preview-raster');
+        return Array.from(canvas.getContext('2d').getImageData(0, 0, 2, 3).data);
+    """)
+    # JPEG decoders may round RGB conversion differently; alpha must be exact.
+    assert len(rgba) == 24 and all(
+        rgba[offset + 3] == 255
+        and all(abs(rgba[offset + channel] - expected) <= 3
+                for channel, expected in enumerate((19, 40, 61)))
+        for offset in range(0, len(rgba), 4)
+    ), rgba
+    driver.click("#preview-close")
+    closed = state()
+    assert not closed["visible"] and closed["size"] == [1, 1] and closed["pixel"] == [0, 0, 0, 0]
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.BASELINE_JPEG",
+                      "canvas": image["size"], "rgba": rgba, "cleared": True}), flush=True)
 
 
 def exercise_local_source_find(driver, owned, *, wayland_env=None):
