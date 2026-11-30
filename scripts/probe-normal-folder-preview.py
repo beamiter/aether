@@ -29,12 +29,13 @@ def nodes(root):
                 queue.append(child)
 
 
-def by_name(root, atspi, name, *, role=None):
+def by_name(root, atspi, name, *, role=None, focusable=False):
     matches = [
         item for item in nodes(root)
         if item.get_name() == name and (role is None or item.get_role() == role)
         and item.get_state_set().contains(atspi.StateType.SHOWING)
         and item.get_state_set().contains(atspi.StateType.VISIBLE)
+        and (not focusable or item.get_state_set().contains(atspi.StateType.FOCUSABLE))
     ]
     if len(matches) > 1:
         raise AssertionError("Ambiguous accessible control; no input sent")
@@ -53,8 +54,28 @@ def activate(item):
 
 def open_control(atspi, root, name, *, mouse=False, role=None):
     root.clear_cache()
-    item = native["wait_for"](lambda: by_name(root, atspi, name, role=role),
-                              "Named accessible control not available: " + name)
+    try:
+        item = native["wait_for"](lambda: by_name(root, atspi, name, role=role, focusable=mouse),
+                                  "Named accessible control not available: " + name)
+    except AssertionError:
+        if mouse:
+            root.clear_cache()
+            labels = ("Local file preview", "Select one file", "Select a local folder",
+                      "Clear local access", "No local files authorized.")
+            exposed = {label: {"named": 0, "visible": 0, "focusable_visible": 0} for label in labels}
+            for candidate in nodes(root):
+                counts = exposed.get(candidate.get_name())
+                if counts is None:
+                    continue
+                counts["named"] += 1
+                states = candidate.get_state_set()
+                if states.contains(atspi.StateType.SHOWING) and states.contains(atspi.StateType.VISIBLE):
+                    counts["visible"] += 1
+                    if states.contains(atspi.StateType.FOCUSABLE):
+                        counts["focusable_visible"] += 1
+            print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_PICKER_ACCESSIBILITY",
+                              "label_counts": exposed}), flush=True)
+        raise
     if not mouse:
         assert activate(item), "Named accessible activation failed: " + name
         return
