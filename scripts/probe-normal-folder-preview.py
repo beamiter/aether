@@ -82,6 +82,10 @@ def focused_palette(atspi, root, pid):
 
     window = native["wait_for"](window_for_process, "Aether X11 window unavailable")
     assert chooser["xdo"]("windowfocus", "--sync", window).returncode == 0
+    # The process window can exist before the web content and keyboard
+    # bindings are ready. First require a real page control and focus.
+    native["wait_for"](lambda: by_name(root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON),
+                       "Aether toolbar not exposed through accessibility")
     assert chooser["focus_is"](window), "Aether does not own X11 focus"
     assert chooser["xdo"]("key", "--clearmodifiers", "ctrl+shift+p").returncode == 0
 
@@ -90,7 +94,18 @@ def focused_palette(atspi, root, pid):
         query = by_name(root, atspi, "Find a command")
         return query is not None and query.get_state_set().contains(atspi.StateType.FOCUSED)
 
-    native["wait_for"](query_focused, "Command palette query did not acquire focus")
+    try:
+        native["wait_for"](query_focused, "Command palette query did not acquire focus")
+    except AssertionError:
+        root.clear_cache()
+        # Read only fixed labels and state flags; don't print arbitrary names.
+        print(json.dumps({
+            "case": "AETHER.LOCAL_PREVIEW.NORMAL_PALETTE_FOCUS_FAILURE",
+            "aether_x11_focus": chooser["focus_is"](window),
+            "query_visible": by_name(root, atspi, "Find a command") is not None,
+            "dialog_visible": by_name(root, atspi, "Commands", role=atspi.Role.DIALOG) is not None,
+        }), flush=True)
+        raise
     assert chooser["focus_is"](window), "Aether lost X11 focus before typing"
     assert chooser["xdo"]("type", "--clearmodifiers", "--", "Local file preview").returncode == 0
     open_control(atspi, root, "Local file preview", role=atspi.Role.PUSH_BUTTON)

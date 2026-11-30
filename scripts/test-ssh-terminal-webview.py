@@ -521,6 +521,24 @@ print(receipt.read_text())
         )
 
 
+def remove_private_bus_runtime(path):
+    # Python 3.12 can keep a directory entry from before a bus/portal
+    # unlink. Retry disappearance as well as the existing mount teardown
+    # errors. No exception suppresses a remaining directory or child.
+    deadline = time.monotonic() + 3
+    transient = {errno.ENOENT, errno.EBUSY, errno.ECONNABORTED, errno.ENOTCONN, errno.EPERM}
+    while True:
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError as error:
+            if error.errno == errno.ENOENT and not os.path.lexists(path):
+                return
+            if error.errno not in transient or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="path to the built Aether Tauri executable")
@@ -547,14 +565,5 @@ if __name__ == "__main__":
             str(int(args.legacy_helper)),
         ], env=bus_env)
     finally:
-        # The portal's private FUSE mount can disconnect just before unmounting.
-        deadline = time.monotonic() + 3
-        while True:
-            try:
-                shutil.rmtree(scratch)
-                break
-            except OSError as error:
-                if error.errno not in {errno.EBUSY, errno.ECONNABORTED, errno.ENOTCONN, errno.EPERM} or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.05)
+        remove_private_bus_runtime(scratch)
     sys.exit(status)
