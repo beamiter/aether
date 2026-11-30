@@ -9,10 +9,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 chooser = runpy.run_path(str(Path(__file__).with_name("probe-native-folder-chooser.py")))
 TITLE = "Aether isolated folder transport"
-EXPECTED = ["folder-probe/root.md", "folder-probe/src/probe.tsx"]
+PLAIN = ("folder-probe", "src/probe.tsx")
+LITERAL = ("folder-probe-中文-%20", "src/汉字%25.tsx")
+DECOY = "folder-probe-中文- "
 SOURCE = "// isolated preview transport\n"
 HTML = """<!doctype html>
 <meta charset="utf-8">
@@ -38,7 +41,7 @@ document.querySelector('#snapshot').onclick = e => {
 };
 document.querySelector('#read').onclick = async e => {
     if (!e.isTrusted) return;
-    const file = Array.from(pick.files).find(f => f.webkitRelativePath === 'folder-probe/src/probe.tsx');
+    const file = Array.from(pick.files).find(f => f.webkitRelativePath === __AETHER_PROBE_SOURCE__);
     try {
         report('read', file && file.size <= 128 ? await file.text() : null);
     } catch {
@@ -48,7 +51,7 @@ document.querySelector('#read').onclick = async e => {
 </script>"""
 
 
-def child(owned, *, confirm_fixture):
+def child(owned, *, confirm_fixture, literal_names):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
@@ -70,7 +73,9 @@ def child(owned, *, confirm_fixture):
     agent.connect("script-message-received::audit", receive)
     view = WebKit2.WebView.new_with_user_content_manager(agent)
     window.add(view)
-    fixture = owned / "folder-probe"
+    folder, source = LITERAL if literal_names else PLAIN
+    fixture = owned / folder
+    encoded_fixture = quote(str(fixture), safe="/") if literal_names else str(fixture)
     pending = None
     cancelled_once = False
 
@@ -113,7 +118,9 @@ def child(owned, *, confirm_fixture):
                     request.cancel()
                     record("chooser", "unexpected-selection")
                     return
-                request.select_files([path])
+                # WebKitGTK unescapes the API argument once. Encode literal
+                # percent signs before passing the owned non-ASCII fixture.
+                request.select_files([encoded_fixture])
                 record("chooser", "accepted")
             finally:
                 try:
@@ -140,15 +147,24 @@ def child(owned, *, confirm_fixture):
     view.connect("load-changed", load_changed)
     window.connect("destroy", Gtk.main_quit)
     window.show_all()
-    view.load_html(HTML, None)
+    view.load_html(HTML.replace("__AETHER_PROBE_SOURCE__", json.dumps(f"{folder}/{source}")), None)
     Gtk.main()
 
 
-def exercise(owned, *, confirm_fixture):
-    fixture = owned / "folder-probe"
-    (fixture / "src").mkdir(parents=True)
-    (fixture / "src" / "probe.tsx").write_text(SOURCE, encoding="utf-8")
-    (fixture / "root.md").write_text("# isolated preview transport\n", encoding="utf-8")
+def exercise(owned, *, confirm_fixture, literal_names=False):
+    def create(root, source, content=SOURCE):
+        (root / "src").mkdir(parents=True)
+        (root / source).write_text(content, encoding="utf-8")
+        (root / "root.md").write_text("# isolated preview transport\n", encoding="utf-8")
+
+    control = owned / PLAIN[0]
+    create(control, PLAIN[1])
+    folder, source = LITERAL if literal_names else PLAIN
+    expected = sorted([f"{folder}/root.md", f"{folder}/{source}"])
+    if literal_names:
+        create(owned / folder, source)
+        # Raw %20 would resolve to this different, still synthetic directory.
+        create(owned / DECOY, source, "not the selected source\n")
     env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")}
     env.update({"PATH": "/usr/bin:/bin", "HOME": str(owned), "LC_ALL": "C.UTF-8",
                 "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1"})
@@ -159,6 +175,8 @@ def exercise(owned, *, confirm_fixture):
     command = [sys.executable, "-B", __file__, "--child", str(owned)]
     if confirm_fixture:
         command.append("--confirm-fixture")
+    if literal_names:
+        command.append("--literal-names")
     process = subprocess.Popen(command, env=env, start_new_session=True)
     xdo = chooser["xdo"]
     wait = chooser["wait"]
@@ -190,7 +208,7 @@ def exercise(owned, *, confirm_fixture):
             assert xdo("mousemove", "--window", window, "45", str(y), "click", "1").returncode == 0
 
         click(29)
-        cancelled = chooser["choose"](fixture, cancel_only=True)
+        cancelled = chooser["choose"](control, cancel_only=True)
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_GTK_CANCEL", "outcome": cancelled,
                           "dialog": receipts("dialog")}), flush=True)
         assert cancelled == "control-dialog-cancelled", "Dedicated GTK Cancel did not close the chooser"
@@ -218,12 +236,13 @@ def exercise(owned, *, confirm_fixture):
         assert closed, "Dedicated GTK action did not close the folder chooser"
         assert responded, "GTK did not return the exact fixture as an accepted directory"
         assert receipts("dialog") == ["shown", "shown"], "Expected one visible GTK dialog per request"
-        assert wait(lambda: receipts("change") == [EXPECTED], 8), "Wrong WebKit relative file list"
+        assert wait(lambda: receipts("change") == [expected], 8), "Wrong WebKit relative file list"
         assert not receipts("read"), "File bytes read without explicit confirmation"
         click(125)
         assert wait(lambda: receipts("read") == [SOURCE], 4), "Confirmed file bytes differ"
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_WEBKIT_FOLDER_TRANSPORT",
-                          "confirm_fixture": confirm_fixture, "cancel_kept_empty": True,
+                          "confirm_fixture": confirm_fixture, "literal_names": literal_names,
+                          "cancel_kept_empty": True,
                           "exact_relative_paths": True,
                           "exact_confirmed_bytes": True}), flush=True)
     finally:
@@ -243,7 +262,10 @@ def main():
     parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--confirm-fixture", action="store_true",
                         help="use a disposable GTK confirmation of the exact fixture, not a picker")
+    parser.add_argument("--literal-names", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.literal_names and (args.child is None or not args.confirm_fixture):
+        parser.error("literal-name case is internal to the fixture confirmation")
     if not all(os.environ.get(k) for k in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")):
         parser.error("use disposable authenticated Xvfb and dbus-run-session")
     if args.child is not None:
@@ -251,10 +273,11 @@ def main():
                 or not args.child.name.startswith("aether-folder-probe-")
                 or os.environ.get("HOME") != str(args.child)):
             parser.error("child requires the isolated fixture home")
-        child(args.child, confirm_fixture=args.confirm_fixture)
+        child(args.child, confirm_fixture=args.confirm_fixture, literal_names=args.literal_names)
     else:
-        with tempfile.TemporaryDirectory(prefix="aether-folder-probe-") as directory:
-            exercise(Path(directory), confirm_fixture=args.confirm_fixture)
+        for literal_names in ((False, True) if args.confirm_fixture else (False,)):
+            with tempfile.TemporaryDirectory(prefix="aether-folder-probe-") as directory:
+                exercise(Path(directory), confirm_fixture=args.confirm_fixture, literal_names=literal_names)
 
 
 if __name__ == "__main__":
