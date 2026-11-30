@@ -31,8 +31,8 @@ def probe(driver, project, chooser_command):
     # bypasses GTK. Click its associated label, which a user can activate.
     label = "label:has(> #preview-folder)"
     driver.element_path(label)  # open the containing tools before arming the chooser helper
-    child = subprocess.Popen(chooser_command + [str(project)],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    # Preserve the helper's fixed dialog-outcome receipt in CI, including failures.
+    child = subprocess.Popen(chooser_command + [str(project)], stdin=subprocess.DEVNULL)
     try:
         driver.click(label)
         if child.wait(timeout=18):
