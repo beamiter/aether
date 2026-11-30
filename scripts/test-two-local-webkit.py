@@ -2420,13 +2420,13 @@ def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True):
 
 
 def exercise_completed_block_search(driver):
-    command = r"printf '\360\237\220\207 %s%s\n' alpha suffix"
+    command = r"printf '\360\237\220\207 %s%s\n' alpha aetherKeyboardSuffix"
     driver.type("#ime-input", command + "\ue007")
     wait_for(lambda: driver.execute(r"""
         return Array.from(document.querySelectorAll('#command-block-list details'),
-                          card => card.querySelector('textarea')?.value).includes('🐇 alphasuffix\n');
+                          card => card.querySelector('textarea')?.value).includes('🐇 alphaaetherKeyboardSuffix\n');
     """), "the search fixture output did not appear in a retained command card")
-    driver.type("#command-block-query", "alphasuffix\ue007")
+    driver.type("#command-block-query", "alphaaetherKeyboardSuffix\ue007")
     wait_for(lambda: driver.execute("""
         const results = document.querySelectorAll('#command-block-matches button');
         return results.length === 1 && results[0].textContent.startsWith('Output');
@@ -2435,9 +2435,49 @@ def exercise_completed_block_search(driver):
     assert driver.execute(r"""
         const output = document.activeElement;
         return output.matches('#command-block-list textarea') &&
-            output.value === '🐇 alphasuffix\n' && output.selectionStart === 3 &&
-            output.value.slice(output.selectionStart, output.selectionEnd) === 'alphasuffix';
+            output.value === '🐇 alphaaetherKeyboardSuffix\n' && output.selectionStart === 3 &&
+            output.value.slice(output.selectionStart, output.selectionEnd) === 'alphaaetherKeyboardSuffix';
     """), "an output hit did not select the exact UTF-16 range in its retained record"
+    driver.click("#command-block-query-clear")
+    driver.type("#command-block-query", "aetherKeyboardSuffix\ue007")
+    wait_for(lambda: driver.execute("""
+        const hits = Array.from(document.querySelectorAll('#command-block-matches button'),
+                                hit => hit.textContent.split(' · ', 1)[0]);
+        return hits.join(',') === 'Command,Output';
+    """), "the keyboard fixture did not expose the command and output hits in order")
+
+    def shortcut(*chord):
+        actions = [{"type": "keyDown", "value": key} for key in chord]
+        actions.extend({"type": "keyUp", "value": key} for key in reversed(chord))
+        driver.command("POST", "/actions", {"actions": [{"type": "key", "id": "block-search", "actions": actions}]})
+
+    def command_hit(position):
+        return driver.execute("""
+            const selection = document.getSelection();
+            const status = document.querySelector('#command-block-search-status').textContent;
+            return document.activeElement.matches('#command-block-list summary') &&
+                selection.toString() === 'aetherKeyboardSuffix' &&
+                selection.anchorNode.parentElement.matches('#command-block-list summary code') &&
+                status.startsWith(arguments[0]);
+        """, (position,))
+
+    shortcut("\ue033")
+    assert command_hit("Match 1 of 2"), "F3 did not move from the query to the command hit"
+    shortcut("\ue033")
+    assert driver.execute(r"""
+        const output = document.activeElement;
+        const status = document.querySelector('#command-block-search-status').textContent;
+        return output.matches('#command-block-list textarea') &&
+            output.value === '🐇 alphaaetherKeyboardSuffix\n' &&
+            output.selectionStart === 8 &&
+            output.value.slice(output.selectionStart, output.selectionEnd) === 'aetherKeyboardSuffix' &&
+            status.startsWith('Match 2 of 2');
+    """), "F3 did not move from the command summary to the exact output range"
+    shortcut("\ue008", "\ue033")
+    assert command_hit("Match 1 of 2"), "Shift+F3 did not move from output back to the command"
+    print(json.dumps({"case": "AETHER.COMMAND_BLOCK_SEARCH.NATIVE_KEYS",
+                      "web_driver": "webkitgtk", "next_command": True, "next_output": True,
+                      "previous_command": True}), flush=True)
     driver.click("#command-block-query-clear")
     driver.type("#command-block-query", "%s%s\ue007")
     wait_for(lambda: driver.execute("""
