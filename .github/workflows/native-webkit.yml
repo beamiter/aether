@@ -115,7 +115,7 @@ jobs:
           xvfb-run --auto-servernum --server-args="-screen 0 1600x1100x24 -nolisten tcp" \
             dbus-run-session -- timeout --kill-after=5s 100s \
               /usr/bin/python3 -B scripts/probe-normal-folder-preview.py "$app"
-      - name: Isolate the GTK directory response and WebKit FileList (diagnostic only)
+      - name: Isolate GTK fixture confirmation and WebKit FileList (diagnostic only)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 2
         continue-on-error: true
@@ -123,7 +123,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           xvfb-run --auto-servernum --server-args="-screen 0 1024x768x24 -nolisten tcp" \
             dbus-run-session -- timeout --kill-after=5s 65s \
-              /usr/bin/python3 -B scripts/probe-webkit-gtk-folder-transport.py
+              /usr/bin/python3 -B scripts/probe-webkit-gtk-folder-transport.py --confirm-fixture
       - name: Opt-in three local PTYs and passive canvases on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 3

@@ -48,7 +48,7 @@ document.querySelector('#read').onclick = async e => {
 </script>"""
 
 
-def child(owned):
+def child(owned, *, confirm_fixture):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
@@ -80,16 +80,24 @@ def child(owned):
             request.cancel()
             record("dialog", "overlap-refused")
             return True
-        dialog = Gtk.FileChooserNative.new("Choose Folder", window, Gtk.FileChooserAction.SELECT_FOLDER,
-                                          "Select", "Cancel")
-        dialog.set_local_only(True)
-        dialog.set_modal(True)
-        if cancelled_once:
+        fixed = confirm_fixture and cancelled_once
+        if fixed:
+            # This test-only dialog has no path entry, enumeration or mutation UI.
+            # It isolates a trusted response from the stock folder chooser.
+            dialog = Gtk.Dialog(title="Choose Folder", transient_for=window, modal=True)
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            select = dialog.add_button("Confirm test folder", Gtk.ResponseType.ACCEPT)
+        else:
+            dialog = Gtk.FileChooserNative.new(
+                "Choose Folder", window, Gtk.FileChooserAction.SELECT_FOLDER, "Select", "Cancel")
+            dialog.set_local_only(True)
+            dialog.set_modal(True)
+        if not fixed and cancelled_once:
             # Isolate the GTK response + WebKit handoff from path-bar typing.
             # Preselect only the known fixture; actual GTK acceptance must
             # still come from the next native keyboard action.
             record("preselect", dialog.set_filename(str(fixture)))
-        else:
+        elif not fixed:
             dialog.set_current_folder(str(owned))
 
         def complete(sender, response):
@@ -100,7 +108,7 @@ def child(owned):
                     cancelled_once = True
                     record("chooser", "cancelled")
                     return
-                path = sender.get_filename()
+                path = str(fixture) if fixed else sender.get_filename()
                 if not path or Path(path) != fixture or not fixture.is_dir():
                     request.cancel()
                     record("chooser", "unexpected-selection")
@@ -115,7 +123,12 @@ def child(owned):
 
         dialog.connect("response", complete)
         pending = dialog
-        dialog.show()
+        if fixed:
+            dialog.show_all()
+            select.grab_focus()
+            record("confirm-focused", dialog.get_focus() == select)
+        else:
+            dialog.show()
         record("dialog", "shown" if dialog.get_visible() else "not-visible")
         return True
 
@@ -131,7 +144,7 @@ def child(owned):
     Gtk.main()
 
 
-def exercise(owned):
+def exercise(owned, *, confirm_fixture):
     fixture = owned / "folder-probe"
     (fixture / "src").mkdir(parents=True)
     (fixture / "src" / "probe.tsx").write_text(SOURCE, encoding="utf-8")
@@ -143,8 +156,10 @@ def exercise(owned):
         path = owned / key.lower()
         path.mkdir(mode=0o700)
         env["XDG_RUNTIME_DIR" if key == "RUNTIME" else f"XDG_{key}_HOME"] = str(path)
-    process = subprocess.Popen([sys.executable, "-B", __file__, "--child", str(owned)],
-                               env=env, start_new_session=True)
+    command = [sys.executable, "-B", __file__, "--child", str(owned)]
+    if confirm_fixture:
+        command.append("--confirm-fixture")
+    process = subprocess.Popen(command, env=env, start_new_session=True)
     xdo = chooser["xdo"]
     wait = chooser["wait"]
 
@@ -185,15 +200,21 @@ def exercise(owned):
         assert wait(lambda: receipts("snapshot") == [[]], 4), "Cancelled picker changed the file list"
         assert not receipts("change") and not receipts("read")
         click(29)
-        assert wait(lambda: receipts("preselect") == [True], 4), "GTK did not preselect the existing fixture"
+        readiness = "confirm-focused" if confirm_fixture else "preselect"
+        assert wait(lambda: receipts(readiness) == [True], 4), f"GTK did not record {readiness}"
         modal = wait(chooser["unique_dialog"], 7)
-        assert modal, "No visible folder dialog after preselection"
+        assert modal, "No visible folder dialog after preparing the fixture"
+        if confirm_fixture:
+            owned_modal = xdo("search", "--onlyvisible", "--all", "--pid", str(process.pid),
+                              "--name", "^Choose Folder$")
+            assert owned_modal.returncode == 0 and owned_modal.stdout.split() == [modal]
         assert xdo("windowfocus", "--sync", modal).returncode == 0
-        chooser["send"](modal, "key", "--clearmodifiers", "Return")
+        chooser["send"](modal, "key", "--clearmodifiers", "space" if confirm_fixture else "Return")
         closed = bool(wait(lambda: chooser["unique_dialog"]() != modal, 4))
         responded = bool(wait(lambda: receipts("chooser") == ["cancelled", "accepted"], 4))
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_GTK_SELECT_FOLDER",
-                          "dialog_closed": closed, "chooser_responses": receipts("chooser")}), flush=True)
+                          "dialog_closed": closed, "confirm_fixture": confirm_fixture,
+                          "chooser_responses": receipts("chooser")}), flush=True)
         assert closed, "Dedicated GTK action did not close the folder chooser"
         assert responded, "GTK did not return the exact fixture as an accepted directory"
         assert receipts("dialog") == ["shown", "shown"], "Expected one visible GTK dialog per request"
@@ -202,7 +223,8 @@ def exercise(owned):
         click(125)
         assert wait(lambda: receipts("read") == [SOURCE], 4), "Confirmed file bytes differ"
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_WEBKIT_FOLDER_TRANSPORT",
-                          "cancel_kept_empty": True, "exact_relative_paths": True,
+                          "confirm_fixture": confirm_fixture, "cancel_kept_empty": True,
+                          "exact_relative_paths": True,
                           "exact_confirmed_bytes": True}), flush=True)
     finally:
         try:
@@ -219,6 +241,8 @@ def exercise(owned):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--confirm-fixture", action="store_true",
+                        help="use a disposable GTK confirmation of the exact fixture, not a picker")
     args = parser.parse_args()
     if not all(os.environ.get(k) for k in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")):
         parser.error("use disposable authenticated Xvfb and dbus-run-session")
@@ -227,10 +251,10 @@ def main():
                 or not args.child.name.startswith("aether-folder-probe-")
                 or os.environ.get("HOME") != str(args.child)):
             parser.error("child requires the isolated fixture home")
-        child(args.child)
+        child(args.child, confirm_fixture=args.confirm_fixture)
     else:
         with tempfile.TemporaryDirectory(prefix="aether-folder-probe-") as directory:
-            exercise(Path(directory))
+            exercise(Path(directory), confirm_fixture=args.confirm_fixture)
 
 
 if __name__ == "__main__":
