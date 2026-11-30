@@ -607,12 +607,13 @@ test('local Channel paints and acknowledges exact revisions, fencing a retired a
  const first={session:'a'.repeat(32),epoch:1,generation:1},next={...first,generation:3};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const frame={...raw,session:first.session};
- const sent=[],receivers=[],painted=[],scheduled=new Map(),presentation=[];
- let animation=0,now=0;
+ const sent=[],receivers=[],streamIds=[],painted=[],scheduled=new Map(),presentation=[];
+ let animation=0,now=0,attentionId;
  const h=harness(async(name,args)=>{
   switch(name){
+   case 'workspace_attention_watch':attentionId=args.stream.id;return null;
    case 'open_shell':return first;
-   case 'subscribe_local_shell':assert.equal(args.frameVersion,CHANNEL_DENSE_VERSION);assert.equal(args.directFrames,true);assert.equal(args.binaryRasters,true);assert.equal(args.binaryCells,true);assert.equal(args.cellSpans,true);receivers.push(args.stream.onmessage);return null;
+   case 'subscribe_local_shell':assert.equal(args.frameVersion,CHANNEL_DENSE_VERSION);assert.equal(args.directFrames,true);assert.equal(args.binaryRasters,true);assert.equal(args.binaryCells,true);assert.equal(args.cellSpans,true);receivers.push(args.stream.onmessage);streamIds.push(args.stream.id);return null;
    case 'ack_local_stream':sent.push(args);presentation.push(['ack',args.revision]);return null;
    case 'detach_shell':case 'ack_shell':return null;
    case 'attach_shell':assert.equal(args.frameVersion,CHANNEL_DENSE_VERSION);return {owner:next,frame:channelSnapshot(frame)};
@@ -632,12 +633,14 @@ test('local Channel paints and acknowledges exact revisions, fencing a retired a
   scheduled.delete(id);draw();await tick();
  };
  await h.click('#open');
+ assert.equal(typeof attentionId,'number');
+ assert.notEqual(streamIds[0],attentionId);
  const revision='9007199254740993';
  await deliver('1',revision);
  assert.equal(sent.length,0);assert.equal(painted.length,0);
  await animate();
  assert.equal(h.el('#health').dataset.transport,'channel');
- assert.deepEqual(sent.map(({owner,streamId,sequence,revision})=>[owner.generation,streamId,sequence,revision]),[[1,41,'1',revision]]);
+ assert.deepEqual(sent.map(({owner,streamId,sequence,revision})=>[owner.generation,streamId,sequence,revision]),[[1,streamIds[0],'1',revision]]);
 
  now=20;
  const active=deliver('2','9007199254740994');
@@ -659,9 +662,11 @@ test('local Channel paints and acknowledges exact revisions, fencing a retired a
  await h.click('#detach');assert.equal(scheduled.size,0);await h.click('#attach');
  await receivers[0]({owner:first,kind:'update',sequence:'4',frame:null,status:channelHealth(1)});
  assert.equal(sent.length,3);assert.equal(painted.length,4);
+ assert.notEqual(streamIds[1],streamIds[0]);
+ assert.notEqual(streamIds[1],attentionId);
  await receivers[1]({owner:next,kind:'update',sequence:'1',frame:null,status:channelHealth(1)});
  assert.deepEqual(sent.map(({owner,streamId,sequence,revision})=>[owner.generation,streamId,sequence,revision]),[
-  [1,41,'1',revision],[1,41,'2','9007199254740994'],[1,41,'3','9007199254740995'],[3,42,'1',null],
+  [1,streamIds[0],'1',revision],[1,streamIds[0],'2','9007199254740994'],[1,streamIds[0],'3','9007199254740995'],[3,streamIds[1],'1',null],
  ]);
 
  await deliver('2','9007199254740996',next);
@@ -791,6 +796,7 @@ test('a rejected stream snapshot requires recovery before compatibility polling 
  const h=harness(async(name,args)=>{
   calls.push(name);
   switch(name){
+   case 'workspace_attention_watch':return null;
    case 'open_shell':return first;
    case 'subscribe_local_shell':outgoing=args.stream.onmessage;return null;
    case 'recover_shell':return {owner:next,frame,input_allowed:true};
@@ -807,10 +813,10 @@ test('a rejected stream snapshot requires recovery before compatibility polling 
  assert.equal(painted.length,0);assert.equal(h.el('#input').disabled,true);
  assert.equal(descriptions,0,'a rejected frame must not publish cursor metadata');
  assert.match(h.el('#status').textContent,/Recover the output snapshot/);
- assert.deepEqual(calls,['open_shell','subscribe_local_shell']);
+ assert.deepEqual(calls,['workspace_attention_watch','open_shell','subscribe_local_shell']);
  await h.click('#recover');
  assert.equal(h.el('#input').disabled,false);assert.equal(h.el('#health').dataset.transport,'poll');
- assert.deepEqual(calls,['open_shell','subscribe_local_shell','recover_shell','ack_shell','poll_shell']);
+ assert.deepEqual(calls,['workspace_attention_watch','open_shell','subscribe_local_shell','recover_shell','ack_shell','poll_shell']);
  assert.deepEqual(painted,[frame.revision]);
  assert.equal(descriptions,1,'compatibility recovery describes only after its committed paint');
 });
@@ -3211,6 +3217,7 @@ test('lost alternate snapshot recovers the same PTY and fences its retired prima
   const app = harness(async (name, args) => {
     actions.push(name);
     switch (name) {
+      case 'workspace_attention_watch': return null;
       case 'open_shell': return first;
       case 'subscribe_local_shell': streams.push(args.stream.onmessage); return null;
       case 'ack_local_stream': trace.push('stream ACK ' + args.revision); return null;
@@ -3234,7 +3241,7 @@ test('lost alternate snapshot recovers the same PTY and fences its retired prima
   await streams[1](update(resumed, 1, full('primary', 4)));
   assert.deepEqual(trace, ['paint primary 1', 'stream ACK 1', 'paint alternate 3',
     'snapshot ACK 3', 'paint primary 4', 'stream ACK 4']);
-  assert.deepEqual(actions, ['open_shell','subscribe_local_shell','ack_local_stream',
+  assert.deepEqual(actions, ['workspace_attention_watch','open_shell','subscribe_local_shell','ack_local_stream',
     'recover_shell','ack_shell','subscribe_local_shell','ack_local_stream']);
 });
 
