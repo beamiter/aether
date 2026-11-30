@@ -7,10 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod catalog;
-mod chat;
 #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
 mod attention_wake;
+mod catalog;
+mod chat;
 #[cfg(target_os = "linux")]
 pub(crate) mod eva_attention;
 #[cfg(target_os = "linux")]
@@ -133,14 +133,19 @@ pub(crate) async fn workspace_native<R: tauri::Runtime>(
         let original = scope.clone();
         let snapshot = super::run_bridge(workspace.eva_attention.clone(), move |attention| {
             attention.verify(ticket, &original)
-        }).await?;
+        })
+        .await?;
         let tasks = workspace.native.clone();
         let value = work_card::with_attention_scope(&window, move |current| {
             if current != &scope {
                 return Err("The terminal scope changed while opening the native task.".into());
             }
-            tasks.try_lock().map_err(|_| "The native task view is busy. Try again.")?.open_attention(snapshot)
-        }).await?;
+            tasks
+                .try_lock()
+                .map_err(|_| "The native task view is busy. Try again.")?
+                .open_attention(snapshot)
+        })
+        .await?;
         return Ok(Receipt { request, value });
     }
     #[cfg(target_os = "linux")]

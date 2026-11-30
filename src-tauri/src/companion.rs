@@ -225,22 +225,24 @@ impl Companion {
             .gate
             .token()
             .filter(|token| self.feedback.session.is_some() && self.presentation.can_draw(token));
-        let next_scene = token
-            .zip(atlas::Pose::from_key(client.gate.pose()))
-            .map(|(token, pose)| Scene {
-                token: token.clone(),
-                skin: atlas::Skin::from_key(client.gate.skin()).unwrap_or(atlas::Skin::Cat),
-                pose,
-                motion: match client.gate.motion() {
-                    "full" => atlas::Motion::Full,
-                    "static" => atlas::Motion::Static,
-                    _ => atlas::Motion::Calm,
-                },
-                reduced_motion: area
-                    .settings()
-                    .is_some_and(|settings| !settings.is_gtk_enable_animations()),
-            });
-        let paint_changed = if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref() {
+        let next_scene =
+            token
+                .zip(atlas::Pose::from_key(client.gate.pose()))
+                .map(|(token, pose)| Scene {
+                    token: token.clone(),
+                    skin: atlas::Skin::from_key(client.gate.skin()).unwrap_or(atlas::Skin::Cat),
+                    pose,
+                    motion: match client.gate.motion() {
+                        "full" => atlas::Motion::Full,
+                        "static" => atlas::Motion::Static,
+                        _ => atlas::Motion::Calm,
+                    },
+                    reduced_motion: area
+                        .settings()
+                        .is_some_and(|settings| !settings.is_gtk_enable_animations()),
+                });
+        let paint_changed = if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref()
+        {
             self.scene = next_scene.map(|scene| Paint::new(scene, now));
             true
         } else {
@@ -319,7 +321,9 @@ impl Companion {
                 // Record possible pixels before drawing, even if Cairo fails or
                 // this damage is smaller than the dedicated native slot.
                 self.presentation.mark_body_drawn(&paint.scene.token);
-                paint.draw(area, cr, width, height).then(|| paint.scene.token.clone())
+                paint
+                    .draw(area, cr, width, height)
+                    .then(|| paint.scene.token.clone())
             });
         if whole_surface && cr.status().is_ok() {
             self.presentation.painted(self.client.as_mut(), body);

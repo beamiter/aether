@@ -318,7 +318,9 @@ impl Tasks {
             ),
             Action::Open { task } => self.open(task),
             #[cfg(target_os = "linux")]
-            Action::OpenEvaAttention { .. } => Err("Workspace must confirm the Eva attention item.".into()),
+            Action::OpenEvaAttention { .. } => {
+                Err("Workspace must confirm the Eva attention item.".into())
+            }
             Action::Observe { identity } => {
                 self.selected(&identity)?;
                 let snapshot = self.inspect(&identity.task)?;
