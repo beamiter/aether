@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Probe an explicit GTK folder response in a disposable WebKitGTK view."""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import sys
+import tempfile
+
+chooser = runpy.run_path(str(Path(__file__).with_name("probe-native-folder-chooser.py")))
+TITLE = "Aether isolated folder transport"
+EXPECTED = ["folder-probe/root.md", "folder-probe/src/probe.tsx"]
+SOURCE = "// isolated preview transport\n"
+HTML = """<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+body {margin:0}
+input, button {position:absolute;left:16px;width:250px;height:25px}
+#pick {top:16px} #snapshot {top:64px} #read {top:112px}
+</style>
+<input id="pick" type="file" webkitdirectory multiple aria-label="Pick directory">
+<button id="snapshot">Inspect file list</button>
+<button id="read">Confirm source read</button>
+<script>
+const pick = document.querySelector('#pick');
+const paths = () => Array.from(pick.files, f => f.webkitRelativePath).sort();
+function report(kind, value) {
+    window.webkit.messageHandlers.audit.postMessage(JSON.stringify({kind, value}));
+}
+pick.onchange = () => report('change', paths());
+document.querySelector('#snapshot').onclick = e => {
+    if (e.isTrusted) report('snapshot', paths());
+};
+document.querySelector('#read').onclick = async e => {
+    if (!e.isTrusted) return;
+    const file = Array.from(pick.files).find(f => f.webkitRelativePath === 'folder-probe/src/probe.tsx');
+    try {
+        report('read', file && file.size <= 128 ? await file.text() : null);
+    } catch {
+        report('read', null);
+    }
+};
+</script>"""
+
+
+def child(owned):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import Gtk, WebKit2
+
+    def record(kind, value):
+        with (owned / "receipt.jsonl").open("a", encoding="utf-8") as out:
+            print(json.dumps({"kind": kind, "value": value}), file=out)
+
+    window = Gtk.Window(title=TITLE)
+    window.set_default_size(440, 260)
+    agent = WebKit2.UserContentManager()
+    assert agent.register_script_message_handler("audit")
+
+    def receive(_agent, result):
+        value = json.loads(result.get_js_value().to_string())
+        record(value["kind"], value["value"])
+
+    agent.connect("script-message-received::audit", receive)
+    view = WebKit2.WebView.new_with_user_content_manager(agent)
+    window.add(view)
+    fixture = owned / "folder-probe"
+
+    def choose_directory(_view, request):
+        dialog = Gtk.FileChooserNative.new("Choose Folder", window, Gtk.FileChooserAction.SELECT_FOLDER,
+                                          "Select", "Cancel")
+        dialog.set_local_only(True)
+        dialog.set_modal(True)
+        dialog.set_current_folder(str(owned))
+
+        def complete(sender, response):
+            try:
+                if response != Gtk.ResponseType.ACCEPT:
+                    request.cancel()
+                    record("chooser", "cancelled")
+                    return
+                path = sender.get_filename()
+                if not path or Path(path) != fixture or not fixture.is_dir():
+                    request.cancel()
+                    record("chooser", "unexpected-selection")
+                    return
+                request.select_files([path])
+                record("chooser", "accepted")
+            finally:
+                sender.destroy()
+
+        dialog.connect("response", complete)
+        dialog.show()
+        return True
+
+    def load_changed(_view, event):
+        if event == WebKit2.LoadEvent.FINISHED:
+            record("ready", True)
+
+    view.connect("run-file-chooser", choose_directory)
+    view.connect("load-changed", load_changed)
+    window.connect("destroy", Gtk.main_quit)
+    window.show_all()
+    view.load_html(HTML, None)
+    Gtk.main()
+
+
+def exercise(owned):
+    fixture = owned / "folder-probe"
+    (fixture / "src").mkdir(parents=True)
+    (fixture / "src" / "probe.tsx").write_text(SOURCE, encoding="utf-8")
+    (fixture / "root.md").write_text("# isolated preview transport\n", encoding="utf-8")
+    env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")}
+    env.update({"PATH": "/usr/bin:/bin", "HOME": str(owned), "LC_ALL": "C.UTF-8",
+                "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1"})
+    for key in ("CONFIG", "DATA", "CACHE", "RUNTIME", "STATE"):
+        path = owned / key.lower()
+        path.mkdir(mode=0o700)
+        env["XDG_RUNTIME_DIR" if key == "RUNTIME" else f"XDG_{key}_HOME"] = str(path)
+    process = subprocess.Popen([sys.executable, "-B", __file__, "--child", str(owned)],
+                               env=env, start_new_session=True)
+    xdo = chooser["xdo"]
+    wait = chooser["wait"]
+
+    def receipts(kind):
+        record = owned / "receipt.jsonl"
+        if not record.is_file():
+            return []
+        # Ignore an in-flight append, not a malformed completed record.
+        return [v["value"] for line in record.read_text(encoding="utf-8").splitlines(keepends=True)
+                if line.endswith("\n") for v in [json.loads(line)] if v["kind"] == kind]
+
+    def find_window():
+        assert process.poll() is None, "Test view quit before the native check"
+        match = xdo("search", "--onlyvisible", "--all", "--pid", str(process.pid), "--name", f"^{TITLE}$")
+        ids = match.stdout.split() if match.returncode == 0 else []
+        assert len(ids) <= 1, "Ambiguous fixture view; no input sent"
+        return ids[0] if ids else None
+
+    try:
+        assert wait(lambda: receipts("ready") == [True], 10), "WebKit view not ready"
+        window = wait(find_window, 5)
+        assert window, "No native test window"
+
+        def click(y):
+            assert find_window() == window and chooser["unique_dialog"]() is None
+            assert xdo("windowfocus", "--sync", window).returncode == 0
+            assert chooser["focus_is"](window), "Test view does not own focus"
+            assert xdo("mousemove", "--window", window, "45", str(y), "click", "1").returncode == 0
+
+        click(29)
+        assert chooser["choose"](fixture, cancel_only=True) == "control-dialog-cancelled"
+        assert wait(lambda: receipts("chooser") == ["cancelled"], 4), "Native cancellation not observed"
+        click(77)
+        assert wait(lambda: receipts("snapshot") == [[]], 4), "Cancelled picker changed the file list"
+        assert not receipts("change") and not receipts("read")
+        click(29)
+        outcome = chooser["choose"](fixture)
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_GTK_SELECT_FOLDER", "outcome": outcome}), flush=True)
+        assert outcome == "dialog-closed-check-filelist", "Dedicated GTK action did not accept the folder"
+        assert wait(lambda: receipts("chooser") == ["cancelled", "accepted"], 4), "Wrong GTK responses"
+        assert wait(lambda: receipts("change") == [EXPECTED], 8), "Wrong WebKit relative file list"
+        assert not receipts("read"), "File bytes read without explicit confirmation"
+        click(125)
+        assert wait(lambda: receipts("read") == [SOURCE], 4), "Confirmed file bytes differ"
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_WEBKIT_FOLDER_TRANSPORT",
+                          "cancel_kept_empty": True, "exact_relative_paths": True,
+                          "exact_confirmed_bytes": True}), flush=True)
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=3)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if not all(os.environ.get(k) for k in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")):
+        parser.error("use disposable authenticated Xvfb and dbus-run-session")
+    if args.child is not None:
+        if (not args.child.is_absolute() or args.child.resolve() != args.child
+                or not args.child.name.startswith("aether-folder-probe-")
+                or os.environ.get("HOME") != str(args.child)):
+            parser.error("child requires the isolated fixture home")
+        child(args.child)
+    else:
+        with tempfile.TemporaryDirectory(prefix="aether-folder-probe-") as directory:
+            exercise(Path(directory))
+
+
+if __name__ == "__main__":
+    main()

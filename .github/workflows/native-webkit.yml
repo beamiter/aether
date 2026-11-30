@@ -13,6 +13,7 @@ on:
       - 'scripts/probe-native-folder-preview.py'
       - 'scripts/probe-native-folder-chooser.py'
       - 'scripts/probe-normal-folder-preview.py'
+      - 'scripts/probe-webkit-gtk-folder-transport.py'
       - 'scripts/test-native-vim-selection.py'
       - 'scripts/test-remote-project-webkit.py'
       - 'scripts/test-ssh-terminal-session.py'
@@ -113,6 +114,15 @@ jobs:
           xvfb-run --auto-servernum --server-args="-screen 0 1600x1100x24 -nolisten tcp" \
             dbus-run-session -- timeout --kill-after=5s 100s \
               /usr/bin/python3 -B scripts/probe-normal-folder-preview.py "$app"
+      - name: Isolate the GTK directory response and WebKit FileList (diagnostic only)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          xvfb-run --auto-servernum --server-args="-screen 0 1024x768x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 65s \
+              /usr/bin/python3 -B scripts/probe-webkit-gtk-folder-transport.py
       - name: Opt-in three local PTYs and passive canvases on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 3
