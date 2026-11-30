@@ -2024,7 +2024,32 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
                 return reported
             driver.click("#command-block-refresh")
             return None
-        return wait_for(read, f"native jsh did not report a completed block for {command!r}")
+        try:
+            return wait_for(read, f"native jsh did not report a completed block for {command!r}")
+        except AssertionError:
+            # Capture only booleans and a bounded card count on the existing
+            # failure path. Do not click, request a snapshot from the host,
+            # resend the fixture command or print terminal text.
+            with contextlib.suppress(Exception):
+                evidence = driver.execute(f"""
+                    const draft=document.querySelector('#input');
+                    const refresh=document.querySelector('#command-block-refresh');
+                    const panel=document.querySelector('#command-block-panel');
+                    const cards=Array.from(document.querySelectorAll('#command-block-list details'));
+                    return {{
+                        originalTab: (document.querySelector('#local-tab-list [aria-current]')?.dataset.epoch
+                            ?? null)==={json.dumps(jsh_tab)},
+                        channel: document.querySelector('#health').dataset.transport==='channel',
+                        writable: !draft.disabled && !document.querySelector('#send').disabled,
+                        emptyDraft: draft.value==='',
+                        panelOpen: !panel.hidden,
+                        refreshDisabled: refresh.disabled,
+                        cardCount: Math.min(cards.length, 256),
+                        commandPresent: cards.some(card=>card.querySelector('code')?.textContent==={json.dumps(command)}),
+                    }};
+                """)
+                print(json.dumps({"case": "AETHER.JSH.COMMAND_BLOCK_TIMEOUT", "observation": evidence}), flush=True)
+            raise
 
     driver.click("#open-integrated")
     wait_for(lambda: state()["writable"] and state()["transport"] == "channel", "integrated local shell did not open")

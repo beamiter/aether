@@ -29,10 +29,11 @@ def nodes(root):
                 queue.append(child)
 
 
-def by_name(root, atspi, name):
+def by_name(root, atspi, name, *, role=None):
     matches = [
         item for item in nodes(root)
-        if item.get_name() == name and item.get_state_set().contains(atspi.StateType.SHOWING)
+        if item.get_name() == name and (role is None or item.get_role() == role)
+        and item.get_state_set().contains(atspi.StateType.SHOWING)
         and item.get_state_set().contains(atspi.StateType.VISIBLE)
     ]
     if len(matches) > 1:
@@ -50,9 +51,9 @@ def activate(item):
     return len(indexes) == 1 and action.do_action(indexes[0])
 
 
-def open_control(atspi, root, name, *, mouse=False):
+def open_control(atspi, root, name, *, mouse=False, role=None):
     root.clear_cache()
-    item = native["wait_for"](lambda: by_name(root, atspi, name),
+    item = native["wait_for"](lambda: by_name(root, atspi, name, role=role),
                               "Named accessible control not available: " + name)
     if not mouse:
         assert activate(item), "Named accessible activation failed: " + name
@@ -86,7 +87,7 @@ def gtk_control(receipt):
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk
 
-    window = Gtk.Window(title=CONTROL)
+    window = Gtk.Window(title="Aether isolated GTK control window")
     button = Gtk.Button(label=CONTROL)
     button.connect("clicked", lambda _: receipt.write_text("activated\n"))
     window.connect("destroy", Gtk.main_quit)
@@ -103,7 +104,7 @@ def verify_gtk_control(atspi, owned, env):
                                start_new_session=True)
     try:
         root = native["wait_for"](lambda: app_by_pid(atspi, process), "GTK control unavailable")
-        open_control(atspi, root, CONTROL)
+        open_control(atspi, root, CONTROL, role=atspi.Role.PUSH_BUTTON)
         native["wait_for"](lambda: receipt.is_file() and receipt.read_text() == "activated\n",
                            "GTK action did not produce its independent receipt")
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.GTK_ACCESSIBILITY_CONTROL",
