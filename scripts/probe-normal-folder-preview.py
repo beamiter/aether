@@ -70,6 +70,32 @@ def open_control(atspi, root, name, *, mouse=False, role=None):
     assert chooser["xdo"]("mousemove", "--sync", str(x), str(y), "click", "1").returncode == 0
 
 
+def focused_palette(atspi, root, pid):
+    # The preview is under Workspace tools, not Session controls.
+    # Use its public command to scroll the exact panel into view.
+    def window_for_process():
+        result = chooser["xdo"]("search", "--onlyvisible", "--all", "--pid", str(pid),
+                                "--name", "^Aether$")
+        ids = result.stdout.split() if result.returncode == 0 else []
+        assert len(ids) <= 1, "Ambiguous Aether window; no input sent"
+        return ids[0] if ids else None
+
+    window = native["wait_for"](window_for_process, "Aether X11 window unavailable")
+    assert chooser["xdo"]("windowfocus", "--sync", window).returncode == 0
+    assert chooser["focus_is"](window), "Aether does not own X11 focus"
+    assert chooser["xdo"]("key", "--clearmodifiers", "ctrl+shift+p").returncode == 0
+
+    def query_focused():
+        root.clear_cache()
+        query = by_name(root, atspi, "Find a command")
+        return query is not None and query.get_state_set().contains(atspi.StateType.FOCUSED)
+
+    native["wait_for"](query_focused, "Command palette query did not acquire focus")
+    assert chooser["focus_is"](window), "Aether lost X11 focus before typing"
+    assert chooser["xdo"]("type", "--clearmodifiers", "--", "Local file preview").returncode == 0
+    open_control(atspi, root, "Local file preview", role=atspi.Role.PUSH_BUTTON)
+
+
 def app_by_pid(atspi, process):
     assert process.poll() is None, "Test process exited before accessibility inspection"
     desktop = atspi.get_desktop(0)
@@ -141,8 +167,7 @@ def exercise(binary, owned):
         try:
             root = native["wait_for"](lambda: app_by_pid(Atspi, process),
                                       "Aether accessibility tree unavailable")
-            open_control(Atspi, root, "Session")
-            open_control(Atspi, root, "Local file preview")
+            focused_palette(Atspi, root, process.pid)
             # Cancellation is the positive control; it must not select any file.
             open_control(Atspi, root, "Select one file", mouse=True)
             control = chooser["choose"](fixture, cancel_only=True)
