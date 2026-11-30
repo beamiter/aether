@@ -18,6 +18,11 @@ enum NativeSurface {
 }
 
 impl Surface {
+    pub(super) fn x11_window_id(&self) -> Option<u32> {
+        let window = self.window.downcast_ref::<gdkx11::X11Window>()?;
+        u32::try_from(window.xid()).ok().filter(|id| *id != 0)
+    }
+
     pub(super) fn for_area(area: &gtk::DrawingArea) -> Option<Self> {
         let window = area.window()?;
         if !area.is_mapped() || window.is_destroyed() {
@@ -165,6 +170,14 @@ impl Presentation {
 
     pub(super) fn supported_backend(&self) -> bool {
         self.backend.is_some()
+    }
+
+    pub(super) fn receipt_pending(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    pub(super) fn discovering_wayland(&self) -> bool {
+        matches!(&self.backend, Some(Backend::Wayland(receipts)) if !receipts.ready())
     }
 
     pub(super) fn needs_draw(&self) -> bool {

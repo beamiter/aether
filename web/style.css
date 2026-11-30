@@ -461,3 +461,39 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 #preview-markdown{overflow-wrap:anywhere;unicode-bidi:plaintext;line-height:1.55}
 #preview-markdown pre{white-space:pre-wrap;padding:.75rem;background:#17212c;border:1px solid #52627a;border-radius:.35rem}
 #preview-markdown-toggle{margin-block:.25rem .75rem}
+
+/* An 80-column active viewport must fit beside the card. */
+#terminal-main {--eva-dock-width:340px; --eva-dock-gap:12px;}
+#terminal-main.eva-open.eva-docked {display:grid; grid-template-columns:minmax(0,1fr) var(--eva-dock-width); gap:var(--eva-dock-gap);}
+#terminal-content {min-width:0;}
+#eva-card {
+  align-self:start; position:sticky; top:60px; min-width:0; max-height:calc(100vh - 68px);
+  overflow:auto; box-sizing:border-box; padding:12px; margin-block:8px;
+  border:1px solid var(--border); border-radius:8px; background:var(--panel);
+}
+#eva-card header, .eva-buttons {display:flex; align-items:center; flex-wrap:wrap; gap:6px;}
+#eva-card header {justify-content:space-between;}
+#eva-card h2, #eva-card h3 {margin:0; font-size:16px;}
+#eva-card p {margin:6px 0; overflow-wrap:anywhere;}
+#eva-card .eva-multiline {white-space:pre-line;}
+#eva-transfer-code {font-family:monospace; overflow-wrap:anywhere;}
+#eva-card pre {white-space:pre-wrap; overflow:auto; overflow-wrap:anywhere; unicode-bidi:plaintext; margin:6px 0; max-height:18rem; padding:8px; background:#111820; border-radius:5px;}
+#eva-replies {max-height:35vh; overflow:auto; overscroll-behavior:contain; overflow-anchor:none;}
+#eva-replies article, #eva-attention-items article, #eva-memory-items article {border:1px solid var(--border); border-radius:6px; margin-block:6px; padding:8px;}
+#eva-replies article p {white-space:pre-wrap; unicode-bidi:plaintext;}
+#eva-replies article strong {display:block;}
+#eva-replies .eva-code-block pre {white-space:pre; overflow-wrap:normal;}
+#eva-card form {display:grid; align-items:start; gap:6px; margin:10px 0;}
+#eva-card form label {display:block;}
+#eva-card form textarea, #eva-card form input:not([type="radio"]) {width:100%; margin-top:4px;}
+#eva-card #eva-selection {padding:8px; border:1px solid var(--border); border-radius:6px;}
+#eva-memory-sources {min-width:0; border:1px solid var(--border); padding:8px; margin:8px 0; border-radius:6px;}
+#eva-memory-sources label {display:block; margin-block:4px;}
+#eva-card details {border-top:1px solid var(--border); padding-block:8px;}
+#eva-card summary {cursor:pointer; margin-bottom:4px;}
+#terminal-main.eva-open:not(.eva-docked) > #terminal-content,
+#terminal-panel:has(#terminal-main.eva-open:not(.eva-docked)) > #terminal-tools {visibility:hidden;}
+#terminal-main.eva-open:not(.eva-docked) > #eva-card {
+  position:fixed; z-index:1; inset:var(--eva-card-top, 52px) 12px 0;
+  max-height:none; overscroll-behavior:contain;
+}

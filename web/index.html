@@ -7,9 +7,11 @@
     <button id="remote-tab" type="button" aria-controls="remote-panel" aria-pressed="false">Remote Desktop</button>
   </nav>
   <button id="command-palette-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P">Commands <kbd>Ctrl ⇧ P</kbd></button>
+  <button id="eva-open" type="button" aria-controls="eva-card" aria-expanded="false" hidden>Ask Eva</button>
 </header>
 <div id="terminal-panel">
 <main id="terminal-main">
+<div id="terminal-content">
 <div id="terminal-stage">
 <div class="terminal-toolbar" aria-label="Terminal controls">
   <div class="terminal-sessions">
@@ -205,6 +207,107 @@
   </div>
 </details>
 </div>
+</div>
+<aside id="eva-card" aria-labelledby="eva-title" hidden>
+  <header><h2 id="eva-title">Eva</h2><button id="eva-close" type="button">Close</button></header>
+  <p id="eva-status" role="status"></p>
+  <div id="eva-replies" tabindex="0" aria-label="Conversation"></div>
+  <button id="eva-latest" type="button" hidden>Back to latest</button>
+  <form id="eva-send-form">
+    <label for="eva-message">Message</label>
+    <textarea id="eva-message" rows="3" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="eva-sources"></textarea>
+    <p id="eva-sources"></p>
+    <button id="eva-review-selection" type="button">Review selected terminal text</button>
+    <section id="eva-selection" hidden aria-labelledby="eva-selection-title">
+      <h3 id="eva-selection-title">Selected terminal text</h3>
+      <p id="eva-selection-size"></p>
+      <pre id="eva-selection-text" tabindex="0"></pre>
+      <label><input name="eva-share" type="radio" value="once" checked> Only this message</label>
+      <label id="eva-selection-grant"><input name="eva-share" type="radio" value="conversation"> This conversation for up to 30 minutes</label>
+      <button id="eva-discard-selection" type="button">Remove selection</button>
+    </section>
+    <div class="eva-buttons"><button id="eva-send" type="submit" class="primary-action">Send to Eva</button><button id="eva-cancel" type="button">Stop reply</button></div>
+    <label id="eva-model-role-control" hidden>Model for this message <select id="eva-model-role"></select></label>
+  </form>
+  <details id="eva-attention">
+    <summary id="eva-attention-heading">Needs your attention</summary>
+    <div id="eva-attention-items"></div>
+    <button id="eva-attention-refresh" type="button">Refresh native tasks</button>
+    <p id="eva-attention-status" role="status"></p>
+    <p id="eva-proposal-status" role="status"></p>
+    <button id="eva-watch" type="button">Tell me when this task finishes</button>
+    <div id="eva-proactivity" hidden>
+      <div class="eva-buttons">
+        <button id="eva-focus-suggestions" type="button">Focus for two hours</button>
+        <button id="eva-task-suggestions" type="button">Pause suggestions for this task</button>
+      </div>
+      <p id="eva-proactivity-status" role="status"></p>
+    </div>
+  </details>
+  <details id="eva-details">
+    <summary>Conversation and memory</summary>
+    <label>Send message with <select id="eva-send-mode"><option value="enter">Enter</option><option value="ctrl_enter">Ctrl+Enter</option></select></label>
+    <div id="eva-project">
+      <div class="eva-buttons"><button id="eva-project-list" type="button">Choose Workspace project</button><button id="eva-project-clear" type="button" hidden>Leave project</button></div>
+      <div class="eva-buttons" id="eva-project-review" hidden>
+        <label>Saved project <select id="eva-project-choices"></select></label>
+        <button id="eva-project-bind" type="button">Use this project</button>
+      </div>
+      <p id="eva-project-status" role="status"></p>
+    </div>
+    <div id="eva-conversation-controls" class="eva-buttons" hidden>
+      <button id="eva-new" type="button">New conversation</button>
+      <button id="eva-history-pause" type="button">Pause recent context</button>
+      <button id="eva-context-clear" type="button">Clear recent context</button>
+      <button id="eva-selection-revoke" type="button" hidden>Stop sharing selected text</button>
+    </div>
+    <div id="eva-transfer" hidden>
+      <div class="eva-buttons"><button id="eva-transfer-export" type="button">Continue in another window</button><button id="eva-transfer-revoke" type="button" hidden>Revoke code</button></div>
+      <div class="eva-buttons" id="eva-transfer-out" hidden><output id="eva-transfer-code"></output><button id="eva-transfer-copy" type="button">Copy code</button></div>
+      <div class="eva-buttons"><label>Continuation code <input id="eva-transfer-input" maxlength="128" autocomplete="off" spellcheck="false"></label><button id="eva-transfer-import" type="button">Continue here</button></div>
+      <p id="eva-transfer-status" role="status"></p>
+    </div>
+    <div class="eva-buttons"><button id="eva-history" type="button">Show earlier dialogue</button><button id="eva-history-more" type="button" hidden>Older messages</button></div>
+    <pre id="eva-history-text" tabindex="0" hidden></pre>
+    <h3>Memory</h3>
+    <label>Memory scope <select id="eva-memory-scope"><option value="global">Global</option><option value="task" hidden>Current task</option><option value="project" hidden>Current project</option></select></label>
+    <div class="eva-buttons">
+      <button id="eva-memory-list" type="button">Show stored memories</button>
+      <button id="eva-memory-more" type="button" hidden>Next page</button>
+      <button id="eva-memory-pause" type="button">Pause memory</button>
+    </div>
+    <fieldset id="eva-memory-sources">
+      <legend>Memory sources Eva may use in replies for 30 minutes</legend>
+      <label id="eva-memory-source-task-label"><input id="eva-memory-source-task" type="checkbox"> Current task</label>
+      <label id="eva-memory-source-project-label"><input id="eva-memory-source-project" type="checkbox"> Current project</label>
+      <label><input id="eva-memory-source-global" type="checkbox"> Global</label>
+      <div class="eva-buttons"><button id="eva-memory-use" type="button">Use selected sources</button><button id="eva-memory-stop" type="button">Remove reply sources</button></div>
+    </fieldset>
+    <p id="eva-memory-status" role="status"></p>
+    <div id="eva-memory-items"></div>
+    <form id="eva-memory-edit">
+      <label>Memory name <input id="eva-memory-key" maxlength="128" placeholder="quick-test" required></label>
+      <label>Memory text <textarea id="eva-memory-value" rows="2" maxlength="8192" required></textarea></label>
+      <button type="submit">Review memory change</button>
+      <button id="eva-memory-reset" type="button" hidden>New memory</button>
+    </form>
+    <section id="eva-memory-review" hidden>
+      <pre id="eva-memory-review-text" tabindex="0"></pre>
+      <button id="eva-memory-approve" type="button">Apply change</button><button id="eva-memory-decline" type="button">Discard change</button>
+    </section>
+  </details>
+  <details id="eva-provider" hidden>
+    <summary>Connection and usage</summary>
+    <p id="eva-provider-summary" class="eva-multiline"></p>
+    <label>Cloud mode <select id="eva-provider-mode"></select></label>
+    <div class="eva-buttons">
+      <label>Test model <select id="eva-provider-check-role"></select></label>
+      <button id="eva-provider-credential" type="button">Check credential locally</button>
+      <button id="eva-provider-test" type="button" hidden>Run connection test</button>
+    </div>
+    <p id="eva-provider-test-status" class="eva-multiline" role="status"></p>
+  </details>
+</aside>
 </main>
 <details id="terminal-tools" class="terminal-panel" data-panel>
 <summary>Workspace tools</summary>
@@ -293,10 +396,11 @@
       <label class="native-consent"><input id="native-consent" type="checkbox" required> Share the goal, optional verification command and new isolated worktree with Codex</label>
       <button id="native-start" type="submit" disabled>Create and start native task</button>
       <button id="native-save-draft" type="button" disabled>Save task draft</button>
+      <button id="native-discard-eva" type="button" hidden>Discard Eva task draft</button>
     </form>
     <p id="native-status" role="status"></p>
     <section id="native-view" aria-label="Native task" hidden>
-      <h2 id="native-task-title"></h2>
+      <h2 id="native-task-title" tabindex="-1"></h2>
       <p id="native-worktree"></p>
       <p id="native-lifecycle" role="status"></p>
       <p id="native-detail"></p>

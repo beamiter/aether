@@ -1,0 +1,1550 @@
+//! The WebView projects a bounded work card. Host authority, current context,
+//! selection consent and operation bindings remain in the native process.
+use super::{ShellView, MAIN_SLOT};
+use crate::{
+    agent_workspace::eva_projects::VerifiedProject, require_terminal_window, LocalSessions,
+};
+use companion_host::{
+    provider::{CloudMode, ConnectionPhase, ModelRole},
+    work_card::{self, ConversationTransferView, DialogueStatus},
+    AgentHandoff, ContextRef, ConversationAction, MemoryChange, MemoryEntry, MemoryReview,
+    MemoryScope, ProactivityAction, ProactivityView, Reply, Request, SelectionEvidence, SharedHost,
+    TaskStatus,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tauri::{Manager, WebviewWindow};
+use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
+
+const MAX_LINES: usize = 8;
+const SELECTION_WINDOW: Duration = Duration::from_secs(60);
+const MEMORY_SOURCE_WINDOW: Duration = Duration::from_secs(30 * 60);
+const MEMORY_REVIEW_WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    owner: Attachment,
+    revision: Counter,
+    anchor: usize,
+    active: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Task,
+    Project,
+    Global,
+}
+
+impl Scope {
+    fn resolve(self, context: &ContextRef) -> Result<MemoryScope, String> {
+        match self {
+            Self::Task => context.task_id.clone().map(MemoryScope::Task),
+            Self::Project => context.project_id.clone().map(MemoryScope::Project),
+            Self::Global => Some(MemoryScope::Global),
+        }
+        .ok_or_else(|| "Choose a memory scope available in this conversation.".into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Snapshot {},
+    ReviewSelection {
+        selection: Selection,
+    },
+    DiscardSelection {},
+    Send {
+        text: String,
+        share: Option<Share>,
+        role: Option<ModelRole>,
+    },
+    Cancel {},
+    Displayed {
+        id: String,
+    },
+    Conversation {
+        action: ConversationAction,
+    },
+    Transfer {
+        action: TransferAction,
+    },
+    Provider {
+        action: ProviderAction,
+    },
+    Proactivity {
+        action: ProactivityAction,
+    },
+    History {
+        older: bool,
+    },
+    ListMemory {
+        scope: Scope,
+        older: bool,
+    },
+    UseMemory {
+        scopes: Vec<Scope>,
+    },
+    PauseMemory {
+        paused: bool,
+    },
+    EditMemory {
+        scope: Scope,
+        id: Option<i64>,
+        key: String,
+        value: String,
+    },
+    DeleteMemory {
+        id: i64,
+    },
+    ReviewMemory {
+        approve: bool,
+    },
+    Watch {},
+    StopWatching {
+        id: String,
+    },
+    ReviewProposal {
+        id: String,
+        approve: bool,
+    },
+    DismissNotice {
+        id: String,
+    },
+    NoticeDisplayed {
+        id: String,
+    },
+    HandoffOpened {
+        id: String,
+    },
+    HandoffClosed {
+        id: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransferAction {
+    Export {},
+    Import { code: String },
+    Revoke {},
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProviderAction {
+    Inspect {},
+    Mode { mode: CloudMode },
+    Check { role: ModelRole, live: bool },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Share {
+    Once,
+    Conversation,
+}
+
+struct SelectionReview {
+    request: Selection,
+    started: Instant,
+    source: String,
+    text: String,
+    received: Option<SelectionEvidence>,
+}
+
+#[derive(Clone, Serialize)]
+struct Line {
+    id: String,
+    user: String,
+    reply: Option<String>,
+    reply_parts: Vec<DisplayPart>,
+    status: &'static str,
+    pending: bool,
+    #[serde(skip)]
+    displayed: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", content = "text", rename_all = "snake_case")]
+enum DisplayPart {
+    Text(String),
+    Code(String),
+}
+
+#[derive(Serialize)]
+struct Item {
+    id: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct SelectionView {
+    text: String,
+    bytes: usize,
+}
+
+#[derive(Serialize)]
+struct HandoffView {
+    id: String,
+    title: String,
+    goal: String,
+}
+
+#[derive(Serialize)]
+struct MemoryView {
+    id: i64,
+    key: String,
+    value: String,
+    source: String,
+    created_at: u64,
+    expires_at: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ProviderView {
+    summary: String,
+    mode: CloudMode,
+    modes: Vec<(CloudMode, &'static str)>,
+    models: Vec<(ModelRole, String)>,
+    connection_check: String,
+    checking: bool,
+    connection_test_label: Option<String>,
+}
+
+#[derive(Default, Serialize)]
+pub struct View {
+    available: bool,
+    connected: bool,
+    status: String,
+    pane: Option<String>,
+    scope_revision: Option<u64>,
+    lines: Vec<Line>,
+    selection: Option<SelectionView>,
+    selection_pending: bool,
+    conversation_controls: bool,
+    conversation_id: Option<String>,
+    history_paused: bool,
+    selection_granted: bool,
+    history_sources: usize,
+    transfer_available: bool,
+    transfer_status: &'static str,
+    transfer_code: Option<String>,
+    provider: Option<ProviderView>,
+    proactivity: Option<ProactivityView>,
+    history: String,
+    history_more: bool,
+    task_scope: bool,
+    project_scope: bool,
+    project_title: Option<String>,
+    can_choose_project: bool,
+    watching_available: bool,
+    goals: Vec<Item>,
+    proposals: Vec<Item>,
+    notice: Option<Item>,
+    proposal_status: String,
+    memory_entries: Vec<MemoryView>,
+    memory_status: String,
+    memory_sources: Vec<Scope>,
+    memory_sources_pending: bool,
+    memory_more: bool,
+    memory_paused: bool,
+    memory_review: Option<String>,
+    handoff: Option<HandoffView>,
+}
+
+#[derive(Default)]
+pub(super) struct Card {
+    generation: (u64, u64),
+    context: Option<ContextRef>,
+    revision: u64,
+    task: Option<(String, u64, TaskStatus)>,
+    projects: BTreeMap<String, PaneProject>,
+    lines: VecDeque<Line>,
+    selection: Option<SelectionReview>,
+    conversation_id: Option<String>,
+    history_paused: bool,
+    selection_granted: bool,
+    history_sources: usize,
+    transfer: ConversationTransferView,
+    memory_scope: Option<MemoryScope>,
+    memory_entries: Vec<MemoryEntry>,
+    memory_next: Option<i64>,
+    memory_review: Option<MemoryReview>,
+    memory_change: Option<MemoryChange>,
+    memory_status: String,
+    memory_sources: Option<(Vec<Scope>, Instant)>,
+    memory_sources_pending: Option<MemorySourceChange>,
+    memory_paused: bool,
+    handoff: Option<AgentHandoff>,
+    handoff_opened: bool,
+    handoff_saving: Option<String>,
+}
+
+struct PaneProject {
+    project: Option<VerifiedProject>,
+    // Previous work stays in its original daemon task scope.
+    commands_before_switch: u64,
+}
+
+struct MemorySourceChange {
+    context: ContextRef,
+    scopes: Vec<Scope>,
+    expires: Instant,
+    deadline: Option<Instant>,
+    replies_remaining: u8,
+}
+
+impl Card {
+    pub(super) fn work_card_deadline(&self) -> Option<Instant> {
+        self.selection
+            .as_ref()
+            .map(|selection| selection.started + SELECTION_WINDOW)
+            .into_iter()
+            .chain(self.memory_sources.as_ref().map(|(_, expires)| *expires))
+            .chain(
+                self.memory_sources_pending
+                    .as_ref()
+                    .and_then(|change| change.deadline),
+            )
+            .min()
+    }
+
+    pub(super) fn update(&mut self, host: &mut SharedHost, shell: Option<&ShellView>) {
+        let generation = (
+            host.gate.admission_generation(),
+            host.work_card_withdrawal_generation(),
+        );
+        if self.generation != generation {
+            self.generation = generation;
+            self.context = None;
+            self.task = None;
+            self.clear_context(host);
+            self.memory_sources_pending = None;
+            host.inspect_provider();
+        }
+        if !host.gate.admits_work_card() {
+            return;
+        }
+        let pane = shell.map_or("companion-card", |shell| shell.session.as_str());
+        let same_pane = self
+            .context
+            .as_ref()
+            .is_some_and(|known| known.pane_id == pane);
+        let task = shell.and_then(|shell| {
+            let latest = shell.completed.unwrap_or(0);
+            if shell.running {
+                Some((pane.to_owned(), latest.checked_add(1)?, TaskStatus::Running))
+            } else {
+                let status = match (shell.exit, &self.task) {
+                    (Some(0), _) => TaskStatus::Succeeded,
+                    (Some(_), _) => TaskStatus::Failed,
+                    (None, Some((known_pane, seq, TaskStatus::Running)))
+                        if known_pane == pane && *seq > latest =>
+                    {
+                        return Some((pane.to_owned(), *seq, TaskStatus::Unknown));
+                    }
+                    _ => TaskStatus::Unknown,
+                };
+                (latest > 0).then(|| (pane.to_owned(), latest, status))
+            }
+        });
+        let binding = self.projects.get(pane);
+        let project_id = binding
+            .and_then(|binding| binding.project.as_ref())
+            .map(|project| project.id.clone());
+        let task_id = task
+            .as_ref()
+            .filter(|(_, sequence, _)| {
+                binding.is_none_or(|binding| sequence > &binding.commands_before_switch)
+            })
+            .map(|(_, sequence, _)| {
+                companion_host::host_scoped_task_id(host.gate.host_id(), pane, *sequence)
+            });
+        let changed = self.context.as_ref().is_none_or(|known| {
+            known.pane_id != pane || known.task_id != task_id || known.project_id != project_id
+        });
+        if changed {
+            self.clear_context(host);
+            self.revision = self.revision.saturating_add(1);
+            let context = ContextRef {
+                pane_id: pane.into(),
+                host_id: host.gate.host_id().into(),
+                task_id: task_id.clone(),
+                project_id,
+                revision: self.revision,
+            };
+            host.send(Request::ContextObserved {
+                context: context.clone(),
+            });
+            // Memory retrieval is separate from inspecting stored entries.
+            if host.gate.conversation_supported() {
+                host.send(Request::ConversationControl {
+                    context: context.clone(),
+                    action: ConversationAction::Inspect,
+                });
+            }
+            self.context = Some(context);
+        }
+        if self.task != task {
+            let observation_id = task_id.or_else(|| {
+                // A project change may hide a running command. Its completion
+                // still belongs to the daemon's original task binding.
+                let (origin, previous, TaskStatus::Running) = self.task.as_ref()? else {
+                    return None;
+                };
+                let (current, sequence, status) = task.as_ref()?;
+                (origin == current && previous == sequence && *status != TaskStatus::Running).then(
+                    || companion_host::host_scoped_task_id(host.gate.host_id(), origin, *previous),
+                )
+            });
+            if let (Some(id), Some((_, _, status))) = (observation_id, task.as_ref()) {
+                // Adopt running or newly observed outcomes. A completed block
+                // already present when switching panes is just a baseline.
+                if *status == TaskStatus::Running || same_pane {
+                    host.send(Request::TaskObservation {
+                        task_id: id,
+                        context_revision: self.revision,
+                        status: *status,
+                    });
+                }
+            }
+            self.task = task;
+        }
+        self.drain(host);
+    }
+
+    fn clear_context(&mut self, host: &mut SharedHost) {
+        if let Some(handoff) = self
+            .handoff
+            .take()
+            .filter(|_| self.handoff_saving.is_none())
+        {
+            host.handoff_closed(&handoff.operation_id);
+        }
+        self.handoff_opened = false;
+        self.lines.clear();
+        self.selection = None;
+        self.conversation_id = None;
+        self.history_paused = false;
+        self.selection_granted = false;
+        self.history_sources = 0;
+        self.transfer.clear();
+        host.history.clear();
+        self.memory_scope = None;
+        self.memory_entries.clear();
+        self.memory_next = None;
+        self.memory_review = None;
+        self.memory_change = None;
+        self.memory_status.clear();
+        self.memory_sources = None;
+    }
+
+    fn request_memory_sources(
+        &mut self,
+        host: &mut SharedHost,
+        context: ContextRef,
+        scopes: Vec<Scope>,
+        approved: Vec<MemoryScope>,
+    ) {
+        let now = Instant::now();
+        self.memory_sources_pending = Some(MemorySourceChange {
+            context: context.clone(),
+            scopes,
+            expires: now + MEMORY_SOURCE_WINDOW,
+            deadline: Some(now + MEMORY_REVIEW_WAIT),
+            replies_remaining: 1,
+        });
+        host.send(Request::MemoryUse {
+            context,
+            scopes: approved,
+        });
+    }
+
+    fn clear_conversation_memory_sources(&mut self, host: &mut SharedHost) {
+        let had_sources = self.memory_sources.take().is_some();
+        let Some(context) = self.context.clone() else {
+            return;
+        };
+        if let Some(change) = self.memory_sources_pending.as_mut() {
+            if change.context == context
+                && change.deadline.take().is_some()
+                && !change.scopes.is_empty()
+            {
+                change.replies_remaining += 1;
+                host.send(Request::MemoryUse {
+                    context,
+                    scopes: Vec::new(),
+                });
+            }
+        } else if had_sources {
+            self.request_memory_sources(host, context, Vec::new(), Vec::new());
+        }
+    }
+
+    fn drain(&mut self, host: &mut SharedHost) {
+        let now = Instant::now();
+        if self
+            .memory_sources
+            .as_ref()
+            .is_some_and(|(_, expires)| *expires <= now)
+        {
+            self.memory_sources = None;
+            self.memory_status = "Memory sources expired for this conversation.".into();
+            if let Some(context) = self
+                .context
+                .clone()
+                .filter(|_| self.memory_sources_pending.is_none())
+            {
+                self.request_memory_sources(host, context, Vec::new(), Vec::new());
+            }
+        }
+        if let Some(change) = self
+            .memory_sources_pending
+            .as_mut()
+            .filter(|change| change.deadline.is_some_and(|deadline| deadline <= now))
+        {
+            change.deadline = None;
+            if self.context.as_ref() == Some(&change.context) {
+                self.memory_sources = None;
+                self.memory_status = "Eva has not confirmed the memory source change.".into();
+                if !change.scopes.is_empty() {
+                    // The wire acknowledgements have no context field. Drain both
+                    // in order before allowing another change, even if focus moves.
+                    change.replies_remaining += 1;
+                    host.send(Request::MemoryUse {
+                        context: change.context.clone(),
+                        scopes: Vec::new(),
+                    });
+                }
+            }
+        }
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.started.elapsed() >= SELECTION_WINDOW)
+        {
+            self.selection = None;
+        }
+        while let Some(Reply::ContextAccessReview { evidence }) = host.take_context_access() {
+            if let Some(review) = self.selection.as_mut().filter(|review| {
+                self.context.as_ref() == Some(&evidence.context)
+                    && review.source == evidence.source_event_id
+                    && review.text == evidence.text
+            }) {
+                review.received = Some(evidence);
+            }
+        }
+        while let Some(Reply::Dialogue {
+            turn_id,
+            context,
+            status,
+            reply,
+        }) = host.take_dialogue()
+        {
+            if self.context.as_ref() == Some(&context) {
+                if let Some(line) = self
+                    .lines
+                    .iter_mut()
+                    .find(|line| line.id == turn_id && line.pending)
+                {
+                    let status = DialogueStatus::from_wire(&status);
+                    line.status = status.text;
+                    line.pending = status.pending();
+                    if !line.pending {
+                        line.reply_parts = reply.as_deref().map_or_else(Vec::new, |text| {
+                            work_card::reply_parts(text)
+                                .into_iter()
+                                .map(|part| match part {
+                                    work_card::ReplyPart::Text(text) => {
+                                        DisplayPart::Text(text.to_owned())
+                                    }
+                                    work_card::ReplyPart::Code(text) => {
+                                        DisplayPart::Code(text.to_owned())
+                                    }
+                                })
+                                .collect()
+                        });
+                        line.reply = reply;
+                    }
+                }
+            }
+        }
+        if let Some(Reply::ConversationContext {
+            context,
+            conversation_id,
+            paused,
+            selection_expires_in_ms,
+            turn_id,
+            used_turn_ids,
+        }) = host.take_conversation()
+        {
+            if self.context.as_ref() == Some(&context) {
+                if self
+                    .conversation_id
+                    .as_ref()
+                    .is_some_and(|known| known != &conversation_id)
+                {
+                    self.lines.clear();
+                    self.clear_conversation_memory_sources(host);
+                }
+                self.conversation_id = Some(conversation_id);
+                self.history_paused = paused;
+                self.selection_granted = selection_expires_in_ms.is_some_and(|ms| ms > 0);
+                if turn_id
+                    .as_ref()
+                    .zip(self.lines.back())
+                    .is_some_and(|(id, line)| id == &line.id)
+                {
+                    self.history_sources = used_turn_ids.len();
+                }
+            }
+        }
+        if let Some(reply) = host.take_conversation_transfer() {
+            if self.transfer.observe(reply, self.context.as_ref()) {
+                self.lines.clear();
+                self.selection = None;
+                self.selection_granted = false;
+                self.history_sources = 0;
+                host.history.clear();
+                self.clear_conversation_memory_sources(host);
+            }
+        }
+        while let Some(reply) = host.take_memory() {
+            match reply {
+                Reply::MemoryList {
+                    context,
+                    scope,
+                    entries,
+                    next_before_id,
+                    paused,
+                } if self.context.as_ref() == Some(&context)
+                    && self.memory_scope.as_ref() == Some(&scope) =>
+                {
+                    self.memory_entries = entries;
+                    self.memory_next = next_before_id;
+                    self.memory_paused = paused;
+                    self.memory_status = "Stored memories loaded.".into();
+                }
+                Reply::MemoryReview { context, review }
+                    if self.context.as_ref() == Some(&context)
+                        && self.memory_change.as_ref() == Some(&review.change) =>
+                {
+                    self.memory_change = None;
+                    self.memory_review = Some(review);
+                    self.memory_status = "Review the exact change before applying it.".into();
+                }
+                Reply::MemoryResult { status, .. }
+                    if matches!(
+                        status.as_str(),
+                        "retrieval_scopes_updated" | "scope_or_context_denied"
+                    ) =>
+                {
+                    if let Some(mut change) = self.memory_sources_pending.take() {
+                        change.replies_remaining -= 1;
+                        if change.replies_remaining > 0 {
+                            self.memory_sources_pending = Some(change);
+                        } else if self.context.as_ref() == Some(&change.context) {
+                            self.memory_status = memory_status(&status).into();
+                            if status == "retrieval_scopes_updated" {
+                                self.memory_sources = (change.deadline.is_some()
+                                    && !change.scopes.is_empty())
+                                .then_some((change.scopes, change.expires));
+                            }
+                        }
+                    }
+                }
+                Reply::MemoryResult { status, .. } => {
+                    self.memory_status = memory_status(&status).into();
+                    if status == "committed" {
+                        if let (Some(context), Some(scope)) = (&self.context, &self.memory_scope) {
+                            host.send(Request::MemoryList {
+                                context: context.clone(),
+                                scope: scope.clone(),
+                                query: String::new(),
+                                before_id: None,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        while let Some(handoff) = host.take_handoff() {
+            if self.context.as_ref() == Some(&handoff.context)
+                && self.handoff.is_none()
+                && self.handoff_saving.is_none()
+            {
+                self.handoff = Some(handoff);
+                self.handoff_opened = false;
+            } else {
+                host.handoff_unavailable(&handoff.operation_id, "composer_busy_or_context_changed");
+            }
+        }
+    }
+
+    fn view(&self, host: &SharedHost) -> View {
+        let connected = host.gate.admits_work_card();
+        let selection = self
+            .selection
+            .as_ref()
+            .and_then(|s| s.received.as_ref())
+            .map(|e| SelectionView {
+                text: e.text.clone(),
+                bytes: e.text.len(),
+            });
+        View {
+            available: true,
+            connected,
+            status: if connected {
+                DialogueStatus::READY.text.into()
+            } else {
+                host.gate.status().into()
+            },
+            pane: self.context.as_ref().map(|context| context.pane_id.clone()),
+            scope_revision: self.context.as_ref().map(|context| context.revision),
+            lines: self.lines.iter().cloned().collect(),
+            selection_pending: self.selection.is_some() && selection.is_none(),
+            selection,
+            conversation_controls: host.gate.conversation_supported(),
+            conversation_id: self.conversation_id.clone(),
+            history_paused: self.history_paused,
+            selection_granted: self.selection_granted,
+            history_sources: self.history_sources,
+            transfer_available: host.gate.conversation_transfer_supported(),
+            transfer_status: self.transfer.status(),
+            transfer_code: self.transfer.code().map(str::to_owned),
+            proactivity: self
+                .context
+                .as_ref()
+                .and_then(|context| host.proactivity(context))
+                .cloned(),
+            provider: host.provider_card.view().map(|view| {
+                let test = host.provider_card.test();
+                ProviderView {
+                    summary: work_card::provider_summary(view),
+                    mode: view.mode,
+                    modes: [CloudMode::Local, CloudMode::OnDemand, CloudMode::Limited]
+                        .into_iter()
+                        .filter(|mode| *mode <= view.maximum_mode)
+                        .map(|mode| (mode, work_card::mode_label(mode)))
+                        .collect(),
+                    models: view
+                        .models
+                        .iter()
+                        .map(|model| (model.role, work_card::model_label(model)))
+                        .collect(),
+                    connection_check: test.map(work_card::connection_summary).unwrap_or_default(),
+                    checking: test.is_some_and(|test| test.phase == ConnectionPhase::Checking),
+                    connection_test_label: (view.mode != CloudMode::Local
+                        && view.connection_test_limit_micro_usd > 0)
+                        .then(|| {
+                            format!(
+                                "Run paid connection test (up to ${:.4})",
+                                view.connection_test_limit_micro_usd as f64 / 1_000_000.
+                            )
+                        }),
+                }
+            }),
+            history: host.history.text(self.context.as_ref()),
+            history_more: host.history.can_load_older(),
+            task_scope: self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.task_id.is_some()),
+            project_scope: self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.project_id.is_some()),
+            project_title: self
+                .context
+                .as_ref()
+                .and_then(|context| self.projects.get(&context.pane_id))
+                .and_then(|binding| binding.project.as_ref())
+                .map(|project| project.title.clone()),
+            can_choose_project: connected
+                && self
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.pane_id != "companion-card"),
+            watching_available: host.gate.proposals_supported()
+                && self
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.task_id.is_some())
+                && self
+                    .task
+                    .as_ref()
+                    .is_some_and(|(_, _, status)| *status == TaskStatus::Running),
+            goals: host
+                .proposals
+                .goals()
+                .iter()
+                .map(|goal| Item {
+                    id: goal.goal_id.clone(),
+                    text: companion_host::proposal::goal_line(goal),
+                })
+                .collect(),
+            proposals: host
+                .proposals
+                .proposals()
+                .map(|proposal| Item {
+                    id: proposal.proposal_id.clone(),
+                    text: companion_host::proposal::card_text(proposal),
+                })
+                .collect(),
+            notice: host.notices.latest().map(|notice| Item {
+                id: notice.notice_id.clone(),
+                text: notice.text.clone(),
+            }),
+            proposal_status: host.proposals.status().into(),
+            memory_entries: self
+                .memory_entries
+                .iter()
+                .map(|entry| MemoryView {
+                    id: entry.id,
+                    key: entry.key.clone(),
+                    value: entry.value.clone(),
+                    source: entry.source_event_id.clone(),
+                    created_at: entry.created_at,
+                    expires_at: entry.expires_at,
+                })
+                .collect(),
+            memory_status: self.memory_status.clone(),
+            memory_sources: self
+                .memory_sources
+                .as_ref()
+                .map(|(scopes, _)| scopes.clone())
+                .unwrap_or_default(),
+            memory_sources_pending: self.memory_sources_pending.is_some(),
+            memory_more: self.memory_next.is_some(),
+            memory_paused: self.memory_paused,
+            memory_review: self
+                .memory_review
+                .as_ref()
+                .map(|review| match &review.change {
+                    MemoryChange::Put { key, value, .. } => format!("{key}\n{value}"),
+                    MemoryChange::Delete { id, .. } => self
+                        .memory_entries
+                        .iter()
+                        .find(|entry| entry.id == *id)
+                        .map_or_else(
+                            || "Delete the selected memory?".into(),
+                            |entry| format!("Delete {}?\n{}", entry.key, entry.value),
+                        ),
+                    MemoryChange::Clear { .. } => "Clear all memories in this scope?".into(),
+                }),
+            handoff: self
+                .handoff
+                .as_ref()
+                .filter(|_| !self.handoff_opened)
+                .map(|draft| HandoffView {
+                    id: draft.operation_id.clone(),
+                    title: draft.title.clone(),
+                    goal: draft.goal.clone(),
+                }),
+        }
+    }
+
+    fn execute(
+        &mut self,
+        host: &mut SharedHost,
+        sessions: &mut LocalSessions,
+        action: Action,
+    ) -> Result<View, String> {
+        let shell = sessions.companion_shell();
+        self.update(host, shell.as_ref());
+        if matches!(action, Action::Snapshot {}) {
+            return Ok(self.view(host));
+        }
+        if !host.gate.admits_work_card() {
+            return Err("Eva is not connected.".into());
+        }
+        let context = self.context.clone().ok_or("Eva is not connected.")?;
+        match action {
+            Action::Snapshot {} => unreachable!(),
+            Action::ReviewSelection { selection } => {
+                let text = capture(sessions, &context, &selection)?;
+                let source = uuid::Uuid::new_v4().to_string();
+                host.send(Request::ContextAccessRequested {
+                    context,
+                    text: text.clone(),
+                    source_event_id: source.clone(),
+                    captured_at_ms: now_ms(),
+                });
+                self.selection = Some(SelectionReview {
+                    request: selection,
+                    started: Instant::now(),
+                    source,
+                    text,
+                    received: None,
+                });
+            }
+            Action::DiscardSelection {} => self.selection = None,
+            Action::Send { text, share, role } => {
+                if self.memory_sources_pending.is_some() {
+                    return Err("Wait for Eva to confirm the memory sources before sending.".into());
+                }
+                if self.lines.back().is_some_and(|line| line.pending) {
+                    return Err("Wait for the reply or stop it before sending again.".into());
+                }
+                if text.trim().is_empty() || text.len() > 8192 {
+                    return Err("Enter a message of at most 8192 UTF-8 bytes.".into());
+                }
+                let reviewed_selection = if let Some(share) = share {
+                    let review = self
+                        .selection
+                        .as_ref()
+                        .and_then(|review| {
+                            review.received.as_ref().map(|evidence| (review, evidence))
+                        })
+                        .ok_or("Review the selected text before sending it.")?;
+                    if capture(sessions, &context, &review.0.request)? != review.1.text {
+                        return Err("The selection changed. Review it again.".into());
+                    }
+                    let evidence = review.1.clone();
+                    let request = match share {
+                        Share::Once => Request::ContextAccessGranted {
+                            context: context.clone(),
+                            consent_id: evidence.consent_id.clone(),
+                        },
+                        Share::Conversation if host.gate.conversation_supported() => {
+                            Request::ConversationSelectionGrant {
+                                context: context.clone(),
+                                consent_id: evidence.consent_id.clone(),
+                            }
+                        }
+                        Share::Conversation => {
+                            return Err("This coordinator supports sharing a selection once.".into())
+                        }
+                    };
+                    Some((request, evidence))
+                } else {
+                    None
+                };
+                let turn_id = uuid::Uuid::new_v4().to_string();
+                let request = host.provider_card.dialogue(
+                    role.unwrap_or_default(),
+                    turn_id.clone(),
+                    context,
+                    text.clone(),
+                    reviewed_selection
+                        .as_ref()
+                        .map(|(_, evidence)| evidence.clone()),
+                )?;
+                if let Some((grant, _)) = reviewed_selection {
+                    host.send(grant);
+                }
+                self.selection = None;
+                if self.lines.len() >= MAX_LINES {
+                    self.lines.pop_front();
+                }
+                self.lines.push_back(Line {
+                    id: turn_id.clone(),
+                    user: text.clone(),
+                    reply: None,
+                    reply_parts: Vec::new(),
+                    status: DialogueStatus::PREPARING.text,
+                    pending: true,
+                    displayed: false,
+                });
+                host.send(request);
+            }
+            Action::Cancel {} => {
+                if let Some(line) = self.lines.back_mut().filter(|line| line.pending) {
+                    line.pending = false;
+                    line.status = DialogueStatus::from_wire("cancelled").text;
+                    host.send(Request::DialogueCancel {
+                        turn_id: line.id.clone(),
+                    });
+                }
+            }
+            Action::Displayed { id } => {
+                if let Some(line) = self
+                    .lines
+                    .iter_mut()
+                    .find(|line| line.id == id && line.reply.is_some() && !line.displayed)
+                {
+                    line.displayed = true;
+                    host.send(Request::DialogueDisplayed { turn_id: id });
+                }
+            }
+            Action::Conversation { action } => {
+                if !host.gate.conversation_supported() {
+                    return Err("Update the Eva coordinator to manage conversation context.".into());
+                }
+                if matches!(
+                    action,
+                    ConversationAction::New
+                        | ConversationAction::Clear
+                        | ConversationAction::Pause
+                        | ConversationAction::RevokeSelection
+                ) {
+                    if let Some(line) = self.lines.back_mut().filter(|line| line.pending) {
+                        line.pending = false;
+                        line.status = DialogueStatus::from_wire("cancelled").text;
+                        host.send(Request::DialogueCancel {
+                            turn_id: line.id.clone(),
+                        });
+                    }
+                    self.history_sources = 0;
+                }
+                if matches!(action, ConversationAction::New | ConversationAction::Clear) {
+                    self.lines.clear();
+                    self.selection = None;
+                    host.history.clear();
+                    self.clear_conversation_memory_sources(host);
+                }
+                if matches!(action, ConversationAction::RevokeSelection) {
+                    self.selection = None;
+                    self.selection_granted = false;
+                }
+                host.send(Request::ConversationControl { context, action });
+            }
+            Action::Transfer { action } => {
+                if !host.gate.conversation_transfer_supported() {
+                    return Err("Conversation continuation is unavailable.".into());
+                }
+                let request = match action {
+                    TransferAction::Export {} => Request::ConversationTransferExport { context },
+                    TransferAction::Import { code } => {
+                        if code.len() > 128 {
+                            return Err("Enter a valid continuation code.".into());
+                        }
+                        self.transfer.set_input(&code);
+                        self.transfer
+                            .import(context)
+                            .ok_or("Enter a valid continuation code.")?
+                    }
+                    TransferAction::Revoke {} => Request::ConversationTransferRevoke { context },
+                };
+                host.send(request);
+            }
+            Action::Provider { action } => match action {
+                ProviderAction::Inspect {} => host.inspect_provider(),
+                ProviderAction::Mode { mode } => host.set_cloud_mode(mode)?,
+                ProviderAction::Check { role, live } => host.check_provider(role, live)?,
+            },
+            Action::Proactivity { action } => host.control_proactivity(&context, action)?,
+            Action::History { older } => host.request_history(&context, older)?,
+            Action::ListMemory { scope, older } => {
+                let scope = scope.resolve(&context)?;
+                let before_id = if older && self.memory_scope.as_ref() == Some(&scope) {
+                    self.memory_next
+                } else {
+                    None
+                };
+                self.memory_scope = Some(scope.clone());
+                self.memory_entries.clear();
+                self.memory_review = None;
+                self.memory_change = None;
+                self.memory_next = None;
+                self.memory_status = "Loading stored memories…".into();
+                host.send(Request::MemoryList {
+                    context,
+                    scope,
+                    query: String::new(),
+                    before_id,
+                });
+            }
+            Action::UseMemory { scopes } => {
+                if self.memory_sources_pending.is_some() {
+                    return Err("Wait for Eva to confirm the previous memory source change.".into());
+                }
+                if scopes.len() > 3
+                    || scopes
+                        .iter()
+                        .enumerate()
+                        .any(|(index, scope)| scopes[..index].contains(scope))
+                {
+                    return Err(
+                        "Choose distinct memory sources from the current conversation.".into(),
+                    );
+                }
+                let approved = scopes
+                    .iter()
+                    .map(|scope| scope.resolve(&context))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.memory_status = "Reviewing the selected memory sources…".into();
+                self.request_memory_sources(host, context, scopes, approved);
+            }
+            Action::PauseMemory { paused } => {
+                host.send(Request::MemoryPause { paused });
+                self.memory_paused = paused;
+            }
+            Action::EditMemory {
+                scope,
+                id,
+                key,
+                value,
+            } => {
+                let scope = scope.resolve(&context)?;
+                if !companion_host::identifier(&key) {
+                    return Err("Use a memory name of up to 128 ASCII letters, digits, hyphens, underscores, periods or colons.".into());
+                }
+                if value.trim().is_empty()
+                    || value.len() > 8192
+                    || [&key, &value]
+                        .into_iter()
+                        .any(|text| jterm_core::redact::redact_secrets(text) != *text)
+                {
+                    return Err("Enter a memory name and bounded text without credentials.".into());
+                }
+                let previous = id
+                    .map(|id| {
+                        self.memory_entries
+                            .iter()
+                            .find(|entry| {
+                                entry.id == id && entry.scope == scope && entry.key == key
+                            })
+                            .ok_or("The selected memory changed. Reload its scope.")
+                    })
+                    .transpose()?;
+                let expected_revision = previous.map(|entry| entry.revision);
+                let expires_at = previous.and_then(|entry| entry.expires_at);
+                if self.memory_scope.as_ref() != Some(&scope) {
+                    self.memory_entries.clear();
+                }
+                self.memory_scope = Some(scope.clone());
+                self.memory_next = None;
+                let change = MemoryChange::Put {
+                    scope,
+                    key,
+                    value,
+                    source_event_id: uuid::Uuid::new_v4().to_string(),
+                    expected_revision,
+                    expires_at,
+                };
+                self.memory_review = None;
+                self.memory_change = Some(change.clone());
+                host.send(Request::MemoryPropose { context, change });
+            }
+            Action::DeleteMemory { id } => {
+                let entry = self
+                    .memory_entries
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .ok_or("The selected memory changed. Reload its scope.")?;
+                let change = MemoryChange::Delete {
+                    id,
+                    expected_revision: entry.revision,
+                };
+                self.memory_review = None;
+                self.memory_change = Some(change.clone());
+                host.send(Request::MemoryPropose { context, change });
+            }
+            Action::ReviewMemory { approve } => {
+                let review = self
+                    .memory_review
+                    .take()
+                    .ok_or("Review the memory change first.")?;
+                if approve {
+                    host.send(Request::MemoryApprove {
+                        context,
+                        review_id: review.id,
+                        digest: review.digest,
+                    });
+                } else {
+                    host.send(Request::MemoryCancel {
+                        review_id: review.id,
+                    });
+                }
+            }
+            Action::Watch {} => {
+                if !self
+                    .task
+                    .as_ref()
+                    .is_some_and(|(_, _, status)| *status == TaskStatus::Running)
+                {
+                    return Err("Select a local shell with a running command.".into());
+                }
+                host.watch_task(&context)?;
+            }
+            Action::StopWatching { id } => host.cancel_goal(&id),
+            Action::ReviewProposal { id, approve } => {
+                if approve {
+                    host.approve_proposal(&id);
+                } else {
+                    host.decline_proposal(&id);
+                }
+            }
+            Action::DismissNotice { id } => host.dismiss_notice(&id),
+            Action::NoticeDisplayed { id } => host.notice_displayed(&id),
+            Action::HandoffOpened { id } => {
+                self.exact_handoff(&id)?;
+                if !self.handoff_opened {
+                    host.handoff_opened(&id);
+                    self.handoff_opened = true;
+                }
+            }
+            Action::HandoffClosed { id } => {
+                self.exact_handoff(&id)?;
+                if self.handoff_saving.is_some() {
+                    return Err("The task composer is saving this draft.".into());
+                }
+                host.handoff_closed(&id);
+                self.handoff = None;
+                self.handoff_opened = false;
+            }
+        }
+        Ok(self.view(host))
+    }
+
+    fn exact_handoff(&self, id: &str) -> Result<&AgentHandoff, String> {
+        self.handoff
+            .as_ref()
+            .filter(|handoff| {
+                handoff.operation_id == id && self.context.as_ref() == Some(&handoff.context)
+            })
+            .ok_or_else(|| "The Eva task draft is no longer available in this conversation.".into())
+    }
+}
+
+fn memory_status(status: &str) -> &'static str {
+    match status {
+        "committed" => "Memory updated.",
+        "cancelled" => "Memory change discarded.",
+        "retrieval_scopes_updated" => "Memory sources updated for this conversation.",
+        "scope_or_context_denied" => {
+            "The selected memory sources are unavailable in this conversation."
+        }
+        "paused" => "Memory use paused.",
+        "resumed" => "Memory use resumed.",
+        "memory_conflict" => "The memory changed. Reload it before editing.",
+        _ => "Eva could not complete that memory request.",
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn capture(
+    sessions: &mut LocalSessions,
+    context: &ContextRef,
+    selection: &Selection,
+) -> Result<String, String> {
+    if selection.owner.session != context.pane_id {
+        return Err("Only a selection from the current local terminal is available.".into());
+    }
+    let text = sessions.attached(&selection.owner, |bridge, _| {
+        bridge.acknowledged_selection(selection.revision.get(), selection.anchor, selection.active)
+    })?;
+    if jterm_core::redact::redact_secrets(&text) != text {
+        return Err("Choose a selection without credentials.".into());
+    }
+    Ok(text)
+}
+
+/// Dispatch only bounded local actions to the GTK owner. The main thread does
+/// not wait for terminal worker locks, network, daemon I/O or task execution.
+#[tauri::command]
+pub(crate) async fn eva_work_card<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    action: Action,
+    sessions: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<View, String> {
+    require_terminal_window(&window)?;
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let sessions = sessions.inner().clone();
+    let desktop = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = (|| {
+                if !matches!(action, Action::Snapshot {}) && !desktop.is_focused().unwrap_or(false)
+                {
+                    return Err("Focus the Aether window to use Eva.".into());
+                }
+                let Some(state) = MAIN_SLOT.with_borrow(|slot| slot.upgrade()) else {
+                    return if matches!(action, Action::Snapshot {}) {
+                        Ok(View::default())
+                    } else {
+                        Err("Shared Eva is unavailable.".into())
+                    };
+                };
+                let mut state = state.borrow_mut();
+                if state.closing {
+                    return Err("Eva is leaving this window.".into());
+                }
+                let unavailable_status = state.status(true).to_owned();
+                let super::Companion { client, card, .. } = &mut *state;
+                let Some(host) = client else {
+                    if !matches!(action, Action::Snapshot {}) {
+                        return Err("Eva is connecting. Try again in a moment.".into());
+                    }
+                    return Ok(View {
+                        available: true,
+                        status: unavailable_status,
+                        ..Default::default()
+                    });
+                };
+                if matches!(action, Action::Snapshot {}) {
+                    return Ok(card.view(host));
+                }
+                let mut sessions = sessions
+                    .try_lock()
+                    .map_err(|_| "The terminal is busy. Try again.")?;
+                let result = card.execute(host, &mut sessions, action);
+                if result.is_ok() {
+                    // Local review and consent deadlines also advance when the
+                    // daemon has no response yet.
+                    super::MAIN_DRIVER.with_borrow(|slot| {
+                        if let Some(driver) = slot.upgrade() {
+                            driver.wake.notify();
+                        }
+                    });
+                }
+                result
+            })();
+            let _ = sender.try_send(result);
+        })
+        .map_err(|_| "Eva could not reach the window.")?;
+    receiver
+        .recv()
+        .await
+        .ok_or_else(|| "Eva could not reach the window.".to_owned())?
+}
+
+#[derive(Clone)]
+pub(crate) struct TaskReport {
+    id: String,
+    state: companion_host::AgentTaskState,
+    validation: companion_host::AgentValidation,
+}
+
+impl TaskReport {
+    pub(crate) fn new(
+        id: String,
+        state: jterm_core::agent_task::TaskStatus,
+        validation: jterm_core::agent_task::TaskValidationStatus,
+    ) -> Self {
+        use companion_host::{AgentTaskState as S, AgentValidation as V};
+        use jterm_core::agent_task::{TaskStatus, TaskValidationStatus};
+        Self {
+            id,
+            state: match state {
+                TaskStatus::Created => S::Created,
+                TaskStatus::Starting => S::Starting,
+                TaskStatus::Working => S::Working,
+                TaskStatus::WaitingForApproval => S::WaitingForApproval,
+                TaskStatus::WaitingForHuman => S::WaitingForHuman,
+                TaskStatus::ReadyForReview => S::ReadyForReview,
+                TaskStatus::Completed => S::Completed,
+                TaskStatus::Failed => S::Failed,
+                TaskStatus::Cancelled => S::Cancelled,
+                TaskStatus::Archived => S::Archived,
+            },
+            validation: match validation {
+                TaskValidationStatus::NotRun => V::NotRun,
+                TaskValidationStatus::Running => V::Running,
+                TaskValidationStatus::Passed => V::Passed,
+                TaskValidationStatus::Failed => V::Failed,
+                TaskValidationStatus::Inconclusive => V::Inconclusive,
+                TaskValidationStatus::Cancelled => V::Cancelled,
+            },
+        }
+    }
+}
+
+pub(crate) async fn reserve_handoff<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    operation: String,
+) -> Result<ContextRef, String> {
+    let sessions = window.state::<Arc<Mutex<LocalSessions>>>().inner().clone();
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let owner = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = (|| {
+                if !owner.is_focused().unwrap_or(false) || !companion_host::identifier(&operation) {
+                    return Err("Focus the task composer and open the current Eva draft.".into());
+                }
+                let state = MAIN_SLOT
+                    .with_borrow(|slot| slot.upgrade())
+                    .ok_or("Eva is not connected.")?;
+                let mut state = state.borrow_mut();
+                if state.closing {
+                    return Err("Eva is leaving this window.".into());
+                }
+                let super::Companion { client, card, .. } = &mut *state;
+                let host = client.as_mut().ok_or("Eva is not connected.")?;
+                let shell = sessions
+                    .try_lock()
+                    .map_err(|_| "The terminal is busy. Try again.")?
+                    .companion_shell();
+                card.update(host, shell.as_ref());
+                let origin = card.exact_handoff(&operation)?.context.clone();
+                if !card.handoff_opened
+                    || card.handoff_saving.is_some()
+                    || !host.gate.admits_work_card()
+                {
+                    return Err(
+                        "Open the current Eva task composer before saving its draft.".into(),
+                    );
+                }
+                card.handoff_saving = Some(operation);
+                Ok(origin)
+            })();
+            let _ = sender.try_send(result);
+        })
+        .map_err(|_| "Eva could not reach the task composer.")?;
+    receiver
+        .recv()
+        .await
+        .ok_or_else(|| "Eva could not reach the task composer.".to_owned())?
+}
+
+pub(crate) fn report_task<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    operation: Option<String>,
+    report: Option<TaskReport>,
+) {
+    if operation.is_none() && report.is_none() {
+        return;
+    }
+    let _ = window.run_on_main_thread(move || {
+        let Some(state) = MAIN_SLOT.with_borrow(|slot| slot.upgrade()) else {
+            return;
+        };
+        let mut state = state.borrow_mut();
+        let super::Companion { client, card, .. } = &mut *state;
+        let Some(host) = client.as_mut() else {
+            return;
+        };
+        if let Some(operation) = operation {
+            if card.handoff_saving.as_ref() != Some(&operation) {
+                return;
+            }
+            card.handoff_saving = None;
+            if let Some(report) = &report {
+                host.handoff_created(&operation, &report.id);
+                card.handoff = None;
+                card.handoff_opened = false;
+            } else if card.handoff.is_none() {
+                host.handoff_unavailable(&operation, "task_draft_unconfirmed");
+            }
+        }
+        if let Some(report) = report {
+            host.agent_task_status(&report.id, report.state, report.validation);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webview_has_no_raw_context_credential_or_shell_action() {
+        for data in [
+            serde_json::json!({"operation":"run_shell","text":"printf fake"}),
+            serde_json::json!({"operation":"get_credential"}),
+            serde_json::json!({"operation":"send","text":"hello","share":null,"context":{"task_id":"other"}}),
+            serde_json::json!({"operation":"review_selection","selection":{
+                "owner":{"session":"window","epoch":1,"generation":1},
+                "revision":"1","anchor":1,"active":4,"text":"substituted"
+            }}),
+        ] {
+            assert!(serde_json::from_value::<Action>(data).is_err());
+        }
+        let valid = serde_json::json!({"operation":"review_selection","selection":{
+            "owner":{"session":"window","epoch":1,"generation":1},
+            "revision":"1","anchor":1,"active":4
+        }});
+        assert!(matches!(
+            serde_json::from_value::<Action>(valid),
+            Ok(Action::ReviewSelection { .. })
+        ));
+    }
+}
+
+pub(crate) async fn project_scope<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+) -> Result<ContextRef, String> {
+    project_change(window, true, None, |scope| Ok(scope.clone())).await
+}
+
+pub(crate) async fn attention_scope<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+) -> Result<ContextRef, String> {
+    with_attention_scope(window, |scope| Ok(scope.clone())).await
+}
+
+pub(crate) async fn with_attention_scope<R: tauri::Runtime, T: Send + 'static>(
+    window: &WebviewWindow<R>,
+    finish: impl FnOnce(&ContextRef) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    project_change(window, false, None, finish).await
+}
+
+pub(crate) async fn apply_project<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    original: ContextRef,
+    project: Option<VerifiedProject>,
+) -> Result<(), String> {
+    project_change(window, true, Some((original, project)), |_| Ok(())).await
+}
+
+async fn project_change<R: tauri::Runtime, T: Send + 'static>(
+    window: &WebviewWindow<R>,
+    require_shell: bool,
+    change: Option<(ContextRef, Option<VerifiedProject>)>,
+    finish: impl FnOnce(&ContextRef) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let sessions = window.state::<Arc<Mutex<LocalSessions>>>().inner().clone();
+    let owner = window.clone();
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    window.run_on_main_thread(move || {
+        let result = (|| {
+            if !owner.is_focused().unwrap_or(false) {
+                return Err("Focus the Aether window to review Eva's workspace context.".into());
+            }
+            let slot = MAIN_SLOT.with_borrow(|slot| slot.upgrade()).ok_or("Eva is not connected.")?;
+            let mut state = slot.borrow_mut();
+            if state.closing {
+                return Err("Eva is leaving this window.".into());
+            }
+            let super::Companion { client, card, .. } = &mut *state;
+            let host = client.as_mut().filter(|host| host.gate.admits_work_card()).ok_or("Eva is not connected.")?;
+            let sessions = sessions.try_lock().map_err(|_| "The terminal is busy. Try again.")?;
+            let shell = sessions.companion_shell();
+            if require_shell && shell.is_none() {
+                return Err("Open a local shell to select an Eva project.".into());
+            }
+            card.update(host, shell.as_ref());
+            let scope = card.context.as_ref().cloned().ok_or("The active terminal changed.")?;
+            if let Some((original, project)) = change {
+                let shell = shell.as_ref().ok_or("The active terminal changed.")?;
+                if scope != original {
+                    return Err("The terminal changed while Workspace verified the project. Choose again.".into());
+                }
+                let new_id = project.as_ref().map(|project| project.id.as_str());
+                if scope.project_id.as_deref() != new_id {
+                    card.projects.retain(|pane, _| sessions.retains_companion_shell(pane));
+                    let commands_before_switch = card.task.as_ref().map_or(0, |(_, sequence, _)| *sequence);
+                    if let Some(line) = card.lines.back().filter(|line| line.pending) {
+                        host.send(Request::DialogueCancel { turn_id: line.id.clone() });
+                    }
+                    card.projects.insert(shell.session.clone(), PaneProject { project, commands_before_switch });
+                    card.update(host, Some(shell));
+                }
+            }
+            finish(&scope)
+        })();
+        let _ = sender.try_send(result);
+    }).map_err(|_| "Eva could not reach the window.")?;
+    receiver
+        .recv()
+        .await
+        .ok_or_else(|| "Eva could not reach the window.".to_owned())?
+}

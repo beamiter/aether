@@ -1,39 +1,65 @@
 //! The native Eva slot belongs to the main window. The terminal relay and
 //! WebView never receive a companion body token or send command contents.
+mod body;
 mod presentation;
+pub(crate) mod work_card;
 
 use crate::LocalSessions;
-use companion_host::{
-    atlas, ContextRef, Rect, Request, RetirementCapability, SharedHost, TaskStatus, Token,
-};
-use gtk::{cairo, glib, pango, prelude::*};
+use body::{Paint, Scene};
+use companion_host::{atlas, Rect, Request, RetirementCapability, SharedHost, Token};
+use gtk::{cairo, glib, prelude::*};
 use presentation::{Presentation, Surface};
 use std::{
-    cell::RefCell,
-    fmt::Write,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, TryLockError,
+    },
     time::{Duration, Instant},
 };
 use tauri::{Manager, WebviewWindow, Window, WindowEvent};
 
 const FEEDBACK_DURATION: Duration = Duration::from_secs(2);
+const COMPACT_EVA_WIDTH: i32 = 480;
 
 thread_local! {
     static MAIN_SLOT: RefCell<Weak<RefCell<Companion>>> = const { RefCell::new(Weak::new()) };
+    static MAIN_DRIVER: RefCell<Weak<Driver>> = const { RefCell::new(Weak::new()) };
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ShellView {
     pub session: String,
     pub completed: Option<u64>,
     pub exit: Option<i32>,
+    pub running: bool,
+}
+
+/// An edge from IPC or the local PTY owner, with at most one queued GTK wake.
+#[derive(Default)]
+pub(crate) struct Wake(AtomicBool);
+
+impl Wake {
+    pub(crate) fn notify(self: &Arc<Self>) {
+        if self.0.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let wake = self.clone();
+        glib::idle_add_once(move || {
+            wake.0.store(false, Ordering::Release);
+            if let Some(driver) = MAIN_DRIVER.with_borrow(|slot| slot.upgrade()) {
+                if Arc::ptr_eq(&wake, &driver.wake) {
+                    driver.update();
+                }
+            }
+        });
+    }
 }
 
 struct Outcome {
-    sequence: u64,
     success: bool,
     since: Instant,
-    reported: bool,
 }
 
 #[derive(Default)]
@@ -57,15 +83,10 @@ impl Feedback {
         }
         if view.completed > self.last_completed {
             self.last_completed = view.completed;
-            self.latest = view
-                .completed
-                .zip(view.exit)
-                .map(|(sequence, code)| Outcome {
-                    sequence,
-                    success: code == 0,
-                    since: now,
-                    reported: false,
-                });
+            self.latest = view.completed.zip(view.exit).map(|(_, code)| Outcome {
+                success: code == 0,
+                since: now,
+            });
         }
         if self
             .latest
@@ -75,13 +96,6 @@ impl Feedback {
             self.latest = None;
         }
     }
-}
-
-#[derive(PartialEq, Eq)]
-struct Scene {
-    token: Token,
-    skin: atlas::Skin,
-    pose: atlas::Pose,
 }
 
 #[derive(PartialEq)]
@@ -98,10 +112,11 @@ struct Companion {
     feedback: Feedback,
     advertised: Option<Advertised>,
     revision: u64,
-    scene: Option<Scene>,
+    scene: Option<Paint>,
     clearance_requested: Option<(Token, u64)>,
     closing: bool,
     close_ready: bool,
+    card: work_card::Card,
 }
 
 impl Companion {
@@ -134,7 +149,13 @@ impl Companion {
         self.advertised = None;
     }
 
-    fn update(&mut self, area: &gtk::DrawingArea, visible: bool, view: Option<ShellView>) {
+    fn update(
+        &mut self,
+        area: &gtk::DrawingArea,
+        visible: bool,
+        view: Option<ShellView>,
+        wake: &Arc<Wake>,
+    ) {
         let surface = Surface::for_area(area);
         if self
             .presentation
@@ -148,22 +169,33 @@ impl Companion {
         }
         self.presentation
             .presented(self.client.as_mut(), surface.as_ref());
-        self.feedback
-            .observe(view.filter(|_| eligible), Instant::now());
-
-        if self.client.is_none() && self.feedback.session.is_some() && self.presentation.proven() {
-            self.client = Some(SharedHost::from_env(
+        if self.client.is_none() && self.presentation.proven() {
+            let ipc = wake.clone();
+            let x11_window = if std::env::var("EVA_COMPANION_X11_LOSS").as_deref() == Ok("1") {
+                surface.as_ref().and_then(Surface::x11_window_id)
+            } else {
+                None
+            };
+            self.client = Some(SharedHost::from_env_delegating_with_x11(
                 "aether",
                 RetirementCapability::NativePresented,
-                || {},
+                x11_window,
+                move || ipc.notify(),
             ));
         }
         let Some(client) = self.client.as_mut() else {
-            if eligible && !self.presentation.proven() && self.presentation.needs_draw() {
+            if !self.closing && !self.presentation.proven() && self.presentation.needs_draw() {
+                // The work card still needs admission when the window is too
+                // narrow to show a body.
                 area.queue_draw();
             }
             return;
         };
+        if !self.closing {
+            self.card.update(client, view.as_ref());
+        }
+        let now = Instant::now();
+        self.feedback.observe(view.filter(|_| eligible), now);
         if !self.closing && client.gate.has_connection() {
             let viewport = Rect {
                 x: 0.0,
@@ -185,8 +217,6 @@ impl Companion {
                     candidates: if focused { vec![viewport] } else { vec![] },
                     exclusions: vec![],
                 });
-                let pane = next.session.as_deref().unwrap_or("no-terminal");
-                publish_context(client, pane, self.revision, None);
                 client.send(Request::Focus { focused });
                 self.advertised = Some(next);
             }
@@ -195,58 +225,32 @@ impl Companion {
             .gate
             .token()
             .filter(|token| self.feedback.session.is_some() && self.presentation.can_draw(token));
-        let next_scene = token.cloned().map(|token| Scene {
-            token,
-            skin: atlas::Skin::from_key(client.gate.skin()).unwrap_or(atlas::Skin::Cat),
-            pose: if client.gate.quiet() {
-                atlas::Pose::Idle
-            } else if let Some(outcome) = &self.feedback.latest {
-                if outcome.success {
-                    atlas::Pose::CelebrateBriefly
-                } else {
-                    atlas::Pose::GuardFailure
-                }
-            } else {
-                atlas::Pose::Idle
-            },
-        });
-        if next_scene.is_some() && !client.gate.body_presentation_pending() {
-            if let Some(outcome) = self
-                .feedback
-                .latest
-                .as_mut()
-                .filter(|outcome| !outcome.reported)
-            {
-                let pane = self
-                    .feedback
-                    .session
-                    .as_deref()
-                    .expect("scene has a local shell");
-                let task = jterm_core::companion_host::host_scoped_task_id(
-                    client.gate.host_id(),
-                    pane,
-                    outcome.sequence,
-                );
-                self.revision += 1;
-                publish_context(client, pane, self.revision, Some(task.clone()));
-                client.send(Request::TaskObservation {
-                    task_id: task,
-                    context_revision: self.revision,
-                    status: if outcome.success {
-                        TaskStatus::Succeeded
-                    } else {
-                        TaskStatus::Failed
-                    },
-                });
-                outcome.reported = true;
-            }
-        }
+        let next_scene = token
+            .zip(atlas::Pose::from_key(client.gate.pose()))
+            .map(|(token, pose)| Scene {
+                token: token.clone(),
+                skin: atlas::Skin::from_key(client.gate.skin()).unwrap_or(atlas::Skin::Cat),
+                pose,
+                motion: match client.gate.motion() {
+                    "full" => atlas::Motion::Full,
+                    "static" => atlas::Motion::Static,
+                    _ => atlas::Motion::Calm,
+                },
+                reduced_motion: area
+                    .settings()
+                    .is_some_and(|settings| !settings.is_gtk_enable_animations()),
+            });
+        let paint_changed = if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref() {
+            self.scene = next_scene.map(|scene| Paint::new(scene, now));
+            true
+        } else {
+            self.scene.as_mut().is_some_and(|paint| paint.advance(now))
+        };
         let clearance = client
             .gate
             .pending_retirement_boundary()
             .map(|(token, after)| (token.clone(), after));
-        if self.scene != next_scene || self.clearance_requested != clearance {
-            self.scene = next_scene;
+        if paint_changed || self.clearance_requested != clearance {
             self.clearance_requested = clearance;
             area.queue_draw();
         } else if self.presentation.matches(surface.as_ref())
@@ -309,13 +313,13 @@ impl Companion {
         let allowed = self.client.as_ref().and_then(|client| client.gate.token());
         let body = self
             .scene
-            .as_ref()
-            .filter(|scene| !self.closing && allowed == Some(&scene.token))
-            .and_then(|scene| {
+            .as_mut()
+            .filter(|paint| !self.closing && allowed == Some(&paint.scene.token))
+            .and_then(|paint| {
                 // Record possible pixels before drawing, even if Cairo fails or
                 // this damage is smaller than the dedicated native slot.
-                self.presentation.mark_body_drawn(&scene.token);
-                draw_atlas(area, cr, scene, width, height).then(|| scene.token.clone())
+                self.presentation.mark_body_drawn(&paint.scene.token);
+                paint.draw(area, cr, width, height).then(|| paint.scene.token.clone())
             });
         if whole_surface && cr.status().is_ok() {
             self.presentation.painted(self.client.as_mut(), body);
@@ -325,65 +329,148 @@ impl Companion {
     }
 }
 
-fn publish_context(client: &mut SharedHost, pane: &str, revision: u64, task_id: Option<String>) {
-    client.send(Request::ContextObserved {
-        context: ContextRef {
-            host_id: client.gate.host_id().into(),
-            pane_id: pane.into(),
-            task_id,
-            project_id: None,
-            revision,
-        },
-    });
+const INITIAL_PRESENTATION_RETRY: Duration = Duration::from_millis(16);
+const MAX_PRESENTATION_RETRY: Duration = Duration::from_secs(1);
+
+struct Driver {
+    window: WebviewWindow,
+    native: glib::WeakRef<gtk::ApplicationWindow>,
+    row: glib::WeakRef<gtk::Box>,
+    area: glib::WeakRef<gtk::DrawingArea>,
+    toggle: glib::WeakRef<gtk::ToggleButton>,
+    status: glib::WeakRef<gtk::Label>,
+    cancel: glib::WeakRef<gtk::Button>,
+    state: Rc<RefCell<Companion>>,
+    sessions: Arc<Mutex<LocalSessions>>,
+    wake: Arc<Wake>,
+    watching_shell: Cell<bool>,
+    timer: RefCell<Option<(Instant, glib::SourceId)>>,
+    receipt_retry: Cell<Duration>,
+    discovery_until: Instant,
 }
 
-fn draw_atlas(
-    area: &gtk::DrawingArea,
-    cr: &cairo::Context,
-    scene: &Scene,
-    width: f64,
-    height: f64,
-) -> bool {
-    let mut request = atlas::Request::new(scene.skin, scene.pose);
-    request.motion = atlas::Motion::Static;
-    let Some(frame) = atlas::sample(request) else {
-        return false;
-    };
-    let layout = area.create_pango_layout(None);
-    layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 9")));
-    let mut markup = String::new();
-    let palette = scene.skin.palette(false);
-    for row in frame.cells.chunks(frame.width) {
-        for cell in row {
-            if cell.glyph == ' ' {
-                markup.push(' ');
-                continue;
+impl Driver {
+    fn update(self: &Rc<Self>) {
+        let (Some(native), Some(row), Some(area), Some(toggle), Some(status), Some(cancel)) = (
+            self.native.upgrade(),
+            self.row.upgrade(),
+            self.area.upgrade(),
+            self.toggle.upgrade(),
+            self.status.upgrade(),
+            self.cancel.upgrade(),
+        ) else {
+            return;
+        };
+        let view = match self.sessions.try_lock() {
+            Ok(mut sessions) => {
+                if !self.watching_shell.replace(true) {
+                    sessions.notify_companion(self.wake.clone());
+                }
+                sessions.companion_shell()
             }
-            let [red, green, blue] = palette.color(cell.ink);
-            let glyph = glib::markup_escape_text(&cell.glyph.to_string());
-            let _ = write!(
-                markup,
-                "<span foreground=\"#{red:02x}{green:02x}{blue:02x}\">{glyph}</span>"
-            );
+            Err(TryLockError::WouldBlock) => {
+                self.schedule(Some(Instant::now() + Duration::from_millis(4)));
+                return;
+            }
+            Err(TryLockError::Poisoned(_)) => return,
+        };
+        let mut state = self.state.borrow_mut();
+        let enabled = toggle.is_active();
+        let compact = native.allocated_width() < COMPACT_EVA_WIDTH;
+        state.update(
+            &area,
+            enabled && native.is_active() && !compact,
+            view,
+            &self.wake,
+        );
+        // Keep the native surface mapped while it may still hold old pixels.
+        // The WebKit entry remains available once admission is established.
+        let hide_row = compact
+            && !state.closing
+            && !state.presentation.holds_body()
+            && state.client.as_ref().is_some_and(|client| {
+                client.gate.admits_work_card() && client.gate.possible_body_token().is_none()
+            });
+        if row.is_visible() == hide_row {
+            row.set_visible(!hide_row);
         }
-        markup.push('\n');
+        let message = state.status(enabled);
+        if status.text().as_str() != message {
+            status.set_text(message);
+        }
+        if cancel.is_visible() != state.closing {
+            cancel.set_visible(state.closing);
+        }
+        if state.close_ready {
+            drop(state);
+            self.schedule(None);
+            let _ = self.window.close();
+            return;
+        }
+
+        let now = Instant::now();
+        let retry = if state.presentation.receipt_pending() {
+            // An absent or late compositor receipt never grants residence.
+            // Query with bounded backoff until the part of the surface involved
+            // supplies evidence or the protocol explicitly discards the frame.
+            let wait = self.receipt_retry.get();
+            self.receipt_retry
+                .set((wait * 2).min(MAX_PRESENTATION_RETRY));
+            Some(now + wait)
+        } else {
+            self.receipt_retry.set(INITIAL_PRESENTATION_RETRY);
+            (now < self.discovery_until && state.presentation.discovering_wayland())
+                .then_some(now + INITIAL_PRESENTATION_RETRY)
+        };
+        let outcome = state
+            .feedback
+            .latest
+            .as_ref()
+            .map(|outcome| outcome.since + FEEDBACK_DURATION);
+        let deadline = retry
+            .into_iter()
+            .chain(outcome)
+            .chain(state.scene.as_ref().and_then(Paint::deadline))
+            .chain(state.card.work_card_deadline())
+            .min();
+        drop(state);
+        self.schedule(deadline);
     }
-    layout.set_markup(markup.trim_end());
-    let (layout_width, layout_height) = layout.pixel_size();
-    let scale = ((width - 8.0) / f64::from(layout_width.max(1)))
-        .min((height - 8.0) / f64::from(layout_height.max(1)))
-        .min(1.0);
-    if scale <= 0.0 || cr.save().is_err() {
-        return false;
+
+    fn schedule(self: &Rc<Self>, deadline: Option<Instant>) {
+        let mut timer = self.timer.borrow_mut();
+        if timer
+            .as_ref()
+            .zip(deadline)
+            .is_some_and(|((existing, _), wanted)| *existing <= wanted)
+        {
+            return;
+        }
+        if let Some((_, old)) = timer.take() {
+            old.remove();
+        }
+        if let Some(deadline) = deadline {
+            let driver = Rc::downgrade(self);
+            let delay = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
+            let source = glib::timeout_add_local_once(delay, move || {
+                if let Some(driver) = driver.upgrade() {
+                    driver.timer.borrow_mut().take();
+                    driver.update();
+                }
+            });
+            *timer = Some((deadline, source));
+        }
     }
-    cr.translate((width - f64::from(layout_width) * scale) / 2.0, 4.0);
-    cr.scale(scale, scale);
-    gtk::render_layout(&area.style_context(), cr, 0.0, 0.0, &layout);
-    cr.restore().is_ok()
 }
 
 pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     let native = window.gtk_window()?;
+    #[cfg(feature = "eva-handoff-recovery")]
+    window
+        .state::<crate::agent_workspace::Workspace>()
+        .monitor_attention(&native);
     let container = window.default_vbox()?;
     let sessions = window.state::<Arc<Mutex<LocalSessions>>>().inner().clone();
     let state = Rc::new(RefCell::new(Companion {
@@ -409,47 +496,72 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     row.show_all();
     cancel.hide();
 
-    let kept_state = state.clone();
+    let wake = Arc::new(Wake::default());
+    let driver = Rc::new(Driver {
+        window: window.clone(),
+        native: native.downgrade(),
+        row: row.downgrade(),
+        area: area.downgrade(),
+        toggle: toggle.downgrade(),
+        status: status.downgrade(),
+        cancel: cancel.downgrade(),
+        state: state.clone(),
+        sessions,
+        wake: wake.clone(),
+        watching_shell: Cell::new(false),
+        timer: RefCell::new(None),
+        receipt_retry: Cell::new(INITIAL_PRESENTATION_RETRY),
+        discovery_until: Instant::now() + Duration::from_secs(2),
+    });
+    MAIN_DRIVER.with_borrow_mut(|slot| *slot = Rc::downgrade(&driver));
     area.connect_draw(move |area, cr| {
-        kept_state.borrow_mut().draw(area, cr);
+        let mut state = driver.state.borrow_mut();
+        let previously_pending = state.presentation.receipt_pending();
+        state.draw(area, cr);
+        if !previously_pending && state.presentation.receipt_pending() {
+            driver.wake.notify();
+        }
         glib::Propagation::Proceed
     });
     let cancel_state = Rc::downgrade(&state);
+    let button_wake = wake.clone();
     cancel.connect_clicked(move |_| {
         if let Some(state) = cancel_state.upgrade() {
             state.borrow_mut().cancel_close();
+            button_wake.notify();
         }
     });
 
-    let weak = Rc::downgrade(&state);
-    let (native, area) = (native.downgrade(), area.downgrade());
-    let window = window.clone();
-    glib::timeout_add_local(Duration::from_millis(32), move || {
-        let (Some(native), Some(area), Some(state)) =
-            (native.upgrade(), area.upgrade(), weak.upgrade())
-        else {
-            return glib::ControlFlow::Break;
-        };
-        let Ok(sessions) = sessions.try_lock() else {
-            return glib::ControlFlow::Continue;
-        };
-        let view = sessions.companion_shell();
-        drop(sessions);
-        let mut state = state.borrow_mut();
-        let enabled = toggle.is_active();
-        state.update(&area, enabled && native.is_active(), view);
-        let message = state.status(enabled);
-        if status.text().as_str() != message {
-            status.set_text(message);
-        }
-        cancel.set_visible(state.closing);
-        if state.close_ready {
-            drop(state);
-            let _ = window.close();
-            return glib::ControlFlow::Break;
-        }
-        glib::ControlFlow::Continue
-    });
+    let toggled = wake.clone();
+    toggle.connect_toggled(move |_| toggled.notify());
+    let focus = wake.clone();
+    native.connect_is_active_notify(move |_| focus.notify());
+    let mapped = wake.clone();
+    area.connect_map(move |_| mapped.notify());
+    let unmapped = wake.clone();
+    area.connect_unmap(move |_| unmapped.notify());
+    let geometry = wake.clone();
+    area.connect_size_allocate(move |_, _| geometry.notify());
+    let window_size = wake.clone();
+    native.connect_size_allocate(move |_, _| window_size.notify());
+    let scale = wake.clone();
+    area.connect_scale_factor_notify(move |_| scale.notify());
+    if let Some(settings) = area.settings() {
+        let motion = wake.clone();
+        let handler = RefCell::new(Some(
+            settings.connect_gtk_enable_animations_notify(move |_| motion.notify()),
+        ));
+        area.connect_destroy(move |_| {
+            if let Some(handler) = handler.borrow_mut().take() {
+                settings.disconnect(handler);
+            }
+        });
+    }
+    if let Some(screen) = gtk::prelude::WidgetExt::screen(&native) {
+        let composited = wake.clone();
+        screen.connect_composited_changed(move |_| composited.notify());
+    }
+    wake.notify();
     Ok(())
 }
 
@@ -465,6 +577,11 @@ pub(crate) fn window_event<R: tauri::Runtime>(window: &Window<R>, event: &Window
         .is_some_and(|state| state.borrow_mut().request_close())
     {
         api.prevent_close();
+        MAIN_DRIVER.with_borrow(|slot| {
+            if let Some(driver) = slot.upgrade() {
+                driver.wake.notify();
+            }
+        });
         true
     } else {
         false
@@ -480,6 +597,7 @@ mod tests {
             session: session.into(),
             completed: Some(completed),
             exit,
+            running: false,
         })
     }
 

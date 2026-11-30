@@ -12,6 +12,8 @@ use jterm_remote_client as jwm_remote_session;
 mod agent_workspace;
 #[cfg(target_os = "linux")]
 mod companion;
+#[cfg(target_os = "linux")]
+mod eva_task_attention;
 mod local_block_search;
 mod local_sessions;
 mod local_workflows;
@@ -731,6 +733,10 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
                 return;
             }
+            #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+            webview
+                .state::<agent_workspace::Workspace>()
+                .reset_attention_subscriber();
             let sessions = webview.state::<Arc<Mutex<LocalSessions>>>();
             let Ok(mut sessions) = sessions.lock() else {
                 return;
@@ -747,6 +753,14 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             remote_desktop::window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "linux")]
+            companion::work_card::eva_work_card,
+            #[cfg(target_os = "linux")]
+            agent_workspace::eva_projects::eva_workspace_projects,
+            #[cfg(target_os = "linux")]
+            agent_workspace::eva_attention::eva_task_attention_list,
+            #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+            agent_workspace::workspace_attention_watch,
             demo_frame,
             acknowledge,
             open_shell,

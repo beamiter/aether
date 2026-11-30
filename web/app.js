@@ -9,6 +9,8 @@ import {installToolPanelFocus} from './tool-panel-focus.js';
 import {installTerminalCursor} from './terminal-cursor.js';
 import {installTerminalSelection} from './terminal-selection.js';
 import {installTerminalShell} from './terminal-shell.js';
+import {installEvaWorkCard} from './eva-work-card.js';
+import {openEvaTaskAttention, openEvaTaskComposer} from './workspace-native.js';
 import {validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
 import {installFilePreviewPanel} from './file-preview-panel.js';
 import {openVim9Snapshot} from './vim9-workbench.js';
@@ -2289,6 +2291,29 @@ const directionalPaneActions=['left','right','up','down'].map(direction=>({
     if(target!==null)return startLocalTab(target,{focusTerminal:true});
   },
 }));
+const evaSelection=()=>{
+  const attachment=localView(), frame=visibleLiveFrame(), range=liveSelection?.evidenceRange();
+  return attachment&&range&&frame?.session===attachment.session&&frame.epoch===attachment.epoch&&
+    frame.screen==='primary' ? {owner:attachment,...range} : null;
+};
+const eva=installEvaWorkCard(document,{
+  invoke,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
+  readSendMode:()=>readPreference('aether.eva-send-mode'),
+  writeSendMode:mode=>writePreference('aether.eva-send-mode',mode),
+  fallbackFocus:()=>(input.disabled?canvas:imeInput).focus(),
+  onAvailability:()=>commandPalette.refreshAvailability(),
+});
+if (typeof Channel === 'function') {
+  try {
+    const workspaceAttention = new Channel();
+    workspaceAttention.onmessage = () => {
+      document.dispatchEvent(new Event('aether-workspace-attention-changed'));
+    };
+    void invoke('workspace_attention_watch', {stream: workspaceAttention}).catch(() => {});
+  } catch {
+    // The work card can still refresh through its existing actions.
+  }
+}
 const actions=[
   {label:'New local shell',hint:'Ctrl+Shift+T',keys:['Shift+t'],
     enabled:()=>owner?!newTab.disabled:!open.disabled,run:()=>(owner?newTab:open).click()},
@@ -2311,6 +2336,11 @@ const actions=[
   {label:'Search terminal history',hint:'Ctrl+Shift+F',keys:['Shift+f'],enabled:canUseHistory,unavailableReason:()=> 'Requires a local terminal with searchable history.',run:()=>showHistory(true)},
   {label:'Copy terminal selection',hint:'Ctrl+Shift+C',keys:['Shift+c'],
     enabled:()=>!!owner&&!copySelection.disabled,unavailableReason:()=> 'Select text in the attached terminal first.',run:copyTerminalSelection},
+  {label:'Ask Eva',enabled:eva.available,run:()=>eva.open()},
+  {label:'Explain selection with Eva',enabled:()=>eva.available()&&!!evaSelection(),
+    unavailableReason:()=> 'Select text in the active local terminal first.',run:()=>eva.open({explain:true})},
+  {label:'Show what needs your attention in Eva',enabled:eva.available,run:()=>eva.open({focusAttention:true})},
+  {label:'Pause Eva cloud requests',enabled:eva.available,run:()=>eva.pauseCloud()},
   clickAction('Detach terminal view','#detach'),
   clickAction('Recover output snapshot','#recover'),
   clickAction('Terminal Chat','#terminal-chat-toggle'),
@@ -2340,5 +2370,7 @@ const commandPalette=installTerminalShell(document,{
   keyboardScope:target=>!terminalPanel.hidden&&pasteReviewPanel.hidden&&
     (target===document.body||!!target?.closest?.('#terminal-stage, #app-header, #terminal-history')),
 });
+document.querySelector('#remote-tab').addEventListener('click',()=>eva.close(false));
+eva.start();
 renderTerminalStage();
 void claimSshReload();

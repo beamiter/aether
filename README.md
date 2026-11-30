@@ -147,6 +147,23 @@ command, the slot shows its success or failure and the daemon receives the
 outcome with an opaque command ID. The feedback clears when the active tab
 changes or enters an alternate-screen program.
 
+Open **Ask Eva** in the toolbar or the command palette. The work card keeps a
+draft for each conversation and shows the status of the reply. To include local
+terminal text, select it on the active canvas and choose **Review selected
+terminal text**. Eva displays the exact UTF-8 text read by Rust. **Send and
+analyze** applies your choice to share it once or for this conversation when
+the coordinator supports that option. The same card provides memory review
+and local task watches. Approved repair suggestions open the existing native
+task composer, where you can choose a repository and save a task draft.
+
+Under **Conversation and memory**, use **Choose Workspace project** to
+associate this pane with a saved Mission that links to a verified local task
+run. After a project change, earlier commands remain in their original scopes.
+If both windows have an eligible scope, the same section can issue a one-time
+code to continue the conversation. **Connection and usage** shows available
+model roles, the cloud mode, the local budget and the cost limit before a paid
+connection test.
+
 Eva requires `wp_presentation` on Wayland or extended `_NET_WM_FRAME_TIMINGS`
 from a compositing window manager such as JWM on X11. Aether waits for
 presentation feedback before requesting a shared body. Closing a window that

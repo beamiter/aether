@@ -165,6 +165,7 @@ export function installWorkspaceMissions(document,{invoke,source}){
       throw new Error('Mission did not link the selected native task.');
     }
     display(value,'Mission saved');
+    document.dispatchEvent(new Event('aether-workspace-attention-changed'));
     createForm.reset();
   }
 
@@ -178,6 +179,7 @@ export function installWorkspaceMissions(document,{invoke,source}){
       throw new Error('Mission revision changed. Reopen the saved plan.');
     }
     display(value,message);
+    if(mutated)document.dispatchEvent(new Event('aether-workspace-attention-changed'));
   }
 
   root.hidden=false;

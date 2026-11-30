@@ -33,7 +33,58 @@ def native_surface_presentations(trace):
     return max(presented.values(), default=0)
 
 
-def exercise_companion(driver, fixtures, profile, close_window, handoff=None):
+def exercise_eva_outputs(driver, fixtures, compositor, root, scale):
+    """Move the same native window between distinct Sway outputs."""
+    wait_for = fixtures["wait_for"]
+    profile = root / "eva-profile" / "residence.json"
+
+    def residence():
+        return json.loads(profile.read_text())
+
+    def output_has_window(name):
+        def walk(node):
+            if node.get("name") == "Aether" and node.get("type") in ("con", "floating_con"):
+                return True
+            return any(walk(child) for key in ("nodes", "floating_nodes") for child in node.get(key, []))
+
+        return any(node.get("name") == name and walk(node) for node in compositor("-t", "get_tree")["nodes"])
+
+    def move(name):
+        result = compositor(f'[title="^Aether$"] move container to output {name}; focus output {name}')
+        assert result and all(item["success"] for item in result), result
+        wait_for(lambda: output_has_window(name), f"the native Aether window did not move to {name}")
+
+    def active_body():
+        value = residence()
+        return value["possible_body"] if value["phase"] == "active" else None
+
+    first_ratio = driver.execute("return devicePixelRatio")
+    assert first_ratio == 1 and output_has_window("X11-1"), "Aether did not start on the 100% output"
+    first = wait_for(active_body, "Eva did not present on its first output")
+    first_presentations = native_surface_presentations(root / "sway.log")
+    draft = driver.execute("return document.querySelector('#eva-message').value")
+    assert draft, "the migration has no local draft to preserve"
+    move("X11-2")
+    second_ratio = wait_for(lambda: (ratio if (ratio := driver.execute("return devicePixelRatio")) > first_ratio else None),
+                            "WebKit did not adapt to the second output's backing scale")
+    second = wait_for(active_body, "Eva was not active on the second output")
+    assert first["companion_id"] == second["companion_id"]
+    assert driver.execute("return document.querySelector('#eva-message').value") == draft
+    move("X11-1")
+    wait_for(lambda: driver.execute("return devicePixelRatio") == first_ratio, "the WebKit backing scale did not return")
+    final = wait_for(active_body, "Eva did not remain active on the return output")
+    assert final["companion_id"] == first["companion_id"]
+    assert driver.execute("return document.querySelector('#eva-message').value") == draft
+    closer = compositor('[title="^Aether$"] kill')
+    assert closer and all(item["success"] for item in closer), closer
+    wait_for(lambda: final in residence()["retired_tokens"], "the final output did not acknowledge native retirement")
+    return {"two_native_wayland_outputs": True, "output_scales": [1, scale],
+            "backing_ratios": [first_ratio, second_ratio, first_ratio],
+            "draft_retained_across_outputs": True, "final_output_exact_retirement": True,
+            "presentations_before_move": first_presentations}
+
+
+def exercise_companion(driver, fixtures, profile, close_window, handoff=None, compact_test=None):
     import gi
 
     gi.require_version("Atspi", "2.0")
@@ -132,6 +183,12 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None):
     if handoff:
         live_token = handoff(process, live_token)
         wait_for(lambda: label("Eva ready"), "Aether did not resume its native slot after the handoff")
+    if compact_test:
+        def native_entry_visible():
+            return named(Atspi.Role.TOGGLE_BUTTON, "Eva", process) is not None
+
+        live_token = compact_test(process, live_token, native_entry_visible)
+        wait_for(lambda: label("Eva ready"), "Aether did not restore its native slot after expansion")
     close_window(process)
     wait_for(lambda: retired(live_token), "closing Aether did not retire its exact presented body")
     wait_for(lambda: not named(Atspi.Role.TOGGLE_BUTTON, "Eva", process), "Aether stayed open after withdrawal was accepted")
@@ -275,7 +332,7 @@ def run(args):
     fixtures = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
     wait_for = fixtures["wait_for"]
     binary = args.binary.resolve(strict=True)
-    ime_client = args.ime_client.resolve(strict=True)
+    ime_client = args.ime_client.resolve(strict=True) if args.ime_client else None
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
     webdriver = shutil.which("WebKitWebDriver")
@@ -299,13 +356,20 @@ def run(args):
         (fixture_bin / "jsh").symlink_to(args.jsh.resolve(strict=True))
         env["PATH"] = str(fixture_bin) + ":" + env["PATH"]
         fixtures["prepare_workflows"](root, env)
+        if args.eva_work_card:
+            card_fixture = runpy.run_path(str(Path(__file__).with_name("test-x11-companion.py")))
+            card_fixture["prepare_work_card_fixture"](fixture_bin)
     if args.output_review:
         downloads = root / "Downloads"
         downloads.mkdir()
         (Path(env["XDG_CONFIG_HOME"]) / "user-dirs.dirs").write_text(
             f"XDG_DOWNLOAD_DIR={json.dumps(str(downloads))}\n")
     config = root / "sway.conf"
-    config.write_text("xwayland disable\noutput * resolution 1440x1100\nseat seat0 fallback true\nfocus_follows_mouse no\n")
+    resolution = "2160x1620" if args.eva_work_card else "1440x1100"
+    output_config = (f"output X11-1 resolution {resolution} position 0 0 scale 1\n"
+                     f"output X11-2 resolution {resolution} position 2160 0 scale {args.scale}\n"
+                     if args.eva_two_outputs else f"output * resolution {resolution} scale {args.scale}\n")
+    config.write_text(f"xwayland disable\n{output_config}seat seat0 fallback true\nfocus_follows_mouse no\n")
     with contextlib.ExitStack() as cleanup:
         runtime = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="aether-ime-", dir="/tmp")))
         env["XDG_RUNTIME_DIR"] = str(runtime)
@@ -317,6 +381,8 @@ def run(args):
             # Only Sway uses X11 output. Aether stays on native Wayland.
             compositor_env.update(WLR_BACKENDS="x11", DISPLAY=os.environ["DISPLAY"],
                                   XAUTHORITY=os.environ["XAUTHORITY"], WAYLAND_DEBUG="server")
+            if args.eva_two_outputs:
+                compositor_env["WLR_X11_OUTPUTS"] = "2"
         if args.compositor_libraries:
             compositor_env["LD_LIBRARY_PATH"] = str(args.compositor_libraries.resolve(strict=True))
 
@@ -359,16 +425,19 @@ def run(args):
         def keyboard_count():
             return sum(device.get("type") == "keyboard" for device in compositor("-t", "get_inputs"))
 
-        keyboards_before = keyboard_count()
-        # Register the keymap before the long sleep, while no app owns focus.
-        held_keyboard = spawn([args.wtype, "-k", "F24", "-s", "600000"], "seat.log")
+        held_keyboard = None
+        if not args.eva_work_card:
+            keyboards_before = keyboard_count()
+            # Register the keymap before the long sleep, while no app owns focus.
+            held_keyboard = spawn([args.wtype, "-k", "F24", "-s", "600000"], "seat.log")
 
         def keyboard_ready():
             if held_keyboard.poll() is not None:
                 raise RuntimeError("held virtual keyboard exited: " + (root / "seat.log").read_text(errors="replace"))
             return keyboard_count() > keyboards_before
 
-        wait_for(keyboard_ready, "private virtual keyboard did not attach")
+        if held_keyboard:
+            wait_for(keyboard_ready, "private virtual keyboard did not attach")
 
         def keyboard(*arguments):
             if held_keyboard.poll() is not None:
@@ -396,9 +465,11 @@ def run(args):
             env["AT_SPI_BUS_ADDRESS"] = os.environ["AT_SPI_BUS_ADDRESS"] = fixtures["private_accessibility_address"]()
             env["NO_AT_BRIDGE"] = "0"
         control = root / "control"
-        control.mkdir()
-        ime = spawn([ime_client, control], "ime.log")
-        wait_for((control / "connected").exists, "input-method-v2 did not connect")
+        ime = None
+        if ime_client:
+            control.mkdir()
+            ime = spawn([ime_client, control], "ime.log")
+            wait_for((control / "connected").exists, "input-method-v2 did not connect")
         with socket.socket() as slot:
             slot.bind(("127.0.0.1", 0))
             port = slot.getsockname()[1]
@@ -415,9 +486,32 @@ def run(args):
                 return False
 
         wait_for(driver_ready, "Wayland WebKitWebDriver did not listen")
+        if args.eva_two_outputs:
+            outputs = {output["name"]: output["scale"] for output in compositor("-t", "get_outputs") if output["active"]}
+            assert outputs == {"X11-1": 1, "X11-2": args.scale}, outputs
+            assert compositor("focus output X11-1")[0]["success"]
         driver.open(binary)
         cleanup.callback(driver.close)
         wait_for(lambda: fixtures["opened_page"](driver), "embedded Aether page did not load")
+        if args.eva_work_card:
+            def resize_window(width):
+                replies = compositor(f'[title="^Aether$"] floating enable, resize set {width} 720')
+                assert replies and all(reply["success"] for reply in replies), replies
+
+            output_scales = [output["scale"] for output in compositor("-t", "get_outputs") if output["active"]]
+            assert args.scale in output_scales, output_scales
+            result = card_fixture["exercise_work_card"](driver, fixtures, resize_window)
+            if args.eva_two_outputs:
+                result.update(exercise_eva_outputs(driver, fixtures, compositor, root, args.scale))
+            native_presentations = native_surface_presentations(root / "sway.log")
+            assert native_presentations > 0, "The native Wayland surface did not produce a presentation receipt"
+            result.update(backend="wayland", compositor="sway", compositor_scale=args.scale,
+                          presentation_protocol="wp_presentation", presented_surface_commits=native_presentations,
+                          binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                          daemon_sha256=hashlib.sha256(daemon.read_bytes()).hexdigest())
+            (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(json.dumps(result), flush=True)
+            return
         if args.three_shells_preview:
             fixtures["exercise_three_shells"](driver, root, "wayland", binary,
                                                data_home=Path(env["XDG_DATA_HOME"]))
@@ -657,7 +751,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--ime-client", type=Path, required=True)
+    parser.add_argument("--ime-client", type=Path)
     parser.add_argument("--jsh", type=Path, help="installed jsh for Terminal Chat and workflows")
     journey = parser.add_mutually_exclusive_group()
     journey.add_argument("--companion-daemon", type=Path, help="run the private native Eva journey")
@@ -667,9 +761,18 @@ if __name__ == "__main__":
     parser.add_argument("--sway", default="sway")
     parser.add_argument("--wtype", default="wtype")
     parser.add_argument("--compositor-libraries", type=Path)
+    parser.add_argument("--eva-work-card", action="store_true", help="verify the Eva work card at a native Wayland output scale")
+    parser.add_argument("--eva-two-outputs", action="store_true", help="move the native work card between distinct Sway outputs")
+    parser.add_argument("--scale", type=float, choices=(1., 1.5, 2.), default=1.)
     args = parser.parse_args()
     if args.companion_daemon and not args.jsh:
         parser.error("--companion-daemon requires the real --jsh fixture")
     if args.output_review and not args.jsh:
         parser.error("--output-review requires the real --jsh fixture")
+    if args.eva_work_card and not args.companion_daemon:
+        parser.error("--eva-work-card requires --companion-daemon")
+    if args.eva_two_outputs and (not args.eva_work_card or args.scale == 1):
+        parser.error("--eva-two-outputs requires --eva-work-card and a second scale")
+    if not args.eva_work_card and args.ime_client is None:
+        parser.error("--ime-client is required for this journey")
     run(args)

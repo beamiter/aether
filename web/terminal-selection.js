@@ -179,6 +179,9 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     },
     visibleFrame: () => visible,
     snapshot: () => selection && {text: selection.text, revision: selection.revision},
+    evidenceRange: () => selection?.range && visible && ({
+      revision: String(visible.revision), anchor: selection.range.anchor, active: selection.range.active,
+    }),
     cancelDrag: () => finish(false, true),
     reset() {
       latest = null;

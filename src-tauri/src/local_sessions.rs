@@ -207,9 +207,37 @@ pub(crate) struct LocalSessions {
     history_writer: Option<HistoryWriter>,
     pending_tab: Option<PendingTab>,
     stream: Option<LocalStream>,
+    #[cfg(target_os = "linux")]
+    companion: Option<(
+        Arc<crate::companion::Wake>,
+        Option<crate::companion::ShellView>,
+    )>,
 }
 
 impl LocalSessions {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retains_companion_shell(&self, session: &str) -> bool {
+        self.registry.sessions.contains_key(session)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn notify_companion(&mut self, wake: Arc<crate::companion::Wake>) {
+        self.companion = Some((wake.clone(), self.companion_shell()));
+        wake.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn publish_companion_shell(&mut self) {
+        if self.companion.is_none() {
+            return;
+        }
+        let next = self.companion_shell();
+        if let Some((wake, published)) = self.companion.as_mut().filter(|(_, old)| *old != next) {
+            *published = next;
+            wake.notify();
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn companion_shell(&self) -> Option<crate::companion::ShellView> {
         let id = self.registry.reader.as_ref()?;
@@ -225,6 +253,7 @@ impl LocalSessions {
             session: id.clone(),
             completed: activity.newest_completed.map(|sequence| sequence.get()),
             exit: activity.newest_exit,
+            running: activity.running,
         })
     }
 
@@ -651,6 +680,8 @@ impl LocalSessions {
 
     fn pump(&mut self) -> (Option<Duration>, Option<Delivery>) {
         let (terminal_wait, delivery) = self.pump_terminals();
+        #[cfg(target_os = "linux")]
+        self.publish_companion_shell();
         let mut retry_history = false;
         if let Some(writer) = &self.history_writer {
             for pane in self.registry.sessions.values_mut() {
@@ -878,7 +909,10 @@ impl LocalSessions {
         }
         self.attached(owner, |bridge, epoch| {
             bridge.acknowledge_publication(epoch, revision)
-        })
+        })?;
+        #[cfg(target_os = "linux")]
+        self.publish_companion_shell();
+        Ok(())
     }
 
     pub(crate) fn recover(
@@ -896,6 +930,8 @@ impl LocalSessions {
         let input_allowed = owned.bridge.can_resume_local_input();
         let pane_history_id = owned.bridge.completed_pane_id().map(str::to_owned);
         self.retire_stale_stream(&view.owner);
+        #[cfg(target_os = "linux")]
+        self.publish_companion_shell();
         Ok(AttachedView {
             view,
             input_allowed,

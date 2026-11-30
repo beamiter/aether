@@ -7,14 +7,14 @@ export function dimensions(rows,cols) {
   return {rows,cols};
 }
 
-export function viewportDimensions(viewport, style) {
+export function viewportDimensions(viewport, style, projectedWidth) {
   if (!style) return null;
   const length = name => Number.parseFloat(style[name]) || 0;
   const borderWidth = length('borderLeftWidth') + length('borderRightWidth');
   const borderHeight = length('borderTopWidth') + length('borderBottomWidth');
   const bounds = viewport.getBoundingClientRect();
   const scrollbarWidth = Math.max(0, viewport.offsetWidth - viewport.clientWidth - borderWidth);
-  const width = bounds.width - borderWidth - scrollbarWidth - length('paddingLeft') - length('paddingRight');
+  const width = (projectedWidth ?? bounds.width) - borderWidth - scrollbarWidth - length('paddingLeft') - length('paddingRight');
   // A temporary horizontal scrollbar while the old grid is visible must not
   // determine how many rows the replacement grid gets.
   const height = bounds.height - borderHeight - length('paddingTop') - length('paddingBottom');

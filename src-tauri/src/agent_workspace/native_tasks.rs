@@ -47,8 +47,20 @@ pub(crate) enum Action {
         goal: String,
         verification: Option<String>,
     },
+    #[cfg(target_os = "linux")]
+    SaveEvaDraft {
+        operation_id: String,
+        title: String,
+        repository: String,
+        goal: String,
+        verification: Option<String>,
+    },
     Open {
         task: ConversationId,
+    },
+    #[cfg(target_os = "linux")]
+    OpenEvaAttention {
+        ticket: Uuid,
     },
     Observe {
         identity: Identity,
@@ -137,6 +149,9 @@ pub(crate) struct TaskView {
     draft_goal: Option<String>,
     approvals: Vec<CodexAppServerApproval>,
     verification: VerificationView,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub(super) eva_report: crate::companion::work_card::TaskReport,
 }
 
 #[derive(serde::Serialize)]
@@ -178,6 +193,9 @@ struct View {
 
 #[derive(PartialEq, Eq)]
 struct Description {
+    eva_operation: Option<String>,
+    #[cfg(feature = "eva-handoff-recovery")]
+    eva_binding: Option<jterm_core::agent_task::EvaTaskBinding>,
     title: String,
     repository: String,
     goal: String,
@@ -218,6 +236,19 @@ impl Tasks {
     }
 
     pub(super) fn execute(&mut self, action: Action) -> Result<Reply, String> {
+        #[cfg(feature = "eva-handoff-recovery")]
+        return self.execute_with_eva_binding(action, None);
+        #[cfg(not(feature = "eva-handoff-recovery"))]
+        self.execute_with_eva_binding(action)
+    }
+
+    pub(super) fn execute_with_eva_binding(
+        &mut self,
+        action: Action,
+        #[cfg(feature = "eva-handoff-recovery")] eva_binding: Option<
+            jterm_core::agent_task::EvaTaskBinding,
+        >,
+    ) -> Result<Reply, String> {
         match action {
             Action::List { before } => self.list(before),
             Action::Start {
@@ -234,6 +265,9 @@ impl Tasks {
                 }
                 self.admit_task(
                     Description {
+                        eva_operation: None,
+                        #[cfg(feature = "eva-handoff-recovery")]
+                        eva_binding: None,
                         title,
                         repository,
                         goal,
@@ -249,6 +283,32 @@ impl Tasks {
                 verification,
             } => self.admit_task(
                 Description {
+                    eva_operation: None,
+                    #[cfg(feature = "eva-handoff-recovery")]
+                    eva_binding: None,
+                    title,
+                    repository,
+                    goal,
+                    verification,
+                },
+                Admission::Draft,
+            ),
+            #[cfg(target_os = "linux")]
+            Action::SaveEvaDraft {
+                operation_id,
+                title,
+                repository,
+                goal,
+                verification,
+            } => self.admit_task(
+                Description {
+                    #[cfg(feature = "eva-handoff-recovery")]
+                    eva_binding: Some(
+                        eva_binding
+                            .filter(|binding| binding.operation_id == operation_id)
+                            .ok_or("The daemon did not confirm this handoff's original context")?,
+                    ),
+                    eva_operation: Some(operation_id),
                     title,
                     repository,
                     goal,
@@ -257,6 +317,8 @@ impl Tasks {
                 Admission::Draft,
             ),
             Action::Open { task } => self.open(task),
+            #[cfg(target_os = "linux")]
+            Action::OpenEvaAttention { .. } => Err("Workspace must confirm the Eva attention item.".into()),
             Action::Observe { identity } => {
                 self.selected(&identity)?;
                 let snapshot = self.inspect(&identity.task)?;
@@ -414,6 +476,12 @@ impl Tasks {
                     brief,
                 )
                 .map_err(|e| e.to_string())?;
+            #[cfg(feature = "eva-handoff-recovery")]
+            if let Some(binding) = description.eva_binding.clone() {
+                manager
+                    .bind_eva_handoff(id, binding)
+                    .map_err(|error| error.to_string())?;
+            }
             let task = manager
                 .get(id)
                 .ok_or("Prepared task was unavailable")?
@@ -441,6 +509,8 @@ impl Tasks {
             .clone();
         let expected = task_id(&launch.namespace, &launch.task.id.to_string())?;
         if mode == Admission::Draft {
+            #[cfg(feature = "eva-handoff-recovery")]
+            let original_binding = launch.task.eva_handoff.clone();
             let (snapshot, control) = native(self.request(Command::SaveNativeDraft {
                 draft: Box::new(NativeDraft {
                     namespace: launch.namespace,
@@ -450,6 +520,10 @@ impl Tasks {
             })?)?;
             if snapshot.id != expected || control.is_some() {
                 return Err("Workspace did not confirm the exact saved task draft".into());
+            }
+            #[cfg(feature = "eva-handoff-recovery")]
+            if snapshot.task.eva_handoff != original_binding {
+                return Err("The workspace host did not persist the Eva handoff origin".into());
             }
             return self.open(expected);
         }
@@ -487,6 +561,12 @@ impl Tasks {
             self.prepared = None;
         }
         Ok(result)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn open_attention(&mut self, snapshot: NativeSnapshot) -> Result<Reply, String> {
+        self.available()?;
+        self.install(snapshot, None, Uuid::new_v4().to_string())
     }
 
     fn install(
@@ -764,6 +844,12 @@ impl Tasks {
                 draft_goal,
                 approvals,
                 verification,
+                #[cfg(target_os = "linux")]
+                eva_report: crate::companion::work_card::TaskReport::new(
+                    snapshot.task.id.to_string(),
+                    snapshot.task.status,
+                    snapshot.task.validation.status,
+                ),
             }),
         })
     }

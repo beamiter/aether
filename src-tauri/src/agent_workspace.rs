@@ -9,6 +9,12 @@ use std::{
 
 mod catalog;
 mod chat;
+#[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+mod attention_wake;
+#[cfg(target_os = "linux")]
+pub(crate) mod eva_attention;
+#[cfg(target_os = "linux")]
+pub(crate) mod eva_projects;
 mod missions;
 mod native_tasks;
 mod queue;
@@ -21,11 +27,39 @@ pub(crate) struct Workspace {
     catalog: Arc<Mutex<catalog::Catalog>>,
     terminal: Arc<Mutex<terminal::Views>>,
     chat: Arc<Mutex<chat::Chats>>,
+    #[cfg(target_os = "linux")]
+    eva_attention: Arc<Mutex<eva_attention::Attention>>,
+    #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+    attention_wake: attention_wake::AttentionWake,
+    #[cfg(target_os = "linux")]
+    eva_projects: Arc<Mutex<eva_projects::Projects>>,
     native: Arc<Mutex<native_tasks::Tasks>>,
     missions: Arc<Mutex<missions::Missions>>,
     tools: Arc<Mutex<tools::Tools>>,
     queue: Arc<Mutex<queue::Queue>>,
     remote: Arc<Mutex<remote::Viewer>>,
+}
+
+#[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+impl Workspace {
+    pub(crate) fn monitor_attention(&self, window: &gtk::ApplicationWindow) {
+        self.attention_wake.install(window);
+    }
+
+    pub(crate) fn reset_attention_subscriber(&self) {
+        self.attention_wake.clear();
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+#[tauri::command]
+pub(crate) fn workspace_attention_watch<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    stream: tauri::ipc::Channel<()>,
+    workspace: tauri::State<'_, Workspace>,
+) -> Result<(), String> {
+    super::require_terminal_window(&window)?;
+    workspace.attention_wake.subscribe(stream)
 }
 
 #[derive(serde::Deserialize)]
@@ -91,9 +125,63 @@ pub(crate) async fn workspace_native<R: tauri::Runtime>(
 ) -> Result<Receipt<native_tasks::Reply>, String> {
     super::require_terminal_window(&window)?;
     admit(request)?;
-    let value =
-        super::run_bridge(workspace.native.clone(), move |tasks| tasks.execute(action)).await?;
-    Ok(Receipt { request, value })
+    #[cfg(target_os = "linux")]
+    if let native_tasks::Action::OpenEvaAttention { ticket } = &action {
+        use crate::companion::work_card;
+        let ticket = *ticket;
+        let scope = work_card::attention_scope(&window).await?;
+        let original = scope.clone();
+        let snapshot = super::run_bridge(workspace.eva_attention.clone(), move |attention| {
+            attention.verify(ticket, &original)
+        }).await?;
+        let tasks = workspace.native.clone();
+        let value = work_card::with_attention_scope(&window, move |current| {
+            if current != &scope {
+                return Err("The terminal scope changed while opening the native task.".into());
+            }
+            tasks.try_lock().map_err(|_| "The native task view is busy. Try again.")?.open_attention(snapshot)
+        }).await?;
+        return Ok(Receipt { request, value });
+    }
+    #[cfg(target_os = "linux")]
+    let reserved = if let native_tasks::Action::SaveEvaDraft { operation_id, .. } = &action {
+        let origin =
+            crate::companion::work_card::reserve_handoff(&window, operation_id.clone()).await?;
+        Some((operation_id.clone(), origin))
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let operation = reserved.as_ref().map(|(operation, _)| operation.clone());
+    #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+    let binding = reserved.map(
+        |(operation_id, origin)| jterm_core::agent_task::EvaTaskBinding {
+            operation_id,
+            origin_host_id: origin.host_id,
+            project_id: origin.project_id,
+            origin_revision: origin.revision,
+        },
+    );
+    let result = super::run_bridge(workspace.native.clone(), move |tasks| {
+        #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+        if let Some(binding) = binding {
+            return tasks.execute_with_eva_binding(action, Some(binding));
+        }
+        tasks.execute(action)
+    })
+    .await;
+    #[cfg(target_os = "linux")]
+    {
+        let report = match &result {
+            Ok(native_tasks::Reply::Task { task }) => Some(task.eva_report.clone()),
+            _ => None,
+        };
+        crate::companion::work_card::report_task(&window, operation, report);
+    }
+    Ok(Receipt {
+        request,
+        value: result?,
+    })
 }
 
 #[tauri::command]

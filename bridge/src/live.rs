@@ -167,6 +167,61 @@ pub struct LiveBridge {
     restored_commands: command_blocks::RestoredCommands,
     raw: RawSuffix<Attachment>,
 }
+fn extract_selection(frame: &CellFrame, anchor: usize, active: usize) -> Result<String, String> {
+    const MAX_BYTES: usize = 4096;
+    let cols = frame.cols();
+    let rows = frame.rows();
+    let (first, last) = (anchor.min(active), anchor.max(active));
+    if cols == 0 || last >= rows.len() * cols {
+        return Err("The selection is outside the acknowledged terminal frame.".into());
+    }
+    let (top, bottom) = (first / cols, last / cols);
+    let (left, right) = (first % cols, last % cols);
+    if rows[top].cells[left].flags.wide_continuation()
+        || rows[bottom].cells[right].flags.wide_continuation()
+    {
+        return Err("The selection must start and end on a complete terminal character.".into());
+    }
+
+    let mut text = String::new();
+    for row in top..=bottom {
+        if row > top && !rows[row - 1].wrapped {
+            text.push('\n');
+        }
+        let start = if row == top { left } else { 0 };
+        let end = if row == bottom {
+            right + 1
+        } else {
+            frame.synthetic_copy_suffix_start(row).unwrap_or(cols)
+        };
+        let mut clusters = frame.row_clusters(row).peekable();
+        for col in start..end {
+            let cell = &rows[row].cells[col];
+            if cell.flags.concealed() {
+                return Err("Select text without concealed terminal cells.".into());
+            }
+            if cell.flags.wide_continuation() {
+                continue;
+            }
+            while clusters.peek().is_some_and(|(at, _)| *at < col) {
+                clusters.next();
+            }
+            if clusters.peek().is_some_and(|(at, _)| *at == col) {
+                text.push_str(clusters.next().expect("matching cluster").1);
+            } else {
+                text.push(cell.character);
+            }
+            if text.len() > MAX_BYTES {
+                return Err("Select at most 4096 UTF-8 bytes to review with Eva.".into());
+            }
+        }
+    }
+    if text.trim().is_empty() || text.len() > MAX_BYTES {
+        return Err("Select visible text of at most 4096 UTF-8 bytes to review with Eva.".into());
+    }
+    Ok(text)
+}
+
 impl LiveBridge {
     /// Use only for the local desktop owner that reports sticky write health.
     /// Standalone/SSH transport retains its existing recovery contract.
@@ -833,6 +888,24 @@ impl LiveBridge {
         frame
             .hyperlink_target(cell.hyperlink_id)
             .ok_or_else(|| "no hyperlink at this cell".into())
+    }
+
+    /// Extract only the chosen cells of the currently acknowledged local frame.
+    /// The displayed review uses this exact text, never bytes supplied by a renderer.
+    pub fn acknowledged_selection(
+        &self,
+        revision: u64,
+        anchor: usize,
+        active: usize,
+    ) -> Result<String, String> {
+        let frame = self
+            .accepted
+            .as_ref()
+            .filter(|frame| {
+                frame.stamp().revision == revision && frame.stamp().screen == Screen::Primary
+            })
+            .ok_or("The selected terminal frame changed. Select the text again.")?;
+        extract_selection(frame, anchor, active)
     }
 
     fn poll_frame(&mut self, epoch: u32, snapshot: bool) -> Result<Option<CellFrame>, String> {

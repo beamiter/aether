@@ -131,11 +131,67 @@ body remains unplaced. `--peer-forge /absolute/path/to/forge` also verifies
 the same Eva identity moves to Forge and back, with both previous tokens
 retired before the next host presents it.
 
+Run the X11 journey with `--work-card` to verify native selection review,
+offline replies, local task watches, memory approval, draft retention and
+layout at 360, 720 and 1280 logical pixels. With a debug coordinator,
+`--work-card-handoff` uses its fixture provider and verifies a reviewed
+suggestion becomes a saved draft in the native task composer.
+`--work-card-code` uses a fixture reply with a code fence and verifies that it
+starts collapsed, preserves literal markup and indentation, and copies the
+exact code through the native clipboard.
+`--work-card-project` adds a saved Mission, verifies its exact native task
+link, rejects a fabricated choice and checks that new command facts enter the
+selected scope. It verifies the pending-task count, checks that the task is
+visible only in its current project, and opens the existing task detail without
+acquiring native control. It rejects fabricated and stale navigation tickets.
+The same journey selects the current task, current project and global memory
+sources independently, waits for Eva to confirm them, then clears the sources.
+`--work-card-pending-badge` saves a local native draft and verifies that the
+badge updates before the card has been opened. Use `--proactivity` with
+`--work-card` to verify both temporary suggestion controls while an explicit
+task finish receipt remains available. Use `--gdk-scale 2` for integer scale
+and `--gtk-ime` with `--work-card` for GTK
+Unicode preedit. `--idle-sample 600` measures the Aether process while its window
+is idle. Repeat with `--without-eva` for the paired baseline.
+
+`--work-card-layout` also checks the fitted terminal and the right rail at
+1480 logical pixels. A split forces the full-width card when its active pane
+would have fewer than 80 columns. The keyboard journey checks both send
+shortcuts, a multiline draft, the original terminal focus and scroll position,
+and an older conversation entry while a new reply arrives.
+
+Use `--key-to-pixel /path/to/jterm_core/scripts/terminal-performance/terminal-key-to-pixel.py`
+with `--input-samples 150` to measure XTEST input to real pixels on a live
+120 × 40 Aether terminal. The driver confirms the native canvas dimensions,
+then the shared witness checks the actual PTY grid before and after the run.
+Repeat in a fresh Xvfb session with `--without-eva` and keep the same executable,
+JWM, display size and renderer. Both input and idle measurements disable the
+private JWM status bar and use software GLX. Input results retain each interval
+and the p95. The observer accepts GTK input focus in a verified child of the
+top-level window. Idle results retain the Aether host's PID, executable hash
+and raw CPU ticks. Stable descendant CPU readings are reported separately.
+
 ```sh
 xvfb-run -a -s '-screen 0 1600x1200x24 -nolisten tcp' \
   dbus-run-session -- /usr/bin/python3 -B scripts/test-x11-companion.py "$desktop" \
   --daemon "$jcompaniond" --jwm "$jwm" --jsh "$jsh" --output "$evidence"
 ```
+
+With Sway installed, the Wayland work-card test checks 360, 720 and 1280 logical
+pixels on a 150% output. Its receipt records the compositor scale, WebKit backing
+pixel ratio and `wp_presentation` feedback.
+
+```sh
+xvfb-run -a -s '-screen 0 2380x1800x24 -nolisten tcp' \
+  dbus-run-session -- /usr/bin/python3 -B scripts/test-wayland-ime.py "$desktop" \
+  --companion-daemon "$jcompaniond" --jsh "$jsh" --eva-work-card --scale 1.5 \
+  --output "$evidence"
+```
+
+Add `--eva-two-outputs` to the Wayland command to create a 100% output beside
+the scaled output. The fixture moves the same window to the second output and
+back, checks the WebKit backing scale and draft each time, then verifies the
+exact native retirement receipt. The two outputs run in nested Sway on Xvfb.
 
 Build the native desktop from the Aether checkout using its published core pin.
 
