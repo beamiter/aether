@@ -52,7 +52,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Ubuntu desktop and official WebDriver packages
-        timeout-minutes: 7
+        # Signed package downloads can still be progressing after seven
+        # minutes on a cold runner. Keep the job and native test deadlines.
+        timeout-minutes: 11
         run: |
           bash scripts/install-native-ci-dependencies.sh \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
