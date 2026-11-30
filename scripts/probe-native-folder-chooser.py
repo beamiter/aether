@@ -45,7 +45,7 @@ def send(window, *action):
         raise RuntimeError("GTK dialog input failed")
 
 
-def choose(path, *, cancel_only=False):
+def choose(path, *, cancel_only=False, observe_unclosed=None):
     if not (os.environ.get("DISPLAY") and os.environ.get("XAUTHORITY")):
         raise RuntimeError("use an authenticated private Xvfb display")
     if path.name != "folder-probe" or not path.parent.name.startswith("aether-folder-probe-"):
@@ -68,8 +68,15 @@ def choose(path, *, cancel_only=False):
         return "dialog-closed-check-filelist"
     # This observation cannot by itself distinguish navigation from rejection.
     # Dismiss only the exact still-focused dialog; never hunt for or accept files.
-    if focus_is(window):
-        send(window, "key", "--clearmodifiers", "Escape")
+    try:
+        if observe_unclosed is not None and unique_dialog() == window:
+            result = xdo("getwindowname", window)
+            title = result.stdout.strip() if result.returncode == 0 else ""
+            if title in {"Select File", "Select Files", "Select Folder", "Choose Folder"}:
+                observe_unclosed(title)
+    finally:
+        if unique_dialog() == window and focus_is(window):
+            send(window, "key", "--clearmodifiers", "Escape")
     return "dialog-still-open-after-directory-return"
 
 

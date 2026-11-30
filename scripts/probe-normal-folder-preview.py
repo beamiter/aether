@@ -143,6 +143,31 @@ def has_two_file_notice(atspi, root):
     return False
 
 
+def report_unclosed_folder_dialog(atspi, root, title):
+    # Only inspect the already isolated Aether app and known GTK title on
+    # failure. Do not print arbitrary native UI text, paths or dialog contents.
+    root.clear_cache()
+    roles = (atspi.Role.DIALOG, atspi.Role.FILE_CHOOSER, atspi.Role.FRAME)
+    dialogs = [child for item in range(min(root.get_child_count(), 32))
+               if (child := root.get_child_at_index(item)) is not None
+               and child.get_role() in roles and child.get_name() == title]
+    fixture = {"root.md": False, "src": False}
+    labels = {"Open": False, "Select": False, "Cancel": False}
+    if len(dialogs) == 1:
+        for item in nodes(dialogs[0]):
+            states = item.get_state_set()
+            if not (states.contains(atspi.StateType.VISIBLE) and states.contains(atspi.StateType.SHOWING)):
+                continue
+            name = item.get_name()
+            if name in fixture:
+                fixture[name] = True
+            if name in labels and item.get_role() == atspi.Role.PUSH_BUTTON:
+                labels[name] = True
+    print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_DIALOG_UNCLOSED",
+                      "title": title, "matching_dialogs": len(dialogs),
+                      "fixture_visible": fixture, "actions_visible": labels}), flush=True)
+
+
 def focused_palette(atspi, root, pid):
     # The preview is under Workspace tools, not Session controls.
     # Use its public command to scroll the exact panel into view.
@@ -264,7 +289,9 @@ def exercise(binary, owned):
             assert control == "control-dialog-cancelled", "Single file control did not open and cancel"
             require_preview_controls(Atspi, root, "disabled", "after-single-cancel")
             open_control(Atspi, root, "Select a local folder", mouse=True)
-            folder = chooser["choose"](fixture)
+            folder = chooser["choose"](
+                fixture, observe_unclosed=lambda title: report_unclosed_folder_dialog(Atspi, root, title),
+            )
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_DIALOG", "outcome": folder}), flush=True)
             assert folder == "dialog-closed-check-filelist", "Directory selection did not close the chooser"
             # Only assert a distinct scope acknowledgment after the app
