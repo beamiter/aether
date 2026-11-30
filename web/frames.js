@@ -630,6 +630,8 @@ function paintBackgrounds(g, frame, damage, merge) {
 
 export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows, options) {
   const sourceFrame = frame;
+  const cursorLayer=options?.cursorLayer===true,cursorLayerRevision=options?.cursorLayerRevision??0;
+  if(cursorLayer)frame={...frame,cursor_visible:false};
   const rows = admittedRows(frame.rows);
   if (rows !== frame.rows) frame = {...frame,rows};
   const cw = CELL_WIDTH, ch = CELL_HEIGHT;
@@ -641,7 +643,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const cellPixels = cw * scale;
   // Fractional row edges can blend with the next row in Canvas2D. Only
   // clear individual rows when their boundaries align to backing pixels.
-  const full = !last || last.scale !== scale || !Number.isInteger(rowPixels) ||
+  const full = !last || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
+    last.scale !== scale || !Number.isInteger(rowPixels) ||
     canvas.width !== width || canvas.height !== height ||
     previous.session !== frame.session || previous.epoch !== frame.epoch ||
     previous.layout !== frame.layout || previous.screen !== frame.screen || previous.cols !== frame.cols ||
@@ -697,7 +700,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     }
   }
   if (!damage.length && !copy) {
-    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true});
+    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision});
     return;
   }
   // Canvas mutations after this point can fail partway. A recovery must
@@ -830,5 +833,5 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     else g.strokeRect(x+.5,y+.5,width-1,ch-1);
     cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
   }
-  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded});
+  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision});
 }

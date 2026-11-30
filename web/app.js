@@ -6,6 +6,7 @@ import {makePassiveSurfaces} from './passive-surfaces.js';
 import {installTerminalMouse} from './terminal-mouse.js';
 import {installTerminalFocus} from './terminal-focus.js';
 import {installToolPanelFocus} from './tool-panel-focus.js';
+import {installTerminalCursor} from './terminal-cursor.js';
 import {installTerminalSelection} from './terminal-selection.js';
 import {installTerminalShell} from './terminal-shell.js';
 import {validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
@@ -117,7 +118,7 @@ const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'f
     joinWrappedRows: frame => frame.session !== sshSession,
     onFrame(frame) {
       if (frame) paintTerminalFrame(frame);
-      else clearPaint(canvas);
+      else {terminalCursor.clear();clearPaint(canvas);}
       // Stream callers describe after committing their frame/owner. Direct
       // selection gestures still refresh the newly visible frozen frame here.
       if(!liveFramePaintDepth)describeCursor(frame);
@@ -230,7 +231,7 @@ const reportWindowPixels = windowPixelQueue({
   getOwner: windowPixelOwner,
   update: (attachment, geometry) => invoke('set_shell_window_pixels', {owner:attachment, ...geometry}),
 });
-const LIVE_CANVAS_PAINT_OPTIONS=Object.freeze({ownedOpaqueContext:true});
+const terminalCursor=installTerminalCursor({canvas,layer:document.querySelector('#terminal-cursor'),paint});
 let lastPaintScale = null;
 function reportPaintedWindowPixels(frame) {
   const active = windowPixelOwner();
@@ -242,7 +243,7 @@ function reportPaintedWindowPixels(frame) {
 }
 function paintTerminalFrame(frame) {
   lastPaintScale = globalThis.devicePixelRatio || 1;
-  paint(canvas, frame, lastPaintScale, undefined, LIVE_CANVAS_PAINT_OPTIONS);
+  terminalCursor.paint(frame,lastPaintScale);
   reportPaintedWindowPixels(frame);
 }
 function windowPixels(rows, cols) {
@@ -1594,6 +1595,7 @@ async function reconnect(selected=null,saved=null){
   finally{if(generation===attempt&&epoch===null){setOpenDisabled(sshSession!==null);attach.disabled=false;button.disabled=sshSession!==null;}}
 }
 function clearTerminalPaint(){
+  terminalCursor.clear();
   if (liveSelection) liveSelection.reset();
   else clearPaint(canvas);
   canvas.title='';canvas.style.cursor='';
