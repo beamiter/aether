@@ -1,5 +1,5 @@
 import {admittedRows,rowCell} from './channel-rows.js';
-import {CELL_WIDTH,CELL_HEIGHT} from './frames.js';
+import {CELL_WIDTH,CELL_HEIGHT,backingGeometry} from './frames.js';
 
 // This layer owns only the active terminal cursor; shared painters stay baked.
 export function installTerminalCursor({canvas,layer,paint,getScale=()=>globalThis.devicePixelRatio||1}) {
@@ -11,7 +11,8 @@ export function installTerminalCursor({canvas,layer,paint,getScale=()=>globalThi
     const context=document?canvas.getContext('2d'):null;
     const rect=document?canvas.getBoundingClientRect():null;
     const eligible=Boolean(document && document===canvas.ownerDocument && layer.parentElement===canvas.parentElement &&
-      scale===1 && getScale()===1 && document.fonts?.status!=='loading' && !context.isContextLost?.() && rect &&
+      (scale===1||scale===2) && getScale()===scale &&
+      backingGeometry(frame.rows.length,frame.cols,scale).scale===scale && document.fonts?.status!=='loading' && !context.isContextLost?.() && rect &&
       Number.isInteger(rect.left) && Number.isInteger(rect.top) &&
       rect.width===(Number.parseFloat(canvas.style.width)||canvas.width) &&
       rect.height===(Number.parseFloat(canvas.style.height)||canvas.height) &&
