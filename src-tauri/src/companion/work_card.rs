@@ -1440,34 +1440,6 @@ pub(crate) fn report_task<R: tauri::Runtime>(
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn webview_has_no_raw_context_credential_or_shell_action() {
-        for data in [
-            serde_json::json!({"operation":"run_shell","text":"printf fake"}),
-            serde_json::json!({"operation":"get_credential"}),
-            serde_json::json!({"operation":"send","text":"hello","share":null,"context":{"task_id":"other"}}),
-            serde_json::json!({"operation":"review_selection","selection":{
-                "owner":{"session":"window","epoch":1,"generation":1},
-                "revision":"1","anchor":1,"active":4,"text":"substituted"
-            }}),
-        ] {
-            assert!(serde_json::from_value::<Action>(data).is_err());
-        }
-        let valid = serde_json::json!({"operation":"review_selection","selection":{
-            "owner":{"session":"window","epoch":1,"generation":1},
-            "revision":"1","anchor":1,"active":4
-        }});
-        assert!(matches!(
-            serde_json::from_value::<Action>(valid),
-            Ok(Action::ReviewSelection { .. })
-        ));
-    }
-}
-
 pub(crate) async fn project_scope<R: tauri::Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<ContextRef, String> {
@@ -1547,4 +1519,32 @@ async fn project_change<R: tauri::Runtime, T: Send + 'static>(
         .recv()
         .await
         .ok_or_else(|| "Eva could not reach the window.".to_owned())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webview_has_no_raw_context_credential_or_shell_action() {
+        for data in [
+            serde_json::json!({"operation":"run_shell","text":"printf fake"}),
+            serde_json::json!({"operation":"get_credential"}),
+            serde_json::json!({"operation":"send","text":"hello","share":null,"context":{"task_id":"other"}}),
+            serde_json::json!({"operation":"review_selection","selection":{
+                "owner":{"session":"window","epoch":1,"generation":1},
+                "revision":"1","anchor":1,"active":4,"text":"substituted"
+            }}),
+        ] {
+            assert!(serde_json::from_value::<Action>(data).is_err());
+        }
+        let valid = serde_json::json!({"operation":"review_selection","selection":{
+            "owner":{"session":"window","epoch":1,"generation":1},
+            "revision":"1","anchor":1,"active":4
+        }});
+        assert!(matches!(
+            serde_json::from_value::<Action>(valid),
+            Ok(Action::ReviewSelection { .. })
+        ));
+    }
 }
