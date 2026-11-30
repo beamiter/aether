@@ -72,6 +72,7 @@ def child(owned):
     window.add(view)
     fixture = owned / "folder-probe"
     pending = None
+    cancelled_once = False
 
     def choose_directory(_view, request):
         nonlocal pending
@@ -83,13 +84,20 @@ def child(owned):
                                           "Select", "Cancel")
         dialog.set_local_only(True)
         dialog.set_modal(True)
-        dialog.set_current_folder(str(owned))
+        if cancelled_once:
+            # Isolate the GTK response + WebKit handoff from path-bar typing.
+            # Preselect only the known fixture; actual GTK acceptance must
+            # still come from the next native keyboard action.
+            record("preselect", dialog.set_filename(str(fixture)))
+        else:
+            dialog.set_current_folder(str(owned))
 
         def complete(sender, response):
-            nonlocal pending
+            nonlocal pending, cancelled_once
             try:
                 if response != Gtk.ResponseType.ACCEPT:
                     request.cancel()
+                    cancelled_once = True
                     record("chooser", "cancelled")
                     return
                 path = sender.get_filename()
@@ -177,10 +185,17 @@ def exercise(owned):
         assert wait(lambda: receipts("snapshot") == [[]], 4), "Cancelled picker changed the file list"
         assert not receipts("change") and not receipts("read")
         click(29)
-        outcome = chooser["choose"](fixture)
-        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_GTK_SELECT_FOLDER", "outcome": outcome}), flush=True)
-        assert outcome == "dialog-closed-check-filelist", "Dedicated GTK action did not accept the folder"
-        assert wait(lambda: receipts("chooser") == ["cancelled", "accepted"], 4), "Wrong GTK responses"
+        assert wait(lambda: receipts("preselect") == [True], 4), "GTK did not preselect the existing fixture"
+        modal = wait(chooser["unique_dialog"], 7)
+        assert modal, "No visible folder dialog after preselection"
+        assert xdo("windowfocus", "--sync", modal).returncode == 0
+        chooser["send"](modal, "key", "--clearmodifiers", "Return")
+        closed = bool(wait(lambda: chooser["unique_dialog"]() != modal, 4))
+        responded = bool(wait(lambda: receipts("chooser") == ["cancelled", "accepted"], 4))
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_GTK_SELECT_FOLDER",
+                          "dialog_closed": closed, "chooser_responses": receipts("chooser")}), flush=True)
+        assert closed, "Dedicated GTK action did not close the folder chooser"
+        assert responded, "GTK did not return the exact fixture as an accepted directory"
         assert receipts("dialog") == ["shown", "shown"], "Expected one visible GTK dialog per request"
         assert wait(lambda: receipts("change") == [EXPECTED], 8), "Wrong WebKit relative file list"
         assert not receipts("read"), "File bytes read without explicit confirmation"
