@@ -26,16 +26,45 @@ def folder_state(driver):
     """)
 
 
+def folder_pointer(driver):
+    # Element Click rejects a file-upload input. A pointer action can
+    # instead hit the actual browser control, without setting its value.
+    driver.element_path("#preview-folder")
+    point = driver.execute("""
+        const input = document.querySelector('#preview-folder');
+        input.scrollIntoView({block: 'center', inline: 'nearest'});
+        const rect = input.getBoundingClientRect();
+        const x = Math.floor(rect.left + Math.min(24, rect.width / 2));
+        const y = Math.floor(rect.top + rect.height / 2);
+        const hit = document.elementFromPoint(x, y);
+        if (hit !== input || input.disabled) return null;
+        window.aetherFolderProbeClicks = {trusted: 0, untrusted: 0};
+        input.addEventListener('click', event => {
+            window.aetherFolderProbeClicks[event.isTrusted ? 'trusted' : 'untrusted']++;
+        }, {capture: true});
+        return [x, y];
+    """)
+    if not point:
+        raise AssertionError("No unobscured file input target in the native viewport")
+    return point
+
+
 def probe(driver, project, chooser_command):
-    # WebDriver Element Click rejects a file-upload input and Set Value
-    # bypasses GTK. Click its associated label, which a user can activate.
-    label = "label:has(> #preview-folder)"
-    driver.element_path(label)  # open the containing tools before arming the chooser helper
-    # Preserve the helper's fixed dialog-outcome receipt in CI, including failures.
+    x, y = folder_pointer(driver)
     child = subprocess.Popen(chooser_command + [str(project)], stdin=subprocess.DEVNULL)
     try:
-        driver.click(label)
-        if child.wait(timeout=18):
+        driver.command("POST", "/actions", {"actions": [{
+            "type": "pointer", "id": "folder-preview", "parameters": {"pointerType": "mouse"},
+            "actions": [{"type": "pointerMove", "origin": "viewport", "x": x, "y": y},
+                        {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}],
+        }]})
+        outcome = child.wait(timeout=18)
+        clicks = driver.execute("return window.aetherFolderProbeClicks;")
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NATIVE_FOLDER_ACTIVATION",
+                          "trusted_clicks": clicks["trusted"], "untrusted_clicks": clicks["untrusted"]}),
+              flush=True)
+        assert clicks == {"trusted": 1, "untrusted": 0}, "the file control did not receive one trusted click"
+        if outcome:
             raise AssertionError("GTK folder chooser did not accept the controlled fixture")
         def selected():
             state = folder_state(driver)
