@@ -91,6 +91,58 @@ def open_control(atspi, root, name, *, mouse=False, role=None):
     assert chooser["xdo"]("mousemove", "--sync", str(x), str(y), "click", "1").returncode == 0
 
 
+def preview_controls(atspi, root):
+    root.clear_cache()
+    checks = (("Preview file", atspi.Role.COMBO_BOX),
+              ("Preview selected file", atspi.Role.PUSH_BUTTON))
+    result = {}
+    for label, role in checks:
+        node = by_name(root, atspi, label, role=role)
+        if node is None:
+            result[label] = "missing"
+            continue
+        states = node.get_state_set()
+        enabled = states.contains(atspi.StateType.ENABLED)
+        sensitive = states.contains(atspi.StateType.SENSITIVE)
+        result[label] = ("enabled" if enabled else "disabled") if enabled == sensitive else "mixed"
+    return result
+
+
+def require_preview_controls(atspi, root, expected, stage):
+    observed = None
+
+    def matches():
+        nonlocal observed
+        observed = preview_controls(atspi, root)
+        return all(state == expected for state in observed.values())
+
+    try:
+        native["wait_for"](matches, "Preview controls do not have the expected access state")
+    finally:
+        print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_PERMISSION_STATE",
+                          "stage": stage, "controls": observed}), flush=True)
+
+
+def has_two_file_notice(atspi, root):
+    # WebKit may expose a live region's text as an accessible Text
+    # interface instead of using it as the node's accessible name.
+    root.clear_cache()
+    expected = "2 local preview files available. Contents are a selected snapshot, not live disk or remote session data."
+    for item in nodes(root):
+        states = item.get_state_set()
+        if not (states.contains(atspi.StateType.SHOWING) and states.contains(atspi.StateType.VISIBLE)):
+            continue
+        if item.get_name() == expected:
+            return True
+        if item.get_role() != atspi.Role.STATUS_BAR:
+            continue
+        value = item.get_text_iface()
+        if value is not None and value.get_character_count() == len(expected):
+            if value.get_text(0, len(expected)) == expected:
+                return True
+    return False
+
+
 def focused_palette(atspi, root, pid):
     # The preview is under Workspace tools, not Session controls.
     # Use its public command to scroll the exact panel into view.
@@ -204,25 +256,22 @@ def exercise(binary, owned):
             root = native["wait_for"](lambda: app_by_pid(Atspi, process),
                                       "Aether accessibility tree unavailable")
             focused_palette(Atspi, root, process.pid)
-            # Cancellation is the positive control; it must not select any file.
+            # Cancellation must leave the actual preview actions disabled.
+            require_preview_controls(Atspi, root, "disabled", "before-single-cancel")
             open_control(Atspi, root, "Select one file", mouse=True)
             control = chooser["choose"](fixture, cancel_only=True)
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_SINGLE_DIALOG", "outcome": control}), flush=True)
             assert control == "control-dialog-cancelled", "Single file control did not open and cancel"
-            native["wait_for"](lambda: any((item.get_name() or "") == "No local files authorized."
-                                          for item in nodes(root)),
-                               "Cancelling did not leave preview access unchanged")
+            require_preview_controls(Atspi, root, "disabled", "after-single-cancel")
             open_control(Atspi, root, "Select a local folder", mouse=True)
             folder = chooser["choose"](fixture)
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_DIALOG", "outcome": folder}), flush=True)
             assert folder == "dialog-closed-check-filelist", "Directory selection did not close the chooser"
             # Only assert a distinct scope acknowledgment after the app
             # consumes the actual picker output; dialog closure alone is not admission.
-            def accepted():
-                return any((item.get_name() or "").startswith("2 local preview files available.")
-                           for item in nodes(root))
-
-            native["wait_for"](accepted, "No two-file snapshot notice after GTK selection")
+            require_preview_controls(Atspi, root, "enabled", "after-folder-selection")
+            native["wait_for"](lambda: has_two_file_notice(Atspi, root),
+                               "No two-file snapshot notice after GTK selection")
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_SCOPE_NOTICE",
                               "two_file_scope_visible": True}), flush=True)
         finally:
