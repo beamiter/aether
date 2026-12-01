@@ -2,7 +2,7 @@
   "bundle": "withdrawal-resume-v1",
   "cargo_manifest": "src-tauri/Cargo.toml",
   "files_sha256": {
-    "src-tauri/src/eva_task_attention.rs": "77d07786d35b83ee2241ffb5071368ac6ad4a3000851acbd93f0fc40f44af023",
+    "src-tauri/src/eva_task_attention.rs": "5f9f1b6c4d45de7c630cc91f22cc83b59a7c569f504f0b5acebf3917ca278bbb",
     "tools/check-host-bundle.py": "b4a57cfdd0fc96e6b470fa8a056464f6c762a26545d6cacd349783d42a41b8eb",
     "vendor/companion-client/Cargo.toml": "ff89400987a917d5d7d9d8bc5ba5f1c52ebee44f10848476815f67caa8a701a8",
     "vendor/companion-client/LICENSE": "df864a86870c22b4a37004850372cd147b82495362f64676fecbe28f27f58d42",
@@ -34,7 +34,7 @@
     "vendor/companion-protocol/upstream-Cargo.toml": "89c06787e200d75685facc835f0bb000186549b1b35eb62768d876e10eea6428"
   },
   "public_companion_base": "9aa569540091524d637a7115b64c587b9177a55b",
-  "public_core_base": "a81ef960392d55c2d280c0d1a85e70db6710a5a3",
+  "public_core_base": "b6838ae6baeb93700ba21f58455ef8c813328ec0",
   "schema": 1,
   "scope": "Exact versioned host/protocol/client source overlay with GTK frame identity and negotiated withdrawal resumption. Public core/atlas/jterm_core pins stay immutable. This is local reviewable source, not a published Git revision or installation.",
   "version": "0.1.0"
