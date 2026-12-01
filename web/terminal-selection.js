@@ -45,8 +45,8 @@ function selectedText(frame, range, joinWrappedRows) {
     // Match slice's end clipping without copying row references or creating
     // the public array view of a native dense row.
     const joined = joinWrappedRows && row < bottom && (frame.row_wrapped?.[row] ?? cells.wrapped);
-    const end = Math.min(row === bottom ? right : frame.cols,cells.length,
-      joined ? (frame.wrap_copy_ends?.[row] ?? cells.length) : cells.length);
+    const copyEnd = joined ? frame.wrap_copy_ends?.[row] : frame.hard_copy_ends?.[row];
+    const end = Math.min(row === bottom ? right : (copyEnd ?? frame.cols), cells.length);
     for (let column = first; column < end; column++) {
       const cell = rowCell(cells,column);
       if (cell.width !== 0) text += cell.text;

@@ -150,6 +150,7 @@ fn encode_update(
         rasters,
         wrap_margins,
         wrap_copy_ends,
+        hard_copy_ends,
     } = projected;
     let revision = update.revision();
     let frame_budget = wire::MAX_ENCODED_FRAME_BYTES
@@ -160,7 +161,11 @@ fn encode_update(
             images
         }
     };
-    if rasters.is_empty() && wrap_margins.is_empty() && wrap_copy_ends.is_empty() {
+    if rasters.is_empty()
+        && wrap_margins.is_empty()
+        && wrap_copy_ends.is_empty()
+        && hard_copy_ends.is_empty()
+    {
         return Ok((
             revision,
             EncodedChannelFrame {
@@ -180,6 +185,8 @@ fn encode_update(
         wrap_margins: &'a [WrapMarginEntry],
         #[serde(skip_serializing_if = "<[WrapCopyEnd]>::is_empty")]
         wrap_copy_ends: &'a [WrapCopyEnd],
+        #[serde(skip_serializing_if = "<[WrapCopyEnd]>::is_empty")]
+        hard_copy_ends: &'a [WrapCopyEnd],
     }
     let metadata = FrameMetadata {
         update: &update,
@@ -187,6 +194,7 @@ fn encode_update(
             .then(|| rasters.iter().map(|image| &image.metadata).collect()),
         wrap_margins: &wrap_margins,
         wrap_copy_ends: &wrap_copy_ends,
+        hard_copy_ends: &hard_copy_ends,
     };
     if rasters.is_empty() {
         return Ok((
@@ -462,6 +470,36 @@ struct ProjectedUpdate<'a> {
     rasters: Vec<ProjectedRaster<'a>>,
     wrap_margins: Vec<WrapMarginEntry>,
     wrap_copy_ends: Vec<WrapCopyEnd>,
+    hard_copy_ends: Vec<WrapCopyEnd>,
+}
+
+/// Whole hard lines omit unwritten blanks when copied across a line break.
+/// The frame still paints and hit-tests all physical cells.
+fn hard_copy_end(frame: &CellFrame, index: usize) -> Option<u16> {
+    let row = &frame.rows()[index];
+    if row.wrapped {
+        return None;
+    }
+    let content_end = row
+        .cells
+        .iter()
+        .rposition(|cell| {
+            cell.character != ' '
+                || cell.is_written_space()
+                || cell.flags.wide()
+                || cell.flags.wide_continuation()
+                || cell.flags.underline() != UnderlineStyle::None
+                || cell.flags.strikethrough()
+                || cell.flags.overline()
+                || !cell.hyperlink_id.is_none()
+        })
+        .map_or(0, |column| column + 1);
+    let cluster_end = frame
+        .row_clusters(index)
+        .last()
+        .map_or(0, |(column, _)| column + 1);
+    let end = content_end.max(cluster_end);
+    (end < row.cells.len()).then_some(end as u16)
 }
 
 fn project_update<'a>(
@@ -507,8 +545,12 @@ fn project_update<'a>(
     // retained from the base. Every v9 update carries all of its known margins.
     let mut wrap_margins = Vec::new();
     let mut wrap_copy_ends = Vec::new();
+    let mut hard_copy_ends = Vec::new();
     if dense {
         for index in 0..frame.rows().len() {
+            if let Some(end) = hard_copy_end(frame, index) {
+                hard_copy_ends.push((index as u16, end));
+            }
             if let Some(end) = frame.synthetic_copy_suffix_start(index) {
                 wrap_copy_ends.push((index as u16, end as u16));
             }
@@ -603,6 +645,7 @@ fn project_update<'a>(
                 rasters,
                 wrap_margins,
                 wrap_copy_ends,
+                hard_copy_ends,
             });
         }
         full_delta_base = cell_spans.then_some(base);
@@ -688,6 +731,7 @@ fn project_update<'a>(
         rasters,
         wrap_margins,
         wrap_copy_ends,
+        hard_copy_ends,
     })
 }
 
@@ -1852,7 +1896,10 @@ mod tests {
             #[serde(skip_serializing_if = "<[WrapMarginEntry]>::is_empty")]
             wrap_margins: &'a [WrapMarginEntry],
         }
-        for input in [b"abc".as_slice(), b"abcd  X".as_slice()] {
+        for input in [
+            b"ABCDEF\r\nGHIJKL\r\nMNOPQR".as_slice(),
+            b"ABCDEFGHIJKLMNOPQR".as_slice(),
+        ] {
             let mut terminal = jterm_engine::terminal::Terminal::new(3, 6).unwrap();
             terminal.feed(input).unwrap();
             let frame = terminal.frame().unwrap();
@@ -1868,6 +1915,7 @@ mod tests {
             )
             .unwrap();
             assert!(projected.wrap_copy_ends.is_empty());
+            assert!(projected.hard_copy_ends.is_empty());
             assert!(projected.rasters.is_empty());
             let images = match &projected.update {
                 wire::UpdateRows::Snapshot { images, .. }
@@ -1886,6 +1934,36 @@ mod tests {
             assert_eq!(actual, expected);
             assert!(!actual.contains("wrap_copy_ends"));
         }
+    }
+
+    #[test]
+    fn hard_copy_ends_distinguish_written_spaces_from_structural_padding() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let mut terminal = jterm_engine::terminal::Terminal::new(3, 8).unwrap();
+        terminal.track_printed_spaces();
+        terminal.feed("ABC  \r\nDE界".as_bytes()).unwrap();
+        let first = terminal.frame().unwrap();
+        let (_, snapshot) = scratch
+            .encode(None, &first, "copy", DENSE_FRAME_VERSION)
+            .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(
+            snapshot["hard_copy_ends"],
+            serde_json::json!([[0, 5], [1, 4], [2, 0]])
+        );
+        terminal.feed(b"\x1b[2;1H").unwrap();
+        let moved = terminal.frame().unwrap();
+        let (_, delta) = scratch
+            .encode(Some(&first), &moved, "copy", DENSE_FRAME_VERSION)
+            .unwrap();
+        let delta: serde_json::Value = serde_json::from_str(&delta).unwrap();
+        assert_eq!(delta["rows"], serde_json::json!([]));
+        assert_eq!(delta["hard_copy_ends"], snapshot["hard_copy_ends"]);
+        let (_, legacy) = scratch
+            .encode(None, &moved, "copy", wire::RENDITION_VERSION)
+            .unwrap();
+        assert!(!legacy.contains("hard_copy_ends"));
     }
 
     #[test]

@@ -268,24 +268,25 @@ function validateWrapMargins(margins, rows, version) {
   return Object.freeze(proofs);
 }
 
-function validateWrapCopyEnds(entries, rows, images, version) {
+function validateCopyEnds(entries, rows, images, version, wrapped) {
   if (entries === undefined) return undefined;
+  const label = wrapped ? 'wrap copy' : 'hard copy';
   if (version !== CHANNEL_DENSE_VERSION || !Array.isArray(entries) || entries.length > rows.length)
-    throw new Error('invalid Channel wrap copy ends');
+    throw new Error(`invalid Channel ${label} ends`);
   const ends = [];
   let previous = -1;
   for (const entry of entries) {
-    if (!Array.isArray(entry) || entry.length !== 2) throw new Error('invalid Channel wrap copy end');
+    if (!Array.isArray(entry) || entry.length !== 2) throw new Error(`invalid Channel ${label} end`);
     const [index,end] = entry;
     if (!Number.isInteger(index) || index <= previous || index >= rows.length || !Number.isInteger(end))
-      throw new Error('invalid Channel wrap copy end');
+      throw new Error(`invalid Channel ${label} end`);
     const row = rows[index];
-    if (!row.wrapped || end < 0 || end >= row.length) throw new Error('invalid Channel wrap copy end');
+    if (row.wrapped !== wrapped || end < 0 || end >= row.length) throw new Error(`invalid Channel ${label} end`);
     for (let column=end; column<row.length; column++) {
       const cell = rowCell(row,column);
       if (cell.width !== 1 || cell.text !== ' ' || (cell.style & (4 | 8 | CELL_OVERLINE)) ||
           cell.underline !== undefined || cell.hyperlink_id !== undefined)
-        throw new Error('invalid Channel wrap copy suffix');
+        throw new Error(`invalid Channel ${label} suffix`);
     }
     // A retained image can cover fresh blank cells. Preserve its pixels and
     // omit this copy optimization rather than rejecting an otherwise valid frame.
@@ -688,11 +689,13 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
     throw new Error('invalid Channel cursor');
   const images = resolveImages(rows, cols, newImages, imageBase);
   const wrap_margins = validateWrapMargins(update.wrap_margins, rows, stamp.version);
-  const wrap_copy_ends = validateWrapCopyEnds(update.wrap_copy_ends, rows, images, stamp.version);
+  const wrap_copy_ends = validateCopyEnds(update.wrap_copy_ends, rows, images, stamp.version, true);
+  const hard_copy_ends = validateCopyEnds(update.hard_copy_ends, rows, images, stamp.version, false);
   const frame = Object.freeze({version: stamp.version, session: stamp.session, epoch: expected.epoch,
     revision: stamp.revision, layout: stamp.layout, screen: stamp.screen, cols, rows: retainedRowView ?? channelRowView(rows),
     hyperlinks:Object.freeze(hyperlinks), images, cursor_row, cursor_col, cursor_shape, cursor_visible, pending_wrap, cursor_color,
-    ...(wrap_margins && {wrap_margins}), ...(wrap_copy_ends && {wrap_copy_ends})});
+    ...(wrap_margins && {wrap_margins}), ...(wrap_copy_ends && {wrap_copy_ends}),
+    ...(hard_copy_ends && {hard_copy_ends})});
   if (moves.length === 1) {
     const {from,to,count} = moves[0];
     frameMoves.set(frame,Object.freeze({base:update.base_revision,from,to,count}));

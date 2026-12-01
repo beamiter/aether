@@ -1472,3 +1472,21 @@ test('owned cursor-free row moves reuse exact composited image pixels in either 
  }
 
 });
+
+test('v9 hard copy ends validate nonwrapped blank suffixes on each update', () => {
+ const version = SSH_DENSE_FRAME_VERSION;
+ const rows = [{wrapped:false,cells:[{...cell,text:'A'},{...cell,text:' '}]},
+               {wrapped:true,cells:[{...cell,text:'B'},{...cell,text:' '}]}];
+ const raw = {...snapshot, stamp:{...stamp,version,cursor_row:0,cursor_col:0},
+   cols:2,rows,hyperlinks:[],hard_copy_ends:[[0,1]]};
+ const initial = accept(null,raw);
+ assert.deepEqual(initial.hard_copy_ends,[1]);
+ const delta = {kind:'delta',stamp:{...raw.stamp,revision:String(BigInt(raw.stamp.revision)+1n)},
+   base_revision:raw.stamp.revision,rows:[],hyperlinks:[],hard_copy_ends:[[0,1]]};
+ const next = accept(initial,delta);
+ assert.equal(next.rows,initial.rows);
+ assert.deepEqual(next.hard_copy_ends,[1]);
+ for (const hard_copy_ends of [[[0,0]],[[1,1]],[[0,2]],[[0,1],[0,1]]]) {
+  assert.throws(()=>accept(null,{...raw,hard_copy_ends}),/hard copy/);
+ }
+});

@@ -299,3 +299,17 @@ test('certified resize padding is omitted only while copying a joined wrapped ro
  assert.equal(physical.selection.snapshot().text,'   ','single physical-row selection preserves selected blank cells');
  assert.equal(physical.overlay.rectangles[0].style.width,'36px','copy metadata never changes selection geometry');
 });
+
+test('hard copy end preserves written spaces and clips only intermediate rows', () => {
+ const h = harness({left:0,top:0,width:80,height:60});
+ h.selection.present(frame(1,{cols:8,rows:[cells('ABC     '),cells('DE      '),cells('Z       ')],
+   row_wrapped:[false,false,false],hard_copy_ends:[5,2,1]}));
+ h.event('pointerdown',point(0,0));
+ h.event('pointermove',point(1,2));
+ h.event('pointerup',point(1,2));
+ assert.equal(h.selection.snapshot().text,'ABC  \nDE ');
+ h.event('pointerdown',point(0,4));
+ h.event('pointermove',point(0,7));
+ h.event('pointerup',point(0,7));
+ assert.equal(h.selection.snapshot().text,'    ');
+});
