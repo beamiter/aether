@@ -519,6 +519,27 @@ test('authorized literal numeric suffix wins over location without read fallback
  h.select([{...file('root/a.md:12',''),arrayBuffer:async()=>{throw new Error('NotReadableError');}},{...file('root/a.md','base'),arrayBuffer:async()=>{fallback++;return bytes('base');}}]);
  await h.show('a.md:12');assert.equal(h.shown.at(-1),null);assert.equal(fallback,0);assert.match(h.errors.at(-1),/NotReadable/);
 });
+test('unreadable snapshot names still prevent fallback to a different source reference',async()=>{
+ const h=setup();let bodyReads=0;
+ const neverRead=async()=>{bodyReads++;throw new Error('unexpected body read');};
+ const base={...file('root/a.md','base'),arrayBuffer:neverRead};
+ const huge={...file('root/a.md:12',''),size:256*1024+1,arrayBuffer:neverRead};
+ const comma={...file('root/README.md,','literal punctuation'),arrayBuffer:neverRead};
+ const readme={...file('root/README.md','sibling'),arrayBuffer:neverRead};
+ const exact={...file('root/目录%20/原文%25.tsx','source'),arrayBuffer:neverRead};
+ const available=h.select([base,huge,comma,readme,exact]);
+ assert.ok(!available.includes('README.md,'));
+ assert.ok(h.authorizedPaths().includes('README.md,'));
+ assert.equal(selectedReferenceAtCell(frame('README.md,'),0,2,h.authorizedPaths()),null);
+ assert.deepEqual(selectedReferenceAtCell(frame('a.md:12'),0,2,h.authorizedPaths()),
+  {path:'a.md:12',line:null,column:null});
+ await h.show('a.md:12');assert.equal(h.shown.at(-1),null);assert.match(h.errors.at(-1),/256 KiB/);
+ assert.deepEqual(selectedReferenceAtCell(frame('a.md:8'),0,2,h.authorizedPaths()),
+  {path:'a.md',line:8,column:null});
+ assert.deepEqual(selectedReferenceAtCell(frame('目录%20/原文%25.tsx:8'),0,2,h.authorizedPaths()),
+  {path:'目录%20/原文%25.tsx',line:8,column:null});
+ assert.equal(bodyReads,0);
+});
 test('real Linux numeric-colon files remain distinct and missing literal never reads sibling',async()=>{
  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'aether-literal-'));
