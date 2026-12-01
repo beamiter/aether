@@ -2,6 +2,7 @@ import {acceptHistoryProjection,CHANNEL_RENDITION_VERSION,MAX_PROJECTED_HISTORY_
 import {CELL_WIDTH,CELL_HEIGHT,clearPaint,paint} from './frames.js';
 import {terminalCellAt} from './viewport.js';
 import {rectangleRange,rectangleRow,rectangleText} from './terminal-selection.js';
+import {MAX_LOCAL_SHELLS} from './local-layout.js';
 
 // Bounded immutable text snapshots. No ANSI parsing or clipboard privilege.
 // UTF-16 length is a lower bound on UTF-8 bytes. Reject oversized strings
@@ -195,19 +196,30 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   return {
     hasRectangle:()=>rectangle!==null,
     rectangleText:()=>rectangle ? rectangleText(page.rows,page.cols,rectangle) : null,
+    rectangleBookmark(){
+      return rectangle && {range:rectangle,text:rectangleText(page.rows,page.cols,rectangle)};
+    },
+    restoreRectangle(bookmark){
+      if (!bookmark || bookmark.range.bottom>=page.rows.length ||
+          rectangleText(page.rows,page.cols,bookmark.range)!==bookmark.text) return;
+      rectangle=bookmark.range;
+      render();
+      selectionChanged();
+    },
     previewPoint(event){
       if(!tile||tile.page!==page||viewport.hidden)return null;
       const point=terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
       return point&&{frame:page,row:point.row+tile.first,col:point.col};
     },
-    show(next, match=null){
+    show(next, match=null, scrollTop=null){
       clearRectangle();
       page=next;tile=null;pointer=null;layoutKey=Symbol();clearOverlay();
       viewport.hidden=!page?.rows.length;
       if(viewport.hidden){clearPaint(canvas);return;}
       spacer.style.width=`${page.cols*CELL_WIDTH}px`;
       spacer.style.height=`${page.rows.length*CELL_HEIGHT}px`;
-      if (match!==null) {
+      if (scrollTop!==null) viewport.scrollTop=scrollTop;
+      else if (match!==null) {
         const row=page.offsets.findIndex(bounds=>bounds.at(-1)>match);
         viewport.scrollTop=Math.max(0,row*CELL_HEIGHT-viewport.clientHeight/2);
       } else viewport.scrollTop=0;
@@ -218,6 +230,8 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
 
 export function installHistory({older,newer,refresh,output,label,invoke,getOwner,searchControls,copyControls,visual,enableProjection}) {
   let group=null,activeSearch=null,searchId=0,retained=null;
+  const parkedPages=new Map();
+  const shellKey=owner=>JSON.stringify([owner.session,owner.epoch]);
   const grid=visual?historyGrid(visual,output,updateCopy):null;
   const format=owner=>grid&&enableProjection?.(owner)?{frameVersion:CHANNEL_RENDITION_VERSION,compactOffsets:true}:{};
   const sameSource=(a,b)=>a?.row===b?.row&&a?.column===b?.column;
@@ -369,8 +383,9 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         const {offset:requested,corrected,centerSelection}=current.pending;current.pending=null;
         try {
           const source=current.projection?.sources[0];
+          const bookmark=current.bookmark;
           const select=output.selectionEnd>output.selectionStart;
-          const anchored=options.frameVersion&&source&&(requested>0||current.offset===0&&select);
+          const anchored=options.frameVersion&&source&&(bookmark||requested>0||current.offset===0&&select);
           const position=anchored?{anchor:source,shift:current.offset-requested}:{};
           const value=await invoke('history_shell',{owner,offset:requested,...options,...position});
           if(!isCurrent())return;
@@ -396,10 +411,16 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           const unchanged=samePage&&output.value===snapshot.text;
           // Read the live selection after the IPC. A drag made while the
           // snapshot was in flight should be the one adopted by the new page.
-          const range=unchanged?null:remapSelection(current.projection,projection,output.selectionStart,output.selectionEnd);
-          const direction=output.selectionDirection;
+          const selection=bookmark?.selection??[output.selectionStart,output.selectionEnd,output.selectionDirection];
+          const range=unchanged?null:remapSelection(current.projection,projection,selection[0],selection[1]);
+          const direction=selection[2];
+          const sameLayout=bookmark&&samePage&&projection?.cols===bookmark.columns;
+          const rectangle=bookmark?.rectangle;
+          const sameRectangleRows=sameLayout&&rectangle&&
+            current.projection.sources.slice(rectangle.range.top,rectangle.range.bottom+1)
+              .every((source,index)=>sameSource(source,projection.sources[index+rectangle.range.top]));
           current.offset=current.desired=snapshot.offset;current.total=snapshot.total_rows;current.rows=rows;
-          current.projection=projection;current.search=false;
+          current.projection=projection;current.search=false;current.bookmark=null;
           // Refresh can advance the revision without changing this page.
           // Assigning even identical text would collapse the browser selection.
           if(!unchanged){
@@ -408,7 +429,9 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
             else output.setSelectionRange(0,0);
           }
           const selected=output.selectionEnd>output.selectionStart;
-          grid?.show(projection,centerSelection&&selected?output.selectionStart:null);
+          grid?.show(projection,centerSelection&&selected?output.selectionStart:null,
+            sameLayout?bookmark.scrollTop:null);
+          if(sameRectangleRows)grid.restoreRectangle(rectangle);
           updateCopy();
           const end=snapshot.total_rows-snapshot.offset,start=Math.max(1,end-rows+1);
           label.textContent=`Snapshot ${snapshot.revision}: ${end>0?`archived rows ${start}–${end}`:'no archived rows'} of ${snapshot.total_rows}; ${snapshot.offset} newer rows skipped. Select text and copy normally. Refresh for new output.`;
@@ -446,6 +469,34 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     updateSearchControls();
   }
   return {
+    park(){
+      const owner=getOwner(),page=group?.projection;
+      if(owner&&group?.owner===owner&&page?.sources.length){
+        const key=shellKey(owner);
+        parkedPages.delete(key);
+        parkedPages.set(key,group.bookmark??{
+          offset:group.offset,total:group.total,rows:group.rows,columns:page.cols,
+          // Keep row anchors and copy offsets, without retaining the paint or raster resources.
+          projection:{text:page.text,sources:page.sources,offsets:page.offsets.map(([start])=>[start])},
+          selection:[output.selectionStart,output.selectionEnd,output.selectionDirection],
+          rectangle:grid?.rectangleBookmark(),
+          scrollTop:visual?.viewport.scrollTop??0,
+        });
+        if(parkedPages.size>MAX_LOCAL_SHELLS)parkedPages.delete(parkedPages.keys().next().value);
+      }
+      dropPage('Snapshot cleared. Refresh to view current session.');
+    },
+    restoreParked(){
+      const owner=getOwner();
+      if(!owner||!format(owner).frameVersion)return;
+      const key=shellKey(owner),bookmark=parkedPages.get(key);
+      if(!bookmark)return;
+      parkedPages.delete(key);
+      group={owner,offset:bookmark.offset,total:bookmark.total,rows:bookmark.rows,
+             desired:bookmark.offset,pending:null,promise:null,projection:bookmark.projection,bookmark};
+      return load(0);
+    },
+    forget(owner){if(owner)parkedPages.delete(shellKey(owner));},
     previewPoint(event){
       return group?.owner===getOwner() ? grid?.previewPoint(event) : null;
     },

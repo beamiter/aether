@@ -1275,11 +1275,12 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,config
   }
   const preserveInput=owner!==null&&!keyQueue.locked&&(fromRestore||!input.disabled);
   paneIntent.cancel();
+  history.park();
   changingTab={source:owner,targetEpoch,preserveInput,resizeDisabled:resize.disabled,hadChannel:localStream!==null||localTransport==='recovery',focusTerminal,configuration,
     previousFrame:state,busy:false,view:null,splitOnActivate,pointerReference};
   if(owner)rememberLocalDraft(owner);
   transport++;polling=null;stopTransport();
-  filePreview.dismiss();pasteReview.reset();ime.reset();history.reset();
+  filePreview.dismiss();pasteReview.reset();ime.reset();
   setOpenDisabled(true);attach.disabled=button.disabled=true;
   close.disabled=detach.disabled=input.disabled=send.disabled=resize.disabled=true;
   state=null;clearTerminalPaint();
@@ -1311,6 +1312,7 @@ async function attemptLocalTab(){
         if(owner){
           if(change.hadChannel)await recoverOutput(response.Err);
           else await startTransport();
+          if(owner===change.source)void history.restoreParked();
         }
         return;
       }
@@ -1346,7 +1348,10 @@ async function attemptLocalTab(){
        reference.target.session===next.owner.session&&reference.target.epoch===next.owner.epoch&&
        splitLayout===reference.layout&&!panelObscuresPeer())filePreview.offerObservedReference(reference,visibleLiveFrame());
     await startTransport();
-    if(owner===next.owner&&change.splitOnActivate)await setSplit(change.splitOnActivate);
+    if(owner===next.owner){
+      void history.restoreParked();
+      if(change.splitOnActivate)await setSplit(change.splitOnActivate);
+    }
   }catch(e){
     if(changingTab!==change)return;
     clearTerminalPaint();
@@ -1658,6 +1663,7 @@ close.addEventListener('click',async()=>{
   // before Close can give up that view, even if the close response is lost.
   if(changingTab||!owner||close.disabled)return;
   const old=epoch,oldOwner=owner,survivors=previewCloseSurvivors(oldOwner);
+  history.forget(oldOwner);
   generation++;transport++;polling=null;setLocalTools(false);filePreview.dismiss();pasteReview.reset();
   ime.reset();history.reset();stopTransport();epoch=null;owner=null;renderLocalTabs();
   resize.disabled=close.disabled=detach.disabled=input.disabled=send.disabled=true;

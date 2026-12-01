@@ -558,3 +558,55 @@ test('owned history selection overlay retains base pixels and exact wide text ac
 
  }finally{if(originalScale===undefined)delete globalThis.devicePixelRatio;else globalThis.devicePixelRatio=originalScale;}
 });
+
+test('parked history revalidates the source in the returning shell generation',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
+  setSelectionRange(start,end,direction='none'){Object.assign(this,{selectionStart:start,selectionEnd:end,selectionDirection:direction});},
+  addEventListener(name,handle){this.handlers[name]=handle;}});
+ const viewport={...element(),scrollTop:0,clientHeight:100},output=element(),label=element(),refresh=element();
+ const context={setTransform(){},clearRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){},fillRect(){}};
+ const requests=[];
+ let owner={session:'A',epoch:1,generation:1};
+ const ui=installHistory({older:element(),newer:element(),refresh,output,label,getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas:{...element(),getContext:()=>context}},enableProjection:()=>true,
+  invoke:(_,args)=>new Promise((resolve,reject)=>requests.push({args,resolve,reject}))});
+ const projection=()=>JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'20',cols:1,offset:0,total_rows:1,text:'Z',
+  rows:[{source:{row:'10',column:0},text_offsets:[0,1],paint:packedRow({wrapped:false,cells:[
+   {text:'Z',foreground:'#ffffff',background:'#000000',width:1,style:0}]})}]});
+ const initial=refresh.handlers.click();
+ requests[0].resolve(projection());
+ await initial;
+ output.setSelectionRange(0,1,'backward');
+ ui.park();
+ assert.equal(output.value,'');
+ assert.equal(viewport.hidden,true);
+ owner={session:'B',epoch:2,generation:1};
+ assert.equal(ui.restoreParked(),undefined);
+ assert.equal(requests.length,1);
+
+ owner={session:'A',epoch:1,generation:2};
+ const superseded=ui.restoreParked();
+ assert.deepEqual(requests[1].args.anchor,{row:'10',column:0});
+ assert.equal(output.value,'');
+ ui.park();
+ const oldReply=projection();
+ owner={session:'A',epoch:1,generation:3};
+ const current=ui.restoreParked();
+ assert.equal(requests[2].args.owner.generation,3);
+ requests[1].resolve(oldReply);
+ await superseded;
+ assert.equal(output.value,'');
+ requests[2].resolve(projection());
+ await current;
+ assert.equal(output.value,'Z');
+ assert.deepEqual([output.selectionStart,output.selectionEnd,output.selectionDirection],[0,1,'backward']);
+
+ ui.park();
+ owner={session:'A',epoch:1,generation:4};
+ const stale=ui.restoreParked();
+ requests[3].reject(Error('History source expired. Refresh to view retained rows.'));
+ await stale;
+ assert.equal(output.value,'');
+ assert.equal(viewport.hidden,true);
+ assert.match(label.textContent,/History source expired/);
+});
