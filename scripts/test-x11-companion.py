@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import select
 import shlex
 import signal
 import socket
@@ -19,6 +20,7 @@ import uuid
 
 
 WORK_CARD_MARKER = "AETHER_EVA_REVIEW"
+FAILED_COMMAND_MARKER = "AETHER_EVA_FAILED_COMMAND"
 
 
 def click_card_control(driver, selector):
@@ -34,6 +36,9 @@ def prepare_work_card_fixture(binaries):
         "IFS= read -r eva_gate\n"
     )
     shell_fixture.chmod(0o700)
+    failure_fixture = binaries / "evafail"
+    failure_fixture.write_text(f"#!/bin/sh\nprintf '%s\\n' {FAILED_COMMAND_MARKER}\nexit 7\n")
+    failure_fixture.chmod(0o700)
 
 
 def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proactivity=False, layout_keyboard=None):
@@ -160,6 +165,30 @@ def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proact
     if layout_keyboard:
         result.update(exercise_card_layout_keyboard(driver, fixtures, resize_window, layout_keyboard))
     return result
+
+
+def exercise_failed_command_review(driver, fixtures):
+    wait_for = fixtures["wait_for"]
+    driver.type("#eva-message", "\ue00c")
+    wait_for(lambda: driver.execute("return document.querySelector('#eva-card').hidden"),
+             "Escape did not return to the terminal")
+    driver.type("#ime-input", "evafail\ue007")
+    driver.click("#eva-open")
+    wait_for(lambda: driver.execute("""
+        const button = document.querySelector('#eva-review-failed-command');
+        return !button.hidden && !button.disabled;
+    """), "the completed PTY failure did not update the open card")
+    click_card_control(driver, "#eva-review-failed-command")
+    wait_for(lambda: driver.execute("""
+        return !document.querySelector('#eva-selection').hidden &&
+            document.querySelector('#eva-selection-text').textContent.trim() === arguments[0] &&
+            document.querySelector('#eva-selection-title').textContent === 'Failed command output excerpt';
+    """, [FAILED_COMMAND_MARKER]), "the current failure output was not presented for review")
+    assert driver.execute("return document.querySelector('#eva-replies').childElementCount") == 0, \
+        "reviewing a failure must not send a message"
+    click_card_control(driver, "#eva-discard-selection")
+    wait_for(lambda: driver.execute("return document.querySelector('#eva-selection').hidden"),
+             "discarding the failure excerpt left it approved")
 
 
 def exercise_card_layout_keyboard(driver, fixtures, resize_window, keyboard):
@@ -788,10 +817,12 @@ def measure_idle(pid, seconds, started_path, binary, executable_sha):
             "load_before": load_before, "load_after": os.getloadavg()}
 
 
-def prepare_input_witness(launch, root, probe, samples):
+def prepare_input_witness(launch, root, probe, samples, stage_timing=False):
     directory = root / "input-witness"
     directory.mkdir(mode=0o700)
     command = [sys.executable, str(probe), "witness", str(directory), "--samples", str(samples)]
+    if stage_timing:
+        command.append("--stage-timing")
     executable = launch / "evapixel"
     executable.write_text(f"#!/bin/sh\nexec {shlex.join(command)}\n")
     executable.chmod(0o700)
@@ -822,7 +853,7 @@ def prepare_performance_wm(jwm, root, env):
 
 
 def exercise_input_latency(driver, fixtures, command, jwm_command, spawn, profile, root,
-                           witness, probe, samples, executable_sha, enabled):
+                           witness, probe, samples, executable_sha, enabled, stage_timing=False):
     wait_for = fixtures["wait_for"]
     jwm_command("toggle_floating")
     driver.command("POST", "/window/rect", {"width": 1540, "height": 1180})
@@ -853,15 +884,22 @@ def exercise_input_latency(driver, fixtures, command, jwm_command, spawn, profil
     wait_for((witness / "pixel-ready").is_file, "the real PTY did not acknowledge the witness geometry")
     window = command("xdotool", "getactivewindow")
     pid = command("xdotool", "getwindowpid", window)
+    if stage_timing:
+        fields = dict(line.split("=", 1) for line in command("xdotool", "getwindowgeometry", "--shell", window).splitlines()
+                      if "=" in line)
+        geometry["native_window_dimensions"] = [int(fields["WIDTH"]), int(fields["HEIGHT"])]
     output = root / "key-to-pixel.json"
+    stages = ["--stage-timing"] if stage_timing else []
     observer = spawn("input-observer", sys.executable, str(probe), "measure", witness,
                      "--samples", str(samples), "--window-id", window, "--host-pid", pid,
-                     "--binary-sha256", executable_sha, "--output", output)
+                     "--binary-sha256", executable_sha, "--output", output, *stages)
     if observer.wait(timeout=30 + samples * 2) != 0:
         error = json.loads(output.read_text()).get("error") if output.is_file() else (root / "input-observer.log").read_text()
         raise RuntimeError(f"the X11 key-to-pixel observer failed: {error}")
     receipt = json.loads(output.read_text())
     assert receipt["actual_grid"] == [120, 40] and len(receipt["elapsed_ns"]) == samples
+    if stage_timing and len(receipt.get("stage_timing", [])) != samples:
+        raise RuntimeError("the X11 observer did not bind every PTY dispatch to its visible pixel")
     return {"result": "passed", "eva_enabled": enabled, "geometry": geometry, "probe": receipt}
 
 
@@ -886,13 +924,14 @@ def stop_private_workspace(root, binary):
                 os.close(fd)
 
 
-def run(args):
+def run(args, *, pixel_timing=None):
     fixtures = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
     companion = runpy.run_path(str(Path(__file__).with_name("test-wayland-ime.py")))["exercise_companion"]
     wait_for = fixtures["wait_for"]
     external_badge = getattr(args, "work_card_external_badge", False)
     compact_body = getattr(args, "compact_body", False)
     compact_peer = getattr(args, "compact_peer_forge", None)
+    native_animation = getattr(args, "native_animation", False)
     env = {name: os.environ[name] for name in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "PATH")}
     binary, daemon, jwm, jsh = (path.resolve(strict=True) for path in (args.binary, args.daemon, args.jwm, args.jsh))
     root = args.output.resolve()
@@ -904,7 +943,7 @@ def run(args):
         prepare_work_card_fixture(launch)
     if args.key_to_pixel:
         probe = args.key_to_pixel.resolve(strict=True)
-        witness = prepare_input_witness(launch, root, probe, args.input_samples)
+        witness = prepare_input_witness(launch, root, probe, args.input_samples, args.input_stage_timing)
     profile = root / "profile"
     profile.mkdir(mode=0o700)
     env.update(PATH=f"{launch}:{env['PATH']}", GDK_BACKEND="x11", LC_ALL="C.UTF-8", NO_AT_BRIDGE="0",
@@ -913,6 +952,8 @@ def run(args):
                GSETTINGS_BACKEND="memory", GSK_RENDERER="cairo", JWM_COMPOSITOR="1", JWM_COMPOSITOR_API="glx",
                JWM_X11_FRAME_SYNC="0" if args.without_frame_feedback else "1",
                EVA_COMPANION_MODE="off" if args.without_eva else "shared")
+    if native_animation:
+        env["EVA_COMPANION_NATIVE_TRACE"] = "1"
     if args.work_card_handoff or args.work_card_handoff_verify or args.work_card_project or args.work_card_code:
         config = profile / "provider.json"
         config.write_text(json.dumps({
@@ -936,7 +977,8 @@ def run(args):
         (config / "config.toml").write_text('shell = "/bin/sh"\njsh_update_check = "never"\neva_companion_enabled = true\n')
 
     with contextlib.ExitStack() as cleanup:
-        runtime = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="aether-x11-eva-", dir="/tmp")))
+        runtime_parent = pixel_timing.runtime_parent if pixel_timing else "/tmp"
+        runtime = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="aether-x11-eva-", dir=runtime_parent)))
         cleanup.callback(stop_private_workspace, root, binary)
         eva_socket = runtime / "eva.sock"
         env.update(XDG_RUNTIME_DIR=str(runtime), EVA_COMPANION_SOCKET=str(eva_socket))
@@ -959,7 +1001,9 @@ def run(args):
 
         if args.work_card_handoff_verify:
             verification = runpy.run_path(str(Path(__file__).with_name("eva-handoff-verification.py")))
-            native_fixture = verification["prepare"](root, env, launch, binary, fixtures, cleanup, spawn)
+            workspace_host = getattr(args, "workspace_host", None) or binary
+            workspace_host = workspace_host.resolve(strict=True)
+            native_fixture = verification["prepare"](root, env, launch, workspace_host, fixtures, cleanup, spawn)
         if external_badge:
             state = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="aether-attention-")))
             env["JTERM_WORKSPACE_STATE_DIR"] = str(state)
@@ -967,9 +1011,15 @@ def run(args):
             spawn("external-workspace", binary, "--jterm-session-host")
             wait_for(endpoint.is_socket, "the private Workspace host did not listen")
 
-        spawn("eva", daemon, profile)
+        if pixel_timing:
+            pixel_timing.prepare(root, env, runtime, profile, spawn, wait_for)
+        eva_process = spawn("eva", daemon, profile)
+        if pixel_timing:
+            pixel_timing.provider_started(eva_process, env)
         wait_for(eva_socket.is_socket, "the private Eva daemon did not listen")
-        spawn("jwm", jwm, "--backend", "x11rb")
+        wm_process = spawn("jwm", jwm, "--backend", "x11rb")
+        if pixel_timing:
+            pixel_timing.window_manager_started(wm_process)
         ipc = runtime / "jwm-ipc.sock"
         wait_for(ipc.is_socket, "the private JWM did not listen")
         if not args.without_frame_feedback:
@@ -1100,9 +1150,12 @@ def run(args):
             return token
 
         binary_sha = hashlib.sha256(binary.read_bytes()).hexdigest()
-        if args.key_to_pixel:
+        if pixel_timing:
+            result = pixel_timing.measure(driver, fixtures, command, jwm_command, profile)
+        elif args.key_to_pixel:
             result = exercise_input_latency(driver, fixtures, command, jwm_command, spawn, profile, root,
-                                            witness, probe, args.input_samples, binary_sha, not args.without_eva)
+                                            witness, probe, args.input_samples, binary_sha, not args.without_eva,
+                                            args.input_stage_timing)
         elif args.idle_sample:
             driver.click("#open-integrated")
             wait_for(lambda: driver.execute(fixtures["READ"])["writable"], "the integrated shell did not activate")
@@ -1116,11 +1169,36 @@ def run(args):
             time.sleep(5)
             result = {"result": "passed", "eva_enabled": not args.without_eva,
                       **measure_idle(process, args.idle_sample, root / "idle-started.json", binary, binary_sha)}
+        elif native_animation:
+            animation = runpy.run_path(str(Path(__file__).with_name("eva-native-animation.py")))
+            result = animation["measure"](driver, fixtures, command, jwm_command, root, eva_socket,
+                                          binary, args.companion_tests, args.animation_dwell)
         elif args.work_card_handoff_verify:
             record = exercise_work_card_handoff(driver, fixtures, profile, native_fixture[0], command,
                                                 recipe=native_fixture[3])
+            def gui_pid():
+                return int(command("xdotool", "getwindowpid", command("xdotool", "getactivewindow")))
+
+            def restart_gui():
+                previous = gui_pid()
+                assert Path(f"/proc/{previous}/exe").resolve(strict=True) == binary
+                descriptor = os.pidfd_open(previous)
+                try:
+                    retired = select.poll()
+                    retired.register(descriptor, select.POLLIN)
+                    driver.close()
+                    assert retired.poll(10000), "Closing WebDriver did not retire the old native process"
+                finally:
+                    os.close(descriptor)
+                driver.open(binary)
+                current = gui_pid()
+                assert current != previous and Path(f"/proc/{current}/exe").resolve(strict=True) == binary
+                return {"previous_gui_pid": previous, "restarted_gui_pid": current}
+
+            restart = restart_gui if getattr(args, "restart_before_launch", False) else None
             result = {"result": "passed", "provider": "fixture", **verification["exercise"](
-                driver, wait_for, root, profile, record, native_fixture)}
+                driver, wait_for, root, profile, record, native_fixture, restart_gui=restart),
+                "workspace_sha256": hashlib.sha256(workspace_host.read_bytes()).hexdigest()}
         elif args.work_card_handoff or args.work_card_project:
             result = exercise_work_card_handoff(driver, fixtures, profile, root / "repository", command,
                                                 project=args.work_card_project)
@@ -1145,6 +1223,9 @@ def run(args):
             result = exercise_work_card(driver, fixtures, resize_window, keyboard if args.gtk_ime else None,
                                         proactivity=args.proactivity,
                                         layout_keyboard=keyboard if args.work_card_layout else None)
+            if getattr(args, "work_card_failed_command", False):
+                exercise_failed_command_review(driver, fixtures)
+                result["failed_command_review_without_send"] = True
         elif args.without_frame_feedback:
             assert "_NET_WM_FRAME_TIMINGS" not in command("xprop", "-root", "_NET_SUPPORTED")
             driver.click("#open-integrated")
@@ -1180,6 +1261,10 @@ def run(args):
             result.update(software_renderer="llvmpipe", compositor_api="glx", private_desktop_bar=False)
         (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result), flush=True)
+        if native_animation:
+            animation["write_case_reports"](root, result)
+            if result["result"] != "passed":
+                raise RuntimeError("Static or Hidden submitted additional native animation frames")
 
 
 if __name__ == "__main__":
@@ -1194,6 +1279,10 @@ if __name__ == "__main__":
     variant.add_argument("--work-card-handoff", action="store_true")
     variant.add_argument("--work-card-handoff-verify", action="store_true",
                          help="explicitly launch, verify and accept the same Eva task using local fixtures")
+    parser.add_argument("--restart-before-launch", action="store_true",
+                        help="reopen the saved task in a fresh GUI before authorizing launch")
+    parser.add_argument("--workspace-host", type=Path,
+                        help="use a separately built exact Workspace host binary")
     variant.add_argument("--work-card-project", action="store_true")
     variant.add_argument("--work-card-pending-badge", action="store_true")
     variant.add_argument("--work-card-external-badge", action="store_true",
@@ -1205,19 +1294,36 @@ if __name__ == "__main__":
                         help="also hand off the narrow Aether body to Forge and return it after widening")
     variant.add_argument("--idle-sample", type=int, metavar="SECONDS")
     variant.add_argument("--key-to-pixel", type=Path, metavar="PROBE", help="use the shared 120 × 40 X11 input witness")
+    variant.add_argument("--native-animation", action="store_true",
+                         help="measure native animation submissions in Static and Hidden")
+    parser.add_argument("--animation-dwell", type=float, default=2, metavar="SECONDS")
+    parser.add_argument("--companion-tests", type=Path,
+                        default=Path(__file__).resolve().parents[2] / "jcompanion/tests")
     parser.add_argument("--input-samples", type=int, default=100)
+    parser.add_argument("--input-stage-timing", action="store_true",
+                        help="also time terminal dispatch, PTY output, and visible pixels")
     parser.add_argument("--without-eva", action="store_true", help="disable Eva for the paired performance sample")
     parser.add_argument("--gdk-scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--gtk-ime", action="store_true", help="exercise the composer with GTK's native Unicode input method")
     parser.add_argument("--proactivity", action="store_true", help="verify suggestion pauses preserve the requested local task receipt")
     parser.add_argument("--work-card-layout", action="store_true", help="verify native measured docking, keyboard, and scroll retention")
+    parser.add_argument("--work-card-failed-command", action="store_true",
+                        help="with --work-card, verify a failed PTY command is reviewed without sending it")
     args = parser.parse_args()
+    if (args.restart_before_launch or args.workspace_host) and not args.work_card_handoff_verify:
+        parser.error("--restart-before-launch and --workspace-host require --work-card-handoff-verify")
     if args.without_eva and args.idle_sample is None and not args.key_to_pixel:
         parser.error("--without-eva requires --idle-sample or --key-to-pixel")
+    if args.input_stage_timing and not args.key_to_pixel:
+        parser.error("--input-stage-timing requires --key-to-pixel")
     if args.compact_peer_forge and not args.compact_body:
         parser.error("--compact-peer-forge requires --compact-body")
     if not 1 <= args.input_samples <= 10000:
         parser.error("--input-samples must be between 1 and 10000")
+    if args.native_animation and (args.gdk_scale != 1 or not 1 <= args.animation_dwell <= 5):
+        parser.error("native animation needs scale 1 and a dwell of 1 to 5 seconds")
+    if args.native_animation and os.environ.get("XDG_SESSION_ID") != "aether-x11-qa":
+        parser.error("launch the native animation probe with XDG_SESSION_ID=aether-x11-qa")
     if args.idle_sample is not None and not 1 <= args.idle_sample <= 900:
         parser.error("--idle-sample must be between 1 and 900 seconds")
     if args.gtk_ime and not args.work_card:

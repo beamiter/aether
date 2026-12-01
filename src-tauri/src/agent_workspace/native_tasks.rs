@@ -464,26 +464,23 @@ impl Tasks {
                 ))
                 .map_err(|e| e.to_string())?;
             let mut manager = TaskManager::new();
-            let id = manager
-                .create_with_brief(
-                    NewTask {
-                        title: description.title.clone(),
-                        provider,
-                        repo_root: created.repository,
-                        worktree_path: created.path,
-                        branch: created.branch,
-                        base_commit: created.head,
-                        source_context: None,
-                    },
-                    brief,
-                )
-                .map_err(|e| e.to_string())?;
+            let new_task = NewTask {
+                title: description.title.clone(),
+                provider,
+                repo_root: created.repository,
+                worktree_path: created.path,
+                branch: created.branch,
+                base_commit: created.head,
+                source_context: None,
+            };
             #[cfg(feature = "eva-handoff-recovery")]
-            if let Some(binding) = description.eva_binding.clone() {
-                manager
-                    .bind_eva_handoff(id, binding)
-                    .map_err(|error| error.to_string())?;
-            }
+            let id = match description.eva_binding.clone() {
+                Some(binding) => manager.create_from_eva(new_task, brief, binding),
+                None => manager.create_with_brief(new_task, brief),
+            };
+            #[cfg(not(feature = "eva-handoff-recovery"))]
+            let id = manager.create_with_brief(new_task, brief);
+            let id = id.map_err(|error| error.to_string())?;
             let task = manager
                 .get(id)
                 .ok_or("Prepared task was unavailable")?
@@ -511,13 +508,18 @@ impl Tasks {
             .clone();
         let expected = task_id(&launch.namespace, &launch.task.id.to_string())?;
         if mode == Admission::Draft {
+            let source_profile = if launch.task.provider == AgentProvider::Codex {
+                launch.context.codex_home
+            } else {
+                launch.context.claude_home
+            };
             #[cfg(feature = "eva-handoff-recovery")]
             let original_binding = launch.task.eva_handoff.clone();
             let (snapshot, control) = native(self.request(Command::SaveNativeDraft {
                 draft: Box::new(NativeDraft {
                     namespace: launch.namespace,
                     task: launch.task,
-                    source_profile: launch.context.codex_home,
+                    source_profile,
                 }),
             })?)?;
             if snapshot.id != expected || control.is_some() {

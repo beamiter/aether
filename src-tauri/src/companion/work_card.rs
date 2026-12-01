@@ -5,11 +5,12 @@ use crate::{
     agent_workspace::eva_projects::VerifiedProject, require_terminal_window, LocalSessions,
 };
 use companion_host::{
+    conversation_switch::ProjectConversationSwitch,
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueStatus},
-    AgentHandoff, ContextRef, ConversationAction, MemoryChange, MemoryEntry, MemoryReview,
-    MemoryScope, ProactivityAction, ProactivityView, Reply, Request, SelectionEvidence, SharedHost,
-    TaskStatus,
+    AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange, MemoryManagementEntry,
+    MemoryReview, MemoryScope, Presence, ProactivityAction, ProactivityView, Reply, Request,
+    SelectionEvidence, SharedHost, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,7 +21,11 @@ use std::{
 use tauri::{Manager, WebviewWindow};
 use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
 
+#[path = "work_card_conversation.rs"]
+mod conversation;
+
 const MAX_LINES: usize = 8;
+const MAX_SELECTION_BYTES: usize = 4096;
 const SELECTION_WINDOW: Duration = Duration::from_secs(60);
 const MEMORY_SOURCE_WINDOW: Duration = Duration::from_secs(30 * 60);
 const MEMORY_REVIEW_WAIT: Duration = Duration::from_secs(5);
@@ -57,14 +62,25 @@ impl Scope {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Snapshot {},
+    LocatePreviousOwner {},
+    Presence {
+        mode: PresenceMode,
+    },
     ReviewSelection {
         selection: Selection,
     },
+    ReviewFailedCommand {},
     DiscardSelection {},
+    EditAndResend {
+        id: String,
+        scope: EditScope,
+    },
     Send {
         text: String,
         share: Option<Share>,
         role: Option<ModelRole>,
+        #[serde(default)]
+        edit_scope: Option<EditScope>,
     },
     Cancel {},
     Displayed {
@@ -72,6 +88,15 @@ pub enum Action {
     },
     Conversation {
         action: ConversationAction,
+    },
+    ContinueOriginalConversation {
+        scope_revision: u64,
+    },
+    StartProjectConversation {
+        scope_revision: u64,
+    },
+    OriginalConversationUnavailable {
+        scope_revision: u64,
     },
     Transfer {
         action: TransferAction,
@@ -130,6 +155,13 @@ pub enum Action {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceMode {
+    FollowMe,
+    StayHere,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransferAction {
     Export {},
@@ -152,8 +184,20 @@ pub enum Share {
     Conversation,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditScope {
+    scope_revision: u64,
+    conversation_id: String,
+}
+
+enum SelectionOrigin {
+    Terminal(Selection),
+    FailedCommand { sequence: u64 },
+}
+
 struct SelectionReview {
-    request: Selection,
+    origin: SelectionOrigin,
     started: Instant,
     source: String,
     text: String,
@@ -168,6 +212,7 @@ struct Line {
     reply_parts: Vec<DisplayPart>,
     status: &'static str,
     pending: bool,
+    editable_failure: bool,
     #[serde(skip)]
     displayed: bool,
 }
@@ -189,6 +234,7 @@ struct Item {
 struct SelectionView {
     text: String,
     bytes: usize,
+    source: &'static str,
 }
 
 #[derive(Serialize)]
@@ -203,9 +249,7 @@ struct MemoryView {
     id: i64,
     key: String,
     value: String,
-    source: String,
-    created_at: u64,
-    expires_at: Option<u64>,
+    details: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -224,16 +268,27 @@ pub struct View {
     available: bool,
     connected: bool,
     status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_wait: Option<OwnerWaitView>,
     pane: Option<String>,
     scope_revision: Option<u64>,
     lines: Vec<Line>,
     selection: Option<SelectionView>,
     selection_pending: bool,
+    failed_command_available: bool,
     conversation_controls: bool,
+    conversation_reset_available: bool,
+    conversation_reset_pending: bool,
     conversation_id: Option<String>,
+    project_conversation_choice: bool,
+    project_conversation_pending: bool,
+    project_conversation_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_conversation_target: Option<ConversationPane>,
     history_paused: bool,
     selection_granted: bool,
     history_sources: usize,
+    history_turns: Vec<HistorySource>,
     transfer_available: bool,
     transfer_status: &'static str,
     transfer_code: Option<String>,
@@ -260,6 +315,20 @@ pub struct View {
     handoff: Option<HandoffView>,
 }
 
+#[derive(Serialize)]
+struct OwnerWaitView {
+    status: &'static str,
+    locator_available: bool,
+    can_locate: bool,
+    location: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ConversationPane {
+    session: String,
+    epoch: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Card {
     generation: (u64, u64),
@@ -269,13 +338,16 @@ pub(super) struct Card {
     projects: BTreeMap<String, PaneProject>,
     lines: VecDeque<Line>,
     selection: Option<SelectionReview>,
-    conversation_id: Option<String>,
+    conversation: conversation::Conversation,
+    project_conversation: ProjectConversationSwitch,
+    project_return_revision: Option<u64>,
     history_paused: bool,
     selection_granted: bool,
     history_sources: usize,
+    history_turns: Vec<HistorySource>,
     transfer: ConversationTransferView,
     memory_scope: Option<MemoryScope>,
-    memory_entries: Vec<MemoryEntry>,
+    memory_entries: Vec<MemoryManagementEntry>,
     memory_next: Option<i64>,
     memory_review: Option<MemoryReview>,
     memory_change: Option<MemoryChange>,
@@ -314,15 +386,18 @@ impl Card {
                     .as_ref()
                     .and_then(|change| change.deadline),
             )
+            .chain(self.conversation.deadline())
+            .chain(self.project_conversation.return_deadline())
             .min()
     }
 
-    pub(super) fn update(&mut self, host: &mut SharedHost, shell: Option<&ShellView>) {
+    pub(super) fn update(&mut self, host: &mut SharedHost, shell: Option<&ShellView>) -> bool {
         let generation = (
             host.gate.admission_generation(),
             host.work_card_withdrawal_generation(),
         );
-        if self.generation != generation {
+        let admission_changed = self.generation != generation;
+        if admission_changed {
             self.generation = generation;
             self.context = None;
             self.task = None;
@@ -330,44 +405,23 @@ impl Card {
             self.memory_sources_pending = None;
             host.inspect_provider();
         }
-        if !host.gate.admits_work_card() {
-            return;
+        if admission_changed || !host.gate.conversation_supported() {
+            self.project_conversation.clear();
+            self.project_return_revision = None;
         }
+        if !host.gate.admits_work_card() {
+            return admission_changed;
+        }
+        let now = Instant::now();
+        let expired = self.work_card_deadline().is_some_and(|deadline| deadline <= now);
+        self.project_conversation.expire(now);
         let pane = shell.map_or("companion-card", |shell| shell.session.as_str());
         let same_pane = self
             .context
             .as_ref()
             .is_some_and(|known| known.pane_id == pane);
-        let task = shell.and_then(|shell| {
-            let latest = shell.completed.unwrap_or(0);
-            if shell.running {
-                Some((pane.to_owned(), latest.checked_add(1)?, TaskStatus::Running))
-            } else {
-                let status = match (shell.exit, &self.task) {
-                    (Some(0), _) => TaskStatus::Succeeded,
-                    (Some(_), _) => TaskStatus::Failed,
-                    (None, Some((known_pane, seq, TaskStatus::Running)))
-                        if known_pane == pane && *seq > latest =>
-                    {
-                        return Some((pane.to_owned(), *seq, TaskStatus::Unknown));
-                    }
-                    _ => TaskStatus::Unknown,
-                };
-                (latest > 0).then(|| (pane.to_owned(), latest, status))
-            }
-        });
-        let binding = self.projects.get(pane);
-        let project_id = binding
-            .and_then(|binding| binding.project.as_ref())
-            .map(|project| project.id.clone());
-        let task_id = task
-            .as_ref()
-            .filter(|(_, sequence, _)| {
-                binding.is_none_or(|binding| sequence > &binding.commands_before_switch)
-            })
-            .map(|(_, sequence, _)| {
-                companion_host::host_scoped_task_id(host.gate.host_id(), pane, *sequence)
-            });
+        let task = shell.and_then(|shell| self.observed_task(shell));
+        let (project_id, task_id) = self.scope_ids(host.gate.host_id(), pane, task.as_ref());
         let changed = self.context.as_ref().is_none_or(|known| {
             known.pane_id != pane || known.task_id != task_id || known.project_id != project_id
         });
@@ -386,6 +440,10 @@ impl Card {
             });
             // Memory retrieval is separate from inspecting stored entries.
             if host.gate.conversation_supported() {
+                // A tab switching readers may have no acknowledged frame yet.
+                // The placeholder is never an eligible conversation origin.
+                self.project_conversation
+                    .observe_context(shell.map(|_| &context));
                 host.send(Request::ConversationControl {
                     context: context.clone(),
                     action: ConversationAction::Inspect,
@@ -419,6 +477,60 @@ impl Card {
             self.task = task;
         }
         self.drain(host);
+        if self.project_conversation.return_deadline().is_none() {
+            self.project_return_revision = None;
+        }
+        if self.conversation.inspect_if_due(Instant::now()) {
+            if let Some(context) = self.context.clone() {
+                host.send(Request::ConversationControl {
+                    context,
+                    action: ConversationAction::Inspect,
+                });
+            }
+        }
+        admission_changed || changed || expired
+    }
+
+    fn observed_task(&self, shell: &ShellView) -> Option<(String, u64, TaskStatus)> {
+        let pane = &shell.session;
+        let latest = shell.completed.unwrap_or(0);
+        if shell.running {
+            return Some((pane.clone(), latest.checked_add(1)?, TaskStatus::Running));
+        }
+        let status = match (shell.exit, &self.task) {
+            (Some(0), _) => TaskStatus::Succeeded,
+            (Some(_), _) => TaskStatus::Failed,
+            (None, Some((known_pane, seq, TaskStatus::Running)))
+                if known_pane == pane && *seq > latest =>
+            {
+                return Some((pane.clone(), *seq, TaskStatus::Unknown));
+            }
+            _ => TaskStatus::Unknown,
+        };
+        (latest > 0).then(|| (pane.clone(), latest, status))
+    }
+
+    fn scope_ids(
+        &self,
+        host: &str,
+        pane: &str,
+        task: Option<&(String, u64, TaskStatus)>,
+    ) -> (Option<String>, Option<String>) {
+        let binding = self.projects.get(pane);
+        let project_id = binding
+            .and_then(|binding| binding.project.as_ref())
+            .map(|project| project.id.clone());
+        let task_id = task
+            .filter(|(_, sequence, _)| {
+                binding.is_none_or(|binding| sequence > &binding.commands_before_switch)
+            })
+            .map(|(_, sequence, _)| companion_host::host_scoped_task_id(host, pane, *sequence));
+        (project_id, task_id)
+    }
+
+    fn clear_history_sources(&mut self) {
+        self.history_sources = 0;
+        self.history_turns.clear();
     }
 
     fn clear_context(&mut self, host: &mut SharedHost) {
@@ -432,10 +544,10 @@ impl Card {
         self.handoff_opened = false;
         self.lines.clear();
         self.selection = None;
-        self.conversation_id = None;
+        self.conversation = conversation::Conversation::default();
         self.history_paused = false;
         self.selection_granted = false;
-        self.history_sources = 0;
+        self.clear_history_sources();
         self.transfer.clear();
         host.history.clear();
         self.memory_scope = None;
@@ -555,6 +667,7 @@ impl Card {
                     .iter_mut()
                     .find(|line| line.id == turn_id && line.pending)
                 {
+                    line.editable_failure = reply.is_none() && work_card::editable_dialogue_failure(&status);
                     let status = DialogueStatus::from_wire(&status);
                     line.status = status.text;
                     line.pending = status.pending();
@@ -584,26 +697,36 @@ impl Card {
             selection_expires_in_ms,
             turn_id,
             used_turn_ids,
+            used_turns,
         }) = host.take_conversation()
         {
             if self.context.as_ref() == Some(&context) {
-                if self
-                    .conversation_id
-                    .as_ref()
-                    .is_some_and(|known| known != &conversation_id)
-                {
+                let adoption = self
+                    .conversation
+                    .observe(conversation_id, turn_id.is_some());
+                if adoption == conversation::Status::Replaced {
                     self.lines.clear();
+                    self.clear_history_sources();
                     self.clear_conversation_memory_sources(host);
                 }
-                self.conversation_id = Some(conversation_id);
-                self.history_paused = paused;
-                self.selection_granted = selection_expires_in_ms.is_some_and(|ms| ms > 0);
-                if turn_id
-                    .as_ref()
-                    .zip(self.lines.back())
-                    .is_some_and(|(id, line)| id == &line.id)
-                {
-                    self.history_sources = used_turn_ids.len();
+                if adoption != conversation::Status::Ignored {
+                    if let Some(id) = self.conversation.id() {
+                        self.project_conversation.acknowledge(&context, id);
+                    }
+                    self.history_paused = paused;
+                    self.selection_granted = selection_expires_in_ms.is_some_and(|ms| ms > 0);
+                    if turn_id.is_none() {
+                        self.clear_history_sources();
+                    } else if turn_id
+                        .as_ref()
+                        .zip(self.lines.back())
+                        .is_some_and(|(id, line)| {
+                            id == &line.id && (line.pending || line.reply.is_some())
+                        })
+                    {
+                        self.history_sources = used_turn_ids.len();
+                        self.history_turns = used_turns;
+                    }
                 }
             }
         }
@@ -612,26 +735,24 @@ impl Card {
                 self.lines.clear();
                 self.selection = None;
                 self.selection_granted = false;
-                self.history_sources = 0;
+                self.clear_history_sources();
                 host.history.clear();
                 self.clear_conversation_memory_sources(host);
             }
         }
         while let Some(reply) = host.take_memory() {
             match reply {
-                Reply::MemoryList {
-                    context,
-                    scope,
-                    entries,
-                    next_before_id,
-                    paused,
-                } if self.context.as_ref() == Some(&context)
-                    && self.memory_scope.as_ref() == Some(&scope) =>
-                {
-                    self.memory_entries = entries;
-                    self.memory_next = next_before_id;
-                    self.memory_paused = paused;
-                    self.memory_status = "Stored memories loaded.".into();
+                page @ (Reply::MemoryList { .. } | Reply::MemoryListWithMetadata { .. }) => {
+                    if let Some(page) = work_card::memory_management_page(page) {
+                        if self.context.as_ref() == Some(&page.context)
+                            && self.memory_scope.as_ref() == Some(&page.scope)
+                        {
+                            self.memory_entries = page.entries;
+                            self.memory_next = page.next_before_id;
+                            self.memory_paused = page.paused;
+                            self.memory_status = "Stored memories loaded.".into();
+                        }
+                    }
                 }
                 Reply::MemoryReview { context, review }
                     if self.context.as_ref() == Some(&context)
@@ -691,33 +812,62 @@ impl Card {
     }
 
     fn view(&self, host: &SharedHost) -> View {
-        let connected = host.gate.admits_work_card();
-        let selection = self
-            .selection
-            .as_ref()
-            .and_then(|s| s.received.as_ref())
-            .map(|e| SelectionView {
-                text: e.text.clone(),
-                bytes: e.text.len(),
-            });
+        if !host.gate.admits_work_card() {
+            return View {
+                available: true,
+                status: host.gate.status().into(),
+                ..View::default()
+            };
+        }
+        let owner_wait = host.owner_diagnostics().map(|owner| OwnerWaitView {
+            status: owner.status(),
+            locator_available: owner.locator_available(),
+            can_locate: owner.can_locate(),
+            location: owner.location_text(),
+        });
+        let selection = self.selection.as_ref().and_then(|review| {
+            review.received.as_ref().map(|evidence| SelectionView {
+                text: evidence.text.clone(),
+                bytes: evidence.text.len(),
+                source: match review.origin {
+                    SelectionOrigin::Terminal(_) => "Selected terminal text",
+                    SelectionOrigin::FailedCommand { .. } => "Failed command output excerpt",
+                },
+            })
+        });
+        let resetting = self.conversation.reset_pending();
         View {
             available: true,
-            connected,
-            status: if connected {
-                DialogueStatus::READY.text.into()
-            } else {
-                host.gate.status().into()
-            },
+            connected: true,
+            owner_wait,
+            status: self
+                .conversation
+                .reset_status()
+                .unwrap_or(DialogueStatus::READY.text)
+                .into(),
             pane: self.context.as_ref().map(|context| context.pane_id.clone()),
             scope_revision: self.context.as_ref().map(|context| context.revision),
             lines: self.lines.iter().cloned().collect(),
             selection_pending: self.selection.is_some() && selection.is_none(),
             selection,
+            failed_command_available: self.failed_command_sequence().is_some(),
             conversation_controls: host.gate.conversation_supported(),
-            conversation_id: self.conversation_id.clone(),
+            conversation_reset_available: host.gate.conversation_supported()
+                && self.conversation.can_reset(),
+            conversation_reset_pending: resetting,
+            conversation_id: self.conversation.id().map(str::to_owned),
+            project_conversation_choice: host.gate.conversation_supported()
+                && self
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| self.project_conversation.previous(context).is_some()),
+            project_conversation_pending: self.project_conversation.return_deadline().is_some(),
+            project_conversation_status: self.project_conversation.status(),
+            project_conversation_target: None,
             history_paused: self.history_paused,
             selection_granted: self.selection_granted,
             history_sources: self.history_sources,
+            history_turns: self.history_turns.clone(),
             transfer_available: host.gate.conversation_transfer_supported(),
             transfer_status: self.transfer.status(),
             transfer_code: self.transfer.code().map(str::to_owned),
@@ -769,11 +919,10 @@ impl Card {
                 .and_then(|context| self.projects.get(&context.pane_id))
                 .and_then(|binding| binding.project.as_ref())
                 .map(|project| project.title.clone()),
-            can_choose_project: connected
-                && self
-                    .context
-                    .as_ref()
-                    .is_some_and(|context| context.pane_id != "companion-card"),
+            can_choose_project: self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.pane_id != "companion-card"),
             watching_available: host.gate.proposals_supported()
                 && self
                     .context
@@ -808,13 +957,11 @@ impl Card {
             memory_entries: self
                 .memory_entries
                 .iter()
-                .map(|entry| MemoryView {
-                    id: entry.id,
-                    key: entry.key.clone(),
-                    value: entry.value.clone(),
-                    source: entry.source_event_id.clone(),
-                    created_at: entry.created_at,
-                    expires_at: entry.expires_at,
+                .map(|row| MemoryView {
+                    id: row.entry.id,
+                    key: row.entry.key.clone(),
+                    value: row.entry.value.clone(),
+                    details: work_card::memory_detail_lines(row),
                 })
                 .collect(),
             memory_status: self.memory_status.clone(),
@@ -834,6 +981,7 @@ impl Card {
                     MemoryChange::Delete { id, .. } => self
                         .memory_entries
                         .iter()
+                        .map(|row| &row.entry)
                         .find(|entry| entry.id == *id)
                         .map_or_else(
                             || "Delete the selected memory?".into(),
@@ -853,6 +1001,69 @@ impl Card {
         }
     }
 
+    fn failed_command_sequence(&self) -> Option<u64> {
+        let context = self
+            .context
+            .as_ref()
+            .filter(|context| context.task_id.is_some())?;
+        let (pane, sequence, status) = self.task.as_ref()?;
+        (pane == &context.pane_id && *status == TaskStatus::Failed).then_some(*sequence)
+    }
+
+    fn matches_edit_scope(&self, scope: &EditScope) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|origin| origin.revision == scope.scope_revision)
+            && self.conversation.id() == Some(scope.conversation_id.as_str())
+    }
+
+    fn can_edit_failure(&self, id: &str, scope: &EditScope) -> bool {
+        self.matches_edit_scope(scope)
+            && !self.conversation.reset_pending()
+            && self.selection.is_none()
+            && !self.lines.back().is_some_and(|line| line.pending)
+            && self
+                .lines
+                .iter()
+                .any(|line| line.id == id && line.editable_failure)
+    }
+
+    fn continue_original(
+        &mut self,
+        host: &SharedHost,
+        sessions: &LocalSessions,
+        context: &ContextRef,
+        scope_revision: u64,
+    ) -> Result<View, String> {
+        let origin = (context.revision == scope_revision)
+            .then(|| self.project_conversation.begin_return(context))
+            .flatten()
+            .ok_or("The Eva project conversation choice has changed.")?;
+        let target = sessions
+            .retained_companion_shell(&origin.pane_id)
+            .and_then(|(epoch, shell)| {
+                let task = self.observed_task(&shell);
+                let (project, task) =
+                    self.scope_ids(host.gate.host_id(), &shell.session, task.as_ref());
+                (origin.host_id == host.gate.host_id()
+                    && origin.project_id == project
+                    && origin.task_id == task)
+                    .then_some(ConversationPane {
+                        session: shell.session,
+                        epoch,
+                    })
+            });
+        if target.is_some() {
+            self.project_return_revision = Some(scope_revision);
+        } else {
+            self.project_conversation.unavailable();
+        }
+        Ok(View {
+            project_conversation_target: target,
+            ..self.view(host)
+        })
+    }
+
     fn execute(
         &mut self,
         host: &mut SharedHost,
@@ -867,11 +1078,71 @@ impl Card {
         if !host.gate.admits_work_card() {
             return Err("Eva is not connected.".into());
         }
+        if self.conversation.reset_pending()
+            && matches!(action, Action::Send { .. } | Action::Transfer { .. })
+        {
+            return Err("Wait for Eva to confirm the new conversation.".into());
+        }
+        if self.project_conversation.return_deadline().is_some()
+            && matches!(
+                action,
+                Action::Send { .. }
+                    | Action::EditAndResend { .. }
+                    | Action::Transfer { .. }
+                    | Action::Conversation {
+                        action: ConversationAction::New | ConversationAction::Clear,
+                    }
+            )
+        {
+            return Err("Wait for Eva to confirm the original conversation.".into());
+        }
         let context = self.context.clone().ok_or("Eva is not connected.")?;
+        let action = match action {
+            Action::ContinueOriginalConversation { scope_revision } => {
+                return self.continue_original(host, sessions, &context, scope_revision);
+            }
+            Action::StartProjectConversation { scope_revision } => {
+                if !self.conversation.can_reset() {
+                    return Err("Wait for Eva to confirm the conversation before resetting it.".into());
+                }
+                if context.revision != scope_revision
+                    || !self.project_conversation.start_here(&context)
+                {
+                    return Err("The Eva project conversation choice has changed.".into());
+                }
+                Action::Conversation { action: ConversationAction::New }
+            }
+            Action::OriginalConversationUnavailable { scope_revision } => {
+                if self.project_return_revision == Some(scope_revision) {
+                    self.project_conversation.unavailable();
+                    self.project_return_revision = None;
+                }
+                return Ok(self.view(host));
+            }
+            action => action,
+        };
         match action {
-            Action::Snapshot {} => unreachable!(),
-            Action::ReviewSelection { selection } => {
-                let text = capture(sessions, &context, &selection)?;
+            Action::Snapshot {}
+            | Action::LocatePreviousOwner {}
+            | Action::ContinueOriginalConversation { .. }
+            | Action::StartProjectConversation { .. }
+            | Action::OriginalConversationUnavailable { .. } => unreachable!(),
+            Action::Presence { mode } => host.send(Request::Presence {
+                mode: match mode {
+                    PresenceMode::FollowMe => Presence::FollowMe,
+                    PresenceMode::StayHere => Presence::StayHere,
+                },
+            }),
+            Action::ReviewSelection { .. } | Action::ReviewFailedCommand {} => {
+                let origin = match action {
+                    Action::ReviewSelection { selection } => SelectionOrigin::Terminal(selection),
+                    _ => SelectionOrigin::FailedCommand {
+                        sequence: self
+                            .failed_command_sequence()
+                            .ok_or("No failed command is available in this terminal.")?,
+                    },
+                };
+                let text = capture(sessions, &context, &origin)?;
                 let source = uuid::Uuid::new_v4().to_string();
                 host.send(Request::ContextAccessRequested {
                     context,
@@ -880,7 +1151,7 @@ impl Card {
                     captured_at_ms: now_ms(),
                 });
                 self.selection = Some(SelectionReview {
-                    request: selection,
+                    origin,
                     started: Instant::now(),
                     source,
                     text,
@@ -888,7 +1159,24 @@ impl Card {
                 });
             }
             Action::DiscardSelection {} => self.selection = None,
-            Action::Send { text, share, role } => {
+            Action::EditAndResend { id, scope } => {
+                if !self.can_edit_failure(&id, &scope) {
+                    return Err("This failed message can no longer be edited here.".into());
+                }
+                // The returned view only authorizes copying the original user text into the editor.
+            }
+            Action::Send {
+                text,
+                share,
+                role,
+                edit_scope,
+            } => {
+                if edit_scope
+                    .as_ref()
+                    .is_some_and(|scope| !self.matches_edit_scope(scope))
+                {
+                    return Err("This draft belongs to an earlier Eva conversation.".into());
+                }
                 if self.memory_sources_pending.is_some() {
                     return Err("Wait for Eva to confirm the memory sources before sending.".into());
                 }
@@ -906,7 +1194,7 @@ impl Card {
                             review.received.as_ref().map(|evidence| (review, evidence))
                         })
                         .ok_or("Review the selected text before sending it.")?;
-                    if capture(sessions, &context, &review.0.request)? != review.1.text {
+                    if capture(sessions, &context, &review.0.origin)? != review.1.text {
                         return Err("The selection changed. Review it again.".into());
                     }
                     let evidence = review.1.clone();
@@ -943,6 +1231,7 @@ impl Card {
                     host.send(grant);
                 }
                 self.selection = None;
+                self.clear_history_sources();
                 if self.lines.len() >= MAX_LINES {
                     self.lines.pop_front();
                 }
@@ -953,6 +1242,7 @@ impl Card {
                     reply_parts: Vec::new(),
                     status: DialogueStatus::PREPARING.text,
                     pending: true,
+                    editable_failure: false,
                     displayed: false,
                 });
                 host.send(request);
@@ -965,6 +1255,7 @@ impl Card {
                         turn_id: line.id.clone(),
                     });
                 }
+                self.clear_history_sources();
             }
             Action::Displayed { id } => {
                 if let Some(line) = self
@@ -980,6 +1271,11 @@ impl Card {
                 if !host.gate.conversation_supported() {
                     return Err("Update the Eva coordinator to manage conversation context.".into());
                 }
+                let resetting =
+                    matches!(action, ConversationAction::New | ConversationAction::Clear);
+                if resetting {
+                    self.conversation.begin_reset(Instant::now())?;
+                }
                 if matches!(
                     action,
                     ConversationAction::New
@@ -994,11 +1290,12 @@ impl Card {
                             turn_id: line.id.clone(),
                         });
                     }
-                    self.history_sources = 0;
+                    self.clear_history_sources();
                 }
-                if matches!(action, ConversationAction::New | ConversationAction::Clear) {
+                if resetting {
                     self.lines.clear();
                     self.selection = None;
+                    self.selection_granted = false;
                     host.history.clear();
                     self.clear_conversation_memory_sources(host);
                 }
@@ -1101,6 +1398,7 @@ impl Card {
                     .map(|id| {
                         self.memory_entries
                             .iter()
+                            .map(|row| &row.entry)
                             .find(|entry| {
                                 entry.id == id && entry.scope == scope && entry.key == key
                             })
@@ -1130,6 +1428,7 @@ impl Card {
                 let entry = self
                     .memory_entries
                     .iter()
+                    .map(|row| &row.entry)
                     .find(|entry| entry.id == id)
                     .ok_or("The selected memory changed. Reload its scope.")?;
                 let change = MemoryChange::Delete {
@@ -1232,18 +1531,69 @@ fn now_ms() -> u64 {
 fn capture(
     sessions: &mut LocalSessions,
     context: &ContextRef,
-    selection: &Selection,
+    origin: &SelectionOrigin,
 ) -> Result<String, String> {
-    if selection.owner.session != context.pane_id {
-        return Err("Only a selection from the current local terminal is available.".into());
-    }
-    let text = sessions.attached(&selection.owner, |bridge, _| {
-        bridge.acknowledged_selection(selection.revision.get(), selection.anchor, selection.active)
-    })?;
+    let text = match origin {
+        SelectionOrigin::Terminal(selection) => {
+            if selection.owner.session != context.pane_id {
+                return Err(
+                    "Only a selection from the current local terminal is available.".into(),
+                );
+            }
+            sessions.attached(&selection.owner, |bridge, _| {
+                bridge.acknowledged_selection(
+                    selection.revision.get(),
+                    selection.anchor,
+                    selection.active,
+                )
+            })?
+        }
+        SelectionOrigin::FailedCommand { sequence } => {
+            let output = sessions.companion_failed_output(&context.pane_id, *sequence)?;
+            if jterm_core::redact::redact_secrets(output) != output {
+                return Err("Choose a selection without credentials.".into());
+            }
+            return Ok(bounded_tail(output).to_owned());
+        }
+    };
     if jterm_core::redact::redact_secrets(&text) != text {
         return Err("Choose a selection without credentials.".into());
     }
     Ok(text)
+}
+
+fn bounded_tail(text: &str) -> &str {
+    let mut start = text.len().saturating_sub(MAX_SELECTION_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+/// The notification carries no content. Each redraw reads the current native scope.
+#[tauri::command]
+pub(crate) async fn eva_work_card_watch<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    stream: tauri::ipc::Channel<()>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    window
+        .run_on_main_thread(move || {
+            let result: Result<(), &str> = super::MAIN_DRIVER.with_borrow(|slot| {
+                let driver = slot.upgrade().ok_or("Shared Eva is unavailable.")?;
+                *driver.work_card_subscriber.borrow_mut() = Some(stream);
+                driver.notify_work_card();
+                Ok(())
+            });
+            let _ = sender.try_send(result);
+        })
+        .map_err(|_| "Eva could not reach the window.")?;
+    receiver
+        .recv()
+        .await
+        .ok_or("Eva could not reach the window.")??;
+    Ok(())
 }
 
 /// Dispatch only bounded local actions to the GTK owner. The main thread does
@@ -1289,6 +1639,13 @@ pub(crate) async fn eva_work_card<R: tauri::Runtime>(
                     });
                 };
                 if matches!(action, Action::Snapshot {}) {
+                    return Ok(card.view(host));
+                }
+                if matches!(action, Action::LocatePreviousOwner {}) {
+                    if !host.gate.admits_work_card() {
+                        return Err("Eva is not connected.".into());
+                    }
+                    host.locate_previous_owner()?;
                     return Ok(card.view(host));
                 }
                 let mut sessions = sessions
@@ -1524,6 +1881,129 @@ async fn project_change<R: tauri::Runtime, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_location_action_can_only_request_the_current_native_diagnostic() {
+        let command = serde_json::json!({"operation": "locate_previous_owner"});
+        assert!(matches!(
+            serde_json::from_value::<Action>(command.clone()),
+            Ok(Action::LocatePreviousOwner {})
+        ));
+        for field in ["owner", "workspace", "revision", "output"] {
+            let mut untrusted = command.clone();
+            untrusted[field] = serde_json::json!("injected");
+            assert!(serde_json::from_value::<Action>(untrusted).is_err());
+        }
+    }
+
+    #[test]
+    fn work_card_presence_accepts_only_follow_and_stay() {
+        let parse = |value| serde_json::from_value::<Action>(value);
+        assert!(matches!(
+            parse(serde_json::json!({"operation": "presence", "mode": "follow_me"})),
+            Ok(Action::Presence { mode: PresenceMode::FollowMe })
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({"operation": "presence", "mode": "stay_here"})),
+            Ok(Action::Presence { mode: PresenceMode::StayHere })
+        ));
+        assert!(parse(serde_json::json!({"operation": "presence", "mode": "hidden"})).is_err());
+        assert!(parse(serde_json::json!({
+            "operation": "presence", "mode": "stay_here", "owner": "untrusted"
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn project_conversation_choices_cannot_supply_native_identity() {
+        for operation in [
+            "continue_original_conversation",
+            "start_project_conversation",
+            "original_conversation_unavailable",
+        ] {
+            let valid = serde_json::json!({"operation": operation, "scope_revision": 4});
+            assert!(serde_json::from_value::<Action>(valid.clone()).is_ok());
+            for field in ["pane", "epoch", "project", "conversation_id"] {
+                let mut invalid = valid.clone();
+                invalid[field] = serde_json::json!("substituted");
+                assert!(serde_json::from_value::<Action>(invalid).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn failed_message_edit_is_bound_to_the_visible_turn_and_current_scope() {
+        let mut card = Card {
+            context: Some(ContextRef {
+                host_id: "aether".into(),
+                pane_id: "pane".into(),
+                task_id: Some("task".into()),
+                project_id: Some("project".into()),
+                revision: 4,
+            }),
+            ..Card::default()
+        };
+        card.conversation.observe("dialog".into(), false);
+        card.lines.push_back(Line {
+            id: "failed".into(),
+            user: "Original question".into(),
+            reply: None,
+            reply_parts: Vec::new(),
+            status: DialogueStatus::from_wire("provider_Timeout").text,
+            pending: false,
+            editable_failure: work_card::editable_dialogue_failure("provider_Timeout"),
+            displayed: false,
+        });
+        let scope = EditScope {
+            scope_revision: 4,
+            conversation_id: "dialog".into(),
+        };
+        assert!(card.can_edit_failure("failed", &scope));
+        assert!(!card.can_edit_failure("another-turn", &scope));
+        for status in ["waiting_provider", "generated", "cancelled", "stale_context"] {
+            assert!(!work_card::editable_dialogue_failure(status));
+        }
+        card.selection = Some(SelectionReview {
+            origin: SelectionOrigin::FailedCommand { sequence: 7 },
+            started: Instant::now(),
+            source: "review".into(),
+            text: "separately reviewed".into(),
+            received: None,
+        });
+        assert!(!card.can_edit_failure("failed", &scope));
+        card.selection = None;
+        card.context.as_mut().unwrap().revision = 5;
+        assert!(!card.can_edit_failure("failed", &scope));
+        card.context.as_mut().unwrap().revision = 4;
+        card.conversation.begin_reset(Instant::now()).unwrap();
+        assert!(!card.can_edit_failure("failed", &scope));
+        card.conversation.observe("next-dialog".into(), false);
+        assert!(!card.can_edit_failure("failed", &scope));
+    }
+
+    #[test]
+    fn failed_message_edit_bridge_can_only_select_the_turn_and_scope() {
+        let valid = serde_json::json!({
+            "operation": "edit_and_resend",
+            "id": "failed",
+            "scope": {"scope_revision": 4, "conversation_id": "dialog"},
+        });
+        assert!(matches!(
+            serde_json::from_value::<Action>(valid.clone()),
+            Ok(Action::EditAndResend { .. })
+        ));
+        for field in ["text", "share", "model", "context"] {
+            let mut invalid = valid.clone();
+            invalid[field] = serde_json::json!("cannot be supplied by the webview");
+            assert!(serde_json::from_value::<Action>(invalid).is_err());
+        }
+        assert!(matches!(
+            serde_json::from_value::<Action>(serde_json::json!({
+                "operation":"send", "text":"normal manual send",
+            })),
+            Ok(Action::Send { edit_scope: None, .. })
+        ));
+    }
 
     #[test]
     fn webview_has_no_raw_context_credential_or_shell_action() {

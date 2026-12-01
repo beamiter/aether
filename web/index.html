@@ -209,15 +209,39 @@
 </div>
 </div>
 <aside id="eva-card" aria-labelledby="eva-title" hidden>
-  <header><h2 id="eva-title">Eva</h2><button id="eva-close" type="button">Close</button></header>
+  <header>
+    <h2 id="eva-title">Eva</h2>
+    <div class="eva-buttons">
+      <div class="eva-buttons" role="group" aria-label="Eva's position">
+        <button id="eva-presence-follow" type="button" disabled>Follow me</button>
+        <button id="eva-presence-stay" type="button" title="Keep Eva in its current window" disabled>Stay</button>
+      </div>
+      <button id="eva-close" type="button">Close</button>
+    </div>
+  </header>
   <p id="eva-status" role="status"></p>
+  <details id="eva-owner-details" hidden>
+    <summary>Previous Eva window</summary>
+    <button id="eva-locate-previous-owner" type="button">Locate previous window</button>
+    <p id="eva-owner-location" role="status" hidden></p>
+  </details>
+  <div id="eva-project-conversation-choice" class="eva-buttons" role="group" aria-label="Conversation after switching projects" hidden>
+    <button id="eva-continue-original-conversation" type="button">Continue original conversation</button>
+    <button id="eva-start-project-conversation" type="button">Start current project conversation</button>
+  </div>
+  <p id="eva-project-conversation-status" role="status" hidden></p>
   <div id="eva-replies" tabindex="0" aria-label="Conversation"></div>
   <button id="eva-latest" type="button" hidden>Back to latest</button>
   <form id="eva-send-form">
     <label for="eva-message">Message</label>
     <textarea id="eva-message" rows="3" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="eva-sources"></textarea>
     <p id="eva-sources"></p>
+    <details id="eva-history-sources" hidden>
+      <summary>Earlier exchanges used for this reply</summary>
+      <div id="eva-history-source-items"></div>
+    </details>
     <button id="eva-review-selection" type="button">Review selected terminal text</button>
+    <button id="eva-review-failed-command" type="button" hidden>Review failed command output</button>
     <section id="eva-selection" hidden aria-labelledby="eva-selection-title">
       <h3 id="eva-selection-title">Selected terminal text</h3>
       <p id="eva-selection-size"></p>

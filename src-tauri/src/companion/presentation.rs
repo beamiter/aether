@@ -1,8 +1,9 @@
 mod wayland;
 
+use super::animation_trace::{BodyFrame, Snapshot, Trace};
 use companion_host::{HostGate, SharedHost, Token};
 use gtk::{gdk, prelude::*};
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, ptr::NonNull, time::Instant};
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Surface {
@@ -121,6 +122,7 @@ struct PaintedFrame {
     counter: i64,
     serial: u64,
     evidence: Option<Evidence>,
+    animation: Option<Snapshot>,
 }
 
 struct Evidence {
@@ -138,12 +140,14 @@ pub(super) struct Presentation {
     serial: u64,
     proven: bool,
     lease: Option<Token>,
+    animation: Option<Trace>,
 }
 
 impl Presentation {
     pub(super) fn new(display: gdk::Display) -> Self {
         Self {
             backend: Backend::new(display),
+            animation: Trace::from_env(),
             ..Self::default()
         }
     }
@@ -157,6 +161,9 @@ impl Presentation {
         self.frames.clear();
         self.last_counter = None;
         self.proven = false;
+        if let Some(trace) = &mut self.animation {
+            trace.reset_surface();
+        }
         true
     }
 
@@ -180,6 +187,26 @@ impl Presentation {
         matches!(&self.backend, Some(Backend::Wayland(receipts)) if !receipts.ready())
     }
 
+    pub(super) fn register_wayland_owner(
+        &mut self,
+        host: Option<&mut SharedHost>,
+        toplevel: Option<&gdk::Window>,
+    ) -> Option<Instant> {
+        let toplevel = toplevel.filter(|window| {
+            self.surface.as_ref().is_some_and(|surface| &surface.window == *window)
+        });
+        match &mut self.backend {
+            Some(Backend::Wayland(receipts)) => receipts.register_owner(host, toplevel),
+            _ => None,
+        }
+    }
+
+    pub(super) fn clear_wayland_owner(&mut self) {
+        if let Some(Backend::Wayland(receipts)) = &mut self.backend {
+            receipts.clear_owner();
+        }
+    }
+
     pub(super) fn needs_draw(&self) -> bool {
         self.frames.len() < 8
             && !self.frames.iter().any(|frame| frame.evidence.is_some())
@@ -198,6 +225,10 @@ impl Presentation {
         self.lease.is_some()
     }
 
+    pub(super) fn traces_animation(&self) -> bool {
+        self.animation.is_some() && matches!(&self.backend, Some(Backend::X11 { .. }))
+    }
+
     pub(super) fn mark_body_drawn(&mut self, token: &Token) {
         self.lease = Some(token.clone());
     }
@@ -211,13 +242,19 @@ impl Presentation {
                 .find(|frame| frame.counter == counter)
             {
                 frame.evidence = None;
+                frame.animation = None;
             }
         }
     }
 
     /// Track a full-slot paint until the native backend confirms presentation
     /// on the same window.
-    pub(super) fn painted(&mut self, mut client: Option<&mut SharedHost>, body: Option<Token>) {
+    pub(super) fn painted(
+        &mut self,
+        mut client: Option<&mut SharedHost>,
+        body: Option<Token>,
+        animation_body: Option<BodyFrame>,
+    ) {
         let Some(surface) = &self.surface else { return };
         let counter = surface.clock.frame_counter();
         if counter < 0 || self.last_counter.is_some_and(|previous| counter < previous) {
@@ -234,15 +271,21 @@ impl Presentation {
             client.begin_frame(self.serial);
         }
         let evidence = self.evidence(client.as_ref().map(|client| &client.gate), body);
+        let animation = self.animation.as_mut().and_then(|trace| {
+            surface.x11_window_id()?;
+            trace.painted(counter, animation_body)
+        });
         if let Some(frame) = self
             .frames
             .iter_mut()
             .find(|frame| frame.counter == counter)
         {
             frame.evidence = evidence;
+            frame.animation = animation;
             return;
         }
-        if evidence.is_some()
+        // Keep diagnostic samples from occupying the lease's receipt slots.
+        if (evidence.is_some() || (animation.is_some() && self.frames.len() < 2))
             && self.frames.len() < 8
             && self
                 .backend
@@ -253,6 +296,7 @@ impl Presentation {
                 counter,
                 serial: self.serial,
                 evidence,
+                animation,
             });
         }
     }
@@ -308,7 +352,22 @@ impl Presentation {
                 continue;
             };
             let frame = self.frames.swap_remove(index);
-            let Some(evidence) = frame.evidence.filter(|_| same_surface && presented) else {
+            if !same_surface || !presented {
+                continue;
+            }
+            if let (Some(trace), Some(animation), Some(surface)) =
+                (self.animation.as_mut(), frame.animation, current)
+            {
+                let timing = surface
+                    .clock
+                    .timings(frame.counter)
+                    .and_then(|timing| timing.presentation_time())
+                    .and_then(|micros| micros.get().checked_mul(1_000));
+                if let (Some(xid), Some(at_ns)) = (surface.x11_window_id(), timing) {
+                    trace.presented(animation, serial, frame.counter, xid, at_ns);
+                }
+            }
+            let Some(evidence) = frame.evidence else {
                 continue;
             };
             if matches!(evidence.content, Content::Probe) {

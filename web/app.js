@@ -2296,8 +2296,14 @@ const evaSelection=()=>{
   return attachment&&range&&frame?.session===attachment.session&&frame.epoch===attachment.epoch&&
     frame.screen==='primary' ? {owner:attachment,...range} : null;
 };
+async function activateEvaConversationPane({session,epoch}) {
+  if (!document.hasFocus() || !localTabEpochs.has(epoch) || localTabOwners.get(epoch)?.session !== session) return false;
+  await startLocalTab(epoch);
+  return !changingTab && owner?.epoch === epoch && owner.session === session;
+}
 const eva=installEvaWorkCard(document,{
-  invoke,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
+  invoke,Channel,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
+  activateConversationPane:activateEvaConversationPane,
   readSendMode:()=>readPreference('aether.eva-send-mode'),
   writeSendMode:mode=>writePreference('aether.eva-send-mode',mode),
   fallbackFocus:()=>(input.disabled?canvas:imeInput).focus(),
