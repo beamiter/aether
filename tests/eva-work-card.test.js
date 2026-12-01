@@ -32,7 +32,7 @@ const initialView = {
 };
 const flush = () => new Promise(setImmediate);
 
-function fixture() {
+function fixture({activateConversationPane, onAction} = {}) {
   const elements = new Map(), actions = [];
   let current = initialView, acceptEdit;
   const document = {createElement: element, addEventListener() {}};
@@ -70,9 +70,12 @@ function fixture() {
       assert.equal(command, 'eva_work_card');
       actions.push(args.action);
       if (args.action.operation === 'edit_and_resend' && acceptEdit) await acceptEdit();
+      const response = onAction?.(args.action);
+      if (response) return response;
       return current;
     },
     getSelection: () => null,
+    activateConversationPane,
     onAvailability() {},
     fallbackFocus() {},
   });
@@ -162,4 +165,164 @@ test('scope changes reject a stale acknowledgement and retire a restored draft',
   send.fire('submit');
   await flush();
   assert.equal(actions.some(action => action.operation === 'send'), false);
+});
+
+test('residence controls send bounded actions for a connected work card', async () => {
+  const {card, actions, document, setView} = fixture();
+  const status = 'Eva is waiting for its window to release it.';
+  setView({...initialView, status});
+  await card.open();
+  const follow = document.getElementById('eva-presence-follow');
+  const stay = document.getElementById('eva-presence-stay');
+  assert.equal(follow.disabled, false);
+  assert.equal(stay.disabled, false);
+
+  follow.fire('click');
+  await flush();
+  stay.fire('click');
+  await flush();
+  assert.deepEqual(actions.slice(1), [
+    {operation: 'presence', mode: 'follow_me'},
+    {operation: 'presence', mode: 'stay_here'},
+  ]);
+  assert.equal(document.getElementById('eva-status').textContent, status);
+
+  setView({...initialView, connected: false, lines: [], status: 'Eva disconnected.'});
+  await card.act({operation: 'snapshot'});
+  assert.equal(follow.disabled, true);
+  assert.equal(stay.disabled, true);
+});
+
+test('previous owner location uses a scoped native action and displays only the returned result', async () => {
+  const waiting = {
+    status: 'Waiting for the previous Eva window…',
+    locator_available: true,
+    can_locate: true,
+    location: null,
+  };
+  const base = {...initialView, lines: [], status: 'Ask Eva', pane: null, scope_revision: null};
+  const pending = {...waiting, can_locate: false, location: 'Checking the previous window…'};
+  const {card, actions, document, setView} = fixture({
+    activateConversationPane: () => assert.fail('Owner diagnostics cannot navigate to a terminal'),
+    onAction: action => action.operation === 'locate_previous_owner'
+      ? {...base, owner_wait: pending}
+      : null,
+  });
+  setView({...base, owner_wait: waiting});
+  await card.open();
+  const details = document.getElementById('eva-owner-details');
+  const location = document.getElementById('eva-owner-location');
+  const locate = document.getElementById('eva-locate-previous-owner');
+  assert.equal(details.hidden, false);
+  assert.equal(document.getElementById('eva-status').textContent, waiting.status);
+  assert.equal(locate.disabled, false);
+  assert.equal(location.hidden, true);
+  assert.deepEqual(actions, [{operation: 'snapshot'}]);
+
+  locate.fire('click');
+  await flush();
+  assert.equal(locate.disabled, true);
+  assert.equal(location.textContent, pending.location);
+  locate.fire('click');
+  await flush();
+  assert.deepEqual(actions.slice(1), [{operation: 'locate_previous_owner'}]);
+
+  const confirmed = 'Previous Eva window is on workspace 2.';
+  setView({...base, owner_wait: {...waiting, location: confirmed}});
+  await card.act({operation: 'snapshot'});
+  assert.equal(location.textContent, confirmed);
+
+  const fallback = 'This desktop cannot locate the previous window. Check your other workspaces.';
+  setView({...base, owner_wait: {...waiting, locator_available: false, can_locate: false, location: fallback}});
+  await card.act({operation: 'snapshot'});
+  assert.equal(location.textContent, fallback);
+  assert.equal(locate.hidden, true);
+
+  setView(base);
+  await card.act({operation: 'snapshot'});
+  assert.equal(details.hidden, true);
+  assert.equal(location.textContent, '');
+});
+
+const projectChoice = {
+  ...initialView,
+  conversation_reset_available: true,
+  project_conversation_choice: true,
+};
+const projectTarget = {session: 'original-native-pane', epoch: 2};
+const projectPending = {
+  ...projectChoice,
+  project_conversation_choice: false,
+  project_conversation_pending: true,
+  project_conversation_status: 'Checking the original Eva conversation…',
+};
+
+test('continue navigates to the native target only on click and waits for confirmation', async () => {
+  const navigated = [];
+  const {card, actions, document, setView} = fixture({
+    activateConversationPane: async target => { navigated.push(target); return true; },
+    onAction: action => action.operation === 'continue_original_conversation'
+      ? {...projectPending, project_conversation_target: projectTarget}
+      : null,
+  });
+  // A target in a snapshot must never trigger a pane change.
+  setView({...projectChoice, project_conversation_target: projectTarget});
+  await card.open();
+  assert.deepEqual(navigated, []);
+  const choose = document.getElementById('eva-continue-original-conversation');
+  const status = document.getElementById('eva-project-conversation-status');
+  assert.equal(choose.disabled, false);
+  setView(projectPending);
+  choose.fire('click');
+  await flush();
+  assert.deepEqual(navigated, [projectTarget]);
+  assert.deepEqual(actions.map(action => action.operation), [
+    'snapshot', 'continue_original_conversation', 'snapshot',
+  ]);
+  assert.deepEqual(actions[1], {operation: 'continue_original_conversation', scope_revision: 4});
+  assert.equal(status.textContent, projectPending.project_conversation_status);
+  assert.equal(document.getElementById('eva-message').disabled, true);
+
+  const confirmed = 'Original Eva conversation selected. Review the sources before sending.';
+  setView({...initialView, scope_revision: 6, pane: projectTarget.session,
+    conversation_id: 'original-dialog', project_conversation_status: confirmed});
+  await card.act({operation: 'snapshot'});
+  assert.equal(status.textContent, confirmed);
+  assert.equal(document.getElementById('eva-message').disabled, false);
+});
+
+test('unavailable native navigation reports the clicked scope and does not send or transfer', async () => {
+  const unavailable = 'The original Eva conversation is no longer available here.';
+  const {card, actions, document, setView} = fixture({
+    activateConversationPane: async () => false,
+    onAction: action => {
+      if (action.operation === 'continue_original_conversation') {
+        return {...projectPending, project_conversation_target: projectTarget};
+      }
+      if (action.operation === 'original_conversation_unavailable') {
+        return {...initialView, project_conversation_status: unavailable};
+      }
+      return null;
+    },
+  });
+  setView(projectChoice);
+  await card.open();
+  document.getElementById('eva-continue-original-conversation').fire('click');
+  await flush();
+  assert.deepEqual(actions.slice(1), [
+    {operation: 'continue_original_conversation', scope_revision: 4},
+    {operation: 'original_conversation_unavailable', scope_revision: 4},
+  ]);
+  assert.equal(document.getElementById('eva-project-conversation-status').textContent, unavailable);
+});
+
+test('start current project is a separate exact-scope action without navigation', async () => {
+  const {card, actions, document, setView} = fixture({
+    activateConversationPane() { assert.fail('Starting a project conversation must stay in its pane'); },
+  });
+  setView(projectChoice);
+  await card.open();
+  document.getElementById('eva-start-project-conversation').fire('click');
+  await flush();
+  assert.deepEqual(actions.slice(1), [{operation: 'start_project_conversation', scope_revision: 4}]);
 });

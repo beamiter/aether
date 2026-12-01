@@ -393,6 +393,11 @@ impl Driver {
             view,
             &self.wake,
         );
+        let toplevel = native.is_mapped().then(|| native.window()).flatten();
+        let owner_retry = {
+            let Companion { client, presentation, .. } = &mut *state;
+            presentation.register_wayland_owner(client.as_mut(), toplevel.as_ref())
+        };
         // Narrowing parks eligibility without withdrawing the work card. If
         // the lease is revoked, remap the original slot so the compositor can
         // confirm a full blank paint on the same native surface.
@@ -418,6 +423,7 @@ impl Driver {
             cancel.set_visible(state.closing);
         }
         if state.close_ready {
+            state.presentation.clear_wayland_owner();
             drop(state);
             self.schedule(None);
             let _ = self.window.close();
@@ -445,6 +451,7 @@ impl Driver {
             .map(|outcome| outcome.since + FEEDBACK_DURATION);
         let deadline = retry
             .into_iter()
+            .chain(owner_retry)
             .chain(outcome)
             .chain(state.scene.as_ref().and_then(Paint::deadline))
             .chain(state.card.work_card_deadline())
@@ -570,6 +577,16 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     area.connect_map(move |_| mapped.notify());
     let unmapped = wake.clone();
     area.connect_unmap(move |_| unmapped.notify());
+    let owner_state = Rc::downgrade(&state);
+    let owner_unmapped = wake.clone();
+    native.connect_unmap(move |_| {
+        if let Some(state) = owner_state.upgrade() {
+            if let Ok(mut state) = state.try_borrow_mut() {
+                state.presentation.clear_wayland_owner();
+            }
+        }
+        owner_unmapped.notify();
+    });
     let geometry = wake.clone();
     area.connect_size_allocate(move |_, _| geometry.notify());
     let window_size = wake.clone();

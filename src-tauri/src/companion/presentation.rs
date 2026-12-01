@@ -3,7 +3,7 @@ mod wayland;
 use super::animation_trace::{BodyFrame, Snapshot, Trace};
 use companion_host::{HostGate, SharedHost, Token};
 use gtk::{gdk, prelude::*};
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, ptr::NonNull, time::Instant};
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Surface {
@@ -185,6 +185,26 @@ impl Presentation {
 
     pub(super) fn discovering_wayland(&self) -> bool {
         matches!(&self.backend, Some(Backend::Wayland(receipts)) if !receipts.ready())
+    }
+
+    pub(super) fn register_wayland_owner(
+        &mut self,
+        host: Option<&mut SharedHost>,
+        toplevel: Option<&gdk::Window>,
+    ) -> Option<Instant> {
+        let toplevel = toplevel.filter(|window| {
+            self.surface.as_ref().is_some_and(|surface| &surface.window == *window)
+        });
+        match &mut self.backend {
+            Some(Backend::Wayland(receipts)) => receipts.register_owner(host, toplevel),
+            _ => None,
+        }
+    }
+
+    pub(super) fn clear_wayland_owner(&mut self) {
+        if let Some(Backend::Wayland(receipts)) = &mut self.backend {
+            receipts.clear_owner();
+        }
     }
 
     pub(super) fn needs_draw(&self) -> bool {

@@ -245,12 +245,26 @@ impl LocalSessions {
         if !pty.bridge.has_acknowledged_frame() {
             return None;
         }
+        Self::observe_companion_shell(pty)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retained_companion_shell(
+        &self,
+        session: &str,
+    ) -> Option<(u32, crate::companion::ShellView)> {
+        let pty = self.registry.sessions.get(session)?;
+        Some((pty.target.epoch, Self::observe_companion_shell(pty)?))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn observe_companion_shell(pty: &OwnedLocalPty) -> Option<crate::companion::ShellView> {
         let activity = pty.bridge.command_activity(pty.target.epoch).ok()?;
         if activity.alternate_screen {
             return None;
         }
         Some(crate::companion::ShellView {
-            session: id.clone(),
+            session: pty.target.session.clone(),
             completed: activity.newest_completed.map(|sequence| sequence.get()),
             exit: activity.newest_exit,
             running: activity.running,

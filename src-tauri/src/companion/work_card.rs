@@ -5,10 +5,11 @@ use crate::{
     agent_workspace::eva_projects::VerifiedProject, require_terminal_window, LocalSessions,
 };
 use companion_host::{
+    conversation_switch::ProjectConversationSwitch,
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueStatus},
-    AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
-    MemoryManagementEntry, MemoryReview, MemoryScope, ProactivityAction, ProactivityView, Reply, Request,
+    AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange, MemoryManagementEntry,
+    MemoryReview, MemoryScope, Presence, ProactivityAction, ProactivityView, Reply, Request,
     SelectionEvidence, SharedHost, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,10 @@ impl Scope {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Snapshot {},
+    LocatePreviousOwner {},
+    Presence {
+        mode: PresenceMode,
+    },
     ReviewSelection {
         selection: Selection,
     },
@@ -83,6 +88,15 @@ pub enum Action {
     },
     Conversation {
         action: ConversationAction,
+    },
+    ContinueOriginalConversation {
+        scope_revision: u64,
+    },
+    StartProjectConversation {
+        scope_revision: u64,
+    },
+    OriginalConversationUnavailable {
+        scope_revision: u64,
     },
     Transfer {
         action: TransferAction,
@@ -138,6 +152,13 @@ pub enum Action {
     HandoffClosed {
         id: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceMode {
+    FollowMe,
+    StayHere,
 }
 
 #[derive(Deserialize)]
@@ -247,6 +268,8 @@ pub struct View {
     available: bool,
     connected: bool,
     status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_wait: Option<OwnerWaitView>,
     pane: Option<String>,
     scope_revision: Option<u64>,
     lines: Vec<Line>,
@@ -257,6 +280,11 @@ pub struct View {
     conversation_reset_available: bool,
     conversation_reset_pending: bool,
     conversation_id: Option<String>,
+    project_conversation_choice: bool,
+    project_conversation_pending: bool,
+    project_conversation_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_conversation_target: Option<ConversationPane>,
     history_paused: bool,
     selection_granted: bool,
     history_sources: usize,
@@ -287,6 +315,20 @@ pub struct View {
     handoff: Option<HandoffView>,
 }
 
+#[derive(Serialize)]
+struct OwnerWaitView {
+    status: &'static str,
+    locator_available: bool,
+    can_locate: bool,
+    location: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ConversationPane {
+    session: String,
+    epoch: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Card {
     generation: (u64, u64),
@@ -297,6 +339,8 @@ pub(super) struct Card {
     lines: VecDeque<Line>,
     selection: Option<SelectionReview>,
     conversation: conversation::Conversation,
+    project_conversation: ProjectConversationSwitch,
+    project_return_revision: Option<u64>,
     history_paused: bool,
     selection_granted: bool,
     history_sources: usize,
@@ -343,6 +387,7 @@ impl Card {
                     .and_then(|change| change.deadline),
             )
             .chain(self.conversation.deadline())
+            .chain(self.project_conversation.return_deadline())
             .min()
     }
 
@@ -360,47 +405,23 @@ impl Card {
             self.memory_sources_pending = None;
             host.inspect_provider();
         }
+        if admission_changed || !host.gate.conversation_supported() {
+            self.project_conversation.clear();
+            self.project_return_revision = None;
+        }
         if !host.gate.admits_work_card() {
             return admission_changed;
         }
-        let expired = self
-            .work_card_deadline()
-            .is_some_and(|deadline| deadline <= Instant::now());
+        let now = Instant::now();
+        let expired = self.work_card_deadline().is_some_and(|deadline| deadline <= now);
+        self.project_conversation.expire(now);
         let pane = shell.map_or("companion-card", |shell| shell.session.as_str());
         let same_pane = self
             .context
             .as_ref()
             .is_some_and(|known| known.pane_id == pane);
-        let task = shell.and_then(|shell| {
-            let latest = shell.completed.unwrap_or(0);
-            if shell.running {
-                Some((pane.to_owned(), latest.checked_add(1)?, TaskStatus::Running))
-            } else {
-                let status = match (shell.exit, &self.task) {
-                    (Some(0), _) => TaskStatus::Succeeded,
-                    (Some(_), _) => TaskStatus::Failed,
-                    (None, Some((known_pane, seq, TaskStatus::Running)))
-                        if known_pane == pane && *seq > latest =>
-                    {
-                        return Some((pane.to_owned(), *seq, TaskStatus::Unknown));
-                    }
-                    _ => TaskStatus::Unknown,
-                };
-                (latest > 0).then(|| (pane.to_owned(), latest, status))
-            }
-        });
-        let binding = self.projects.get(pane);
-        let project_id = binding
-            .and_then(|binding| binding.project.as_ref())
-            .map(|project| project.id.clone());
-        let task_id = task
-            .as_ref()
-            .filter(|(_, sequence, _)| {
-                binding.is_none_or(|binding| sequence > &binding.commands_before_switch)
-            })
-            .map(|(_, sequence, _)| {
-                companion_host::host_scoped_task_id(host.gate.host_id(), pane, *sequence)
-            });
+        let task = shell.and_then(|shell| self.observed_task(shell));
+        let (project_id, task_id) = self.scope_ids(host.gate.host_id(), pane, task.as_ref());
         let changed = self.context.as_ref().is_none_or(|known| {
             known.pane_id != pane || known.task_id != task_id || known.project_id != project_id
         });
@@ -419,6 +440,10 @@ impl Card {
             });
             // Memory retrieval is separate from inspecting stored entries.
             if host.gate.conversation_supported() {
+                // A tab switching readers may have no acknowledged frame yet.
+                // The placeholder is never an eligible conversation origin.
+                self.project_conversation
+                    .observe_context(shell.map(|_| &context));
                 host.send(Request::ConversationControl {
                     context: context.clone(),
                     action: ConversationAction::Inspect,
@@ -452,6 +477,9 @@ impl Card {
             self.task = task;
         }
         self.drain(host);
+        if self.project_conversation.return_deadline().is_none() {
+            self.project_return_revision = None;
+        }
         if self.conversation.inspect_if_due(Instant::now()) {
             if let Some(context) = self.context.clone() {
                 host.send(Request::ConversationControl {
@@ -461,6 +489,43 @@ impl Card {
             }
         }
         admission_changed || changed || expired
+    }
+
+    fn observed_task(&self, shell: &ShellView) -> Option<(String, u64, TaskStatus)> {
+        let pane = &shell.session;
+        let latest = shell.completed.unwrap_or(0);
+        if shell.running {
+            return Some((pane.clone(), latest.checked_add(1)?, TaskStatus::Running));
+        }
+        let status = match (shell.exit, &self.task) {
+            (Some(0), _) => TaskStatus::Succeeded,
+            (Some(_), _) => TaskStatus::Failed,
+            (None, Some((known_pane, seq, TaskStatus::Running)))
+                if known_pane == pane && *seq > latest =>
+            {
+                return Some((pane.clone(), *seq, TaskStatus::Unknown));
+            }
+            _ => TaskStatus::Unknown,
+        };
+        (latest > 0).then(|| (pane.clone(), latest, status))
+    }
+
+    fn scope_ids(
+        &self,
+        host: &str,
+        pane: &str,
+        task: Option<&(String, u64, TaskStatus)>,
+    ) -> (Option<String>, Option<String>) {
+        let binding = self.projects.get(pane);
+        let project_id = binding
+            .and_then(|binding| binding.project.as_ref())
+            .map(|project| project.id.clone());
+        let task_id = task
+            .filter(|(_, sequence, _)| {
+                binding.is_none_or(|binding| sequence > &binding.commands_before_switch)
+            })
+            .map(|(_, sequence, _)| companion_host::host_scoped_task_id(host, pane, *sequence));
+        (project_id, task_id)
     }
 
     fn clear_history_sources(&mut self) {
@@ -645,6 +710,9 @@ impl Card {
                     self.clear_conversation_memory_sources(host);
                 }
                 if adoption != conversation::Status::Ignored {
+                    if let Some(id) = self.conversation.id() {
+                        self.project_conversation.acknowledge(&context, id);
+                    }
                     self.history_paused = paused;
                     self.selection_granted = selection_expires_in_ms.is_some_and(|ms| ms > 0);
                     if turn_id.is_none() {
@@ -751,6 +819,12 @@ impl Card {
                 ..View::default()
             };
         }
+        let owner_wait = host.owner_diagnostics().map(|owner| OwnerWaitView {
+            status: owner.status(),
+            locator_available: owner.locator_available(),
+            can_locate: owner.can_locate(),
+            location: owner.location_text(),
+        });
         let selection = self.selection.as_ref().and_then(|review| {
             review.received.as_ref().map(|evidence| SelectionView {
                 text: evidence.text.clone(),
@@ -765,6 +839,7 @@ impl Card {
         View {
             available: true,
             connected: true,
+            owner_wait,
             status: self
                 .conversation
                 .reset_status()
@@ -781,6 +856,14 @@ impl Card {
                 && self.conversation.can_reset(),
             conversation_reset_pending: resetting,
             conversation_id: self.conversation.id().map(str::to_owned),
+            project_conversation_choice: host.gate.conversation_supported()
+                && self
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| self.project_conversation.previous(context).is_some()),
+            project_conversation_pending: self.project_conversation.return_deadline().is_some(),
+            project_conversation_status: self.project_conversation.status(),
+            project_conversation_target: None,
             history_paused: self.history_paused,
             selection_granted: self.selection_granted,
             history_sources: self.history_sources,
@@ -945,6 +1028,42 @@ impl Card {
                 .any(|line| line.id == id && line.editable_failure)
     }
 
+    fn continue_original(
+        &mut self,
+        host: &SharedHost,
+        sessions: &LocalSessions,
+        context: &ContextRef,
+        scope_revision: u64,
+    ) -> Result<View, String> {
+        let origin = (context.revision == scope_revision)
+            .then(|| self.project_conversation.begin_return(context))
+            .flatten()
+            .ok_or("The Eva project conversation choice has changed.")?;
+        let target = sessions
+            .retained_companion_shell(&origin.pane_id)
+            .and_then(|(epoch, shell)| {
+                let task = self.observed_task(&shell);
+                let (project, task) =
+                    self.scope_ids(host.gate.host_id(), &shell.session, task.as_ref());
+                (origin.host_id == host.gate.host_id()
+                    && origin.project_id == project
+                    && origin.task_id == task)
+                    .then_some(ConversationPane {
+                        session: shell.session,
+                        epoch,
+                    })
+            });
+        if target.is_some() {
+            self.project_return_revision = Some(scope_revision);
+        } else {
+            self.project_conversation.unavailable();
+        }
+        Ok(View {
+            project_conversation_target: target,
+            ..self.view(host)
+        })
+    }
+
     fn execute(
         &mut self,
         host: &mut SharedHost,
@@ -964,9 +1083,56 @@ impl Card {
         {
             return Err("Wait for Eva to confirm the new conversation.".into());
         }
+        if self.project_conversation.return_deadline().is_some()
+            && matches!(
+                action,
+                Action::Send { .. }
+                    | Action::EditAndResend { .. }
+                    | Action::Transfer { .. }
+                    | Action::Conversation {
+                        action: ConversationAction::New | ConversationAction::Clear,
+                    }
+            )
+        {
+            return Err("Wait for Eva to confirm the original conversation.".into());
+        }
         let context = self.context.clone().ok_or("Eva is not connected.")?;
+        let action = match action {
+            Action::ContinueOriginalConversation { scope_revision } => {
+                return self.continue_original(host, sessions, &context, scope_revision);
+            }
+            Action::StartProjectConversation { scope_revision } => {
+                if !self.conversation.can_reset() {
+                    return Err("Wait for Eva to confirm the conversation before resetting it.".into());
+                }
+                if context.revision != scope_revision
+                    || !self.project_conversation.start_here(&context)
+                {
+                    return Err("The Eva project conversation choice has changed.".into());
+                }
+                Action::Conversation { action: ConversationAction::New }
+            }
+            Action::OriginalConversationUnavailable { scope_revision } => {
+                if self.project_return_revision == Some(scope_revision) {
+                    self.project_conversation.unavailable();
+                    self.project_return_revision = None;
+                }
+                return Ok(self.view(host));
+            }
+            action => action,
+        };
         match action {
-            Action::Snapshot {} => unreachable!(),
+            Action::Snapshot {}
+            | Action::LocatePreviousOwner {}
+            | Action::ContinueOriginalConversation { .. }
+            | Action::StartProjectConversation { .. }
+            | Action::OriginalConversationUnavailable { .. } => unreachable!(),
+            Action::Presence { mode } => host.send(Request::Presence {
+                mode: match mode {
+                    PresenceMode::FollowMe => Presence::FollowMe,
+                    PresenceMode::StayHere => Presence::StayHere,
+                },
+            }),
             Action::ReviewSelection { .. } | Action::ReviewFailedCommand {} => {
                 let origin = match action {
                     Action::ReviewSelection { selection } => SelectionOrigin::Terminal(selection),
@@ -1475,6 +1641,13 @@ pub(crate) async fn eva_work_card<R: tauri::Runtime>(
                 if matches!(action, Action::Snapshot {}) {
                     return Ok(card.view(host));
                 }
+                if matches!(action, Action::LocatePreviousOwner {}) {
+                    if !host.gate.admits_work_card() {
+                        return Err("Eva is not connected.".into());
+                    }
+                    host.locate_previous_owner()?;
+                    return Ok(card.view(host));
+                }
                 let mut sessions = sessions
                     .try_lock()
                     .map_err(|_| "The terminal is busy. Try again.")?;
@@ -1708,6 +1881,55 @@ async fn project_change<R: tauri::Runtime, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_location_action_can_only_request_the_current_native_diagnostic() {
+        let command = serde_json::json!({"operation": "locate_previous_owner"});
+        assert!(matches!(
+            serde_json::from_value::<Action>(command.clone()),
+            Ok(Action::LocatePreviousOwner {})
+        ));
+        for field in ["owner", "workspace", "revision", "output"] {
+            let mut untrusted = command.clone();
+            untrusted[field] = serde_json::json!("injected");
+            assert!(serde_json::from_value::<Action>(untrusted).is_err());
+        }
+    }
+
+    #[test]
+    fn work_card_presence_accepts_only_follow_and_stay() {
+        let parse = |value| serde_json::from_value::<Action>(value);
+        assert!(matches!(
+            parse(serde_json::json!({"operation": "presence", "mode": "follow_me"})),
+            Ok(Action::Presence { mode: PresenceMode::FollowMe })
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({"operation": "presence", "mode": "stay_here"})),
+            Ok(Action::Presence { mode: PresenceMode::StayHere })
+        ));
+        assert!(parse(serde_json::json!({"operation": "presence", "mode": "hidden"})).is_err());
+        assert!(parse(serde_json::json!({
+            "operation": "presence", "mode": "stay_here", "owner": "untrusted"
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn project_conversation_choices_cannot_supply_native_identity() {
+        for operation in [
+            "continue_original_conversation",
+            "start_project_conversation",
+            "original_conversation_unavailable",
+        ] {
+            let valid = serde_json::json!({"operation": operation, "scope_revision": 4});
+            assert!(serde_json::from_value::<Action>(valid.clone()).is_ok());
+            for field in ["pane", "epoch", "project", "conversation_id"] {
+                let mut invalid = valid.clone();
+                invalid[field] = serde_json::json!("substituted");
+                assert!(serde_json::from_value::<Action>(invalid).is_err());
+            }
+        }
+    }
 
     #[test]
     fn failed_message_edit_is_bound_to_the_visible_turn_and_current_scope() {

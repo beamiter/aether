@@ -20,6 +20,7 @@ export function shouldSendEva(event, sendMode = 'enter') {
 
 export function installEvaWorkCard(document, {
   invoke, Channel, getSelection, openTaskDraft, openTaskAttention, fallbackFocus, onAvailability,
+  activateConversationPane,
   readSendMode = () => null, writeSendMode = () => {},
 }) {
   const byId = id => document.getElementById(id);
@@ -138,20 +139,27 @@ export function installEvaWorkCard(document, {
 
   function canEditAndResend() {
     return active && !!editScopeOf(view) && !busy && !projectBusy && !composing && input.value === '' &&
-      !view.selection && !view.selection_pending && !view.conversation_reset_pending && !view.lines.some(line => line.pending);
+      !view.selection && !view.selection_pending && !view.conversation_reset_pending &&
+      !view.project_conversation_pending && !view.lines.some(line => line.pending);
   }
 
   function updateControls() {
     const pending = view?.lines.some(line => line.pending);
     const resetting = view?.conversation_reset_pending;
-    control('eva-message', resetting);
-    control('eva-send', !view?.connected || busy || projectBusy || pending || resetting || view?.selection_pending ||
+    const returning = view?.project_conversation_pending;
+    control('eva-message', resetting || returning);
+    control('eva-send', !view?.connected || busy || projectBusy || pending || resetting || returning || view?.selection_pending ||
       view?.memory_sources_pending || !input.value.trim());
     control('eva-cancel', !view?.connected || busy || !pending);
-    control('eva-new', busy || !view?.conversation_reset_available);
-    control('eva-context-clear', busy || !view?.conversation_reset_available);
-    control('eva-transfer-export', busy || resetting || !view?.transfer_available);
-    control('eva-transfer-revoke', busy || resetting || !view?.transfer_code);
+    control('eva-presence-follow', !view?.connected || busy);
+    control('eva-presence-stay', !view?.connected || busy);
+    control('eva-continue-original-conversation', !view?.project_conversation_choice || busy || projectBusy);
+    control('eva-start-project-conversation', !view?.project_conversation_choice || !view.conversation_reset_available || busy || projectBusy);
+    control('eva-new', busy || returning || !view?.conversation_reset_available);
+    control('eva-context-clear', busy || returning || !view?.conversation_reset_available);
+    control('eva-locate-previous-owner', busy || !view?.owner_wait?.can_locate);
+    control('eva-transfer-export', busy || resetting || returning || !view?.transfer_available);
+    control('eva-transfer-revoke', busy || resetting || returning || !view?.transfer_code);
     control('eva-review-selection', !view?.connected || busy || view.selection_pending || !getSelection());
     control('eva-review-failed-command', !view?.connected || busy || view.selection_pending);
     control('eva-watch', !view?.watching_available || busy);
@@ -160,10 +168,10 @@ export function installEvaWorkCard(document, {
     control('eva-focus-suggestions', !canChangeSuggestions || busy);
     control('eva-task-suggestions', !canChangeSuggestions || !suggestions.task_available || busy);
     control('eva-attention-refresh', !view?.connected || !!attentionRequest || attentionOpening);
-    control('eva-project-list', !view?.can_choose_project || projectBusy);
-    control('eva-project-bind', !view?.can_choose_project || projectBusy || !byId('eva-project-choices').value);
-    control('eva-project-clear', !view?.can_choose_project || projectBusy);
-    control('eva-transfer-import', !view?.transfer_available || busy || resetting || !byId('eva-transfer-input').value.trim());
+    control('eva-project-list', !view?.can_choose_project || projectBusy || returning);
+    control('eva-project-bind', !view?.can_choose_project || projectBusy || returning || !byId('eva-project-choices').value);
+    control('eva-project-clear', !view?.can_choose_project || projectBusy || returning);
+    control('eva-transfer-import', !view?.transfer_available || busy || resetting || returning || !byId('eva-transfer-input').value.trim());
     control('eva-provider-credential', !view?.provider || busy || view.provider.checking);
     control('eva-provider-test', !view?.provider?.connection_test_label || busy || view.provider.checking);
     control('eva-memory-use', !view?.connected || busy || view.memory_sources_pending || !chosenMemorySources().length);
@@ -433,7 +441,14 @@ export function installEvaWorkCard(document, {
       input.value = '';
       draftEditScope = null;
     }
-    label('eva-status', localError || view.status);
+    const owner = view.owner_wait;
+    if (!owner && previous?.owner_wait) localError = '';
+    label('eva-status', localError || owner?.status || view.status);
+    show('eva-owner-details', !!owner);
+    if (!owner) byId('eva-owner-details').open = false;
+    show('eva-locate-previous-owner', !!owner?.locator_available);
+    show('eva-owner-location', !!owner?.location);
+    label('eva-owner-location', owner?.location ?? '');
     label('eva-sources', [
       view.project_title ? `Project · ${view.project_title}` : '',
       view.history_sources && !view.history_turns?.length ? `${view.history_sources} earlier exchanges used for this reply` : '',
@@ -463,6 +478,9 @@ export function installEvaWorkCard(document, {
     label('eva-selection-text', selection?.text ?? '');
 
     renderReplies(view.lines);
+    show('eva-project-conversation-choice', view.project_conversation_choice);
+    show('eva-project-conversation-status', !!view.project_conversation_status);
+    label('eva-project-conversation-status', view.project_conversation_status ?? '');
     show('eva-conversation-controls', view.conversation_controls);
     show('eva-transfer', view.transfer_available);
     show('eva-transfer-out', !!view.transfer_code);
@@ -523,7 +541,7 @@ export function installEvaWorkCard(document, {
     schedulePresentation();
   }
 
-  async function call(action) {
+  async function call(action, onReceipt) {
     if (!invoke || inFlight) return false;
     busy = !['snapshot', 'displayed', 'notice_displayed'].includes(action.operation);
     updateControls();
@@ -532,6 +550,7 @@ export function installEvaWorkCard(document, {
       const result = await inFlight;
       if (action.operation !== 'snapshot') localError = '';
       render(result);
+      onReceipt?.(result);
       return result?.available === true;
     } catch (error) {
       if (active && action.operation !== 'snapshot') {
@@ -546,7 +565,7 @@ export function installEvaWorkCard(document, {
     }
   }
 
-  function act(action) {
+  function act(action, onReceipt) {
     if (queuedActions >= 8) {
       if (active) label('eva-status', 'Eva is still processing recent actions. Try again in a moment.');
       return Promise.resolve(false);
@@ -555,13 +574,36 @@ export function installEvaWorkCard(document, {
     queuedActions++;
     const receipt = controlQueue.then(async () => {
       if (inFlight) await inFlight.catch(() => {});
-      return generation === openGeneration && call(action);
+      return generation === openGeneration && call(action, onReceipt);
     }).finally(() => {
       queuedActions--;
       void flushSnapshots();
     });
     controlQueue = receipt.catch(() => {});
     return receipt;
+  }
+
+  async function continueOriginalConversation() {
+    if (byId('eva-continue-original-conversation').disabled) return;
+    const scopeRevision = view.scope_revision, generation = openGeneration;
+    let target;
+    const accepted = await act({operation: 'continue_original_conversation', scope_revision: scopeRevision}, receipt => {
+      target = receipt.project_conversation_target;
+    });
+    if (!accepted || !target || !active || generation !== openGeneration ||
+        view.scope_revision !== scopeRevision || !view.project_conversation_pending) return;
+    let switched = false;
+    try {
+      switched = await activateConversationPane?.(target);
+    } catch {
+      // The native Work Card records unavailability for this attempt.
+    }
+    if (!active || generation !== openGeneration) return;
+    if (!switched) {
+      await act({operation: 'original_conversation_unavailable', scope_revision: scopeRevision});
+    } else {
+      await refresh();
+    }
   }
 
   function clearProjectChoices() {
@@ -571,7 +613,7 @@ export function installEvaWorkCard(document, {
   }
 
   async function requestProject(action) {
-    if (projectBusy || !view?.can_choose_project) return;
+    if (projectBusy || !view?.can_choose_project || view.project_conversation_pending) return;
     projectBusy = true;
     updateControls();
     const pane = view.pane, generation = openGeneration;
@@ -709,6 +751,8 @@ export function installEvaWorkCard(document, {
       target.replaceChildren();
     }
     byId('eva-history-sources').open = false;
+    byId('eva-owner-details').open = false;
+    label('eva-owner-location', '');
     replyRows.clear();
     for (const id of ['eva-selection-text', 'eva-history-text', 'eva-memory-review-text', 'eva-transfer-code']) label(id, '');
     byId('eva-transfer-input').value = '';
@@ -820,6 +864,15 @@ export function installEvaWorkCard(document, {
   });
   on('eva-discard-selection', 'discard_selection');
   on('eva-cancel', 'cancel');
+  byId('eva-locate-previous-owner').addEventListener('click', () => {
+    if (active && !busy && view?.owner_wait?.can_locate) {
+      void act({operation: 'locate_previous_owner'});
+    }
+  });
+  on('eva-presence-follow', 'presence', () => ({mode: 'follow_me'}));
+  on('eva-presence-stay', 'presence', () => ({mode: 'stay_here'}));
+  byId('eva-continue-original-conversation').addEventListener('click', () => void continueOriginalConversation());
+  on('eva-start-project-conversation', 'start_project_conversation', () => ({scope_revision: view.scope_revision}));
   on('eva-watch', 'watch');
   on('eva-focus-suggestions', 'proactivity', () => ({
     action: view?.proactivity?.focus_remaining_ms == null ? 'focus_two_hours' : 'end_focus',
