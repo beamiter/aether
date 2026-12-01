@@ -170,7 +170,7 @@ def run(args):
                 if state()["current_tab"] != number:
                     F["click_tab"](driver, number)
                     wait(lambda: current(number), "shell unavailable for owned teardown")
-                driver.click("#close")
+                driver.close_terminal()
                 wait(lambda: F["birth"](item["pid"]) != item["birth"], "closed tab child not reaped")
             result = {"case_id": "PRODUCT.TABS.NATIVE.001", "result": "passed", "backend": args.backend,
                       "binary_sha256": args.sha256, "rename_mark_pin_persisted": True,

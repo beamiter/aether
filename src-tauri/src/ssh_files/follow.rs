@@ -70,14 +70,26 @@ pub(super) async fn terminal_directory<R: tauri::Runtime>(
         .ok_or("Local terminals are unavailable.")?
         .inner()
         .clone();
+    let remote = window
+        .try_state::<Arc<Mutex<crate::ssh_terminal::SshTerminal>>>()
+        .map(|state| state.inner().clone());
     tauri::async_runtime::spawn_blocking(move || {
-        // Release PTY ownership before any Files helper process or filesystem IO.
-        let source = SourceDirectory::new(
-            sessions
-                .lock()
-                .map_err(|_| "Local terminals unavailable.")?
-                .pin_active_files_directory(&terminal)?,
-        )?;
+        // Resolve exact local ownership first; a remote fallback must pass the
+        // native registry's active attachment and owner-daemon checks.
+        let local = sessions
+            .lock()
+            .map_err(|_| "Local terminals unavailable.")?
+            .pin_active_files_directory(&terminal);
+        let source = match local {
+            Ok(directory) => SourceDirectory::new(directory)?,
+            Err(local_error) => {
+                let registry = remote.ok_or(local_error)?;
+                let source = crate::ssh_terminal::directory::observe(&registry, &terminal)?;
+                let mut files = files.lock().map_err(|_| "Files are unavailable.")?;
+                let result = files.follow_ssh_directory(&source, &registry, selection, force)?;
+                return Ok(files.decorate(result));
+            }
+        };
         let mut files = files.lock().map_err(|_| "Files are unavailable.")?;
         let result = files.follow_terminal_directory(&source, selection, force, || {
             sessions
@@ -232,6 +244,63 @@ impl Files {
         self.validate_follow_page(selection.as_ref())?;
         self.commit_follow_candidate(plan, candidate)
     }
+    fn follow_ssh_directory(
+        &mut self,
+        source: &crate::ssh_terminal::directory::ObservedDirectory,
+        registry: &Arc<Mutex<crate::ssh_terminal::SshTerminal>>,
+        selection: Option<Selection>,
+        force: bool,
+    ) -> Result<ResultView, String> {
+        self.validate_follow_page(selection.as_ref())?;
+        let existing = self.active.and_then(|id| {
+            let connection = self.connections.get(&id)?;
+            let route = connection.pinned_route.as_ref()?;
+            if route.instance != source.instance {
+                return None;
+            }
+            let path = std::path::Path::new(&source.directory.path)
+                .strip_prefix(&route.root)
+                .ok()?
+                .to_str()?
+                .to_string();
+            Some((id, route.clone(), path))
+        });
+        if !force
+            && existing.as_ref().is_some_and(|(id, _, path)| {
+                self.connections.get(id).is_some_and(|connection| {
+                    connection.current.directory.path == *path
+                        && connection.current.directory.folder_stamp.as_deref()
+                            == Some(&source.directory.stamp)
+                })
+            })
+        {
+            source.revalidate(registry)?;
+            return Ok(ResultView::TerminalDirectoryUnchanged);
+        }
+        if existing.is_none() {
+            self.ensure_follow_capacity()?;
+        }
+        let (existing, route, path) = match existing {
+            Some((id, route, path)) => (Some(id), route, path),
+            None => (None, source.files_route(registry)?, String::new()),
+        };
+        let plan = Plan {
+            existing,
+            root: route.root.clone(),
+            path: path.clone(),
+            root_stamp: Some(route.stamp.clone()),
+        };
+        let mut candidate = Connection::open_pinned(route)?;
+        if !path.is_empty() {
+            candidate.browse(Navigation::Go { path })?;
+        }
+        if candidate.current.directory.folder_stamp.as_deref() != Some(&source.directory.stamp) {
+            return Err("The SSH directory changed while Files was loading.".into());
+        }
+        source.revalidate(registry)?;
+        self.validate_follow_page(selection.as_ref())?;
+        self.commit_follow_candidate(plan, candidate)
+    }
     fn commit_follow_candidate(
         &mut self,
         plan: Plan,
@@ -248,6 +317,7 @@ impl Files {
             connection.transfer = None;
             connection.directory_transfer = None;
             connection.relay = candidate.relay.take();
+            connection.pinned_route = candidate.pinned_route.take();
             connection.current.directory = candidate.current.directory;
             connection.current.page_id = Uuid::new_v4();
             connection.current.streamed_transfers = candidate.streamed_transfers;
@@ -285,6 +355,7 @@ mod tests {
         directory.folder_stamp =
             Some(remote_files::local_folder_stamp(&File::open(root.join(path)).unwrap()).unwrap());
         Connection {
+            pinned_route: None,
             transfer: None,
             streamed_transfers: false,
             directory_transfer: None,

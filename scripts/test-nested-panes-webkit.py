@@ -182,7 +182,7 @@ def run(args):
                 if state()["current_tab"]!=number:
                     F["click_tab"](driver,number)
                     wait(lambda: state()["current_tab"]==number and state()["writable"], "pane could not activate for close")
-                driver.click("#close")
+                driver.close_terminal()
                 wait(lambda: F["birth"](item["pid"])!=item["birth"], "closed nested child not reaped")
                 remaining=sum(F["birth"](other["pid"])==other["birth"] for other in identities)
                 if remaining>=2:

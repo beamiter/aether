@@ -23,6 +23,7 @@ struct Entry {
     opening: bool,
     closing: bool,
     error: Option<String>,
+    resize: Option<super::observe::ResizeAdmission>,
 }
 #[derive(Clone, Default)]
 struct Summary {
@@ -72,12 +73,126 @@ struct Plan {
     annotate: bool,
 }
 enum Operation {
+    Close(Attachment, bool),
+    CloseWork(Attachment),
     Legacy(Action),
     Suspend(Attachment),
     Reactivate(Attachment),
 }
 
 impl SshTerminal {
+    pub(super) fn resize_lease(
+        &mut self,
+        view: &str,
+        owner: &Attachment,
+        layout: u32,
+        sequence: u32,
+    ) -> Result<(super::observe::Lease, Arc<AtomicBool>), String> {
+        let lease = self.observation_lease(view, owner)?;
+        let entry = self.views.get_mut(view).unwrap();
+        if let Some(previous) = &entry.resize {
+            if previous.owner == *owner
+                && (layout, sequence) <= (previous.layout, previous.sequence)
+            {
+                return Err("Stale SSH pane geometry.".into());
+            }
+            previous.current.store(false, Ordering::Release);
+        }
+        let current = Arc::new(AtomicBool::new(true));
+        entry.resize = Some(super::observe::ResizeAdmission {
+            owner: owner.clone(),
+            layout,
+            sequence,
+            current: current.clone(),
+        });
+        Ok((lease, current))
+    }
+    pub(super) fn observation_lease(
+        &self,
+        view: &str,
+        owner: &Attachment,
+    ) -> Result<super::observe::Lease, String> {
+        let entry = self.views.get(view).ok_or("SSH pane is no longer open.")?;
+        if entry.opening
+            || entry.closing
+            || entry.summary.owner.as_ref() != Some(owner)
+            || entry.summary.detached
+            || entry.summary.pending_ticket.is_some()
+        {
+            return Err("SSH pane attachment changed before observation.".into());
+        }
+        Ok(super::observe::Lease {
+            actor: entry.actor.clone(),
+            forgotten: entry.forgotten.clone(),
+        })
+    }
+    pub(super) fn validate_observation_lease(
+        &self,
+        view: &str,
+        owner: &Attachment,
+        lease: &super::observe::Lease,
+    ) -> Result<(), String> {
+        let current = self.observation_lease(view, owner)?;
+        if !Arc::ptr_eq(&current.actor, &lease.actor) || lease.forgotten.load(Ordering::Acquire) {
+            return Err("SSH pane was retired during observation.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn directory_lease(
+        &self,
+        owner: &Attachment,
+    ) -> Result<super::directory::Lease, String> {
+        let (view, activation) = self
+            .activation
+            .as_ref()
+            .ok_or("Select an active SSH terminal to follow its directory.")?;
+        let entry = self
+            .views
+            .get(view)
+            .filter(|entry| {
+                !entry.opening
+                    && !entry.closing
+                    && entry.summary.owner.as_ref() == Some(owner)
+                    && !entry.forgotten.load(Ordering::Acquire)
+            })
+            .ok_or("The active SSH directory attachment changed.")?;
+        Ok(super::directory::Lease {
+            actor: entry.actor.clone(),
+            forgotten: entry.forgotten.clone(),
+            view: view.clone(),
+            activation: *activation,
+            owner: owner.clone(),
+        })
+    }
+    pub(crate) fn validate_directory_lease(
+        &self,
+        lease: &super::directory::Lease,
+    ) -> Result<(), String> {
+        let current = self.directory_lease(&lease.owner)?;
+        if current.view != lease.view
+            || current.activation != lease.activation
+            || !Arc::ptr_eq(&current.actor, &lease.actor)
+        {
+            return Err("The active SSH directory view changed.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn clipboard_lease(&self, view: &str) -> Result<super::clipboard::Lease, String> {
+        let entry = self
+            .views
+            .get(view)
+            .ok_or("SSH clipboard view is no longer open.")?;
+        if entry.closing || entry.opening {
+            return Err("SSH clipboard view is changing.".into());
+        }
+        Ok(super::clipboard::Lease {
+            actor: entry.actor.clone(),
+            input: entry.input.clone(),
+            forgotten: entry.forgotten.clone(),
+        })
+    }
+
     fn reserve(
         &mut self,
         destination: Option<String>,
@@ -101,6 +216,7 @@ impl SshTerminal {
                 opening: false,
                 closing: false,
                 error: None,
+                resize: None,
             },
         );
         if self.legacy.is_none() {
@@ -115,6 +231,9 @@ impl SshTerminal {
             .expect("SSH view activation counter exhausted");
         for entry in self.views.values() {
             entry.input.store(false, Ordering::Release);
+            if let Some(resize) = &entry.resize {
+                resize.current.store(false, Ordering::Release);
+            }
         }
         self.activation = Some((id.to_owned(), self.serial));
         self.legacy = Some(id.to_owned());
@@ -204,7 +323,29 @@ impl SshTerminal {
                 };
                 (view_id, operation, true, activate, false, false, annotate)
             }
-            Action::CloseView { view_id, owner } => {
+            Action::CloseAttached { owner, confirmed } => (
+                self.select_owner(&owner)?,
+                Operation::Close(owner, confirmed),
+                true,
+                false,
+                false,
+                confirmed,
+                false,
+            ),
+            Action::CloseWorkView { view_id, owner } => (
+                view_id,
+                Operation::CloseWork(owner),
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            Action::CloseView {
+                view_id,
+                owner,
+                confirmed,
+            } => {
                 let entry = self
                     .views
                     .get(&view_id)
@@ -215,8 +356,8 @@ impl SshTerminal {
                 if entry.summary.owner.as_ref() != owner.as_ref() {
                     return Err("The SSH view attachment changed before close.".into());
                 }
-                let command = match owner {
-                    Some(owner) => Command::Close { owner },
+                let owner = match owner {
+                    Some(owner) => owner,
                     None => {
                         self.remove(&view_id);
                         return Err("The unconfirmed SSH view was discarded. Its remote open outcome remains unconfirmed.".into());
@@ -224,11 +365,11 @@ impl SshTerminal {
                 };
                 (
                     view_id,
-                    Operation::Legacy(Action::Request { command }),
+                    Operation::Close(owner, confirmed),
                     true,
                     false,
                     false,
-                    true,
+                    confirmed,
                     false,
                 )
             }
@@ -341,7 +482,7 @@ impl SshTerminal {
                 let owner = command_owner(&command)
                     .ok_or("Use the SSH terminal's explicit open or attach action.")?;
                 let id = self.select_owner(owner)?;
-                let closing = matches!(command, Command::Close { .. });
+                let closing = false;
                 (
                     id,
                     Operation::Legacy(Action::Request { command }),
@@ -352,7 +493,11 @@ impl SshTerminal {
                     false,
                 )
             }
-            Action::ListSaved | Action::ForgetSaved { .. } | Action::ListViews => {
+            Action::ResizeView { .. }
+            | Action::ObserveView { .. }
+            | Action::ListSaved
+            | Action::ForgetSaved { .. }
+            | Action::ListViews => {
                 unreachable!("catalog and discovery do not select actors")
             }
         };
@@ -375,6 +520,15 @@ impl SshTerminal {
         }
         let activation = activate.then(|| self.select_activation(&id));
         let entry = self.views.get_mut(&id).unwrap();
+        if matches!(
+            operation,
+            Operation::Suspend(_) | Operation::Legacy(Action::PrepareReload { .. })
+        ) || closing
+        {
+            if let Some(resize) = &entry.resize {
+                resize.current.store(false, Ordering::Release);
+            }
+        }
         if matches!(operation, Operation::Suspend(_)) || closing {
             entry.input.store(false, Ordering::Release);
             if self
@@ -404,6 +558,9 @@ impl SshTerminal {
     fn remove(&mut self, id: &str) {
         if let Some(entry) = self.views.remove(id) {
             entry.input.store(false, Ordering::Release);
+            if let Some(resize) = &entry.resize {
+                resize.current.store(false, Ordering::Release);
+            }
         }
         if self.legacy.as_deref() == Some(id) {
             self.legacy = None;
@@ -565,6 +722,8 @@ fn run_operation(
     input: &AtomicBool,
 ) -> Result<Response, String> {
     match operation {
+        Operation::Close(owner, confirmed) => actor.close_with_work(owner, confirmed, store),
+        Operation::CloseWork(owner) => actor.close_work(owner),
         Operation::Legacy(action) => {
             if matches!(&action,Action::Request{command} if is_input(command))
                 && !input.load(Ordering::Acquire)
@@ -627,9 +786,29 @@ pub(super) async fn dispatch(
     window: String,
 ) -> Result<Response, String> {
     match action {
+        Action::ResizeView {
+            view_id,
+            owner,
+            layout,
+            sequence,
+            rows,
+            cols,
+        } => {
+            return super::observe::resize(registry, view_id, owner, layout, sequence, rows, cols)
+                .await;
+        }
+        Action::ObserveView {
+            view_id,
+            owner,
+            layout,
+            revision,
+        } => {
+            return super::observe::dispatch(registry, view_id, owner, layout, revision).await;
+        }
         Action::CloseView {
             view_id,
             owner: None,
+            ..
         } => {
             return super::super::run_bridge(registry, move |registry| {
                 registry.discard_empty(&view_id)
@@ -850,7 +1029,8 @@ mod tests {
         assert!(registry
             .prepare(Action::CloseView {
                 view_id: a,
-                owner: Some(owner(2))
+                owner: Some(owner(2)),
+                confirmed: true,
             })
             .is_err());
         assert!(registry.views[&b].input.load(Ordering::Acquire));
@@ -895,6 +1075,7 @@ mod tests {
             .prepare(Action::CloseView {
                 view_id: first.id.clone(),
                 owner: Some(owner(1)),
+                confirmed: true,
             })
             .unwrap();
         registry.finish(&close, Summary::default(), None);
@@ -974,7 +1155,8 @@ mod tests {
         assert!(registry
             .prepare(Action::CloseView {
                 view_id: a,
-                owner: expected
+                owner: expected,
+                confirmed: true,
             })
             .is_ok());
     }
@@ -1004,5 +1186,130 @@ mod tests {
         assert_eq!(value["frame_bytes"], frame.len());
         assert_eq!(value["frame"]["sample"], "雪");
         assert_eq!(value["input_allowed"], true);
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    #[test]
+    fn close_work_refusal_preserves_active_view_and_native_input_permit() {
+        let mut registry = SshTerminal::default();
+        let id = registry.reserve(None, None).unwrap();
+        let mut actor = super::super::reload_tests::terminal(std::time::Duration::ZERO);
+        actor.pending_reload = None;
+        let owner = actor.session.as_ref().unwrap().owner.clone();
+        let entry = registry.views.get_mut(&id).unwrap();
+        entry.summary = Summary::capture(&actor);
+        *entry.actor.lock().unwrap() = actor;
+        entry.input.store(true, Ordering::Release);
+        registry.activation = Some((id.clone(), 1));
+        let plan = registry
+            .prepare(Action::CloseView {
+                view_id: id.clone(),
+                owner: Some(owner.clone()),
+                confirmed: false,
+            })
+            .unwrap();
+        assert!(!plan.closing);
+        assert!(registry.views[&id].input.load(Ordering::Acquire));
+        let mut actor = plan.actor.lock().unwrap();
+        let response = actor.close_with_work(owner, false, None).unwrap();
+        let Response::Json(receipt) = response else {
+            panic!("receipt");
+        };
+        assert_eq!(receipt["closed"], false);
+        let summary = Summary::capture(&actor);
+        drop(actor);
+        registry.finish(&plan, summary, None);
+        assert!(registry.views[&id].input.load(Ordering::Acquire));
+        assert!(registry.activation.is_some());
+    }
+    #[test]
+    fn passive_resize_admission_coalesces_old_geometry_without_granting_input() {
+        let mut registry = SshTerminal::default();
+        let id = registry.reserve(None, None).unwrap();
+        let mut actor = super::super::reload_tests::terminal(std::time::Duration::ZERO);
+        actor.pending_reload = None;
+        let owner = actor.session.as_ref().unwrap().owner.clone();
+        let entry = registry.views.get_mut(&id).unwrap();
+        entry.summary = Summary::capture(&actor);
+        *entry.actor.lock().unwrap() = actor;
+        let (_, first) = registry.resize_lease(&id, &owner, 1, 1).unwrap();
+        let (_, second) = registry.resize_lease(&id, &owner, 1, 2).unwrap();
+        assert!(!first.load(Ordering::Acquire));
+        assert!(second.load(Ordering::Acquire));
+        assert!(registry.resize_lease(&id, &owner, 1, 1).is_err());
+        let (_, next_layout) = registry.resize_lease(&id, &owner, 2, 1).unwrap();
+        assert!(!second.load(Ordering::Acquire));
+        assert!(next_layout.load(Ordering::Acquire));
+        assert!(!registry.views[&id].input.load(Ordering::Acquire));
+        assert!(registry.activation.is_none());
+        assert_eq!(registry.views[&id].summary.owner.as_ref(), Some(&owner));
+        registry.select_activation(&id);
+        assert!(!next_layout.load(Ordering::Acquire));
+    }
+    #[test]
+    fn passive_observation_requires_exact_membership_without_activating_writer() {
+        let mut registry = SshTerminal::default();
+        let id = registry.reserve(None, None).unwrap();
+        let mut actor = super::super::reload_tests::terminal(std::time::Duration::ZERO);
+        actor.pending_reload = None;
+        let owner = actor.session.as_ref().unwrap().owner.clone();
+        let entry = registry.views.get_mut(&id).unwrap();
+        entry.summary = Summary::capture(&actor);
+        *entry.actor.lock().unwrap() = actor;
+        let lease = registry.observation_lease(&id, &owner).unwrap();
+        assert!(!registry.views[&id].input.load(Ordering::Acquire));
+        assert!(registry.activation.is_none());
+        registry
+            .validate_observation_lease(&id, &owner, &lease)
+            .unwrap();
+        registry.views.get_mut(&id).unwrap().closing = true;
+        assert!(registry
+            .validate_observation_lease(&id, &owner, &lease)
+            .is_err());
+        registry.views.get_mut(&id).unwrap().closing = false;
+        let stale = Attachment {
+            generation: owner.generation + 1,
+            ..owner.clone()
+        };
+        assert!(registry.observation_lease(&id, &stale).is_err());
+        registry.views.get_mut(&id).unwrap().actor = Arc::new(Mutex::new(SessionActor::default()));
+        assert!(registry
+            .validate_observation_lease(&id, &owner, &lease)
+            .is_err());
+        registry.remove(&id);
+        assert!(registry
+            .validate_observation_lease(&id, &owner, &lease)
+            .is_err());
+    }
+    #[test]
+    fn directory_follow_lease_retires_on_activation_generation_and_actor_changes() {
+        let mut registry = SshTerminal::default();
+        let id = registry.reserve(None, None).unwrap();
+        let owner = Attachment {
+            session: "a".repeat(32),
+            epoch: 1,
+            generation: 1,
+        };
+        registry.views.get_mut(&id).unwrap().summary.owner = Some(owner.clone());
+        assert!(registry.directory_lease(&owner).is_err());
+        registry.select_activation(&id);
+        let lease = registry.directory_lease(&owner).unwrap();
+        registry.validate_directory_lease(&lease).unwrap();
+        let stale = Attachment {
+            generation: owner.generation + 1,
+            ..owner.clone()
+        };
+        assert!(registry.directory_lease(&stale).is_err());
+        registry.select_activation(&id);
+        assert!(registry.validate_directory_lease(&lease).is_err());
+        let lease = registry.directory_lease(&owner).unwrap();
+        registry.views.get_mut(&id).unwrap().actor = Arc::new(Mutex::new(SessionActor::default()));
+        assert!(registry.validate_directory_lease(&lease).is_err());
+        let lease = registry.directory_lease(&owner).unwrap();
+        registry.views[&id].forgotten.store(true, Ordering::Release);
+        assert!(registry.validate_directory_lease(&lease).is_err());
     }
 }

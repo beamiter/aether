@@ -313,7 +313,7 @@ def run(args):
                 return 'AETHER_LIVE_TAIL_AFTER_HISTORY' in read()['text']
 
             wait(live_tail, 'same live terminal did not paint final producer output')
-            driver.click('#close')
+            driver.close_terminal()
             wait(lambda: driver.execute(NATIVE['READ'])['status'].startswith('Terminal closed'), 'terminal did not close')
         except Exception:
             (owned / 'finish-live').touch()

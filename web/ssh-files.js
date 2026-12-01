@@ -4,12 +4,16 @@ const MAX_TRANSFER = 1024 * 1024;
 const MAX_SELECTION = 64;
 const NAVIGATION_LIMIT = 32;
 const FOLLOW_INTERVAL = 1250;
+const navigationKeys = {ArrowLeft: 'back', ArrowRight: 'forward', ArrowUp: 'parent', Home: 'home'};
 const sameProject = (a, b) => a && b && a.view === b.view && a.host === b.host && a.root === b.root;
 const join = (dir, name) => dir ? dir + '/' + name : name;
 const absolute = (project, path) => path ? project.root.replace(/\/$/, '') + '/' + path : project.root;
 const safeLabel = value => value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '\ufffd');
 const sourceLabel = (location, host, includeSsh = false) => location === 'local' ? 'Local'
   : location === 'docker' ? `Docker ${safeLabel(host)}` : `${includeSsh ? 'SSH ' : ''}${safeLabel(host)}`;
+const projectLabel = ({location, project, terminal_follow}, includeSsh = false) => terminal_follow
+  ? location === 'ssh' ? `SSH terminal · ${safeLabel(project.host)}` : 'Terminal directory'
+  : sourceLabel(location, project.host, includeSsh);
 
 export function projectRelative(root, path) {
   const prefix = root === '/' ? '/' : root + '/';
@@ -38,7 +42,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
   const followControl = el('follow-terminal');
   let folder = null, snapshot = null, intent = 0, busy = false, closing = false;
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
-  let followTimer = null, lastTerminal = null, syncingDirectory = false;
+  let followTimer = null, lastOwner = null, syncingDirectory = false;
   const navigationByView = new Map();
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
@@ -132,7 +136,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     for (const item of folder.projects ?? []) {
       const option = document.createElement('option');
       option.value = item.project.view;
-      option.textContent = (item.terminal_follow ? 'Terminal directory' : sourceLabel(item.location, item.project.host, true)) + ' · ' + safeLabel(item.project.root);
+      option.textContent = projectLabel(item, true) + ' · ' + safeLabel(item.project.root);
       option.selected = sameProject(item.project, project);
       el('projects').append(option);
     }
@@ -154,7 +158,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
       historyIndex = 0;
     }
     el('path').value = absolute(project, directory.path);
-    el('source').textContent = (folder.terminal_follow ? 'Terminal directory' : sourceLabel(folder.location, project.host)) + ' · ' + safeLabel(el('path').value);
+    el('source').textContent = projectLabel(folder) + ' · ' + safeLabel(el('path').value);
     renderEntries(keep, !sameFolder);
   }
   const call = action => invoke('ssh_files', {action});
@@ -221,9 +225,9 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     syncingDirectory = true;
     return run(async current => {
       try {
-        const reply = await call({operation: 'terminal_directory', terminal, selection: folder ? selection() : null, force});
+        const reply = await call({operation: 'terminal_directory', terminal: terminal.owner, selection: folder ? selection() : null, force});
         if (!current() || reply?.kind === 'terminal_directory_unchanged') return;
-        if (reply?.folder?.location !== 'local') throw Error('Files returned a different terminal location.');
+        if (reply?.folder?.location !== terminal.location) throw Error('Files returned a different terminal location.');
         const path = reply.folder.directory?.path;
         // A successful native change replaces the page token. Adopt it even
         // when focus moved during IPC so the next action uses that exact page.
@@ -240,9 +244,9 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     }, false, !force);
   }
   function updateOwner() {
-    const terminal = getTerminal();
-    if (terminal !== lastTerminal) {
-      lastTerminal = terminal;
+    const owner = getTerminal()?.owner ?? null;
+    if (owner !== lastOwner) {
+      lastOwner = owner;
       controls();
       scheduleFollow(0);
     }
@@ -251,6 +255,17 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
   document.addEventListener('visibilitychange', () => scheduleFollow(0));
   el('terminal-directory').addEventListener('click', () => syncTerminalDirectory(true));
   followControl.addEventListener('change', () => scheduleFollow(0));
+  panel.addEventListener('keydown', event => {
+    if (!panel.open || event.defaultPrevented || event.isComposing || edit ||
+        event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    const editing = target?.isContentEditable || target?.matches?.('input, textarea:not([readonly])');
+    const control = event.altKey ? !editing && navigationKeys[event.key] : event.key === 'F5' && 'refresh';
+    if (!control) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!el(control).disabled) el(control).click();
+  });
 
   el('connect').addEventListener('submit', event => {
     event.preventDefault();

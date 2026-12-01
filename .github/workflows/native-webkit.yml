@@ -21,6 +21,11 @@ on:
       - 'scripts/probe-webkit-gtk-folder-transport.py'
       - 'scripts/test-native-vim-selection.py'
       - 'scripts/test-remote-project-webkit.py'
+      - 'scripts/test-mixed-restart-webkit.py'
+      - 'scripts/test-mixed-split-webkit.py'
+      - 'scripts/test-ssh-files-follow-webkit.py'
+      - 'scripts/test-terminal-close-webkit.py'
+      - 'scripts/test-window-close-webkit.py'
       - 'scripts/test-docker-files-webkit.py'
       - 'tests/raster-fixtures.json'
       - 'scripts/test-ssh-terminal-session.py'
@@ -33,11 +38,12 @@ on:
       - 'bridge/Cargo.lock'
       - 'bridge/src/live.rs'
       - 'bridge/src/live/command_blocks.rs'
+      - 'bridge/src/live/close_work.rs'
       - 'bridge/src/history_search*.rs'
       - 'bridge/src/remote_files.rs'
       - 'bridge/src/remote_files/**'
-      - 'bridge/src/terminal_transport/ssh.rs'
-      - 'bridge/src/terminal_transport/ssh/**'
+      - 'bridge/src/terminal_transport.rs'
+      - 'bridge/src/terminal_transport/**'
       - 'session/Cargo.lock'
       - 'src-tauri/Cargo.lock'
       - 'src-tauri/src/local_sessions.rs'
@@ -53,9 +59,13 @@ on:
       - 'src-tauri/src/shortcut_settings.rs'
       - 'src-tauri/src/ssh_files.rs'
       - 'src-tauri/src/ssh_files/**'
+      - 'src-tauri/src/ssh_terminal.rs'
+      - 'src-tauri/src/ssh_terminal/**'
       - 'src-tauri/src/terminal_notifications.rs'
       - 'src-tauri/src/terminal_clipboard.rs'
+      - 'src-tauri/src/terminal_clipboard/**'
       - 'src-tauri/src/vim9_workbench.rs'
+      - 'src-tauri/src/window_close.rs'
       - 'src-tauri/src/companion.rs'
       - 'src-tauri/src/companion/**'
       - 'src-tauri/src/main.rs'
@@ -366,6 +376,25 @@ jobs:
               scripts/test-remote-project-webkit.py "$app" "$helper" --mixed-terminal-tabs --runner-ssh-config
           dbus-run-session -- timeout --kill-after=5s 80s /usr/bin/python3 -B \
             scripts/test-remote-project-webkit.py "$app" "$helper" --mixed-terminal-tabs --runner-ssh-config --backend wayland
+      - name: Mixed splits, workspace restore, close protection, and remote Files and clipboard
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 9
+        run: |
+          app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
+          helper="$CARGO_TARGET_DIR/debug/aether-terminal-host"
+          for backend in x11 wayland; do
+            display=()
+            if [ "$backend" = x11 ]; then
+              display=(xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp")
+            fi
+            for fixture in mixed-split mixed-restart ssh-files-follow terminal-close window-close; do
+              "${display[@]}" dbus-run-session -- timeout --kill-after=5s 90s /usr/bin/python3 -B \
+                "scripts/test-$fixture-webkit.py" "$app" "$helper" --backend "$backend" --runner-ssh-config
+            done
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 100s /usr/bin/python3 -B \
+              scripts/test-remote-project-webkit.py "$app" "$helper" --backend "$backend" \
+                --runner-ssh-config --ssh-clipboard "$RUNNER_TEMP/aether-ssh-clipboard-$backend"
+          done
       - name: Check out the previous Workspace host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: previous

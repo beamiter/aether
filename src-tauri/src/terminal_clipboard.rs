@@ -1,3 +1,4 @@
+mod ssh;
 use crate::local_sessions::LocalSessions;
 use gtk::prelude::*;
 use std::sync::{
@@ -11,6 +12,7 @@ struct Authorization {
     sequence: AtomicU32,
     current: AtomicBool,
     read: Mutex<Option<ReadContext>>,
+    remote: Mutex<Option<Arc<ssh::Context>>>,
 }
 static AUTHORIZATION: OnceLock<Mutex<Option<Arc<Authorization>>>> = OnceLock::new();
 fn install_authorization(scope: String) -> Result<(), String> {
@@ -21,12 +23,14 @@ fn install_authorization(scope: String) -> Result<(), String> {
     if let Some(previous) = slot.take() {
         previous.current.store(false, Ordering::Release);
         retire_read(&previous);
+        ssh::retire(&previous);
     }
     *slot = Some(Arc::new(Authorization {
         scope,
         sequence: AtomicU32::new(0),
         current: AtomicBool::new(true),
         read: Mutex::new(None),
+        remote: Mutex::new(None),
     }));
     Ok(())
 }
@@ -71,6 +75,7 @@ fn revoke_native_reads() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(authorization) = &*slot {
         retire_read(authorization);
+        ssh::revoke(authorization);
     }
 }
 fn read_context(
@@ -280,6 +285,8 @@ pub(crate) async fn tick_terminal_clipboard<R: tauri::Runtime>(
     enabled: bool,
     read_enabled: Option<bool>,
     refresh: bool,
+    ssh_view: Option<String>,
+    terminal: tauri::State<'_, Arc<Mutex<crate::ssh_terminal::SshTerminal>>>,
     sessions: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<bool, String> {
     crate::require_terminal_window(&window)?;
@@ -294,6 +301,23 @@ pub(crate) async fn tick_terminal_clipboard<R: tauri::Runtime>(
     if refresh {
         retire_read(&authorization);
     }
+    if let Some(view) = ssh_view {
+        retire_read(&authorization);
+        return ssh::tick(
+            window,
+            terminal.inner().clone(),
+            authorization,
+            scope,
+            sequence,
+            view,
+            owner,
+            enabled,
+            read_enabled.unwrap_or(false),
+            refresh,
+        )
+        .await;
+    }
+    ssh::retire(&authorization);
     let shared = sessions.inner().clone();
     let target = window.clone();
     let (sender, mut receiver) = tauri::async_runtime::channel(1);
@@ -372,6 +396,7 @@ mod tests {
             sequence: AtomicU32::new(1),
             current: AtomicBool::new(true),
             read: Mutex::new(None),
+            remote: Mutex::new(None),
         };
         let owner = Attachment {
             session: "a".repeat(32),

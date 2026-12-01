@@ -23,6 +23,32 @@ fn invoke(window: &tauri::WebviewWindow<MockRuntime>, command: &str, body: Value
         .unwrap()
 }
 
+// Fixture teardown explicitly confirms terminating its disposable PTY. Read the
+// current native attachment so inactive cleanup never upgrades user IPC input.
+fn close_fixture(window: &tauri::WebviewWindow<MockRuntime>, target: &Value) -> Value {
+    let current = {
+        let state = window.state::<std::sync::Arc<std::sync::Mutex<super::LocalSessions>>>();
+        let sessions = state.lock().unwrap();
+        sessions
+            .window_close_work()
+            .into_iter()
+            .find(|work| {
+                work.owner.session == target["session"].as_str().unwrap()
+                    && u64::from(work.owner.epoch) == target["epoch"].as_u64().unwrap()
+            })
+            .unwrap()
+            .owner
+    };
+    assert!(u64::from(current.generation) >= target["generation"].as_u64().unwrap());
+    let result = invoke(
+        window,
+        "close_local_pane",
+        json!({"owner":current,"confirmed":true}),
+    );
+    assert_eq!(result["closed"], true);
+    result
+}
+
 // Read-only observers may see the previous stable frame during a resize
 // repaint hold. Never relax the exact retained session and geometry check.
 fn observe_resized_pane(
@@ -143,7 +169,7 @@ fn assert_snapshot_recovery_and_attach_keep_exact_lease_and_receipt(frame_versio
     assert_eq!(frame["stamp"]["version"], frame_version);
     assert_eq!(frame["stamp"]["session"], current["session"]);
     assert_eq!(attached["owner"]["generation"], 4);
-    invoke(&window, "close_shell", json!({"owner":attached["owner"]}));
+    close_fixture(&window, &attached["owner"]);
 }
 
 #[test]
@@ -245,7 +271,7 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
     assert_eq!(returned["Ok"]["input_allowed"], true);
     ack(&returned);
     assert!(write(return_owner).is_ok());
-    invoke(&window, "close_shell", json!({"owner":return_owner}));
+    close_fixture(&window, return_owner);
 
     let read_only = invoke(
         &window,
@@ -260,11 +286,7 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
         .unwrap_err()
         .to_string()
         .contains("read-only"));
-    invoke(
-        &window,
-        "close_shell",
-        json!({"owner":read_only["Ok"]["owner"]}),
-    );
+    close_fixture(&window, &read_only["Ok"]["owner"]);
 }
 
 #[test]
@@ -301,7 +323,7 @@ fn local_ssh_switch_parks_exact_writer_until_its_new_snapshot_is_acknowledged() 
         json!({"owner":next,"revision":restored["Ok"]["frame"]["revision"]}),
     );
     assert!(write(next).is_ok());
-    invoke(&window, "close_shell", json!({"owner":next}));
+    close_fixture(&window, next);
 }
 
 #[test]
@@ -344,8 +366,8 @@ fn split_poll_observes_inactive_geometry_without_transferring_resize_authority()
         )
     )
     .is_err());
-    invoke(&window, "close_shell", json!({"owner":second}));
-    invoke(&window, "close_shell", json!({"owner":first}));
+    close_fixture(&window, second);
+    close_fixture(&window, &first);
 }
 
 #[test]
@@ -717,10 +739,12 @@ fn tauri_ipc_real_pty_lifecycle_and_wire_contract() {
         ),
     )
     .is_err());
-    assert!(
-        invoke(&window, "close_shell", json!({"owner": attached_owner}))["cleanup_pending"]
-            .is_boolean()
-    );
+    assert!(tauri::test::get_ipc_response(
+        &window,
+        request("close_local_pane", json!({"owner":owner,"confirmed":true}))
+    )
+    .is_err());
+    assert!(close_fixture(&window, attached_owner)["cleanup_pending"].is_boolean());
     assert!(tauri::test::get_ipc_response(
         &window,
         request("poll_shell", json!({"owner": current}))
@@ -729,16 +753,21 @@ fn tauri_ipc_real_pty_lifecycle_and_wire_contract() {
     let next = invoke(&window, "open_shell", json!({}));
     assert!(next["epoch"].as_u64().unwrap() > epoch);
     assert_ne!(next["session"], owner["session"]);
-    assert!(tauri::test::get_ipc_response(
-        &window,
-        request("close_shell", json!({"owner": attached_owner})),
-    )
-    .is_err());
+    // Retrying the exact already-completed close is idempotent and cannot
+    // release the replacement PTY, even when its numeric epoch is later.
+    assert!(
+        invoke(&window, "close_shell", json!({"owner":attached_owner}))["cleanup_pending"]
+            .is_boolean()
+    );
+    assert_eq!(
+        invoke(&window, "list_local_shells", json!({})),
+        json!([next["epoch"]])
+    );
     assert_eq!(
         invoke(&window, "shell_status", json!({"owner": next}))["epoch"],
         next["epoch"]
     );
-    invoke(&window, "close_shell", json!({"owner": next}));
+    close_fixture(&window, &next);
 }
 
 #[test]
@@ -1017,11 +1046,7 @@ printf '%s' "$$" > {written}
             &second_view["frame"]["rows"],
             "AETHER_PRESSURE_END"
         ));
-        invoke(
-            &window,
-            "close_shell",
-            json!({"owner":second_view["owner"]}),
-        );
+        close_fixture(&window, &second_view["owner"]);
     }
     let resumed = invoke(
         &window,
@@ -1040,7 +1065,7 @@ printf '%s' "$$" > {written}
         json!({"owner":attached,"revision":resumed["frame"]["revision"]}),
     );
     // Retire the owned fixture before failing the negative baseline.
-    let closed = invoke(&window, "close_shell", json!({"owner":attached}));
+    let closed = close_fixture(&window, attached);
     assert!(closed["cleanup_pending"].is_boolean());
     assert!(invoke(&window, "attach_shell", json!({})).is_null());
     assert_eq!(attached["session"], owner["session"]);
@@ -1176,7 +1201,7 @@ fn three_local_tabs_keep_physical_geometry_and_observers_cannot_resize() {
     assert_eq!(peer["cols"], 83);
     assert_eq!(peer["rows"].as_array().unwrap().len(), 12);
     for owner in [&readonly, &second, &third] {
-        invoke(&window, "close_shell", json!({"owner":owner}));
+        close_fixture(&window, owner);
     }
 }
 

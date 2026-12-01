@@ -28,7 +28,9 @@ Unicode text, resizing and returning from the alternate screen.
 Choose **New shell** to start a local PTY and type directly in the terminal.
 The active writable PTY follows the pane size by default. To set a fixed
 size, open **Session**, enter the rows and columns, and choose **Apply size**.
-An inactive split retains its PTY size until it takes focus.
+Inactive local-only panes keep their PTY size until they take focus. With
+**Fit terminal to pane** enabled, writable PTYs in a mixed split follow their
+visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 
 | Shortcut | Action |
 | --- | --- |
@@ -52,14 +54,15 @@ be read or parsed. Shortcut chords use the same aliases as the other terminals.
 leaves the shell running for **Reconnect view**, which restores the output in
 read-only mode. Reloading the desktop page also leaves the local shell running.
 
-**Clipboard** controls OSC 52 reads and writes for programs in local PTYs.
-Each direction starts disabled and has its own opt-in. Permission applies to
-the active writable terminal in the focused native window. Switching views,
-blur, recovery and document replacement retire pending clipboard access.
-Writes reject spoofing characters and payloads above 100 KiB. Reads return
-valid UTF-8 and cap the encoded reply at 4 MiB. A denied read returns an empty
-reply. Native X11 and Wayland checks cover both consents, exact clipboard bytes,
-focus changes and inactive terminals.
+**Clipboard** controls OSC 52 reads and writes for programs in local and
+built-in SSH terminals. Each direction and terminal type has a separate
+opt-in that starts disabled. Permission applies to the active writable
+terminal in the focused native window. Switching views, blur, recovery and
+document replacement retire pending clipboard access. Writes reject spoofing
+characters and payloads above 100 KiB. Reads return valid UTF-8 and cap the
+encoded reply at 4 MiB. A denied read returns an empty reply. Built-in SSH needs
+a current terminal owner and SSH helper. Native X11 and Wayland checks cover
+exact clipboard bytes, focus changes and inactive terminals.
 
 Use **New shell tab** or **New jsh tab** to open a second local shell. Select the
 numbered tabs to return to each shell's output, draft, and working process. A tab that was parked
@@ -74,12 +77,23 @@ close. Duplication opens a fresh PTY with the same shell, presentation and obser
 working directory. Newly created split panes inherit the focused shell’s
 directory through a pinned native directory descriptor.
 
+Closing a terminal with running or unverified work asks for confirmation.
+**Cancel** keeps the shell, its draft, and the current layout. Plain shells
+without prompt integration can require confirmation after input. Closing the
+window checks all retained local PTYs, including parked tabs. SSH PTYs remain
+with their remote owner when the window closes.
+
 **Split focused pane** or the split shortcuts divide the focused leaf along
 either axis. A local window can contain up to eight live PTYs. Use the balance
 control to resize the focused split, and **Maximize pane** to temporarily give
 the focused terminal the whole layout. Click another pane or use
 **Ctrl+Alt+Arrow** to transfer keyboard focus. Closing a pane collapses its
 split and retains the remaining shells.
+
+To place a running local or SSH tab in the split, select it under **Tab to
+split** and choose **Add tab as pane** along the desired axis. Select a pane
+heading or use directional focus to send keyboard input to that PTY. Mixed
+splits use a current `aether-terminal-host` on the SSH host.
 
 Drag a tab onto an edge of a visible pane to add it to that split, or drag a
 pane heading back to the tab bar. The shell and its pending draft follow the
@@ -226,17 +240,24 @@ the same window. Select an SSH tab or **Local shells** to return to its live
 PTY and draft. A reactivated SSH view confirms the new output snapshot before
 its writable input resumes. **Close shell** closes the selected PTY.
 
+After restarting Aether, **Restore workspace** reopens the saved local layout,
+including mixed splits, and reconnects saved SSH tabs in view-only mode. An
+unavailable SSH shell is shown as disconnected. The prior checkpoint remains
+available after an incomplete restore.
+
 Open **Tools → Files** to manage projects over Local, SSH or Docker. Choose
 **Local** and select a folder in the native picker. The local file service
 runs with your desktop user's permissions and keeps operations inside the
 chosen project. Preview, rename, delete and copy or cut work across local and
 remote projects. **Terminal here** opens a new local shell in the folder
 currently shown in the panel.
-**Go to terminal directory** shows the active local shell's working directory.
-Enable **Follow terminal directory** to track directory and tab changes while
-Files is open. Manual navigation pauses follow. When a shell moves outside the
-chosen project, Files opens a separate terminal directory and keeps the
-original project available.
+**Go to terminal directory** shows the active local or built-in SSH shell's
+working directory. **Follow terminal directory** tracks directory and pane
+changes while Files is open. Manual navigation pauses follow. When a shell
+moves outside the chosen project, Files opens a terminal directory and keeps
+the original project available. SSH following uses the directory opened by the
+current terminal owner and requires a current `aether-terminal-host`.
+While Files has focus, **F5** refreshes and **Alt+Left/Right/Up/Home** navigates.
 
 For **SSH**, enter a known OpenSSH host and an absolute Linux project directory.
 Install `aether-terminal-host` on that host's PATH. Aether starts

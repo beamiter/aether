@@ -25,6 +25,8 @@ mod keyboard;
 mod mouse;
 mod raw_suffix;
 pub use crate::protocol::{CloseStatus, HistorySnapshot, SessionStatus};
+pub mod close_work;
+pub use close_work::{CloseOutcome, CloseWork};
 pub use command_blocks::{
     BlockSelection, CommandActivity, CommandBlockSnapshot, CommandHistoryMetadata,
     CompletedPaneHistory, RetainedBlock,
@@ -139,6 +141,10 @@ pub struct ObserverFrame {
 #[derive(Default)]
 pub struct LiveBridge {
     session: Option<Session>,
+    close_profile: close_work::Profile,
+    close_start: Option<u64>,
+    close_pid: Option<i32>,
+    close_touched: bool,
     id: String,
     epoch: u32,
     generation: u32,
@@ -294,6 +300,16 @@ impl LiveBridge {
             .as_mut()
             .and_then(Session::take_remote_clipboard_query))
     }
+    pub fn clipboard_read_is_current(
+        &self,
+        owner: &Attachment,
+        query: &jterm_engine::clipboard::ReadQuery,
+    ) -> bool {
+        self.validate_input(owner).is_ok()
+            && self.session.as_ref().is_some_and(|session| {
+                session.terminal().remote_clipboard_read_generation() == query.generation()
+            })
+    }
     pub fn reply_clipboard_read(
         &mut self,
         owner: &Attachment,
@@ -428,7 +444,7 @@ impl LiveBridge {
         } else {
             "aether"
         };
-        self.open_session(|epoch| {
+        self.open_session(close_work::Profile::interactive(integrated), |epoch| {
             Session::spawn_family_with_environment_in_directory(
                 rows,
                 cols,
@@ -450,7 +466,7 @@ impl LiveBridge {
         env: &[(&str, &str)],
     ) -> Result<u32, String> {
         let pixels = pixels.map(ViewportPixels::native);
-        self.open_session(move |epoch| {
+        self.open_session(close_work::Profile::interactive(integrated), move |epoch| {
             Session::spawn_family_with_environment(rows, cols, epoch, integrated, pixels, env)
         })
     }
@@ -468,7 +484,9 @@ impl LiveBridge {
         if self.epoch != 0 {
             return Err("A prepared editor requires a fresh terminal owner.".into());
         }
-        self.open_session(|_| Session::spawn_command(rows, cols, argv, Some(cwd), env))
+        self.open_session(close_work::Profile::Explicit, |_| {
+            Session::spawn_command(rows, cols, argv, Some(cwd), env)
+        })
     }
 
     /// Start one explicit desktop command with the ordinary process environment.
@@ -503,7 +521,7 @@ impl LiveBridge {
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
         let environment: Vec<_> = environment.into_iter().collect();
-        self.open_session(|_| {
+        self.open_session(close_work::Profile::Explicit, |_| {
             let mut session = Session::spawn_command(rows, cols, argv, Some(cwd), &environment)?;
             if let Some(pixels) = pixels {
                 session.set_window_pixels(rows, cols, pixels.native())?;
@@ -527,6 +545,7 @@ impl LiveBridge {
 
     fn open_session(
         &mut self,
+        profile: close_work::Profile,
         spawn: impl FnOnce(std::num::NonZeroU64) -> Result<Session, String>,
     ) -> Result<u32, String> {
         if self.session.is_some() {
@@ -560,6 +579,10 @@ impl LiveBridge {
         self.input_attached = true;
         self.input_waits_for_snapshot = false;
         self.resumed_from = None;
+        self.close_pid = session.child_pid();
+        self.close_start = session.child_pid().and_then(close_work::start_tick);
+        self.close_profile = profile;
+        self.close_touched = false;
         self.session = Some(session);
         self.flight = None;
         self.accepted = None;
@@ -1696,7 +1719,10 @@ impl LiveBridge {
     }
     fn enqueue(&mut self, epoch: u32, bytes: Vec<u8>) -> Result<(), String> {
         self.check(epoch)?;
-        self.session.as_mut().unwrap().submit_input(bytes)
+        let touched = !bytes.is_empty();
+        self.session.as_mut().unwrap().submit_input(bytes)?;
+        self.close_touched |= touched;
+        Ok(())
     }
     /// A preview may follow a pane activation only from its exact primary
     /// snapshot, while the terminal is not consuming pointer input.
@@ -1917,10 +1943,13 @@ impl LiveBridge {
     }
     pub fn paste(&mut self, epoch: u32, text: &str) -> Result<(), String> {
         self.check(epoch)?;
-        self.session.as_mut().unwrap().submit_paste(text)
+        self.session.as_mut().unwrap().submit_paste(text)?;
+        self.close_touched |= !text.is_empty();
+        Ok(())
     }
     pub fn write_owned_raw(&mut self, owner: Attachment, bytes: Vec<u8>) -> Result<usize, String> {
         self.validate_input(&owner)?;
+        self.close_touched |= !bytes.is_empty();
         let session = self.session.as_mut().unwrap();
         self.raw
             .write(owner, bytes, |bytes| session.write_transaction_chunk(bytes))

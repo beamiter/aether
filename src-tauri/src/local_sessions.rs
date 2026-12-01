@@ -197,6 +197,9 @@ struct OwnedLocalPty {
     target: SessionSelector,
     output_ready: Arc<AtomicBool>,
     parked_input: bool,
+    passive_owner: Option<Attachment>,
+    passive_resize_allowed: bool,
+    passive_resize: Option<(Attachment, u32, u32)>,
     history_recorded: u64,
 }
 
@@ -239,10 +242,26 @@ struct PendingTab {
     input_allowed: bool,
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct PaneObservation {
+    owner: Attachment,
+    layout: u32,
+    frame: Option<WireFrame>,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct PaneResizeReceipt {
+    owner: Attachment,
+    layout: u32,
+    sequence: u32,
+    resized: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct LocalSessions {
     registry: Registry<OwnedLocalPty, MAX_LOCAL_SHELLS>,
     clipboard_scope: Option<(String, u32)>,
+    closed_panes: std::collections::VecDeque<Attachment>,
     notifications: notifications::Notifications,
     command_history_warning: Option<String>,
     terminal_colors: Option<Option<jterm_engine::colors::TerminalDefaultColors>>,
@@ -659,6 +678,9 @@ impl LocalSessions {
             },
             output_ready,
             parked_input: false,
+            passive_owner: None,
+            passive_resize_allowed: false,
+            passive_resize: None,
             history_recorded: 0,
         };
         Ok((owned, owner))
@@ -902,6 +924,8 @@ impl LocalSessions {
         }
         for session in self.registry.sessions.values_mut() {
             session.parked_input = false;
+            session.passive_owner = None;
+            session.passive_resize_allowed = false;
         }
         self.pending_tab = None;
         self.parked_view = None;
@@ -910,7 +934,9 @@ impl LocalSessions {
 
     fn retire_view(&mut self, owner: &Attachment, parked_input: bool) -> Result<(), String> {
         self.registry.detach(&owner.session, |owned| {
+            owned.passive_resize_allowed = owned.bridge.validate_input(owner).is_ok();
             owned.bridge.detach(owner)?;
+            owned.passive_owner = Some(owner.clone());
             owned.output_ready.store(true, Ordering::Relaxed);
             owned.parked_input = parked_input;
             Ok(())
@@ -1143,6 +1169,88 @@ impl LocalSessions {
         pane.output_ready.store(true, Ordering::Relaxed);
         self.worker.as_ref().unwrap().wake();
         Ok(())
+    }
+
+    fn validate_pane_owner(&self, owner: &Attachment) -> Result<(), String> {
+        let owned = self
+            .registry
+            .sessions
+            .get(&owner.session)
+            .ok_or("Local pane is no longer retained.")?;
+        let bridge = &owned.bridge;
+        if bridge.validate_attachment(owner).is_err() {
+            let inactive = self.registry.reader.as_deref() != Some(&owner.session);
+            let current = bridge.attachment(owner.epoch)?;
+            if !inactive
+                || owned.passive_owner.as_ref() != Some(owner)
+                || owner.generation.checked_add(1) != Some(current.generation)
+            {
+                return Err("Local pane observation attachment changed.".into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn resize_pane(
+        &mut self,
+        owner: &Attachment,
+        layout: u32,
+        sequence: u32,
+        rows: usize,
+        cols: usize,
+        window_pixels: Option<ViewportPixels>,
+    ) -> Result<PaneResizeReceipt, String> {
+        if layout == 0 || sequence == 0 || !(1..=128).contains(&rows) || !(1..=256).contains(&cols)
+        {
+            return Err("Invalid local pane geometry binding.".into());
+        }
+        self.validate_pane_owner(owner)?;
+        let owned = self.registry.sessions.get_mut(&owner.session).unwrap();
+        if owned.bridge.validate_input(owner).is_err()
+            && !(owned.passive_owner.as_ref() == Some(owner) && owned.passive_resize_allowed)
+        {
+            return Err("Read-only local panes cannot resize the PTY.".into());
+        }
+
+        if owned
+            .passive_resize
+            .as_ref()
+            .is_some_and(|(previous, l, s)| previous == owner && (layout, sequence) <= (*l, *s))
+        {
+            return Err("Stale local pane geometry.".into());
+        }
+        owned.passive_resize = Some((owner.clone(), layout, sequence));
+        owned
+            .bridge
+            .resize_with_window_pixels(owner.epoch, rows, cols, window_pixels)?;
+        owned.output_ready.store(true, Ordering::Relaxed);
+        if let Some(worker) = &self.worker {
+            worker.wake();
+        }
+        Ok(PaneResizeReceipt {
+            owner: owner.clone(),
+            layout,
+            sequence,
+            resized: true,
+        })
+    }
+
+    pub(crate) fn observe_pane(
+        &self,
+        owner: &Attachment,
+        layout: u32,
+        revision: Option<u32>,
+    ) -> Result<PaneObservation, String> {
+        if layout == 0 {
+            return Err("Invalid local pane binding.".into());
+        }
+        self.validate_pane_owner(owner)?;
+        let bridge = self.retained_bridge(owner.epoch)?;
+        let frame = bridge.observe_frame(owner.epoch, revision)?;
+        Ok(PaneObservation {
+            owner: owner.clone(),
+            layout,
+            frame,
+        })
     }
 
     pub(crate) fn observe_shell(
@@ -1380,6 +1488,74 @@ impl LocalSessions {
         result
     }
 
+    pub(crate) fn window_close_roster(&self) -> Vec<(String, u32)> {
+        self.registry
+            .sessions
+            .values()
+            .map(|owned| (owned.target.session.clone(), owned.target.epoch))
+            .collect()
+    }
+    pub(crate) fn window_close_work(&self) -> Vec<tauri_terminal_frame_bridge::live::CloseWork> {
+        self.registry
+            .sessions
+            .values()
+            .map(|owned| {
+                let owner = owned
+                    .bridge
+                    .attachment(owned.target.epoch)
+                    .unwrap_or(Attachment {
+                        session: owned.target.session.clone(),
+                        epoch: owned.target.epoch,
+                        generation: 0,
+                    });
+                owned.bridge.close_work(&owner).unwrap_or(
+                    tauri_terminal_frame_bridge::live::CloseWork {
+                        owner,
+                        requires_confirmation: true,
+                        reason: "unknown".into(),
+                        description: "Cannot verify retained terminal work.".into(),
+                    },
+                )
+            })
+            .collect()
+    }
+    pub(crate) fn close_pane(
+        &mut self,
+        owner: &Attachment,
+        confirmed: bool,
+    ) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String> {
+        if self.closed_panes.contains(owner) {
+            return Ok(tauri_terminal_frame_bridge::live::CloseOutcome {
+                closed: true,
+                cleanup_pending: false,
+                work: tauri_terminal_frame_bridge::live::CloseWork {
+                    owner: owner.clone(),
+                    requires_confirmation: false,
+                    reason: "exited".into(),
+                    description: "The terminal session is already closed.".into(),
+                },
+            });
+        }
+        let work = self.retained_bridge(owner.epoch)?.close_work(owner)?;
+        if work.requires_confirmation && !confirmed {
+            return Ok(tauri_terminal_frame_bridge::live::CloseOutcome {
+                closed: false,
+                work,
+                cleanup_pending: false,
+            });
+        }
+        let result = self.close(owner)?;
+        if self.closed_panes.len() >= 16 {
+            self.closed_panes.pop_front();
+        }
+        self.closed_panes.push_back(owner.clone());
+        Ok(tauri_terminal_frame_bridge::live::CloseOutcome {
+            closed: true,
+            work,
+            cleanup_pending: result.cleanup_pending,
+        })
+    }
+
     pub(crate) fn close(&mut self, owner: &Attachment) -> Result<CloseStatus, String> {
         // Input/status IPC can observe completion before the background pump.
         // Save those metadata records while the exact PTY is still retained.
@@ -1416,6 +1592,136 @@ mod tests {
         time::{Duration, Instant},
     };
     use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    #[test]
+    fn close_work_roster_and_guard_cover_real_exec_replaced_local_shell() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let mut sessions = local.lock().unwrap();
+        let owner = sessions
+            .open(false, SnapshotFormat::Channel.into(), None, None, shared)
+            .unwrap()
+            .owner;
+        assert_eq!(
+            sessions.window_close_roster(),
+            vec![(owner.session.clone(), owner.epoch)]
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        while sessions.window_close_work()[0].requires_confirmation {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let bridge = &mut sessions
+            .registry
+            .sessions
+            .get_mut(&owner.session)
+            .unwrap()
+            .bridge;
+        let snapshot = bridge.recover_frame(owner.epoch).unwrap();
+        bridge.acknowledge(owner.epoch, snapshot.revision).unwrap();
+        sessions
+            .write_raw(owner.clone(), b"exec /usr/bin/sleep 30\n".to_vec())
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while sessions.window_close_work()[0].reason != "replaced_shell" {
+            let _ = sessions
+                .registry
+                .sessions
+                .get_mut(&owner.session)
+                .unwrap()
+                .bridge
+                .pump_detached_retry();
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let outcome = sessions.close_pane(&owner, false).unwrap();
+        assert!(!outcome.closed);
+        assert_eq!(outcome.work.reason, "replaced_shell");
+        assert_eq!(sessions.window_close_roster().len(), 1);
+        let stale = tauri_terminal_frame_bridge::semantic::Attachment {
+            generation: owner.generation + 1,
+            ..owner.clone()
+        };
+        assert!(sessions.close_pane(&stale, true).is_err());
+        assert!(sessions.close_pane(&owner, true).unwrap().closed);
+        assert!(sessions.close_pane(&owner, false).unwrap().closed);
+        assert!(sessions.window_close_roster().is_empty());
+    }
+
+    #[test]
+    fn passive_mixed_pane_observation_uses_only_exact_retired_writer_receipt() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let mut sessions = local.lock().unwrap();
+        let owner = sessions
+            .open(
+                false,
+                SnapshotFormat::Channel.into(),
+                None,
+                None,
+                shared.clone(),
+            )
+            .unwrap()
+            .owner;
+        let observed = sessions.observe_pane(&owner, 7, None).unwrap();
+        assert_eq!(observed.owner, owner);
+        assert_eq!(observed.layout, 7);
+        assert!(observed.frame.is_some());
+        let bridge = &mut sessions
+            .registry
+            .sessions
+            .get_mut(&owner.session)
+            .unwrap()
+            .bridge;
+        let snapshot = bridge.recover_frame(owner.epoch).unwrap();
+        bridge.acknowledge(owner.epoch, snapshot.revision).unwrap();
+        sessions.park_for_ssh(&owner, false, shared).unwrap();
+        assert!(sessions.registry.reader.is_none());
+        let accepted = sessions.registry.sessions[&owner.session]
+            .bridge
+            .has_acknowledged_frame();
+        assert!(sessions
+            .observe_pane(&owner, 8, None)
+            .unwrap()
+            .frame
+            .is_some());
+        assert_eq!(
+            sessions.registry.sessions[&owner.session]
+                .bridge
+                .has_acknowledged_frame(),
+            accepted
+        );
+        sessions.resize_pane(&owner, 8, 1, 20, 60, None).unwrap();
+        assert!(sessions.resize_pane(&owner, 8, 1, 22, 62, None).is_err());
+        sessions.resize_pane(&owner, 8, 2, 22, 62, None).unwrap();
+        assert!(sessions.registry.reader.is_none());
+        assert_eq!(
+            sessions.registry.sessions[&owner.session]
+                .bridge
+                .has_acknowledged_frame(),
+            accepted
+        );
+        let stale = tauri_terminal_frame_bridge::semantic::Attachment {
+            generation: owner.generation + 8,
+            ..owner.clone()
+        };
+        assert!(sessions.observe_pane(&stale, 8, None).is_err());
+        assert!(sessions.observe_pane(&owner, 0, None).is_err());
+        sessions
+            .registry
+            .sessions
+            .get_mut(&owner.session)
+            .unwrap()
+            .passive_resize_allowed = false;
+        assert!(sessions.resize_pane(&owner, 8, 3, 24, 80, None).is_err());
+        sessions.retire_renderer().unwrap();
+        assert!(sessions.observe_pane(&owner, 8, None).is_err());
+        let current = sessions.registry.sessions[&owner.session]
+            .bridge
+            .attachment(owner.epoch)
+            .unwrap();
+        sessions.close(&current).unwrap();
+    }
 
     #[test]
     fn theme_defaults_apply_to_retained_and_future_local_ptys() {

@@ -48,6 +48,22 @@ pub(super) fn forward_identify_reply(
 ) -> io::Result<()> {
     forward_metadata_reply(reader, writer, request, limit, |identity| {
         identity.insert(
+            "files_broker_relay_version".into(),
+            super::files_broker::BROKER_VERSION.into(),
+        );
+        identity.insert(
+            "close_work_relay_version".into(),
+            crate::live::close_work::VERSION.into(),
+        );
+        identity.insert(
+            "frame_observation_relay_version".into(),
+            super::observe::VERSION.into(),
+        );
+        identity.insert(
+            "directory_observation_relay_version".into(),
+            super::directory::VERSION.into(),
+        );
+        identity.insert(
             "osc52_clipboard_relay_version".into(),
             super::clipboard::VERSION.into(),
         );

@@ -336,7 +336,7 @@ def run(args):
                     ),
                     "owned shell unavailable for close",
                 )
-                driver.click("#close")
+                driver.close_terminal()
                 wait(
                     lambda item=item: F["birth"](item["pid"]) != item["birth"],
                     "owned child not reaped",

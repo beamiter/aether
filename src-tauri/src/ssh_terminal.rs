@@ -1,5 +1,9 @@
 //! Native SSH terminal adapter for compatibility and packed terminal frames.
 mod catalog;
+pub(crate) mod clipboard;
+mod close_work;
+pub(crate) mod directory;
+mod observe;
 mod registry;
 mod reload;
 pub(crate) use registry::SshTerminal;
@@ -31,6 +35,29 @@ const SESSION_UNAVAILABLE: &str = "terminal session unavailable";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation", rename_all = "snake_case")]
 pub(crate) enum Action {
+    CloseAttached {
+        owner: Attachment,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    CloseWorkView {
+        view_id: String,
+        owner: Attachment,
+    },
+    ResizeView {
+        view_id: String,
+        owner: Attachment,
+        layout: u32,
+        sequence: u32,
+        rows: usize,
+        cols: usize,
+    },
+    ObserveView {
+        view_id: String,
+        owner: Attachment,
+        layout: u32,
+        revision: Option<u32>,
+    },
     OpenView {
         destination: String,
         #[serde(default = "default_activate")]
@@ -49,6 +76,8 @@ pub(crate) enum Action {
     CloseView {
         view_id: String,
         owner: Option<Attachment>,
+        #[serde(default)]
+        confirmed: bool,
     },
     Open {
         destination: String,
@@ -103,6 +132,8 @@ pub(crate) enum ViewAction {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Response {
+    Observed(observe::Receipt),
+    Resized(observe::ResizeReceipt),
     Viewed {
         view_id: String,
         active: bool,
@@ -423,7 +454,11 @@ impl SessionActor {
             return Err("The SSH writer is locked while its document is replaced.".into());
         }
         let response = match action {
-            Action::OpenView { .. }
+            Action::CloseAttached { .. }
+            | Action::CloseWorkView { .. }
+            | Action::ResizeView { .. }
+            | Action::ObserveView { .. }
+            | Action::OpenView { .. }
             | Action::RestoreView { .. }
             | Action::ListViews
             | Action::View { .. }
@@ -547,6 +582,9 @@ impl SessionActor {
                 return Ok(Response::Snapshot(result));
             }
             Action::Request { command } => {
+                if let Command::Close { owner } = &command {
+                    return self.close_with_work(owner.clone(), false, store);
+                }
                 let session = self
                     .session
                     .as_mut()
@@ -563,6 +601,20 @@ impl SessionActor {
                     }
                     Command::EnableKeyboardEvents { .. } => {
                         return Err("The SSH desktop negotiates keyboard reporting on open.".into());
+                    }
+                    Command::CloseWork { .. } | Command::CloseGuarded { .. } => {
+                        return Err("Use the native attachment-bound close action.".into());
+                    }
+                    Command::ObserveFrame { .. } => {
+                        return Err("Use the exact passive SSH pane observation action.".into());
+                    }
+                    Command::PrepareFilesGrant { .. } | Command::ClaimFilesGrant { .. } => {
+                        return Err("Pinned Files scopes require the native Files adapter.".into());
+                    }
+                    Command::ObserveDirectory { .. } => {
+                        return Err(
+                            "SSH directory observation requires the native Files adapter.".into(),
+                        );
                     }
                     Command::Clipboard { .. } => {
                         return Err(

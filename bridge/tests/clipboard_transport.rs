@@ -75,7 +75,12 @@ impl Host {
             Ok(reply["result"]["Ok"].clone())
         }
     }
-    fn call(&self, command: Value) -> Value {
+    fn call(&self, mut command: Value) -> Value {
+        // Fixture teardown explicitly authorizes terminating its test job.
+        if command["kind"] == "close" {
+            command["kind"] = "close_guarded".into();
+            command["confirmed"] = true.into();
+        }
         self.raw(command, 1, Some(&self.identity)).unwrap()
     }
     fn clipboard(&self, owner: &Value, command: Value) -> Result<Value, String> {
@@ -263,4 +268,218 @@ fn expired_remote_policy_refuses_pending_query_and_cannot_be_revived_by_old_cas(
     assert_eq!(stale["applied"], false);
     assert_ne!(stale["policy"], policy);
     host.call(json!({"kind":"close","owner":owner}));
+}
+
+#[test]
+fn native_owner_rejects_read_chunks_after_terminal_reset_before_accepting_bytes() {
+    let host = Host::start();
+    let owner = host.shell();
+    let scope = "a".repeat(32);
+    let policy = host.grant(&owner, &scope, true, true);
+    let script = host.directory.path().join("reset.py");
+    let trigger = host.directory.path().join("reset.go");
+    fs::write(
+        &script,
+        r#"import os,sys,tty,termios,time
+from pathlib import Path
+old=termios.tcgetattr(0);tty.setraw(0)
+try:
+ os.write(1,b'\x1b]52;c;?\x1b\\')
+ until=time.monotonic()+10
+ while not Path(sys.argv[1]).exists() and time.monotonic()<until:time.sleep(.01)
+ os.write(1,b'\x1bc\x1b]52;c;cmVzZXQtcGFyc2Vk\x07')
+ time.sleep(3)
+finally:termios.tcsetattr(0,termios.TCSANOW,old)
+"#,
+    )
+    .unwrap();
+    host.run(
+        &owner,
+        &format!("/usr/bin/python3 {} {}\n", quote(&script), quote(&trigger)),
+    );
+    let ticket = host.ticket(&owner, &scope, &policy);
+    fs::write(trigger, b"reset").unwrap();
+    wait("parsed terminal reset", || {
+        host.clipboard(
+            &owner,
+            json!({"operation":"poll","scope":scope,"policy":policy}),
+        )
+        .unwrap()["write"]
+            == "reset-parsed"
+    });
+    let error = host
+        .clipboard(
+            &owner,
+            json!({"operation":"read_chunk","scope":scope,"policy":policy,
+        "ticket":ticket["id"],"offset":0,"base64":""}),
+        )
+        .unwrap_err();
+    assert!(error.contains("query expired"), "{error}");
+    assert!(host
+        .clipboard(
+            &owner,
+            json!({"operation":"read_chunk","scope":scope,"policy":policy,
+        "ticket":ticket["id"],"offset":0,"base64":STANDARD.encode("never accepted")})
+        )
+        .is_err());
+    host.call(json!({"kind":"close","owner":owner}));
+}
+
+#[test]
+fn passive_frame_observation_preserves_writer_receipt_and_rejects_stale_owners() {
+    let host = Host::start();
+    let owner = host.shell();
+    let caps = host
+        .raw(json!({"kind":"identify"}), u32::MAX, None)
+        .unwrap();
+    assert_eq!(caps["frame_observation_version"], 1);
+    assert_eq!(caps["frame_observation_relay_version"], 1);
+    let observed = host.call(json!({"kind":"observe_frame","owner":owner,"revision":null}));
+    assert_eq!(observed["owner"], owner);
+    assert_eq!(observed["frame"]["session"], owner["session"]);
+    assert_eq!(observed["frame"]["epoch"], owner["epoch"]);
+    assert!(host
+        .raw(
+            json!({"kind":"observe_frame","owner":owner,"revision":null}),
+            9,
+            None
+        )
+        .is_err());
+    let recovered = host.call(json!({"kind":"recover","owner":owner}));
+    let next = recovered["owner"].clone();
+    assert_ne!(next["generation"], owner["generation"]);
+    assert!(host
+        .raw(
+            json!({"kind":"observe_frame","owner":owner,"revision":null}),
+            8,
+            Some(&host.identity)
+        )
+        .is_err());
+    let observed = host.call(json!({"kind":"observe_frame","owner":next,"revision":null}));
+    assert_eq!(observed["owner"], next);
+    // Observing does not replace or acknowledge the exact recovery publication.
+    host.call(json!({"kind":"ack","owner":next,"revision":recovered["frame"]["revision"]}));
+    host.run(&next, "printf 'PASSIVE-WRITER-UNCHANGED\\n'\n");
+    host.call(json!({"kind":"close","owner":next}));
+}
+
+#[test]
+fn terminal_files_claim_pins_owner_and_root_across_stdio_upgrade() {
+    use std::io::{BufRead, BufReader};
+    let host = Host::start();
+    let other = Host::start();
+    let owner = host.shell();
+    let root = host.directory.path().join("files-root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("pinned-proof"), b"owner root").unwrap();
+    host.run(&owner, &format!("cd {}\n", quote(&root)));
+    wait("kernel cwd before Files grant", || {
+        host.call(json!({"kind":"observe_directory","owner":owner}))["path"]
+            == root.to_str().unwrap()
+    });
+    let mut stale = owner.clone();
+    stale["generation"] = (owner["generation"].as_u64().unwrap() + 1).into();
+    assert!(host
+        .raw(
+            json!({"kind":"prepare_files_grant","owner":stale,"root":null}),
+            3,
+            Some(&host.identity)
+        )
+        .is_err());
+    let grant = host.call(json!({"kind":"prepare_files_grant","owner":owner,"root":null}));
+    assert_eq!(grant["instance"], host.identity);
+    // Re-resolving an endpoint to a replacement daemon cannot consume a grant:
+    // exact host binding is rejected before any scope lookup.
+    let refused = other.raw(
+        json!({"kind":"claim_files_grant","token":grant["token"]}),
+        2,
+        Some(&host.identity),
+    );
+    assert!(refused.unwrap_err().contains("changed"));
+    let renamed = host.directory.path().join("renamed-root");
+    fs::rename(&root, &renamed).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("wrong-root"), b"replacement").unwrap();
+    let mut relay = Command::new(HOST)
+        .arg("stdio")
+        .arg(host.socket())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = relay.stdin.take().unwrap();
+    let mut output = BufReader::new(relay.stdout.take().unwrap());
+    let mut exchange = |record: Value| {
+        serde_json::to_writer(&mut input, &record).unwrap();
+        input.write_all(b"\n").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let claimed = exchange(
+        json!({"protocol":1,"request":1,"host":host.identity,"command":{"kind":"claim_files_grant","token":grant["token"]}}),
+    );
+    assert_eq!(claimed["result"]["Ok"]["stamp"], grant["stamp"]);
+    let listed =
+        exchange(json!({"protocol":4,"request":2,"command":{"operation":"open","root":root}}));
+    let text = listed.to_string();
+    assert!(text.contains("pinned-proof"), "{text}");
+    assert!(!text.contains("wrong-root"));
+    // Dedicated Files IO does not hold the owner terminal polling loop.
+    host.call(json!({"kind":"status","owner":owner}));
+    drop(exchange);
+    drop(input);
+    drop(output);
+    assert!(relay.wait().unwrap().success());
+}
+
+#[test]
+fn owner_bound_close_requires_consent_for_jobs_background_work_and_exec_replacement() {
+    let host = Host::start();
+    for (label, command, reason) in [
+        ("foreground", "sleep 30\n", "foreground_job"),
+        ("builtin", "read close_test_value\n", "pending_input"),
+        ("background", "sleep 30 &\n", "attached_job"),
+        ("exec", "exec /usr/bin/sleep 30\n", "replaced_shell"),
+    ] {
+        let owner = host.shell();
+        let work = || host.call(json!({"kind":"close_work","owner":owner}));
+        wait("verified idle interactive shell", || {
+            !work()["requires_confirmation"].as_bool().unwrap()
+        });
+        host.run(&owner, command);
+        wait(label, || work()["reason"] == reason);
+        let refused = host.call(json!({"kind":"close_guarded","owner":owner,"confirmed":false}));
+        assert_eq!(refused["closed"], false);
+        assert_eq!(refused["work"]["owner"], owner);
+        assert!(host
+            .raw(
+                json!({"kind":"close","owner":owner}),
+                22,
+                Some(&host.identity)
+            )
+            .unwrap_err()
+            .contains("confirmation required"));
+        assert_eq!(
+            host.call(json!({"kind":"status","owner":owner}))["exited"],
+            false
+        );
+        let stale = serde_json::json!({"session":owner["session"],"epoch":owner["epoch"],"generation":owner["generation"].as_u64().unwrap()+1});
+        assert!(host
+            .raw(
+                json!({"kind":"close_guarded","owner":stale,"confirmed":true}),
+                23,
+                Some(&host.identity)
+            )
+            .is_err());
+        let closed = host.call(json!({"kind":"close_guarded","owner":owner,"confirmed":true}));
+        assert_eq!(closed["closed"], true);
+    }
+    let owner = host.shell();
+    wait("last idle shell", || {
+        host.call(json!({"kind":"close_work","owner":owner}))["requires_confirmation"] == false
+    });
+    let closed = host.call(json!({"kind":"close_guarded","owner":owner,"confirmed":false}));
+    assert_eq!(closed["closed"], true);
 }

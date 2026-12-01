@@ -127,6 +127,11 @@ impl Endpoint {
             host: None,
             packed_snapshots: false,
             clipboard_supported: false,
+            observation_supported: false,
+            close_work_supported: false,
+            directory_supported: false,
+            files_broker_supported: false,
+            files_scope: None,
             docker_container: None,
             local_files: None,
         })
@@ -188,6 +193,11 @@ pub struct Relay {
     host: Option<String>,
     packed_snapshots: bool,
     clipboard_supported: bool,
+    observation_supported: bool,
+    close_work_supported: bool,
+    directory_supported: bool,
+    files_broker_supported: bool,
+    files_scope: Option<super::files_broker::Claim>,
     docker_container: Option<String>,
     local_files: Option<local::LocalLease>,
 }
@@ -216,12 +226,40 @@ impl Relay {
             return Err(HOST_CHANGED.into());
         }
         self.host = Some(identity.to_owned());
+        self.close_work_supported = reply.get("close_work_version").and_then(Value::as_u64)
+            == Some(1)
+            && reply
+                .get("close_work_relay_version")
+                .and_then(Value::as_u64)
+                == Some(1);
+        self.observation_supported = reply
+            .get("frame_observation_version")
+            .and_then(Value::as_u64)
+            == Some(u64::from(super::observe::VERSION))
+            && reply
+                .get("frame_observation_relay_version")
+                .and_then(Value::as_u64)
+                == Some(u64::from(super::observe::VERSION));
         self.clipboard_supported = reply.get("osc52_clipboard_version").and_then(Value::as_u64)
             == Some(u64::from(super::clipboard::VERSION))
             && reply
                 .get("osc52_clipboard_relay_version")
                 .and_then(Value::as_u64)
                 == Some(u64::from(super::clipboard::VERSION));
+        self.files_broker_supported = reply.get("files_broker_version").and_then(Value::as_u64)
+            == Some(u64::from(super::files_broker::BROKER_VERSION))
+            && reply
+                .get("files_broker_relay_version")
+                .and_then(Value::as_u64)
+                == Some(u64::from(super::files_broker::BROKER_VERSION));
+        self.directory_supported = reply
+            .get("directory_observation_version")
+            .and_then(Value::as_u64)
+            == Some(u64::from(super::directory::VERSION))
+            && reply
+                .get("directory_observation_relay_version")
+                .and_then(Value::as_u64)
+                == Some(u64::from(super::directory::VERSION));
         let version = Some(u64::from(SSH_DENSE_FRAME_VERSION));
         self.packed_snapshots = reply.get("packed_snapshot_version").and_then(Value::as_u64)
             == version
@@ -230,6 +268,137 @@ impl Relay {
                 .and_then(Value::as_u64)
                 == version;
         Ok(identity.to_owned())
+    }
+
+    pub fn supports_files_broker(&self) -> bool {
+        self.files_broker_supported
+    }
+    pub fn prepare_files_grant(
+        &mut self,
+        owner: Attachment,
+        root: Option<String>,
+    ) -> io::Result<Result<super::files_broker::Grant, String>> {
+        if !self.files_broker_supported || self.host.is_none() {
+            return Ok(Err(
+                "Update the SSH terminal owner and relay for pinned Files scopes.".into(),
+            ));
+        }
+        let result = self.exchange(
+            Command::PrepareFilesGrant {
+                owner: owner.clone(),
+                root,
+            },
+            MAX_REQUEST,
+            MAX_REPLY,
+        )?;
+        Ok(result.and_then(|grant: super::files_broker::Grant| {
+            grant.directory.validate(&owner)?;
+            if grant.owner != owner
+                || self.host.as_deref() != Some(&grant.instance)
+                || !valid_identity(&grant.token)
+                || !crate::remote_files::valid_stamp(&grant.stamp)
+                || !grant.root.starts_with('/')
+            {
+                return Err("Invalid pinned Files grant.".into());
+            }
+            Ok(grant)
+        }))
+    }
+    pub fn claim_files_grant(
+        &mut self,
+        token: &str,
+    ) -> io::Result<Result<super::files_broker::Claim, String>> {
+        if !self.files_broker_supported || self.host.is_none() || self.files_scope.is_some() {
+            return Ok(Err("Pinned Files owner is unavailable.".into()));
+        }
+        let result = self.exchange(
+            Command::ClaimFilesGrant {
+                token: token.into(),
+            },
+            MAX_REQUEST,
+            MAX_REPLY,
+        )?;
+        Ok(result.and_then(|claim: super::files_broker::Claim| {
+            if claim.token != token
+                || self.host.as_deref() != Some(&claim.instance)
+                || !claim.root.starts_with('/')
+                || !crate::remote_files::valid_stamp(&claim.stamp)
+            {
+                return Err("The Files claim changed owner or scope.".into());
+            }
+            self.files_scope = Some(claim.clone());
+            self.channel.get_mut().label = "SSH Files";
+            Ok(claim)
+        }))
+    }
+    pub fn files_scope(&self) -> Option<&super::files_broker::Claim> {
+        self.files_scope.as_ref()
+    }
+
+    pub fn supports_directory_observation(&self) -> bool {
+        self.directory_supported
+    }
+    pub fn call_directory(
+        &mut self,
+        owner: Attachment,
+    ) -> io::Result<Result<super::directory::Observation, String>> {
+        if !self.directory_supported || self.host.is_none() {
+            return Ok(Err(
+                "Update the SSH terminal owner and relay to observe its directory.".into(),
+            ));
+        }
+        let result = self.exchange(
+            Command::ObserveDirectory {
+                owner: owner.clone(),
+            },
+            MAX_REQUEST,
+            MAX_REPLY,
+        )?;
+        Ok(
+            result.and_then(|observation: super::directory::Observation| {
+                observation.validate(&owner)?;
+                Ok(observation)
+            }),
+        )
+    }
+
+    pub fn supports_close_work(&self) -> bool {
+        self.close_work_supported && self.host.is_some()
+    }
+    pub fn close_work(
+        &mut self,
+        owner: Attachment,
+    ) -> io::Result<Result<crate::live::CloseWork, String>> {
+        if !self.supports_close_work() {
+            return Ok(Err("SSH close work observation unavailable.".into()));
+        }
+        self.exchange(Command::CloseWork { owner }, MAX_REQUEST, MAX_REQUEST)
+    }
+    pub fn close_guarded(
+        &mut self,
+        owner: Attachment,
+        confirmed: bool,
+    ) -> io::Result<Result<crate::live::CloseOutcome, String>> {
+        if !self.supports_close_work() {
+            return Ok(Err("SSH close work observation unavailable.".into()));
+        }
+        self.exchange(
+            Command::CloseGuarded { owner, confirmed },
+            MAX_REQUEST,
+            MAX_REQUEST,
+        )
+    }
+    pub fn call_observation(
+        &mut self,
+        owner: Attachment,
+        revision: Option<u32>,
+    ) -> io::Result<Result<super::observe::Observation, String>> {
+        if !self.observation_supported || self.host.is_none() {
+            return Ok(Err(
+                "Update the SSH terminal owner and helper to show passive split panes.".into(),
+            ));
+        }
+        self.call_frame(Command::ObserveFrame { owner, revision })
     }
 
     pub fn supports_clipboard(&self) -> bool {

@@ -373,6 +373,25 @@ Use `--mixed-terminal-tabs` to exercise one local shell and two authenticated
 SSH hosts under a single desktop window. The two remote hosts each issue epoch
 1. The fixture returns to each actual PTY, checks its draft and input receipts,
 and verifies targeted close while the other shells keep running.
+Use `--ssh-clipboard OUTPUT` to run the clipboard consent journey against
+owned SSH terminal sessions. It uses the exact helper and desktop build and
+checks actual clipboard round trips, native focus, and parked-session denial.
+`scripts/test-mixed-restart-webkit.py` uses the same private SSH fixtures to
+restart the desktop and exercise **Restore workspace**. It checks fresh local
+PTYs, saved working directories, the mixed split tree, exact retained SSH
+output and view-only input after restoration.
+The `--missing-remote` case checks the disconnected tab and preserved checkpoint.
+`scripts/test-mixed-split-webkit.py` checks local and SSH pane pixels, viewport
+sizes, pointer drag and promotion, and draft and PTY identity across focus
+and layout changes. `scripts/test-ssh-files-follow-webkit.py` checks observed
+SSH directories, manual project isolation, scoped cross-host clipboard
+transfers, and focused Files refresh.
+`scripts/test-terminal-close-webkit.py` runs foreground jobs in actual local
+and SSH PTYs and verifies Cancel, preservation of the draft and checkpoint,
+and explicit targeted closure. `scripts/test-window-close-webkit.py` sends
+the native window-manager close request while the local work pane is parked.
+It checks that Cancel leaves both shells alive and confirms the window close
+through the native dialog.
 The hosted workflow uses `--runner-ssh-config` on its disposable account when
 the fixture cannot depend on a user namespace. The option reserves an empty
 `~/.ssh/config` slot for the ephemeral host and removes the link on exit.

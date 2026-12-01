@@ -1,0 +1,397 @@
+//! Bounded kernel evidence for close confirmation. Terminal text cannot mark
+//! an explicit command or an exec-replaced shell as idle.
+use super::*;
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+pub const VERSION: u8 = 1;
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseWork {
+    pub owner: Attachment,
+    pub requires_confirmation: bool,
+    pub reason: String,
+    pub description: String,
+}
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseOutcome {
+    pub closed: bool,
+    pub work: CloseWork,
+    pub cleanup_pending: bool,
+}
+#[derive(Default)]
+pub(super) enum Profile {
+    #[default]
+    Unknown,
+    Explicit,
+    Interactive {
+        executable: File,
+    },
+}
+impl Profile {
+    pub(super) fn interactive(integrated: bool) -> Self {
+        let path = if integrated {
+            std::env::var_os("PATH").and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join("jsh"))
+                    .find(|path| {
+                        path.is_file() && fs::metadata(path).is_ok_and(|m| m.mode() & 0o111 != 0)
+                    })
+            })
+        } else {
+            Some(PathBuf::from("/bin/sh"))
+        };
+        path.and_then(|path| File::open(path).ok())
+            .map_or(Self::Unknown, |executable| Self::Interactive { executable })
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stat {
+    state: char,
+    group: i32,
+    session: i32,
+    tty: i64,
+    foreground: i32,
+    start: u64,
+}
+fn read(path: impl AsRef<std::path::Path>, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("process metadata exceeds bound"));
+    }
+    Ok(bytes)
+}
+pub(super) fn start_tick(pid: i32) -> Option<u64> {
+    stat(pid).ok().map(|value| value.start)
+}
+fn stat(pid: i32) -> io::Result<Stat> {
+    let bytes = read(format!("/proc/{pid}/stat"), 16384)?;
+    let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
+    parse_stat(text).ok_or_else(|| io::Error::other("invalid process metadata"))
+}
+fn parse_stat(text: &str) -> Option<Stat> {
+    let fields: Vec<_> = text
+        .get(text.rfind(')')? + 1..)?
+        .split_whitespace()
+        .collect();
+    Some(Stat {
+        state: fields.first()?.chars().next()?,
+        group: fields.get(2)?.parse().ok()?,
+        session: fields.get(3)?.parse().ok()?,
+        tty: fields.get(4)?.parse().ok()?,
+        foreground: fields.get(5)?.parse().ok()?,
+        start: fields.get(19)?.parse().ok()?,
+    })
+}
+fn attached_processes(pid: i32) -> Result<bool, ()> {
+    let until = Instant::now() + Duration::from_millis(100);
+    let entries = match fs::read_dir("/proc") {
+        Ok(entries) => entries,
+        Err(_) => return Err(()),
+    };
+    let mut count = 0;
+    for entry in entries {
+        count += 1;
+        if count > 32768 || Instant::now() > until {
+            return Err(());
+        }
+        let Ok(entry) = entry else {
+            return Err(());
+        };
+        let Some(other) = entry
+            .file_name()
+            .to_str()
+            .and_then(|value| value.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if other == pid {
+            continue;
+        }
+        match stat(other) {
+            Ok(value) if !matches!(value.state, 'Z' | 'X' | 'x') && value.session == pid => {
+                return Ok(true)
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(false)
+}
+impl LiveBridge {
+    pub fn close_work(&self, owner: &Attachment) -> Result<CloseWork, String> {
+        self.validate_attachment(owner)?;
+        let reason = self.classify_close_work();
+        let (code, description) = match reason {
+            None => ("idle", "The interactive shell is idle."),
+            Some("exited") => ("exited", "The terminal process has exited."),
+            Some("explicit") => (
+                "explicit_command",
+                "An explicitly launched command is still running.",
+            ),
+            Some("foreground") => ("foreground_job", "A foreground process is still running."),
+            Some("background") => (
+                "attached_job",
+                "Another process remains attached to this shell session.",
+            ),
+            Some("replaced") => (
+                "replaced_shell",
+                "The interactive shell was replaced by another program.",
+            ),
+            Some("input") => (
+                "pending_input",
+                "The terminal has pending or unverified command input.",
+            ),
+            _ => (
+                "unknown",
+                "Cannot verify whether terminal work is still running.",
+            ),
+        };
+        Ok(CloseWork {
+            owner: owner.clone(),
+            requires_confirmation: !matches!(code, "idle" | "exited"),
+            reason: code.into(),
+            description: description.into(),
+        })
+    }
+    fn classify_close_work(&self) -> Option<&'static str> {
+        let Some(session) = self.session.as_ref() else {
+            return Some("unknown");
+        };
+        let Some(pid) = self.close_pid else {
+            return Some("unknown");
+        };
+        if session.is_exited() {
+            return match attached_processes(pid) {
+                Ok(true) => Some("background"),
+                Ok(false) => Some("exited"),
+                Err(()) => Some("unknown"),
+            };
+        }
+        let first = match stat(pid) {
+            Ok(value) => value,
+            Err(_) => return Some("unknown"),
+        };
+        if matches!(first.state, 'Z' | 'X' | 'x') {
+            return match attached_processes(pid) {
+                Ok(true) => Some("background"),
+                Ok(false) => Some("exited"),
+                Err(()) => Some("unknown"),
+            };
+        }
+        if self.close_start != Some(first.start) {
+            return Some("unknown");
+        }
+        if matches!(self.close_profile, Profile::Explicit) {
+            return Some("explicit");
+        }
+        if first.foreground <= 0 || first.tty == 0 || first.group != pid || first.session != pid {
+            return Some("unknown");
+        }
+        if first.foreground != pid {
+            return Some("foreground");
+        }
+        if first.state != 'S' {
+            return Some("unknown");
+        }
+
+        let Profile::Interactive { executable } = &self.close_profile else {
+            return Some("unknown");
+        };
+        let same_program = || -> io::Result<bool> {
+            let expected = executable.metadata()?;
+            let actual = fs::metadata(format!("/proc/{pid}/exe"))?;
+            let argv = read(format!("/proc/{pid}/cmdline"), 65536)?;
+            let args: Vec<_> = argv
+                .split(|b| *b == 0)
+                .filter(|arg| !arg.is_empty())
+                .collect();
+            Ok(expected.dev() == actual.dev()
+                && expected.ino() == actual.ino()
+                && args.len() == 2
+                && args[1] == b"-i")
+        };
+        match same_program() {
+            Ok(true) => {}
+            Ok(false) => return Some("replaced"),
+            Err(_) => return Some("unknown"),
+        }
+        if !session.input_idle()
+            || (session.terminal().completed_command_blocks().is_some()
+                && !session.terminal().command_prompt_ready())
+            || session.terminal().command_running()
+            || session.terminal().alternate_screen_active()
+        {
+            return Some("input");
+        }
+        match attached_processes(pid) {
+            Ok(true) => return Some("background"),
+            Err(()) => return Some("unknown"),
+            Ok(false) => {}
+        }
+        if stat(pid).ok().as_ref() != Some(&first) || same_program().ok() != Some(true) {
+            return Some("unknown");
+        }
+        if self.close_touched && session.terminal().completed_command_blocks().is_none() {
+            return Some("input");
+        }
+        None
+    }
+    pub fn close_guarded(
+        &mut self,
+        owner: &Attachment,
+        confirmed: bool,
+    ) -> Result<CloseOutcome, String> {
+        let work = self.close_work(owner)?;
+        if work.requires_confirmation && !confirmed {
+            return Ok(CloseOutcome {
+                closed: false,
+                work,
+                cleanup_pending: false,
+            });
+        }
+        let status = self.close(owner.epoch)?;
+        Ok(CloseOutcome {
+            closed: true,
+            work,
+            cleanup_pending: status.cleanup_pending,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn proc_parser_binds_start_tick_and_ignores_parentheses_in_comm() {
+        let mut fields = vec!["S", "1", "99", "99", "42", "99"];
+        fields.extend(std::iter::repeat_n("0", 13));
+        fields.push("12345");
+        let parsed = parse_stat(&format!("99 (name ) with spaces) {}", fields.join(" "))).unwrap();
+        assert_eq!(parsed.start, 12345);
+        assert_eq!(parsed.foreground, 99);
+        assert_eq!(parsed.tty, 42);
+        assert!(parse_stat("invalid").is_none());
+    }
+    #[test]
+    fn observed_jsh_idle_prompt_preserves_unconfirmed_fast_path() {
+        if !matches!(Profile::interactive(true), Profile::Interactive { .. }) {
+            return;
+        }
+        let mut bridge = LiveBridge::local_desktop();
+        bridge
+            .open_desktop_shell(24, 80, true, None, "test")
+            .unwrap();
+        let owner = bridge.attachment(1).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            bridge.pump_attached_io(owner.epoch).unwrap();
+            let work = bridge.close_work(&owner).unwrap();
+            if !work.requires_confirmation {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "{} idle={} running={} alt={} prompt={} blocks={}",
+                work.description,
+                bridge.session.as_ref().unwrap().input_idle(),
+                bridge
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .terminal()
+                    .command_running(),
+                bridge
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .terminal()
+                    .alternate_screen_active(),
+                bridge
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .terminal()
+                    .command_prompt_ready(),
+                bridge
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .terminal()
+                    .completed_command_blocks()
+                    .is_some()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(bridge.close_guarded(&owner, false).unwrap().closed);
+    }
+    #[test]
+    fn exited_root_does_not_hide_a_surviving_redirected_session_job() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("background");
+        let mut bridge = LiveBridge::local_desktop();
+        bridge
+            .open_desktop_command(
+                8,
+                20,
+                &[
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "sleep 30 </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > \"$1\"; exit 0"
+                        .into(),
+                    "close-work".into(),
+                    marker.clone().into_os_string(),
+                ],
+                directory.path(),
+                None,
+                "test",
+            )
+            .unwrap();
+        let owner = bridge.attachment(1).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !bridge.session.as_ref().unwrap().is_exited() {
+            bridge.pump_attached_io(owner.epoch).unwrap();
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let background = fs::read_to_string(marker).unwrap().parse::<i32>().unwrap();
+        if stat(background).is_ok_and(|value| !matches!(value.state, 'Z' | 'X' | 'x')) {
+            let work = bridge.close_work(&owner).unwrap();
+            assert!(work.requires_confirmation, "{work:?}");
+            assert_eq!(work.reason, "attached_job");
+            assert!(!bridge.close_guarded(&owner, false).unwrap().closed);
+        }
+        bridge.close_guarded(&owner, true).unwrap();
+    }
+    #[test]
+    fn explicit_shell_argv_stays_explicit_and_requires_confirmation() {
+        let mut bridge = LiveBridge::local_desktop();
+        bridge
+            .open_desktop_command(
+                8,
+                20,
+                &["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                std::path::Path::new("/tmp"),
+                None,
+                "test",
+            )
+            .unwrap();
+        let owner = bridge.attachment(1).unwrap();
+        assert_eq!(
+            bridge.close_work(&owner).unwrap().reason,
+            "explicit_command"
+        );
+        assert!(!bridge.close_guarded(&owner, false).unwrap().closed);
+        assert!(bridge.close_guarded(&owner, true).unwrap().closed);
+    }
+}

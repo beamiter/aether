@@ -199,7 +199,7 @@ def run(args):
             require(all(kernel_size(v["tty"]) == list(SIZES[index]) for index, v in enumerate(after)), "switching third tab resized another session")
             for epoch in list(reversed(restored_epochs)):
                 F["click_tab"](driver, epoch)
-                driver.click("#close")
+                driver.close_terminal()
                 wait(lambda: state()["status"].startswith("Terminal closed"), "restored tab not closed")
             for identity in after:
                 wait(lambda: F["birth"](identity["pid"]) != identity["birth"], "restored child not reaped")

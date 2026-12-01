@@ -1,3 +1,6 @@
+import {installTerminalCloseReview} from '../web/terminal-close-review.js';
+import {mixedPaneKeys,mixedTree,passiveMixedFrames} from '../web/mixed-pane-layout.js';
+import {readMixedWorkspaceLayout,saveMixedWorkspaceLayout} from '../web/mixed-workspace-layout.js';
 import {installTerminalCursor} from '../web/terminal-cursor.js';
 import {admittedRows,rowCell,DenseChannelRow} from '../web/channel-rows.js';
 import {paneInputIntent} from '../web/pane-input-intent.js';
@@ -29,10 +32,15 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   if(name==='set_shell_window_pixels')return animation.applyWindowPixels?.(args)??null;
   if(name==='ssh_terminal'&&args?.action?.operation==='recover_reload_layout')return animation.recoverReloadLayout?.()??null;
   const {owner,...parameters}=args??{};
-  const keepsOwner=['activate_local_tab','subscribe_local_shell','ack_local_stream','set_local_observer','set_local_observers','observe_local_shell','local_command_blocks','focus_shell'].includes(name);
+  const keepsOwner=['observe_local_pane','activate_local_tab','subscribe_local_shell','ack_local_stream','set_local_observer','set_local_observers','observe_local_shell','local_command_blocks','focus_shell'].includes(name);
   const legacy=owner&&!keepsOwner?{epoch:owner.epoch,...parameters}:args;
   if(name==='shell_status')return {drained:false,write_error:null,dropped_reply_bytes:'0',...await health(legacy)};
-  const result=await rawInvoke(name,legacy);
+  if(name==='ssh_terminal'&&args?.action.operation==='close_attached'){
+    const response=await rawInvoke(name,{action:{operation:'request',command:{kind:'close',owner:args.action.owner}}});
+    return {response:{closed:true,...response}};
+  }
+  const result=await rawInvoke(name==='close_local_pane'?'close_shell':name,legacy);
+  if(name==='close_local_pane')return result?.closed===false?result:{closed:true,...result};
   if(name==='open_shell'&&Number.isInteger(result)){
    return {session:result.toString(16).padStart(32,'0'),epoch:result,generation:1};
   }
@@ -43,7 +51,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   return result;
  };
  const elements=new Map(),timers=new Map();let id=0;
- const element=()=>({children:[],disabled:false,value:'',textContent:'',style:{setProperty(name,value){this[name]=value;}},dataset:{},handlers:{},classList:{toggle(){}},focus(){},append(child){this.children.push(child);},showModal(){this.open=true;},close(){this.open=false;},click(){return this.handlers.click?.();},getAttribute(name){return this.attributes.get(name)??null;},scrollTo(){},attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value));},removeAttribute(name){this.attributes.delete(name);},replaceChildren(...options){this.options=options;},addEventListener(name,fn){this.handlers[name]=fn}});
+ const element=()=>({remove(){this.removed=true;},children:[],disabled:false,value:'',textContent:'',style:{setProperty(name,value){this[name]=value;}},dataset:{},handlers:{},classList:{toggle(){}},focus(){},append(child){this.children.push(child);},showModal(){this.open=true;},close(){this.open=false;},click(){return this.handlers.click?.();},getAttribute(name){return this.attributes.get(name)??null;},scrollTo(){},attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value));},removeAttribute(name){this.attributes.delete(name);},replaceChildren(...options){this.options=options;},addEventListener(name,fn){this.handlers[name]=fn}});
  const el=selector=>{if(!elements.has(selector))elements.set(selector,element());return elements.get(selector)};
  const canvasEvents=new Map();
  if (animation.mouseCanvas) {
@@ -63,10 +71,10 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const listen=events=>(name,fn)=>events.set(name,[...(events.get(name)??[]),fn]);
  const fire=(events,name)=>{for(const fn of events.get(name)??[])fn({target:document.activeElement});};
  const document={querySelector:el,querySelectorAll:()=>[],createElement:element,body:element(),activeElement:null,hidden:false,hasFocus:()=>true,addEventListener:listen(pageEvents)};
- const context={installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,retainedPaneTree,paneRectangles,mapPaneTree,splitPaneTree,removePaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={installTerminalCloseReview,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,retainedPaneTree,paneRectangles,mapPaneTree,splitPaneTree,removePaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installInlineHistory,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},
- plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
+ crypto:{randomUUID:()=>'12345678-1234-1234-1234-123456789abc'},readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
@@ -3403,4 +3411,126 @@ test('ambiguous Files folder activation retains its token for the same retry',as
  await h.click('#retry-local-tab');
  assert.equal(activations.length,2);assert.equal(activations[1].folderLaunchToken,request.token);
  assert.equal(releases.length,1);
+});
+
+test('mixed restart is explicit and an unavailable saved SSH leaf remains disconnected without replacing checkpoint',async()=>{
+ const storage=layoutStorage(null),id='a'.repeat(32),catalogId='b'.repeat(32);
+ const layout={version:1,local:null,views:[{id,kind:'ssh',catalogId}],order:[id],active:id};
+ assert.equal(saveMixedWorkspaceLayout(layout,storage),true);
+ const original=storage.localStorage.getItem('aether.mixed-workspace-layout.v1'),calls=[];
+ const h=harness(async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='ssh_terminal'&&args.action.operation==='restore_view')return {view_id:'c'.repeat(32),error:'Saved SSH target unavailable'};
+  throw Error(name);
+ },undefined,undefined,undefined,storage);
+ assert.deepEqual(calls,[]);
+ assert.equal(h.el('#restore-local-layout').hidden,false);
+ await h.click('#restore-local-layout');
+ assert.equal(calls.length,1);
+ assert.equal(calls[0][1].action.operation,'restore_view');
+ assert.equal(calls[0][1].action.id,catalogId);
+ assert.match(h.el('#status').textContent,/previous checkpoint is retained/);
+ assert.equal(storage.localStorage.getItem('aether.mixed-workspace-layout.v1'),original);
+ const tab=h.el('#ssh-view-tab-list').children.find(tab=>tab.dataset.sshView===id);
+ assert.match(tab.textContent,/Disconnected/);
+ await tab.handlers.click();
+ assert.equal(calls.length,1);
+});
+
+test('a local and equal-epoch SSH tab share one mixed split and passive frames carry only the target owner',async()=>{
+ const local={session:'a'.repeat(32),epoch:1,generation:1},remote={session:'b'.repeat(32),epoch:1,generation:1};
+ const base=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const frame=attachment=>({...base,session:attachment.session,epoch:attachment.epoch});
+ const calls=[],id='c'.repeat(32),catalog='d'.repeat(32);
+ const h=harness(async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='open_shell')return local;
+  if(name==='poll_shell')return frame(local);
+  if(name==='ack_shell')return null;
+  if(name==='close_shell')return {cleanup_pending:false};
+  if(name==='park_local_tab_for_ssh')return null;
+  if(name==='observe_local_pane')return {owner:args.owner,layout:args.layout,frame:frame(local)};
+  if(name==='activate_local_tab'){
+   const owner={...local,generation:2};return {Ok:{owner,frame:frame(owner),input_allowed:true}};
+  }
+  if(name==='ssh_terminal'){
+   const action=args.action;
+   if(action.operation==='open_view')return {view_id:id,catalog_id:catalog,response:{owner:remote}};
+   if(action.operation==='observe_view')return {view_id:id,owner:action.owner,layout:action.layout,frame:frame(remote),read_only:true};
+   if(action.operation==='view')return {view_id:id,response:action.action.operation==='reactivate'?{owner:{...remote,generation:2},frame:frame(remote),input_allowed:true}:null};
+   if(action.operation==='close_view')return {view_id:id,response:{closed:true,cleanup_pending:false}};
+   if(action.operation==='request')return action.command.kind==='status'?{...channelHealth(1)}:null;
+  }
+  throw Error(name);
+ });
+ await h.click('#open');await tick();
+ h.el('#ssh-terminal-host').value='mixed-host';await h.submitSsh();await tick();
+ assert.match(h.el('#status').textContent,/SSH/);
+ h.el('#split-pane-source').value='1';
+ await h.click('#split-tab-columns');await tick();
+ assert.equal(h.el('#terminal-panes').dataset.nested,'true');
+ const observation=calls.find(([name])=>name==='observe_local_pane');
+ assert(observation);assert.deepEqual(observation[1].owner,local);
+ await h.click('#focus-preview-pane-1');await tick();
+ assert.equal(h.el('#terminal-panes').dataset.nested,'true');
+ const remoteObservation=calls.find(([name,args])=>name==='ssh_terminal'&&args.action.operation==='observe_view');
+ assert(remoteObservation);assert.deepEqual(remoteObservation[1].action.owner,remote);
+ assert.equal(remoteObservation[1].action.view_id,id);
+ await h.click('#close');await tick();
+ assert.match(h.el('#status').textContent,/SSH shell on mixed-host/);
+ assert(calls.some(([name,args])=>name==='close_shell'&&args.epoch===local.epoch));
+ await h.click('#close');await tick();
+ assert.match(h.el('#status').textContent,/Terminal closed/);
+ assert(!calls.some(([name,args])=>name==='write_shell'||name==='ssh_terminal'&&args.action.command?.kind==='write'));
+});
+
+test('running-work close cancellation retains the exact local PTY, draft and checkpoint until explicit confirmation',async()=>{
+ const attachment={session:'a'.repeat(32),epoch:1,generation:1};
+ const calls=[],storage=layoutStorage(null);
+ const h=harness(async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='open_shell')return attachment;
+  if(name==='poll_shell'||name==='ack_shell')return null;
+  if(name==='close_shell')return args.confirmed?{closed:true,cleanup_pending:false}:{closed:false,work:{owner:attachment,running:true,requires_confirmation:true}};
+  throw Error(name);
+ },undefined,undefined,undefined,storage);
+ await h.click('#open');h.el('#input').value='do not submit this draft';
+ const checkpoint=storage.localStorage.getItem('aether.mixed-workspace-layout.v1');
+ const cancelled=h.click('#close');await tick();
+ assert.equal(h.el('#terminal-close-review').open,true);
+ assert.equal(h.el('#input').value,'do not submit this draft');
+ await h.click('#terminal-close-cancel');await cancelled;
+ assert.equal(calls.filter(([name])=>name==='close_shell').length,1);
+ assert.equal(h.el('#input').value,'do not submit this draft');
+ assert.equal(storage.localStorage.getItem('aether.mixed-workspace-layout.v1'),checkpoint);
+ const confirmed=h.click('#close');await tick();await h.click('#terminal-close-confirm');await confirmed;
+ assert.deepEqual(calls.filter(([name])=>name==='close_shell').map(([,args])=>args.confirmed),[false,false,true]);
+ assert.match(h.el('#status').textContent,/Terminal closed/);
+ assert(!calls.some(([name])=>name==='write_shell'));
+});
+
+test('an authorized native close receipt retires its exact view even after visibility changes',async()=>{
+ for(const requiresConfirmation of [false,true]){
+  const attachment={session:'a'.repeat(32),epoch:1,generation:1};
+  const storage=layoutStorage(null),receipt=deferred();let submitted=false;
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return attachment;
+   if(name==='poll_shell'||name==='ack_shell')return null;
+   if(name==='close_shell'){
+    if(requiresConfirmation&&!args.confirmed)return {closed:false,work:{owner:attachment,requires_confirmation:true,reason:'foreground_job'}};
+    submitted=true;return receipt.promise;
+   }
+   throw Error(name);
+  },undefined,undefined,undefined,storage);
+  await h.click('#open');
+  const closing=h.click('#close');await tick();
+  if(requiresConfirmation){await h.click('#terminal-close-confirm');await tick();}
+  assert(submitted);
+  h.visibility(true);
+  receipt.resolve({closed:true,cleanup_pending:false});await closing;
+  assert.match(h.el('#status').textContent,/Terminal closed/);
+  assert.equal(h.el('#input').disabled,true);
+  assert.equal(readLocalShellLayout(storage),null);
+  assert.equal(readMixedWorkspaceLayout(storage),null);
+ }
 });

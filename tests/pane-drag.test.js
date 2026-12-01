@@ -2,23 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installPaneDrag,paneDropEdge} from '../web/pane-drag.js';
 
-function harness(kind='tab'){
+function harness(kind='tab',mixed=false){
  const listeners=new Map(),moves=[],parks=[];
  const source={dataset:{paneDragSource:'2',paneDragKind:kind},closest(){return this;},setPointerCapture(){},hasPointerCapture:()=>false};
  const rectangle=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
  const target={dataset:{},getBoundingClientRect:()=>rectangle(0,50,200,200)};
  const tabBar={dataset:{},getBoundingClientRect:()=>rectangle(0,0,200,30)};
+ const remoteBar={dataset:{},getBoundingClientRect:()=>rectangle(250,0,200,30)};
  const document={addEventListener(name,fn){listeners.set(name,[...(listeners.get(name)??[]),fn]);}};
  let valid=true;
  const snapshot={epoch:2,kind};
- const controller=installPaneDrag(document,{capture:()=>snapshot,valid:()=>valid,tabBar,
+ const controller=installPaneDrag(document,{capture:()=>snapshot,valid:()=>valid,tabBar,...(mixed?{tabBars:[tabBar,remoteBar]}:{}),
   targets:()=>[{element:target,epoch:1}],move:(...args)=>moves.push(args),park:value=>parks.push(value)});
  const fire=(name,x,y,extra={})=>{
   const event={pointerId:7,button:0,target:source,clientX:x,clientY:y,preventDefault(){this.prevented=true;},stopImmediatePropagation(){},...extra};
   for(const fn of listeners.get(name)??[])fn(event);
   return event;
  };
- return {fire,target,tabBar,moves,parks,snapshot,controller,stale(){valid=false;}};
+ return {fire,target,tabBar,remoteBar,moves,parks,snapshot,controller,stale(){valid=false;}};
 }
 
 test('four pane edges have a central cancellation zone',()=>{
@@ -52,4 +53,11 @@ test('pane heading to tab bar promotes the retained leaf and a tab to tab bar ca
   h.fire('pointerup',50,10);
   assert.deepEqual(h.parks,kind==='pane'?[h.snapshot]:[]);assert.deepEqual(h.moves,[]);
  }
+});
+
+
+test('a remote heading can be promoted over either backend tab strip',()=>{
+ const h=harness('pane',true);h.fire('pointerdown',50,80);h.fire('pointermove',300,10);
+ assert.equal(h.remoteBar.dataset.paneDrop,'true');h.fire('pointerup',300,10);
+ assert.deepEqual(h.parks,[h.snapshot]);assert.equal(h.remoteBar.dataset.paneDrop,undefined);
 });

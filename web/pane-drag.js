@@ -8,12 +8,12 @@ export function paneDropEdge(rect,x,y) {
   return edges[0][1]<=.25?edges[0][0]:null;
 }
 
-export function installPaneDrag(document,{capture,valid,targets,tabBar,move,park}) {
+export function installPaneDrag(document,{capture,valid,targets,tabBar,tabBars=[tabBar],move,park}) {
   let gesture=null,preview=null;
   const suppressed=new WeakSet();
   function clearPreview(){
     if(preview)delete preview.dataset.dropEdge;
-    preview=null;delete tabBar.dataset.paneDrop;
+    preview=null;for(const bar of tabBars)delete bar.dataset.paneDrop;
   }
   function targetAt(x,y){
     for(const target of targets()){
@@ -23,8 +23,8 @@ export function installPaneDrag(document,{capture,valid,targets,tabBar,move,park
     return null;
   }
   function overTabs(x,y){
-    const rect=tabBar.getBoundingClientRect();
-    return x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;
+    return tabBars.some(bar=>{const rect=bar.getBoundingClientRect();
+      return x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;});
   }
   function finish(event,cancel=false){
     if(!gesture||event&&event.pointerId!==gesture.pointerId)return;
@@ -59,7 +59,7 @@ export function installPaneDrag(document,{capture,valid,targets,tabBar,move,park
       gesture.dragging=true;gesture.source.setPointerCapture?.(event.pointerId);
     }
     event.preventDefault();clearPreview();
-    if(gesture.snapshot.kind==='pane'&&overTabs(event.clientX,event.clientY)){tabBar.dataset.paneDrop='true';return;}
+    if(gesture.snapshot.kind==='pane'&&overTabs(event.clientX,event.clientY)){for(const bar of tabBars)bar.dataset.paneDrop='true';return;}
     const target=targetAt(event.clientX,event.clientY);
     if(target){preview=target.element;preview.dataset.dropEdge=target.edge;}
   });

@@ -200,7 +200,7 @@ def exercise(app, destination, helper, legacy_helper=False):
                                      f"and {current['health']!r}") from error
 
         def close_shell():
-            driver.click("#close")
+            driver.close_terminal()
             try:
                 wait(lambda: not relays() and state()["status"].startswith("Terminal closed"),
                      "explicit close did not retire the SSH relay", timeout=18)

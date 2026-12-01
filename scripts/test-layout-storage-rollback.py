@@ -125,7 +125,7 @@ def run(args):
         def close_tabs():
             for epoch in reversed(list(state()["tabs"])):
                 F["click_tab"](driver, epoch)
-                driver.click("#close")
+                driver.close_terminal()
                 wait(lambda: state()["status"].startswith("Terminal closed"), "user clear did not close a tab")
             for pid, birth in identities:
                 wait(lambda: F["birth"](pid) != birth, "clear did not reap its PTY")

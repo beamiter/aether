@@ -7,13 +7,20 @@ function harness(saved=null,readSaved=null){
  if(saved!==null)entries.set('aether.osc52-write.v1',saved);
  if(readSaved!==null)entries.set('aether.osc52-read.v1',readSaved);
  const el=id=>{if(!elements.has(id))elements.set(id,{checked:false,handlers:{},textContent:'',addEventListener(name,fn){this.handlers[name]=fn;},showModal(){this.open=true;},close(){this.open=false;}});return elements.get(id);};
- let owner={session:'a'.repeat(32),epoch:1,generation:1},writable=true,focused=true,interval;
+ let owner={session:'a'.repeat(32),epoch:1,generation:1},sshView=null,writable=true,focused=true,interval;
  const document={querySelector:el,hidden:false,hasFocus:()=>focused,addEventListener(name,fn){events.set(name,fn);}};
  const invoke=async(name,args)=>{calls.push([name,args]);if(name==='begin_terminal_clipboard_scope')return 'f'.repeat(32);requests.push(args);return false;};
- const controller=installTerminalClipboard(document,{invoke,getOwner:()=>owner,canWrite:()=>writable,
+ const controller=installTerminalClipboard(document,{invoke,getOwner:()=>owner,getSshView:()=>sshView,canWrite:()=>writable,
   windowEvents:{addEventListener:(name,fn)=>events.set(name,fn)},storage:{getItem:key=>entries.get(key),setItem:(key,value)=>entries.set(key,value)},interval:fn=>{interval=fn;}});
  return {el,document,requests,entries,controller,interval:()=>interval(),focus(value){focused=value;events.get(value?'focus':'blur')?.();},
   readonly(){writable=false;controller.updateOwner();},replace(){owner={...owner,generation:2};controller.updateOwner();},
+  selectSsh(view){sshView=view;controller.updateOwner();},
+  applySsh(write,read){
+   el('#terminal-clipboard-open').handlers.click();
+   el('#terminal-clipboard-ssh-write').checked=write;
+   el('#terminal-clipboard-ssh-read').checked=read;
+   el('#terminal-clipboard-form').handlers.submit({preventDefault(){}});
+  },
   save(value){el('#terminal-clipboard-enabled').checked=value;el('#terminal-clipboard-form').handlers.submit({preventDefault(){}});},
   read(value){el('#terminal-clipboard-read').checked=value;el('#terminal-clipboard-form').handlers.submit({preventDefault(){}});}};
 }
@@ -62,5 +69,40 @@ test('read consent is separately persisted and never follows write consent impli
  h.focus(true);await tick();assert.equal(h.requests.at(-1).readEnabled,true);
  h.replace();await tick();assert.equal(h.requests.at(-1).refresh,true);
  h.readonly();await tick();assert.equal(h.requests.at(-1).readEnabled,false);
+ assert.ok(h.requests.every(request=>!Object.hasOwn(request,'text')));
+});
+
+test('built-in SSH starts denied even with both local permissions and refreshes on exact view changes',async()=>{
+ const h=harness('true','true');
+ await tick();
+ assert.equal(h.requests.at(-1).enabled,true);
+ assert.equal(h.requests.at(-1).readEnabled,true);
+ assert.equal(Object.hasOwn(h.requests.at(-1),'sshView'),false);
+
+ const view='1'.repeat(32), other='2'.repeat(32);
+ h.selectSsh(view);await tick();
+ assert.equal(h.requests.at(-1).sshView,view);
+ assert.equal(h.requests.at(-1).enabled,false);
+ assert.equal(h.requests.at(-1).readEnabled,false);
+ h.applySsh(true,false);await tick();
+ assert.equal(h.requests.at(-1).enabled,true);
+ assert.equal(h.requests.at(-1).readEnabled,false);
+ h.applySsh(false,true);await tick();
+ assert.equal(h.requests.at(-1).enabled,false);
+ assert.equal(h.requests.at(-1).readEnabled,true);
+ assert.equal(h.entries.get('aether.osc52-ssh-write.v1'),'false');
+ assert.equal(h.entries.get('aether.osc52-ssh-read.v1'),'true');
+ assert.equal(h.entries.get('aether.osc52-write.v1'),'true');
+ assert.equal(h.entries.get('aether.osc52-read.v1'),'true');
+
+ h.selectSsh(other);await tick();
+ assert.equal(h.requests.at(-1).sshView,other);
+ assert.equal(h.requests.at(-1).refresh,true);
+ h.focus(false);await tick();
+ assert.equal(h.requests.at(-1).readEnabled,false);
+ h.selectSsh(null);h.focus(true);await tick();
+ assert.equal(Object.hasOwn(h.requests.at(-1),'sshView'),false);
+ assert.equal(h.requests.at(-1).enabled,true);
+ assert.equal(h.requests.at(-1).readEnabled,true);
  assert.ok(h.requests.every(request=>!Object.hasOwn(request,'text')));
 });

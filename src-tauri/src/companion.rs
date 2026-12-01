@@ -566,8 +566,14 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     });
     let cancel_state = Rc::downgrade(&state);
     let button_wake = wake.clone();
+    let close_guard = window
+        .try_state::<crate::window_close::Guard>()
+        .map(|state| state.inner().clone());
     cancel.connect_clicked(move |_| {
         if let Some(state) = cancel_state.upgrade() {
+            if let Some(guard) = &close_guard {
+                guard.reset();
+            }
             state.borrow_mut().cancel_close();
             button_wake.notify();
         }

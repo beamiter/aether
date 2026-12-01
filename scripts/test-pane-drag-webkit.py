@@ -171,7 +171,7 @@ def run(args):
             for number,item in [(second,identities[1]),(first,identities[0])]:
                 if state()["current_tab"]!=number:F["click_tab"](driver,number)
                 wait(lambda:state()["current_tab"]==number and state()["writable"],"retained shell unavailable for close")
-                driver.clear("#input");driver.click("#close")
+                driver.clear("#input");driver.close_terminal()
                 wait(lambda:F["birth"](item["pid"])!=item["birth"],"closed dragged child not reaped")
             result={"case_id":"PRODUCT.PANE_DRAG.NATIVE.001","result":"passed","backend":args.backend,
                     "binary_sha256":args.sha256,"trusted_pointer_four_edge_split":True,"center_and_drop_away_cancelled":True,

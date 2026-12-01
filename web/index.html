@@ -75,6 +75,9 @@
     </label>
     <button id="split-focused-columns" type="button">Split focused pane ↔</button>
     <button id="split-focused-rows" type="button">Split focused pane ↕</button>
+    <label>Tab to split <select id="split-pane-source" aria-label="Tab to add as a pane"></select></label>
+    <button id="split-tab-columns" type="button">Add tab as pane ↔</button>
+    <button id="split-tab-rows" type="button">Add tab as pane ↕</button>
     <button id="split-three-local" type="button" aria-pressed="false" hidden disabled>Three panes</button>
     <button id="terminal-chat-toggle" type="button" aria-pressed="false" disabled>Chat</button>
     <button id="command-history-open" type="button" aria-haspopup="dialog" aria-controls="command-history" aria-keyshortcuts="Control+Shift+H" disabled>Command history</button>
@@ -627,11 +630,11 @@
   <div id="files-browser" hidden>
     <p id="files-source"></p>
     <div class="workspace-controls">
-      <button id="files-back" type="button">Back</button>
-      <button id="files-forward" type="button">Forward</button>
-      <button id="files-home" type="button">Project root</button>
-      <button id="files-parent" type="button">Parent folder</button>
-      <button id="files-refresh" type="button">Refresh folder</button>
+      <button id="files-back" type="button" aria-keyshortcuts="Alt+ArrowLeft">Back</button>
+      <button id="files-forward" type="button" aria-keyshortcuts="Alt+ArrowRight">Forward</button>
+      <button id="files-home" type="button" aria-keyshortcuts="Alt+Home">Project root</button>
+      <button id="files-parent" type="button" aria-keyshortcuts="Alt+ArrowUp">Parent folder</button>
+      <button id="files-refresh" type="button" aria-keyshortcuts="F5">Refresh folder</button>
       <button id="files-next" type="button">Next entries</button>
       <button id="files-terminal-here" type="button" hidden>Terminal here</button>
       <button id="files-close" type="button">Close project</button>
@@ -856,6 +859,14 @@
     <pre id="remote-metrics" aria-label="Viewer performance" hidden></pre>
   </div>
 </section>
+<dialog id="terminal-close-review" aria-labelledby="terminal-close-title" aria-describedby="terminal-close-detail">
+  <h2 id="terminal-close-title">Close terminal with running work?</h2>
+  <p id="terminal-close-detail"></p>
+  <div class="buttons">
+    <button id="terminal-close-cancel" type="button" autofocus>Cancel</button>
+    <button id="terminal-close-confirm" type="button">Close terminal</button>
+  </div>
+</dialog>
 <dialog id="command-palette" aria-labelledby="command-palette-title">
   <h2 id="command-palette-title">Commands</h2>
   <input id="command-palette-query" type="search" aria-label="Find a command" placeholder="Find a command…" autocomplete="off" spellcheck="false" autofocus>
@@ -877,14 +888,22 @@
 <script type="module" src="notebook-panel.js"></script>
 <script type="module" src="vim9-workbench.js"></script>
 <script type="module" src="remote-workspace.js"></script>
-<script type="module" src="remote-desktop.js"></script></html>
+<script type="module" src="remote-desktop.js"></script>
 
 <dialog id="terminal-clipboard-settings" aria-labelledby="terminal-clipboard-title">
   <h2 id="terminal-clipboard-title">Terminal clipboard</h2>
   <form id="terminal-clipboard-form">
-    <label><input id="terminal-clipboard-enabled" type="checkbox"> Allow focused terminal apps to write the clipboard using OSC 52</label>
-    <label><input id="terminal-clipboard-read" type="checkbox"> Allow focused terminal apps to read the system clipboard using OSC 52</label>
-    <p>Read and write permissions apply separately while this window and its local terminal are active. UTF-8 read responses are limited to 4 MiB.</p>
+    <fieldset>
+      <legend>Local terminals</legend>
+      <label><input id="terminal-clipboard-enabled" type="checkbox"> Allow writing to the system clipboard</label>
+      <label><input id="terminal-clipboard-read" type="checkbox"> Allow reading from the system clipboard</label>
+    </fieldset>
+    <fieldset>
+      <legend>Built-in SSH terminals</legend>
+      <label><input id="terminal-clipboard-ssh-write" type="checkbox"> Allow remote programs to write to the system clipboard</label>
+      <label><input id="terminal-clipboard-ssh-read" type="checkbox"> Allow remote programs to read from the system clipboard</label>
+    </fieldset>
+    <p>OSC 52 permissions apply while this window and the terminal are active. UTF-8 read responses are limited to 4 MiB.</p>
     <button type="submit">Apply</button>
     <button id="terminal-clipboard-close" type="button">Close</button>
   </form>
@@ -900,7 +919,6 @@
     <button id="notification-settings-close" type="button">Close</button>
   </form>
 </dialog>
-
 <dialog id="command-correction" aria-labelledby="command-correction-title">
   <h2 id="command-correction-title">Review a command correction</h2>
   <label><input id="command-correction-enabled" type="checkbox"> Enable command corrections</label>
@@ -916,3 +934,4 @@
     <button id="command-correction-close" type="button">Close</button>
   </form>
 </dialog>
+</html>

@@ -1,5 +1,8 @@
 //! Private Linux PTY owner and versioned RPC records for OpenSSH stdio.
 pub mod clipboard;
+pub mod directory;
+pub mod files_broker;
+pub mod observe;
 mod reply_forward;
 mod session_table;
 pub mod ssh;
@@ -55,6 +58,27 @@ pub struct Request<C = Command> {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub enum Command {
+    CloseWork {
+        owner: Attachment,
+    },
+    CloseGuarded {
+        owner: Attachment,
+        confirmed: bool,
+    },
+    PrepareFilesGrant {
+        owner: Attachment,
+        root: Option<String>,
+    },
+    ClaimFilesGrant {
+        token: String,
+    },
+    ObserveFrame {
+        owner: Attachment,
+        revision: Option<u32>,
+    },
+    ObserveDirectory {
+        owner: Attachment,
+    },
     Clipboard {
         owner: Attachment,
         command: clipboard::Command,
@@ -240,6 +264,9 @@ enum HostReply {
         keyboard_events_enabled: bool,
     },
     History(HistorySnapshot),
+    Observed(observe::Observation),
+    CloseWork(crate::live::CloseWork),
+    CloseGuarded(crate::live::CloseOutcome),
 }
 
 impl HostReply {
@@ -254,6 +281,7 @@ struct Host {
     wake: Arc<OutputWake>,
     retry_at: Option<Instant>,
     clipboards: clipboard::Channels,
+    files_broker: files_broker::Shared,
 }
 
 struct OutputWake(OwnedFd);
@@ -346,18 +374,24 @@ fn check_input(length: usize) -> Result<(), String> {
 
 impl Host {
     fn new() -> Result<Self, String> {
+        let identity = crate::semantic::session_id()?;
+        let files_broker = files_broker::Broker::new(identity.clone());
         Ok(Self {
-            identity: crate::semantic::session_id()?,
+            identity,
             sessions: SessionTable::default(),
             wake: Arc::new(
                 OutputWake::new().map_err(|error| format!("terminal owner wake: {error}"))?,
             ),
             retry_at: None,
             clipboards: clipboard::Channels::default(),
+            files_broker,
         })
     }
 
     fn expire(&mut self, now: Instant) {
+        if let Ok(mut broker) = self.files_broker.lock() {
+            broker.expire(now);
+        }
         self.sessions.expire(now, INACTIVITY);
         self.clipboards
             .retain(|session| self.sessions.get_mut(session).is_some());
@@ -368,6 +402,12 @@ impl Host {
             .into_iter()
             .chain(self.sessions.next_expiry(INACTIVITY))
             .chain(self.clipboards.next_deadline())
+            .chain(
+                self.files_broker
+                    .lock()
+                    .ok()
+                    .and_then(|broker| broker.next_deadline()),
+            )
             .min()
     }
 
@@ -411,7 +451,13 @@ impl Host {
         } else if (matches!(
             &request.command,
             Command::Focus { .. }
+                | Command::CloseWork { .. }
+                | Command::CloseGuarded { .. }
+                | Command::ObserveFrame { .. }
                 | Command::Clipboard { .. }
+                | Command::ObserveDirectory { .. }
+                | Command::PrepareFilesGrant { .. }
+                | Command::ClaimFilesGrant { .. }
                 | Command::Mouse { .. }
                 | Command::EnableKeyboardEvents { .. }
                 | Command::KeyEvent { .. }
@@ -433,7 +479,11 @@ impl Host {
             HostReply::json(serde_json::json!({
                 "instance": &self.identity,
                 "packed_snapshot_version": SSH_DENSE_FRAME_VERSION,
+                "close_work_version": crate::live::close_work::VERSION,
+                "frame_observation_version": observe::VERSION,
                 "osc52_clipboard_version": clipboard::VERSION,
+                "directory_observation_version": directory::VERSION,
+                "files_broker_version": files_broker::BROKER_VERSION,
             }))
         } else {
             let resize = matches!(request.command, Command::Resize { .. });
@@ -484,13 +534,53 @@ impl Host {
                     Ok((owner.session, bridge, result))
                 });
             }
-            Command::Close { owner } => {
+            Command::CloseWork { owner } => {
                 let bridge = self.bridge(&owner.session)?;
-                let epoch = bridge.validate_attachment(&owner)?;
-                let result = HostReply::json(bridge.close(epoch)?)?;
+                (
+                    owner.session.clone(),
+                    HostReply::CloseWork(bridge.close_work(&owner)?),
+                )
+            }
+            Command::CloseGuarded { owner, confirmed } => {
+                if !valid_identity(&owner.session) || owner.epoch == 0 || owner.generation == 0 {
+                    return Err("Invalid close attachment.".into());
+                }
+                if self.sessions.get_mut(&owner.session).is_none() {
+                    // Stable random session IDs are never reused by this owner.
+                    // A lost successful close can safely acknowledge its retry.
+                    return Ok(HostReply::CloseGuarded(crate::live::CloseOutcome {
+                        closed: true,
+                        cleanup_pending: false,
+                        work: crate::live::CloseWork {
+                            owner,
+                            requires_confirmation: false,
+                            reason: "exited".into(),
+                            description: "The terminal session is already closed.".into(),
+                        },
+                    }));
+                }
+                let outcome = self
+                    .bridge(&owner.session)?
+                    .close_guarded(&owner, confirmed)?;
+                if outcome.closed {
+                    self.sessions.remove(&owner.session);
+                    self.clipboards.remove(&owner.session);
+                }
+                return Ok(HostReply::CloseGuarded(outcome));
+            }
+            Command::Close { owner } => {
+                let outcome = self.bridge(&owner.session)?.close_guarded(&owner, false)?;
+                if !outcome.closed {
+                    return Err(format!(
+                        "Close confirmation required: {}",
+                        outcome.work.description
+                    ));
+                }
                 self.sessions.remove(&owner.session);
                 self.clipboards.remove(&owner.session);
-                return Ok(result);
+                return HostReply::json(crate::live::CloseStatus {
+                    cleanup_pending: outcome.cleanup_pending,
+                });
             }
             Command::AttachReadOnly { session, epoch } => {
                 let bridge = self.bridge(&session)?;
@@ -548,6 +638,15 @@ impl Host {
                 self.bridge(&owner.session)?.detach(&owner)?;
                 (owner.session, HostReply::Json(Value::Null))
             }
+            Command::ObserveFrame { owner, revision } => {
+                let bridge = self.bridge(&owner.session)?;
+                let epoch = bridge.validate_attachment(&owner)?;
+                let frame = bridge.observe_frame(epoch, revision)?;
+                (
+                    owner.session.clone(),
+                    HostReply::Observed(observe::Observation { owner, frame }),
+                )
+            }
             Command::Poll { owner } => self.attached(owner, false, |bridge, epoch| {
                 bridge.poll_update(epoch).map(HostReply::Update)
             })?,
@@ -588,6 +687,29 @@ impl Host {
                 self.attached(owner, false, |bridge, epoch| {
                     HostReply::json(bridge.acknowledge_publication(epoch, revision.get())?)
                 })?
+            }
+            Command::PrepareFilesGrant { owner, root } => {
+                let bridge = self.bridge(&owner.session)?;
+                let cwd = bridge.pin_shell_directory(&owner)?;
+                let observed = directory::from_pin(&owner, &cwd)?;
+                let (root, label) = match root {
+                    Some(path) => (crate::remote_files::pin_absolute_directory(&path)?, path),
+                    None => (cwd, observed.path.clone()),
+                };
+                let grant = self
+                    .files_broker
+                    .lock()
+                    .map_err(|_| "Terminal Files broker unavailable.")?
+                    .prepare(root, label, owner.clone(), observed)?;
+                (owner.session, HostReply::json(grant)?)
+            }
+            Command::ClaimFilesGrant { .. } => {
+                return Err("File scope claims require a dedicated connection.".into())
+            }
+            Command::ObserveDirectory { owner } => {
+                let bridge = self.bridge(&owner.session)?;
+                let observation = directory::observe(bridge, &owner)?;
+                (owner.session, HostReply::Json(reply_value(observation)?))
             }
             Command::Status { owner } => self.attached(owner, false, |bridge, epoch| {
                 terminal_status(bridge, epoch).map(HostReply::Json)
@@ -675,6 +797,19 @@ impl Host {
         };
         self.sessions.touch(&id, Instant::now());
         Ok(result)
+    }
+
+    fn claim_files(&mut self, request: Request) -> Result<files_broker::Lease, String> {
+        if request.protocol != VERSION || request.request == 0 {
+            return Err("Unsupported Files claim transport.".into());
+        }
+        if request.host.as_deref() != Some(&self.identity) {
+            return Err(HOST_CHANGED.into());
+        }
+        let Command::ClaimFilesGrant { token } = request.command else {
+            return Err("Expected a Files scope claim.".into());
+        };
+        files_broker::claim(&self.files_broker, &token)
     }
 
     fn bridge(&mut self, id: &str) -> Result<&mut LiveBridge, String> {
@@ -962,10 +1097,32 @@ pub fn serve(socket: &Path) -> io::Result<()> {
         match listener.accept() {
             Ok((mut peer, _)) => {
                 if limit_socket(&peer).is_ok() {
-                    if let Ok(Some(request)) = read_record(&mut BufReader::new(&peer), MAX_REQUEST)
+                    if let Ok(Some(request)) =
+                        read_record::<Request>(&mut BufReader::new(&peer), MAX_REQUEST)
                     {
-                        let reply = host.reply(request);
-                        let _ = write_owner_reply(&mut peer, &reply, MAX_REPLY);
+                        if matches!(request.command, Command::ClaimFilesGrant { .. }) {
+                            let id = request.request;
+                            match host.claim_files(request) {
+                                Ok(lease) => {
+                                    let _ = std::thread::Builder::new()
+                                        .name("aether-terminal-files".into())
+                                        .spawn(move || {
+                                            let _ = files_broker::serve(peer, id, lease);
+                                        });
+                                }
+                                Err(error) => {
+                                    let reply: Reply<HostReply> = Reply {
+                                        protocol: VERSION,
+                                        request: id,
+                                        result: Err(error),
+                                    };
+                                    let _ = write_owner_reply(&mut peer, &reply, MAX_REPLY);
+                                }
+                            }
+                        } else {
+                            let reply = host.reply(request);
+                            let _ = write_owner_reply(&mut peer, &reply, MAX_REPLY);
+                        }
                     }
                 }
             }
@@ -993,6 +1150,17 @@ pub fn stdio(socket: &Path, mut reader: impl BufRead, mut writer: impl Write) ->
         let mut peer = UnixStream::connect(socket)?;
         limit_socket(&peer)?;
         write_record(&mut peer, &request, MAX_REQUEST)?;
+        if matches!(request.command, Command::ClaimFilesGrant { .. }) {
+            let reply: Reply<Value> = read_record(&mut BufReader::new(&peer), MAX_REPLY)?
+                .ok_or_else(|| invalid("Files claim owner closed"))?;
+            let accepted = reply.result.is_ok();
+            write_record(&mut writer, &reply, MAX_REPLY)?;
+            if accepted {
+                return files_broker::proxy(peer, &mut reader, &mut writer);
+            }
+            continue;
+        }
+
         let mut owner = BufReader::new(peer);
         match request.command {
             Command::Status { .. } => {
@@ -1014,6 +1182,18 @@ mod tests {
     impl Host {
         fn execute(&mut self, command: Command) -> Result<Value, String> {
             reply_value(self.dispatch(command)?)
+        }
+
+        // These disposable PTYs deliberately run fixture jobs. Cleanup is an
+        // explicit confirmed close; refusal and stale-owner tests stay raw.
+        fn close_fixture(&mut self, owner: Attachment) {
+            let result = self
+                .execute(Command::CloseGuarded {
+                    owner,
+                    confirmed: true,
+                })
+                .unwrap();
+            assert_eq!(result["closed"], true);
         }
 
         fn wire_reply(&mut self, request: Request) -> Reply<Value> {
@@ -1089,6 +1269,38 @@ mod tests {
         });
         assert!(reply.result.is_err());
         assert!(host.sessions.is_empty());
+    }
+
+    #[test]
+    fn cwd_observation_is_bound_to_owner_instance_before_session_lookup() {
+        let mut source = Host::new().unwrap();
+        let mut replacement = Host::new().unwrap();
+        let owner: Attachment =
+            serde_json::from_value(source.execute(Command::Open { rows: 8, cols: 40 }).unwrap())
+                .unwrap();
+        let request = |host| Request {
+            protocol: VERSION,
+            request: 5,
+            host,
+            command: Command::ObserveDirectory {
+                owner: owner.clone(),
+            },
+        };
+        assert!(source.wire_reply(request(None)).result.is_err());
+        let value = source
+            .wire_reply(request(Some(source.identity.clone())))
+            .result
+            .unwrap();
+        let observation: directory::Observation = serde_json::from_value(value).unwrap();
+        observation.validate(&owner).unwrap();
+        assert_eq!(
+            replacement
+                .wire_reply(request(Some(source.identity.clone())))
+                .result,
+            Err(HOST_CHANGED.into())
+        );
+        assert!(replacement.sessions.is_empty());
+        source.close_fixture(owner);
     }
 
     #[test]
@@ -1239,7 +1451,7 @@ os.read(0,1)
                 report: report("wheel_up", None)
             })
             .is_err());
-        host.execute(Command::Close { owner: reader }).unwrap();
+        host.close_fixture(reader);
     }
 
     #[test]
@@ -1373,7 +1585,7 @@ expect(b'.')
                 report: serde_json::from_value(report(&fresh, "press")).unwrap()
             })
             .is_err());
-        host.execute(Command::Close { owner: reader }).unwrap();
+        host.close_fixture(reader);
     }
 
     #[test]
@@ -1404,7 +1616,7 @@ expect(b'.')
         assert!(input.result.is_ok());
         assert!(host.bridge(&owner.session).unwrap().needs_write_retry());
         assert_eq!(host.next_deadline(), Some(host.retry_at.unwrap()));
-        host.execute(Command::Close { owner }).unwrap();
+        host.close_fixture(owner);
     }
 
     #[test]
@@ -1511,7 +1723,7 @@ expect(b'.')
             .unwrap_err(),
             "reconnected terminal view is read-only"
         );
-        host.execute(Command::Close { owner: reader }).unwrap();
+        host.close_fixture(reader);
     }
 
     #[test]
@@ -1641,7 +1853,7 @@ expect(b'.')
             "stale terminal attachment"
         );
         let current = serde_json::from_value(recovered["owner"].clone()).unwrap();
-        host.execute(Command::Close { owner: current }).unwrap();
+        host.close_fixture(current);
     }
 
     #[test]
@@ -1701,7 +1913,7 @@ expect(b'.')
             "stale terminal attachment"
         );
         let reader = serde_json::from_value(recovered["owner"].clone()).unwrap();
-        host.execute(Command::Close { owner: reader }).unwrap();
+        host.close_fixture(reader);
     }
 
     #[test]
@@ -1766,7 +1978,7 @@ expect(b'.')
         let reader = serde_json::from_value::<Attachment>(reader["owner"].clone()).unwrap();
         assert!(send(&mut host, true, enable(&reader)).is_err());
         assert!(send(&mut host, true, release(&reader)).is_err());
-        host.execute(Command::Close { owner: reader }).unwrap();
+        host.close_fixture(reader);
     }
 
     #[test]
@@ -1927,7 +2139,7 @@ os.write(1,b'RETIRED')
                 focused: true
             })
             .is_err());
-        host.execute(Command::Close { owner: reader }).unwrap();
+        host.close_fixture(reader);
     }
 
     #[test]
@@ -1994,10 +2206,7 @@ os.write(1,b'RETIRED')
         );
         host.execute(Command::Status { owner: b.clone() }).unwrap();
 
-        host.execute(Command::Close {
-            owner: resumed.clone(),
-        })
-        .unwrap();
+        host.close_fixture(resumed.clone());
         let replacement = open(&mut host).unwrap();
         assert_ne!(replacement.session, a.session);
         assert_ne!(replacement.session, b.session);

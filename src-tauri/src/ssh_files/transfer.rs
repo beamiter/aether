@@ -794,6 +794,7 @@ mod ownership_tests {
         transfer.digest.update(bytes);
         transfer.remote_active = false;
         Connection {
+            pinned_route: None,
             transfer: Some(transfer),
             streamed_transfers: true,
             directory_transfer: None,

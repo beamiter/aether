@@ -1,13 +1,17 @@
 """Exercise Aether and JWM through two private X11 displays."""
 import argparse
+import contextlib
 import ctypes
 import json
 import os
-from pathlib import Path
 import re
+import runpy
+import shutil
+import socket
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 from PIL import Image
 
@@ -22,6 +26,7 @@ def main():
     children = []
     handles = []
     source = None
+    driver = None
 
     def wait(check, description, seconds=16):
         deadline = time.monotonic() + seconds
@@ -106,11 +111,9 @@ def main():
         return None
 
     def connect(address):
-        xt('windowactivate', '--sync', app)
-        click(app, 220, 160)
-        xt('key', 'ctrl+a', 'BackSpace')
-        xt('type', '--clearmodifiers', address)
-        xt('key', 'Return')
+        driver.clear('#remote-address')
+        driver.type('#remote-address', address)
+        driver.type('#remote-connect', '\ue007')
         return wait(lambda: find('--class', 'JwmRemote'), 'native video')
 
     def prove_parent(viewer):
@@ -130,6 +133,7 @@ def main():
             'DISPLAY': viewer_display,
             'GDK_BACKEND': 'x11',
             'LIBGL_ALWAYS_SOFTWARE': '1',
+            'TAURI_WEBVIEW_AUTOMATION': 'true',
             'PATH': str(args.jwm_remote.parent) + ':' + os.environ['PATH'],
         }
         for kind in ['CONFIG', 'CACHE', 'RUNTIME', 'DATA', 'STATE']:
@@ -170,15 +174,35 @@ def main():
             xlib.XQueryKeymap(source, bitmap)
             return bool(bitmap.raw[shift // 8] & (1 << (shift % 8)))
 
-        launch(['metacity', '--sm-disable'], 'metacity.log')
-        wait(lambda: '_NET_SUPPORTING_WM_CHECK(WINDOW)' in
-             run('xprop', '-root', '_NET_SUPPORTING_WM_CHECK'), 'window manager')
-        desktop = launch([args.aether], 'aether.log')
-        app = wait(lambda: find('--pid', str(desktop.pid)), 'Aether main window')
-        xt('windowactivate', '--sync', app)
-        time.sleep(1.3)
-        click(app, 183, 35)
-        time.sleep(.5)
+        manager = shutil.which('metacity') or shutil.which('openbox')
+        if not manager:
+            raise RuntimeError('The private X11 display needs Metacity or Openbox')
+        launch([manager, '--sm-disable'], 'window-manager.log')
+        wait(lambda: 'window id #' in run('xprop', '-root', '_NET_SUPPORTING_WM_CHECK'), 'window manager')
+        native = runpy.run_path(str(Path(__file__).with_name('test-two-local-webkit.py')))
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        webdriver = shutil.which('WebKitWebDriver')
+        if not webdriver:
+            raise RuntimeError('WebKitWebDriver is required for DOM controls')
+        launch([webdriver, '--host=127.0.0.1', f'--port={port}'], 'webdriver.log')
+        driver = native['Driver'](port)
+        def webdriver_ready():
+            try:
+                return driver.request('GET', '/status', timeout=1).get('ready')
+            except OSError:
+                return False
+        wait(webdriver_ready, 'WebKitWebDriver')
+        driver.open(args.aether)
+        app = wait(lambda: find('--name', '^Aether$'), 'Aether main window')
+        desktop_pid = int(xt('getwindowpid', app).strip())
+        desktop_birth = native['birth'](desktop_pid)
+        def desktop_alive():
+            return native['birth'](desktop_pid) == desktop_birth
+        wait(lambda: driver.execute("return !document.querySelector('#workspace-nav').hidden"), 'Remote Desktop navigation')
+        driver.type('#remote-tab', '\ue007')
+        wait(lambda: driver.execute("return !document.querySelector('#remote-panel').hidden"), 'Remote Desktop panel')
         screenshot('remote-tab')
 
         host, address, host_log = start_host('view-only')
@@ -191,13 +215,12 @@ def main():
         red = shot.getpixel((x + w // 2, y + 3 * h // 4))
         assert red[0] > 170 and red[1] < 60 and red[2] < 70, red
 
-        click(app, 283, 159)
-        xt('key', 'Down', 'Return')
+        driver.type('#remote-source', '\ue015\ue007')
         second = wait(lambda: frame(host_log, 2), 'selected source draw acknowledgement')
         assert second['last_sent_frame']['source_dimensions'] == [300, 200]
         assert find('--class', 'JwmRemote') == viewer and prove_parent(viewer) == parent
 
-        xt('windowsize', app, 1180, 760)
+        xt('windowsize', app, 1180, 1000)
         resized = wait(lambda: box if (box := bounds(viewer))[3] > h + 120 else None, 'pane resize')
         x, y, w, h = resized
 
@@ -207,7 +230,7 @@ def main():
 
         green = wait(green_pixel, 'green pixels inside resized pane')
         # The web controls center in the wider window.
-        click(app, 136, 35)
+        driver.type('#terminal-tab', '\ue007')
 
         def hidden():
             info = window_info(viewer)
@@ -219,18 +242,19 @@ def main():
         finally:
             screenshot('terminal-tab')
         assert host.poll() is None
-        click(app, 263, 35)
+        driver.type('#remote-tab', '\ue007')
         wait(lambda: find('--class', 'JwmRemote') == viewer, 'same pane restored')
         wait(green_pixel, 'same source visible on return')
-        click(app, 1035, 159)
+        driver.type('#remote-disconnect', '\ue007')
         wait(lambda: host.poll() is not None and not find('--class', 'JwmRemote'), 'disconnect')
-        assert host.returncode == 0 and desktop.poll() is None
+        assert host.returncode == 0 and desktop_alive()
         wait(lambda: hex(parent) not in tree(app), 'native socket removed')
 
         host, address, host_log = start_host('control', control=True)
         xt('windowsize', app, 960, 420)
         time.sleep(.4)
-        click(app, 32, 253)  # Allow keyboard and pointer, above clipboard consent.
+        driver.type('#remote-control', '\ue00d')
+        assert driver.execute("return document.querySelector('#remote-control').checked")
         viewer = connect(address)
         prove_parent(viewer)
         wait(lambda: 'authenticated session started (screen + pointer + keyboard)'
@@ -241,11 +265,37 @@ def main():
         click(viewer, w // 2, h // 2)
         xt('keydown', 'Shift_L')
         wait(shift_held, 'Shift held on host')
-        run('wmctrl', '-i', '-c', hex(app))
+        # Send WM_DELETE_WINDOW without releasing the held Shift key first.
+        class MessageData(ctypes.Union):
+            _fields_ = [('longs', ctypes.c_long * 5)]
+        class ClientMessage(ctypes.Structure):
+            _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong),
+                        ('send_event', ctypes.c_int), ('display', pointer), ('window', xid),
+                        ('message_type', xid), ('format', ctypes.c_int), ('data', MessageData)]
+        class Event(ctypes.Union):
+            _fields_ = [('client', ClientMessage), ('pad', ctypes.c_long * 24)]
+        xlib.XInternAtom.argtypes = [pointer, ctypes.c_char_p, ctypes.c_int]
+        xlib.XInternAtom.restype = xid
+        xlib.XSendEvent.argtypes = [pointer, xid, ctypes.c_int, ctypes.c_long, ctypes.POINTER(Event)]
+        viewer_connection = xlib.XOpenDisplay(viewer_display.encode())
+        assert viewer_connection
+        try:
+            event = Event()
+            event.client.type = 33
+            event.client.display = viewer_connection
+            event.client.window = app
+            event.client.message_type = xlib.XInternAtom(viewer_connection, b'WM_PROTOCOLS', 0)
+            event.client.format = 32
+            event.client.data.longs[0] = xlib.XInternAtom(viewer_connection, b'WM_DELETE_WINDOW', 0)
+            assert xlib.XSendEvent(viewer_connection, app, 0, 0, ctypes.byref(event))
+            xlib.XSync(viewer_connection, 0)
+        finally:
+            xlib.XCloseDisplay(viewer_connection)
         wait(lambda: not shift_held(), 'Shift released on desktop close')
         xt('keyup', 'Shift_L')
         wait(lambda: host.poll() is not None and not find('--class', 'JwmRemote'), 'child exited')
-        assert host.returncode == desktop.wait(10) == 0
+        wait(lambda: not desktop_alive(), 'Aether process exited after window close')
+        assert host.returncode == 0
 
         print(json.dumps({
             'first_source': first['last_sent_frame'],
@@ -260,6 +310,9 @@ def main():
             'host_shift_released_on_app_close': True,
         }), flush=True)
     finally:
+        if driver is not None:
+            with contextlib.suppress(Exception):
+                driver.close()
         if source:
             xlib.XCloseDisplay(source)
         for process in reversed(children):

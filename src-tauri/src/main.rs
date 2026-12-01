@@ -32,6 +32,8 @@ mod ssh_terminal;
 mod terminal_clipboard;
 mod terminal_notifications;
 mod vim9_workbench;
+#[cfg(target_os = "linux")]
+mod window_close;
 
 const TERMINAL_VERSION: &str = concat!("Aether(", env!("CARGO_PKG_VERSION"), ")");
 const TERMINAL_PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -344,6 +346,40 @@ async fn subscribe_local_shell<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn resize_local_pane<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    layout: u32,
+    sequence: u32,
+    rows: usize,
+    cols: usize,
+    window_pixels: Option<ViewportPixels>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<local_sessions::PaneResizeReceipt, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        bridge.resize_pane(&owner, layout, sequence, rows, cols, window_pixels)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn observe_local_pane<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    layout: u32,
+    revision: Option<u32>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<local_sessions::PaneObservation, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        bridge.observe_pane(&owner, layout, revision)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn observe_local_shell<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
@@ -550,11 +586,37 @@ async fn set_shell_window_pixels<R: tauri::Runtime>(
     .await
 }
 #[tauri::command]
+async fn close_local_pane<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    confirmed: bool,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        bridge.close_pane(&owner, confirmed)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn close_shell(
     owner: Attachment,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<tauri_terminal_frame_bridge::live::CloseStatus, String> {
-    run_bridge(bridge.inner().clone(), move |bridge| bridge.close(&owner)).await
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        let outcome = bridge.close_pane(&owner, false)?;
+        if !outcome.closed {
+            return Err(format!(
+                "Close confirmation required: {}",
+                outcome.work.description
+            ));
+        }
+        Ok(tauri_terminal_frame_bridge::live::CloseStatus {
+            cleanup_pending: outcome.cleanup_pending,
+        })
+    })
+    .await
 }
 #[tauri::command]
 async fn key_shell(
@@ -811,6 +873,8 @@ where
     .map_err(|_| "session worker unavailable".to_string())?
 }
 fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(window_close::Guard::default());
     builder
         .manage(agent_workspace::Workspace::default())
         .manage(Arc::new(Mutex::new(
@@ -858,7 +922,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         })
         .on_window_event(|window, event| {
             #[cfg(target_os = "linux")]
-            if companion::window_event(window, event) {
+            if window_close::window_event(window, event) || companion::window_event(window, event) {
                 return;
             }
             if window.label() == "main" {
@@ -898,6 +962,8 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             poll_shell,
             subscribe_local_shell,
             observe_local_shell,
+            observe_local_pane,
+            resize_local_pane,
             pane_git::local_pane_directories,
             terminal_notifications::configure_terminal_notifications,
             terminal_clipboard::begin_terminal_clipboard_scope,
@@ -940,6 +1006,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             text_shell,
             paste_shell,
             close_shell,
+            close_local_pane,
             agent_workspace::workspace_catalog,
             agent_workspace::workspace_remove_cli,
             agent_workspace::workspace_attach,

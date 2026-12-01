@@ -1,9 +1,12 @@
 const storageKey = 'aether.osc52-write.v1';
 const readStorageKey = 'aether.osc52-read.v1';
+const sshStorageKey = 'aether.osc52-ssh-write.v1';
+const sshReadStorageKey = 'aether.osc52-ssh-read.v1';
 
 export function installTerminalClipboard(document, {
   invoke,
   getOwner,
+  getSshView = () => null,
   canWrite,
   storage,
   interval = globalThis.setInterval,
@@ -13,8 +16,12 @@ export function installTerminalClipboard(document, {
   const enabled = document.querySelector('#terminal-clipboard-enabled');
   const status = document.querySelector('#terminal-clipboard-status');
   const read = document.querySelector('#terminal-clipboard-read');
+  const sshWrite = document.querySelector('#terminal-clipboard-ssh-write');
+  const sshRead = document.querySelector('#terminal-clipboard-ssh-read');
   let allowed = false;
   let readAllowed = false;
+  let sshWriteAllowed = false;
+  let sshReadAllowed = false;
   let scope = null;
   let sequence = 0;
   let pending = 0;
@@ -24,6 +31,8 @@ export function installTerminalClipboard(document, {
     storage ??= globalThis.localStorage;
     allowed = storage?.getItem(storageKey) === 'true';
     readAllowed = storage?.getItem(readStorageKey) === 'true';
+    sshWriteAllowed = storage?.getItem(sshStorageKey) === 'true';
+    sshReadAllowed = storage?.getItem(sshReadStorageKey) === 'true';
   } catch {}
 
   function ownerIdentity(owner) {
@@ -33,10 +42,13 @@ export function installTerminalClipboard(document, {
   async function tick(refresh = false) {
     if (!scope) return;
     const owner = getOwner();
-    const active = canWrite() && !document.hidden && document.hasFocus();
-    const writable = allowed && active;
-    const readable = readAllowed && active;
-    const boundary = `${ownerIdentity(owner)}:${writable}:${readable}`;
+    const sshView = owner ? getSshView() : null;
+    const active = !!owner && canWrite() && !document.hidden && document.hasFocus();
+    const writePermission = sshView ? sshWriteAllowed : allowed;
+    const readPermission = sshView ? sshReadAllowed : readAllowed;
+    const writable = writePermission && active;
+    const readable = readPermission && active;
+    const boundary = `${sshView ?? 'local'}:${ownerIdentity(owner)}:${writable}:${readable}`;
     refresh ||= boundary !== lastBoundary;
     // A newly hidden view or retired owner supersedes an in-flight grant.
     if (pending && !refresh) return;
@@ -46,11 +58,13 @@ export function installTerminalClipboard(document, {
     try {
       await invoke('tick_terminal_clipboard', {
         scope, sequence: serial, owner, enabled: writable, readEnabled: readable, refresh,
+        ...(sshView ? {sshView} : {}),
       });
       if (serial === sequence && (refresh || !status.textContent)) {
-        status.textContent = (allowed
-          ? 'Terminal clipboard writes enabled.'
-          : 'Terminal clipboard writes disabled.') + (readAllowed ? ' Reads enabled.' : ' Reads disabled.') + persistenceWarning;
+        const label = sshView ? 'SSH' : 'Terminal';
+        const writes = writePermission ? 'enabled' : 'disabled';
+        const reads = readPermission ? 'enabled' : 'disabled';
+        status.textContent = `${label} clipboard writes ${writes}. Reads ${reads}.` + persistenceWarning;
       }
     } catch (error) {
       if (serial === sequence) {
@@ -77,6 +91,8 @@ export function installTerminalClipboard(document, {
   document.querySelector('#terminal-clipboard-open').addEventListener('click', () => {
     enabled.checked = allowed;
     read.checked = readAllowed;
+    sshWrite.checked = sshWriteAllowed;
+    sshRead.checked = sshReadAllowed;
     if (!dialog.open) dialog.showModal();
   });
   document.querySelector('#terminal-clipboard-close').addEventListener('click', () => dialog.close());
@@ -84,11 +100,15 @@ export function installTerminalClipboard(document, {
     event.preventDefault();
     allowed = enabled.checked;
     readAllowed = read.checked;
+    sshWriteAllowed = sshWrite.checked;
+    sshReadAllowed = sshRead.checked;
     persistenceWarning = '';
     try {
       if (!storage) throw Error('Preferences unavailable.');
       storage.setItem(storageKey, String(allowed));
       storage.setItem(readStorageKey, String(readAllowed));
+      storage.setItem(sshStorageKey, String(sshWriteAllowed));
+      storage.setItem(sshReadStorageKey, String(sshReadAllowed));
     } catch {
       persistenceWarning = ' Applied for this window. Preferences could not be saved.';
     }

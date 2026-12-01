@@ -163,7 +163,7 @@ def run(args):
         wait(lambda:after.is_file() and after.read_text()==str(identity[0])+'|'+beforetty,'return did not preserve original shell/PTY')
         require(F['birth'](identity[0])==identity[1] and once.read_text()=='once\n','shell replaced or invocation duplicated')
         require([c for c in view()['cards'] if c['command']==command]==[card],'later shell activity mutated original output card')
-        driver.click('#close');wait(lambda:F['birth'](identity[0])!=identity[1],'original shell not reaped')
+        driver.close_terminal();wait(lambda:F['birth'](identity[0])!=identity[1],'original shell not reaped')
         result={**diagnostic,'result':'passed','one_invocation_one_immutable_card':True,'real_alternate_screen_tui_saved_text':True,'same_original_shell_pid_birth_tty_after_tui':True,'fold_reopen_exact_output_preserved':True,'clipboard_poison_replaced_exact_bytes':True,'clipboard_hex':clipboard.hex(),'original_shell_reaped':True}
         (output/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result),flush=True)
     require(digest(binary)==args.sha256,"binary changed")

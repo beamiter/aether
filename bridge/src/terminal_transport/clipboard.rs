@@ -394,6 +394,12 @@ impl Channels {
                     .as_mut()
                     .filter(|pending| pending.ticket.id == ticket)
                     .ok_or("SSH clipboard query expired.")?;
+                // Reject even a no-content probe after RIS or another core
+                // read-generation boundary, before accepting clipboard bytes.
+                if !bridge.clipboard_read_is_current(&owner, &pending.query) {
+                    let _ = channel.finish(bridge, &owner, &ticket, true);
+                    return Err("SSH clipboard query expired.".into());
+                }
                 let decoded = if base64.len() <= CHUNK_BYTES.div_ceil(3) * 4 {
                     STANDARD
                         .decode(base64)

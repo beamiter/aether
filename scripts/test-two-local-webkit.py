@@ -188,6 +188,47 @@ class Driver:
     def clear(self, selector):
         self.command("POST", self.element_path(selector) + "/clear", {})
 
+    def close_terminal(self, *, keyboard=False, timeout=10):
+        """Close this fixture's selected terminal, approving its own review only.
+
+        Older binaries have no review dialog. Keep their original Close path,
+        and leave existing callers responsible for PID/status assertions.
+        """
+        read = """
+          const review=document.querySelector('#terminal-close-review');
+          const remote=document.querySelector('#ssh-view-tab-list [aria-current]');
+          const local=document.querySelector('#local-tab-list [aria-current]');
+          return {review:!!review?.open, target:remote?.dataset.sshView ?? local?.dataset.epoch ?? null,
+            disabled:document.querySelector('#close').disabled,
+            status:document.querySelector('#status').textContent,
+            focused:document.activeElement?.id,
+            confirm:!!review?.querySelector('#terminal-close-confirm')};
+        """
+        before = self.execute(read)
+        if before['review']:
+            raise AssertionError('A prior close review is already open; fixture cleanup cannot approve it')
+        if keyboard:
+            self.type('#close', '\ue007')
+        else:
+            self.click('#close')
+        stop_at = time.monotonic() + timeout
+        while time.monotonic() < stop_at:
+            state = self.execute(read)
+            if state['review']:
+                if state['target'] != before['target'] or not state['confirm']:
+                    raise AssertionError('Fixture close review changed its selected terminal')
+                if state['focused'] != 'terminal-close-cancel':
+                    raise AssertionError('Fixture close review did not default to Cancel')
+                self.type('#terminal-close-confirm', '\ue007')
+                wait_for(lambda: not self.execute(read)['review'], 'fixture close review did not retire', timeout=timeout)
+                return
+            if state['disabled'] or state['status'].startswith('Terminal closed') or state['target'] != before['target']:
+                return
+            if state['status'].startswith('Close error:'):
+                raise AssertionError(state['status'])
+            time.sleep(.02)
+        raise AssertionError('Fixture Close neither completed nor presented its running-work review')
+
     def close(self):
         if self.session is not None:
             self.command("DELETE", "")
@@ -470,7 +511,7 @@ def close_without_stale_presentation(driver, state, selected, peer, reap_label):
     try:
         # Activate the focused button through WebKitGTK. Viewport coordinates
         # can address a different control after the split changes scroll.
-        driver.type("#close", "\ue007")
+        driver.close_terminal(keyboard=True)
         wait_for(lambda: state()["status"].startswith("Terminal closed"), "selected shell did not close")
         closed = state()
         assert closed["pixel"] == [0, 0, 0, 0], "a closed shell left pixels in the WebKit canvas"
@@ -1080,7 +1121,7 @@ def exercise_hyperlinks(driver, owned):
     assert driver.execute("return document.querySelector('main canvas').title;") == ""
     hover(pressed=True)
     assert opened.read_text().splitlines() == [target], "a rejected target reached the handler"
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: driver.execute(READ)["status"].startswith("Terminal closed"), "hyperlink shell did not close")
     print(json.dumps({"native_v4_osc8_visible_and_opens_once": True,
                       "native_v4_osc8_credentials_fail_closed": True}), flush=True)
@@ -1305,7 +1346,7 @@ finally:
     wait_for(lambda: (owned / "inline-erased").exists() and
              all(pixel not in (red, green, blue) for pixel in pixels(3)), "erase did not clear the painted slices")
     (owned / "inline-finish").touch()
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: driver.execute(READ)["status"].startswith("Terminal closed"), "graphics fixture did not close")
     print(json.dumps({"native_inline_graphics_raw_and_png_pixels": True,
                       "native_inline_graphics_pty_reply_order": True,
@@ -1467,7 +1508,7 @@ finally:
         return document.querySelector('#history-viewport').hidden && document.querySelector('#history-output').value === '' &&
             document.querySelector('#history-label').textContent.startsWith('History source expired');
     """), "clearing the source did not invalidate the rendered page and selection")
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: driver.execute(READ)["status"].startswith("Terminal closed"), "retained graphics fixture did not close")
     print(json.dumps({"native_history_retained_image_pixels": True,
                       "native_live_and_history_conceal_and_overline": True,
@@ -1527,7 +1568,7 @@ def exercise_height_shrink(driver):
     assert lines[origin] == "AETHER-RESIZE-REPAINT", lines
     assert "AETHER-RESIZE-DRAFT" not in live and "AETHER-RESIZE-END" not in live
     resize(rows)
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: state()["status"].startswith("Terminal closed"), "resize fixture closed")
     print(json.dumps({"native_height_shrink_keeps_live_output_and_archives_displaced_rows": True,
                       "native_height_shrink_keeps_saved_prompt_origin": True}), flush=True)
@@ -1572,7 +1613,7 @@ def exercise_renderer_reload(driver, owned):
     assert not observed["writable"] and not observed["resize"] and not observed["draft"]
     assert not forbidden.exists()
     assert re.search(r"(?m)^AETHER-RENDERER-BEFORE *$", observed["dump"])
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: state()["status"].startswith("Terminal closed"), "reload fixture did not close")
     print(json.dumps({"native_renderer_reload_keeps_same_pty": True,
                       "native_renderer_reload_recovers_detached_output_read_only": True}), flush=True)
@@ -1632,7 +1673,7 @@ finally:
     wait_for(lambda: painted("AETHER-KEYBOARD-FINISHED"), "keyboard probe did not return to the shell")
     actual = receipt.read_bytes()
     assert actual == expected, (expected, actual)
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: driver.execute(READ)["status"].startswith("Terminal closed"), "keyboard shell did not close")
     proof = "native_kitty_key_events" if events else "native_kitty_disambiguation"
     print(json.dumps({proof: True, "pty_bytes_verified": len(actual)}), flush=True)
@@ -1975,10 +2016,10 @@ def exercise_restart(driver, owned, binary, integrated=False):
         second_after = write_from_current_tab(driver, owned / "after-restart-b.pid")
     assert len({first_before, second_before, first_after, second_after}) == 4, "restore reused an old shell identity"
     wait_for(lambda: state()["writable"] and state()["draft"] == "", "second restored shell write is pending")
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: birth(second_after[0]) != second_after[1], "restored second shell was not reaped")
     click_tab(driver, first)
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: birth(first_after[0]) != first_after[1], "restored first shell was not reaped")
     assert not forbidden.exists()
     result = {"native_restart_restores_tab_count_and_active_position": True,
@@ -2193,10 +2234,10 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
                               unavailable["source"] or "")
         assert source and int(source[2]) - int(source[1]) == 17408, unavailable
         print(json.dumps({"native_command_card_shows_pty_source_with_unavailable_output": True}), flush=True)
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: birth(identity[0]) != identity[1], "closed integrated shell was not reaped")
     click_tab(driver, plain_tab)
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: state()["status"].startswith("Terminal closed"), "plain peer did not close")
     print(json.dumps({"native_jsh_markers_from_owned_pty": True,
                       "native_command_block_plain_output_and_status": True,
@@ -2298,7 +2339,7 @@ def exercise_terminal_chat(driver, owned):
     assert editor_card["empty_output"] and not editor_card["output_surface"], editor_card
     assert "Exit 0" in editor_card["body"] and "TERMINAL_CHAT_VIM" not in editor_card["body"], editor_card
     assert birth(identity[0]) == identity[1] and receipt.read_text() == "x"
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: birth(identity[0]) != identity[1], "Terminal Chat leaked the original PTY child")
     wait_for(lambda: driver.execute(
         "return document.querySelector('#status').textContent.startsWith('Terminal closed') && "
@@ -2318,7 +2359,7 @@ def exercise_terminal_chat(driver, owned):
     plain = owned / "terminal-chat-plain"
     driver.type(terminal, f"printf plain > {shlex.quote(str(plain))}\ue007")
     wait_for(lambda: plain.is_file() and plain.read_text() == "plain", "Chat fallback lost shell input")
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: driver.execute(READ)['status'].startswith("Terminal closed"), "ordinary shell did not close")
     print(json.dumps({"native_terminal_chat_same_live_renderer_and_pty": True,
                       "native_terminal_chat_one_enter_and_automatic_cards": True,
@@ -2439,9 +2480,9 @@ def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True, search_
     assert not view()["open"] and receipt.read_text() == expected
     if verify_bookmarks:
         exercise_bookmark_retention(driver, bookmarked)
-    driver.click("#close")
+    driver.close_terminal()
     click_tab(driver, peer)
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: driver.execute(READ)["status"].startswith("Terminal closed"),
              "the workflow fixture shells did not close")
     witnesses = {
@@ -4986,7 +5027,7 @@ def exercise_three_shells(driver, owned, backend, binary, *, data_home):
         tabs, parked, identities, parked_id = exercise_three_restore_fit_x11(
             driver, owned, binary, tabs, parked, identities, parked_id)
 
-    driver.click("#close")
+    driver.close_terminal()
     wait_for(lambda: state()["current_tab"] == tabs[1] and state()["writable"] and
              state()["split"] == "right" and set(state()["tabs"]) == {tabs[0], tabs[1], parked},
              "closing the bottom leaf did not retain the horizontal split and parked tab")

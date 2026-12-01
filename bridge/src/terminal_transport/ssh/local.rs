@@ -184,6 +184,11 @@ fn spawn(mut executable: File, mode: &'static str, external: bool) -> Result<Rel
         host: None,
         packed_snapshots: false,
         clipboard_supported: false,
+        observation_supported: false,
+        close_work_supported: false,
+        directory_supported: false,
+        files_broker_supported: false,
+        files_scope: None,
         docker_container: None,
         local_files: Some(lease),
     })

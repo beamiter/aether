@@ -120,6 +120,7 @@ pub(crate) struct Status {
 pub(crate) struct WindowRemote {
     generation: u32,
     retired: bool,
+    close_finished: bool,
     visible: bool,
     embedded: bool,
     session: RemoteDesktop,
@@ -299,14 +300,19 @@ pub(crate) fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &Window
             remote.session.refresh();
             let already_retired = remote.retired;
             remote.retire();
-            if remote.session.active() {
+            if remote.session.active() && !remote.close_finished {
                 api.prevent_close();
                 if !already_retired {
                     let window = window.clone();
                     let state = state.inner().clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         finish_close(&state);
-                        let _ = window.destroy();
+                        if let Ok(mut remote) = state.lock() {
+                            remote.close_finished = true;
+                        }
+                        // Re-enter CloseRequested so the current local PTY
+                        // roster is checked after the viewer's shutdown wait.
+                        let _ = window.close();
                     });
                 }
             }
@@ -319,6 +325,19 @@ pub(crate) fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &Window
         }
         _ => {}
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn cancel_window_close<R: Runtime>(window: &tauri::Window<R>) {
+    let Some(state) = window.try_state::<Arc<Mutex<WindowRemote>>>() else {
+        return;
+    };
+    if let Ok(mut remote) = state.try_lock() {
+        if remote.close_finished {
+            remote.retired = false;
+            remote.close_finished = false;
+        }
+    };
 }
 
 #[cfg(target_os = "linux")]

@@ -358,7 +358,7 @@ def run(args):
                     ),
                     "restored child not selectable",
                 )
-                driver.type("#close", "\ue007")
+                driver.close_terminal(keyboard=True)
                 wait(
                     lambda entry=entry: F["birth"](entry["pid"]) != entry["birth"],
                     "restored child not reaped",

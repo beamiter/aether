@@ -426,7 +426,7 @@ def exercise_local_terminal_here(driver, owned, project, subtree):
         wait(lambda: driver.execute("return !document.querySelector('#close').disabled"),
              "the folder terminal could not be closed")
         before = state()
-        driver.type("#close", "\ue007")
+        driver.close_terminal(keyboard=True)
         def closed():
             report = state()
             return len(report["tabs"]) == count and report["status"].startswith("Terminal closed")
@@ -1395,7 +1395,7 @@ def exercise_mixed_terminal_tabs(driver, owned):
         wait(lambda: selected(alias), f"the SSH shell on {alias} did not return")
 
     def close_current(identity):
-        driver.type("#close", "\ue007")
+        driver.close_terminal(keyboard=True)
         pid, birth = identity
         wait(lambda: native["birth"](pid) != birth, "the selected PTY was not reaped")
         wait(lambda: stage()["status"].startswith("Terminal closed"), "the closed view was not retired")
@@ -1442,7 +1442,10 @@ def exercise_mixed_terminal_tabs(driver, owned):
                                  "targeted close and reap"]}), flush=True)
 
 
-def exercise(app, helper, backend, compositor_libraries, terminal_only=False, use_runner_config=False, files_only=False, file_protocol=4, mixed_only=False):
+def exercise(app, helper, backend, compositor_libraries, terminal_only=False, use_runner_config=False,
+             files_only=False, file_protocol=4, mixed_only=False, ssh_clipboard_output=None,
+             terminal_flow=None, accessibility=False):
+    managed_terminal = mixed_only or terminal_flow is not None
     uid = os.getuid()
     account = pwd.getpwuid(uid)
     home = Path(account.pw_dir)
@@ -1493,14 +1496,15 @@ PermitUserRC no
 SetEnv JTERM_WORKSPACE_STATE_DIR={state}
 """)
         terminal_socket = owned / "terminal-one.sock"
-        if mixed_only:
+        if managed_terminal or ssh_clipboard_output:
             start([helper, "serve", terminal_socket], "terminal-one.log")
             wait(terminal_socket.is_socket, "first terminal supervisor")
+        if managed_terminal:
             config.write_text(config.read_text().replace(f"SetEnv JTERM_WORKSPACE_STATE_DIR={state}\n",
                 f"SetEnv JTERM_WORKSPACE_STATE_DIR={state} AETHER_TEST_TERMINAL_SOCKET={terminal_socket}\n"))
         daemon = start(["/usr/sbin/sshd", "-D", "-e", "-f", config], "sshd.log")
         wait(lambda: (owned / "sshd.pid").is_file() or daemon.poll() is not None, "private sshd")
-        if file_protocol == 4 and not terminal_only:
+        if file_protocol == 4 and not terminal_only and not ssh_clipboard_output:
             host_key_two = owned / "host-key-two"
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", host_key_two], check=True)
             port_two = port()
@@ -1513,7 +1517,7 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
             config_two = owned / "sshd-two.conf"
             server = config.read_text().replace(f"Port {ssh_port}", f"Port {port_two}")
             server = server.replace(f"HostKey {host_key}\n", f"HostKey {host_key_two}\n").replace("/sshd.pid", "/sshd-two.pid")
-            if mixed_only:
+            if managed_terminal:
                 other_socket = owned / "terminal-two.sock"
                 start([helper, "serve", other_socket], "terminal-two.log")
                 wait(other_socket.is_socket, "second terminal supervisor")
@@ -1538,7 +1542,7 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
                                capture_output=True, text=True, timeout=10)
         if probe.returncode:
             raise RuntimeError(f"Loopback SSH failed: {probe.stderr}\n{(owned / 'sshd.log').read_text()}")
-        if file_protocol == 4 and not terminal_only:
+        if file_protocol == 4 and not terminal_only and not ssh_clipboard_output:
             subprocess.run([*wrap, "/usr/bin/ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "aether-qa-two", "true"],
                            check=True, timeout=10)
         if terminal_only:
@@ -1546,7 +1550,15 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
             subprocess.run([*wrap, sys.executable, "-B", script, app, "aether-qa", helper],
                            check=True, timeout=180)
             return
-        if not files_only and not mixed_only:
+        if ssh_clipboard_output:
+            script = Path(__file__).with_name("test-terminal-clipboard-webkit.py").resolve()
+            digest = subprocess.check_output(["sha256sum", app], text=True).split()[0]
+            subprocess.run([*wrap, sys.executable, "-B", script, app, "--sha256", digest,
+                            "--backend", backend, "--output", ssh_clipboard_output.absolute(),
+                            "--ssh-destination", "aether-qa", "--ssh-helper", helper,
+                            "--ssh-socket", terminal_socket], check=True, timeout=180)
+            return
+        if not files_only and not managed_terminal:
             remote_env = os.environ | {"JTERM_WORKSPACE_STATE_DIR": str(state)}
             host = start([app, "--jterm-session-host"], "host.log", remote_env)
             store = state / "run" / "host.sock"
@@ -1556,13 +1568,16 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
         env = os.environ | {"TAURI_WEBVIEW_AUTOMATION": "true", "GDK_BACKEND": backend,
                             "LIBGL_ALWAYS_SOFTWARE": "1", "AETHER_SSH_TERMINAL_HELPER": str(helper),
                             "JTERM_WORKSPACE_STATE_DIR": str(owned / "local-state")}
-        if mixed_only:
+        if managed_terminal:
             wrapper = owned / "terminal-helper"
-            wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(helper)) + ' "$1" "$AETHER_TEST_TERMINAL_SOCKET"\n')
+            executable = shlex.quote(str(helper))
+            wrapper.write_text(f'#!/bin/sh\nif [ "$1" = stdio ]; then\n'
+                               f'    exec {executable} "$1" "$AETHER_TEST_TERMINAL_SOCKET"\n'
+                               f'fi\nexec {executable} "$@"\n')
             wrapper.chmod(0o700)
             env["AETHER_SSH_TERMINAL_HELPER"] = str(wrapper)
             env.pop("AETHER_SSH_TERMINAL_SOCKET", None)
-        if file_protocol == 4 and not mixed_only:
+        if accessibility or (file_protocol == 4 and not managed_terminal):
             env["AT_SPI_BUS_ADDRESS"] = os.environ["AT_SPI_BUS_ADDRESS"] = native["private_accessibility_address"]()
             env["NO_AT_BRIDGE"] = "0"
         for setting in ["CONFIG", "CACHE", "DATA", "STATE", "RUNTIME"]:
@@ -1605,6 +1620,9 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
         stack.callback(driver.close)
         wait(lambda: native["opened_page"](driver), "Aether's embedded page")
         try:
+            if terminal_flow is not None:
+                terminal_flow(driver, owned)
+                return
             if mixed_only:
                 exercise_mixed_terminal_tabs(driver, owned)
                 return
@@ -1642,6 +1660,7 @@ if __name__ == "__main__":
     parser.add_argument("--interactive-terminal", action="store_true",
                         help="exercise the SSH terminal and reconnect over a private X11 display")
     parser.add_argument("--mixed-terminal-tabs", action="store_true", help="exercise local and two SSH shells in the same window")
+    parser.add_argument("--ssh-clipboard", type=Path, metavar="OUTPUT", help="exercise SSH clipboard consent with an owned SSH host")
     parser.add_argument("--runner-ssh-config", action="store_true",
                         help="use an empty SSH configuration slot in the disposable runner account")
     args = parser.parse_args()
@@ -1650,7 +1669,8 @@ if __name__ == "__main__":
         parser.error("--files-only and --interactive-terminal select different journeys")
     if args.interactive_terminal and args.backend != "x11":
         parser.error("--interactive-terminal uses a private X11 display")
-    if args.mixed_terminal_tabs and (files_only or args.interactive_terminal):
-        parser.error("--mixed-terminal-tabs selects a separate journey")
+    if sum(map(bool, (files_only, args.interactive_terminal, args.mixed_terminal_tabs, args.ssh_clipboard))) > 1:
+        parser.error("the file, terminal, mixed tabs and clipboard modes select separate journeys")
     exercise(args.aether.resolve(strict=True), args.helper.resolve(strict=True), args.backend,
-             args.compositor_libraries, args.interactive_terminal, args.runner_ssh_config, files_only, args.file_protocol, args.mixed_terminal_tabs)
+             args.compositor_libraries, args.interactive_terminal, args.runner_ssh_config, files_only,
+             args.file_protocol, args.mixed_terminal_tabs, args.ssh_clipboard)

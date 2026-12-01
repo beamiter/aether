@@ -229,6 +229,16 @@ fn directory_at(root: &File, path: &str) -> Result<File, String> {
     Ok(directory)
 }
 
+pub(crate) fn pin_absolute_directory(root: &str) -> Result<File, String> {
+    let relative = root
+        .strip_prefix('/')
+        .ok_or("Choose an absolute file project directory.")?;
+    directory_at(
+        &File::open("/").map_err(|error| error.to_string())?,
+        relative,
+    )
+}
+
 /// Shared directory identity used by native cwd observations and Files scopes.
 pub fn local_folder_stamp(directory: &File) -> Result<String, String> {
     let metadata = directory.metadata().map_err(|error| error.to_string())?;
@@ -352,6 +362,7 @@ impl Listing {
 #[derive(Default)]
 struct Project {
     root: Option<File>,
+    pinned_open: Option<String>,
     listing: Option<Listing>,
     transfers: transfer::Transfers,
 }
@@ -369,6 +380,19 @@ impl Project {
             return Err("Finish or cancel the active SSH transfer first.".into());
         }
         if let FileCommand::Open { root } = command {
+            if let Some(expected) = self.pinned_open.as_ref() {
+                if root != *expected {
+                    return Err("The granted file project root changed.".into());
+                }
+                self.pinned_open = None;
+                let directory = self
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .try_clone()
+                    .map_err(|error| error.to_string())?;
+                return self.list(&directory, String::new());
+            }
             if self.root.is_some() {
                 return Err("An SSH project is already open.".into());
             }
@@ -520,8 +544,30 @@ impl Project {
     }
 }
 
-pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    let mut project = Project::default();
+pub fn serve(input: impl BufRead, output: impl Write) -> io::Result<()> {
+    serve_project(input, output, Project::default())
+}
+pub(crate) fn serve_pinned(
+    input: impl BufRead,
+    output: impl Write,
+    root: File,
+    label: String,
+) -> io::Result<()> {
+    serve_project(
+        input,
+        output,
+        Project {
+            root: Some(root),
+            pinned_open: Some(label),
+            ..Project::default()
+        },
+    )
+}
+fn serve_project(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    mut project: Project,
+) -> io::Result<()> {
     while let Some(request) = read_record::<Request<FilesRequest>>(&mut input, RECORD_LIMIT)? {
         let result = match (request.request != 0, request.protocol, request.command) {
             (true, VERSION, FilesRequest::Base(command)) => {

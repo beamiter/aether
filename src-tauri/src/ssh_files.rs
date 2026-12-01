@@ -47,6 +47,7 @@ struct TerminalDirectory {
 }
 
 struct Connection {
+    pinned_route: Option<crate::ssh_terminal::directory::FilesRoute>,
     transfer: Option<transfer::Transfer>,
     streamed_transfers: bool,
     directory_transfer: Option<directory::Transfer>,
@@ -990,7 +991,30 @@ fn checked_page(page: ManagedPage, path: &str) -> Result<ManagedPage, String> {
 
 impl Connection {
     fn open_project(location: LocationKind, host: String, root: String) -> Result<Self, String> {
-        let mut relay = connect_project(location, &host)?;
+        let relay = connect_project(location, &host)?;
+        Self::from_relay(location, host, root, relay, None)
+    }
+    fn open_pinned(route: crate::ssh_terminal::directory::FilesRoute) -> Result<Self, String> {
+        let relay = route.connect()?;
+        let connection = Self::from_relay(
+            LocationKind::Ssh,
+            route.destination.clone(),
+            route.root.clone(),
+            relay,
+            Some(route.clone()),
+        )?;
+        if connection.root_stamp.as_deref() != Some(&route.stamp) {
+            return Err("The terminal Files root changed.".into());
+        }
+        Ok(connection)
+    }
+    fn from_relay(
+        location: LocationKind,
+        host: String,
+        root: String,
+        mut relay: Relay,
+        pinned_route: Option<crate::ssh_terminal::directory::FilesRoute>,
+    ) -> Result<Self, String> {
         let page = remote_files::open_project(&mut relay, root.clone()).map_err(|_| {
             "Could not open the file project. Check the connection and file helper."
         })??;
@@ -1010,6 +1034,7 @@ impl Connection {
             .as_ref()
             .is_some_and(directory::supported);
         Ok(Self {
+            pinned_route,
             transfer: None,
             streamed_transfers,
             directory_transfer: None,
@@ -1374,6 +1399,7 @@ mod project_tests {
         directory.folder_stamp = Some("a".repeat(64));
         directory.entries[0].stamp = Some("b".repeat(64));
         Connection {
+            pinned_route: None,
             transfer: None,
             streamed_transfers: false,
             directory_transfer: None,

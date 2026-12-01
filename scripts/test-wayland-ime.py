@@ -170,7 +170,7 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
 
     fixtures["click_tab"](driver, first)
     wait_for(lambda: label("Eva ready"), "returning to the first tab replayed previous feedback")
-    driver.type("#close", "\ue007")
+    driver.close_terminal(keyboard=True)
     wait_for(lambda: state()["status"].startswith("Terminal closed"), "the original shell did not close")
     wait_for(lambda: label("Eva follows the focused local shell."), "the closed tab kept its companion feedback")
     fixtures["click_tab"](driver, second)
@@ -687,11 +687,11 @@ def run(args):
                       preedit_geometry=anchor, cursor_rectangle=cursor, pane_switch_cancelled_preedit=True,
                       window_blur_cancelled_preedit=True)
         if args.jsh:
-            driver.click("#close")
+            driver.close_terminal()
             wait_for(lambda: driver.execute(fixtures["READ"])["status"].startswith("Terminal closed"),
                      "second raw capture did not close")
             fixtures["click_tab"](driver, left)
-            driver.click("#close")
+            driver.close_terminal()
             wait_for(lambda: fixtures["opened_page"](driver), "first raw capture did not close")
             driver.click("#open-integrated")
             wait_for(lambda: not driver.execute("return document.querySelector('#terminal-chat-toggle').disabled;"),
@@ -730,7 +730,7 @@ def run(args):
                     .filter(text => text.startsWith("printf '%s' A"));
             """), "Chat did not show the completed command") == ["printf '%s' A你 >> " + str(chat_receipt)]
             result["terminal_chat_ime_commit_preserved_and_sent_once"] = True
-            driver.click("#close")
+            driver.close_terminal()
             wait_for(lambda: fixtures["opened_page"](driver), "the integrated Chat shell did not close")
             def search_shortcut(reverse):
                 # The native seat delivers the complete modifier chord. In

@@ -52,6 +52,7 @@ def run(args):
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
     last_state = None
+    ssh = args.ssh_destination is not None
     with (
         tempfile.TemporaryDirectory(
             prefix="aether-layout-", ignore_cleanup_errors=True
@@ -70,6 +71,9 @@ def run(args):
             LIBGL_ALWAYS_SOFTWARE="1",
             TAURI_WEBVIEW_AUTOMATION="true",
         )
+        if ssh:
+            env["AETHER_SSH_TERMINAL_HELPER"] = str(args.ssh_helper)
+            env["AETHER_SSH_TERMINAL_SOCKET"] = str(args.ssh_socket)
         for key in [
             "HOME",
             "XDG_CONFIG_HOME",
@@ -159,8 +163,38 @@ def run(args):
 
         def state():
             nonlocal last_state
-            last_state = driver.execute(F["READ"])
+            if ssh:
+                last_state = driver.execute("""
+                    const state = (() => { %s })();
+                    const tabs = [...document.querySelectorAll('#ssh-view-tab-list button[data-ssh-view]')];
+                    state.tabs = tabs.map(tab => tab.dataset.sshView);
+                    state.current_tab = tabs.find(tab => tab.hasAttribute('aria-current'))?.dataset.sshView || null;
+                    return state;
+                """ % F["READ"])
+            else:
+                last_state = driver.execute(F["READ"])
             return last_state
+
+        def open_shell(second=False):
+            if not ssh:
+                driver.click("#new-local-tab" if second else "#open")
+                return
+            driver.click("#new-ssh-tab" if second else "#show-ssh-connection")
+            driver.clear("#ssh-terminal-host")
+            driver.type("#ssh-terminal-host", args.ssh_destination)
+            driver.type("#open-ssh", "\ue007")
+
+        def select_shell(view):
+            if ssh:
+                require(view and view.replace("-", "").isalnum(), "invalid test SSH view identity")
+                selector = f'#ssh-view-tab-list [data-ssh-view="{view}"]'
+                wait(lambda: driver.execute("""
+                    const tab = document.querySelector(arguments[0]);
+                    return tab instanceof HTMLButtonElement && !tab.disabled;
+                """, [selector]), "The SSH tab did not become available after the previous operation")
+                driver.type(selector, "\ue007")
+            else:
+                F["click_tab"](driver, view)
 
         def wait(predicate, label):
             return F["wait_for"](predicate, label, timeout=20)
@@ -321,13 +355,16 @@ def run(args):
                 )
             return payload, done
 
+        write_selector = "#terminal-clipboard-ssh-write" if ssh else "#terminal-clipboard-enabled"
+        read_selector = "#terminal-clipboard-ssh-read" if ssh else "#terminal-clipboard-read"
+
         def permission(value):
             driver.click("#terminal-clipboard-open")
             checkbox = driver.execute(
-                "return document.querySelector('#terminal-clipboard-enabled').checked;"
+                "return document.querySelector(arguments[0]).checked;", [write_selector]
             )
             if checkbox != value:
-                driver.click("#terminal-clipboard-enabled")
+                driver.click(write_selector)
             driver.click('#terminal-clipboard-form button[type="submit"]')
             wait(
                 lambda: (
@@ -343,11 +380,11 @@ def run(args):
 
         def permissions(write, read):
             driver.click("#terminal-clipboard-open")
-            for selector, value in [("#terminal-clipboard-enabled", write), ("#terminal-clipboard-read", read)]:
+            for selector, value in [(write_selector, write), (read_selector, read)]:
                 if driver.execute("return document.querySelector(arguments[0]).checked;", [selector]) != value:
                     driver.click(selector)
             driver.click('#terminal-clipboard-form button[type="submit"]')
-            expected = "Terminal clipboard writes " + ("enabled" if write else "disabled") + ". Reads " + ("enabled" if read else "disabled") + "."
+            expected = ("SSH" if ssh else "Terminal") + " clipboard writes " + ("enabled" if write else "disabled") + ". Reads " + ("enabled" if read else "disabled") + "."
             wait(lambda: driver.execute("return document.querySelector('#terminal-clipboard-status').textContent;") == expected,
                  "independent clipboard permissions did not apply")
             driver.click("#terminal-clipboard-close")
@@ -401,7 +438,7 @@ int main(int argc, char **argv) {
             wait(started.exists, "native clipboard query did not reach controlled provider")
             require(not done.exists(), "clipboard query completed before deferred provider reply")
             if parked:
-                F["click_tab"](driver, parked["epoch"])
+                select_shell(parked["epoch"])
                 wait(lambda: state()["current_tab"] == parked["epoch"] and state()["writable"], "deferred read source did not park")
             else:
                 driver.execute("document.hasFocus=()=>true;")
@@ -412,7 +449,7 @@ int main(int argc, char **argv) {
             driver.execute("delete document.hasFocus;")
             focus("Aether")
             if parked:
-                F["click_tab"](driver, first["epoch"])
+                select_shell(first["epoch"])
                 wait(lambda: state()["current_tab"] == first["epoch"] and state()["writable"], "deferred read source did not return")
             time.sleep(0.3)
             require("DEFERRED_CLIPBOARD_SECRET" not in snapshot(), "retired callback reached the shell after completion")
@@ -426,8 +463,8 @@ int main(int argc, char **argv) {
               if(record){window.osc52Trace.push(record);if(window.osc52Trace.length>24)window.osc52Trace.shift();}
               return original(command,args,options).then(value=>{if(record)record.result=value;return value;});
             };""")
-            driver.click("#open")
-            wait(lambda: state()["writable"], "local shell unavailable")
+            open_shell()
+            wait(lambda: state()["writable"] and state()["current_tab"], "clipboard shell unavailable")
             focus("Aether")
             first = identity("first")
             sentinel = b"HOST_CLIPBOARD_READ_GUARD"
@@ -518,17 +555,17 @@ int main(int argc, char **argv) {
             time.sleep(0.35)
             require(clipboard() == approved, "retired native write replayed on focus")
             payload, done = emit(b"DENIED_PARKED_OWNER", operation="wait")
-            driver.click("#new-local-tab")
+            open_shell(second=True)
             wait(
                 lambda: state()["writable"] and len(state()["tabs"]) == 2,
-                "second local writer unavailable",
+                "second writer unavailable",
             )
             second = identity("second")
             Path(str(payload) + ".go").touch()
             wait(done.exists, "parked application did not emit")
             time.sleep(0.5)
             require(clipboard() == approved, "parked owner wrote native clipboard")
-            F["click_tab"](driver, first["epoch"])
+            select_shell(first["epoch"])
             wait(
                 lambda: (
                     state()["current_tab"] == first["epoch"] and state()["writable"]
@@ -540,12 +577,12 @@ int main(int argc, char **argv) {
             permissions(False, True)
             set_clipboard(read_text)
             payload, parked_read = emit(b"", operation="waitquery")
-            F["click_tab"](driver, second["epoch"])
+            select_shell(second["epoch"])
             wait(lambda: state()["current_tab"] == second["epoch"] and state()["writable"], "read target did not park")
             Path(str(payload) + ".go").touch()
             wait(parked_read.exists, "parked read did not finish")
             require(bytes.fromhex(parked_read.read_text()) == b"\x1b]52;c;\x1b\\", "parked owner disclosed clipboard")
-            F["click_tab"](driver, first["epoch"])
+            select_shell(first["epoch"])
             wait(lambda: state()["current_tab"] == first["epoch"] and state()["writable"], "read owner did not return")
             permissions(True, False)
             set_clipboard(approved)
@@ -559,20 +596,20 @@ int main(int argc, char **argv) {
             require(clipboard() == approved, "disabled OSC52 write reached provider")
             for item in [first, second]:
                 if state()["current_tab"] != item["epoch"]:
-                    F["click_tab"](driver, item["epoch"])
+                    select_shell(item["epoch"])
                 wait(
                     lambda: (
                         state()["current_tab"] == item["epoch"] and state()["writable"]
                     ),
                     "owned shell unavailable for close",
                 )
-                driver.click("#close")
+                driver.close_terminal()
                 wait(
                     lambda: F["birth"](item["pid"]) != item["birth"],
                     "clipboard fixture shell not reaped",
                 )
             result = {
-                "case_id": "PRODUCT.OSC52.NATIVE.001",
+                "case_id": "PRODUCT.SSH.OSC52.NATIVE.001" if ssh else "PRODUCT.OSC52.NATIVE.001",
                 "result": "passed",
                 "backend": args.backend,
                 "binary_sha256": args.sha256,
@@ -635,4 +672,13 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--backend", choices=["x11", "wayland"], default="x11")
     parser.add_argument("--output", type=Path, required=True)
-    run(parser.parse_args())
+    parser.add_argument("--ssh-destination", help="OpenSSH alias for an owned loopback terminal fixture")
+    parser.add_argument("--ssh-helper", type=Path)
+    parser.add_argument("--ssh-socket", type=Path)
+    options = parser.parse_args()
+    ssh_options = (options.ssh_destination, options.ssh_helper, options.ssh_socket)
+    if any(value is not None for value in ssh_options) and not all(value is not None for value in ssh_options):
+        parser.error("provide all three SSH fixture arguments together")
+    if options.ssh_helper and (not options.ssh_helper.is_absolute() or not options.ssh_socket.is_absolute()):
+        parser.error("SSH helper and fixture socket paths must be absolute")
+    run(options)
