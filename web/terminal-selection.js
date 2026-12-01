@@ -171,6 +171,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     if (anchor === null) return;
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
+    if (rectangle) canvas.focus?.({preventScroll:true});
     drag = {
       pointerId: event.pointerId,
       generation,

@@ -33,13 +33,14 @@ const frame = (revision, overrides = {}) => ({
 
 function harness(bounds={left:0,top:0,width:40,height:60}) {
   const handlers = new Map(), frames = [], availability = [];
-  let pointer = null, created = 0, styleWrites = 0, replacements = 0;
+  let pointer = null, created = 0, styleWrites = 0, replacements = 0, focus = null;
   const canvas = {
     addEventListener(name, handler) {handlers.set(name, handler);},
     setPointerCapture(id) {pointer = id;},
     hasPointerCapture(id) {return pointer === id;},
     releasePointerCapture() {pointer = null;},
     getBoundingClientRect() {return bounds;},
+    focus(options) {focus = options;},
   };
   const overlay = {replaceChildren(...rectangles) {replacements++;this.rectangles = rectangles;}};
   const selection = installTerminalSelection({
@@ -55,6 +56,7 @@ function harness(bounds={left:0,top:0,width:40,height:60}) {
     work: () => ({created,styleWrites,replacements}),
     event(name, event) {handlers.get(name)(event); return event.defaultPrevented;},
     pointer: () => pointer,
+    focus: () => focus,
   };
 }
 
@@ -321,6 +323,7 @@ test('alt rectangle copies wide cells per row from the frozen selection', () => 
    [{text:'D',width:1},{text:'E',width:1},wide,tail],cells('GHIJ')]}));
  for (const [start,end] of [[point(0,2),point(1,3)],[point(1,3),point(0,2)]]) {
   assert.equal(h.event('pointerdown',{...start,altKey:true}),true);
+  assert.deepEqual(h.focus(),{preventScroll:true});
   h.event('pointermove',{...end,altKey:true});
   assert.deepEqual(h.overlay.rectangles.map(item=>item.style.width),['36px','24px']);
   h.event('pointerup',{...end,altKey:true});
