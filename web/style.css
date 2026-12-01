@@ -268,6 +268,16 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 .terminal-sessions {flex: 1 1 auto; min-width: 0;}
 #local-tabs, #ssh-view-tabs {flex: 0 1 auto; max-width: 100%; min-width: 0; overflow-x: auto; padding: 2px;}
 #local-tab-list, #ssh-view-tabs, #ssh-view-tab-list {display: flex; gap: 4px; width: max-content;}
+#workspace-group-tabs {flex: 1 1 100%; min-width: 0; overflow-x: auto; padding: 2px;}
+#workspace-group-tab-list {display: flex; gap: 4px; width: max-content;}
+#workspace-group-tab-list [aria-current="true"] {border-color: var(--accent); color: var(--accent);}
+#workspace-group-actions:not([hidden]), #workspace-group-rename:not([hidden]) {display: flex; flex-wrap: wrap; gap: .3rem; align-items: center;}
+#workspace-tab-title-menu {position: fixed; z-index: 25; padding: .25rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px;}
+.private-tab-title .pane-directory {display: none;}
+#window-opacity-controls {display: grid; grid-template-columns: max-content minmax(6rem, 1fr) max-content; align-items: center; gap: .4rem; margin-top: .75rem;}
+#window-opacity-controls input {width: 100%;}
+#window-opacity-status {grid-column: 1 / -1; margin: 0;}
+#window-opacity-status:empty {display: none;}
 #local-tab-list button, #ssh-view-tabs button {color: var(--muted); white-space: nowrap;}
 #local-tab-list button[aria-current], #ssh-view-tabs button[aria-current] {color: var(--accent); border-color: #55786d; background: #243431;}
 .terminal-actions button[aria-pressed="true"] {color: var(--accent); border-color: #55786d;}
@@ -433,7 +443,7 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 }
 #paste-review h2 {margin: 0; font-size: 18px;}
 
-#command-palette, #shortcut-settings {
+#command-palette, #shortcut-settings, #terminal-tab-picker {
   position: fixed;
   top: min(10vh, 70px);
   margin: 0 auto;
@@ -446,16 +456,16 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
   padding: 14px;
   box-shadow: 0 16px 48px #0008;
 }
-#command-palette::backdrop, #shortcut-settings::backdrop {background: #080b10a8;}
-#command-palette h2, #shortcut-settings h2 {font-size: 14px; margin: 0 0 10px;}
+#command-palette::backdrop, #shortcut-settings::backdrop, #terminal-tab-picker::backdrop {background: #080b10a8;}
+#command-palette h2, #shortcut-settings h2, #terminal-tab-picker h2 {font-size: 14px; margin: 0 0 10px;}
 #shortcut-settings p {overflow-wrap: anywhere;}
 #shortcut-settings-status:empty {display: none;}
 #shortcut-settings-open[data-error="true"] {border-color: #e5ae73;}
 #shortcut-settings-list {list-style: none; margin: 10px 0; padding: 0; max-height: 40vh; overflow: auto;}
 #shortcut-settings-list li {display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; padding: 4px 0;}
-#command-palette-query {width: 100%;}
-#command-palette-results {list-style: none; margin: 10px 0 0; padding: 0; max-height: 50vh; overflow: auto;}
-#command-palette-results button {
+#command-palette-query, #terminal-tab-picker-query {width: 100%;}
+#command-palette-results, #terminal-tab-picker-results {list-style: none; margin: 10px 0 0; padding: 0; max-height: 50vh; overflow: auto;}
+#command-palette-results button, #terminal-tab-picker-results button {
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -464,6 +474,9 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
   background: transparent;
   border-color: transparent;
 }
+#terminal-tab-picker-results button[data-selected="true"] {outline: 1px solid var(--accent); outline-offset: -1px;}
+#terminal-tab-picker-status:empty {display: none;}
+#terminal-tab-picker-close {margin-top: 10px;}
 #command-palette-results[data-query-focus] li:first-child button,
 #command-palette-results button:hover {background: #2b3b48; border-color: #52687c;}
 #command-palette-results button[aria-disabled="true"] {color: #a8b6c4; cursor: default;}

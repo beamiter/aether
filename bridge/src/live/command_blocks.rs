@@ -16,6 +16,8 @@ pub struct CommandBlockSnapshot {
     enabled: bool,
     blocks: Vec<RetainedBlock>,
     bookmarked: Vec<String>,
+    can_undo_clear: bool,
+    visibility_revision: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     restored: Vec<String>,
 }
@@ -215,9 +217,17 @@ fn lowercase_hex(value: &str, length: usize) -> bool {
 pub struct CompletedPaneHistory {
     next_sequence: u64,
     records: Vec<RetainedBlock>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    visibility_revision: u64,
+}
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl CompletedPaneHistory {
+    pub fn visibility_revision(&self) -> u64 {
+        self.visibility_revision
+    }
     pub fn cursor(&self) -> u64 {
         self.next_sequence.saturating_sub(1)
     }
@@ -231,7 +241,8 @@ impl CompletedPaneHistory {
     pub fn validate(&self) -> Result<(), String> {
         let mut previous = self.next_sequence;
         let mut executions = std::collections::HashSet::new();
-        if previous == 0 || self.records.len() > MAX_BLOCKS {
+        if previous == 0 || self.records.len() > MAX_BLOCKS || self.visibility_revision == u64::MAX
+        {
             return Err("Invalid completed command history.".into());
         }
         for block in &self.records {
@@ -311,6 +322,19 @@ impl RetainedBlock {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct CompletedVisibility {
+    revision: u64,
+    hidden_through: u64,
+    recovered: Vec<RetainedBlock>,
+    undo: Option<ClearUndo>,
+}
+#[derive(Clone)]
+struct ClearUndo {
+    hidden_through: u64,
+    records: Vec<RetainedBlock>,
+}
+
 #[derive(Default)]
 pub(super) struct RestoredCommands {
     pane: Option<String>,
@@ -387,12 +411,20 @@ impl LiveBridge {
         {
             return Err("Completed history requires a fresh integrated local shell.".into());
         }
-        let (offset, records) = match history {
+        let (offset, records, revision) = match history {
             Some(history) => {
                 history.validate()?;
-                (history.cursor(), history.records)
+                (
+                    history.cursor(),
+                    history.records,
+                    history.visibility_revision,
+                )
             }
-            None => (0, Vec::new()),
+            None => (0, Vec::new(), 0),
+        };
+        self.completed_visibility = CompletedVisibility {
+            revision,
+            ..Default::default()
         };
         self.restored_commands = RestoredCommands {
             pane: Some(pane),
@@ -442,6 +474,7 @@ impl LiveBridge {
         let history = CompletedPaneHistory {
             next_sequence,
             records,
+            visibility_revision: self.completed_visibility.revision,
         };
         history.validate()?;
         Ok(history)
@@ -676,6 +709,85 @@ impl LiveBridge {
     }
 
     /// Independent read-only projection of the current session's bounded records.
+    pub fn completed_visibility_revision(&self, epoch: u32) -> Result<u64, String> {
+        self.check(epoch)?;
+        Ok(self.completed_visibility.revision)
+    }
+
+    /// Atomic presentation mutation with an optional durable commit. The raw
+    /// engine completion cursor and metadata stream are never changed.
+    pub fn edit_completed_history(
+        &mut self,
+        owner: &Attachment,
+        undo: bool,
+        persist: impl FnOnce(CompletedPaneHistory) -> Result<(), String>,
+    ) -> Result<CommandBlockSnapshot, String> {
+        let epoch = self.validate_attachment(owner)?;
+        let terminal = self.session.as_ref().unwrap().terminal();
+        if terminal.alternate_screen_active() {
+            return Err(
+                "Completed output cannot be cleared or restored during an alternate screen.".into(),
+            );
+        }
+        if terminal.completed_command_blocks().is_none() {
+            return Err("Completed command observation is unavailable for this pane.".into());
+        }
+        let before = self.completed_visibility.clone();
+        if undo {
+            let saved = self
+                .completed_visibility
+                .undo
+                .take()
+                .ok_or("No completed-output clear is available to undo.")?;
+            self.completed_visibility.hidden_through = saved.hidden_through;
+            self.completed_visibility.recovered = saved.records;
+        } else {
+            let visible = self.command_blocks(epoch)?.blocks;
+            if visible.is_empty() {
+                return self.command_blocks(epoch);
+            }
+            let through = self
+                .completed_pane_cursor(epoch)?
+                .map_or(0, Counter::get)
+                .max(
+                    visible
+                        .iter()
+                        .filter_map(|record| canonical_number(&record.sequence))
+                        .max()
+                        .unwrap_or(0),
+                );
+            self.completed_visibility.undo = Some(ClearUndo {
+                hidden_through: self.completed_visibility.hidden_through,
+                records: visible,
+            });
+            self.completed_visibility.hidden_through = through;
+            self.completed_visibility.recovered.clear();
+        }
+        let result = (|| {
+            self.completed_visibility.revision = self
+                .completed_visibility
+                .revision
+                .checked_add(1)
+                .filter(|revision| *revision < u64::MAX)
+                .ok_or("Completed output visibility revision exhausted.")?;
+            let snapshot = self.command_blocks(epoch)?;
+            let retained: std::collections::HashSet<_> = snapshot
+                .blocks
+                .iter()
+                .map(|record| record.sequence.clone())
+                .collect();
+            self.completed_visibility
+                .recovered
+                .retain(|record| retained.contains(&record.sequence));
+            persist(self.completed_pane_history(epoch)?)?;
+            self.command_blocks(epoch)
+        })();
+        if result.is_err() {
+            self.completed_visibility = before;
+        }
+        result
+    }
+
     pub fn command_blocks(&self, epoch: u32) -> Result<CommandBlockSnapshot, String> {
         let owner = self.attachment(epoch)?;
         let records = self
@@ -686,29 +798,45 @@ impl LiveBridge {
             .completed_command_blocks();
         let stream = self.command_source_stream.as_deref();
         let offset = self.restored_commands.offset;
-        let mut blocks: Vec<_> = records
+        let hidden = self.completed_visibility.hidden_through;
+        let mut entries: Vec<(RetainedBlock, bool)> = records
             .into_iter()
             .flat_map(|blocks| {
-                blocks.iter().rev().filter_map(move |record| {
+                blocks.iter().rev().filter_map(|record| {
                     offset
                         .checked_add(record.sequence)
-                        .map(|sequence| RetainedBlock::project(record, sequence, stream))
+                        .filter(|sequence| *sequence > hidden)
+                        .map(|sequence| (RetainedBlock::project(record, sequence, stream), false))
                 })
             })
             .take(MAX_BLOCKS)
             .collect();
-        let live_count = blocks.len();
-        blocks.extend(
-            self.restored_commands
-                .records
-                .iter()
-                .take(MAX_BLOCKS.saturating_sub(live_count))
-                .cloned(),
-        );
-        let restored = blocks[live_count..]
+        let mut seen: std::collections::HashSet<_> = entries
             .iter()
-            .map(|block| block.sequence.clone())
+            .map(|(record, _)| record.sequence.clone())
             .collect();
+        for record in self
+            .completed_visibility
+            .recovered
+            .iter()
+            .chain(self.restored_commands.records.iter())
+        {
+            if canonical_number(&record.sequence).is_some_and(|sequence| sequence > hidden)
+                && seen.insert(record.sequence.clone())
+            {
+                entries.push((record.clone(), true));
+            }
+        }
+        entries.sort_by_key(|(record, _)| {
+            std::cmp::Reverse(canonical_number(&record.sequence).unwrap_or(0))
+        });
+        entries.truncate(MAX_BLOCKS);
+        let restored = entries
+            .iter()
+            .filter(|(_, restored)| *restored)
+            .map(|(record, _)| record.sequence.clone())
+            .collect();
+        let blocks: Vec<_> = entries.into_iter().map(|(record, _)| record).collect();
         let bookmarked = blocks
             .iter()
             .filter(|block| self.command_bookmarks.get(&block.sequence) == Some(&block.revision))
@@ -720,6 +848,8 @@ impl LiveBridge {
             blocks,
             bookmarked,
             restored,
+            can_undo_clear: self.completed_visibility.undo.is_some(),
+            visibility_revision: (self.completed_visibility.revision + 1).to_string(),
         })
     }
 
@@ -768,6 +898,171 @@ mod tests {
             output_annotations: None,
             output_source: None,
         })
+    }
+
+    fn checkpoint_record(sequence: u64) -> RetainedBlock {
+        let mut terminal = jterm_engine::terminal::Terminal::new(4, 40).unwrap();
+        terminal.observe_command_blocks();
+        terminal.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C;id=run-{sequence};command=fixture{sequence}\x07restored-{sequence}\r\n\x1b]133;D;0;id=run-{sequence}\x07").as_bytes()).unwrap();
+        let mut record = terminal
+            .completed_command_blocks()
+            .unwrap()
+            .back()
+            .unwrap()
+            .clone();
+        record.sequence = sequence;
+        RetainedBlock::project(&record, sequence, Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    }
+    fn wait_prompt(bridge: &mut LiveBridge, epoch: u32, completed: u64) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            bridge.pump_attached_io(epoch).unwrap();
+            let activity = bridge.command_activity(epoch).unwrap();
+            if activity.prompt.is_some()
+                && !activity.running
+                && activity.newest_completed.map_or(0, Counter::get) >= completed
+            {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "jsh prompt timeout");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn completed_clear_undo_preserves_live_pty_cursor_and_metadata_and_commits_visibility() {
+        if !std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("jsh").is_file()))
+        {
+            return;
+        }
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(12, 60, true, None, "test")
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        let history = CompletedPaneHistory {
+            next_sequence: 9,
+            records: (1..=8).rev().map(checkpoint_record).collect(),
+            visibility_revision: 0,
+        };
+        bridge
+            .restore_completed_pane(
+                epoch,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                Some(history),
+            )
+            .unwrap();
+        wait_prompt(&mut bridge, epoch, 0);
+        let pid = bridge.session.as_ref().unwrap().child_pid();
+        let prompt = bridge.command_activity(epoch).unwrap().prompt;
+        let cursor = bridge.completed_pane_cursor(epoch).unwrap();
+        let original = bridge.command_blocks(epoch).unwrap();
+        let revision8 = original.blocks[0].revision.clone();
+        assert_eq!(original.blocks.len(), 8);
+        let mut saved = None;
+        let cleared = bridge
+            .edit_completed_history(&owner, false, |history| {
+                assert_eq!(history.cursor(), 8);
+                saved = Some(history);
+                Ok(())
+            })
+            .unwrap();
+        assert!(cleared.blocks.is_empty());
+        assert!(cleared.can_undo_clear);
+        assert_eq!(cleared.visibility_revision, "2");
+        assert_eq!(bridge.completed_pane_cursor(epoch).unwrap(), cursor);
+        assert_eq!(bridge.command_activity(epoch).unwrap().prompt, prompt);
+        assert_eq!(bridge.session.as_ref().unwrap().child_pid(), pid);
+        let repeated = bridge
+            .edit_completed_history(&owner, false, |_| {
+                panic!("empty clear must not replace undo")
+            })
+            .unwrap();
+        assert!(repeated.can_undo_clear);
+        bridge.text(epoch, "printf newer-output").unwrap();
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        wait_prompt(&mut bridge, epoch, 1);
+        let activity = bridge.command_activity(epoch).unwrap().newest_completed;
+        let metadata = bridge
+            .command_history_completions(epoch, 0)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.sequence, row.command, row.exit))
+            .collect::<Vec<_>>();
+        assert_eq!(bridge.command_blocks(epoch).unwrap().blocks.len(), 1);
+        let restored = bridge
+            .edit_completed_history(&owner, true, |history| {
+                assert_eq!(history.cursor(), 9);
+                assert_eq!(history.visibility_revision(), 2);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(restored.blocks.len(), 8);
+        assert_eq!(restored.blocks[0].sequence, "9");
+        assert!(!restored.can_undo_clear);
+        assert_eq!(restored.blocks[1].revision, revision8);
+        assert!(restored.restored.contains(&"8".into()));
+        assert_eq!(
+            bridge.command_activity(epoch).unwrap().newest_completed,
+            activity
+        );
+        assert_eq!(
+            bridge
+                .command_history_completions(epoch, 0)
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.sequence, row.command, row.exit))
+                .collect::<Vec<_>>(),
+            metadata
+        );
+        let before = serde_json::to_value(bridge.command_blocks(epoch).unwrap()).unwrap();
+        assert!(bridge
+            .edit_completed_history(&owner, false, |_| Err("disk full".into()))
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(bridge.command_blocks(epoch).unwrap()).unwrap(),
+            before
+        );
+        let stale = Attachment {
+            generation: owner.generation + 1,
+            ..owner.clone()
+        };
+        assert!(bridge
+            .edit_completed_history(&stale, false, |_| panic!("stale persist"))
+            .is_err());
+        bridge.text(epoch, "printf '\\033[?1049h'").unwrap();
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !bridge
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .alternate_screen_active()
+        {
+            bridge.pump_attached_io(epoch).unwrap();
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(bridge
+            .edit_completed_history(&owner, false, |_| panic!("alternate persist"))
+            .err()
+            .unwrap()
+            .contains("alternate screen"));
+        bridge.close_guarded(&owner, true).unwrap();
+        let mut reopened = LiveBridge::local_desktop();
+        let next = reopened
+            .open_desktop_shell(12, 60, true, None, "test")
+            .unwrap();
+        reopened
+            .restore_completed_pane(next, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(), saved)
+            .unwrap();
+        let snapshot = reopened.command_blocks(next).unwrap();
+        assert!(snapshot.blocks.is_empty());
+        assert_eq!(snapshot.visibility_revision, "2");
+        assert!(!snapshot.can_undo_clear);
+        let target = reopened.attachment(next).unwrap();
+        reopened.close_guarded(&target, true).unwrap();
     }
 
     #[test]
@@ -858,6 +1153,7 @@ mod tests {
         let checkpoint = CompletedPaneHistory {
             next_sequence: 2,
             records: vec![identified],
+            visibility_revision: 0,
         };
         let bytes = serde_json::to_vec(&checkpoint).unwrap();
         let mut recovered: CompletedPaneHistory = serde_json::from_slice(&bytes).unwrap();
@@ -884,6 +1180,8 @@ mod tests {
             ],
             bookmarked: Vec::new(),
             restored: Vec::new(),
+            can_undo_clear: false,
+            visibility_revision: "1".into(),
         };
         let selection = |record: RetainedBlock| BlockSelection {
             sequence: record.sequence,

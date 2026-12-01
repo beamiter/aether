@@ -116,6 +116,7 @@ impl Endpoint {
             clipboard_supported: false,
             observation_supported: false,
             close_work_supported: false,
+            close_batch_supported: false,
             projected_history_supported: false,
             directory_supported: false,
             files_broker_supported: false,

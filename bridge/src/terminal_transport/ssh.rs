@@ -129,6 +129,7 @@ impl Endpoint {
             clipboard_supported: false,
             observation_supported: false,
             close_work_supported: false,
+            close_batch_supported: false,
             projected_history_supported: false,
             directory_supported: false,
             files_broker_supported: false,
@@ -196,6 +197,7 @@ pub struct Relay {
     clipboard_supported: bool,
     observation_supported: bool,
     close_work_supported: bool,
+    close_batch_supported: bool,
     projected_history_supported: bool,
     directory_supported: bool,
     files_broker_supported: bool,
@@ -229,6 +231,12 @@ impl Relay {
         }
         self.host = Some(identity.to_owned());
         self.projected_history_supported = super::history::negotiated(&reply);
+        self.close_batch_supported = reply.get("close_batch_version").and_then(Value::as_u64)
+            == Some(u64::from(super::close_batch::VERSION))
+            && reply
+                .get("close_batch_relay_version")
+                .and_then(Value::as_u64)
+                == Some(u64::from(super::close_batch::VERSION));
         self.close_work_supported = reply.get("close_work_version").and_then(Value::as_u64)
             == Some(1)
             && reply
@@ -433,6 +441,41 @@ impl Relay {
         )
     }
 
+    pub fn supports_close_batch(&self) -> bool {
+        self.close_batch_supported && self.host.is_some()
+    }
+    pub fn close_batch_work(
+        &mut self,
+        owner: Attachment,
+    ) -> io::Result<Result<super::close_batch::WorkProof, String>> {
+        if !self.supports_close_batch() {
+            return Ok(Err(
+                "Update the SSH helper and relay for exact grouped close.".into(),
+            ));
+        }
+        self.exchange(Command::CloseBatchWork { owner }, MAX_REQUEST, MAX_REQUEST)
+    }
+    pub fn close_batch_guarded(
+        &mut self,
+        owner: Attachment,
+        identity: String,
+        confirmed: bool,
+    ) -> io::Result<Result<crate::live::CloseOutcome, String>> {
+        if !self.supports_close_batch() {
+            return Ok(Err(
+                "Update the SSH helper and relay for exact grouped close.".into(),
+            ));
+        }
+        self.exchange(
+            Command::CloseBatchGuarded {
+                owner,
+                identity,
+                confirmed,
+            },
+            MAX_REQUEST,
+            MAX_REQUEST,
+        )
+    }
     pub fn supports_close_work(&self) -> bool {
         self.close_work_supported && self.host.is_some()
     }

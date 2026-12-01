@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directionalPaneNeighbor as neighbor, paneRectangles, retainedPaneTree} from '../web/pane-geometry.js';
+import {directionalPaneNeighbor as neighbor, paneRectangles, retainedPaneTree,swapPaneWithNext,equalizePaneTree,resizePaneTree} from '../web/pane-geometry.js';
 
 test('legacy pairs translate by arrangement and keep epoch order, even out of roster order',()=>{
   const rows=retainedPaneTree([9,3],'vertical');
@@ -68,4 +68,75 @@ test('nested split and close preserve sibling topology up to eight physical leav
  assert.deepEqual(collapsed.second.second.second.second.second.second,{epoch:7});
  const mapped=mapPaneTree(collapsed,epoch=>epoch+10);
  assert.deepEqual([...paneRectangles(mapped).keys()],[11,12,13,14,15,16,17]);
+});
+
+function freezeTree(node){
+ if(!Object.hasOwn(node,'epoch')){freezeTree(node.first);freezeTree(node.second);}
+ return Object.freeze(node);
+}
+const mixedFixture=()=>({arrangement:'columns',share:300,first:{epoch:1},
+ second:{arrangement:'rows',share:700,first:{epoch:0x100000001},second:{epoch:2}}});
+
+test('swap moves the active identity to the next fixed rectangle and wraps the last leaf',()=>{
+ const tree=freezeTree(mixedFixture()),before=paneRectangles(tree);
+ const next=swapPaneWithNext(tree,1),after=paneRectangles(next);
+ assert.deepEqual([...after.keys()],[0x100000001,1,2]);
+ assert.deepEqual(after.get(1),before.get(0x100000001));
+ assert.deepEqual(after.get(0x100000001),before.get(1));
+ assert.deepEqual(after.get(2),before.get(2));
+ assert.equal(next.share,300);assert.equal(next.second.share,700);
+ assert.deepEqual([...paneRectangles(swapPaneWithNext(tree,2)).keys()],[2,0x100000001,1]);
+ assert.deepEqual(tree,mixedFixture());
+});
+
+test('equalize resets every recursive divider and preserves identities and already equal trees',()=>{
+ const tree=freezeTree(mixedFixture()),next=equalizePaneTree(tree);
+ assert.equal(next.share,500);assert.equal(next.second.share,500);
+ assert.deepEqual([...paneRectangles(next).keys()],[1,0x100000001,2]);
+ assert.equal(next.first,tree.first);assert.equal(equalizePaneTree(next),next);
+ assert.equal(tree.share,300);assert.equal(tree.second.share,700);
+});
+
+test('directional resize finds the nearest eligible ancestor and preserves unrelated branches',()=>{
+ const tree=freezeTree({arrangement:'columns',share:400,
+  first:{arrangement:'columns',share:600,first:{epoch:1},second:{epoch:2}},
+  second:{arrangement:'rows',share:300,first:{epoch:3},second:{epoch:4}}});
+ const right=resizePaneTree(tree,2,'right');
+ assert.equal(right.share,450);assert.equal(right.first,tree.first);assert.equal(right.second,tree.second);
+ const left=resizePaneTree(tree,2,'left',80);
+ assert.equal(left.share,400);assert.equal(left.first.share,520);assert.equal(left.second,tree.second);
+ const acrossAxis=resizePaneTree(tree,4,'left');
+ assert.equal(acrossAxis.share,350);assert.equal(acrossAxis.second,tree.second);
+ const up=resizePaneTree(tree,4,'up');
+ assert.equal(up.share,400);assert.equal(up.second.share,250);assert.equal(up.first,tree.first);
+ assert.equal(resizePaneTree(tree,1,'left'),tree);
+ assert.equal(resizePaneTree(tree,3,'up'),tree);
+ assert.equal(resizePaneTree(tree,3,'down').second.share,350);
+ assert.deepEqual([...paneRectangles(right).keys()],[1,2,3,4]);
+});
+
+test('resize clamps at core bounds without unexpectedly moving an outer divider',()=>{
+ const tree=freezeTree({arrangement:'columns',share:500,
+  first:{arrangement:'columns',share:890,first:{epoch:1},second:{epoch:2}},second:{epoch:3}});
+ const capped=resizePaneTree(tree,1,'right',50);
+ assert.equal(capped.share,500);assert.equal(capped.first.share,900);
+ assert.equal(resizePaneTree(capped,1,'right'),capped);
+ const minimum=resizePaneTree(tree,2,'left',800);
+ assert.equal(minimum.first.share,100);assert.equal(minimum.share,500);
+ assert.equal(resizePaneTree(minimum,2,'left'),minimum);
+});
+
+test('new transforms fail closed for malformed trees or arguments and retain single-leaf no-ops',()=>{
+ const leaf=Object.freeze({epoch:0x100000001});
+ assert.equal(swapPaneWithNext(leaf,leaf.epoch),leaf);
+ assert.equal(equalizePaneTree(leaf),leaf);
+ assert.equal(resizePaneTree(leaf,leaf.epoch,'left'),leaf);
+ for(const tree of [null,{epoch:0},{arrangement:'rows',share:901,first:{epoch:1},second:{epoch:2}},
+  {arrangement:'rows',share:500,first:{epoch:1},second:{epoch:1}}]){
+  assert.equal(swapPaneWithNext(tree,1),null);assert.equal(equalizePaneTree(tree),null);assert.equal(resizePaneTree(tree,1,'up'),null);
+ }
+ const tree=mixedFixture();
+ assert.equal(swapPaneWithNext(tree,99),null);assert.equal(resizePaneTree(tree,99,'left'),null);
+ assert.equal(resizePaneTree(tree,1,'diagonal'),null);
+ for(const step of [0,-1,801,1.5,NaN,Infinity])assert.equal(resizePaneTree(tree,1,'right',step),null);
 });

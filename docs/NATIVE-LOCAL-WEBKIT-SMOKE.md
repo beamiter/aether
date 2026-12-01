@@ -86,6 +86,40 @@ shell and scrollback are applied to new local PTYs. Pass `--binary`,
 plain shell while keeping an existing profile intact. Pass the desktop
 executable and run it under authenticated Xvfb.
 
+`scripts/test-close-marked-tabs-webkit.py` checks grouped running-work review,
+Cancel, exact child cleanup and a pinned writable survivor. Pass `--binary`,
+`--sha256`, and a fresh `--output` JSON path. The jsh journey in
+`scripts/test-clear-command-blocks-webkit.py` checks clear, undo with a newer
+completion, and a restart after clear at the same completion cursor. Pass
+the desktop, its helper, `--sha256`, `--jsh`, and an `--output` directory.
+Both scripts support `--backend wayland` in a private D-Bus session.
+
+`scripts/test-pane-groups-webkit.py` checks independent mixed and local
+workspace tabs, remembered focus, divider ratios and a parked singleton. It
+restarts under the same private profile and opens the saved groups through the
+explicit Restore action. The witness verifies fresh local PTYs and the same
+retained, read-only SSH PTY. Pass the desktop and helper, `--sha256`, a fresh
+`--output` directory, and `--backend wayland` for the Wayland journey.
+
+`scripts/test-ssh-group-reload-webkit.py` interrupts a private SSH session
+during IME composition, then uses the native Recover control and one-use
+handoff. It checks the retained tab groups, exact PTY identities, draft
+placement and denied input on the parked SSH tab. It also checks pruning an
+absent parked actor. Pass the same artifact arguments as the pane-groups test.
+
+`scripts/test-workspace-group-actions-webkit.py` exercises tab-owned names,
+pinning, marks, ordering and a grouped close across local and SSH PTYs. It
+checks the running-work review, cancellation and exact cleanup while a pinned
+tab remains writable. Run it with the desktop and helper from the same build.
+
+`scripts/test-title-privacy-webkit.py` checks active and parked title masking,
+picker results, the close review and explicit reveal after native restart.
+`scripts/test-window-opacity-webkit.py` checks GTK readback, shortcuts and
+restart. On supported displays it changes a real compositor background and
+compares pixels inside the window at 50% and 100%. Plain Xvfb exercises the
+unsupported X11 message. Run `xcompmgr` on the private Xvfb display to exercise
+X11 compositing, or use the fixture's Wayland mode with Sway and `grim`.
+
 The restart journey closes the desktop with two writable tabs and the first
 selected, waits for both original child identities to disappear, and launches
 the same binary in the same private profile. **Restore shell tabs** opens two

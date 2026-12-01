@@ -1,6 +1,6 @@
 const color = channels => `rgb(${channels.join(' ')})`;
 
-export function installAppearance(document, invoke, applyTerminalFont=()=>{}) {
+export function installAppearance(document, invoke, applyTerminalFont=()=>{}, report=()=>{}) {
   const dialog = document.querySelector('#appearance');
   const select = document.querySelector('#appearance-theme');
   const apply = document.querySelector('#appearance-apply');
@@ -11,8 +11,94 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}) {
   const shell = document.querySelector('#terminal-local-shell');
   const scrollback = document.querySelector('#terminal-scrollback');
   const savePreferences = document.querySelector('#terminal-preferences-apply');
-  let selected = 'aether-default';
+  const opacity = document.querySelector('#window-opacity');
+  const opacityValue = document.querySelector('#window-opacity-value');
+  const opacityMessage = document.querySelector('#window-opacity-status');
+  let selected = 'aether-default', lastOpacitySettings = null;
   let pending = false;
+  let queued = 0, tail = Promise.resolve();
+
+  function serialize(operation) {
+    queued++;setPending(true);
+    const result=tail.then(operation);
+    tail=result.catch(()=>{});
+    return result.finally(()=>{queued--;setPending(queued>0);});
+  }
+
+  function zoomStatus(message) {
+    status.textContent=message;
+    try { report(message); } catch { /* Feedback cannot change a confirmed save. */ }
+  }
+
+  function zoom(delta) {
+    return serialize(async()=>{
+      try {
+        // Read saved native preferences, never unsaved form values. A previous
+        // serialized zoom or settings save is visible before this read starts.
+        const settings=await invoke('read_appearance');
+        const preferences=settings?.preferences;
+        if(!preferences||!Number.isInteger(preferences.font_size)||
+            preferences.font_size<8||preferences.font_size>48)throw Error('Current terminal font preferences are unavailable.');
+        const size=delta===null?18:Math.max(8,Math.min(48,preferences.font_size+delta));
+        if(size===preferences.font_size){
+          zoomStatus(`Font size is already ${size} px.`);
+          return true;
+        }
+        const updated={...preferences,font_size:size};
+        const saved=await invoke('set_terminal_preferences',{preferences:updated});
+        if(!saved?.preferences||['font_family','font_size','local_shell','scrollback_rows'].some(key=>saved.preferences[key]!==updated[key])){
+          throw Error('Font size save receipt changed.');
+        }
+        accept(saved);
+        zoomStatus(status.textContent||`Font size saved: ${saved.preferences.font_size} px.`);
+        return true;
+      } catch(error) {
+        zoomStatus(`Font size was not confirmed: ${String(error?.message??error)}`);
+        return false;
+      }
+    });
+  }
+
+  const opacityPercent=value=>`${Math.round(value*1000)/10}%`;
+  function acceptOpacity(settings){
+    const value=Number.isFinite(settings?.opacity)&&settings.opacity>=.05&&settings.opacity<=1?settings.opacity:1;
+    lastOpacitySettings={opacity:value,opacity_status:settings?.opacity_status?{...settings.opacity_status}:undefined};
+    if(opacity){opacity.value=String(Math.round(value*1000)/10);opacity.disabled=settings?.opacity_status?.supported!==true;}
+    if(opacityValue)opacityValue.textContent=opacityPercent(value);
+    if(opacityMessage)opacityMessage.textContent=settings?.opacity_status?.message??'';
+  }
+  function adjustOpacity(delta,absolute){
+    if(delta===undefined&&absolute===undefined||absolute!==undefined&&(typeof absolute!=='number'||!Number.isFinite(absolute)||absolute<.05||absolute>1)){
+      if(lastOpacitySettings)acceptOpacity(lastOpacitySettings);
+      zoomStatus('Window opacity must be between 5% and 100%.');return Promise.resolve(false);
+    }
+    return serialize(async()=>{
+      let previous=lastOpacitySettings;
+      try{
+        const settings=await invoke('read_appearance'),native=settings?.opacity_status;
+        if(!Number.isFinite(settings?.opacity)||settings.opacity<.05||settings.opacity>1||!native){
+          acceptOpacity(settings);zoomStatus(native?.message||'Window opacity controls are unavailable in this native build.');return false;
+        }
+        previous={opacity:settings.opacity,opacity_status:{...native}};
+        const value=absolute??(delta===null?1:Math.max(.05,Math.min(1,Math.round((settings.opacity+delta)*1000)/1000)));
+        if(value<1&&native.supported!==true){
+          acceptOpacity(settings);zoomStatus(native.message||'Window transparency is unavailable in this native build.');return false;
+        }
+        if(value===settings.opacity&&native.applied===true){
+          acceptOpacity(settings);zoomStatus(`Window opacity is already ${opacityPercent(value)}.`);return true;
+        }
+        const saved=await invoke('set_window_opacity',{opacity:value});
+        if(!Number.isFinite(saved?.opacity)||Math.abs(saved.opacity-value)>1e-9||
+            saved.opacity_status?.applied!==true||(value<1&&saved.opacity_status.supported!==true)){
+          acceptOpacity(previous);
+          if(opacityMessage)opacityMessage.textContent=saved?.opacity_status?.message??'';
+          if(opacity&&saved?.opacity_status?.supported===false)opacity.disabled=true;
+          zoomStatus(saved?.opacity_status?.message||'Window opacity was not confirmed by the native backend.');return false;
+        }
+        accept(saved);zoomStatus(`Window opacity saved: ${opacityPercent(saved.opacity)}.`);return true;
+      }catch(error){if(previous)acceptOpacity(previous);zoomStatus(`Window opacity was not confirmed: ${String(error?.message??error)}`);return false;}
+    });
+  }
 
   function setPending(value) {
     pending = value;
@@ -47,15 +133,16 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}) {
       scrollback.value = String(preferences.scrollback_rows);
       applyTerminalFont(preferences);
     }
+    acceptOpacity(settings);
     status.textContent = settings.diagnostics.join(' ');
   }
 
-  async function load() {
-    if (pending) return;
-    setPending(true);
-    try { accept(await invoke('read_appearance')); }
-    catch (error) { status.textContent = String(error?.message ?? error); }
-    finally { setPending(false); }
+  function load() {
+    if (pending) return Promise.resolve(false);
+    return serialize(async()=>{
+      try { accept(await invoke('read_appearance'));return true; }
+      catch (error) { status.textContent = String(error?.message ?? error);return false; }
+    });
   }
 
   document.querySelector('#appearance-open').addEventListener('click', () => {
@@ -67,14 +154,16 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}) {
   document.querySelector('#appearance-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (pending) return;
-    setPending(true);
-    try {
-      accept(await invoke('set_appearance', {theme: select.value}));
-      status.textContent = 'Theme saved and applied to local terminals.';
-    } catch (error) {
-      select.value = selected;
-      status.textContent = String(error?.message ?? error);
-    } finally { setPending(false); }
+    const theme=select.value;
+    return serialize(async()=>{
+      try {
+        accept(await invoke('set_appearance', {theme}));
+        status.textContent = 'Theme saved and applied to local terminals.';
+      } catch (error) {
+        select.value = selected;
+        status.textContent = String(error?.message ?? error);
+      }
+    });
   });
   document.querySelector('#terminal-preferences-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -83,12 +172,15 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}) {
       font_family: fontFamily.value.trim(), font_size: Number(fontSize.value),
       local_shell: shell.value.trim() || null, scrollback_rows: Number(scrollback.value),
     };
-    setPending(true);
-    try {
-      accept(await invoke('set_terminal_preferences', {preferences}));
-      if (!status.textContent) status.textContent = 'Saved. Shell and scrollback changes apply to new local terminals.';
-    } catch (error) { status.textContent = String(error?.message ?? error); }
-    finally { setPending(false); }
+    return serialize(async()=>{
+      try {
+        accept(await invoke('set_terminal_preferences', {preferences}));
+        if (!status.textContent) status.textContent = 'Saved. Shell and scrollback changes apply to new local terminals.';
+      } catch (error) { status.textContent = String(error?.message ?? error); }
+    });
   });
-  return load();
+  opacity?.addEventListener('change',()=>adjustOpacity(undefined,Number(opacity.value)/100));
+  return {ready:load(),zoomIn:()=>zoom(1),zoomOut:()=>zoom(-1),resetZoom:()=>zoom(null),
+    opacityIncrease:()=>adjustOpacity(.025),opacityDecrease:()=>adjustOpacity(-.025),resetOpacity:()=>adjustOpacity(null),
+    setOpacity:value=>adjustOpacity(undefined,value)};
 }

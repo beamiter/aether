@@ -12,6 +12,7 @@ jterm_core = { git = "https://github.com/beamiter/jterm_core", rev = "4905f35971
 jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "4905f35971cfbc01a86afa4c20d85e7d7375e540" }
 jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "4905f35971cfbc01a86afa4c20d85e7d7375e540" }
 libc = "0.2"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

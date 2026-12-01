@@ -45,6 +45,11 @@
     <p id="terminal-preferences-scope">Shell and scrollback changes apply to new local terminals. Leave the shell path empty to use the default.</p>
     <button id="terminal-preferences-apply" type="submit">Save terminal settings</button>
   </form>
+  <div id="window-opacity-controls"><label for="window-opacity">Window opacity</label>
+    <input id="window-opacity" type="range" min="5" max="100" step="2.5" value="100" aria-describedby="window-opacity-status">
+    <output id="window-opacity-value" for="window-opacity">100%</output>
+    <p id="window-opacity-status" role="status"></p>
+  </div>
   <p id="appearance-status" role="status"></p>
   <button id="appearance-close" type="button">Close</button>
 </dialog>
@@ -54,21 +59,39 @@
 <div id="terminal-stage">
 <div class="terminal-toolbar" aria-label="Terminal controls">
   <div class="terminal-sessions">
-    <nav id="local-tabs" hidden aria-label="Local shell tabs"><div id="local-tab-list"></div>
-      <div id="local-tab-actions" aria-label="Active tab actions">
-        <button id="local-tab-rename-open" type="button">Rename tab</button>
-        <button id="local-tab-duplicate" type="button" title="Open a new shell using the same shell and view preferences">Duplicate tab</button>
-        <button id="local-tab-pin" type="button" aria-pressed="false">Pin tab</button>
-        <button id="local-tab-mark" type="button" aria-pressed="false">Mark tab</button>
-        <button id="local-tab-left" type="button" aria-label="Move tab left">←</button>
-        <button id="local-tab-right" type="button" aria-label="Move tab right">→</button>
+    <nav id="workspace-group-tabs" hidden aria-label="Workspace tabs"><div id="workspace-group-tab-list"></div></nav>
+    <div id="workspace-group-actions" hidden aria-label="Workspace tab actions">
+      <button id="workspace-group-rename-open" type="button">Rename tab</button>
+      <button id="workspace-group-pin" type="button" aria-pressed="false">Pin tab</button>
+      <button id="workspace-group-mark" type="button" aria-pressed="false">Mark tab</button>
+      <button id="workspace-group-private-title" type="button" aria-pressed="false">Hide title details</button>
+      <button id="workspace-group-left" type="button" aria-label="Move workspace tab left">←</button>
+      <button id="workspace-group-right" type="button" aria-label="Move workspace tab right">→</button>
+      <button id="workspace-group-close" type="button">Close tab</button>
+      <button id="workspace-group-close-marked" type="button">Close marked tabs</button>
+    </div>
+    <div id="workspace-tab-title-menu" hidden role="menu" aria-label="Tab title actions">
+      <button id="workspace-tab-title-menu-toggle" type="button" role="menuitem">Hide title details</button>
+    </div>
+    <form id="workspace-group-rename" hidden><label>Tab name <input name="title" maxlength="80" autocomplete="off"></label>
+      <button id="workspace-group-rename-save" type="submit">Save name</button><button id="workspace-group-rename-cancel" type="button">Cancel</button></form>
+    <nav id="local-tabs" hidden aria-label="Retained local panes"><div id="local-tab-list"></div>
+      <div id="local-tab-actions" aria-label="Local pane actions">
+        <button id="local-tab-rename-open" type="button">Rename pane</button>
+        <button id="local-tab-duplicate" type="button" title="Open a new shell using the same shell and view preferences">Duplicate pane</button>
+        <button id="local-tab-pin" type="button" aria-pressed="false">Pin pane</button>
+        <button id="local-tab-mark" type="button" aria-pressed="false">Mark pane</button>
+        <button id="local-tab-close-marked" type="button" disabled>Close marked panes</button>
+        <button id="local-tab-left" type="button" aria-label="Move local pane left">←</button>
+        <button id="local-tab-right" type="button" aria-label="Move local pane right">→</button>
       </div>
-      <form id="local-tab-rename" hidden><label>Tab name <input name="title" maxlength="80" autocomplete="off"></label><button type="submit">Save name</button><button id="local-tab-rename-cancel" type="button">Cancel</button></form>
+      <form id="local-tab-rename" hidden><label>Pane name <input name="title" maxlength="80" autocomplete="off"></label><button type="submit">Save name</button><button id="local-tab-rename-cancel" type="button">Cancel</button></form>
     </nav>
-    <nav id="ssh-view-tabs" aria-label="SSH shell tabs" hidden>
+    <nav id="ssh-view-tabs" aria-label="Retained SSH panes" hidden>
       <button id="return-to-local-view" type="button" hidden>Local shells</button>
       <div id="ssh-view-tab-list"></div>
     </nav>
+    <button id="find-terminal-tab" type="button" aria-haspopup="dialog" aria-controls="terminal-tab-picker" hidden>Find tab</button>
     <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" disabled>+ New shell</button>
     <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab" disabled hidden>+</button>
     <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
@@ -217,6 +240,8 @@
   <div id="command-block-panel" hidden>
     <div class="command-block-controls">
       <button id="command-block-refresh" type="button">Refresh blocks</button>
+      <button id="command-block-clear" type="button" hidden disabled>Clear completed blocks</button>
+      <button id="command-block-undo-clear" type="button" hidden disabled>Undo clear</button>
       <button id="command-block-return" type="button">Back to live terminal</button>
       <button id="command-block-bookmarked" type="button" aria-pressed="false" hidden>Bookmarked only</button>
     </div>
@@ -880,6 +905,13 @@
     <button id="terminal-close-cancel" type="button" autofocus>Cancel</button>
     <button id="terminal-close-confirm" type="button">Close terminal</button>
   </div>
+</dialog>
+<dialog id="terminal-tab-picker" aria-labelledby="terminal-tab-picker-title">
+  <h2 id="terminal-tab-picker-title">Switch terminal tab</h2>
+  <input id="terminal-tab-picker-query" type="search" aria-label="Find a terminal tab" placeholder="Search tabs…" maxlength="128" autocomplete="off" spellcheck="false" autofocus>
+  <ul id="terminal-tab-picker-results" aria-label="Matching tabs"></ul>
+  <p id="terminal-tab-picker-status" role="status"></p>
+  <button id="terminal-tab-picker-close" type="button">Close</button>
 </dialog>
 <dialog id="command-palette" aria-labelledby="command-palette-title">
   <h2 id="command-palette-title">Commands</h2>

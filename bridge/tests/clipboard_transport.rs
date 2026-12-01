@@ -483,3 +483,63 @@ fn owner_bound_close_requires_consent_for_jobs_background_work_and_exec_replacem
     let closed = host.call(json!({"kind":"close_guarded","owner":owner,"confirmed":false}));
     assert_eq!(closed["closed"], true);
 }
+
+#[test]
+fn grouped_close_checks_exact_kernel_proof_at_irreversible_guard() {
+    let host = Host::start();
+    let owner = host.shell();
+    let survivor = host.shell();
+    let work = || {
+        host.raw(
+            json!({"kind":"close_batch_work","owner":owner}),
+            11,
+            Some(&host.identity),
+        )
+    };
+    let mut initial = None;
+    wait("idle grouped-close kernel proof", || {
+        initial = work().ok();
+        initial
+            .as_ref()
+            .is_some_and(|proof| proof["work"]["reason"] == "idle")
+    });
+    let initial = initial.unwrap();
+    assert_eq!(initial["identity"].as_str().unwrap().len(), 64);
+    host.run(&owner, "sleep 20\n");
+    let mut busy = None;
+    wait("grouped foreground proof", || {
+        busy = work().ok();
+        busy.as_ref()
+            .is_some_and(|proof| proof["work"]["reason"] == "foreground_job")
+    });
+    let busy = busy.unwrap();
+    assert_ne!(busy["identity"], initial["identity"]);
+    let stale=host.raw(json!({"kind":"close_batch_guarded","owner":owner,"identity":initial["identity"],"confirmed":true}),12,Some(&host.identity));
+    assert!(stale.unwrap_err().contains("changed"));
+    host.call(json!({"kind":"status","owner":owner}));
+    host.run(&owner, "\u{3}");
+    wait("stopped first foreground job", || {
+        work()
+            .ok()
+            .is_some_and(|proof| proof["work"]["reason"] != "foreground_job")
+    });
+    host.run(&owner, "sleep 21\n");
+    let mut replacement = None;
+    wait("replacement foreground proof", || {
+        replacement = work().ok();
+        replacement
+            .as_ref()
+            .is_some_and(|proof| proof["work"]["reason"] == "foreground_job")
+    });
+    let replacement = replacement.unwrap();
+    assert_ne!(busy["identity"], replacement["identity"]);
+    assert!(host.raw(json!({"kind":"close_batch_guarded","owner":owner,"identity":busy["identity"],"confirmed":true}),13,Some(&host.identity)).is_err());
+    let cancelled=host.call(json!({"kind":"close_batch_guarded","owner":owner,"identity":replacement["identity"],"confirmed":false}));
+    assert_eq!(cancelled["closed"], false);
+    host.call(json!({"kind":"status","owner":owner}));
+    let closed=host.call(json!({"kind":"close_batch_guarded","owner":owner,"identity":replacement["identity"],"confirmed":true}));
+    assert_eq!(closed["closed"], true);
+    assert_eq!(closed["work"]["owner"], owner);
+    host.call(json!({"kind":"status","owner":survivor}));
+    host.call(json!({"kind":"close_guarded","owner":survivor,"confirmed":true}));
+}

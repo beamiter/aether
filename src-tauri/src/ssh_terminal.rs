@@ -2,11 +2,13 @@
 mod catalog;
 pub(crate) mod clipboard;
 mod close_work;
+pub(crate) use registry::close_batch;
 pub(crate) mod directory;
 mod history;
 mod observe;
 mod registry;
 mod reload;
+mod reload_local;
 pub(crate) use registry::SshTerminal;
 
 use self::catalog::{SavedShell, Store};
@@ -86,7 +88,7 @@ pub(crate) enum Action {
     Attach,
     PrepareReload {
         owner: Attachment,
-        view: reload::View,
+        view: Box<reload::View>,
     },
     ClaimReload {
         ticket: String,
@@ -113,7 +115,7 @@ pub(crate) enum ViewAction {
     Attach,
     PrepareReload {
         owner: Attachment,
-        view: reload::View,
+        view: Box<reload::View>,
     },
     ClaimReload {
         ticket: String,
@@ -143,6 +145,8 @@ pub(crate) enum Response {
         active: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         catalog_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        destination: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         response: Option<Box<Response>>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -228,6 +232,7 @@ pub(crate) async fn ssh_terminal<R: tauri::Runtime>(
     mut action: Action,
     terminal: tauri::State<'_, Arc<Mutex<SshTerminal>>>,
     keyboard: tauri::State<'_, Arc<Mutex<super::native_keyboard::Samples>>>,
+    locals: tauri::State<'_, Arc<Mutex<crate::local_sessions::LocalSessions>>>,
 ) -> Result<Response, String> {
     super::require_terminal_window(&window)?;
     let command = match &mut action {
@@ -248,7 +253,14 @@ pub(crate) async fn ssh_terminal<R: tauri::Runtime>(
     }
     let label = window.label().to_owned();
     let store = window.path().app_data_dir().ok().map(Store::new);
-    registry::dispatch(terminal.inner().clone(), action, store, label).await
+    reload_local::dispatch(
+        terminal.inner().clone(),
+        locals.inner().clone(),
+        action,
+        store,
+        label,
+    )
+    .await
 }
 
 fn validate_owner(result: &Value) -> Result<Attachment, String> {
@@ -467,7 +479,7 @@ impl SessionActor {
             | Action::ListViews
             | Action::View { .. }
             | Action::CloseView { .. } => return Err("Use the window SSH view router.".into()),
-            Action::PrepareReload { owner, view } => self.prepare_reload(owner, view, window),
+            Action::PrepareReload { owner, view } => self.prepare_reload(owner, *view, window),
             Action::ClaimReload { .. } | Action::RecoverReloadLayout => unreachable!(),
             Action::Open { destination } => {
                 if self.session.is_some() {
@@ -606,7 +618,10 @@ impl SessionActor {
                     Command::EnableKeyboardEvents { .. } => {
                         return Err("The SSH desktop negotiates keyboard reporting on open.".into());
                     }
-                    Command::CloseWork { .. } | Command::CloseGuarded { .. } => {
+                    Command::CloseBatchWork { .. }
+                    | Command::CloseBatchGuarded { .. }
+                    | Command::CloseWork { .. }
+                    | Command::CloseGuarded { .. } => {
                         return Err("Use the native attachment-bound close action.".into());
                     }
                     Command::ObserveFrame { .. } => {

@@ -1,5 +1,6 @@
 //! Private Linux PTY owner and versioned RPC records for OpenSSH stdio.
 pub mod clipboard;
+pub mod close_batch;
 pub mod directory;
 pub mod files_broker;
 pub mod history;
@@ -84,6 +85,14 @@ pub enum Command {
         selection: history::Selection,
     },
 
+    CloseBatchWork {
+        owner: Attachment,
+    },
+    CloseBatchGuarded {
+        owner: Attachment,
+        identity: String,
+        confirmed: bool,
+    },
     CloseWork {
         owner: Attachment,
     },
@@ -486,6 +495,8 @@ impl Host {
                 | Command::HistoryProjected { .. }
                 | Command::SearchHistory { .. }
                 | Command::HistoryCopy { .. }
+                | Command::CloseBatchWork { .. }
+                | Command::CloseBatchGuarded { .. }
                 | Command::CloseWork { .. }
                 | Command::CloseGuarded { .. }
                 | Command::ObserveFrame { .. }
@@ -516,6 +527,7 @@ impl Host {
                 "packed_snapshot_version": SSH_DENSE_FRAME_VERSION,
                 "projected_history_version": history::VERSION,
                 "close_work_version": crate::live::close_work::VERSION,
+                        "close_batch_version":close_batch::VERSION,
                 "frame_observation_version": observe::VERSION,
                 "osc52_clipboard_version": clipboard::VERSION,
                 "directory_observation_version": directory::VERSION,
@@ -570,6 +582,23 @@ impl Host {
                     let result = HostReply::json(&owner)?;
                     Ok((owner.session, bridge, result))
                 });
+            }
+            Command::CloseBatchWork { owner } => {
+                let proof = close_batch::observe(self.bridge(&owner.session)?, &owner)?;
+                (owner.session, HostReply::json(proof)?)
+            }
+            Command::CloseBatchGuarded {
+                owner,
+                identity,
+                confirmed,
+            } => {
+                let outcome =
+                    close_batch::guard(self.bridge(&owner.session)?, &owner, &identity, confirmed)?;
+                if outcome.closed {
+                    self.sessions.remove(&owner.session);
+                    self.clipboards.remove(&owner.session);
+                }
+                return HostReply::json(outcome);
             }
             Command::CloseWork { owner } => {
                 let bridge = self.bridge(&owner.session)?;

@@ -3681,6 +3681,7 @@ dependencies = [
  "jterm_engine",
  "jterm_remote_client",
  "libc",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

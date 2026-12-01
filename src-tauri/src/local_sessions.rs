@@ -1,5 +1,6 @@
 //! Local desktop ownership, separate from the SSH transport.
 mod chat;
+pub(crate) mod close_batch;
 mod command_history;
 mod history;
 mod notifications;
@@ -9,13 +10,13 @@ pub(crate) use chat::LocalShellStatus;
 pub(crate) use history::HistoryRequest;
 use history::{HistoryWriter, PaneHistory};
 use std::{
-    collections::{btree_map::Entry, BTreeMap},
+    collections::{btree_map::Entry, BTreeMap, HashSet},
     os::{fd::AsFd, unix::fs::OpenOptionsExt},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, Weak,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub(crate) use stream::{
     Counter, FrameDelivery, ObserverTarget, PreviewAcknowledgement, StreamEvent,
@@ -226,7 +227,7 @@ pub(crate) struct AttachedView {
 #[derive(serde::Serialize)]
 pub(crate) struct OpenedShell {
     #[serde(flatten)]
-    owner: Attachment,
+    pub(crate) owner: Attachment,
     #[serde(skip_serializing_if = "Option::is_none")]
     pane_history_id: Option<String>,
 }
@@ -240,6 +241,13 @@ struct PendingTab {
     initial_directory_grant: bool,
     target: Attachment,
     input_allowed: bool,
+}
+
+struct GroupReloadWriters {
+    ticket: String,
+    expires: Instant,
+    retired: bool,
+    panes: Vec<(Attachment, bool)>,
 }
 
 #[derive(serde::Serialize)]
@@ -262,6 +270,8 @@ pub(crate) struct LocalSessions {
     registry: Registry<OwnedLocalPty, MAX_LOCAL_SHELLS>,
     clipboard_scope: Option<(String, u32)>,
     closed_panes: std::collections::VecDeque<Attachment>,
+    pending_close_batch: Option<close_batch::Grant>,
+    group_reload_writers: Option<GroupReloadWriters>,
     notifications: notifications::Notifications,
     command_history_warning: Option<String>,
     terminal_colors: Option<Option<jterm_engine::colors::TerminalDefaultColors>>,
@@ -933,9 +943,12 @@ impl LocalSessions {
     /// and any unknown input while leaving the already launched PTY running.
     pub(crate) fn retire_renderer(&mut self) -> Result<(), String> {
         if let Some(id) = self.registry.reader.clone() {
+            self.discard_group_reload_writers();
             let owned = self.registry.reader(&id)?;
             let owner = owned.bridge.attachment(owned.target.epoch)?;
             self.retire_view(&owner, false)?;
+        } else if let Some(pending) = self.group_reload_writers.as_mut() {
+            pending.retired = true;
         }
         for session in self.registry.sessions.values_mut() {
             session.parked_input = false;
@@ -945,6 +958,69 @@ impl LocalSessions {
         self.pending_tab = None;
         self.parked_view = None;
         Ok(())
+    }
+
+    /// Seal only permissions previously parked by the native manager. The
+    /// submitting document supplies identities, never permission flags.
+    pub(crate) fn seal_group_reload_writers(&mut self, ticket: &str, owners: &[Attachment]) {
+        self.discard_group_reload_writers();
+        if self.registry.reader.is_some() || owners.len() > MAX_LOCAL_SHELLS {
+            return;
+        }
+        let panes = owners
+            .iter()
+            .filter_map(|submitted| {
+                let owned = self.registry.sessions.get(&submitted.session)?;
+                if !owned.parked_input {
+                    return None;
+                }
+                let current = self.refresh_retained_attachment(submitted).ok()?;
+                if current != *submitted && owned.passive_owner.as_ref() != Some(submitted) {
+                    return None;
+                }
+                Some((current, owned.passive_resize_allowed))
+            })
+            .collect::<Vec<_>>();
+        if !panes.is_empty() {
+            self.group_reload_writers = Some(GroupReloadWriters {
+                ticket: ticket.to_owned(),
+                expires: Instant::now() + Duration::from_secs(30),
+                retired: false,
+                panes,
+            });
+        }
+    }
+
+    pub(crate) fn finish_group_reload_writers(&mut self, ticket: &str, confirmed: bool) {
+        if !self
+            .group_reload_writers
+            .as_ref()
+            .is_some_and(|pending| pending.ticket == ticket)
+        {
+            return;
+        }
+        let pending = self.group_reload_writers.take().unwrap();
+        if !confirmed
+            || !pending.retired
+            || Instant::now() >= pending.expires
+            || self.registry.reader.is_some()
+        {
+            return;
+        }
+        for (owner, resize) in pending.panes {
+            if let Some(owned) = self.registry.sessions.get_mut(&owner.session) {
+                if owned.bridge.attachment(owner.epoch).as_ref() == Ok(&owner) {
+                    owned.parked_input = true;
+                    owned.passive_owner = Some(owner);
+                    owned.passive_resize_allowed = resize;
+                    owned.passive_resize = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn discard_group_reload_writers(&mut self) {
+        self.group_reload_writers = None;
     }
 
     fn retire_view(&mut self, owner: &Attachment, parked_input: bool) -> Result<(), String> {
@@ -1510,6 +1586,45 @@ impl LocalSessions {
             .map(|owned| (owned.target.session.clone(), owned.target.epoch))
             .collect()
     }
+
+    fn refresh_retained_attachment(&self, owner: &Attachment) -> Result<Attachment, String> {
+        let owned = self
+            .registry
+            .sessions
+            .get(&owner.session)
+            .ok_or("A selected local terminal is no longer retained.")?;
+        owned.bridge.validate_session(owner)?;
+        let current = owned.bridge.attachment(owner.epoch)?;
+        if owner.generation > current.generation {
+            return Err("The requested terminal generation is not current.".into());
+        }
+        Ok(current)
+    }
+
+    /// A document reload may remember a pane that exited or changed while its
+    /// renderer was replaced. Recover presentation for exact surviving identities.
+    pub(crate) fn retained_reload_owners(
+        &self,
+        owners: Vec<Attachment>,
+    ) -> Result<Vec<Attachment>, String> {
+        let mut seen = HashSet::new();
+        if owners.len() > MAX_LOCAL_SHELLS
+            || owners.iter().any(|owner| {
+                owner.epoch == 0
+                    || owner.generation == 0
+                    || !tauri_terminal_frame_bridge::terminal_transport::valid_identity(
+                        &owner.session,
+                    )
+                    || !seen.insert(owner.session.as_str())
+            })
+        {
+            return Err("Invalid retained local reload roster.".into());
+        }
+        Ok(owners
+            .iter()
+            .filter_map(|owner| self.refresh_retained_attachment(owner).ok())
+            .collect())
+    }
     pub(crate) fn window_close_work(&self) -> Vec<tauri_terminal_frame_bridge::live::CloseWork> {
         self.registry
             .sessions
@@ -1551,7 +1666,13 @@ impl LocalSessions {
                 },
             });
         }
-        let work = self.retained_bridge(owner.epoch)?.close_work(owner)?;
+        let work = self
+            .registry
+            .sessions
+            .get(&owner.session)
+            .ok_or("No such retained local terminal.")?
+            .bridge
+            .close_work(owner)?;
         if work.requires_confirmation && !confirmed {
             return Ok(tauri_terminal_frame_bridge::live::CloseOutcome {
                 closed: false,
@@ -1607,6 +1728,88 @@ mod tests {
         time::{Duration, Instant},
     };
     use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    #[test]
+    fn grouped_reload_is_one_use_and_only_restores_native_parked_permissions() {
+        for confirmed in [false, true] {
+            let shared = Arc::new(Mutex::new(LocalSessions::default()));
+            let mut sessions = shared.lock().unwrap();
+            let owner = sessions
+                .open(
+                    false,
+                    SnapshotFormat::Channel.into(),
+                    None,
+                    None,
+                    Arc::downgrade(&shared),
+                )
+                .unwrap()
+                .owner;
+            sessions
+                .park_for_ssh(&owner, true, Arc::downgrade(&shared))
+                .unwrap();
+            assert!(sessions.registry.sessions[&owner.session].parked_input);
+            sessions.seal_group_reload_writers("handoff", std::slice::from_ref(&owner));
+            sessions.retire_renderer().unwrap();
+            assert!(!sessions.registry.sessions[&owner.session].parked_input);
+            sessions.finish_group_reload_writers("other", true);
+            assert!(!sessions.registry.sessions[&owner.session].parked_input);
+            sessions.finish_group_reload_writers("handoff", confirmed);
+            assert_eq!(
+                sessions.registry.sessions[&owner.session].parked_input,
+                confirmed
+            );
+            assert!(sessions.registry.reader.is_none());
+            sessions.retire_renderer().unwrap();
+            sessions.finish_group_reload_writers("handoff", true);
+            assert!(!sessions.registry.sessions[&owner.session].parked_input);
+            let retained = sessions.refresh_retained_attachment(&owner).unwrap();
+            sessions.close_pane(&retained, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn reload_inventory_keeps_exact_retained_local_identity_only() {
+        let shared = Arc::new(Mutex::new(LocalSessions::default()));
+        let mut sessions = shared.lock().unwrap();
+        let owner = sessions
+            .open(
+                false,
+                SnapshotFormat::Channel.into(),
+                None,
+                None,
+                Arc::downgrade(&shared),
+            )
+            .unwrap()
+            .owner;
+        let foreign = super::Attachment {
+            session: "f".repeat(32),
+            ..owner.clone()
+        };
+        assert_eq!(
+            sessions
+                .retained_reload_owners(vec![foreign, owner.clone()])
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&owner)
+        );
+        let future = super::Attachment {
+            generation: owner.generation + 1,
+            ..owner.clone()
+        };
+        assert!(sessions
+            .retained_reload_owners(vec![future])
+            .unwrap()
+            .is_empty());
+        assert!(sessions
+            .retained_reload_owners(vec![owner.clone(), owner.clone()])
+            .is_err());
+        assert!(sessions.attached(&owner, |_, _| Ok(())).is_ok());
+        sessions.close_pane(&owner, true).unwrap();
+        assert!(sessions
+            .retained_reload_owners(vec![owner])
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn saved_preferences_apply_to_each_fresh_local_pty() {

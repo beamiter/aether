@@ -21,8 +21,8 @@ mod eva_task_attention;
 mod local_block_search;
 mod local_sessions;
 mod local_workflows;
-mod native_keyboard;
 mod native_ime;
+mod native_keyboard;
 mod notebook_panel;
 mod output_review;
 mod pane_git;
@@ -36,6 +36,8 @@ mod terminal_preferences;
 mod vim9_workbench;
 #[cfg(target_os = "linux")]
 mod window_close;
+mod window_opacity;
+mod workspace_close;
 
 const TERMINAL_VERSION: &str = concat!("Aether(", env!("CARGO_PKG_VERSION"), ")");
 const TERMINAL_PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -116,6 +118,19 @@ async fn list_local_shells<R: tauri::Runtime>(
 ) -> Result<Vec<u32>, String> {
     require_terminal_window(&window)?;
     run_bridge(bridge.inner().clone(), |bridge| Ok(bridge.list_epochs())).await
+}
+
+#[tauri::command]
+async fn retained_local_reload_owners<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owners: Vec<Attachment>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<Vec<Attachment>, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.retained_reload_owners(owners)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -602,6 +617,113 @@ async fn close_local_pane<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn resolve_close_local_panes<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owners: Vec<Attachment>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<Vec<Attachment>, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.resolve_close_local_panes(owners)
+    })
+    .await
+}
+#[tauri::command]
+async fn prepare_close_local_panes<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owners: Vec<Attachment>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<local_sessions::close_batch::Prepared, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.prepare_close_local_panes(owners)
+    })
+    .await
+}
+#[tauri::command]
+async fn commit_close_local_panes<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    token: String,
+    confirmed: bool,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<local_sessions::close_batch::Outcome, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.commit_close_local_panes(&token, confirmed)
+    })
+    .await
+}
+#[tauri::command]
+async fn cancel_close_local_panes<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    token: String,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<bool, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        Ok(sessions.cancel_close_local_panes(&token))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn prepare_workspace_group_close<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    targets: Vec<workspace_close::Target>,
+    workspace: tauri::State<'_, Arc<Mutex<workspace_close::State>>>,
+    local: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+    remote: tauri::State<'_, Arc<Mutex<ssh_terminal::SshTerminal>>>,
+) -> Result<workspace_close::Prepared, String> {
+    require_terminal_window(&window)?;
+    workspace_close::prepare(
+        workspace.inner().clone(),
+        local.inner().clone(),
+        remote.inner().clone(),
+        targets,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn commit_workspace_group_close<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    token: String,
+    confirmed: bool,
+    workspace: tauri::State<'_, Arc<Mutex<workspace_close::State>>>,
+    local: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+    remote: tauri::State<'_, Arc<Mutex<ssh_terminal::SshTerminal>>>,
+) -> Result<workspace_close::Outcome, String> {
+    require_terminal_window(&window)?;
+    workspace_close::commit(
+        workspace.inner().clone(),
+        local.inner().clone(),
+        remote.inner().clone(),
+        token,
+        confirmed,
+        window.path().app_data_dir().ok(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn cancel_workspace_group_close<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    token: String,
+    workspace: tauri::State<'_, Arc<Mutex<workspace_close::State>>>,
+    local: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+    remote: tauri::State<'_, Arc<Mutex<ssh_terminal::SshTerminal>>>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    workspace_close::cancel(
+        workspace.inner().clone(),
+        local.inner().clone(),
+        remote.inner().clone(),
+        token,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn close_shell(
     owner: Attachment,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
@@ -769,6 +891,31 @@ async fn local_command_blocks<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn clear_local_completed<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        bridge.edit_completed_output(&owner, false)
+    })
+    .await
+}
+#[tauri::command]
+async fn undo_local_completed<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        bridge.edit_completed_output(&owner, true)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn set_local_command_bookmark<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
@@ -901,6 +1048,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         ))
         .manage(Arc::new(Mutex::new(vim9_workbench::Workbench::default())))
         .manage(Arc::new(Mutex::new(ssh_terminal::SshTerminal::default())))
+        .manage(Arc::new(Mutex::new(workspace_close::State::default())))
         .manage(Arc::new(Mutex::new(ssh_files::Files::default())))
         .manage(Arc::new(
             Mutex::new(remote_desktop::WindowRemote::default()),
@@ -987,6 +1135,8 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             shell_status,
             history_shell,
             local_command_blocks,
+            clear_local_completed,
+            undo_local_completed,
             set_local_command_bookmark,
             recall_local_command,
             search_local_history,
@@ -1008,6 +1158,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             shortcut_settings::read_shortcut_settings,
             appearance::read_appearance,
             appearance::set_appearance,
+            appearance::set_window_opacity,
             appearance::set_terminal_preferences,
             command_history::read_command_history,
             command_history::insert_command_history,
@@ -1015,6 +1166,14 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             paste_shell,
             close_shell,
             close_local_pane,
+            resolve_close_local_panes,
+            retained_local_reload_owners,
+            prepare_close_local_panes,
+            commit_close_local_panes,
+            cancel_close_local_panes,
+            prepare_workspace_group_close,
+            commit_workspace_group_close,
+            cancel_workspace_group_close,
             agent_workspace::workspace_catalog,
             agent_workspace::workspace_remove_cli,
             agent_workspace::workspace_attach,
@@ -1070,6 +1229,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     let builder = builder.setup(|app| {
         if let Some(window) = app.get_webview_window("main") {
+            window_opacity::apply_now(&window, appearance::saved_opacity())?;
             let launch = cli::launch_options();
             if launch.safe_mode && launch.title.is_none() {
                 window.set_title("Aether · Safe mode")?;
@@ -1111,8 +1271,15 @@ fn main() {
         }
         Ok(())
     });
+    let mut context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    for window in &mut context.config_mut().app.windows {
+        if window.label == "main" {
+            window.transparent = true;
+        }
+    }
     builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Tauri runtime")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {

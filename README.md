@@ -35,9 +35,15 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | Open a local shell / close the active shell |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous local tab |
-| `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous local tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous workspace tab |
+| `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous workspace tab |
+| `Ctrl+Shift+L` | Find a local or SSH terminal tab |
+| `Ctrl+1`–`Ctrl+8` / `Ctrl+9` | Select a numbered terminal tab / the last tab |
 | `Ctrl+Shift+E` / `Ctrl+Shift+D` | Split left/right / top/bottom |
+| `Ctrl+Shift+X` | Swap the active pane with the next visible pane |
+| `Ctrl+Shift+Alt` + arrow | Move the nearest divider on the requested side |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset terminal font size |
+| `Ctrl+Alt+=` / `Ctrl+Alt+-` | Increase / decrease native window opacity |
 | `Ctrl+Shift+F` | Search retained history in the active local or compatible SSH shell |
 | `Ctrl+Shift+C` | Copy the selected live terminal text |
 | `Ctrl+Shift+P` | Open the searchable command palette |
@@ -48,6 +54,23 @@ overrides to `$XDG_CONFIG_HOME/aether/keybindings.toml` (usually
 `"ctrl+alt+t" = "session:new"`. Use `"none"` to unbind a shortcut. Aether
 reloads edits while running and keeps the previous bindings if the file cannot
 be read or parsed. Shortcut chords use the same aliases as the other terminals.
+
+**Find tab** searches local names and SSH destinations in one list. The
+command palette also offers **Equalize pane sizes** for every divider in the
+visible split. Swapping panes keeps input with the same terminal.
+
+Rename, pin, mark or move a workspace tab from any of its panes. The tab name
+and flags stay with the group through restore. Use **Close tab** or **Close
+marked tabs** to close full groups. The command palette also offers **Close
+other tabs** and **Close tabs to the right**. Pinned tabs and panes are
+protected. One running-work review covers the selected groups, and Cancel
+keeps their panes, marks and drafts. Closing a mixed group requires a current
+`aether-terminal-host` that can verify remote work immediately before close.
+
+Use **Hide title details** to mask a workspace tab's identifying labels in
+the strip, picker, pane headings and close review. A tab's context menu can
+also change privacy while it is parked. The setting survives both restore
+and WebView handoff. **Show title details** reveals the stored labels.
 
 **Session** contains connection, detach, geometry and diagnostic controls.
 **Recover output snapshot** resynchronizes the current view. **Detach view**
@@ -71,8 +94,8 @@ acknowledged. Switching does not submit drafts or repeat pending input. Closing
 the active shell leaves any surviving tab available for selection. **Detach
 view** and **Reconnect view** still provide an explicit read-only path.
 
-Use the active tab actions to rename, mark, pin, duplicate or move a local
-tab. Pinning places it before the unpinned tabs and protects it from ordinary
+Use the local pane actions to rename, mark, pin, duplicate or move a local
+pane. Pinning places it before the unpinned panes and protects it from ordinary
 close. Duplication opens a fresh PTY with the same shell, presentation and observed
 working directory. Newly created split panes inherit the focused shell’s
 directory through a pinned native directory descriptor.
@@ -90,6 +113,12 @@ the focused terminal the whole layout. Click another pane or use
 **Ctrl+Alt+Arrow** to transfer keyboard focus. Closing a pane collapses its
 split and retains the remaining shells.
 
+Each workspace tab owns its own split, divider ratios and last focused pane.
+Switch workspace tabs from the top strip or **Find tab**. The retained pane
+controls let you select a particular shell directly. Opening a new shell
+creates a new workspace tab. Adding a pane from another tab moves that pane
+and leaves the other tab's remaining split available.
+
 To place a running local or SSH tab in the split, select it under **Tab to
 split** and choose **Add tab as pane** along the desired axis. Select a pane
 heading or use directional focus to send keyboard input to that PTY. Mixed
@@ -99,7 +128,7 @@ Drag a tab onto an edge of a visible pane to add it to that split, or drag a
 pane heading back to the tab bar. The shell and its pending draft follow the
 move. Releasing over the middle of a pane cancels the drag.
 
-After restarting Aether, **Restore shell tabs** opens fresh PTYs and restores
+After restarting Aether, **Restore shell tabs** opens fresh local PTYs and restores
 tab order, the active tab, each shell type and Terminal Chat preference, each
 tab's independently observed working directory, and the saved split tree and
 proportions. Saved directories are checked before opening the first PTY. A
@@ -243,6 +272,13 @@ Use **New SSH tab** from an active local or SSH shell to open another host in
 the same window. Select an SSH tab or **Local shells** to return to its live
 PTY and draft. A reactivated SSH view confirms the new output snapshot before
 its writable input resumes. **Close shell** closes the selected PTY.
+
+If recovery replaces the WebView after an SSH input connection is interrupted,
+Aether uses a one-use native handoff. It restores the retained workspace tabs,
+split ratios and focus without starting another shell. A confirmed writer
+handoff restores drafts to their own panes. Parked local and SSH panes resume
+their prior input eligibility when explicitly selected. Missing panes are
+dropped from the live layout, and the last complete saved checkpoint is kept.
 
 After restarting Aether, **Restore workspace** reopens the saved local layout,
 including mixed splits, and reconnects saved SSH tabs in view-only mode. An
@@ -436,6 +472,11 @@ shell executable path to use it for new local terminals, or leave the path
 blank for the default shell. Scrollback capacity accepts 0–65,536 rows and
 applies to new local terminals. A shared byte budget can limit actual retention.
 The defaults are an 18 px monospace font, the automatic shell, and 1,024 rows.
+
+**Window opacity** uses native GTK and accepts 5–100%. It defaults to 100%
+and is saved with the appearance settings. Transparency requires a compositing
+manager on X11. Aether reports the backend limitation in **Appearance** when
+the current native surface cannot apply it.
 
 ## Command line
 
@@ -645,6 +686,12 @@ The same selection supports **Collapse selected output** and **Expand selected
 output**. These change only the retained cards in the current pane; captured
 output and shell input stay intact. Refresh and select again if a selected
 record is no longer retained.
+
+**Clear completed blocks** removes the current pane's completed cards while
+keeping terminal scrollback and command recall. **Undo clear** restores the
+most recent clear and retains newer completions up to the normal card limit.
+When completed output persistence is enabled, the resulting card list is
+saved at once. The undo action is available for the lifetime of that pane.
 
 ## Vim9 Workbench
 

@@ -20,6 +20,8 @@ pub(crate) struct Appearance {
     theme: Option<Theme>,
     diagnostics: Vec<String>,
     preferences: crate::terminal_preferences::Preferences,
+    opacity: f64,
+    opacity_status: Option<crate::window_opacity::Status>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -28,6 +30,11 @@ struct Saved {
     theme: String,
     #[serde(default)]
     preferences: crate::terminal_preferences::Preferences,
+    #[serde(default = "default_opacity")]
+    opacity: f64,
+}
+fn default_opacity() -> f64 {
+    crate::window_opacity::DEFAULT
 }
 
 fn path() -> Result<PathBuf, String> {
@@ -46,11 +53,13 @@ fn read_saved_at(path: &std::path::Path) -> Result<Saved, String> {
             let saved: Saved = serde_json::from_str(&bytes)
                 .map_err(|_| "Cannot parse saved appearance settings.")?;
             saved.preferences.validate_stored()?;
+            crate::window_opacity::validate(saved.opacity)?;
             Ok(saved)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Saved {
             theme: DEFAULT.into(),
             preferences: Default::default(),
+            opacity: default_opacity(),
         }),
         Err(error) => Err(format!("Cannot read saved appearance settings: {error}")),
     }
@@ -59,6 +68,11 @@ pub(crate) fn saved_preferences() -> crate::terminal_preferences::Preferences {
     read_saved()
         .map(|saved| saved.preferences)
         .unwrap_or_default()
+}
+pub(crate) fn saved_opacity() -> f64 {
+    read_saved()
+        .map(|saved| saved.opacity)
+        .unwrap_or(default_opacity())
 }
 fn save(saved: &Saved) -> Result<(), String> {
     save_at(&path()?, saved)
@@ -104,6 +118,7 @@ fn appearance(
     theme: Option<Theme>,
     diagnostics: Vec<String>,
     preferences: crate::terminal_preferences::Preferences,
+    opacity: f64,
 ) -> Appearance {
     let mut themes = vec![DEFAULT.into()];
     themes.extend(Theme::available_themes().into_iter().map(str::to_owned));
@@ -118,6 +133,8 @@ fn appearance(
         themes,
         diagnostics,
         preferences,
+        opacity,
+        opacity_status: None,
     }
 }
 
@@ -126,15 +143,35 @@ pub(crate) async fn read_appearance<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
 ) -> Result<Appearance, String> {
     crate::require_terminal_window(&window)?;
-    tauri::async_runtime::spawn_blocking(|| match read_saved() {
+    let mut settings = tauri::async_runtime::spawn_blocking(|| match read_saved() {
         Ok(saved) => match resolve(&saved.theme) {
-            Ok(theme) => appearance(saved.theme, theme, Vec::new(), saved.preferences),
-            Err(error) => appearance(DEFAULT.into(), None, vec![error], saved.preferences),
+            Ok(theme) => appearance(
+                saved.theme,
+                theme,
+                Vec::new(),
+                saved.preferences,
+                saved.opacity,
+            ),
+            Err(error) => appearance(
+                DEFAULT.into(),
+                None,
+                vec![error],
+                saved.preferences,
+                saved.opacity,
+            ),
         },
-        Err(error) => appearance(DEFAULT.into(), None, vec![error], Default::default()),
+        Err(error) => appearance(
+            DEFAULT.into(),
+            None,
+            vec![error],
+            Default::default(),
+            default_opacity(),
+        ),
     })
     .await
-    .map_err(|_| "Appearance worker is unavailable.".into())
+    .map_err(|_| "Appearance worker is unavailable.".to_string())?;
+    settings.opacity_status = Some(crate::window_opacity::inspect(window, settings.opacity).await?);
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -145,20 +182,26 @@ pub(crate) async fn set_appearance<R: tauri::Runtime>(
 ) -> Result<Appearance, String> {
     crate::require_terminal_window(&window)?;
     let sessions = sessions.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let mut settings = tauri::async_runtime::spawn_blocking(move || {
         let selected = resolve(&theme)?;
         let mut sessions = sessions.lock().map_err(|_| "Local sessions unavailable.")?;
-        let saved = Saved {
-            theme: theme.clone(),
-            preferences: read_saved()?.preferences,
-        };
+        let mut saved = read_saved()?;
+        saved.theme = theme.clone();
         save(&saved)?;
         sessions.set_terminal_colors(selected.as_ref().map(colors));
         drop(sessions);
-        Ok(appearance(theme, selected, Vec::new(), saved.preferences))
+        Ok::<_, String>(appearance(
+            theme,
+            selected,
+            Vec::new(),
+            saved.preferences,
+            saved.opacity,
+        ))
     })
     .await
-    .map_err(|_| "Appearance worker is unavailable.".to_string())?
+    .map_err(|_| "Appearance worker is unavailable.".to_string())??;
+    settings.opacity_status = Some(crate::window_opacity::inspect(window, settings.opacity).await?);
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -169,22 +212,58 @@ pub(crate) async fn set_terminal_preferences<R: tauri::Runtime>(
 ) -> Result<Appearance, String> {
     crate::require_terminal_window(&window)?;
     let sessions = sessions.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let mut settings = tauri::async_runtime::spawn_blocking(move || {
         preferences.validate()?;
         let _sessions = sessions.lock().map_err(|_| "Local sessions unavailable.")?;
         let mut saved = read_saved()?;
         saved.preferences = preferences;
         let theme = resolve(&saved.theme)?;
         save(&saved)?;
-        Ok(appearance(
+        Ok::<_, String>(appearance(
             saved.theme,
             theme,
             Vec::new(),
             saved.preferences,
+            saved.opacity,
         ))
     })
     .await
-    .map_err(|_| "Appearance worker is unavailable.".to_string())?
+    .map_err(|_| "Appearance worker is unavailable.".to_string())??;
+    settings.opacity_status = Some(crate::window_opacity::inspect(window, settings.opacity).await?);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub(crate) async fn set_window_opacity<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    sessions: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+    opacity: f64,
+) -> Result<Appearance, String> {
+    crate::require_terminal_window(&window)?;
+    crate::window_opacity::validate(opacity)?;
+    let support = crate::window_opacity::inspect(window.clone(), opacity).await?;
+    if !support.supported && opacity < 1.0 {
+        return Err(support.message);
+    }
+    let sessions = sessions.inner().clone();
+    let mut settings = tauri::async_runtime::spawn_blocking(move || {
+        let _sessions = sessions.lock().map_err(|_| "Local sessions unavailable.")?;
+        let mut saved = read_saved()?;
+        saved.opacity = opacity;
+        let theme = resolve(&saved.theme)?;
+        save(&saved)?;
+        Ok::<_, String>(appearance(
+            saved.theme,
+            theme,
+            Vec::new(),
+            saved.preferences,
+            saved.opacity,
+        ))
+    })
+    .await
+    .map_err(|_| "Appearance worker is unavailable.".to_string())??;
+    settings.opacity_status = Some(crate::window_opacity::apply(window, opacity).await?);
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -215,6 +294,8 @@ mod tests {
         write_atomic_private(&path, br#"{"theme":"aether-default"}"#).unwrap();
         let mut saved = read_saved_at(&path).unwrap();
         assert_eq!(saved.preferences, Default::default());
+        assert_eq!(saved.opacity, 1.0);
+        saved.opacity = 0.525;
         saved.preferences.font_size = 22;
         saved.preferences.local_shell = Some("/bin/sh".into());
         saved.preferences.scrollback_rows = 65536;
@@ -222,8 +303,13 @@ mod tests {
         let mut restarted = read_saved_at(&path).unwrap();
         assert_eq!(restarted.theme, DEFAULT);
         assert_eq!(restarted.preferences, saved.preferences);
+        assert_eq!(restarted.opacity, 0.525);
         restarted.theme = "Dracula".into();
         save_at(&path, &restarted).unwrap();
         assert_eq!(read_saved_at(&path).unwrap().preferences, saved.preferences);
+        assert_eq!(read_saved_at(&path).unwrap().opacity, 0.525);
+        let invalid = serde_json::json!({"theme":DEFAULT,"opacity":0.01});
+        write_atomic_private(&path, &serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(read_saved_at(&path).is_err());
     }
 }

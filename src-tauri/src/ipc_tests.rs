@@ -674,7 +674,7 @@ fn tauri_ipc_real_pty_lifecycle_and_wire_contract() {
     .is_err());
     assert_eq!(
         invoke(&window, "local_command_blocks", json!({"owner": current})),
-        json!({"owner": current, "enabled": false, "blocks": [], "bookmarked": []})
+        json!({"owner": current, "enabled": false, "blocks": [], "bookmarked": [], "can_undo_clear":false,"visibility_revision":"1"})
     );
     for attachment in [&owner, current] {
         let invalid = json!({"owner":attachment,"selection":{"sequence":"1","revision":"0".repeat(64)},"bookmarked":true});

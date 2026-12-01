@@ -11,6 +11,8 @@ on:
       - 'scripts/native-codex-fixture.py'
       - 'scripts/test-two-local-webkit.py'
       - 'scripts/test-tab-operations-webkit.py'
+      - 'scripts/test-close-marked-tabs-webkit.py'
+      - 'scripts/test-clear-command-blocks-webkit.py'
       - 'scripts/test-nested-panes-webkit.py'
       - 'scripts/test-pane-drag-webkit.py'
       - 'scripts/test-layout-cwd-webkit.py'
@@ -23,6 +25,11 @@ on:
       - 'scripts/test-remote-project-webkit.py'
       - 'scripts/test-mixed-restart-webkit.py'
       - 'scripts/test-mixed-split-webkit.py'
+      - 'scripts/test-pane-groups-webkit.py'
+      - 'scripts/test-ssh-group-reload-webkit.py'
+      - 'scripts/test-workspace-group-actions-webkit.py'
+      - 'scripts/test-title-privacy-webkit.py'
+      - 'scripts/test-window-opacity-webkit.py'
       - 'scripts/test-safe-mode-webkit.py'
       - 'scripts/test-ssh-files-follow-webkit.py'
       - 'scripts/test-ssh-history-webkit.py'
@@ -98,9 +105,9 @@ jobs:
           bash scripts/install-native-ci-dependencies.sh \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
             librsvg2-dev libxdo-dev libssl-dev webkit2gtk-driver \
-            xvfb xauth dbus-daemon fonts-dejavu-core xdotool xclip imagemagick metacity ripgrep vim neovim less htop tmux \
-            openssh-client openssh-server bubblewrap sway wtype wl-clipboard libwayland-dev \
-            python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core fakeroot ncurses-bin nodejs
+            xvfb xauth dbus-daemon fonts-dejavu-core xdotool xclip imagemagick metacity xcompmgr ripgrep vim neovim less htop tmux \
+            openssh-client openssh-server bubblewrap sway grim wtype wl-clipboard libwayland-dev \
+            python3-gi python3-pil gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core fakeroot ncurses-bin nodejs
           command -v wl-paste
           sudo install -d -m 0755 /run/sshd
           dpkg-query -W libwebkit2gtk-4.1-0 webkit2gtk-driver xvfb nodejs
@@ -184,7 +191,7 @@ jobs:
           dbus-run-session -- timeout --kill-after=5s 80s /usr/bin/python3 -B \
             scripts/test-terminal-clipboard-webkit.py "$app" --sha256 "$checksum" \
             --backend wayland --output "$RUNNER_TEMP/aether-clipboard-wayland"
-      - name: Terminal preferences and isolated safe-mode startup
+      - name: Terminal preferences, isolated safe-mode startup and marked-tab close
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 3
         run: |
@@ -201,6 +208,9 @@ jobs:
             "${display[@]}" dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
               scripts/test-terminal-preferences-webkit.py --binary "$app" --sha256 "$checksum" \
                 --backend "$backend" --output "$RUNNER_TEMP/aether-terminal-preferences-$backend"
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
+              scripts/test-close-marked-tabs-webkit.py --binary "$app" --sha256 "$checksum" \
+                --backend "$backend" --output "$RUNNER_TEMP/aether-close-marked-$backend.json"
           done
       - name: Observe GTK file choosers without WebDriver on X11 (diagnostic only)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -399,12 +409,13 @@ jobs:
               scripts/test-remote-project-webkit.py "$app" "$helper" --mixed-terminal-tabs --runner-ssh-config
           dbus-run-session -- timeout --kill-after=5s 80s /usr/bin/python3 -B \
             scripts/test-remote-project-webkit.py "$app" "$helper" --mixed-terminal-tabs --runner-ssh-config --backend wayland
-      - name: Mixed splits, workspace restore, close protection, and remote Files and clipboard
+      - name: Mixed splits, workspace restore, close protection, command blocks, and remote Files and clipboard
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 9
         run: |
           app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
           helper="$CARGO_TARGET_DIR/debug/aether-terminal-host"
+          checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
           for backend in x11 wayland; do
             display=()
             if [ "$backend" = x11 ]; then
@@ -414,12 +425,61 @@ jobs:
               "${display[@]}" dbus-run-session -- timeout --kill-after=5s 90s /usr/bin/python3 -B \
                 "scripts/test-$fixture-webkit.py" "$app" "$helper" --backend "$backend" --runner-ssh-config
             done
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 110s /usr/bin/python3 -B \
+              scripts/test-pane-groups-webkit.py "$app" "$helper" --sha256 "$checksum" \
+                --backend "$backend" --runner-ssh-config --output "$RUNNER_TEMP/aether-pane-groups-$backend"
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 115s /usr/bin/python3 -B \
+              scripts/test-ssh-group-reload-webkit.py "$app" "$helper" --sha256 "$checksum" \
+                --backend "$backend" --runner-ssh-config --output "$RUNNER_TEMP/aether-group-reload-$backend"
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 115s /usr/bin/python3 -B \
+              scripts/test-workspace-group-actions-webkit.py "$app" "$helper" --sha256 "$checksum" \
+                --backend "$backend" --runner-ssh-config --output "$RUNNER_TEMP/aether-group-actions-$backend"
             "${display[@]}" dbus-run-session -- timeout --kill-after=5s 90s /usr/bin/python3 -B \
               scripts/test-ssh-history-webkit.py "$app" "$helper" --backend "$backend" --runner-ssh-config
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 95s /usr/bin/python3 -B \
+              scripts/test-clear-command-blocks-webkit.py "$app" "$helper" --backend "$backend" --runner-ssh-config \
+                --sha256 "$checksum" --jsh "$RUNNER_TEMP/aether-shell-fixture/bin/jsh" \
+                --output "$RUNNER_TEMP/aether-clear-blocks-$backend"
             "${display[@]}" dbus-run-session -- timeout --kill-after=5s 100s /usr/bin/python3 -B \
               scripts/test-remote-project-webkit.py "$app" "$helper" --backend "$backend" \
                 --runner-ssh-config --ssh-clipboard "$RUNNER_TEMP/aether-ssh-clipboard-$backend"
           done
+      - name: Tab title privacy and native compositor opacity
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
+          helper="$CARGO_TARGET_DIR/debug/aether-terminal-host"
+          checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
+          for backend in x11 wayland; do
+            display=()
+            if [ "$backend" = x11 ]; then
+              display=(xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp")
+            fi
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 110s /usr/bin/python3 -B \
+              scripts/test-title-privacy-webkit.py "$app" "$helper" --sha256 "$checksum" \
+                --backend "$backend" --runner-ssh-config --output "$RUNNER_TEMP/aether-title-privacy-$backend"
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 95s /usr/bin/python3 -B \
+              scripts/test-window-opacity-webkit.py "$app" "$helper" --sha256 "$checksum" \
+                --backend "$backend" --runner-ssh-config --output "$RUNNER_TEMP/aether-window-opacity-$backend"
+          done
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp" \
+            dbus-run-session -- bash -c '
+              xcompmgr -n &
+              compositor=$!
+              trap "kill $compositor 2>/dev/null || :" EXIT
+              sleep .25
+              timeout --kill-after=5s 95s /usr/bin/python3 -B scripts/test-window-opacity-webkit.py "$@"
+            ' -- "$app" "$helper" --sha256 "$checksum" --runner-ssh-config \
+              --output "$RUNNER_TEMP/aether-window-opacity-x11-composited"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          for name in ('wayland', 'x11-composited'):
+              assert 'compositor' in json.loads((root / f'aether-window-opacity-{name}/result.json').read_text())
+          PY
       - name: Check out the previous Workspace host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: previous

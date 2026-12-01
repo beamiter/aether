@@ -1731,6 +1731,16 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
         events.extend({"type": "keyUp", "value": key} for key in reversed(chord))
         driver.command("POST", "/actions", {"actions": [{"type": "key", "id": "shell-shortcuts", "actions": events}]})
 
+    def close_through_shortcut(expected):
+        keys(ctrl, shift, "W")
+        def outcome():
+            if driver.execute("return document.querySelector('#terminal-close-review').open;"):
+                return "review"
+            return "closed" if expected not in state()["tabs"] else None
+        if wait_for(outcome, "close shortcut neither closed the shell nor offered review") == "review":
+            assert state()["current_tab"] == expected and state()["focused"] == "terminal-close-cancel"
+            driver.type("#terminal-close-confirm", "\ue007")
+
     def session():
         shell = state()
         return shell["current_tab"] if shell["focused"] == "ime-input" and shell["writable"] else None
@@ -1753,7 +1763,10 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     ctrl, shift = "\ue009", "\ue008"
     driver.click("#terminal-tab")
     keys(ctrl, shift, "T")
-    first = wait_for(session, "new-shell shortcut did not focus the PTY")
+    try:
+        first = wait_for(session, "new-shell shortcut did not focus the PTY")
+    except AssertionError as error:
+        raise AssertionError(str(error), state()) from error
     initial = wait_for(displayed_size, "the opening shell never painted a grid")
     initial_viewport = geometry_receipt(driver, "#active-pane canvas").get("inner")
     assert initial_viewport, "could not measure starting terminal window"
@@ -1841,17 +1854,53 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
                              and len(state()["tabs"]) == 3 else None),
                      "left/right shortcut did not split the focused leaf")
     assert driver.execute("return document.querySelector('#terminal-panes').dataset.nested === 'true';")
-    keys(ctrl, shift, "W")
+
+    def active_bounds():
+        return driver.execute("""
+            const style=document.querySelector('#active-pane').style;
+            return ['x','y','width','height'].map(name=>parseFloat(style.getPropertyValue('--pane-'+name)));
+        """)
+
+    original_bounds = active_bounds()
+    driver.execute("""
+        globalThis.__aetherLayoutKeys=[];
+        document.addEventListener('keydown', event=>__aetherLayoutKeys.push({
+          key:event.key,ctrl:event.ctrlKey,shift:event.shiftKey,alt:event.altKey,
+          altGraph:event.getModifierState('AltGraph'),target:event.target?.id}),{capture:true,once:false});
+    """)
+    alt = "\ue00a"
+    keys(ctrl, shift, alt, "\ue012")
+    try:
+        wait_for(lambda: active_bounds()[2] > original_bounds[2], "directional resize did not move the inner divider")
+    except AssertionError as error:
+        raise AssertionError(str(error), original_bounds, active_bounds(), state(),
+                             driver.execute("return __aetherLayoutKeys.slice(-12)")) from error
+    keys(ctrl, shift, alt, "\ue013")
+    wait_for(lambda: active_bounds()[3] > original_bounds[3], "directional resize did not reach the outer divider")
+    driver.click("#command-palette-open")
+    driver.type("#command-palette-query", "Equalize pane sizes")
+    driver.click("#command-palette-results button")
+    wait_for(lambda: active_bounds() == original_bounds, "equalize did not restore both split ratios")
+    driver.execute("document.querySelector('#ime-input').focus()")
+    assert session() == third
+    keys(ctrl, shift, "X")
+    try:
+        wait_for(lambda: active_bounds() != original_bounds and session() == third,
+                 "pane swap did not move the same active PTY")
+    except AssertionError as error:
+        raise AssertionError(str(error), original_bounds, active_bounds(), state(),
+                             driver.execute("return __aetherLayoutKeys.slice(-12)")) from error
+    print(json.dumps({"native_nested_keyboard_resize_equalize_and_swap": True}), flush=True)
+    close_through_shortcut(third)
     wait_for(lambda: state()["tabs"] == [first, second], "closing a nested leaf affected its sibling tabs")
     click_tab(driver, second)
     wait_for(lambda: session() == second, "the retained sibling did not regain input")
     keys(ctrl, "\ue004")
-    wait_for(lambda: session() == first, "Ctrl+Tab did not return to the first shell")
-    keys(ctrl, shift, "\ue004")
-    try:
-        wait_for(lambda: session() == second, "Ctrl+Shift+Tab did not return to the second shell")
-    except AssertionError as error:
-        raise AssertionError(f"{error}: {state()['status']!r}, focus={state()['focused']!r}") from error
+    assert session() == second, "workspace tab cycling must not switch panes within one tab"
+    click_tab(driver, first)
+    wait_for(lambda: session() == first, "the first pane did not regain input")
+    click_tab(driver, second)
+    wait_for(lambda: session() == second, "the second pane did not regain input")
 
     driver.type("#ime-input", "printf '%s%s\\n' AETHER_CHROME_ NEEDLE; seq 1 80\ue007")
     before_find = geometry_receipt(driver, "#active-pane canvas")
@@ -1898,8 +1947,9 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     driver.type("#command-palette-query", "return one")
     keys("\ue015")
     keys("\ue007")
-    wait_for(lambda: state()["split"] == "" and session() == second, "palette did not restore a single live pane")
-    keys(ctrl, shift, "W")
+    wait_for(lambda: driver.execute("return !document.querySelector('#terminal-panes').dataset.nested") and
+             state()["split"] == "" and session() == second, "palette did not restore a single live pane")
+    close_through_shortcut(second)
     wait_for(lambda: state()["tabs"] == [first] and not state()["current_tab"], "close affected the wrong shell")
     click_tab(driver, first)
     assert report_size("survivor-size")

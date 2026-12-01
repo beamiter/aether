@@ -10,7 +10,7 @@ fn unknown(owner: Attachment) -> CloseWork {
             .into(),
     }
 }
-fn checked_work(work: CloseWork, owner: &Attachment) -> Option<CloseWork> {
+pub(super) fn checked_work(work: CloseWork, owner: &Attachment) -> Option<CloseWork> {
     if &work.owner != owner {
         return None;
     }

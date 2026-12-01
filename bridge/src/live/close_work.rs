@@ -132,6 +132,89 @@ fn attached_processes(pid: i32) -> Result<bool, ()> {
     Ok(false)
 }
 impl LiveBridge {
+    /// Native close approval evidence. This is an opaque, bounded snapshot of
+    /// the owned PTY's process identities, never authority supplied by output.
+    pub fn close_work_identity(&self, owner: &Attachment) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        self.validate_attachment(owner)?;
+        let pid = self
+            .close_pid
+            .ok_or("Cannot identify the terminal process.")?;
+        let until = Instant::now() + Duration::from_millis(200);
+        let mut identities = Vec::new();
+        for (count, entry) in fs::read_dir("/proc")
+            .map_err(|error| error.to_string())?
+            .enumerate()
+        {
+            if count >= 32768 || Instant::now() > until {
+                return Err("Terminal process inspection exceeded its budget.".into());
+            }
+            let entry = entry.map_err(|error| error.to_string())?;
+            let Some(other) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            let before = match stat(other) {
+                Ok(value) => value,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            if before.session != pid || matches!(before.state, 'Z' | 'X' | 'x') {
+                continue;
+            }
+            if identities.len() >= 256 {
+                return Err("Too many attached processes to prepare a close.".into());
+            }
+            let executable =
+                fs::metadata(format!("/proc/{other}/exe")).map_err(|error| error.to_string())?;
+            let argv =
+                read(format!("/proc/{other}/cmdline"), 65536).map_err(|error| error.to_string())?;
+            let after = stat(other).map_err(|error| error.to_string())?;
+            if before.start != after.start
+                || before.group != after.group
+                || before.session != after.session
+                || before.foreground != after.foreground
+            {
+                return Err("Terminal processes changed during close inspection.".into());
+            }
+            if other == pid && self.close_start != Some(before.start) {
+                return Err("Terminal process identity changed.".into());
+            }
+            let mut identity = Sha256::new();
+            identity.update(other.to_ne_bytes());
+            identity.update(before.start.to_ne_bytes());
+            identity.update(before.group.to_ne_bytes());
+            identity.update(before.session.to_ne_bytes());
+            identity.update(before.foreground.to_ne_bytes());
+            identity.update(executable.dev().to_ne_bytes());
+            identity.update(executable.ino().to_ne_bytes());
+            identity.update(argv);
+            identities.push((other, identity.finalize()));
+        }
+        identities.sort_unstable_by_key(|(pid, _)| *pid);
+        if !identities.iter().any(|(other, _)| *other == pid)
+            && !self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.is_exited())
+        {
+            return Err("The terminal process disappeared during close inspection.".into());
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"Aether local close scope v1");
+        digest.update(owner.session.as_bytes());
+        digest.update(owner.epoch.to_ne_bytes());
+        digest.update(owner.generation.to_ne_bytes());
+        digest.update(pid.to_ne_bytes());
+        digest.update(self.close_start.unwrap_or_default().to_ne_bytes());
+        for (_, identity) in identities {
+            digest.update(identity);
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    }
     pub fn close_work(&self, owner: &Attachment) -> Result<CloseWork, String> {
         self.validate_attachment(owner)?;
         let reason = self.classify_close_work();

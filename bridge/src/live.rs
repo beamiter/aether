@@ -175,6 +175,7 @@ pub struct LiveBridge {
     command_bookmarks: BTreeMap<String, String>,
     command_source_stream: Option<String>,
     restored_commands: command_blocks::RestoredCommands,
+    completed_visibility: command_blocks::CompletedVisibility,
     raw: RawSuffix<Attachment>,
 }
 fn extract_selection(frame: &CellFrame, anchor: usize, active: usize) -> Result<String, String> {
@@ -656,6 +657,7 @@ impl LiveBridge {
         self.submitted_chat_prompt = None;
         self.command_source_stream = command_source_stream;
         self.restored_commands = Default::default();
+        self.completed_visibility = Default::default();
         self.raw = RawSuffix::default();
         self.keyboard.clear();
         self.remote_keyboard_events = false;
@@ -2075,7 +2077,16 @@ impl LiveBridge {
     /// Check a DOM measurement against the active terminal geometry only.
     pub fn validate_input_layout(&mut self, epoch: u32, layout: u64) -> Result<(), String> {
         self.check(epoch)?;
-        if self.session.as_mut().unwrap().terminal().frame()?.stamp().layout != layout {
+        if self
+            .session
+            .as_mut()
+            .unwrap()
+            .terminal()
+            .frame()?
+            .stamp()
+            .layout
+            != layout
+        {
             return Err("IME measurement is for an earlier terminal layout".into());
         }
         Ok(())
@@ -2147,6 +2158,7 @@ impl LiveBridge {
         self.command_bookmarks.clear();
         self.command_source_stream = None;
         self.restored_commands = Default::default();
+        self.completed_visibility = Default::default();
         self.raw = RawSuffix::default();
         Ok(CloseStatus { cleanup_pending })
     }

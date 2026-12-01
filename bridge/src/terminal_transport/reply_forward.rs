@@ -60,6 +60,10 @@ pub(super) fn forward_identify_reply(
             crate::live::close_work::VERSION.into(),
         );
         identity.insert(
+            "close_batch_relay_version".into(),
+            super::close_batch::VERSION.into(),
+        );
+        identity.insert(
             "frame_observation_relay_version".into(),
             super::observe::VERSION.into(),
         );

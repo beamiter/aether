@@ -2,8 +2,10 @@
 """Exercise actual mixed local/SSH split painting and exact writer selection."""
 import argparse
 import json
+import os
 import runpy
 import shlex
+import subprocess
 from pathlib import Path
 
 shared = runpy.run_path(str(Path(__file__).with_name('test-remote-project-webkit.py')))
@@ -11,7 +13,7 @@ native = shared['native']
 wait = shared['wait']
 
 
-def exercise(driver, owned):
+def exercise(driver, owned, backend):
     def state():
         return driver.execute('''
           const active=document.querySelector('#active-pane canvas');
@@ -48,6 +50,27 @@ def exercise(driver, owned):
     remote('aether-qa-two')
     second=send('split-second',[30,100,40])
     assert len({local,first,second})==3
+
+    driver.type('#find-terminal-tab','\ue007')
+    driver.type('#terminal-tab-picker-query','local shell 1')
+    wait(lambda:driver.execute("return document.querySelectorAll('#terminal-tab-picker-results button').length===1"),
+         'one matching local tab in the unified picker')
+    driver.type('#terminal-tab-picker-query','\ue007')
+    wait(lambda:state()['writable'] and not state().get('remote'),'tab picker focuses the retained local shell')
+    wait(lambda:driver.execute("return document.activeElement?.id==='ime-input'"),'picker restores keyboard focus')
+    if backend=='wayland':
+        runtime=owned/'runtime'
+        display=next(path.name for path in runtime.glob('wayland-*') if path.is_socket())
+        subprocess.run(['wtype','-M','ctrl','-k','9','-m','ctrl'],check=True,timeout=5,
+                       env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY=display))
+    else:
+        driver.command('POST','/actions',{'actions':[{'type':'key','id':'tab-jump','actions':[
+            {'type':'keyDown','value':'\ue009'},{'type':'keyDown','value':'9'},
+            {'type':'keyUp','value':'9'},{'type':'keyUp','value':'\ue009'}]}]})
+        driver.command('DELETE','/actions')
+    wait(lambda:state()['writable'] and state().get('remote')=='aether-qa-two','Ctrl+9 focuses the last SSH tab')
+    assert all(native['birth'](pid)==birth for pid,birth in [local,first,second])
+
     driver.execute("document.querySelector('#split-pane-source').value='1'")
     driver.type('#split-tab-columns','\ue007')
     wait(lambda:state()['nested']=='true' and len(state()['peers'])==1,'first mixed split')
@@ -87,11 +110,12 @@ def exercise(driver, owned):
     first_tab=driver.execute("return '#ssh-view-tab-list [data-ssh-view=\"'+Array.from(document.querySelectorAll('#ssh-view-tab-list button')).find(b=>b.textContent==='aether-qa').dataset.sshView+'\"]'")
     driver.type(first_tab,'\ue007')
     wait(lambda:state()['writable'] and state().get('remote')=='aether-qa','select parked remote')
-    dormant=driver.execute("return JSON.parse(localStorage.getItem('aether.mixed-workspace-layout.v1'))?.layout")
-    assert dormant and dormant.get('tree'),dormant
     def leaves(node):
         return [node['viewId']] if 'viewId' in node else leaves(node['first'])+leaves(node['second'])
-    assert dormant['active'] not in leaves(dormant['tree'])
+    def dormant_checkpoint():
+        dormant=driver.execute("return JSON.parse(localStorage.getItem('aether.mixed-workspace-layout.v1'))?.layout")
+        return dormant and dormant.get('tree') and dormant['active'] not in leaves(dormant['tree'])
+    wait(dormant_checkpoint,'parked active tab leaves the previous mixed split intact in storage')
     driver.type('#ssh-view-tab-list button:last-child','\ue007')
     wait(lambda:state()['writable'] and state().get('remote')=='aether-qa-two','return to dormant split')
 
@@ -134,4 +158,5 @@ if __name__=='__main__':
     parser.add_argument('--compositor-libraries',type=Path)
     parser.add_argument('--runner-ssh-config',action='store_true')
     args=parser.parse_args()
-    shared['exercise'](args.aether.resolve(strict=True),args.helper.resolve(strict=True),args.backend,args.compositor_libraries,use_runner_config=args.runner_ssh_config,terminal_flow=exercise)
+    shared['exercise'](args.aether.resolve(strict=True),args.helper.resolve(strict=True),args.backend,args.compositor_libraries,
+                       use_runner_config=args.runner_ssh_config,terminal_flow=lambda driver,owned:exercise(driver,owned,args.backend))

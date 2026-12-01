@@ -11,7 +11,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
-        Arc,
+        Arc, Mutex,
     },
     thread::{self, Thread},
     time::{Duration, Instant},
@@ -20,6 +20,7 @@ use tauri_terminal_frame_bridge::live::{CompletedPaneHistory, LiveBridge};
 
 const TEXT_VERSION: u32 = 1;
 const STYLED_VERSION: u32 = 2;
+const VISIBILITY_VERSION: u32 = 3;
 const MAX_CHECKPOINT_BYTES: u64 = 2 * 1024 * 1024;
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -73,6 +74,7 @@ struct Archive {
     pane: String,
     lease: File,
     closed: AtomicBool,
+    saved: Mutex<(u64, u64)>,
 }
 
 impl Drop for Archive {
@@ -115,19 +117,30 @@ impl Archive {
             pane,
             lease,
             closed: AtomicBool::new(false),
+            saved: Mutex::new((0, 0)),
         })
     }
 
     fn load(&self) -> io::Result<Option<CompletedPaneHistory>> {
+        let mut saved = self
+            .saved
+            .lock()
+            .map_err(|_| io::Error::other("Pane checkpoint lock unavailable."))?;
         let bytes = match read_bounded_private(&self.path, MAX_CHECKPOINT_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let checkpoint: Checkpoint = serde_json::from_str(&bytes)?;
-        if !matches!(checkpoint.version, TEXT_VERSION | STYLED_VERSION)
-            || checkpoint.pane != self.pane
+        if !matches!(
+            checkpoint.version,
+            TEXT_VERSION | STYLED_VERSION | VISIBILITY_VERSION
+        ) || checkpoint.pane != self.pane
             || (checkpoint.version == TEXT_VERSION && checkpoint.history.has_output_annotations())
+            || (checkpoint.version < VISIBILITY_VERSION
+                && checkpoint.history.visibility_revision() != 0)
+            || (checkpoint.version == VISIBILITY_VERSION
+                && checkpoint.history.visibility_revision() == 0)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -138,15 +151,29 @@ impl Archive {
             .history
             .validate()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        *saved = (*saved).max((
+            checkpoint.history.visibility_revision(),
+            checkpoint.history.cursor(),
+        ));
         Ok(Some(checkpoint.history))
     }
 
     fn save(&self, history: CompletedPaneHistory) -> io::Result<()> {
+        let mut saved = self
+            .saved
+            .lock()
+            .map_err(|_| io::Error::other("Pane checkpoint lock unavailable."))?;
+        let stamp = (history.visibility_revision(), history.cursor());
+        if stamp < *saved {
+            return Ok(());
+        }
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
         let checkpoint = Checkpoint {
-            version: if history.has_output_annotations() {
+            version: if history.visibility_revision() != 0 {
+                VISIBILITY_VERSION
+            } else if history.has_output_annotations() {
                 STYLED_VERSION
             } else {
                 TEXT_VERSION
@@ -162,6 +189,9 @@ impl Archive {
             ));
         }
         let result = write_atomic_private(&self.path, &bytes);
+        if result.is_ok() {
+            *saved = stamp;
+        }
         if self.closed.load(Ordering::SeqCst) {
             self.remove();
         }
@@ -204,7 +234,8 @@ impl HistoryWriter {
 pub(super) struct PaneHistory {
     archive: Arc<Archive>,
     saved: u64,
-    pending: Option<(u64, Receiver<io::Result<()>>)>,
+    saved_revision: u64,
+    pending: Option<(u64, u64, Receiver<io::Result<()>>)>,
     retry_after: Instant,
 }
 
@@ -218,10 +249,14 @@ impl PaneHistory {
             .load()
             .map_err(|error| format!("Cannot read completed pane history: {error}"))?;
         let saved = restored.as_ref().map_or(0, CompletedPaneHistory::cursor);
+        let saved_revision = restored
+            .as_ref()
+            .map_or(0, CompletedPaneHistory::visibility_revision);
         Ok((
             Self {
                 archive: Arc::new(archive),
                 saved,
+                saved_revision,
                 pending: None,
                 retry_after: Instant::now(),
             },
@@ -238,15 +273,32 @@ impl PaneHistory {
         bridge.restore_completed_pane(epoch, self.archive.pane.clone(), checkpoint)
     }
 
+    fn save_explicit(&mut self, history: CompletedPaneHistory) -> Result<(), String> {
+        let cursor = history.cursor();
+        let revision = history.visibility_revision();
+        self.archive
+            .save(history)
+            .map_err(|error| format!("Cannot save completed output change: {error}"))?;
+        self.saved = cursor;
+        self.saved_revision = revision;
+        self.retry_after = Instant::now();
+        Ok(())
+    }
+
     pub(super) fn update(
         &mut self,
         writer: &HistoryWriter,
         bridge: &LiveBridge,
         epoch: u32,
     ) -> bool {
-        if let Some((sequence, reply)) = &self.pending {
+        if let Some((sequence, revision, reply)) = &self.pending {
             match reply.try_recv() {
-                Ok(Ok(())) => self.saved = *sequence,
+                Ok(Ok(())) => {
+                    if (*revision, *sequence) >= (self.saved_revision, self.saved) {
+                        self.saved = *sequence;
+                        self.saved_revision = *revision;
+                    }
+                }
                 Ok(Err(error)) => {
                     eprintln!("Could not save completed pane history: {error}");
                     self.retry_after = Instant::now() + RETRY_INTERVAL;
@@ -261,7 +313,8 @@ impl PaneHistory {
         let Some(cursor) = bridge.completed_pane_cursor(epoch).ok().flatten() else {
             return false;
         };
-        if cursor.get() <= self.saved {
+        let revision = bridge.completed_visibility_revision(epoch).unwrap_or(0);
+        if cursor.get() <= self.saved && revision == self.saved_revision {
             return false;
         }
         if Instant::now() >= self.retry_after {
@@ -269,6 +322,7 @@ impl PaneHistory {
                 Ok(history) => {
                     let (finished, reply) = mpsc::channel();
                     let sequence = history.cursor();
+                    let revision = history.visibility_revision();
                     if writer
                         .0
                         .try_send(Write {
@@ -278,7 +332,7 @@ impl PaneHistory {
                         })
                         .is_ok()
                     {
-                        self.pending = Some((sequence, reply));
+                        self.pending = Some((sequence, revision, reply));
                     }
                 }
                 Err(error) => {
@@ -296,9 +350,59 @@ impl PaneHistory {
     }
 }
 
+impl super::LocalSessions {
+    pub(crate) fn edit_completed_output(
+        &mut self,
+        owner: &tauri_terminal_frame_bridge::semantic::Attachment,
+        undo: bool,
+    ) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
+        let owned = self.registry.reader(&owner.session)?;
+        let history = &mut owned.history;
+        owned
+            .bridge
+            .edit_completed_history(owner, undo, |checkpoint| {
+                if let Some(history) = history {
+                    history.save_explicit(checkpoint)
+                } else {
+                    Ok(())
+                }
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_visibility_commits_override_queued_same_cursor_checkpoints() {
+        let root = tempfile::tempdir().unwrap();
+        let pane = "2".repeat(32);
+        let archive = Archive::lock(HistoryRequest {
+            pane: Some(pane),
+            directory: root.path().join("panes"),
+        })
+        .unwrap();
+        let checkpoint = |revision| {
+            serde_json::from_value::<CompletedPaneHistory>(
+                serde_json::json!({"next_sequence":8,"records":[],"visibility_revision":revision}),
+            )
+            .unwrap()
+        };
+        archive.save(checkpoint(0)).unwrap();
+        assert_eq!(archive.load().unwrap().unwrap().visibility_revision(), 0);
+        archive.save(checkpoint(1)).unwrap();
+        archive.save(checkpoint(0)).unwrap();
+        let cleared = archive.load().unwrap().unwrap();
+        assert_eq!(cleared.cursor(), 7);
+        assert_eq!(cleared.visibility_revision(), 1);
+        archive.save(checkpoint(2)).unwrap();
+        archive.save(checkpoint(1)).unwrap();
+        assert_eq!(archive.load().unwrap().unwrap().visibility_revision(), 2);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&archive.path).unwrap()).unwrap();
+        assert_eq!(stored["version"], VISIBILITY_VERSION);
+    }
 
     #[test]
     fn a_pane_has_one_writer_and_incompatible_checkpoints_survive_a_failed_load() {
@@ -312,7 +416,7 @@ mod tests {
         assert!(Archive::lock(request()).is_err());
         assert!(archive.load().unwrap().is_none());
         let bytes = serde_json::to_vec(&serde_json::json!({
-            "version": STYLED_VERSION + 1, "pane": pane,
+            "version": VISIBILITY_VERSION + 1, "pane": pane,
             "history": { "next_sequence": 1, "records": [] }
         }))
         .unwrap();

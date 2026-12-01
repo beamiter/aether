@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installAppearance} from '../web/appearance.js';
 
-function setup(invoke,applyFont) {
+function setup(invoke,applyFont,report) {
   const elements = new Map();
   const styles = new Map();
   const document = {
@@ -19,8 +19,8 @@ function setup(invoke,applyFont) {
       return elements.get(selector);
     },
   };
-  installAppearance(document, invoke, applyFont);
-  return {document, styles, control: id => document.querySelector(`#appearance-${id}`)};
+  const appearance=installAppearance(document, invoke, applyFont, report);
+  return {document, styles, appearance, control: id => document.querySelector(`#appearance-${id}`)};
 }
 const defaultSettings = {selected: 'aether-default', themes: ['aether-default', 'dracula'], theme: null, diagnostics: []};
 const theme = {ui: {window_bg: [1,2,3], text: [4,5,6], panel_bg: [7,8,9], border: [10,11,12], text_disabled: [13,14,15]}};
@@ -80,4 +80,169 @@ test('terminal preferences apply only after native persistence and an invalid ed
   await submit();
   assert.equal(calls[1][0],'set_terminal_preferences');
   assert.deepEqual(applied.at(-1),{font_family:'DejaVu Sans Mono',font_size:25,local_shell:'/bin/sh',scrollback_rows:0});
+});
+
+const preferences=()=>({font_family:'DejaVu Sans Mono',font_size:18,local_shell:'/bin/bash',scrollback_rows:4096});
+const deferred=()=>{let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};};
+
+test('zoom reads saved preferences rather than unsaved form edits and changes only font size',async()=>{
+ let stored=preferences();const writes=[],applied=[];
+ const h=setup(async(command,args)=>{
+  if(command==='set_terminal_preferences'){writes.push(args.preferences);stored={...args.preferences};}
+  return {...defaultSettings,selected:'dracula',theme,preferences:{...stored}};
+ },value=>applied.push(value));
+ assert.equal(await h.appearance.ready,true);
+ h.document.querySelector('#terminal-local-shell').value='/bin/false';
+ h.document.querySelector('#terminal-font-family').value='unsaved font';
+ h.control('theme').value='aether-default';
+ assert.equal(await h.appearance.zoomIn(),true);
+ assert.deepEqual(writes,[{...preferences(),font_size:19}]);
+ assert.equal(applied.at(-1).font_size,19);
+ assert.equal(h.control('theme').value,'dracula');
+ assert.match(h.control('status').textContent,/19 px/);
+});
+
+test('rapid zoom and reset intents serialize native operations and preserve their order',async()=>{
+ let stored=preferences(),active=0,maxActive=0;const writes=[],gate=deferred();let hold=true;
+ const h=setup(async(command,args)=>{
+  active++;maxActive=Math.max(maxActive,active);
+  try{
+   if(command==='set_terminal_preferences'){
+    if(hold){hold=false;await gate.promise;}
+    stored={...args.preferences};writes.push(stored.font_size);
+   }
+   return {...defaultSettings,preferences:{...stored}};
+  }finally{active--;}
+ });
+ await h.appearance.ready;
+ const operations=[h.appearance.zoomIn(),h.appearance.zoomIn(),h.appearance.resetZoom(),h.appearance.zoomOut()];
+ await tick();assert.equal(maxActive,1);assert.deepEqual(writes,[]);
+ assert.equal(h.control('apply').disabled,true);
+ gate.resolve();assert.deepEqual(await Promise.all(operations),[true,true,true,true]);
+ assert.deepEqual(writes,[19,20,18,17]);assert.equal(maxActive,1);
+ assert.equal(h.control('apply').disabled,false);
+});
+
+test('zoom queues behind initial appearance load and a previously accepted preferences form save',async()=>{
+ let stored=preferences();const gate=deferred(),writes=[];let first=true;
+ const h=setup(async(command,args)=>{
+  if(first){first=false;await gate.promise;}
+  if(command==='set_terminal_preferences'){stored={...args.preferences};writes.push({...stored});}
+  return {...defaultSettings,preferences:{...stored}};
+ });
+ const early=h.appearance.zoomOut();gate.resolve();await h.appearance.ready;assert.equal(await early,true);
+ const el=id=>h.document.querySelector(`#terminal-${id}`);
+ el('font-family').value='monospace';el('font-size').value='24';el('local-shell').value='/bin/sh';el('scrollback').value='0';
+ const save=el('preferences-form').handlers.submit({preventDefault(){}});
+ const zoom=h.appearance.zoomIn();await save;assert.equal(await zoom,true);
+ assert.deepEqual(writes.map(value=>value.font_size),[17,24,25]);
+ assert.deepEqual(writes.at(-1),{font_family:'monospace',font_size:25,local_shell:'/bin/sh',scrollback_rows:0});
+});
+
+test('zoom clamps at native bounds, skips writes at a bound and resets to18',async()=>{
+ let stored={...preferences(),font_size:48};const writes=[];
+ const h=setup(async(command,args)=>{
+  if(command==='set_terminal_preferences'){stored={...args.preferences};writes.push(stored.font_size);}
+  return {...defaultSettings,preferences:{...stored}};
+ });
+ await h.appearance.ready;assert.equal(await h.appearance.zoomIn(),true);assert.deepEqual(writes,[]);
+ stored.font_size=8;assert.equal(await h.appearance.zoomOut(),true);assert.deepEqual(writes,[]);
+ assert.equal(await h.appearance.resetZoom(),true);assert.deepEqual(writes,[18]);
+});
+
+test('failed or mismatched font saves never apply an optimistic size or poison later intents',async()=>{
+ let stored=preferences(),failure='reject';const applied=[];
+ const h=setup(async(command,args)=>{
+  if(command==='set_terminal_preferences'){
+   if(failure==='reject')throw Error('disk unavailable');
+   if(failure==='mismatch')return {...defaultSettings,preferences:{...stored,font_size:35}};
+   stored={...args.preferences};
+  }
+  return {...defaultSettings,preferences:{...stored}};
+ },value=>applied.push({...value}));
+ await h.appearance.ready;
+ assert.equal(await h.appearance.zoomIn(),false);assert.match(h.control('status').textContent,/disk unavailable/);
+ failure='mismatch';assert.equal(await h.appearance.zoomIn(),false);assert.match(h.control('status').textContent,/receipt changed/);
+ assert.deepEqual(applied,[preferences()]);
+ failure=null;assert.equal(await h.appearance.zoomOut(),true);assert.equal(applied.at(-1).font_size,17);
+});
+
+const opaqueSettings=(opacity=.8)=>({...defaultSettings,selected:'dracula',theme,preferences:preferences(),opacity,
+ opacity_status:{backend:'x11',supported:true,applied:true,message:'Native X11 opacity applied.'}});
+test('opacity steps persist through their own IPC without editing theme, font or shell preferences',async()=>{
+ let stored=opaqueSettings();const writes=[];
+ const h=setup(async(command,args)=>{
+  if(command==='set_window_opacity'){writes.push(args);stored={...stored,opacity:args.opacity};}
+  assert(command==='read_appearance'||command==='set_window_opacity');return structuredClone(stored);
+ });
+ await h.appearance.ready;assert.equal(h.document.querySelector('#window-opacity').value,'80');
+ h.document.querySelector('#terminal-local-shell').value='/bin/false';h.document.querySelector('#terminal-font-size').value='40';h.control('theme').value='aether-default';
+ assert.equal(await h.appearance.opacityDecrease(),true);assert.equal(await h.appearance.opacityIncrease(),true);assert.equal(await h.appearance.resetOpacity(),true);
+ assert.deepEqual(writes,[{opacity:.775},{opacity:.8},{opacity:1}]);assert.deepEqual(stored.preferences,preferences());assert.equal(stored.selected,'dracula');
+ assert.equal(h.document.querySelector('#window-opacity-value').textContent,'100%');assert.equal(h.styles.has('opacity'),false);
+});
+test('opacity and font zoom share one serialized native queue and retain independent values',async()=>{
+ let stored=opaqueSettings(),active=0,maxActive=0,first=true;const gate=deferred(),writes=[];
+ const h=setup(async(command,args)=>{
+  active++;maxActive=Math.max(maxActive,active);
+  try{
+   if(command==='set_window_opacity'){
+    if(first){first=false;await gate.promise;}
+    stored={...stored,opacity:args.opacity};writes.push(['opacity',stored.opacity]);
+   }else if(command==='set_terminal_preferences'){stored={...stored,preferences:{...args.preferences}};writes.push(['font',stored.preferences.font_size]);}
+   return structuredClone(stored);
+  }finally{active--;}
+ });
+ await h.appearance.ready;const pending=[h.appearance.opacityDecrease(),h.appearance.zoomIn(),h.appearance.opacityIncrease()];
+ await tick();assert.equal(maxActive,1);gate.resolve();assert.deepEqual(await Promise.all(pending),[true,true,true]);
+ assert.deepEqual(writes,[['opacity',.775],['font',19],['opacity',.8]]);assert.equal(maxActive,1);assert.equal(stored.preferences.local_shell,'/bin/bash');
+});
+test('unsupported native opacity is reported without simulation or writes and malformed receipts do not move controls',async()=>{
+ const native=opaqueSettings();native.opacity_status={backend:'wayland',supported:false,applied:false,message:'This Wayland session does not support opacity.'};
+ const writes=[],reports=[];
+ const h=setup(async(command,args)=>{if(command!=='read_appearance')writes.push([command,args]);return structuredClone(native);},undefined,message=>reports.push(message));
+ await h.appearance.ready;assert.equal(h.document.querySelector('#window-opacity').disabled,true);
+ assert.equal(await h.appearance.opacityDecrease(),false);assert.deepEqual(writes,[]);assert.match(reports.at(-1),/Wayland/);
+ assert.equal(h.styles.has('opacity'),false);
+ let mode='missing';const active=setup(async(command,args)=>{
+  if(command==='read_appearance')return opaqueSettings();
+  if(mode==='missing')return {...opaqueSettings(args.opacity),opacity_status:undefined};
+  if(mode==='refused')return {...opaqueSettings(args.opacity),opacity_status:{supported:true,applied:false,message:'Native surface refused the opacity change.'}};
+  return opaqueSettings(args.opacity);
+ });
+ await active.appearance.ready;assert.equal(await active.appearance.setOpacity(.5),false);assert.equal(active.document.querySelector('#window-opacity').value,'80');
+ mode='refused';assert.equal(await active.appearance.setOpacity(.5),false);assert.equal(active.document.querySelector('#window-opacity').value,'80');assert.match(active.control('status').textContent,/refused/);
+ mode='okay';assert.equal(await active.appearance.setOpacity(.5),true);assert.equal(active.document.querySelector('#window-opacity').value,'50');
+});
+test('reset clears a saved transparency value when the current desktop has no compositor',async()=>{
+ let stored=opaqueSettings(.5);const writes=[];
+ stored.opacity_status={backend:'x11',supported:false,applied:false,message:'X11 needs a compositing manager.'};
+ const h=setup(async(command,args)=>{
+  if(command==='set_window_opacity'){
+   writes.push(args.opacity);stored={...stored,opacity:args.opacity,opacity_status:{...stored.opacity_status,applied:args.opacity===1}};
+  }
+  return structuredClone(stored);
+ });
+ await h.appearance.ready;assert.equal(h.document.querySelector('#window-opacity').disabled,true);
+ assert.equal(await h.appearance.opacityIncrease(),false);assert.deepEqual(writes,[]);
+ assert.equal(await h.appearance.resetOpacity(),true);assert.deepEqual(writes,[1]);
+ assert.equal(h.document.querySelector('#window-opacity-value').textContent,'100%');
+ assert.match(h.document.querySelector('#window-opacity-status').textContent,/compositing manager/);
+});
+test('opacity percentage UI and bounds keep exact native values and skip confirmed no-ops',async()=>{
+ let stored=opaqueSettings(1);const writes=[];
+ const h=setup(async(command,args)=>{if(command==='set_window_opacity'){writes.push(args.opacity);stored={...stored,opacity:args.opacity};}return structuredClone(stored);});
+ await h.appearance.ready;assert.equal(await h.appearance.opacityIncrease(),true);assert.deepEqual(writes,[]);
+ stored.opacity=.05;assert.equal(await h.appearance.opacityDecrease(),true);assert.deepEqual(writes,[]);
+ const control=h.document.querySelector('#window-opacity');control.value='37.5';assert.equal(await control.handlers.change(),true);assert.deepEqual(writes,[.375]);
+ for(const value of [undefined,null,'0.5',0,1.1,NaN,Infinity])assert.equal(await h.appearance.setOpacity(value),false);
+ assert.deepEqual(writes,[.375]);
+});
+test('a failed slider change restores the last native-confirmed percentage without attempting an inverse write',async()=>{
+ const calls=[];const h=setup(async(command,args)=>{
+  calls.push([command,args]);if(command==='set_window_opacity')throw Error('persist failed');return opaqueSettings(.8);
+ });
+ await h.appearance.ready;const control=h.document.querySelector('#window-opacity');control.value='37.5';
+ assert.equal(await control.handlers.change(),false);assert.equal(control.value,'80');assert.equal(h.document.querySelector('#window-opacity-value').textContent,'80%');
+ assert.deepEqual(calls.filter(([name])=>name==='set_window_opacity'),[['set_window_opacity',{opacity:.375}]]);
 });

@@ -114,6 +114,20 @@ def run(args):
         wait(lambda:'FONT_WITNESS' in visible(),'paint witness missing')
         before=driver.execute(METRICS)
         require(before['size']=='18px' and before['cell_height']==24,'default terminal metrics changed')
+        driver.execute("document.querySelector('#ime-input').focus()")
+        def zoom_key(key):
+            if args.backend=='wayland':
+                keysym={'=':'equal','-':'minus'}.get(key,key)
+                subprocess.run(['wtype','-M','ctrl','-k',keysym,'-m','ctrl'],env=env,check=True,timeout=5)
+            else:
+                driver.command('POST','/actions',{'actions':[{'type':'key','id':'terminal-font','actions':[
+                    {'type':'keyDown','value':'\ue009'},{'type':'keyDown','value':key},
+                    {'type':'keyUp','value':key},{'type':'keyUp','value':'\ue009'}]}]})
+        for key,size in [('=','19px'),('-','18px'),('=','19px'),('0','18px')]:
+            zoom_key(key)
+            wait(lambda expected=size:driver.execute(METRICS)['size']==expected,'terminal font shortcut did not update the IME size')
+        require('FONT_WITNESS' in visible(),'zoom changed the active terminal')
+        evidence['checks'].append('keyboard_zoom_in_out_reset_in_current_pty')
         proof=owned/'shell proof'
         shell=owned/'custom shell'
         shell.write_text('#!/bin/sh\nprintf launched\\n >> '+shlex.quote(str(proof))+'\nexec /bin/sh -i\n')

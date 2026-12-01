@@ -1,6 +1,8 @@
 //! Window registry with independent, bounded SSH actors. No registry lock is
 //! held while an actor connects, polls, acknowledges or mutates a remote PTY.
 use super::*;
+pub(crate) mod close_batch;
+mod reload_snapshot;
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
@@ -14,6 +16,11 @@ pub(crate) struct SshTerminal {
     legacy: Option<String>,
     activation: Option<(String, u64)>,
     serial: u64,
+    reload_scope: Option<reload_snapshot::Scope>,
+    reload_sequence: u64,
+    close_batch_scope: Option<close_batch::Grant>,
+    close_batch_committing: bool,
+    close_batch_sequence: u64,
 }
 struct Entry {
     actor: Arc<Mutex<SessionActor>>,
@@ -24,11 +31,13 @@ struct Entry {
     closing: bool,
     error: Option<String>,
     resize: Option<super::observe::ResizeAdmission>,
+    identity_pending: usize,
 }
 #[derive(Clone, Default)]
 struct Summary {
     operation_revision: u64,
     destination: Option<String>,
+    instance: Option<String>,
     catalog_id: Option<String>,
     owner: Option<Attachment>,
     detached: bool,
@@ -43,6 +52,7 @@ impl Summary {
         let session = actor.session.as_ref();
         Self {
             operation_revision: actor.operation_revision,
+            instance: session.and_then(|session| session.instance.clone()),
             destination: session.map(|session| session.endpoint.destination().to_owned()),
             catalog_id: session.and_then(|session| session.saved_id.clone()),
             owner: session.map(|session| session.owner.clone()),
@@ -71,6 +81,8 @@ struct Plan {
     closing: bool,
     had_session: bool,
     annotate: bool,
+    reload_capture: Option<reload_snapshot::Scope>,
+    changes_identity: bool,
 }
 enum Operation {
     Close(Attachment, bool),
@@ -217,6 +229,7 @@ impl SshTerminal {
                 closing: false,
                 error: None,
                 resize: None,
+                identity_pending: 0,
             },
         );
         if self.legacy.is_none() {
@@ -453,10 +466,16 @@ impl SshTerminal {
             }
             Action::RecoverReloadLayout => {
                 let id = self
-                    .views
-                    .iter()
-                    .find(|(_, entry)| entry.summary.reload_metadata)
-                    .map(|(id, _)| id.clone())
+                    .reload_scope
+                    .as_ref()
+                    .map(|scope| scope.active.clone())
+                    .filter(|id| self.views.contains_key(id))
+                    .or_else(|| {
+                        self.views
+                            .iter()
+                            .find(|(_, entry)| entry.summary.reload_metadata)
+                            .map(|(id, _)| id.clone())
+                    })
                     .or_else(|| self.legacy.clone())
                     .ok_or("No SSH reload handoff is available.")?;
                 (
@@ -518,6 +537,30 @@ impl SshTerminal {
         {
             return Err("Only the active SSH writer can replace its document.".into());
         }
+        let reload_capture =
+            if let Operation::Legacy(Action::PrepareReload { owner, view }) = &operation {
+                self.prepare_reload_scope(&id, owner, view)?
+            } else {
+                None
+            };
+        let changes_identity = matches!(
+            &operation,
+            Operation::Close(..)
+                | Operation::Reactivate(_)
+                | Operation::Legacy(
+                    Action::Attach
+                        | Action::Open { .. }
+                        | Action::RestoreSaved { .. }
+                        | Action::PrepareReload { .. }
+                        | Action::ClaimReload { .. }
+                        | Action::Request {
+                            command: Command::Recover { .. }
+                                | Command::RecoverPacked { .. }
+                                | Command::Detach { .. }
+                                | Command::Close { .. }
+                        }
+                )
+        );
         let activation = activate.then(|| self.select_activation(&id));
         let entry = self.views.get_mut(&id).unwrap();
         if matches!(
@@ -539,6 +582,9 @@ impl SshTerminal {
                 self.activation = None;
             }
         }
+        if changes_identity {
+            entry.identity_pending = entry.identity_pending.saturating_add(1);
+        }
         entry.opening = opening;
         entry.closing = closing;
         Ok(Plan {
@@ -553,6 +599,8 @@ impl SshTerminal {
             closing,
             had_session: entry.summary.owner.is_some(),
             annotate,
+            reload_capture,
+            changes_identity,
         })
     }
     fn remove(&mut self, id: &str) {
@@ -582,6 +630,9 @@ impl SshTerminal {
         let Some(entry) = self.views.get_mut(&plan.id) else {
             return (false, None);
         };
+        if plan.changes_identity {
+            entry.identity_pending = entry.identity_pending.saturating_sub(1);
+        }
         // Completion callbacks can reach the window registry out of actor
         // execution order. Control admission flags still belong to this plan,
         // but an older completion must never replace newer owner metadata.
@@ -660,6 +711,7 @@ impl SshTerminal {
             view_id: id.into(),
             active: false,
             catalog_id: None,
+            destination: None,
             response: Some(Box::new(Response::Json(
                 json!({"cleanup_pending":true,"unconfirmed_view_discarded":true}),
             ))),
@@ -870,6 +922,11 @@ async fn execute_plan(
     window: String,
 ) -> Result<Response, String> {
     let operation = std::mem::replace(&mut plan.operation, Operation::Legacy(Action::ListSaved));
+    let window_scope = window.clone();
+    let reload_reply = matches!(
+        &operation,
+        Operation::Legacy(Action::ClaimReload { .. } | Action::RecoverReloadLayout)
+    );
     let (mut response, summary) = super::super::run_bridge(actor, move |actor| {
         if forgotten.load(Ordering::Acquire) {
             if let Some(session) = actor.session.as_mut() {
@@ -890,14 +947,36 @@ async fn execute_plan(
     let id = plan.id.clone();
     let wrapped = plan.wrapped;
     let annotate = plan.annotate;
-    let (active, catalog_id) = super::super::run_bridge(registry, move |registry| {
-        Ok(registry.finish(&plan, summary, error))
-    })
-    .await?;
+    let grouped_reply = response
+        .as_ref()
+        .is_ok_and(reload_snapshot::grouped_response);
+    let response_ok = response.is_ok();
+    let (active, catalog_id, destination, retained_views) =
+        super::super::run_bridge(registry, move |registry| {
+            let (active, catalog) = registry.finish(&plan, summary, error);
+            let destination = registry
+                .views
+                .get(&plan.id)
+                .and_then(|entry| entry.summary.destination.clone());
+            if response_ok {
+                if let Some(scope) = plan.reload_capture {
+                    registry.commit_reload_scope(scope, &plan.id, &window_scope);
+                }
+            }
+            let roster = (reload_reply && grouped_reply)
+                .then(|| registry.retained_reload_views(&plan.id, &window_scope));
+            Ok((active, catalog, destination, roster))
+        })
+        .await?;
     if let Ok(reply) = response.as_mut() {
         if !active {
             restrict_input(reply);
         }
+    }
+    if retained_views.is_some() {
+        response = response.and_then(|reply| {
+            annotate_response_with_roster(reply, &id, catalog_id.as_deref(), retained_views)
+        });
     }
     if wrapped {
         Ok(match response {
@@ -905,6 +984,7 @@ async fn execute_plan(
                 view_id: id,
                 active,
                 catalog_id,
+                destination,
                 response: Some(Box::new(reply)),
                 error: None,
             },
@@ -912,6 +992,7 @@ async fn execute_plan(
                 view_id: id,
                 active,
                 catalog_id,
+                destination,
                 response: None,
                 error: Some(error),
             },
@@ -931,10 +1012,14 @@ async fn execute_plan(
     }
 }
 
-fn annotate_response(
+fn annotate_response(reply: Response, id: &str, catalog: Option<&str>) -> Result<Response, String> {
+    annotate_response_with_roster(reply, id, catalog, None)
+}
+fn annotate_response_with_roster(
     mut reply: Response,
     id: &str,
     catalog: Option<&str>,
+    roster: Option<Value>,
 ) -> Result<Response, String> {
     // Preserve the already validated packed frame verbatim. Adding top-level
     // metadata never materializes the frame as a serde_json::Value tree.
@@ -943,6 +1028,7 @@ fn annotate_response(
         | Response::Snapshot(SnapshotReply::Compatibility(Value::Object(object))) => {
             object.remove("view_id");
             object.remove("catalog_id");
+            object.remove("retained_views");
         }
         _ => {}
     }
@@ -958,6 +1044,12 @@ fn annotate_response(
         prefix.push_str(&format!(
             ",\"catalog_id\":{}",
             serde_json::to_string(catalog).map_err(|error| error.to_string())?
+        ));
+    }
+    if let Some(roster) = roster {
+        prefix.push_str(&format!(
+            ",\"retained_views\":{}",
+            serde_json::to_string(&roster).map_err(|error| error.to_string())?
         ));
     }
     if tail != "}" {

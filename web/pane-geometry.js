@@ -99,3 +99,58 @@ export function removePaneTree(tree, target) {
   };
   return visit(tree);
 }
+
+// Identity moves between fixed leaf rectangles. The selected PTY keeps its ID,
+// so its focus follows it without replacing a shell or changing split shares.
+export function swapPaneWithNext(tree, active) {
+  const rectangles=paneRectangles(tree);
+  if(!rectangles?.has(active))return null;
+  const ordered=[...rectangles.keys()];
+  if(ordered.length<2)return tree;
+  const next=ordered[(ordered.indexOf(active)+1)%ordered.length];
+  return mapPaneTree(tree,value=>value===active?next:value===next?active:value);
+}
+
+export function equalizePaneTree(tree) {
+  if(!paneRectangles(tree))return null;
+  const visit=node=>{
+    if(Object.hasOwn(node,'epoch'))return node;
+    const first=visit(node.first),second=visit(node.second);
+    return node.share===half&&first===node.first&&second===node.second?node:
+      {...node,share:half,first,second};
+  };
+  return visit(tree);
+}
+
+// Select the nearest ancestor with a divider on the requested side. A nested
+// split on the other axis, or with no boundary on that side, is skipped. Once
+// selected, a clamped divider never redirects the gesture to a farther split.
+export function resizePaneTree(tree, active, direction, step = 50) {
+  const horizontal=direction==='left'||direction==='right';
+  if((!horizontal&&direction!=='up'&&direction!=='down')||
+      !Number.isInteger(step)||step<1||step>800||!paneRectangles(tree)?.has(active))return null;
+  const path=[];
+  const find=node=>{
+    if(Object.hasOwn(node,'epoch'))return node.epoch===active;
+    for(const branch of ['first','second']){
+      path.push({node,branch});
+      if(find(node[branch]))return true;
+      path.pop();
+    }
+    return false;
+  };
+  find(tree);
+  const positive=direction==='right'||direction==='down';
+  for(let index=path.length-1;index>=0;index--){
+    const {node,branch}=path[index];
+    if(node.arrangement!==(horizontal?'columns':'rows')||branch!==(positive?'first':'second'))continue;
+    const share=Math.max(100,Math.min(900,node.share+(positive?step:-step)));
+    if(share===node.share)return tree;
+    let result={...node,share};
+    for(let parent=index-1;parent>=0;parent--){
+      const entry=path[parent];result={...entry.node,[entry.branch]:result};
+    }
+    return result;
+  }
+  return tree;
+}
