@@ -8,9 +8,9 @@ tauri-build = { version = "2", features = [] }
 eva-handoff-recovery = []
 
 [dependencies]
-jterm_core = { git = "https://github.com/beamiter/jterm_core", rev = "1637f7761970fce2f066150853e44db6ee2a6629" }
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "1637f7761970fce2f066150853e44db6ee2a6629" }
-jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "1637f7761970fce2f066150853e44db6ee2a6629" }
+jterm_core = { git = "https://github.com/beamiter/jterm_core", rev = "b7154e35ee5b35ee79d29e214ce9cc7e7d67617a" }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "b7154e35ee5b35ee79d29e214ce9cc7e7d67617a" }
+jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "b7154e35ee5b35ee79d29e214ce9cc7e7d67617a" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
