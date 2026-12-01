@@ -1,3 +1,4 @@
+import {imeCaretGeometry} from './ime-geometry.js';
 import {installTerminalCloseReview} from './terminal-close-review.js';
 import {mixedPaneKeys,mixedTree,passiveMixedFrames} from './mixed-pane-layout.js';
 import {readMixedWorkspaceLayout,saveMixedWorkspaceLayout} from './mixed-workspace-layout.js';
@@ -257,8 +258,39 @@ afterEnd:callback=>{
   if(typeof requestAnimationFrame==='function')requestAnimationFrame(flush);else flush();
 },preedit:text=>{
   terminalPreedit.textContent=text;terminalPreedit.hidden=text==='';
+  if(ime.isComposing())refreshImeGeometry();else retireImeGeometry();
   void Promise.resolve().then(refreshTerminalControls);
 },onCompose:terminalKeys.clearText,typed:terminalKeys.text,commit:sendTerminalText});
+// Linux asks for a fresh, owner-bound read on its UI loop; there is no
+// frontend command accepting arbitrary native cursor coordinates.
+let imeGeometryRequest=0,imeGeometryPending=false,imeGeometryActiveOwner=null,imeGeometryFlight=false,imeGeometryAgain=false;
+globalThis.__aetherTerminalImeGeometry=()=>imeCaretGeometry({document,element:imeInput,
+  owner:inputOwner(),layout:visibleLiveFrame()?.layout,composing:ime.isComposing()&&ime.compositionOwner()===inputOwner(),request:imeGeometryRequest});
+function refreshImeGeometry(){
+  if(!invoke || !ime.isComposing() || ime.compositionOwner()!==inputOwner() || document.hidden || document.activeElement!==imeInput || !inputOwner())return;
+  if(imeGeometryFlight){imeGeometryAgain=true;return;}
+  if(imeGeometryPending)return;
+  imeGeometryPending=true;
+  const flush=()=>{imeGeometryPending=false;const attachment=inputOwner();
+    if(!attachment || !ime.isComposing() || ime.compositionOwner()!==attachment || document.hidden || document.activeElement!==imeInput)return;
+    if(imeGeometryRequest===0xffffffff)return;
+    if(imeGeometryFlight){imeGeometryAgain=true;return;}
+    imeGeometryActiveOwner=attachment;imeGeometryFlight=true;
+    void invoke('refresh_terminal_ime_geometry',{owner:attachment,request:++imeGeometryRequest,retire:false}).catch(()=>{}).finally(()=>{
+      imeGeometryFlight=false;if(imeGeometryAgain){imeGeometryAgain=false;refreshImeGeometry();}
+    });
+  };
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(flush);else flush();
+}
+function retireImeGeometry(){
+  const attachment=imeGeometryActiveOwner;imeGeometryActiveOwner=null;
+  if(!invoke||!attachment||imeGeometryRequest===0xffffffff)return;
+  // Revoke work already queued for this field without touching its value,
+  // selection, native composition or the next focused editable's IM state.
+  void invoke('refresh_terminal_ime_geometry',{owner:attachment,request:++imeGeometryRequest,retire:true}).catch(()=>{});
+}
+globalThis.addEventListener?.('resize',refreshImeGeometry);
+document.addEventListener?.('scroll',refreshImeGeometry,true);
 // WebKit can emit compositionend with the uncommitted preedit while the
 // browser moves focus, before the text element receives its blur event.
 document.addEventListener?.('pointerdown',event=>{
@@ -2337,6 +2369,7 @@ function describeCursor(frame=visibleLiveFrame()){
   for(const layer of [imeInput,terminalPreedit]){
     layer.style.left=left;layer.style.top=top;
   }
+  refreshImeGeometry();
   rememberLocalGeometry(state);
   const size=`${frame.cols} × ${frame.rows.length}`;
   if(terminalSize.textContent!==size)terminalSize.textContent=size;

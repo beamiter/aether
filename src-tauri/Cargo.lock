@@ -3676,6 +3676,7 @@ dependencies = [
  "gdkwayland-sys",
  "gdkx11",
  "gtk",
+ "javascriptcore-rs",
  "jterm_core",
  "jterm_engine",
  "jterm_remote_client",

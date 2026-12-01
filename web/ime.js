@@ -51,6 +51,6 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    const epoch=getEpoch();if(epoch!==null&&text)typed(text,epoch);
  });
  element.addEventListener('blur',reset);
- return {reset,isComposing:()=>active,isSettled:()=>!active&&pending===null};
+ return {reset,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
 }
 

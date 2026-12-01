@@ -22,6 +22,7 @@ mod local_block_search;
 mod local_sessions;
 mod local_workflows;
 mod native_keyboard;
+mod native_ime;
 mod notebook_panel;
 mod output_review;
 mod pane_git;
@@ -888,6 +889,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             command_history::CommandHistory::default(),
         )))
         .manage(Arc::new(Mutex::new(native_keyboard::Samples::default())))
+        .manage(Arc::new(Mutex::new(native_ime::Requests::default())))
         .manage(Arc::new(Mutex::new(
             local_workflows::LocalWorkflows::default(),
         )))
@@ -913,6 +915,9 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             webview
                 .state::<agent_workspace::Workspace>()
                 .reset_attention_subscriber();
+            if let Ok(mut requests) = webview.state::<Arc<Mutex<native_ime::Requests>>>().lock() {
+                requests.clear();
+            }
             let sessions = webview.state::<Arc<Mutex<LocalSessions>>>();
             let Ok(mut sessions) = sessions.lock() else {
                 return;
@@ -996,6 +1001,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             key_event_shell,
             mouse_shell,
             focus_shell,
+            native_ime::refresh_terminal_ime_geometry,
             submit_local_chat,
             local_workflows::local_workflow_library,
             local_workflows::insert_local_workflow,
@@ -1081,9 +1087,14 @@ fn main() {
                 .state::<Arc<Mutex<native_keyboard::Samples>>>()
                 .inner()
                 .clone();
+            let ime_requests = app
+                .state::<Arc<Mutex<native_ime::Requests>>>()
+                .inner()
+                .clone();
             window.with_webview(move |platform| {
                 use webkit2gtk::{InputMethodContextExt, WebViewExt};
                 native_keyboard::install(&platform.inner(), keyboard);
+                native_ime::install(&platform.inner(), ime_requests);
                 if let Some(context) = platform.inner().input_method_context() {
                     // Wry disables preedit for generic popup positioning.
                     // Terminal composition needs native start/update events to

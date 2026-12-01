@@ -2072,6 +2072,15 @@ impl LiveBridge {
     fn write(&mut self, epoch: u32, text: &[u8]) -> Result<usize, String> {
         self.write_owned_raw(self.attachment(epoch)?, text.to_vec())
     }
+    /// Check a DOM measurement against the active terminal geometry only.
+    pub fn validate_input_layout(&mut self, epoch: u32, layout: u64) -> Result<(), String> {
+        self.check(epoch)?;
+        if self.session.as_mut().unwrap().terminal().frame()?.stamp().layout != layout {
+            return Err("IME measurement is for an earlier terminal layout".into());
+        }
+        Ok(())
+    }
+
     pub fn set_window_pixels(
         &mut self,
         epoch: u32,

@@ -141,3 +141,7 @@ test('already consumed keys preserve composition duplicate and stale-input guard
   h.event('keydown',{key:'a'});h.event('input',{inputType:'insertText',data:'a'});assert.deepEqual(h.sent.at(-1),[stale?2:1,'a']);
  }
 });
+
+test('read-only composition owner remains the captured attachment until reset/end',()=>{
+ const h=setup();h.event('compositionstart');assert.equal(h.ime.compositionOwner(),1);h.setEpoch(2);assert.equal(h.ime.compositionOwner(),1);h.ime.reset();assert.equal(h.ime.compositionOwner(),null);
+});
