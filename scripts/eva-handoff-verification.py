@@ -8,7 +8,7 @@ import signal
 import tempfile
 
 
-def prepare(root, env, launch, binary, fixtures, cleanup, spawn):
+def prepare(root, env, launch, workspace_host, fixtures, cleanup, spawn):
     runtime = Path('/run/user') / str(os.getuid())
     bus = runtime / 'bus'
     if not bus.is_socket():
@@ -16,7 +16,7 @@ def prepare(root, env, launch, binary, fixtures, cleanup, spawn):
     state = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix='aether-eva-task-')))
     env['JTERM_WORKSPACE_STATE_DIR'] = str(state)
     repository, baseline = fixtures['prepare_native_task'](root, env, launch)
-    host = spawn('native-task-host', binary, '--jterm-session-host', environment={
+    host = spawn('native-task-host', workspace_host, '--jterm-session-host', environment={
         **env, 'XDG_RUNTIME_DIR': str(runtime), 'DBUS_SESSION_BUS_ADDRESS': f'unix:path={bus}',
     })
     socket = state / 'run' / 'host.sock'
@@ -56,7 +56,7 @@ def prepare(root, env, launch, binary, fixtures, cleanup, spawn):
     return repository, baseline, command, recipe
 
 
-def exercise(driver, wait_for, root, profile, saved_record, fixture):
+def exercise(driver, wait_for, root, profile, saved_record, fixture, restart_gui=None):
     repository, baseline, command, recipe = fixture
     starts = root / 'native-provider-starts'
     verification_count = root / 'native-verification-count'
@@ -92,6 +92,27 @@ def exercise(driver, wait_for, root, profile, saved_record, fixture):
     assert before['saved_draft'] and not before['live'] and not before['preparing']
     assert not starts.exists() and not verification_count.exists()
     assert read_operation()['receipt'] is None
+
+    restarted = {}
+    if restart_gui is not None:
+        restarted = restart_gui()
+        wait_for(lambda: driver.execute("return !document.querySelector('#workspace-native').hidden"),
+                 'The reopened native window did not expose saved tasks')
+        for panel in ('#agent-workspace', '#workspace-native'):
+            if not driver.execute('return document.querySelector(arguments[0]).open;', [panel]):
+                driver.click(panel + ' > summary')
+        driver.click('#native-refresh')
+        wait_for(lambda: enabled('#native-open'), 'The reopened GUI did not discover the saved draft')
+        assert driver.execute("return document.querySelector('#native-select').value") == task
+        driver.click('#native-open')
+        wait_for(lambda: text('#native-status').startswith('Task draft saved'),
+                 'The new GUI did not open the exact saved draft')
+        reopened = snapshot()
+        assert reopened['id'] == before['id'] and reopened['incarnation'] == before['incarnation']
+        assert reopened['task']['eva_handoff'] == origin and reopened['saved_draft']
+        assert not reopened['ownership_locked'] and not starts.exists()
+        assert read_operation()['receipt'] is None
+        restarted['saved_draft_reopened_by_new_gui'] = True
 
     driver.click('#workspace-queue > summary')
     wait_for(lambda: enabled('#queue-save'), 'The queue did not open for the bound draft')
@@ -142,7 +163,7 @@ def exercise(driver, wait_for, root, profile, saved_record, fixture):
     assert check['cwd'] == str(worktree) and check['shell'] == '/bin/sh' and check['command'] == recipe
     assert check['unchanged_after_run'] and (repository / 'tracked.txt').read_text() == 'original native fixture baseline\n'
     assert len(catalog()) == 1 and len(starts.read_text().splitlines()) == 1
-    return {'native_task_draft_bound': True, 'explicit_launch_verified': True,
+    return {**restarted, 'native_task_draft_bound': True, 'explicit_launch_verified': True,
             'explicit_verification_and_acceptance': True, 'original_operation_verified': True,
             'task_started': True, 'operation_id': operation, 'task_id': bound['created'],
             'task_incarnation': after['incarnation'], 'verification_run_id': verification['run_id'],

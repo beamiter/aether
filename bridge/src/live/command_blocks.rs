@@ -590,6 +590,31 @@ impl LiveBridge {
             restored,
         })
     }
+
+    /// Captured output of the currently observed failure, excluding restored records.
+    pub fn failed_command_output(&self, epoch: u32, sequence: u64) -> Result<&str, String> {
+        let activity = self.command_activity(epoch)?;
+        if activity.running
+            || activity.alternate_screen
+            || activity.newest_completed.map(Counter::get) != Some(sequence)
+            || !activity.newest_exit.is_some_and(|exit| exit != 0)
+        {
+            return Err("The failed command changed. Choose a new source.".into());
+        }
+        let record = self
+            .session
+            .as_ref()
+            .and_then(|session| session.terminal().completed_command_blocks())
+            .and_then(|records| records.back())
+            .filter(|record| record.sequence == sequence);
+        record
+            .and_then(|record| record.output.as_ref().ok())
+            .filter(|output| !output.trim().is_empty())
+            .map(String::as_str)
+            .ok_or_else(|| {
+                "The failed command has no available text. Select terminal output to review.".into()
+            })
+    }
 }
 
 #[cfg(test)]

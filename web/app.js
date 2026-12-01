@@ -2297,7 +2297,7 @@ const evaSelection=()=>{
     frame.screen==='primary' ? {owner:attachment,...range} : null;
 };
 const eva=installEvaWorkCard(document,{
-  invoke,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
+  invoke,Channel,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
   readSendMode:()=>readPreference('aether.eva-send-mode'),
   writeSendMode:mode=>writePreference('aether.eva-send-mode',mode),
   fallbackFocus:()=>(input.disabled?canvas:imeInput).focus(),

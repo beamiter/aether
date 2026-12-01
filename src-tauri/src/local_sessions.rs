@@ -257,6 +257,24 @@ impl LocalSessions {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn companion_failed_output(
+        &self,
+        pane: &str,
+        sequence: u64,
+    ) -> Result<&str, String> {
+        let id = self
+            .registry
+            .reader
+            .as_ref()
+            .filter(|id| id.as_str() == pane);
+        let pty = id
+            .and_then(|id| self.registry.sessions.get(id))
+            .filter(|pty| pty.bridge.has_acknowledged_frame())
+            .ok_or("Use a failed command from the current local terminal.")?;
+        pty.bridge.failed_command_output(pty.target.epoch, sequence)
+    }
+
     pub(crate) fn open(
         &mut self,
         integrated: bool,

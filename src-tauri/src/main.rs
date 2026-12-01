@@ -733,6 +733,8 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
                 return;
             }
+            #[cfg(target_os = "linux")]
+            companion::reset_work_card_subscriber();
             #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
             webview
                 .state::<agent_workspace::Workspace>()
@@ -755,6 +757,8 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "linux")]
             companion::work_card::eva_work_card,
+            #[cfg(target_os = "linux")]
+            companion::work_card::eva_work_card_watch,
             #[cfg(target_os = "linux")]
             agent_workspace::eva_projects::eva_workspace_projects,
             #[cfg(target_os = "linux")]

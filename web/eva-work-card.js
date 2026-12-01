@@ -3,13 +3,23 @@ import {viewportDimensions} from './viewport.js';
 const utf8 = new TextEncoder();
 const MIN_TERMINAL_COLS = 80;
 
+function editScopeOf(view) {
+  if (!view?.connected || !Number.isSafeInteger(view.scope_revision) || !view.conversation_id) return null;
+  return {scope_revision: view.scope_revision, conversation_id: view.conversation_id};
+}
+
+function sameEditScope(scope, view) {
+  const current = editScopeOf(view);
+  return !!current && current.scope_revision === scope.scope_revision && current.conversation_id === scope.conversation_id;
+}
+
 export function shouldSendEva(event, sendMode = 'enter') {
   return event.key === 'Enter' && !event.shiftKey && !event.altKey && !!event.ctrlKey === (sendMode === 'ctrl_enter') &&
     !event.metaKey && !event.isComposing && event.keyCode !== 229 && !event.repeat;
 }
 
 export function installEvaWorkCard(document, {
-  invoke, getSelection, openTaskDraft, openTaskAttention, fallbackFocus, onAvailability,
+  invoke, Channel, getSelection, openTaskDraft, openTaskAttention, fallbackFocus, onAvailability,
   readSendMode = () => null, writeSendMode = () => {},
 }) {
   const byId = id => document.getElementById(id);
@@ -31,10 +41,12 @@ export function installEvaWorkCard(document, {
   const signatures = new Map();
   const replyRows = new Map();
   let coveredScroll = null;
-  let view = null, timer = null, busy = false, active = false, opener = null, composing = false;
+  let view = null, busy = false, active = false, opener = null, composing = false;
   let key = null, editId = null, openGeneration = 0;
+  let draftEditScope = null;
   let inFlight = null, localError = '', projectBusy = false;
   let queuedActions = 0, controlQueue = Promise.resolve();
+  let refreshRequested = false, refreshing = false, presentationQueued = false;
   let memorySourcesChanged = false;
   let taskAttention = [], attentionRequest = null, attentionOpening = false;
   let attentionLoadedScope = null, attentionChanged = false;
@@ -117,18 +129,31 @@ export function installEvaWorkCard(document, {
   function saveDraft() {
     if (!key) return;
     if (input.value) {
-      drafts.set(key, input.value);
+      drafts.set(key, {text: input.value, editScope: draftEditScope});
       if (drafts.size > 24) drafts.delete(drafts.keys().next().value);
     } else {
       drafts.delete(key);
     }
   }
 
+  function canEditAndResend() {
+    return active && !!editScopeOf(view) && !busy && !projectBusy && !composing && input.value === '' &&
+      !view.selection && !view.selection_pending && !view.conversation_reset_pending && !view.lines.some(line => line.pending);
+  }
+
   function updateControls() {
     const pending = view?.lines.some(line => line.pending);
-    control('eva-send', !view?.connected || busy || projectBusy || pending || view?.memory_sources_pending || !input.value.trim());
+    const resetting = view?.conversation_reset_pending;
+    control('eva-message', resetting);
+    control('eva-send', !view?.connected || busy || projectBusy || pending || resetting || view?.selection_pending ||
+      view?.memory_sources_pending || !input.value.trim());
     control('eva-cancel', !view?.connected || busy || !pending);
+    control('eva-new', busy || !view?.conversation_reset_available);
+    control('eva-context-clear', busy || !view?.conversation_reset_available);
+    control('eva-transfer-export', busy || resetting || !view?.transfer_available);
+    control('eva-transfer-revoke', busy || resetting || !view?.transfer_code);
     control('eva-review-selection', !view?.connected || busy || view.selection_pending || !getSelection());
+    control('eva-review-failed-command', !view?.connected || busy || view.selection_pending);
     control('eva-watch', !view?.watching_available || busy);
     const suggestions = view?.proactivity;
     const canChangeSuggestions = !!suggestions && !['desktop_unusable', 'stale_context'].includes(suggestions.status);
@@ -138,12 +163,14 @@ export function installEvaWorkCard(document, {
     control('eva-project-list', !view?.can_choose_project || projectBusy);
     control('eva-project-bind', !view?.can_choose_project || projectBusy || !byId('eva-project-choices').value);
     control('eva-project-clear', !view?.can_choose_project || projectBusy);
-    control('eva-transfer-import', !view?.transfer_available || busy || !byId('eva-transfer-input').value.trim());
+    control('eva-transfer-import', !view?.transfer_available || busy || resetting || !byId('eva-transfer-input').value.trim());
     control('eva-provider-credential', !view?.provider || busy || view.provider.checking);
     control('eva-provider-test', !view?.provider?.connection_test_label || busy || view.provider.checking);
     control('eva-memory-use', !view?.connected || busy || view.memory_sources_pending || !chosenMemorySources().length);
     control('eva-memory-stop', !view?.connected || busy || view.memory_sources_pending);
     label('eva-send', view?.selection ? 'Send and analyze' : 'Send to Eva');
+    const editReady = canEditAndResend();
+    for (const row of replyRows.values()) row.edit.disabled = !editReady;
   }
 
   function patchList(id, records, renderItem, after) {
@@ -162,6 +189,21 @@ export function installEvaWorkCard(document, {
 
   function copyReplyText(text) {
     void invoke('copy_terminal_text', {text}).catch(error => label('eva-status', String(error)));
+  }
+
+  async function editAndResend(id) {
+    if (!canEditAndResend()) return;
+    const generation = openGeneration;
+    const scope = editScopeOf(view);
+    if (!await act({operation: 'edit_and_resend', id, scope}) || generation !== openGeneration ||
+        !canEditAndResend() || !sameEditScope(scope, view)) return;
+    const line = view.lines.find(line => line.id === id && line.editable_failure);
+    if (!line) return;
+    draftEditScope = scope;
+    input.value = line.user;
+    saveDraft();
+    updateControls();
+    input.focus({preventScroll: true});
   }
 
   function replyPart(part) {
@@ -201,7 +243,8 @@ export function installEvaWorkCard(document, {
         article.dataset.turn = line.id;
         row = {article, status: node('strong'), reply: node('div'), text: null};
         row.copy = button('Copy reply', () => copyReplyText(row.text));
-        article.append(node('strong', 'You'), node('p', line.user), row.status, row.reply, row.copy);
+        row.edit = button('Edit and resend', () => void editAndResend(line.id));
+        article.append(node('strong', 'You'), node('p', line.user), row.status, row.reply, row.copy, row.edit);
         replyRows.set(line.id, row);
         replies.append(article);
       }
@@ -211,6 +254,7 @@ export function installEvaWorkCard(document, {
         row.reply.replaceChildren(...line.reply_parts.map(replyPart));
       }
       row.reply.hidden = row.copy.hidden = !line.reply;
+      row.edit.hidden = !line.editable_failure;
     }
     if (atEnd || !lines.length) scrollLatest();
     else {
@@ -378,24 +422,40 @@ export function installEvaWorkCard(document, {
       const carryCurrentDraft = previous?.pane === view.pane && !previous.conversation_id;
       saveDraft();
       if (!carryCurrentDraft) {
-        input.value = drafts.get(newKey) ?? input.value;
-        if (key && !drafts.has(newKey)) input.value = '';
+        const saved = drafts.get(newKey);
+        input.value = saved?.text ?? (key ? '' : input.value);
+        draftEditScope = saved?.editScope ?? null;
         clearMemoryEditor();
       }
       key = newKey;
     }
+    if (draftEditScope && !sameEditScope(draftEditScope, view)) {
+      input.value = '';
+      draftEditScope = null;
+    }
     label('eva-status', localError || view.status);
     label('eva-sources', [
       view.project_title ? `Project · ${view.project_title}` : '',
-      view.history_sources ? `${view.history_sources} earlier exchanges used in the latest answer` : '',
+      view.history_sources && !view.history_turns?.length ? `${view.history_sources} earlier exchanges used for this reply` : '',
       view.selection_pending ? 'Preparing the exact selection for review…' : '',
       view.selection_granted ? 'Selected text may be reused in this conversation' : '',
       !view.memory_paused && view.memory_sources.length ? `Memory · ${view.memory_sources.map(kind => memorySourceLabels[kind]).join(', ')}` : '',
     ].filter(Boolean).join(' · '));
+    const sourceTurns = view.history_turns ?? [];
+    show('eva-history-sources', sourceTurns.length > 0);
+    if (!sourceTurns.length) byId('eva-history-sources').open = false;
+    patchList('eva-history-source-items', sourceTurns, source => {
+      const exchange = node('article');
+      exchange.append(node('strong', 'You'), node('pre', source.user),
+        node('strong', 'Eva'), node('pre', source.assistant));
+      return exchange;
+    });
     show('eva-project-clear', !!view.project_title);
+    show('eva-review-failed-command', view.failed_command_available);
     const selection = view.selection;
     show('eva-selection', !!selection);
     show('eva-selection-grant', view.conversation_controls);
+    label('eva-selection-title', selection?.source ?? 'Selected terminal text');
     label('eva-selection-size', selection ? `${selection.bytes} UTF-8 bytes from the active local terminal` : '');
     if (byId('eva-selection-text').textContent !== (selection?.text ?? '')) {
       root.querySelector('input[value="once"]').checked = true;
@@ -432,9 +492,8 @@ export function installEvaWorkCard(document, {
     patchList('eva-memory-items', view.memory_entries, entry => {
       const article = node('article');
       const details = node('details');
-      details.append(node('summary', 'Source and validity'), node('p', `Source ${entry.source}`));
-      if (entry.created_at) details.append(node('p', `Recorded ${new Date(entry.created_at).toLocaleString()}`));
-      if (entry.expires_at) details.append(node('p', `Expires ${new Date(entry.expires_at).toLocaleString()}`));
+      details.append(node('summary', 'Source and validity'));
+      for (const line of entry.details) details.append(node('p', line));
       article.append(node('strong', entry.key), node('pre', entry.value), details,
         button('Correct', () => {
           editId = entry.id;
@@ -461,6 +520,7 @@ export function installEvaWorkCard(document, {
       if (provider.connection_test_label) label('eva-provider-test', provider.connection_test_label);
     }
     updateControls();
+    schedulePresentation();
   }
 
   async function call(action) {
@@ -496,7 +556,10 @@ export function installEvaWorkCard(document, {
     const receipt = controlQueue.then(async () => {
       if (inFlight) await inFlight.catch(() => {});
       return generation === openGeneration && call(action);
-    }).finally(() => { queuedActions--; });
+    }).finally(() => {
+      queuedActions--;
+      void flushSnapshots();
+    });
     controlQueue = receipt.catch(() => {});
     return receipt;
   }
@@ -545,24 +608,66 @@ export function installEvaWorkCard(document, {
     }
   }
 
-  async function refresh() {
-    if (!active) return;
+  async function flushSnapshots() {
+    if (refreshing || inFlight || queuedActions) return;
+    refreshing = true;
+    try {
+      while (refreshRequested && !inFlight && !queuedActions) {
+        refreshRequested = false;
+        await call({operation: 'snapshot'});
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  function refresh() {
+    refreshRequested = true;
+    return flushSnapshots();
+  }
+
+  function schedulePresentation() {
+    if (!active || document.hidden || presentationQueued) return;
+    const runFrame = document.defaultView?.requestAnimationFrame?.bind(document.defaultView);
+    if (!runFrame) return;
+    presentationQueued = true;
     const generation = openGeneration;
-    if (!queuedActions) await call({operation: 'snapshot'});
-    if (!active || generation !== openGeneration) return;
-    const bottom = replies.scrollHeight - replies.scrollTop - replies.clientHeight < 28;
-    const line = bottom && view?.lines.at(-1);
-    if (!queuedActions && line?.reply && !acknowledged.has(line.id) && !document.hidden) {
-      if (await call({operation: 'displayed', id: line.id})) {
-        acknowledged.add(line.id);
+    runFrame(() => runFrame(() => {
+      presentationQueued = false;
+      if (!active || document.hidden) return;
+      if (generation !== openGeneration) {
+        schedulePresentation();
+        return;
+      }
+      const bottom = replies.scrollHeight - replies.scrollTop - replies.clientHeight < 28;
+      const line = bottom && view?.lines.at(-1);
+      const notice = byId('eva-attention').open && view?.notice;
+      if (line?.reply) notePresented('displayed', line.id);
+      if (notice) notePresented('notice_displayed', notice.id);
+    }));
+  }
+
+  function notePresented(operation, id) {
+    if (acknowledged.has(id)) return;
+    acknowledged.add(id);
+    if (acknowledged.size > 24) acknowledged.delete(acknowledged.values().next().value);
+    void act({operation, id}).then(accepted => {
+      if (!accepted) acknowledged.delete(id);
+    });
+  }
+
+  async function start() {
+    if (!invoke) return;
+    if (typeof Channel === 'function') {
+      const stream = new Channel();
+      stream.onmessage = () => void refresh();
+      try {
+        await invoke('eva_work_card_watch', {stream});
+      } catch {
+        // A build without the native card still resolves its availability.
       }
     }
-    const notice = view?.notice;
-    if (!queuedActions && notice && byId('eva-attention').open && !acknowledged.has(notice.id) && !document.hidden) {
-      if (await call({operation: 'notice_displayed', id: notice.id})) acknowledged.add(notice.id);
-    }
-    if (acknowledged.size > 24) acknowledged.delete(acknowledged.values().next().value);
-    if (active && generation === openGeneration) timer = setTimeout(refresh, 250);
+    await refresh();
   }
 
   async function open({focusAttention = false, explain = false} = {}) {
@@ -594,16 +699,16 @@ export function installEvaWorkCard(document, {
     active = false;
     openGeneration++;
     saveDraft();
-    clearTimeout(timer);
     main.classList.remove('eva-open', 'eva-docked');
     root.hidden = true;
     setTerminalCovered(false, restoreFocus);
     toggle.setAttribute('aria-expanded', 'false');
-    for (const id of ['eva-replies', 'eva-attention-items', 'eva-memory-items']) {
+    for (const id of ['eva-replies', 'eva-attention-items', 'eva-memory-items', 'eva-history-source-items']) {
       const target = byId(id);
       signatures.delete(id);
       target.replaceChildren();
     }
+    byId('eva-history-sources').open = false;
     replyRows.clear();
     for (const id of ['eva-selection-text', 'eva-history-text', 'eva-memory-review-text', 'eva-transfer-code']) label(id, '');
     byId('eva-transfer-input').value = '';
@@ -633,8 +738,11 @@ export function installEvaWorkCard(document, {
     const share = view?.selection ? root.querySelector('input[name="eva-share"]:checked').value : null;
     const role = !byId('eva-model-role-control').hidden ? byId('eva-model-role').value : 'work';
     const generation = openGeneration;
-    if (await act({operation: 'send', text, share, role}) && openGeneration === generation && input.value === text) {
+    const action = {operation: 'send', text, share, role};
+    if (draftEditScope) action.edit_scope = draftEditScope;
+    if (await act(action) && openGeneration === generation && input.value === text) {
       input.value = '';
+      draftEditScope = null;
       byId('eva-model-role').value = 'work';
       saveDraft();
       updateControls();
@@ -655,7 +763,20 @@ export function installEvaWorkCard(document, {
   }
   byId('eva-close').addEventListener('click', () => close());
   byId('eva-latest').addEventListener('click', scrollLatest);
+  replies.addEventListener('scroll', schedulePresentation, {passive: true});
+  byId('eva-attention').addEventListener('toggle', schedulePresentation);
+  document.addEventListener('visibilitychange', schedulePresentation);
+  document.defaultView?.addEventListener('focus', () => {
+    if (active) void refresh();
+  });
+  for (const event of ['pointerup', 'keyup']) terminal.addEventListener(event, updateControls);
   byId('eva-review-selection').addEventListener('click', () => void reviewSelection());
+  byId('eva-review-failed-command').addEventListener('click', async () => {
+    if (await act({operation: 'review_failed_command'}) && !input.value) {
+      input.value = 'Explain why this command failed.';
+      updateControls();
+    }
+  });
   root.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing) return;
     event.preventDefault();
@@ -671,10 +792,13 @@ export function installEvaWorkCard(document, {
       detail.querySelector('summary')?.focus({preventScroll: true});
     } else close();
   });
-  input.addEventListener('input', updateControls);
-  input.addEventListener('compositionstart', () => { composing = true; });
-  input.addEventListener('compositionend', () => { composing = false; });
-  input.addEventListener('blur', () => { composing = false; });
+  input.addEventListener('input', () => {
+    if (input.value === '') draftEditScope = null;
+    updateControls();
+  });
+  input.addEventListener('compositionstart', () => { composing = true; updateControls(); });
+  input.addEventListener('compositionend', () => { composing = false; updateControls(); });
+  input.addEventListener('blur', () => { composing = false; updateControls(); });
   const sendMode = byId('eva-send-mode');
   sendMode.value = readSendMode() === 'ctrl_enter' ? 'ctrl_enter' : 'enter';
   function setSendShortcut() {
@@ -764,7 +888,7 @@ export function installEvaWorkCard(document, {
   return {
     available: () => !!view?.available,
     isOpen: () => active,
-    start: () => void call({operation: 'snapshot'}),
+    start: () => void start(),
     open,
     close,
     act,

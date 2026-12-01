@@ -7,9 +7,9 @@ use crate::{
 use companion_host::{
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueStatus},
-    AgentHandoff, ContextRef, ConversationAction, MemoryChange, MemoryEntry, MemoryReview,
-    MemoryScope, ProactivityAction, ProactivityView, Reply, Request, SelectionEvidence, SharedHost,
-    TaskStatus,
+    AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
+    MemoryManagementEntry, MemoryReview, MemoryScope, ProactivityAction, ProactivityView, Reply, Request,
+    SelectionEvidence, SharedHost, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,7 +20,11 @@ use std::{
 use tauri::{Manager, WebviewWindow};
 use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
 
+#[path = "work_card_conversation.rs"]
+mod conversation;
+
 const MAX_LINES: usize = 8;
+const MAX_SELECTION_BYTES: usize = 4096;
 const SELECTION_WINDOW: Duration = Duration::from_secs(60);
 const MEMORY_SOURCE_WINDOW: Duration = Duration::from_secs(30 * 60);
 const MEMORY_REVIEW_WAIT: Duration = Duration::from_secs(5);
@@ -60,11 +64,18 @@ pub enum Action {
     ReviewSelection {
         selection: Selection,
     },
+    ReviewFailedCommand {},
     DiscardSelection {},
+    EditAndResend {
+        id: String,
+        scope: EditScope,
+    },
     Send {
         text: String,
         share: Option<Share>,
         role: Option<ModelRole>,
+        #[serde(default)]
+        edit_scope: Option<EditScope>,
     },
     Cancel {},
     Displayed {
@@ -152,8 +163,20 @@ pub enum Share {
     Conversation,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditScope {
+    scope_revision: u64,
+    conversation_id: String,
+}
+
+enum SelectionOrigin {
+    Terminal(Selection),
+    FailedCommand { sequence: u64 },
+}
+
 struct SelectionReview {
-    request: Selection,
+    origin: SelectionOrigin,
     started: Instant,
     source: String,
     text: String,
@@ -168,6 +191,7 @@ struct Line {
     reply_parts: Vec<DisplayPart>,
     status: &'static str,
     pending: bool,
+    editable_failure: bool,
     #[serde(skip)]
     displayed: bool,
 }
@@ -189,6 +213,7 @@ struct Item {
 struct SelectionView {
     text: String,
     bytes: usize,
+    source: &'static str,
 }
 
 #[derive(Serialize)]
@@ -203,9 +228,7 @@ struct MemoryView {
     id: i64,
     key: String,
     value: String,
-    source: String,
-    created_at: u64,
-    expires_at: Option<u64>,
+    details: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -229,11 +252,15 @@ pub struct View {
     lines: Vec<Line>,
     selection: Option<SelectionView>,
     selection_pending: bool,
+    failed_command_available: bool,
     conversation_controls: bool,
+    conversation_reset_available: bool,
+    conversation_reset_pending: bool,
     conversation_id: Option<String>,
     history_paused: bool,
     selection_granted: bool,
     history_sources: usize,
+    history_turns: Vec<HistorySource>,
     transfer_available: bool,
     transfer_status: &'static str,
     transfer_code: Option<String>,
@@ -269,13 +296,14 @@ pub(super) struct Card {
     projects: BTreeMap<String, PaneProject>,
     lines: VecDeque<Line>,
     selection: Option<SelectionReview>,
-    conversation_id: Option<String>,
+    conversation: conversation::Conversation,
     history_paused: bool,
     selection_granted: bool,
     history_sources: usize,
+    history_turns: Vec<HistorySource>,
     transfer: ConversationTransferView,
     memory_scope: Option<MemoryScope>,
-    memory_entries: Vec<MemoryEntry>,
+    memory_entries: Vec<MemoryManagementEntry>,
     memory_next: Option<i64>,
     memory_review: Option<MemoryReview>,
     memory_change: Option<MemoryChange>,
@@ -314,15 +342,17 @@ impl Card {
                     .as_ref()
                     .and_then(|change| change.deadline),
             )
+            .chain(self.conversation.deadline())
             .min()
     }
 
-    pub(super) fn update(&mut self, host: &mut SharedHost, shell: Option<&ShellView>) {
+    pub(super) fn update(&mut self, host: &mut SharedHost, shell: Option<&ShellView>) -> bool {
         let generation = (
             host.gate.admission_generation(),
             host.work_card_withdrawal_generation(),
         );
-        if self.generation != generation {
+        let admission_changed = self.generation != generation;
+        if admission_changed {
             self.generation = generation;
             self.context = None;
             self.task = None;
@@ -331,8 +361,11 @@ impl Card {
             host.inspect_provider();
         }
         if !host.gate.admits_work_card() {
-            return;
+            return admission_changed;
         }
+        let expired = self
+            .work_card_deadline()
+            .is_some_and(|deadline| deadline <= Instant::now());
         let pane = shell.map_or("companion-card", |shell| shell.session.as_str());
         let same_pane = self
             .context
@@ -419,6 +452,20 @@ impl Card {
             self.task = task;
         }
         self.drain(host);
+        if self.conversation.inspect_if_due(Instant::now()) {
+            if let Some(context) = self.context.clone() {
+                host.send(Request::ConversationControl {
+                    context,
+                    action: ConversationAction::Inspect,
+                });
+            }
+        }
+        admission_changed || changed || expired
+    }
+
+    fn clear_history_sources(&mut self) {
+        self.history_sources = 0;
+        self.history_turns.clear();
     }
 
     fn clear_context(&mut self, host: &mut SharedHost) {
@@ -432,10 +479,10 @@ impl Card {
         self.handoff_opened = false;
         self.lines.clear();
         self.selection = None;
-        self.conversation_id = None;
+        self.conversation = conversation::Conversation::default();
         self.history_paused = false;
         self.selection_granted = false;
-        self.history_sources = 0;
+        self.clear_history_sources();
         self.transfer.clear();
         host.history.clear();
         self.memory_scope = None;
@@ -555,6 +602,7 @@ impl Card {
                     .iter_mut()
                     .find(|line| line.id == turn_id && line.pending)
                 {
+                    line.editable_failure = reply.is_none() && work_card::editable_dialogue_failure(&status);
                     let status = DialogueStatus::from_wire(&status);
                     line.status = status.text;
                     line.pending = status.pending();
@@ -584,26 +632,33 @@ impl Card {
             selection_expires_in_ms,
             turn_id,
             used_turn_ids,
+            used_turns,
         }) = host.take_conversation()
         {
             if self.context.as_ref() == Some(&context) {
-                if self
-                    .conversation_id
-                    .as_ref()
-                    .is_some_and(|known| known != &conversation_id)
-                {
+                let adoption = self
+                    .conversation
+                    .observe(conversation_id, turn_id.is_some());
+                if adoption == conversation::Status::Replaced {
                     self.lines.clear();
+                    self.clear_history_sources();
                     self.clear_conversation_memory_sources(host);
                 }
-                self.conversation_id = Some(conversation_id);
-                self.history_paused = paused;
-                self.selection_granted = selection_expires_in_ms.is_some_and(|ms| ms > 0);
-                if turn_id
-                    .as_ref()
-                    .zip(self.lines.back())
-                    .is_some_and(|(id, line)| id == &line.id)
-                {
-                    self.history_sources = used_turn_ids.len();
+                if adoption != conversation::Status::Ignored {
+                    self.history_paused = paused;
+                    self.selection_granted = selection_expires_in_ms.is_some_and(|ms| ms > 0);
+                    if turn_id.is_none() {
+                        self.clear_history_sources();
+                    } else if turn_id
+                        .as_ref()
+                        .zip(self.lines.back())
+                        .is_some_and(|(id, line)| {
+                            id == &line.id && (line.pending || line.reply.is_some())
+                        })
+                    {
+                        self.history_sources = used_turn_ids.len();
+                        self.history_turns = used_turns;
+                    }
                 }
             }
         }
@@ -612,26 +667,24 @@ impl Card {
                 self.lines.clear();
                 self.selection = None;
                 self.selection_granted = false;
-                self.history_sources = 0;
+                self.clear_history_sources();
                 host.history.clear();
                 self.clear_conversation_memory_sources(host);
             }
         }
         while let Some(reply) = host.take_memory() {
             match reply {
-                Reply::MemoryList {
-                    context,
-                    scope,
-                    entries,
-                    next_before_id,
-                    paused,
-                } if self.context.as_ref() == Some(&context)
-                    && self.memory_scope.as_ref() == Some(&scope) =>
-                {
-                    self.memory_entries = entries;
-                    self.memory_next = next_before_id;
-                    self.memory_paused = paused;
-                    self.memory_status = "Stored memories loaded.".into();
+                page @ (Reply::MemoryList { .. } | Reply::MemoryListWithMetadata { .. }) => {
+                    if let Some(page) = work_card::memory_management_page(page) {
+                        if self.context.as_ref() == Some(&page.context)
+                            && self.memory_scope.as_ref() == Some(&page.scope)
+                        {
+                            self.memory_entries = page.entries;
+                            self.memory_next = page.next_before_id;
+                            self.memory_paused = page.paused;
+                            self.memory_status = "Stored memories loaded.".into();
+                        }
+                    }
                 }
                 Reply::MemoryReview { context, review }
                     if self.context.as_ref() == Some(&context)
@@ -691,33 +744,47 @@ impl Card {
     }
 
     fn view(&self, host: &SharedHost) -> View {
-        let connected = host.gate.admits_work_card();
-        let selection = self
-            .selection
-            .as_ref()
-            .and_then(|s| s.received.as_ref())
-            .map(|e| SelectionView {
-                text: e.text.clone(),
-                bytes: e.text.len(),
-            });
+        if !host.gate.admits_work_card() {
+            return View {
+                available: true,
+                status: host.gate.status().into(),
+                ..View::default()
+            };
+        }
+        let selection = self.selection.as_ref().and_then(|review| {
+            review.received.as_ref().map(|evidence| SelectionView {
+                text: evidence.text.clone(),
+                bytes: evidence.text.len(),
+                source: match review.origin {
+                    SelectionOrigin::Terminal(_) => "Selected terminal text",
+                    SelectionOrigin::FailedCommand { .. } => "Failed command output excerpt",
+                },
+            })
+        });
+        let resetting = self.conversation.reset_pending();
         View {
             available: true,
-            connected,
-            status: if connected {
-                DialogueStatus::READY.text.into()
-            } else {
-                host.gate.status().into()
-            },
+            connected: true,
+            status: self
+                .conversation
+                .reset_status()
+                .unwrap_or(DialogueStatus::READY.text)
+                .into(),
             pane: self.context.as_ref().map(|context| context.pane_id.clone()),
             scope_revision: self.context.as_ref().map(|context| context.revision),
             lines: self.lines.iter().cloned().collect(),
             selection_pending: self.selection.is_some() && selection.is_none(),
             selection,
+            failed_command_available: self.failed_command_sequence().is_some(),
             conversation_controls: host.gate.conversation_supported(),
-            conversation_id: self.conversation_id.clone(),
+            conversation_reset_available: host.gate.conversation_supported()
+                && self.conversation.can_reset(),
+            conversation_reset_pending: resetting,
+            conversation_id: self.conversation.id().map(str::to_owned),
             history_paused: self.history_paused,
             selection_granted: self.selection_granted,
             history_sources: self.history_sources,
+            history_turns: self.history_turns.clone(),
             transfer_available: host.gate.conversation_transfer_supported(),
             transfer_status: self.transfer.status(),
             transfer_code: self.transfer.code().map(str::to_owned),
@@ -769,11 +836,10 @@ impl Card {
                 .and_then(|context| self.projects.get(&context.pane_id))
                 .and_then(|binding| binding.project.as_ref())
                 .map(|project| project.title.clone()),
-            can_choose_project: connected
-                && self
-                    .context
-                    .as_ref()
-                    .is_some_and(|context| context.pane_id != "companion-card"),
+            can_choose_project: self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.pane_id != "companion-card"),
             watching_available: host.gate.proposals_supported()
                 && self
                     .context
@@ -808,13 +874,11 @@ impl Card {
             memory_entries: self
                 .memory_entries
                 .iter()
-                .map(|entry| MemoryView {
-                    id: entry.id,
-                    key: entry.key.clone(),
-                    value: entry.value.clone(),
-                    source: entry.source_event_id.clone(),
-                    created_at: entry.created_at,
-                    expires_at: entry.expires_at,
+                .map(|row| MemoryView {
+                    id: row.entry.id,
+                    key: row.entry.key.clone(),
+                    value: row.entry.value.clone(),
+                    details: work_card::memory_detail_lines(row),
                 })
                 .collect(),
             memory_status: self.memory_status.clone(),
@@ -834,6 +898,7 @@ impl Card {
                     MemoryChange::Delete { id, .. } => self
                         .memory_entries
                         .iter()
+                        .map(|row| &row.entry)
                         .find(|entry| entry.id == *id)
                         .map_or_else(
                             || "Delete the selected memory?".into(),
@@ -853,6 +918,33 @@ impl Card {
         }
     }
 
+    fn failed_command_sequence(&self) -> Option<u64> {
+        let context = self
+            .context
+            .as_ref()
+            .filter(|context| context.task_id.is_some())?;
+        let (pane, sequence, status) = self.task.as_ref()?;
+        (pane == &context.pane_id && *status == TaskStatus::Failed).then_some(*sequence)
+    }
+
+    fn matches_edit_scope(&self, scope: &EditScope) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|origin| origin.revision == scope.scope_revision)
+            && self.conversation.id() == Some(scope.conversation_id.as_str())
+    }
+
+    fn can_edit_failure(&self, id: &str, scope: &EditScope) -> bool {
+        self.matches_edit_scope(scope)
+            && !self.conversation.reset_pending()
+            && self.selection.is_none()
+            && !self.lines.back().is_some_and(|line| line.pending)
+            && self
+                .lines
+                .iter()
+                .any(|line| line.id == id && line.editable_failure)
+    }
+
     fn execute(
         &mut self,
         host: &mut SharedHost,
@@ -867,11 +959,24 @@ impl Card {
         if !host.gate.admits_work_card() {
             return Err("Eva is not connected.".into());
         }
+        if self.conversation.reset_pending()
+            && matches!(action, Action::Send { .. } | Action::Transfer { .. })
+        {
+            return Err("Wait for Eva to confirm the new conversation.".into());
+        }
         let context = self.context.clone().ok_or("Eva is not connected.")?;
         match action {
             Action::Snapshot {} => unreachable!(),
-            Action::ReviewSelection { selection } => {
-                let text = capture(sessions, &context, &selection)?;
+            Action::ReviewSelection { .. } | Action::ReviewFailedCommand {} => {
+                let origin = match action {
+                    Action::ReviewSelection { selection } => SelectionOrigin::Terminal(selection),
+                    _ => SelectionOrigin::FailedCommand {
+                        sequence: self
+                            .failed_command_sequence()
+                            .ok_or("No failed command is available in this terminal.")?,
+                    },
+                };
+                let text = capture(sessions, &context, &origin)?;
                 let source = uuid::Uuid::new_v4().to_string();
                 host.send(Request::ContextAccessRequested {
                     context,
@@ -880,7 +985,7 @@ impl Card {
                     captured_at_ms: now_ms(),
                 });
                 self.selection = Some(SelectionReview {
-                    request: selection,
+                    origin,
                     started: Instant::now(),
                     source,
                     text,
@@ -888,7 +993,24 @@ impl Card {
                 });
             }
             Action::DiscardSelection {} => self.selection = None,
-            Action::Send { text, share, role } => {
+            Action::EditAndResend { id, scope } => {
+                if !self.can_edit_failure(&id, &scope) {
+                    return Err("This failed message can no longer be edited here.".into());
+                }
+                // The returned view only authorizes copying the original user text into the editor.
+            }
+            Action::Send {
+                text,
+                share,
+                role,
+                edit_scope,
+            } => {
+                if edit_scope
+                    .as_ref()
+                    .is_some_and(|scope| !self.matches_edit_scope(scope))
+                {
+                    return Err("This draft belongs to an earlier Eva conversation.".into());
+                }
                 if self.memory_sources_pending.is_some() {
                     return Err("Wait for Eva to confirm the memory sources before sending.".into());
                 }
@@ -906,7 +1028,7 @@ impl Card {
                             review.received.as_ref().map(|evidence| (review, evidence))
                         })
                         .ok_or("Review the selected text before sending it.")?;
-                    if capture(sessions, &context, &review.0.request)? != review.1.text {
+                    if capture(sessions, &context, &review.0.origin)? != review.1.text {
                         return Err("The selection changed. Review it again.".into());
                     }
                     let evidence = review.1.clone();
@@ -943,6 +1065,7 @@ impl Card {
                     host.send(grant);
                 }
                 self.selection = None;
+                self.clear_history_sources();
                 if self.lines.len() >= MAX_LINES {
                     self.lines.pop_front();
                 }
@@ -953,6 +1076,7 @@ impl Card {
                     reply_parts: Vec::new(),
                     status: DialogueStatus::PREPARING.text,
                     pending: true,
+                    editable_failure: false,
                     displayed: false,
                 });
                 host.send(request);
@@ -965,6 +1089,7 @@ impl Card {
                         turn_id: line.id.clone(),
                     });
                 }
+                self.clear_history_sources();
             }
             Action::Displayed { id } => {
                 if let Some(line) = self
@@ -980,6 +1105,11 @@ impl Card {
                 if !host.gate.conversation_supported() {
                     return Err("Update the Eva coordinator to manage conversation context.".into());
                 }
+                let resetting =
+                    matches!(action, ConversationAction::New | ConversationAction::Clear);
+                if resetting {
+                    self.conversation.begin_reset(Instant::now())?;
+                }
                 if matches!(
                     action,
                     ConversationAction::New
@@ -994,11 +1124,12 @@ impl Card {
                             turn_id: line.id.clone(),
                         });
                     }
-                    self.history_sources = 0;
+                    self.clear_history_sources();
                 }
-                if matches!(action, ConversationAction::New | ConversationAction::Clear) {
+                if resetting {
                     self.lines.clear();
                     self.selection = None;
+                    self.selection_granted = false;
                     host.history.clear();
                     self.clear_conversation_memory_sources(host);
                 }
@@ -1101,6 +1232,7 @@ impl Card {
                     .map(|id| {
                         self.memory_entries
                             .iter()
+                            .map(|row| &row.entry)
                             .find(|entry| {
                                 entry.id == id && entry.scope == scope && entry.key == key
                             })
@@ -1130,6 +1262,7 @@ impl Card {
                 let entry = self
                     .memory_entries
                     .iter()
+                    .map(|row| &row.entry)
                     .find(|entry| entry.id == id)
                     .ok_or("The selected memory changed. Reload its scope.")?;
                 let change = MemoryChange::Delete {
@@ -1232,18 +1365,69 @@ fn now_ms() -> u64 {
 fn capture(
     sessions: &mut LocalSessions,
     context: &ContextRef,
-    selection: &Selection,
+    origin: &SelectionOrigin,
 ) -> Result<String, String> {
-    if selection.owner.session != context.pane_id {
-        return Err("Only a selection from the current local terminal is available.".into());
-    }
-    let text = sessions.attached(&selection.owner, |bridge, _| {
-        bridge.acknowledged_selection(selection.revision.get(), selection.anchor, selection.active)
-    })?;
+    let text = match origin {
+        SelectionOrigin::Terminal(selection) => {
+            if selection.owner.session != context.pane_id {
+                return Err(
+                    "Only a selection from the current local terminal is available.".into(),
+                );
+            }
+            sessions.attached(&selection.owner, |bridge, _| {
+                bridge.acknowledged_selection(
+                    selection.revision.get(),
+                    selection.anchor,
+                    selection.active,
+                )
+            })?
+        }
+        SelectionOrigin::FailedCommand { sequence } => {
+            let output = sessions.companion_failed_output(&context.pane_id, *sequence)?;
+            if jterm_core::redact::redact_secrets(output) != output {
+                return Err("Choose a selection without credentials.".into());
+            }
+            return Ok(bounded_tail(output).to_owned());
+        }
+    };
     if jterm_core::redact::redact_secrets(&text) != text {
         return Err("Choose a selection without credentials.".into());
     }
     Ok(text)
+}
+
+fn bounded_tail(text: &str) -> &str {
+    let mut start = text.len().saturating_sub(MAX_SELECTION_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+/// The notification carries no content. Each redraw reads the current native scope.
+#[tauri::command]
+pub(crate) async fn eva_work_card_watch<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    stream: tauri::ipc::Channel<()>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    window
+        .run_on_main_thread(move || {
+            let result: Result<(), &str> = super::MAIN_DRIVER.with_borrow(|slot| {
+                let driver = slot.upgrade().ok_or("Shared Eva is unavailable.")?;
+                *driver.work_card_subscriber.borrow_mut() = Some(stream);
+                driver.notify_work_card();
+                Ok(())
+            });
+            let _ = sender.try_send(result);
+        })
+        .map_err(|_| "Eva could not reach the window.")?;
+    receiver
+        .recv()
+        .await
+        .ok_or("Eva could not reach the window.")??;
+    Ok(())
 }
 
 /// Dispatch only bounded local actions to the GTK owner. The main thread does
@@ -1524,6 +1708,80 @@ async fn project_change<R: tauri::Runtime, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_message_edit_is_bound_to_the_visible_turn_and_current_scope() {
+        let mut card = Card {
+            context: Some(ContextRef {
+                host_id: "aether".into(),
+                pane_id: "pane".into(),
+                task_id: Some("task".into()),
+                project_id: Some("project".into()),
+                revision: 4,
+            }),
+            ..Card::default()
+        };
+        card.conversation.observe("dialog".into(), false);
+        card.lines.push_back(Line {
+            id: "failed".into(),
+            user: "Original question".into(),
+            reply: None,
+            reply_parts: Vec::new(),
+            status: DialogueStatus::from_wire("provider_Timeout").text,
+            pending: false,
+            editable_failure: work_card::editable_dialogue_failure("provider_Timeout"),
+            displayed: false,
+        });
+        let scope = EditScope {
+            scope_revision: 4,
+            conversation_id: "dialog".into(),
+        };
+        assert!(card.can_edit_failure("failed", &scope));
+        assert!(!card.can_edit_failure("another-turn", &scope));
+        for status in ["waiting_provider", "generated", "cancelled", "stale_context"] {
+            assert!(!work_card::editable_dialogue_failure(status));
+        }
+        card.selection = Some(SelectionReview {
+            origin: SelectionOrigin::FailedCommand { sequence: 7 },
+            started: Instant::now(),
+            source: "review".into(),
+            text: "separately reviewed".into(),
+            received: None,
+        });
+        assert!(!card.can_edit_failure("failed", &scope));
+        card.selection = None;
+        card.context.as_mut().unwrap().revision = 5;
+        assert!(!card.can_edit_failure("failed", &scope));
+        card.context.as_mut().unwrap().revision = 4;
+        card.conversation.begin_reset(Instant::now()).unwrap();
+        assert!(!card.can_edit_failure("failed", &scope));
+        card.conversation.observe("next-dialog".into(), false);
+        assert!(!card.can_edit_failure("failed", &scope));
+    }
+
+    #[test]
+    fn failed_message_edit_bridge_can_only_select_the_turn_and_scope() {
+        let valid = serde_json::json!({
+            "operation": "edit_and_resend",
+            "id": "failed",
+            "scope": {"scope_revision": 4, "conversation_id": "dialog"},
+        });
+        assert!(matches!(
+            serde_json::from_value::<Action>(valid.clone()),
+            Ok(Action::EditAndResend { .. })
+        ));
+        for field in ["text", "share", "model", "context"] {
+            let mut invalid = valid.clone();
+            invalid[field] = serde_json::json!("cannot be supplied by the webview");
+            assert!(serde_json::from_value::<Action>(invalid).is_err());
+        }
+        assert!(matches!(
+            serde_json::from_value::<Action>(serde_json::json!({
+                "operation":"send", "text":"normal manual send",
+            })),
+            Ok(Action::Send { edit_scope: None, .. })
+        ));
+    }
 
     #[test]
     fn webview_has_no_raw_context_credential_or_shell_action() {

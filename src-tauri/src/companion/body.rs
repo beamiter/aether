@@ -1,9 +1,10 @@
+use super::animation_trace::BodyFrame;
 use companion_host::{atlas, Token};
 use gtk::{cairo, glib, pango, prelude::*};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Scene {
     pub token: Token,
     pub skin: atlas::Skin,
@@ -44,6 +45,13 @@ impl Paint {
 
     pub fn deadline(&self) -> Option<Instant> {
         self.next
+    }
+
+    pub fn animation_frame(&self) -> BodyFrame {
+        BodyFrame {
+            scene: self.scene.clone(),
+            index: self.frame.frame_index,
+        }
     }
 
     pub fn advance(&mut self, now: Instant) -> bool {

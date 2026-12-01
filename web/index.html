@@ -217,7 +217,12 @@
     <label for="eva-message">Message</label>
     <textarea id="eva-message" rows="3" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="eva-sources"></textarea>
     <p id="eva-sources"></p>
+    <details id="eva-history-sources" hidden>
+      <summary>Earlier exchanges used for this reply</summary>
+      <div id="eva-history-source-items"></div>
+    </details>
     <button id="eva-review-selection" type="button">Review selected terminal text</button>
+    <button id="eva-review-failed-command" type="button" hidden>Review failed command output</button>
     <section id="eva-selection" hidden aria-labelledby="eva-selection-title">
       <h3 id="eva-selection-title">Selected terminal text</h3>
       <p id="eva-selection-size"></p>

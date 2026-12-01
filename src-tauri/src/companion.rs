@@ -1,5 +1,6 @@
 //! The native Eva slot belongs to the main window. The terminal relay and
 //! WebView never receive a companion body token or send command contents.
+mod animation_trace;
 mod body;
 mod presentation;
 pub(crate) mod work_card;
@@ -18,7 +19,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{Manager, WebviewWindow, Window, WindowEvent};
+use tauri::{ipc::Channel, Manager, WebviewWindow, Window, WindowEvent};
 
 const FEEDBACK_DURATION: Duration = Duration::from_secs(2);
 const COMPACT_EVA_WIDTH: i32 = 480;
@@ -155,7 +156,7 @@ impl Companion {
         visible: bool,
         view: Option<ShellView>,
         wake: &Arc<Wake>,
-    ) {
+    ) -> bool {
         let surface = Surface::for_area(area);
         if self
             .presentation
@@ -164,12 +165,11 @@ impl Companion {
             area.queue_draw();
         }
         let eligible = visible && self.presentation.matches(surface.as_ref()) && !self.closing;
-        if let Some(client) = &mut self.client {
-            client.poll();
-        }
+        let received = self.client.as_mut().is_some_and(SharedHost::poll);
         self.presentation
             .presented(self.client.as_mut(), surface.as_ref());
-        if self.client.is_none() && self.presentation.proven() {
+        let connected = self.client.is_none() && self.presentation.proven();
+        if connected {
             let ipc = wake.clone();
             let x11_window = if std::env::var("EVA_COMPANION_X11_LOSS").as_deref() == Ok("1") {
                 surface.as_ref().and_then(Surface::x11_window_id)
@@ -189,11 +189,9 @@ impl Companion {
                 // narrow to show a body.
                 area.queue_draw();
             }
-            return;
+            return false;
         };
-        if !self.closing {
-            self.card.update(client, view.as_ref());
-        }
+        let card_changed = !self.closing && self.card.update(client, view.as_ref());
         let now = Instant::now();
         self.feedback.observe(view.filter(|_| eligible), now);
         if !self.closing && client.gate.has_connection() {
@@ -265,6 +263,7 @@ impl Companion {
         if self.closing && client.gate.withdrawal_accepted() && !self.presentation.holds_body() {
             self.close_ready = true;
         }
+        received || card_changed || connected
     }
 
     fn status(&self, enabled: bool) -> &str {
@@ -326,7 +325,13 @@ impl Companion {
                     .then(|| paint.scene.token.clone())
             });
         if whole_surface && cr.status().is_ok() {
-            self.presentation.painted(self.client.as_mut(), body);
+            let animation = if body.is_some() && self.presentation.traces_animation() {
+                self.scene.as_ref().map(Paint::animation_frame)
+            } else {
+                None
+            };
+            self.presentation
+                .painted(self.client.as_mut(), body, animation);
         } else {
             self.presentation.discard_current_frame();
         }
@@ -351,6 +356,7 @@ struct Driver {
     timer: RefCell<Option<(Instant, glib::SourceId)>>,
     receipt_retry: Cell<Duration>,
     discovery_until: Instant,
+    work_card_subscriber: RefCell<Option<Channel<()>>>,
 }
 
 impl Driver {
@@ -381,7 +387,7 @@ impl Driver {
         let mut state = self.state.borrow_mut();
         let enabled = toggle.is_active();
         let compact = native.allocated_width() < COMPACT_EVA_WIDTH;
-        state.update(
+        let card_changed = state.update(
             &area,
             enabled && native.is_active() && !compact,
             view,
@@ -404,7 +410,8 @@ impl Driver {
             }
         }
         let message = state.status(enabled);
-        if status.text().as_str() != message {
+        let status_changed = status.text().as_str() != message;
+        if status_changed {
             status.set_text(message);
         }
         if cancel.is_visible() != state.closing {
@@ -443,7 +450,20 @@ impl Driver {
             .chain(state.card.work_card_deadline())
             .min();
         drop(state);
+        if card_changed || status_changed {
+            self.notify_work_card();
+        }
         self.schedule(deadline);
+    }
+
+    fn notify_work_card(&self) {
+        let mut subscriber = self.work_card_subscriber.borrow_mut();
+        if subscriber
+            .as_ref()
+            .is_some_and(|stream| stream.send(()).is_err())
+        {
+            subscriber.take();
+        }
     }
 
     fn schedule(self: &Rc<Self>, deadline: Option<Instant>) {
@@ -521,6 +541,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         timer: RefCell::new(None),
         receipt_retry: Cell::new(INITIAL_PRESENTATION_RETRY),
         discovery_until: Instant::now() + Duration::from_secs(2),
+        work_card_subscriber: RefCell::new(None),
     });
     MAIN_DRIVER.with_borrow_mut(|slot| *slot = Rc::downgrade(&driver));
     area.connect_draw(move |area, cr| {
@@ -572,6 +593,14 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     }
     wake.notify();
     Ok(())
+}
+
+pub(crate) fn reset_work_card_subscriber() {
+    MAIN_DRIVER.with_borrow(|slot| {
+        if let Some(driver) = slot.upgrade() {
+            driver.work_card_subscriber.borrow_mut().take();
+        }
+    });
 }
 
 pub(crate) fn window_event<R: tauri::Runtime>(window: &Window<R>, event: &WindowEvent) -> bool {
