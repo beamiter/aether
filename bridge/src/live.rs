@@ -1731,13 +1731,7 @@ impl LiveBridge {
     }
     pub fn paste(&mut self, epoch: u32, text: &str) -> Result<(), String> {
         self.check(epoch)?;
-        let bytes = self
-            .session
-            .as_ref()
-            .unwrap()
-            .terminal()
-            .encode_paste(text)?;
-        self.enqueue(epoch, bytes)
+        self.session.as_mut().unwrap().submit_paste(text)
     }
     pub fn write_owned_raw(&mut self, owner: Attachment, bytes: Vec<u8>) -> Result<usize, String> {
         self.validate_input(&owner)?;
