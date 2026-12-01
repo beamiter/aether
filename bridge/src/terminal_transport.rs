@@ -1,4 +1,5 @@
 //! Private Linux PTY owner and versioned RPC records for OpenSSH stdio.
+pub mod clipboard;
 mod reply_forward;
 mod session_table;
 pub mod ssh;
@@ -54,6 +55,10 @@ pub struct Request<C = Command> {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub enum Command {
+    Clipboard {
+        owner: Attachment,
+        command: clipboard::Command,
+    },
     Identify,
     Open {
         rows: usize,
@@ -248,6 +253,7 @@ struct Host {
     sessions: SessionTable<LiveBridge, MAX_SESSIONS>,
     wake: Arc<OutputWake>,
     retry_at: Option<Instant>,
+    clipboards: clipboard::Channels,
 }
 
 struct OutputWake(OwnedFd);
@@ -347,23 +353,28 @@ impl Host {
                 OutputWake::new().map_err(|error| format!("terminal owner wake: {error}"))?,
             ),
             retry_at: None,
+            clipboards: clipboard::Channels::default(),
         })
     }
 
     fn expire(&mut self, now: Instant) {
         self.sessions.expire(now, INACTIVITY);
+        self.clipboards
+            .retain(|session| self.sessions.get_mut(session).is_some());
     }
 
     fn next_deadline(&self) -> Option<Instant> {
         self.retry_at
             .into_iter()
             .chain(self.sessions.next_expiry(INACTIVITY))
+            .chain(self.clipboards.next_deadline())
             .min()
     }
 
     fn pump(&mut self, now: Instant) {
         let mut retry = None;
-        for (bridge, last_used) in self.sessions.activity_mut() {
+        for (session, bridge, last_used) in self.sessions.activity_ids_mut() {
+            self.clipboards.expire(session, bridge, now);
             match bridge.pump_unpublished_with_activity() {
                 Ok(activity) => {
                     if activity.output_bytes != 0 {
@@ -391,11 +402,16 @@ impl Host {
     }
 
     fn reply(&mut self, request: Request) -> Reply<HostReply> {
+        let now = Instant::now();
+        for (session, bridge, _) in self.sessions.activity_ids_mut() {
+            self.clipboards.expire(session, bridge, now);
+        }
         let result = if request.protocol != VERSION || request.request == 0 {
             Err("unsupported terminal transport version or request ID".into())
         } else if (matches!(
             &request.command,
             Command::Focus { .. }
+                | Command::Clipboard { .. }
                 | Command::Mouse { .. }
                 | Command::EnableKeyboardEvents { .. }
                 | Command::KeyEvent { .. }
@@ -417,6 +433,7 @@ impl Host {
             HostReply::json(serde_json::json!({
                 "instance": &self.identity,
                 "packed_snapshot_version": SSH_DENSE_FRAME_VERSION,
+                "osc52_clipboard_version": clipboard::VERSION,
             }))
         } else {
             let resize = matches!(request.command, Command::Resize { .. });
@@ -444,12 +461,23 @@ impl Host {
     fn dispatch(&mut self, command: Command) -> Result<HostReply, String> {
         let (id, result) = match command {
             Command::Identify => return HostReply::json(&self.identity),
+            Command::Clipboard { owner, command } => {
+                let bridge = self
+                    .sessions
+                    .get_mut(&owner.session)
+                    .ok_or("terminal session unavailable")?;
+                let reply =
+                    self.clipboards
+                        .execute(bridge, owner.clone(), command, Instant::now())?;
+                (owner.session, HostReply::json(reply)?)
+            }
             Command::Open { rows, cols } => {
                 check_grid(rows, cols)?;
                 let wake = Arc::clone(&self.wake);
                 return self.sessions.admit(|| {
                     let mut bridge = LiveBridge::default();
                     let epoch = bridge.open_remote(rows, cols)?;
+                    bridge.configure_clipboard_write(false, clipboard::is_spoofing);
                     bridge.notify_on_output(move || wake.notify())?;
                     let owner = bridge.attachment(epoch)?;
                     let result = HostReply::json(&owner)?;
@@ -461,6 +489,7 @@ impl Host {
                 let epoch = bridge.validate_attachment(&owner)?;
                 let result = HostReply::json(bridge.close(epoch)?)?;
                 self.sessions.remove(&owner.session);
+                self.clipboards.remove(&owner.session);
                 return Ok(result);
             }
             Command::AttachReadOnly { session, epoch } => {
@@ -624,9 +653,19 @@ impl Host {
             Command::Mouse { owner, report } => self.attached(owner, true, |bridge, epoch| {
                 HostReply::json(bridge.mouse(epoch, report)?)
             })?,
-            Command::Focus { owner, focused } => self.attached(owner, true, |bridge, epoch| {
-                HostReply::json(bridge.focus(epoch, focused)?)
-            })?,
+            Command::Focus { owner, focused } => {
+                if !focused {
+                    let bridge = self
+                        .sessions
+                        .get_mut(&owner.session)
+                        .ok_or("terminal session unavailable")?;
+                    bridge.validate_attachment(&owner)?;
+                    self.clipboards.retire(&owner.session, bridge);
+                }
+                self.attached(owner, true, |bridge, epoch| {
+                    HostReply::json(bridge.focus(epoch, focused)?)
+                })?
+            }
             Command::Resize { owner, rows, cols } => {
                 check_grid(rows, cols)?;
                 self.attached(owner, true, |bridge, epoch| {

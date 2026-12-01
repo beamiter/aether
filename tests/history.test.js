@@ -289,7 +289,7 @@ function searchSetup(){
   setSelectionRange(start,end){this.selection=[start,end];},addEventListener(n,f){this.handlers[n]=f;}});
  let owner={session:'owner',epoch:1,generation:1};
  const requests=[];
- const controls={form:element(),query:element(),find:element(),older:element(),cancel:element(),status:element(),enabled:()=>true};
+ const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},form:element(),query:element(),find:element(),older:element(),newer:element(),cancel:element(),status:element(),enabled:()=>true};
  const output=element(), older=element();
  output.focus=()=>{output.focusCount=(output.focusCount??0)+1;};
  const history=installHistory({output,label:element(),older,newer:element(),refresh:element(),searchControls:controls,
@@ -301,9 +301,9 @@ function searchSetup(){
 test('native search sends one bounded step at a time and selects a validated UTF-16 range',async()=>{
  const h=searchSetup(),pending=h.find('中');
  assert.equal(h.requests[0].name,'search_local_history');
- assert.deepEqual(h.requests[0].args.search,{id:1,query:'中',restart:true});
+ assert.deepEqual(h.requests[0].args.search,{id:1,query:'中',match_case:true,regex:false,restart:true});
  h.requests[0].resolve({kind:'more',id:1,epoch:1});await tick();
- assert.deepEqual(h.requests[1].args.search,{id:1,query:'中',restart:false});
+ assert.deepEqual(h.requests[1].args.search,{id:1,query:'中',match_case:true,regex:false,restart:false});
  h.requests[1].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'🐍 中'),start:3,end:4});
  await pending;
  assert.deepEqual(h.output.selection,[3,4]);assert.equal(h.controls.older.disabled,false);
@@ -609,4 +609,66 @@ test('parked history revalidates the source in the returning shell generation',a
  assert.equal(output.value,'');
  assert.equal(viewport.hidden,true);
  assert.match(label.textContent,/History source expired/);
+});
+
+test('pattern search options select original text and changing an option cancels an in-flight response',async()=>{
+ const h=searchSetup();
+ h.controls.matchCase.checked=false;
+ h.controls.regex.checked=true;
+ const pending=h.find('n.{1,4}');
+ assert.equal(h.requests[0].args.search.match_case,false);
+ assert.equal(h.requests[0].args.search.regex,true);
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'🐍 NEEDLE'),start:3,end:9});
+ await pending;
+ assert.deepEqual(h.output.selection,[3,9]);
+ const stale=h.controls.older.handlers.click();
+ h.controls.regex.checked=false;
+ h.controls.regex.handlers.change();
+ h.requests[1].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'stale'),start:0,end:5});
+ await stale;
+ assert.equal(h.output.value,'🐍 NEEDLE');
+ assert.equal(h.controls.older.disabled,true);
+});
+
+
+test('search navigates newer matches and retains selection/count after reaching the oldest match',async()=>{
+ const h=searchSetup();
+ const first=h.find('needle');
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle newest'),start:0,end:6,position:1,found:1,complete:false});await first;
+ assert.equal(h.controls.newer.disabled,true);
+ const older=h.controls.older.handlers.click();
+ h.requests[1].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle older'),start:0,end:6,position:2,found:2,complete:false});await older;
+ assert.equal(h.controls.newer.disabled,false);
+ const end=h.controls.older.handlers.click();
+ h.requests[2].resolve({kind:'end',id:1,epoch:1,found:2,complete:true});await end;
+ assert.equal(h.controls.older.disabled,true);
+ assert.deepEqual(h.output.selection,[0,6]);
+ const newer=h.controls.newer.handlers.click();
+ assert.equal(h.requests[3].args.search.direction,'newer');
+ h.requests[3].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle newest'),start:0,end:6,position:1,found:2,complete:true});await newer;
+ assert.match(h.controls.status.textContent,/Match 1 of 2\./);
+ assert.equal(h.output.value,'needle newest');
+});
+
+test('Enter and Shift+F3 step existing search and a closed panel cannot navigate',async()=>{
+ const h=searchSetup();
+ let prevented=0;
+ const key=(name,shiftKey=false)=>({key:name,shiftKey,preventDefault(){prevented++;}});
+ const first=h.controls.form.handlers.keydown(key('Enter'));
+ // The first attempt uses the empty query currently shown in the search field.
+ await first;
+ assert.equal(h.requests.length,0);
+ h.controls.query.value='needle';
+ const start=h.controls.form.handlers.keydown(key('Enter'));
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle'),start:0,end:6,position:1,found:1});await start;
+ const next=h.output.handlers.keydown(key('Enter'));
+ assert.equal(h.requests[1].args.search.restart,false);
+ h.requests[1].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle old'),start:0,end:6,position:2,found:2});await next;
+ const previous=h.output.handlers.keydown(key('F3',true));
+ assert.equal(h.requests[2].args.search.direction,'newer');
+ h.requests[2].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle'),start:0,end:6,position:1,found:2});await previous;
+ h.controls.form.closest=()=>({open:false});
+ await h.output.handlers.keydown(key('F3'));
+ assert.equal(h.requests.length,3);
+ assert.equal(prevented,4);
 });

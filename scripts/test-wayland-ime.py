@@ -549,7 +549,8 @@ def run(args):
                 # WebKit's Wayland plain-text clipboard uses CRLF.
                 return payload.replace(b"\r\n", b"\n")
 
-            fixtures["exercise_command_blocks"](driver, root, output_review=True, read_clipboard=read_clipboard)
+                fixtures["exercise_command_blocks"](driver, root, output_review=True,
+                                                    read_clipboard=read_clipboard, data_home=Path(env["XDG_DATA_HOME"]))
             result = {"case_id": "PRODUCT.REVIEW.001.NATIVE.001", "result": "passed",
                       "backend": "wayland", "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
             (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")

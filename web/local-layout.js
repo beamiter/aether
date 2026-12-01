@@ -1,6 +1,18 @@
+import {paneRectangles} from './pane-geometry.js';
 const legacyKey = 'aether.local-shell-layout';
 const modernKey = 'aether.local-shell-layout.v5';
 export const MAX_LOCAL_SHELLS = 8;
+const MAX_LAYOUT_RECORD = 256 * 1024;
+export function validWorkingDirectory(value) {
+  return typeof value === 'string' && value.startsWith('/') && !/[\0\ud800-\udfff]/u.test(value) &&
+    new TextEncoder().encode(value).length <= 4096;
+}
+export function validTabMetadata(tab) {
+  return (tab.cwd === undefined || validWorkingDirectory(tab.cwd)) &&
+    (tab.title === undefined || typeof tab.title === 'string' && tab.title.length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(tab.title)) &&
+    (tab.pinned === undefined || typeof tab.pinned === 'boolean') &&
+    (tab.marked === undefined || typeof tab.marked === 'boolean');
+}
 export const plainLocalTab = Object.freeze({shell: 'plain', presentation: 'terminal'});
 export const validPaneId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validLocalGeometry = value => value && Object.keys(value).length === 2 &&
@@ -24,7 +36,7 @@ function validLayout(tabs, active, split, panes, modern = false) {
   if (!Array.isArray(tabs) || tabs.length < 1 || tabs.length > (modern ? MAX_LOCAL_SHELLS : 2) ||
       !Number.isInteger(active) || active < 0 || active >= tabs.length ||
       typeof split !== 'boolean' || (tabs.length === 1 && split)) return false;
-  if (!tabs.every(tab => tab && ['plain', 'jsh'].includes(tab.shell) &&
+  if (!tabs.every(tab => tab && validTabMetadata(tab) && ['plain', 'jsh'].includes(tab.shell) &&
       ['terminal', 'chat'].includes(tab.presentation) &&
       (tab.paneId === undefined || (tab.shell === 'jsh' && validPaneId(tab.paneId))) &&
       (!modern || validLocalGeometry(tab.geometry)))) return false;
@@ -36,36 +48,43 @@ function validLayout(tabs, active, split, panes, modern = false) {
   return true;
 }
 
+function validSavedTree(tree,tabs,active) {
+  if(tree===undefined)return true;
+  const rectangles=paneRectangles(tree);
+  return !!rectangles&&rectangles.size>=2&&rectangles.has(active+1)&&
+    [...rectangles.keys()].every(index=>index<=tabs.length);
+}
 function decodeLayout(raw) {
   try {
-    if (!raw || raw.length > 2048) return null;
+    if (!raw || raw.length > MAX_LAYOUT_RECORD) return null;
     const value = JSON.parse(raw);
     if (!value) return null;
     if (value.version !== 5 && raw.length > (value.version === 4 ? 384 : 256)) return null;
-    let {tabs, active, split, panes} = value;
+    let {tabs, active, split, panes, tree} = value;
     if (value.version === 1 || value.version === 2) {
       if (Object.keys(value).length !== value.version + 2 || ![1, 2].includes(value.count)) return null;
       tabs = Array.from({length: value.count}, () => ({...plainLocalTab}));
       if (value.version === 1) split = false;
     } else if (value.version === 5) {
-      if (Object.keys(value).length !== 5 || !Array.isArray(tabs) || tabs.some(tab => !tab ||
-          Object.keys(tab).length !== (tab.paneId === undefined ? 3 : 4))) return null;
+      if (Object.keys(value).length !== (tree===undefined?5:6) || !Array.isArray(tabs) || tabs.some(tab => !tab ||
+          Object.keys(tab).some(key => !['shell','presentation','paneId','geometry','title','pinned','marked','cwd'].includes(key)))) return null;
     } else if (![3, 4].includes(value.version) || Object.keys(value).length !== 4 ||
         !Array.isArray(tabs) || tabs.some(tab => !tab ||
           Object.keys(tab).length !== (value.version === 4 && tab.paneId !== undefined ? 3 : 2))) return null;
-    if (!validLayout(tabs, active, split, panes, value.version === 5)) return null;
-    return {version:value.version,layout:value.version === 5 ? {tabs, active, split, panes} : {tabs, active, split}};
+    if (!validLayout(tabs, active, split, panes, value.version === 5) || !validSavedTree(tree,tabs,active)) return null;
+    return {version:value.version,layout:value.version === 5 ? {tabs, active, split, panes,...(tree===undefined?{}:{tree})} : {tabs, active, split}};
   } catch { return null; }
 }
 
 function encodeLayout(layout) {
-  const {tabs, active, split} = layout;
-  const modern = layout.panes !== undefined || tabs?.some(tab => tab.geometry !== undefined) || tabs?.length > 2;
+  const {tabs, active, split, tree} = layout;
+  const modern = layout.panes !== undefined || tabs?.some(tab => tab.geometry !== undefined || tab.cwd !== undefined) || tabs?.length > 2;
   const panes = layout.panes ?? (split ? [0, 1] : []);
-  if (!validLayout(tabs, active, split, panes, modern)) return null;
+  if (!validLayout(tabs, active, split, panes, modern) || !validSavedTree(tree,tabs,active)) return null;
   const version = modern ? 5 : tabs.some(tab => tab.paneId !== undefined) ? 4 : 3;
-  return {version,tabs:tabs.map(({shell,presentation,paneId,geometry}) => ({shell,presentation,paneId,
-    ...(modern ? {geometry:{rows:geometry.rows,cols:geometry.cols}} : {})})),active,split,...(modern ? {panes} : {})};
+  return {version,tabs:tabs.map(({shell,presentation,paneId,geometry,title,pinned,marked,cwd}) => ({shell,presentation,paneId,
+    ...(modern ? {...(cwd===undefined?{}:{cwd}),...(title===undefined?{}:{title}),...(pinned===undefined?{}:{pinned}),...(marked===undefined?{}:{marked})} : {}),
+    ...(modern ? {geometry:{rows:geometry.rows,cols:geometry.cols}} : {})})),active,split,...(modern ? {panes,...(tree===undefined?{}:{tree})} : {})};
 }
 
 function legacyState(storage) {
@@ -85,7 +104,7 @@ function legacyState(storage) {
 function modernState(storage) {
   try {
     const raw = storage?.getItem(modernKey);
-    if (!raw || raw.length > 4096) return null;
+    if (!raw || raw.length > MAX_LAYOUT_RECORD + 4096) return null;
     const record = JSON.parse(raw);
     if (!record || Object.keys(record).length !== 3 || record.storageVersion !== 1 ||
         typeof record.legacyToken !== 'string' || record.legacyToken.length > 2048) return null;
@@ -144,7 +163,7 @@ const previewKey = 'aether.local-shell-layout.preview-v1';
 function layoutSource(storage) {
   const modern = storage.getItem(modernKey);
   const legacy = storage.getItem(legacyKey);
-  if ((modern?.length ?? 0) > 4096 || (legacy?.length ?? 0) > 2048) return null;
+  if ((modern?.length ?? 0) > MAX_LAYOUT_RECORD + 4096 || (legacy?.length ?? 0) > 2048) return null;
   return JSON.stringify([modern, legacy, storage.getItem('aether.split-axis') === 'vertical']);
 }
 
@@ -160,7 +179,7 @@ export function readThreePaneLayout(environment = globalThis) {
   try {
     const storage = environment.localStorage, source = layoutSource(storage);
     const raw = storage.getItem(previewKey);
-    if (!source || !raw || raw.length > 8192) return null;
+    if (!source || !raw || raw.length > MAX_LAYOUT_RECORD * 4 + 16384) return null;
     const value = JSON.parse(raw);
     if (!value || value.version !== 1 || value.source !== source) return null;
     return threePaneRecord(value.layout);
@@ -177,7 +196,7 @@ export function saveThreePaneLayout(layout, environment = globalThis) {
     const source = layoutSource(storage), clean = threePaneRecord(layout);
     if (!source || !clean) return false;
     const raw = JSON.stringify({version: 1, source, layout: clean});
-    if (raw.length > 8192) return false;
+    if (raw.length > MAX_LAYOUT_RECORD * 4 + 16384) return false;
     storage.setItem(previewKey, raw);
     return true;
   } catch { return false; }

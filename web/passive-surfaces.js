@@ -9,7 +9,7 @@ const stableLeaf = value => typeof value === 'string' && /^[a-z0-9-]{1,48}$/.tes
 export function makePassiveSurfaces({paint, clear, allocate}) {
   let nextLayout = 0, slots = [];
   function reconcile(bindings) {
-    if (!Array.isArray(bindings) || bindings.length > 2 ||
+    if (!Array.isArray(bindings) || bindings.length > 7 ||
         bindings.some(x => !x || !stableLeaf(x.leaf) || !wireId(x.epoch) ||
           !sessionId(x.session) || !x.canvas)) throw new Error('invalid passive surface binding');
 
@@ -32,7 +32,7 @@ export function makePassiveSurfaces({paint, clear, allocate}) {
     for (const old of slots) if (!next.includes(old)) clear(old.canvas);
     slots = next;
     nextLayout = counter;
-    return [slots[0]?.target ?? null, slots[1]?.target ?? null];
+    return Array.from({length:Math.max(2,slots.length)},(_,index)=>slots[index]?.target??null);
   }
 
   function prepare(preview, frameVersion = CHANNEL_RENDITION_VERSION) {

@@ -233,7 +233,7 @@ impl IpcResponse for StreamEvent {
 }
 
 const HEARTBEAT: Duration = Duration::from_secs(2);
-pub(super) const MAX_OBSERVERS: usize = 2;
+pub(super) const MAX_OBSERVERS: usize = 7;
 
 type ObserverCursor = (ObserverTarget, Option<Counter>);
 pub(super) type Preview = (
@@ -833,6 +833,28 @@ mod tests {
     }
 
     #[test]
+    fn seven_observers_rotate_fairly_without_losing_revisions() {
+        let targets: Vec<_> = (1..=MAX_OBSERVERS as u32)
+            .map(|epoch| ObserverTarget {
+                epoch,
+                layout: epoch + 10,
+            })
+            .collect();
+        let mut observers = Observers::default();
+        observers.set(&targets);
+        for target in &targets {
+            assert!(observers.candidates().next().unwrap().0 == *target);
+            observers.published(*target, Counter::new(1).unwrap());
+        }
+        assert!(observers.candidates().next().unwrap().0 == targets[0]);
+        assert!(observers
+            .candidates()
+            .all(|(_, revision)| revision == Counter::new(1)));
+        observers.set(&targets[1..]);
+        assert_eq!(observers.candidates().count(), 6);
+    }
+
+    #[test]
     fn skipped_preview_keeps_its_publication_cursor() {
         let argv = ["/bin/sh", "-c", "read -r ignored"].map(OsString::from);
         let mut bridge = LiveBridge::local_desktop();
@@ -938,6 +960,8 @@ mod tests {
                     Some(owner),
                     None,
                     TabActivation {
+                        initial_directory_grant: false,
+                        directory: None,
                         preserve_input: true,
                         integrated: false,
                         format: SnapshotFormat::Channel.into(),

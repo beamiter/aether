@@ -8,14 +8,17 @@ tauri-build = { version = "2", features = [] }
 eva-handoff-recovery = []
 
 [dependencies]
-jterm_core = { git = "https://github.com/beamiter/jterm_core", rev = "dca1d659be4a919c91cd857cf7372fc0d2bded90" }
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "dca1d659be4a919c91cd857cf7372fc0d2bded90" }
-jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "dca1d659be4a919c91cd857cf7372fc0d2bded90" }
+jterm_core = { git = "https://github.com/beamiter/jterm_core", rev = "4905f35971cfbc01a86afa4c20d85e7d7375e540" }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "4905f35971cfbc01a86afa4c20d85e7d7375e540" }
+jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "4905f35971cfbc01a86afa4c20d85e7d7375e540" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tauri = { version = "2", features = [] }
 tauri-terminal-frame-bridge = { path = "../bridge" }
+tempfile = "3"
+toml = "0.8"
 uuid = { version = "~1.26.0", features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -35,4 +38,3 @@ companion-client = { path = "../vendor/companion-client" }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
-tempfile = "3"

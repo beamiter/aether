@@ -1,8 +1,8 @@
 use companion_host::{wayland_owner::GuestRegistration, SharedHost};
 use gdk_wayland_sys as gdk_wayland;
 use gtk::{gdk, glib, prelude::*};
-use std::{ffi::c_void, mem, ptr::NonNull};
 use std::time::{Duration, Instant};
+use std::{ffi::c_void, mem, ptr::NonNull};
 use wayland_client::{
     backend::{Backend, ObjectId},
     protocol::{wl_registry, wl_surface::WlSurface},
@@ -47,8 +47,10 @@ impl Receipts {
             if !display.type_().is_a(kind) || display.is_closed() {
                 return None;
             }
-            NonNull::new(gdk_wayland::gdk_wayland_display_get_wl_display(display.as_ptr().cast()))
-                .map(NonNull::cast)
+            NonNull::new(gdk_wayland::gdk_wayland_display_get_wl_display(
+                display.as_ptr().cast(),
+            ))
+            .map(NonNull::cast)
         }
     }
 
@@ -56,9 +58,8 @@ impl Receipts {
         // GDK retains ownership of the connection and continues reading its socket.
         // The queue and guest backend drop before our retained GDK display.
         let raw = Self::display_raw(&display)?;
-        let connection = unsafe {
-            Connection::from_backend(Backend::from_foreign_display(raw.as_ptr().cast()))
-        };
+        let connection =
+            unsafe { Connection::from_backend(Backend::from_foreign_display(raw.as_ptr().cast())) };
         let queue = connection.new_event_queue();
         let registry = connection.display().get_registry(&queue.handle(), ());
         Some(Self {
@@ -102,7 +103,11 @@ impl Receipts {
             self.clear_owner();
             return None;
         };
-        if self.owner.as_ref().is_some_and(|(_, original)| original != window) {
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|(_, original)| original != window)
+        {
             self.clear_owner();
         }
         let now = Instant::now();

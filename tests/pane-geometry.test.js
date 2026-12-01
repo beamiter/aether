@@ -54,3 +54,18 @@ test('at equal forward gaps greater shared edge wins before closer centers',()=>
   // 5 touches only .10. Both have the same forward gap.
   assert.equal(neighbor(tree,2,'right'),4);
 });
+
+test('nested split and close preserve sibling topology up to eight physical leaves',async()=>{
+ const {splitPaneTree,removePaneTree,mapPaneTree}=await import('../web/pane-geometry.js');
+ let tree={epoch:1};
+ for(let added=2;added<=8;added++)tree=splitPaneTree(tree,added-1,added,added%2?'rows':'columns');
+ assert.equal(paneRectangles(tree).size,8);
+ assert.equal(splitPaneTree(tree,8,9,'rows'),null);
+ assert.equal(splitPaneTree(tree,8,1,'rows'),null);
+ assert.equal(neighbor(tree,8,'left'),7);
+ const collapsed=removePaneTree(tree,8);
+ assert.equal(paneRectangles(collapsed).size,7);
+ assert.deepEqual(collapsed.second.second.second.second.second.second,{epoch:7});
+ const mapped=mapPaneTree(collapsed,epoch=>epoch+10);
+ assert.deepEqual([...paneRectangles(mapped).keys()],[11,12,13,14,15,16,17]);
+});

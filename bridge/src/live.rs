@@ -26,7 +26,8 @@ mod mouse;
 mod raw_suffix;
 pub use crate::protocol::{CloseStatus, HistorySnapshot, SessionStatus};
 pub use command_blocks::{
-    BlockSelection, CommandActivity, CommandBlockSnapshot, CompletedPaneHistory, RetainedBlock,
+    BlockSelection, CommandActivity, CommandBlockSnapshot, CommandHistoryMetadata,
+    CompletedPaneHistory, RetainedBlock,
 };
 pub use keyboard::{KeyEvent, KeyPhase, NativeKeyState};
 pub use mouse::{AlternateScrollView, MouseReport, MouseView};
@@ -155,6 +156,9 @@ pub struct LiveBridge {
     mouse: mouse::Mouse,
     keyboard: keyboard::Keyboard,
     remote_keyboard_events: bool,
+    clipboard_filter: Option<fn(char) -> bool>,
+    clipboard_allowed: bool,
+    clipboard_read_authorization: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     focus_state: Option<(u32, bool)>,
     focus_retiring: bool,
     #[cfg(test)]
@@ -239,6 +243,76 @@ impl LiveBridge {
             local_desktop: true,
             ..Self::default()
         }
+    }
+
+    pub fn configure_clipboard_write(&mut self, allowed: bool, filter: fn(char) -> bool) {
+        self.configure_clipboard_access(allowed, None, filter);
+    }
+
+    pub fn configure_clipboard_access(
+        &mut self,
+        write_allowed: bool,
+        read_authorization: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        filter: fn(char) -> bool,
+    ) {
+        let same_read = match (&self.clipboard_read_authorization, &read_authorization) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if self.clipboard_filter.is_none() || self.clipboard_allowed != write_allowed || !same_read
+        {
+            if let Some(session) = self.session.as_mut() {
+                session.set_remote_clipboard_access(
+                    read_authorization.clone(),
+                    write_allowed,
+                    filter,
+                );
+            }
+        }
+        self.clipboard_filter = Some(filter);
+        self.clipboard_allowed = write_allowed;
+        self.clipboard_read_authorization = read_authorization;
+    }
+
+    pub fn retire_clipboard_write(&mut self) {
+        if let Some(authorization) = self.clipboard_read_authorization.take() {
+            authorization.store(false, std::sync::atomic::Ordering::Release);
+        }
+        if let (Some(session), Some(filter)) = (self.session.as_mut(), self.clipboard_filter) {
+            session.set_remote_clipboard_access(None, false, filter);
+        }
+        self.clipboard_allowed = false;
+    }
+    pub fn take_clipboard_read(
+        &mut self,
+        owner: &Attachment,
+    ) -> Result<Option<jterm_engine::clipboard::ReadQuery>, String> {
+        self.validate_input(owner)?;
+        Ok(self
+            .session
+            .as_mut()
+            .and_then(Session::take_remote_clipboard_query))
+    }
+    pub fn reply_clipboard_read(
+        &mut self,
+        owner: &Attachment,
+        query: &jterm_engine::clipboard::ReadQuery,
+        text: Option<&str>,
+    ) -> Result<bool, String> {
+        self.validate_input(owner)?;
+        self.session
+            .as_mut()
+            .ok_or("session unavailable")?
+            .reply_remote_clipboard_query(query, text)
+    }
+
+    pub fn take_clipboard_write(&mut self, owner: &Attachment) -> Result<Option<String>, String> {
+        self.validate_input(owner)?;
+        Ok(self
+            .session
+            .as_mut()
+            .and_then(Session::take_remote_clipboard_write))
     }
 
     pub fn set_hyperlink_policy(&mut self, policy: jterm_engine::hyperlink::HyperlinkPolicy) {
@@ -336,18 +410,35 @@ impl LiveBridge {
         pixels: Option<ViewportPixels>,
         version: &str,
     ) -> Result<u32, String> {
+        self.open_desktop_shell_in_directory(rows, cols, integrated, pixels, version, None)
+    }
+
+    /// Inherit a host-pinned directory without changing the shell environment.
+    pub fn open_desktop_shell_in_directory(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+    ) -> Result<u32, String> {
         let program = if self.inline_graphics {
             "aether-kitty"
         } else {
             "aether"
         };
-        self.open_shell(
-            rows,
-            cols,
-            integrated,
-            pixels,
-            &[("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)],
-        )
+        self.open_session(|epoch| {
+            Session::spawn_family_with_environment_in_directory(
+                rows,
+                cols,
+                epoch,
+                integrated,
+                pixels.map(ViewportPixels::native),
+                &[("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)],
+                directory,
+            )
+        })
     }
 
     fn open_shell(
@@ -378,6 +469,60 @@ impl LiveBridge {
             return Err("A prepared editor requires a fresh terminal owner.".into());
         }
         self.open_session(|_| Session::spawn_command(rows, cols, argv, Some(cwd), env))
+    }
+
+    /// Start one explicit desktop command with the ordinary process environment.
+    /// A fresh owner keeps the prepared command's first engine epoch aligned.
+    pub fn open_desktop_command(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        cwd: &std::path::Path,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        if self.epoch != 0 {
+            return Err("A startup command requires a fresh terminal owner.".into());
+        }
+        let mut environment: BTreeMap<std::ffi::OsString, std::ffi::OsString> =
+            std::env::vars_os().collect();
+        environment.extend(
+            jterm_headless_session_spike::terminal_profile::environment()
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into())),
+        );
+        environment.insert(
+            "TERM_PROGRAM".into(),
+            if self.inline_graphics {
+                "aether-kitty"
+            } else {
+                "aether"
+            }
+            .into(),
+        );
+        environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
+        let environment: Vec<_> = environment.into_iter().collect();
+        self.open_session(|_| {
+            let mut session = Session::spawn_command(rows, cols, argv, Some(cwd), &environment)?;
+            if let Some(pixels) = pixels {
+                session.set_window_pixels(rows, cols, pixels.native())?;
+            }
+            Ok(session)
+        })
+    }
+
+    /// Change terminal defaults through the runtime owner. Normal publication
+    /// observes the new paint revision while preserving sync-output/resize holds.
+    pub fn set_color_defaults(
+        &mut self,
+        defaults: Option<jterm_engine::colors::TerminalDefaultColors>,
+    ) {
+        if let Some(session) = self.session.as_mut() {
+            session.set_color_defaults(
+                defaults.unwrap_or(jterm_protocol::engine_projection::WIRE_COLOR_DEFAULTS),
+            );
+        }
     }
 
     fn open_session(
@@ -436,6 +581,36 @@ impl LiveBridge {
             Ok(())
         }
     }
+    /// Pin the exact live shell cwd through an open proc directory. A reused
+    /// numeric PID cannot redirect the subsequent cwd lookup to another process.
+    pub fn pin_shell_directory(&self, owner: &Attachment) -> Result<std::fs::File, String> {
+        self.validate_attachment(owner)?;
+        self.session.as_ref().unwrap().pin_working_directory()
+    }
+
+    /// Independently observe the local shell's directory, never OSC metadata.
+    #[cfg(target_os = "linux")]
+    pub fn observed_shell_directory(
+        &self,
+        epoch: u32,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+        self.check(epoch)?;
+        let directory = match self.session.as_ref().unwrap().pin_working_directory() {
+            Ok(directory) => directory,
+            Err(_) => return Ok(None),
+        };
+        if directory
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .nlink()
+            == 0
+        {
+            return Ok(None);
+        }
+        Ok(std::fs::read_link(format!("/proc/self/fd/{}", directory.as_raw_fd())).ok())
+    }
+
     pub fn attachment(&self, epoch: u32) -> Result<Attachment, String> {
         self.check(epoch)?;
         Ok(Attachment {
@@ -1458,14 +1633,24 @@ impl LiveBridge {
             {
                 return Err("stale history search".into());
             }
-            self.history_search = Some(HistorySearch::new(request.id, request.query.clone())?);
+            self.history_search = Some(HistorySearch::with_options(
+                request.id,
+                request.query.clone(),
+                request.match_case,
+                request.regex,
+            )?);
         }
         let search = self
             .history_search
             .as_mut()
-            .filter(|search| search.id == request.id && search.query() == request.query)
+            .filter(|search| search.matches(&request))
             .ok_or("start a new history search")?;
-        search.step(self.session.as_ref().unwrap().terminal(), epoch, projection)
+        search.navigate(
+            self.session.as_ref().unwrap().terminal(),
+            epoch,
+            projection,
+            request.direction,
+        )
     }
     pub fn status(&self, epoch: u32) -> Result<SessionStatus, String> {
         self.check(epoch)?;
@@ -1592,6 +1777,7 @@ impl LiveBridge {
     /// Retire the old viewer's advisory focus before rotating its writer lease.
     /// A partial raw event or failed writer cannot safely accept another event.
     fn retire_focus(&mut self) {
+        self.retire_clipboard_write();
         self.keyboard.clear();
         let was_focused = self.focus_state.take() == Some((self.generation, true));
         if !was_focused || !self.raw.is_idle() {
@@ -2330,6 +2516,120 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_writes_follow_exact_authorized_owner_and_retire_pending_effects() {
+        fn spoofing(ch: char) -> bool {
+            ch == '\u{202e}'
+        }
+        fn emit(bridge: &mut LiveBridge, bytes: &[u8], marker: &str) {
+            let session = bridge.session.as_mut().unwrap();
+            session.submit_input(bytes.to_vec()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !session.terminal().visible_text().contains(marker) {
+                assert!(
+                    Instant::now() < deadline,
+                    "clipboard fixture did not execute"
+                );
+                session.drive().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge.open(12, 100).unwrap();
+        bridge.configure_clipboard_write(false, spoofing);
+        let frame = bridge.recover_frame(epoch).unwrap();
+        bridge.acknowledge(epoch, frame.revision).unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        emit(
+            &mut bridge,
+            b"printf '\\033]52;c;QkxPQ0tFRA==\\007'; printf 'DENIED_%s\\n' DONE\n",
+            "DENIED_DONE",
+        );
+        assert!(bridge.take_clipboard_write(&owner).unwrap().is_none());
+        bridge.configure_clipboard_write(true, spoofing);
+        emit(
+            &mut bridge,
+            b"printf '\\033]52;c;YXBwcm92ZWQg5Lit5paH\\007'; printf 'ALLOWED_%s\\n' DONE\n",
+            "ALLOWED_DONE",
+        );
+        assert_eq!(
+            bridge.take_clipboard_write(&owner).unwrap().as_deref(),
+            Some("approved 中文")
+        );
+        assert!(bridge.take_clipboard_write(&owner).unwrap().is_none());
+        emit(
+            &mut bridge,
+            b"printf '\\033]52;c;TEFURQ==\\007'; printf 'PENDING_%s\\n' DONE\n",
+            "PENDING_DONE",
+        );
+        bridge.retire_clipboard_write();
+        bridge.configure_clipboard_write(true, spoofing);
+        assert!(bridge.take_clipboard_write(&owner).unwrap().is_none());
+        bridge.detach(&owner).unwrap();
+        assert!(bridge.take_clipboard_write(&owner).is_err());
+        bridge.close(epoch).unwrap();
+    }
+
+    #[test]
+    fn desktop_startup_command_preserves_exact_argv_cwd_and_environment() {
+        use std::ffi::OsString;
+        let owned = tempfile::tempdir().unwrap();
+        let directory = owned.path().join("working directory");
+        std::fs::create_dir(&directory).unwrap();
+        let report = owned.path().join("report.txt");
+        let literal = "literal ; $(never execute) 中文";
+        let argv = vec![
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from(
+                r#"printf '%s\n' "$PWD" "$HOME" "$1" "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" > "$2"; exit 7"#,
+            ),
+            OsString::from("aether-explicit"),
+            OsString::from(literal),
+            report.clone().into_os_string(),
+        ];
+        let mut bridge = LiveBridge::local_desktop();
+        assert!(bridge
+            .open_desktop_command(
+                8,
+                80,
+                &["/nonexistent/aether-command".into()],
+                &directory,
+                None,
+                "test"
+            )
+            .is_err());
+        let epoch = bridge
+            .open_desktop_command(8, 80, &argv, &directory, None, "test")
+            .unwrap();
+        assert_eq!(epoch, 1);
+        let session = bridge.session.as_mut().unwrap();
+        let pid = session.child_pid().unwrap();
+        assert!(pid > 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.is_drained() {
+            assert!(Instant::now() < deadline, "startup command did not finish");
+            session.drive().unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(session.exit_code(), Some(7));
+        let lines = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(
+            lines.lines().collect::<Vec<_>>(),
+            vec![
+                directory.to_str().unwrap(),
+                &std::env::var("HOME").unwrap(),
+                literal,
+                "aether",
+                "test"
+            ]
+        );
+        bridge.close(epoch).unwrap();
+        assert!(bridge
+            .open_desktop_command(8, 80, &argv, &directory, None, "test")
+            .is_err());
+    }
+
+    #[test]
     fn local_alternate_scroll_wheel_uses_current_key_modes_and_painted_stamp() {
         use std::{ffi::OsString, path::Path};
         let argv = [
@@ -3038,6 +3338,61 @@ os.write(1, b'\x1b[?2026l')
     }
 
     #[test]
+    fn local_theme_changes_authoritative_palette_and_preserves_osc_overrides() {
+        use std::{
+            ffi::OsString,
+            path::Path,
+            time::{Duration, Instant},
+        };
+        let child =
+            "import os,time; os.write(1,b'\\x1b]4;1;#abcdef\\x07THEME_READY'); time.sleep(2)";
+        let argv = ["/usr/bin/python3", "-c", child].map(OsString::from);
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_prepared_editor(4, 24, &argv, Path::new("/"), &[])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !bridge
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .visible_text()
+            .contains("THEME_READY")
+        {
+            bridge.pump_attached_io(epoch).unwrap();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let before = bridge.session.as_ref().unwrap().terminal().frame().unwrap();
+        let defaults = jterm_engine::colors::TerminalDefaultColors {
+            foreground: (1, 2, 3),
+            background: (4, 5, 6),
+            cursor: (7, 8, 9),
+            ansi: [(10, 11, 12); 16],
+        };
+        bridge.set_color_defaults(Some(defaults));
+        let after = bridge.session.as_ref().unwrap().terminal().frame().unwrap();
+        assert!(after.stamp().revision > before.stamp().revision);
+        let colors = after.paint_colors().unwrap();
+        assert_eq!(colors.effective_foreground(), (1, 2, 3));
+        assert_eq!(colors.effective_background(), (4, 5, 6));
+        assert_eq!(colors.palette_color(1), (0xab, 0xcd, 0xef));
+        assert_eq!(colors.palette_color(2), (10, 11, 12));
+        bridge.set_color_defaults(None);
+        let reset = bridge.session.as_ref().unwrap().terminal().frame().unwrap();
+        assert_eq!(
+            reset.paint_colors().unwrap().effective_background(),
+            (0x11, 0x18, 0x20)
+        );
+        assert_eq!(
+            reset.paint_colors().unwrap().palette_color(1),
+            (0xab, 0xcd, 0xef)
+        );
+        bridge.close(epoch).unwrap();
+    }
+
+    #[test]
     fn real_pty_completed_cycle_publishes_before_next_hold_timeout() {
         use std::time::{Duration, Instant};
         let mut bridge = LiveBridge::default();
@@ -3376,6 +3731,9 @@ os.write(1, b'\x1b[?2026l')
                 id: 1,
                 query: "needle".into(),
                 restart,
+                match_case: true,
+                regex: false,
+                direction: crate::history_search::SearchDirection::Older,
             };
             let response = if compact {
                 bridge.search_history_with_compact_offsets(

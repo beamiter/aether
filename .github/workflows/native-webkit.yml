@@ -10,12 +10,18 @@ on:
       - 'scripts/install-native-ci-dependencies.sh'
       - 'scripts/native-codex-fixture.py'
       - 'scripts/test-two-local-webkit.py'
+      - 'scripts/test-tab-operations-webkit.py'
+      - 'scripts/test-nested-panes-webkit.py'
+      - 'scripts/test-pane-drag-webkit.py'
+      - 'scripts/test-layout-cwd-webkit.py'
+      - 'scripts/test-terminal-clipboard-webkit.py'
       - 'scripts/probe-native-folder-preview.py'
       - 'scripts/probe-native-folder-chooser.py'
       - 'scripts/probe-normal-folder-preview.py'
       - 'scripts/probe-webkit-gtk-folder-transport.py'
       - 'scripts/test-native-vim-selection.py'
       - 'scripts/test-remote-project-webkit.py'
+      - 'scripts/test-docker-files-webkit.py'
       - 'tests/raster-fixtures.json'
       - 'scripts/test-ssh-terminal-session.py'
       - 'scripts/test-ssh-terminal-webview.py'
@@ -27,12 +33,28 @@ on:
       - 'bridge/Cargo.lock'
       - 'bridge/src/live.rs'
       - 'bridge/src/live/command_blocks.rs'
+      - 'bridge/src/history_search*.rs'
+      - 'bridge/src/remote_files.rs'
+      - 'bridge/src/remote_files/**'
+      - 'bridge/src/terminal_transport/ssh.rs'
+      - 'bridge/src/terminal_transport/ssh/**'
       - 'session/Cargo.lock'
       - 'src-tauri/Cargo.lock'
       - 'src-tauri/src/local_sessions.rs'
       - 'src-tauri/src/local_sessions/**'
       - 'src-tauri/src/local_block_search.rs'
       - 'src-tauri/src/local_workflows.rs'
+      - 'src-tauri/src/appearance.rs'
+      - 'src-tauri/src/command_correction.rs'
+      - 'src-tauri/src/command_history.rs'
+      - 'src-tauri/src/cli.rs'
+      - 'src-tauri/src/output_review.rs'
+      - 'src-tauri/src/pane_git.rs'
+      - 'src-tauri/src/shortcut_settings.rs'
+      - 'src-tauri/src/ssh_files.rs'
+      - 'src-tauri/src/ssh_files/**'
+      - 'src-tauri/src/terminal_notifications.rs'
+      - 'src-tauri/src/terminal_clipboard.rs'
       - 'src-tauri/src/vim9_workbench.rs'
       - 'src-tauri/src/companion.rs'
       - 'src-tauri/src/companion/**'
@@ -103,6 +125,50 @@ jobs:
               /usr/bin/python3 -B scripts/test-two-local-webkit.py "$app" \
                 --jsh "$RUNNER_TEMP/aether-shell-fixture/bin/jsh" \
                 --workspace --api-chat --native-task --notebook --output-review --vim9
+      - name: Tab operations, pane drag and eight-pane layout recovery on X11
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          app="${CARGO_TARGET_DIR:?}/debug/tauri-terminal-lab"
+          checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
+              scripts/test-tab-operations-webkit.py "$app" --sha256 "$checksum" \
+              --output "$RUNNER_TEMP/aether-tab-operations"
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 85s /usr/bin/python3 -B \
+              scripts/test-nested-panes-webkit.py "$app" --sha256 "$checksum" \
+              --output "$RUNNER_TEMP/aether-nested-panes"
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
+              scripts/test-pane-drag-webkit.py "$app" --sha256 "$checksum" \
+              --output "$RUNNER_TEMP/aether-pane-drag"
+      - name: Restore eight mixed shell tabs and their working directories on X11
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          app="${CARGO_TARGET_DIR:?}/debug/tauri-terminal-lab"
+          checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
+          export PATH="$RUNNER_TEMP/aether-shell-fixture/bin:$PATH"
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 95s /usr/bin/python3 -B \
+              scripts/test-layout-cwd-webkit.py "$app" --sha256 "$checksum" \
+              --output "$RUNNER_TEMP/aether-layout-cwd"
+      - name: Terminal clipboard read and write consent on X11 and Wayland
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          app="${CARGO_TARGET_DIR:?}/debug/tauri-terminal-lab"
+          checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 70s /usr/bin/python3 -B \
+              scripts/test-terminal-clipboard-webkit.py "$app" --sha256 "$checksum" \
+              --output "$RUNNER_TEMP/aether-clipboard-x11"
+          dbus-run-session -- timeout --kill-after=5s 80s /usr/bin/python3 -B \
+            scripts/test-terminal-clipboard-webkit.py "$app" --sha256 "$checksum" \
+            --backend wayland --output "$RUNNER_TEMP/aether-clipboard-wayland"
       - name: Observe GTK file choosers without WebDriver on X11 (diagnostic only)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 2
@@ -267,7 +333,7 @@ jobs:
           name: aether-wayland-eva-result
           path: ${{ env.AETHER_WAYLAND_FIXTURES }}/eva-evidence/result.json
           if-no-files-found: error
-      - name: SSH files and read-only Workspace on X11
+      - name: Local and SSH Files and read-only Workspace on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
         run: |
@@ -275,7 +341,7 @@ jobs:
             dbus-run-session -- python3 -B scripts/test-remote-project-webkit.py \
               "$CARGO_TARGET_DIR/debug/tauri-terminal-lab" "$CARGO_TARGET_DIR/debug/aether-terminal-host" \
               --runner-ssh-config
-      - name: SSH files and read-only Workspace on native Wayland
+      - name: Local and SSH Files and read-only Workspace on native Wayland
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
         run: |
@@ -289,6 +355,17 @@ jobs:
           /usr/bin/python3 -B scripts/test-remote-project-webkit.py \
             "$CARGO_TARGET_DIR/debug/tauri-terminal-lab" "$CARGO_TARGET_DIR/debug/aether-terminal-host" \
             --interactive-terminal --runner-ssh-config
+      - name: Switch local and SSH tabs on X11 and Wayland
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
+          helper="$CARGO_TARGET_DIR/debug/aether-terminal-host"
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 70s /usr/bin/python3 -B \
+              scripts/test-remote-project-webkit.py "$app" "$helper" --mixed-terminal-tabs --runner-ssh-config
+          dbus-run-session -- timeout --kill-after=5s 80s /usr/bin/python3 -B \
+            scripts/test-remote-project-webkit.py "$app" "$helper" --mixed-terminal-tabs --runner-ssh-config --backend wayland
       - name: Check out the previous Workspace host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: previous

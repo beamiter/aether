@@ -395,7 +395,11 @@ impl Driver {
         );
         let toplevel = native.is_mapped().then(|| native.window()).flatten();
         let owner_retry = {
-            let Companion { client, presentation, .. } = &mut *state;
+            let Companion {
+                client,
+                presentation,
+                ..
+            } = &mut *state;
             presentation.register_wayland_owner(client.as_mut(), toplevel.as_ref())
         };
         // Narrowing parks eligibility without withdrawing the work card. If

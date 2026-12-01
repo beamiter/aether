@@ -16,6 +16,53 @@ pub(crate) struct View {
     split_epochs: Vec<u32>,
     detached_local: Option<Attachment>,
     remote_draft: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<PaneTree>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum PaneTree {
+    Leaf(PaneLeaf),
+    Split(Box<PaneSplit>),
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PaneLeaf {
+    epoch: u32,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PaneSplit {
+    arrangement: String,
+    share: u16,
+    first: PaneTree,
+    second: PaneTree,
+}
+impl PaneTree {
+    fn validate(&self, epochs: &HashSet<u32>) -> bool {
+        fn visit(
+            tree: &PaneTree,
+            epochs: &HashSet<u32>,
+            seen: &mut HashSet<u32>,
+            budget: &mut usize,
+        ) -> bool {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            match tree {
+                PaneTree::Leaf(leaf) => epochs.contains(&leaf.epoch) && seen.insert(leaf.epoch),
+                PaneTree::Split(split) => {
+                    matches!(split.arrangement.as_str(), "rows" | "columns")
+                        && (100..=900).contains(&split.share)
+                        && visit(&split.first, epochs, seen, budget)
+                        && visit(&split.second, epochs, seen, budget)
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        visit(self, epochs, &mut seen, &mut 15) && seen.len() >= 2
+    }
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -25,6 +72,12 @@ struct Tab {
     pane_id: Option<String>,
     geometry: Option<Geometry>,
     draft: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    marked: Option<bool>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +102,9 @@ impl View {
                     && sessions.insert(tab.owner.session.as_str())
                     && matches!(tab.shell.as_str(), "plain" | "jsh")
                     && draft(&tab.draft)
+                    && tab.title.as_ref().is_none_or(|title| {
+                        title.chars().count() <= 80 && !title.chars().any(char::is_control)
+                    })
                     && tab.pane_id.as_ref().is_none_or(|id| {
                         tab.shell == "jsh"
                             && id.len() == 32
@@ -62,6 +118,7 @@ impl View {
                         .as_ref()
                         .is_none_or(|g| (1..=128).contains(&g.rows) && (1..=256).contains(&g.cols))
             })
+            && self.tree.as_ref().is_none_or(|tree| tree.validate(&epochs))
             && self.split_epochs.len() == if self.split_enabled { 2 } else { 0 }
             && self.split_epochs.iter().all(|epoch| epochs.contains(epoch))
             && (self.split_epochs.len() != 2 || self.split_epochs[0] != self.split_epochs[1])
@@ -177,6 +234,39 @@ mod tests {
     fn view() -> View {
         serde_json::from_value(serde_json::json!({"version":1,"tabs":[],"splitEnabled":false,"splitEpochs":[],"detachedLocal":null,"remoteDraft":""})).unwrap()
     }
+    #[test]
+    fn nested_reload_tree_rejects_foreign_duplicate_and_out_of_range_splits() {
+        let tree: PaneTree = serde_json::from_value(serde_json::json!({
+            "arrangement":"rows","share":500,"first":{"epoch":1},"second":{"epoch":2}
+        }))
+        .unwrap();
+        assert!(tree.validate(&HashSet::from([1, 2])));
+        assert!(!tree.validate(&HashSet::from([1])));
+        for bad in [
+            serde_json::json!({"arrangement":"rows","share":500,"first":{"epoch":1},"second":{"epoch":1}}),
+            serde_json::json!({"arrangement":"rows","share":950,"first":{"epoch":1},"second":{"epoch":2}}),
+        ] {
+            let tree: PaneTree = serde_json::from_value(bad).unwrap();
+            assert!(!tree.validate(&HashSet::from([1, 2])));
+        }
+    }
+
+    #[test]
+    fn tab_metadata_round_trips_and_rejects_unbounded_names() {
+        let mut value = serde_json::json!({"version":1,"tabs":[{
+            "owner":owner(),"shell":"plain","paneId":null,"geometry":null,"draft":"",
+            "title":"Build 中文","pinned":true,"marked":true
+        }],"splitEnabled":false,"splitEpochs":[],"detachedLocal":null,"remoteDraft":""});
+        let view: View = serde_json::from_value(value.clone()).unwrap();
+        assert!(view.validate().is_ok());
+        assert_eq!(serde_json::to_value(view).unwrap(), value);
+        value["tabs"][0]["title"] = serde_json::json!("x".repeat(81));
+        assert!(serde_json::from_value::<View>(value)
+            .unwrap()
+            .validate()
+            .is_err());
+    }
+
     #[test]
     fn ssh_reload_authority_is_one_use_same_window_exact_generation_and_bounded() {
         let now = Instant::now();

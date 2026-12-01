@@ -1,0 +1,549 @@
+//! Native launch and headless utilities run before the Tauri runtime starts.
+use jterm_core::{
+    helper::{TrustedHelper, NOTIFY_SEND},
+    review_input::safe_inline_display,
+    workflows::{DirSources, XdgEnvDirs},
+};
+use serde::Serialize;
+use std::{
+    ffi::OsString,
+    fs::OpenOptions,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --mode block|chat         Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check keybindings syntax, types and shortcuts\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
+
+const DEFAULT_CONFIG: &str = "# Aether shortcut overrides, merged with the built-in shortcuts.\n# Keep entries commented to use defaults.\n# Set an action to 'none' to unbind a shortcut.\n# \"ctrl+shift+t\" = \"session:new\"\n# \"ctrl+shift+p\" = \"ui:command_palette\"\n";
+
+#[derive(Default, Debug)]
+pub(crate) struct LaunchOptions {
+    pub execute: Option<Vec<OsString>>,
+    pub mode: Option<LaunchMode>,
+    pub no_restore: bool,
+    pub config: Option<PathBuf>,
+    pub working_directory: Option<PathBuf>,
+    pub title: Option<String>,
+    pub fullscreen: bool,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LaunchMode {
+    Block,
+    Chat,
+}
+
+#[derive(Debug, PartialEq)]
+enum Utility {
+    Help,
+    Version,
+    Doctor,
+    CheckConfig(Option<PathBuf>),
+    ConfigPath,
+    InitConfig,
+    DefaultConfig,
+}
+
+#[derive(Default, Debug)]
+struct Parsed {
+    launch: LaunchOptions,
+    utility: Option<Utility>,
+    json: bool,
+}
+static LAUNCH: OnceLock<LaunchOptions> = OnceLock::new();
+pub(crate) fn launch_options() -> &'static LaunchOptions {
+    LAUNCH.get_or_init(LaunchOptions::default)
+}
+
+fn argument(args: &mut impl Iterator<Item = OsString>, option: &str) -> Result<OsString, String> {
+    args.next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{option} requires a value"))
+}
+fn utility(parsed: &mut Parsed, next: Utility) -> Result<(), String> {
+    if parsed.utility.is_some() {
+        return Err("Choose one headless utility per invocation.".into());
+    }
+    parsed.utility = Some(next);
+    Ok(())
+}
+fn set_path(target: &mut Option<PathBuf>, value: OsString, label: &str) -> Result<(), String> {
+    if target.is_some() {
+        return Err(format!("{label} was supplied more than once"));
+    }
+    if value.is_empty() {
+        return Err(format!("{label} requires a path"));
+    }
+    *target = Some(value.into());
+    Ok(())
+}
+fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
+    let mut args = args.into_iter().peekable();
+    let mut parsed = Parsed::default();
+    while let Some(value) = args.next() {
+        match value.to_str() {
+            Some("-h" | "--help") => utility(&mut parsed, Utility::Help)?,
+            Some("-V" | "--version") => utility(&mut parsed, Utility::Version)?,
+            Some("--doctor") => utility(&mut parsed, Utility::Doctor)?,
+            Some("--check-config") => {
+                let path = args
+                    .peek()
+                    .filter(|next| !next.as_encoded_bytes().starts_with(b"-"))
+                    .map(|_| ())
+                    .and_then(|_| args.next())
+                    .map(PathBuf::from);
+                utility(&mut parsed, Utility::CheckConfig(path))?;
+            }
+            Some("--config-path" | "--print-config-path") => {
+                utility(&mut parsed, Utility::ConfigPath)?
+            }
+            Some("--init-config") => utility(&mut parsed, Utility::InitConfig)?,
+            Some("--print-default-config") => utility(&mut parsed, Utility::DefaultConfig)?,
+            Some("--json") => parsed.json = true,
+            Some("-c" | "--config") => set_path(
+                &mut parsed.launch.config,
+                argument(&mut args, "--config")?,
+                "--config",
+            )?,
+            Some("-d" | "--working-directory") => set_path(
+                &mut parsed.launch.working_directory,
+                argument(&mut args, "--working-directory")?,
+                "working directory",
+            )?,
+            Some("--title") => {
+                if parsed.launch.title.is_some() {
+                    return Err("--title was supplied more than once".into());
+                }
+                parsed.launch.title = Some(
+                    argument(&mut args, "--title")?
+                        .into_string()
+                        .map_err(|_| "The window title must be UTF-8.")?,
+                );
+            }
+            Some("-e" | "--execute") => {
+                let command: Vec<_> = args.by_ref().collect();
+                if command.first().is_none_or(|program| program.is_empty()) {
+                    return Err("--execute requires a command and optional arguments.".into());
+                }
+                parsed.launch.execute = Some(command);
+                parsed.launch.no_restore = true;
+            }
+            Some("--mode") => {
+                let value = argument(&mut args, "--mode")?;
+                parsed.launch.mode = Some(match value.to_str() {
+                    Some("block") => LaunchMode::Block,
+                    Some("chat") => LaunchMode::Chat,
+                    _ => return Err("--mode accepts block or chat.".into()),
+                });
+            }
+            Some("--no-restore") => parsed.launch.no_restore = true,
+            Some("--fullscreen") => parsed.launch.fullscreen = true,
+            Some("--maximized") => parsed.launch.maximized = true,
+            Some("--") => {
+                for directory in args.by_ref() {
+                    set_path(
+                        &mut parsed.launch.working_directory,
+                        directory,
+                        "working directory",
+                    )?;
+                }
+            }
+            Some(option) if option.starts_with("--config=") => {
+                set_path(&mut parsed.launch.config, option[9..].into(), "--config")?
+            }
+            Some(option) if option.starts_with("--working-directory=") => set_path(
+                &mut parsed.launch.working_directory,
+                option[20..].into(),
+                "working directory",
+            )?,
+            Some(option) if option.starts_with('-') => {
+                return Err(format!(
+                    "Unknown option {}",
+                    safe_inline_display(option, 120)
+                ))
+            }
+            _ => set_path(
+                &mut parsed.launch.working_directory,
+                value,
+                "working directory",
+            )?,
+        }
+    }
+    if parsed.json
+        && !matches!(
+            parsed.utility,
+            Some(Utility::Doctor | Utility::CheckConfig(_))
+        )
+    {
+        return Err("--json accompanies --doctor or --check-config.".into());
+    }
+    if parsed.utility.is_some()
+        && (parsed.launch.working_directory.is_some()
+            || parsed.launch.title.is_some()
+            || parsed.launch.fullscreen
+            || parsed.launch.maximized
+            || parsed.launch.execute.is_some()
+            || parsed.launch.mode.is_some()
+            || parsed.launch.no_restore)
+    {
+        return Err("Launch options accompany a GUI invocation.".into());
+    }
+    if parsed.launch.execute.is_some() && parsed.launch.mode.is_some() {
+        return Err("Choose --mode for an integrated shell or --execute for a command.".into());
+    }
+    if parsed.launch.title.as_ref().is_some_and(|title| {
+        title.trim().is_empty()
+            || title.chars().count() > 160
+            || title.chars().any(char::is_control)
+    }) {
+        return Err("The window title must contain 1–160 printable characters.".into());
+    }
+    Ok(parsed)
+}
+
+fn absolute(path: PathBuf) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .map_err(|error| error.to_string())
+    }
+}
+fn config_path(override_path: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(path) = override_path {
+        return absolute(path.to_owned());
+    }
+    if let Some(path) = std::env::var_os("AETHER_CONFIG").filter(|path| !path.is_empty()) {
+        return absolute(path.into());
+    }
+    XdgEnvDirs
+        .user_config_dir()
+        .map(|directory| directory.join("aether/keybindings.toml"))
+        .ok_or_else(|| "Cannot locate the user configuration directory.".into())
+}
+pub(crate) fn keybindings_path() -> Result<PathBuf, String> {
+    config_path(launch_options().config.as_deref())
+}
+
+#[derive(Serialize)]
+struct Diagnostic {
+    name: &'static str,
+    available: bool,
+    required: bool,
+    detail: String,
+}
+#[derive(Serialize)]
+struct Doctor {
+    application: &'static str,
+    version: &'static str,
+    config_path: String,
+    valid: bool,
+    diagnostics: Vec<Diagnostic>,
+}
+fn doctor(path: &Path) -> Doctor {
+    let issues = crate::shortcut_settings::check_path(path, false);
+    let shell = TrustedHelper::new("sh", &["/bin/sh", "/usr/bin/sh"]).resolve();
+    let git = TrustedHelper::new("git", &["/usr/bin/git", "/bin/git"]).resolve();
+    let mut diagnostics = vec![Diagnostic {
+        name: "keybindings",
+        available: issues.is_empty(),
+        required: true,
+        detail: if issues.is_empty() {
+            "Configuration syntax and shortcut chords are valid.".into()
+        } else {
+            issues.join(" ")
+        },
+    }];
+    for (name, path, required) in [
+        ("shell", shell, true),
+        ("git", git, false),
+        ("desktop_notifications", NOTIFY_SEND.resolve(), false),
+    ] {
+        diagnostics.push(Diagnostic {
+            name,
+            available: path.is_some(),
+            required,
+            detail: path.map_or_else(
+                || "Helper unavailable.".into(),
+                |path| path.to_string_lossy().into_owned(),
+            ),
+        });
+    }
+    let jsh =
+        jterm_core::host::resolve_configured_program("jsh", std::env::var_os("PATH").as_deref());
+    diagnostics.push(Diagnostic {
+        name: "jsh",
+        available: jsh.is_some(),
+        required: false,
+        detail: jsh.map_or_else(
+            || "Install jsh to enable integrated command blocks.".into(),
+            |path| path.to_string_lossy().into_owned(),
+        ),
+    });
+    let display = std::env::var_os("DISPLAY")
+        .filter(|value| !value.is_empty())
+        .is_some()
+        || std::env::var_os("WAYLAND_DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+    diagnostics.push(Diagnostic {
+        name: "display",
+        available: display,
+        required: false,
+        detail: if display {
+            "A display environment is configured. GUI connectivity is checked on launch."
+        } else {
+            "No X11 or Wayland display is configured."
+        }
+        .into(),
+    });
+    Doctor {
+        application: "aether",
+        version: env!("CARGO_PKG_VERSION"),
+        config_path: path.to_string_lossy().into_owned(),
+        valid: diagnostics
+            .iter()
+            .all(|item| !item.required || item.available),
+        diagnostics,
+    }
+}
+
+fn run_utility(command: Utility, path: &Path, json_output: bool) -> Result<i32, String> {
+    match command {
+        Utility::Help => print!("{HELP}"),
+        Utility::Version => println!("aether {}", env!("CARGO_PKG_VERSION")),
+        Utility::ConfigPath => println!("{}", path.display()),
+        Utility::DefaultConfig => print!("{DEFAULT_CONFIG}"),
+        Utility::InitConfig => {
+            let parent = path
+                .parent()
+                .ok_or("The configuration file has no parent directory.")?;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|error| error.to_string())?;
+            let temporary =
+                parent.join(format!(".aether-keybindings-{}.tmp", uuid::Uuid::new_v4()));
+            let result = (|| -> std::io::Result<()> {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&temporary)?;
+                file.write_all(DEFAULT_CONFIG.as_bytes())?;
+                file.sync_all()?;
+                // Publishing with a hard link is atomic and cannot replace
+                // an existing file, including a concurrent initializer.
+                std::fs::hard_link(&temporary, path)?;
+                std::fs::File::open(parent)?.sync_all()
+            })();
+            let _ = std::fs::remove_file(&temporary);
+            result.map_err(|error| {
+                format!(
+                    "Cannot create config {} ({error}).",
+                    safe_inline_display(&path.to_string_lossy(), 240)
+                )
+            })?;
+            println!("Created {}", path.display());
+        }
+        Utility::CheckConfig(selected) => {
+            let path = selected
+                .map(absolute)
+                .transpose()?
+                .unwrap_or_else(|| path.to_owned());
+            let issues = crate::shortcut_settings::check_path(&path, true);
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::json!({"path":path.to_string_lossy(),"valid":issues.is_empty(),"diagnostics":issues})
+                );
+            } else if issues.is_empty() {
+                println!("Valid keybindings {}", path.display());
+            } else {
+                for issue in &issues {
+                    eprintln!("{issue}");
+                }
+            }
+            return Ok(i32::from(!issues.is_empty()));
+        }
+        Utility::Doctor => {
+            let report = doctor(path);
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string(&report).map_err(|error| error.to_string())?
+                );
+            } else {
+                println!("aether {}", report.version);
+                println!("Keybindings {}", report.config_path);
+                for item in &report.diagnostics {
+                    println!(
+                        "{} {} — {}",
+                        if item.available {
+                            "OK"
+                        } else if item.required {
+                            "ERROR"
+                        } else {
+                            "OPTIONAL"
+                        },
+                        item.name,
+                        safe_inline_display(&item.detail, 500)
+                    );
+                }
+            }
+            return Ok(i32::from(!report.valid));
+        }
+    }
+    Ok(0)
+}
+
+/// Return an exit code for a utility. GUI invocations retain typed launch
+/// options, and inherit the explicit working directory before threads start.
+pub(crate) fn prepare() -> Result<Option<i32>, String> {
+    let mut parsed = parse(std::env::args_os().skip(1))?;
+    if let Some(command) = parsed.utility {
+        let path = if matches!(
+            command,
+            Utility::Help | Utility::Version | Utility::DefaultConfig
+        ) {
+            PathBuf::new()
+        } else {
+            config_path(parsed.launch.config.as_deref())?
+        };
+        return Ok(Some(match run_utility(command, &path, parsed.json) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("aether: {error}");
+                1
+            }
+        }));
+    }
+    let path = config_path(parsed.launch.config.as_deref())?;
+    parsed.launch.config = Some(path);
+    if let Some(directory) = parsed.launch.working_directory.take() {
+        let directory = std::fs::canonicalize(directory)
+            .map_err(|error| format!("Cannot open working directory ({error})."))?;
+        if !directory.is_dir() {
+            return Err("The working directory must name a directory.".into());
+        }
+        std::env::set_current_dir(&directory).map_err(|error| error.to_string())?;
+        parsed.launch.working_directory = Some(directory);
+    }
+    LAUNCH
+        .set(parsed.launch)
+        .map_err(|_| "Launch options are already initialized.".to_owned())?;
+    Ok(None)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StartupOptions {
+    apply: bool,
+    start: bool,
+    no_restore: bool,
+    execute: bool,
+    mode: Option<LaunchMode>,
+}
+static STARTUP_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub(crate) fn claim_startup_options<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+) -> Result<StartupOptions, String> {
+    crate::require_terminal_window(&window)?;
+    let launch = launch_options();
+    let apply = !STARTUP_CLAIMED.swap(true, std::sync::atomic::Ordering::AcqRel);
+    Ok(StartupOptions {
+        apply,
+        start: launch.execute.is_some()
+            || launch.working_directory.is_some()
+            || launch.mode.is_some(),
+        no_restore: launch.no_restore,
+        execute: launch.execute.is_some(),
+        mode: launch.mode,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn args(values: &[&str]) -> Result<Parsed, String> {
+        parse(values.iter().map(OsString::from))
+    }
+    #[test]
+    fn execute_preserves_command_arguments_including_flags_and_spaces() {
+        let parsed = args(&["-d", "/tmp", "-e", "printf", "%s", "a b", "--help"]).unwrap();
+        assert_eq!(
+            parsed.launch.execute.unwrap(),
+            ["printf", "%s", "a b", "--help"].map(OsString::from)
+        );
+        assert!(parsed.launch.no_restore);
+        assert!(args(&["--execute"]).is_err());
+        assert!(args(&["--doctor", "-e", "true"]).is_err());
+        assert!(args(&["--mode", "chat", "-e", "true"]).is_err());
+    }
+    #[test]
+    fn utilities_and_native_launch_paths_have_unambiguous_grammar() {
+        assert_eq!(
+            args(&["--check-config", "other.toml", "--json"])
+                .unwrap()
+                .utility,
+            Some(Utility::CheckConfig(Some("other.toml".into())))
+        );
+        assert_eq!(
+            args(&["--config=--config=custom.toml", "--config-path"])
+                .unwrap()
+                .launch
+                .config,
+            Some("--config=custom.toml".into())
+        );
+        assert_eq!(
+            args(&["--working-directory=/tmp"])
+                .unwrap()
+                .launch
+                .working_directory,
+            Some("/tmp".into())
+        );
+        assert_eq!(
+            args(&["--", "-project"]).unwrap().launch.working_directory,
+            Some("-project".into())
+        );
+        assert!(args(&["--doctor", "--version"]).is_err());
+        assert!(args(&["--json"]).is_err());
+        assert!(args(&["--mode", "unknown"]).is_err());
+        assert!(args(&["one", "two"]).is_err());
+        assert!(args(&["--title", "bad\nname"]).is_err());
+        assert!(args(&["--config="]).is_err());
+    }
+    #[test]
+    fn init_config_publishes_complete_defaults_and_preserves_existing_files_and_parent_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = directory.path().join("keybindings.toml");
+        assert_eq!(run_utility(Utility::InitConfig, &path, false).unwrap(), 0);
+        let before = std::fs::read(&path).unwrap();
+        assert!(crate::shortcut_settings::check_path(&path, true).is_empty());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(directory.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert!(run_utility(Utility::InitConfig, &path, false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+}

@@ -1,7 +1,28 @@
+import {encodeFile, pumpDirectoryTransfer, pumpSshTransfer, SSH_TRANSFER_DEADLINE_MS} from './ssh-file-transfer.js';
+
 const MAX_TRANSFER = 1024 * 1024;
+const MAX_SELECTION = 64;
+const NAVIGATION_LIMIT = 32;
+const FOLLOW_INTERVAL = 1250;
 const sameProject = (a, b) => a && b && a.view === b.view && a.host === b.host && a.root === b.root;
 const join = (dir, name) => dir ? dir + '/' + name : name;
-const absolute = (project, path) => project.root.replace(/\/$/, '') + '/' + path;
+const absolute = (project, path) => path ? project.root.replace(/\/$/, '') + '/' + path : project.root;
+const safeLabel = value => value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '\ufffd');
+const sourceLabel = (location, host, includeSsh = false) => location === 'local' ? 'Local'
+  : location === 'docker' ? `Docker ${safeLabel(host)}` : `${includeSsh ? 'SSH ' : ''}${safeLabel(host)}`;
+
+export function projectRelative(root, path) {
+  const prefix = root === '/' ? '/' : root + '/';
+  if (path === root) return '';
+  if (!path.startsWith(prefix)) throw Error('Choose an absolute path inside the project.');
+  const suffix = path.slice(prefix.length);
+  if (suffix === '/') throw Error('Choose a path without empty components.');
+  const relative = suffix.replace(/\/$/, '');
+  if (relative && relative.split('/').some(part => !part || part === '.' || part === '..' || safeLabel(part) !== part)) {
+    throw Error('Choose a path without empty, dot or control components.');
+  }
+  return relative;
+}
 
 export function matchesFile(reference, project, path) {
   return reference?.source === 'ssh_project' && sameProject(reference.project, project) &&
@@ -10,68 +31,143 @@ export function matchesFile(reference, project, path) {
     typeof reference.version.sha256 === 'string' && /^[0-9a-f]{64}$/.test(reference.version.sha256);
 }
 
-function encodeFile(bytes) {
-  let binary = '';
-  for (let start = 0; start < bytes.length; start += 8192) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
-  }
-  return btoa(binary);
-}
-
-export function installSshFiles(document, invoke) {
+export function installSshFiles(document, invoke, {getTerminal = () => null} = {}) {
   const el = name => document.getElementById('files-' + name);
   const entries = el('entries'), picker = el('local'), status = el('status');
+  const panel = document.getElementById('ssh-files'), tools = document.getElementById('terminal-tools');
+  const followControl = el('follow-terminal');
   let folder = null, snapshot = null, intent = 0, busy = false, closing = false;
+  let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
+  let followTimer = null, lastTerminal = null, syncingDirectory = false;
+  const navigationByView = new Map();
+  const names = () => Array.from(entries.selectedOptions, option => option.value);
 
   function clearSnapshot() {
     snapshot = null;
     el('snapshot').hidden = true;
     el('text').textContent = el('version').textContent = '';
   }
-  function selected() { return folder?.directory.entries.find(item => item.name === entries.value); }
+  function selected() {
+    const selection = names();
+    return selection.length === 1 ? folder?.directory.entries.find(item => item.name === selection[0]) : null;
+  }
   function controls() {
     const locked = busy || !folder;
     const entry = selected();
-    el('host').disabled = el('root').disabled = el('open').disabled = busy || !!folder;
-    entries.disabled = locked || !folder.directory.entries.length;
+    el('connect').hidden = !!folder && !adding;
+    el('add-cancel').hidden = !folder || !adding;
+    el('project-controls').hidden = !folder;
+    el('terminal-directory').disabled = busy || adding || !getTerminal();
+    followControl.disabled = !getTerminal() || adding;
+    const local = el('location').value === 'local';
+    const editing = busy || (!!folder && !adding);
+    el('open').disabled = el('location').disabled = editing;
+    el('host').disabled = el('root').disabled = editing || local;
+    el('host-field').hidden = el('root-field').hidden = local;
+    el('add').disabled = busy || !folder || adding;
+    el('add-cancel').disabled = busy;
+    el('projects').disabled = busy || !folder || !folder.projects || folder.projects.length < 2;
+    if (folder) el('projects').value = folder.project.view;
+    entries.disabled = locked || !entries.options.length;
     el('refresh').disabled = locked;
     el('parent').disabled = locked || !folder.directory.path;
     el('next').disabled = locked || !folder.directory.next;
+    el('home').disabled = locked || !folder.directory.path;
+    el('back').disabled = locked || historyIndex <= 0;
+    el('forward').disabled = locked || historyIndex >= history.length - 1;
+    el('path').disabled = el('go-button').disabled = el('filter').disabled = el('hidden').disabled = locked;
     el('enter').disabled = locked || entry?.kind !== 'directory';
     el('preview').disabled = el('download').disabled = locked || entry?.kind !== 'file';
+    el('download-folder').disabled = locked || !folder?.directory_transfers || entry?.kind !== 'directory';
+    el('upload-folder').disabled = locked || !folder?.directory_transfers;
     el('name').disabled = picker.disabled = locked;
     el('mkdir').disabled = locked || !el('name').value;
     el('upload').disabled = locked || picker.files?.length !== 1;
-    el('close').disabled = !folder || closing;
+    el('close').disabled = !folder || closing || !!transfer || syncingDirectory;
+    el('terminal-here').hidden = folder?.location !== 'local';
+    el('terminal-here').disabled = locked || !folder?.directory.folder_stamp;
+    const size = names().length;
+    const managed = !!folder?.directory.folder_stamp;
+    el('copy-path').disabled = locked || size === 0 || size > MAX_SELECTION;
+    el('copy').disabled = el('cut').disabled = el('delete').disabled = !managed || el('copy-path').disabled;
+    el('rename').disabled = locked || !managed || !entry;
+    el('paste').disabled = locked || !managed || clipboardCount === 0;
+    el('new-file').disabled = locked || !managed || !el('name').value;
+  }
+  function renderEntries(keep, chooseFirst) {
+    entries.replaceChildren();
+    const query = el('filter').value.toLowerCase();
+    for (const entry of folder?.directory.entries ?? []) {
+      if ((!el('hidden').checked && entry.name.startsWith('.')) || !entry.name.toLowerCase().includes(query)) continue;
+      const option = document.createElement('option');
+      option.textContent = safeLabel(entry.name) + (entry.kind === 'directory' ? '/' : '');
+      option.value = entry.name;
+      option.selected = keep.includes(entry.name);
+      entries.append(option);
+    }
+    if (chooseFirst && !entries.selectedOptions.length && entries.options.length) entries.selectedIndex = 0;
   }
   function display(next) {
-    folder = next; clearSnapshot(); entries.replaceChildren();
+    const sameView = folder && next && sameProject(folder.project, next.project);
+    const sameFolder = sameView && folder.directory.path === next.directory.path;
+    const keep = sameFolder ? names() : [];
+    if (folder && !sameView) navigationByView.set(folder.project.view, {
+      history, historyIndex, filter: el('filter').value, hidden: el('hidden').checked,
+    });
+    folder = next; clearSnapshot();
     el('browser').hidden = !folder;
-    el('connect').hidden = !!folder;
     el('source').textContent = '';
+    el('projects').replaceChildren();
     if (!folder) {
-      picker.value = el('name').value = '';
+      picker.value = el('name').value = el('filter').value = el('path').value = '';
+      clipboardCount = 0;
+      history = [];
+      historyIndex = -1;
+      adding = false;
+      navigationByView.clear();
+      renderEntries([], false);
       return;
     }
     const {project, directory} = folder;
-    el('source').textContent = project.host + ' · ' + absolute(project, directory.path);
-    for (const entry of directory.entries) {
+    for (const item of folder.projects ?? []) {
       const option = document.createElement('option');
-      option.textContent = entry.name + (entry.kind === 'directory' ? '/' : '');
-      option.value = entry.name;
-      entries.append(option);
+      option.value = item.project.view;
+      option.textContent = (item.terminal_follow ? 'Terminal directory' : sourceLabel(item.location, item.project.host, true)) + ' · ' + safeLabel(item.project.root);
+      option.selected = sameProject(item.project, project);
+      el('projects').append(option);
     }
-    if (directory.entries.length) entries.selectedIndex = 0;
+    if (folder.projects) {
+      const live = new Set(folder.projects.map(item => item.project.view));
+      for (const view of navigationByView.keys()) if (!live.has(view)) navigationByView.delete(view);
+    }
+    if (!sameView) {
+      const saved = navigationByView.get(project.view);
+      history = saved?.history ?? [];
+      historyIndex = saved?.historyIndex ?? -1;
+      el('filter').value = saved?.filter ?? '';
+      el('hidden').checked = saved?.hidden ?? true;
+    }
+    clipboardCount = folder.clipboard_count ?? 0;
+    el('transfer-limit').textContent = folder.streamed_transfers === true ? '512 MiB' : '1 MiB';
+    if (!history.length) {
+      history = [directory.path];
+      historyIndex = 0;
+    }
+    el('path').value = absolute(project, directory.path);
+    el('source').textContent = (folder.terminal_follow ? 'Terminal directory' : sourceLabel(folder.location, project.host)) + ' · ' + safeLabel(el('path').value);
+    renderEntries(keep, !sameFolder);
   }
   const call = action => invoke('ssh_files', {action});
   const selection = () => ({view: folder.project.view, page_id: folder.page_id});
-  function run(operation, interrupt = false) {
+  function run(operation, interrupt = false, quiet = false) {
     if (busy && !interrupt) return;
     const ticket = ++intent;
-    busy = true; closing = interrupt; controls(); status.textContent = '';
+    busy = true; closing = interrupt; controls();
+    if (!quiet) status.textContent = '';
     const current = () => ticket === intent;
     return operation(current).catch(error => {
-      if (current()) status.textContent = String(error?.message ?? error);
+      const message = String(error?.message ?? error);
+      if (current() && status.textContent !== message) status.textContent = message;
     }).finally(() => { if (current()) { busy = closing = false; controls(); } });
   }
   function setFolder(reply, project, path) {
@@ -79,53 +175,206 @@ export function installSshFiles(document, invoke) {
     if (reply?.kind !== 'folder' || !next?.page_id || !next.project?.view ||
         (project && !sameProject(next.project, project)) || next.directory?.path !== path ||
         !Array.isArray(next.directory.entries) || next.directory.entries.length > 256) {
-      throw Error('SSH Files returned a different folder.');
+      throw Error('Files returned a different folder.');
     }
     display(next);
     status.textContent = next.directory.entries.length || next.directory.next ? '' : 'Folder is empty.';
   }
-  async function browse(current, navigation) {
+  async function browse(current, navigation, targetIndex = null) {
     const {directory, project} = folder;
     let path = directory.path;
     if (navigation.kind === 'enter') path = join(path, navigation.name);
     if (navigation.kind === 'parent') path = path.split('/').slice(0, -1).join('/');
+    if (navigation.kind === 'go') path = navigation.path;
     const reply = await call({operation: 'browse', selection: selection(), navigation});
-    if (current()) setFolder(reply, project, path);
+    if (!current()) return;
+    setFolder(reply, project, path);
+    if (targetIndex !== null) historyIndex = targetIndex;
+    else if (path !== history[historyIndex]) {
+      history = [...history.slice(0, historyIndex + 1), path].slice(-NAVIGATION_LIMIT);
+      historyIndex = history.length - 1;
+    }
   }
+
+  function scheduleFollow(delay = FOLLOW_INTERVAL) {
+    if (followTimer !== null) clearTimeout(followTimer);
+    followTimer = null;
+    if (!followControl.checked || !getTerminal() || !panel.open || !tools.open || tools.hidden || document.hidden) return;
+    followTimer = setTimeout(async () => {
+      followTimer = null;
+      await syncTerminalDirectory(false);
+      if (followTimer === null) scheduleFollow();
+    }, delay);
+  }
+  function pauseFollow() {
+    if (!followControl.checked) return;
+    followControl.checked = false;
+    scheduleFollow();
+  }
+  function browseManually(current, navigation, targetIndex = null) {
+    if (navigation.kind !== 'refresh') pauseFollow();
+    return browse(current, navigation, targetIndex);
+  }
+  function syncTerminalDirectory(force) {
+    const terminal = getTerminal();
+    if (!terminal || busy || adding || edit) return;
+    syncingDirectory = true;
+    return run(async current => {
+      try {
+        const reply = await call({operation: 'terminal_directory', terminal, selection: folder ? selection() : null, force});
+        if (!current() || reply?.kind === 'terminal_directory_unchanged') return;
+        if (reply?.folder?.location !== 'local') throw Error('Files returned a different terminal location.');
+        const path = reply.folder.directory?.path;
+        // A successful native change replaces the page token. Adopt it even
+        // when focus moved during IPC so the next action uses that exact page.
+        setFolder(reply, null, path);
+        if (history[historyIndex] !== path) {
+          if (force) {
+            history = [...history.slice(0, historyIndex + 1), path].slice(-NAVIGATION_LIMIT);
+            historyIndex = history.length - 1;
+          } else history[historyIndex] = path;
+        }
+      } finally {
+        syncingDirectory = false;
+      }
+    }, false, !force);
+  }
+  function updateOwner() {
+    const terminal = getTerminal();
+    if (terminal !== lastTerminal) {
+      lastTerminal = terminal;
+      controls();
+      scheduleFollow(0);
+    }
+  }
+  for (const section of [panel, tools]) section.addEventListener('toggle', () => scheduleFollow(0));
+  document.addEventListener('visibilitychange', () => scheduleFollow(0));
+  el('terminal-directory').addEventListener('click', () => syncTerminalDirectory(true));
+  followControl.addEventListener('change', () => scheduleFollow(0));
+
   el('connect').addEventListener('submit', event => {
     event.preventDefault();
     void run(async current => {
+      pauseFollow();
       const host = el('host').value.trim(), root = el('root').value;
-      const reply = await call({operation: 'open', host, root});
+      const location = el('location').value;
+      const owner = folder?.project.view;
+      const action = location === 'local' ? {operation: 'open_local', owner}
+        : location === 'docker' ? {operation: 'open_docker', container: host, root, owner}
+          : {operation: 'open', host, root, owner};
+      const reply = await call(action);
       if (!current()) return;
-      if (reply?.folder?.project.host !== host || reply.folder.project.root !== (root.replace(/\/+$/, '') || '/')) {
-        throw Error('SSH project identity changed.');
+      if (location === 'local' && reply?.kind === 'directory_selection_cancelled') return;
+      const project = reply?.folder?.project;
+      if (!project || (location === 'local'
+        ? project.host !== 'Local' || !project.root?.startsWith('/')
+        : project.host !== host || project.root !== (root.replace(/\/+$/, '') || '/'))) {
+        throw Error('File project identity changed.');
       }
-      setFolder(reply, null, '');
+      if (reply.folder.location !== undefined && reply.folder.location !== location) throw Error('File project type changed.');
+      adding = false;
+      setFolder(reply, null, reply.folder.directory?.path);
+    });
+  });
+  el('location').addEventListener('change', () => {
+    const location = el('location').value;
+    el('host-label').textContent = location === 'docker' ? 'Docker container' : 'SSH host';
+    el('open').textContent = {local: 'Choose local folder', docker: 'Open Docker project', ssh: 'Open SSH project'}[location];
+    controls();
+  });
+  el('add').addEventListener('click', () => {
+    if (!folder || busy) return;
+    pauseFollow();
+    adding = true;
+    el('host').value = el('root').value = '';
+    controls();
+    el(el('location').value === 'local' ? 'open' : 'host').focus();
+  });
+  el('add-cancel').addEventListener('click', () => {
+    adding = false;
+    controls();
+    el('add').focus();
+  });
+  el('projects').addEventListener('change', () => {
+    const owner = folder?.project.view;
+    const chosen = folder?.projects?.find(item => item.project.view === el('projects').value);
+    if (!chosen || !owner) return;
+    void run(async current => {
+      pauseFollow();
+      const reply = await call({operation: 'select_project', owner, view: chosen.project.view});
+      if (current()) {
+        adding = false;
+        setFolder(reply, chosen.project, reply?.folder?.directory?.path);
+      }
     });
   });
   el('close').addEventListener('click', () => {
-    if (!folder || closing) return;
+    if (!folder || closing || transfer || syncingDirectory) return;
+    pauseFollow();
     const view = folder.project.view;
     clearSnapshot();
     void run(async current => {
       const reply = await call({operation: 'close', view});
-      if (current() && reply.kind === 'closed') { display(null); status.textContent = 'SSH project closed.'; }
+      if (!current()) return;
+      adding = false;
+      if (reply.kind === 'closed') display(null);
+      else setFolder(reply, null, reply?.folder?.directory?.path);
+      status.textContent = 'File project closed.';
     }, true);
   });
+  el('terminal-here').addEventListener('click', () => run(async current => {
+    const reply = await call({operation: 'prepare_terminal_directory', selection: selection()});
+    if (!current()) return;
+    if (reply.kind !== 'terminal_directory' || typeof reply.token !== 'string' || !reply.token) {
+      throw Error('Files did not confirm the current folder.');
+    }
+    const request = {token: reply.token, started: false, operation: null};
+    document.dispatchEvent(new CustomEvent('aether-files-terminal', {detail: request}));
+    if (!request.started) {
+      await call({operation: 'release_terminal_directory', token: reply.token});
+      throw Error('Return to a local terminal view and try again.');
+    }
+    await request.operation;
+  }));
   for (const kind of ['refresh', 'parent', 'next', 'enter']) {
-    el(kind).addEventListener('click', () => run(current => browse(current,
-      kind === 'enter' ? {kind, name: entries.value} : {kind})));
+    el(kind).addEventListener('click', () => run(current => browseManually(current,
+      kind === 'enter' ? {kind, name: selected()?.name} : {kind})));
   }
+  for (const [button, step] of [['back', -1], ['forward', 1]]) {
+    el(button).addEventListener('click', () => run(current => {
+      const index = historyIndex + step;
+      return browseManually(current, {kind: 'go', path: history[index]}, index);
+    }));
+  }
+  el('home').addEventListener('click', () => run(current => browseManually(current, {kind: 'go', path: ''})));
+  el('go').addEventListener('submit', event => {
+    event.preventDefault();
+    void run(async current => browseManually(current, {kind: 'go', path: projectRelative(folder.project.root, el('path').value)}));
+  });
+  function filterEntries() {
+    const keep = names();
+    renderEntries(keep, false);
+    if (!names().includes(snapshot?.path?.split('/').at(-1))) clearSnapshot();
+    controls();
+  }
+  el('filter').addEventListener('input', filterEntries);
+  el('hidden').addEventListener('change', filterEntries);
   entries.addEventListener('change', () => { clearSnapshot(); status.textContent = ''; controls(); });
 
   async function read(current, preview) {
     const {project, directory} = folder;
-    const name = entries.value, path = join(directory.path, name);
+    const name = selected()?.name;
+    if (!name) return;
+    const path = join(directory.path, name);
     const expected = preview ? null : snapshot?.version ?? null;
     if (preview) clearSnapshot();
+    if (!preview && folder.streamed_transfers === true) {
+      const outcome = await stream(current, {direction: 'download', name, expected, selection: selection()});
+      if (current() && outcome) status.textContent = 'Downloaded to ' + safeLabel(outcome.saved_path);
+      return;
+    }
     const reply = await call({operation: 'read', selection: selection(), name, preview, expected});
-    if (!current() || entries.value !== name) return;
+    if (!current() || selected()?.name !== name) return;
     const ref = preview ? reply.preview?.reference : reply.reference;
     if (!matchesFile(ref, project, path)) throw Error('SSH file source or version changed.');
     if (preview && reply.kind === 'preview' && typeof reply.preview.text === 'string') {
@@ -147,10 +396,87 @@ export function installSshFiles(document, invoke) {
   el('download').addEventListener('click', () => run(current => read(current, false)));
   el('name').addEventListener('input', controls);
   picker.addEventListener('change', controls);
+  function showTransfer() {
+    const panel = el('transfer');
+    panel.hidden = !transfer;
+    if (!transfer) return;
+    const {direction, name, progress, cancelling, committing} = transfer;
+    const caption = {upload: 'Uploading', download: 'Downloading', copy: 'Copying', move: 'Moving'}[direction];
+    const label = el('transfer-message');
+    const bar = el('transfer-progress');
+    if (committing) label.textContent = 'Saving · ' + safeLabel(name);
+    else if (cancelling) label.textContent = 'Canceling · ' + safeLabel(name);
+    else label.textContent = `${caption} · ${safeLabel(name)}${progress
+      ? ` · ${progress.bytes.toLocaleString()} of ${progress.total.toLocaleString()} bytes` : ''}`;
+    if (progress) {
+      bar.max = progress.total || 1;
+      bar.value = progress.total ? progress.bytes : 1;
+    } else bar.removeAttribute('value');
+    el('transfer-cancel').disabled = cancelling || committing;
+  }
+  el('transfer-cancel').addEventListener('click', () => {
+    if (!transfer || transfer.committing) return;
+    transfer.cancelling = true;
+    transfer.controller.abort();
+    showTransfer();
+  });
+  async function stream(current, request) {
+    const job = {direction: request.direction, name: request.name, controller: new AbortController()};
+    transfer = job;
+    showTransfer();
+    controls();
+    const watchdog = setTimeout(() => {
+      if (transfer !== job || job.committing || job.cancelling) return;
+      job.expired = job.cancelling = true;
+      job.controller.abort();
+      showTransfer();
+    }, SSH_TRANSFER_DEADLINE_MS);
+    try {
+      const pump = request.directory ? pumpDirectoryTransfer : pumpSshTransfer;
+      const outcome = await pump(call, {...request, signal: job.controller.signal},
+        () => !current() || job.cancelling === true,
+        progress => { job.progress = progress; job.name = progress.name; if (current()) showTransfer(); },
+        () => { job.committing = true; if (current()) showTransfer(); });
+      if (current() && !outcome) status.textContent = job.expired
+        ? 'Transfer canceled after reaching the 15-minute limit.' : 'Transfer canceled.';
+      return outcome;
+    } finally {
+      clearTimeout(watchdog);
+      if (transfer === job) {
+        transfer = null;
+        showTransfer();
+      }
+    }
+  }
+
+  el('upload-folder').addEventListener('click', () => run(async current => {
+    const {project, directory} = folder;
+    const completed = await stream(current, {direction: 'upload', name: 'Local folder', directory: true, selection: selection()});
+    if (current() && completed) {
+      const path = absolute(project, join(directory.path, completed.name));
+      await refreshAfterCreate(current, true, 'Created ' + project.host + ' · ' + safeLabel(path));
+    }
+  }));
+
+  el('download-folder').addEventListener('click', () => run(async current => {
+    const name = selected()?.name;
+    if (!name) return;
+    const completed = await stream(current, {direction: 'download', name, directory: true, selection: selection()});
+    if (current() && completed) status.textContent = 'Downloaded to ' + safeLabel(completed.saved_path);
+  }));
+
   async function create(current, upload) {
     const {project, directory} = folder, target = selection();
     const file = picker.files?.[0];
+    if (upload && !file) throw Error('Choose a local file.');
     const name = upload ? file?.name : el('name').value;
+    const path = join(directory.path, name);
+    const confirmed = 'Created ' + project.host + ' · ' + absolute(project, path);
+    if (upload && folder.streamed_transfers === true) {
+      const outcome = await stream(current, {direction: 'upload', name, file, selection: target});
+      if (current() && outcome) await refreshAfterCreate(current, true, confirmed);
+      return;
+    }
     let action = {operation: 'create_directory', selection: target, name};
     if (upload) {
       if (!file || file.size > MAX_TRANSFER) throw Error('Choose a file up to 1 MiB.');
@@ -159,14 +485,15 @@ export function installSshFiles(document, invoke) {
       if (bytes.length !== file.size) throw Error('Local file size changed.');
       action = {operation: 'upload', selection: target, name, base64: encodeFile(bytes)};
     }
-    const path = join(directory.path, name);
     const reply = await call(action);
     if (!current()) return;
     if (upload ? reply.kind !== 'uploaded' || !matchesFile(reply.reference, project, path) :
         reply.kind !== 'created_directory' || !sameProject(reply.project, project) || reply.path !== path) {
       throw Error('SSH creation was not confirmed. Refresh the folder.');
     }
-    const confirmed = 'Created ' + project.host + ' · ' + absolute(project, path);
+    await refreshAfterCreate(current, upload, confirmed);
+  }
+  async function refreshAfterCreate(current, upload, confirmed) {
     if (upload) picker.value = ''; else el('name').value = '';
     try { await browse(current, {kind: 'refresh'}); }
     catch (error) { if (current()) status.textContent = confirmed + '. Refresh failed: ' + error; return; }
@@ -175,12 +502,109 @@ export function installSshFiles(document, invoke) {
   for (const [form, upload] of [['upload-form', true], ['new-directory', false]]) {
     el(form).addEventListener('submit', event => { event.preventDefault(); void run(current => create(current, upload)); });
   }
-  document.getElementById('ssh-files').hidden = false;
+  async function manage(current, management, label, fixedSelection = selection()) {
+    const project = folder.project;
+    const reply = await call({operation: 'manage', selection: fixedSelection, management});
+    if (!current()) return;
+    if (reply.kind === 'cross_transfer' && management.kind === 'paste') {
+      await crossTransfer(current, reply, project);
+      return;
+    }
+    if (reply.kind !== 'managed' || !sameProject(reply.project, project) ||
+        !Number.isInteger(reply.clipboard_count) || !Array.isArray(reply.failures)) {
+      throw Error('Files did not confirm the operation. Refresh the folder.');
+    }
+    clipboardCount = reply.clipboard_count;
+    if (management.kind === 'capture') {
+      status.textContent = `${label} ${clipboardCount} ${clipboardCount === 1 ? 'entry' : 'entries'}.`;
+      return;
+    }
+    const message = `${label} ${reply.changed} ${reply.changed === 1 ? 'entry' : 'entries'}.`;
+    const failures = reply.failures.length ? ` ${reply.failures.length} failed. ${safeLabel(reply.failures.slice(0, 5).join('  '))}` : '';
+    try { await browse(current, {kind: 'refresh'}); }
+    catch (error) { if (current()) status.textContent = `${message}${failures} Refresh failed: ${error}`; return; }
+    if (current()) status.textContent = message + failures;
+  }
+  async function crossTransfer(current, first, project) {
+    const initial = first.progress;
+    if (!initial || initial.view !== project.view || !['copy', 'move'].includes(initial.direction) ||
+        typeof initial.id !== 'string' || !initial.id) throw Error('Invalid cross-project transfer receipt.');
+    const request = {view: initial.view, id: initial.id};
+    const job = {direction: initial.direction, name: initial.name, controller: new AbortController()};
+    let progress = initial;
+    let receipt = first;
+    transfer = job;
+    controls();
+    try {
+      while (progress.state === 'running') {
+        job.progress = progress.total ? progress : null;
+        job.name = progress.name;
+        showTransfer();
+        const operation = job.cancelling || !current() ? 'cross_project_cancel' : 'cross_project_step';
+        receipt = await call({operation, ...request});
+        progress = receipt.progress;
+        if (receipt.kind !== 'cross_transfer' || progress?.view !== request.view || progress.id !== request.id ||
+            progress.direction !== initial.direction || !['running', 'complete', 'cancelled'].includes(progress.state)) {
+          throw Error('The cross-project transfer changed.');
+        }
+      }
+    } catch (error) {
+      try { await call({operation: 'cross_project_cancel', ...request}); } catch { /* native work may already be retired */ }
+      throw error;
+    } finally {
+      if (transfer === job) { transfer = null; showTransfer(); }
+    }
+    if (!current()) return;
+    clipboardCount = receipt.clipboard_count;
+    const failures = progress.failures?.length
+      ? ` ${progress.failures.length} could not finish. ${safeLabel(progress.failures.slice(0, 5).join('  '))}` : '';
+    const message = (progress.state === 'cancelled' ? 'Transfer canceled. ' : '') +
+      `Pasted ${progress.changed} ${progress.changed === 1 ? 'entry' : 'entries'}.` + failures;
+    if (progress.changed || progress.failures?.length) {
+      try { await browse(current, {kind: 'refresh'}); }
+      catch (error) { if (current()) { status.textContent = `${message} Refresh failed: ${error}`; } return; }
+    }
+    if (current()) status.textContent = message;
+  }
+  el('copy-path').addEventListener('click', () => run(async current => {
+    const {project, directory} = folder;
+    const chosen = names();
+    await invoke('copy_terminal_text', {text: chosen.map(name => absolute(project, join(directory.path, name))).join('\n')});
+    if (current()) status.textContent = `Copied ${chosen.length} ${chosen.length === 1 ? 'path' : 'paths'}.`;
+  }));
+  for (const [button, cut] of [['copy', false], ['cut', true]]) {
+    el(button).addEventListener('click', () => run(current => manage(current, {kind: 'capture', names: names(), cut}, cut ? 'Cut' : 'Copied')));
+  }
+  el('paste').addEventListener('click', () => run(current => manage(current, {kind: 'paste'}, 'Pasted')));
+  el('new-file').addEventListener('click', () => run(async current => {
+    await manage(current, {kind: 'new_file', name: el('name').value}, 'Created');
+    if (current()) el('name').value = '';
+  }));
+  for (const kind of ['rename', 'delete']) {
+    const dialog = el(kind + '-dialog');
+    el(kind).addEventListener('click', () => {
+      const chosen = names();
+      edit = {kind, view: folder, chosen, selection: selection()};
+      if (kind === 'rename') el('rename-name').value = chosen[0];
+      else el('delete-description').textContent = `${folder.project.host} · ${safeLabel(absolute(folder.project, folder.directory.path))}\nDelete ${chosen.length} ${chosen.length === 1 ? 'entry' : 'entries'} including folder contents?\n${safeLabel(chosen.slice(0, 5).join(', '))}${chosen.length > 5 ? '…' : ''}`;
+      dialog.showModal();
+      if (kind === 'rename') el('rename-name').select();
+    });
+    el(kind + '-cancel').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => { if (edit?.kind === kind && !dialog.open) edit = null; });
+    el(kind + '-form').addEventListener('submit', event => {
+      event.preventDefault();
+      const fixed = edit;
+      if (fixed?.view !== folder || fixed?.kind !== kind) { dialog.close(); return; }
+      const action = kind === 'rename' ? {kind, name: fixed.chosen[0], new_name: el('rename-name').value} : {kind, names: fixed.chosen};
+      dialog.close();
+      void run(current => manage(current, action, kind === 'rename' ? 'Renamed' : 'Deleted', fixed.selection));
+    });
+  }
+  panel.hidden = false;
   void run(async current => {
     const reply = await call({operation: 'inspect'});
     if (current()) display(reply.kind === 'folder' ? reply.folder : null);
   });
+  return {updateOwner};
 }
-
-const invoke = globalThis.__TAURI__?.core?.invoke;
-if (invoke) installSshFiles(document, invoke);

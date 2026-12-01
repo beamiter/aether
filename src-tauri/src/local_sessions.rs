@@ -1,6 +1,8 @@
 //! Local desktop ownership, separate from the SSH transport.
 mod chat;
+mod command_history;
 mod history;
+mod notifications;
 mod stream;
 mod worker;
 pub(crate) use chat::LocalShellStatus;
@@ -8,6 +10,7 @@ pub(crate) use history::HistoryRequest;
 use history::{HistoryWriter, PaneHistory};
 use std::{
     collections::{btree_map::Entry, BTreeMap},
+    os::{fd::AsFd, unix::fs::OpenOptionsExt},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, Weak,
@@ -27,6 +30,39 @@ use tauri_terminal_frame_bridge::{
 use worker::{LocalWorker, TICK};
 
 const MAX_LOCAL_SHELLS: usize = 8;
+
+#[derive(serde::Serialize)]
+pub(crate) struct WorkingDirectory {
+    session: String,
+    epoch: u32,
+    cwd: Option<String>,
+}
+fn valid_directory(value: &str) -> bool {
+    value.len() <= 4096 && !value.contains('\0') && std::path::Path::new(value).is_absolute()
+}
+pub(crate) fn requested_directory(
+    value: Option<String>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    value
+        .map(|value| {
+            if valid_directory(&value) {
+                Ok(std::path::PathBuf::from(value))
+            } else {
+                Err(
+                    "Choose an absolute working directory of at most 4096 UTF-8 bytes without NUL."
+                        .into(),
+                )
+            }
+        })
+        .transpose()
+}
+fn open_directory(path: &std::path::Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| format!("Cannot open saved working directory: {error}"))
+}
 
 fn io_retry_delay(bridge: &LiveBridge, retry: bool) -> Option<Duration> {
     retry.then(|| {
@@ -161,6 +197,7 @@ struct OwnedLocalPty {
     target: SessionSelector,
     output_ready: Arc<AtomicBool>,
     parked_input: bool,
+    history_recorded: u64,
 }
 
 pub(crate) struct TabActivation {
@@ -169,6 +206,8 @@ pub(crate) struct TabActivation {
     pub(crate) format: LiveFrameFormat,
     pub(crate) history: Option<HistoryRequest>,
     pub(crate) window_pixels: Option<ViewportPixels>,
+    pub(crate) directory: Option<std::path::PathBuf>,
+    pub(crate) initial_directory_grant: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -194,6 +233,8 @@ struct PendingTab {
     requested_epoch: Option<u32>,
     integrated: bool,
     restored_pane: Option<String>,
+    directory: Option<std::path::PathBuf>,
+    initial_directory_grant: bool,
     target: Attachment,
     input_allowed: bool,
 }
@@ -201,11 +242,16 @@ struct PendingTab {
 #[derive(Default)]
 pub(crate) struct LocalSessions {
     registry: Registry<OwnedLocalPty, MAX_LOCAL_SHELLS>,
+    clipboard_scope: Option<(String, u32)>,
+    notifications: notifications::Notifications,
+    command_history_warning: Option<String>,
+    terminal_colors: Option<Option<jterm_engine::colors::TerminalDefaultColors>>,
     last_epoch: u32,
     pump_after: Option<String>,
     worker: Option<LocalWorker>,
     history_writer: Option<HistoryWriter>,
     pending_tab: Option<PendingTab>,
+    parked_view: Option<(Attachment, bool)>,
     stream: Option<LocalStream>,
     #[cfg(target_os = "linux")]
     companion: Option<(
@@ -214,7 +260,113 @@ pub(crate) struct LocalSessions {
     )>,
 }
 
+#[derive(Default)]
+pub(crate) struct ClipboardEffects {
+    pub write: Option<String>,
+    pub query: Option<jterm_engine::clipboard::ReadQuery>,
+}
+
 impl LocalSessions {
+    pub(crate) fn begin_clipboard_scope(&mut self) -> String {
+        for owned in self.registry.sessions.values_mut() {
+            owned.bridge.retire_clipboard_write();
+        }
+        let scope = uuid::Uuid::new_v4().simple().to_string();
+        self.clipboard_scope = Some((scope.clone(), 0));
+        scope
+    }
+
+    pub(crate) fn clipboard_read_response(
+        &mut self,
+        scope: &str,
+        owner: &Attachment,
+        query: &jterm_engine::clipboard::ReadQuery,
+        text: Option<&str>,
+    ) -> Result<bool, String> {
+        if self
+            .clipboard_scope
+            .as_ref()
+            .is_none_or(|(current, _)| current != scope)
+        {
+            return Ok(false);
+        }
+        let result = self
+            .registry
+            .reader(&owner.session)?
+            .bridge
+            .reply_clipboard_read(owner, query, text);
+        if let Some(worker) = &self.worker {
+            worker.wake();
+        }
+        result
+    }
+
+    pub(crate) fn clipboard_access_step(
+        &mut self,
+        scope: &str,
+        sequence: u32,
+        owner: Option<&Attachment>,
+        write_enabled: bool,
+        read_authorization: Option<Arc<AtomicBool>>,
+        refresh: bool,
+    ) -> Result<ClipboardEffects, String> {
+        let Some((current, last)) = self.clipboard_scope.as_mut() else {
+            return Ok(ClipboardEffects::default());
+        };
+        if current != scope || sequence <= *last {
+            return Ok(ClipboardEffects::default());
+        }
+        *last = sequence;
+        let selected = if write_enabled || read_authorization.is_some() {
+            owner.and_then(|owner| {
+                self.registry
+                    .reader(&owner.session)
+                    .ok()
+                    .filter(|owned| owned.bridge.validate_input(owner).is_ok())
+                    .map(|_| owner.session.clone())
+            })
+        } else {
+            None
+        };
+        for (id, owned) in &mut self.registry.sessions {
+            if refresh {
+                owned.bridge.retire_clipboard_write();
+            }
+            owned.bridge.configure_clipboard_access(
+                write_enabled && selected.as_ref() == Some(id),
+                if selected.as_ref() == Some(id) {
+                    read_authorization.clone()
+                } else {
+                    None
+                },
+                jterm_core::review_input::is_terminal_visual_spoofing_character,
+            );
+        }
+        if let (Some(id), Some(owner)) = (selected, owner) {
+            let bridge = &mut self.registry.sessions.get_mut(&id).unwrap().bridge;
+            Ok(ClipboardEffects {
+                write: bridge.take_clipboard_write(owner)?,
+                query: bridge.take_clipboard_read(owner)?,
+            })
+        } else {
+            Ok(ClipboardEffects::default())
+        }
+    }
+
+    pub(crate) fn set_terminal_colors(
+        &mut self,
+        colors: Option<jterm_engine::colors::TerminalDefaultColors>,
+    ) {
+        self.terminal_colors = Some(colors);
+        for pty in self.registry.sessions.values_mut() {
+            pty.bridge.set_color_defaults(colors);
+            pty.output_ready.store(true, Ordering::Relaxed);
+        }
+        if let Some(worker) = &self.worker {
+            worker.wake();
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn retains_companion_shell(&self, session: &str) -> bool {
         self.registry.sessions.contains_key(session)
@@ -297,11 +449,30 @@ impl LocalSessions {
         window_pixels: Option<ViewportPixels>,
         shared: Weak<Mutex<Self>>,
     ) -> Result<OpenedShell, String> {
+        self.open_in_directory(integrated, format, history, window_pixels, None, shared)
+    }
+
+    pub(crate) fn open_in_directory(
+        &mut self,
+        integrated: bool,
+        format: LiveFrameFormat,
+        history: Option<HistoryRequest>,
+        window_pixels: Option<ViewportPixels>,
+        directory: Option<std::path::PathBuf>,
+        shared: Weak<Mutex<Self>>,
+    ) -> Result<OpenedShell, String> {
         // Keep the ordinary opener fail-closed if *any* PTY remains.
         if !self.registry.sessions.is_empty() {
             return Err("close the existing session first".into());
         }
-        let owner = self.open_fresh(integrated, format, history, window_pixels, shared)?;
+        let owner = self.open_fresh(
+            integrated,
+            format,
+            history,
+            window_pixels,
+            directory,
+            shared,
+        )?;
         let pane_history_id = self
             .retained_bridge(owner.epoch)?
             .completed_pane_id()
@@ -323,7 +494,7 @@ impl LocalSessions {
             return Err("detach the single existing local shell before opening a second".into());
         }
         self.target_for_epoch(retained_epoch)?;
-        self.open_fresh(false, format, None, window_pixels, shared)
+        self.open_fresh(false, format, None, window_pixels, None, shared)
     }
 
     pub(crate) fn list_epochs(&self) -> Vec<u32> {
@@ -363,10 +534,15 @@ impl LocalSessions {
         format: LiveFrameFormat,
         history: Option<HistoryRequest>,
         window_pixels: Option<ViewportPixels>,
+        directory: Option<std::path::PathBuf>,
         shared: Weak<Mutex<Self>>,
     ) -> Result<Attachment, String> {
+        let directory = directory.as_deref().map(open_directory).transpose()?;
         self.ensure_worker(shared)?;
         self.ensure_history_writer(history.is_some())?;
+        let colors = *self
+            .terminal_colors
+            .get_or_insert_with(crate::appearance::saved_colors);
         let worker = self.worker.as_ref().unwrap();
         let prev_epoch = self.last_epoch;
         let owner = self.registry.open(|| {
@@ -377,14 +553,18 @@ impl LocalSessions {
                 history,
                 window_pixels,
                 worker,
+                colors,
+                directory,
             )?;
             Ok((owner.session.clone(), owned, owner))
         })?;
         self.last_epoch = owner.epoch;
+        self.parked_view = None;
         self.worker.as_ref().unwrap().wake();
         Ok(owner)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         prev_epoch: u32,
         integrated: bool,
@@ -392,7 +572,29 @@ impl LocalSessions {
         history: Option<HistoryRequest>,
         window_pixels: Option<ViewportPixels>,
         worker: &LocalWorker,
+        colors: Option<jterm_engine::colors::TerminalDefaultColors>,
+        inherited_directory: Option<std::fs::File>,
     ) -> Result<(OwnedLocalPty, Attachment), String> {
+        let launch = crate::cli::launch_options();
+        let inherited_directory = match inherited_directory {
+            Some(directory) => Some(directory),
+            None if prev_epoch == 0 => launch
+                .working_directory
+                .as_ref()
+                .map(|directory| {
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
+                        .open(directory)
+                })
+                .transpose()
+                .map_err(|error| format!("Cannot open startup directory: {error}"))?,
+            None => None,
+        };
+        let execute = (prev_epoch == 0)
+            .then_some(launch.execute.as_deref())
+            .flatten();
+        let history = if execute.is_some() { None } else { history };
         let history = match history {
             Some(request) => {
                 let restoring = request.pane.is_some();
@@ -410,20 +612,42 @@ impl LocalSessions {
         let mut bridge = LiveBridge::local_desktop_after(prev_epoch);
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
-        let epoch = bridge.open_desktop_shell(
-            24,
-            80,
-            integrated,
-            window_pixels,
-            crate::TERMINAL_PROGRAM_VERSION,
-        )?;
+        let epoch = if let Some(argv) = execute {
+            let directory = match &launch.working_directory {
+                Some(directory) => directory.clone(),
+                None => std::env::current_dir()
+                    .map_err(|error| format!("Cannot resolve startup directory: {error}"))?,
+            };
+            bridge.open_desktop_command(
+                24,
+                80,
+                argv,
+                &directory,
+                window_pixels,
+                crate::TERMINAL_PROGRAM_VERSION,
+            )?
+        } else {
+            bridge.open_desktop_shell_in_directory(
+                24,
+                80,
+                integrated,
+                window_pixels,
+                crate::TERMINAL_PROGRAM_VERSION,
+                inherited_directory.as_ref().map(AsFd::as_fd),
+            )?
+        };
         bridge.set_terminal_version(crate::TERMINAL_VERSION)?;
+        bridge.configure_clipboard_write(
+            false,
+            jterm_core::review_input::is_terminal_visual_spoofing_character,
+        );
         let history = if let Some((history, checkpoint)) = history {
             history.restore(&mut bridge, epoch, checkpoint)?;
             Some(history)
         } else {
             None
         };
+        bridge.set_color_defaults(colors);
         let output_ready = worker.watch(&bridge)?;
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {
@@ -435,6 +659,7 @@ impl LocalSessions {
             },
             output_ready,
             parked_input: false,
+            history_recorded: 0,
         };
         Ok((owned, owner))
     }
@@ -452,7 +677,12 @@ impl LocalSessions {
             format,
             history,
             window_pixels,
+            directory,
+            initial_directory_grant,
         } = options;
+        if directory.is_some() && target_epoch.is_some() {
+            return Err("Choose a working directory only for a new shell.".into());
+        }
         if integrated && target_epoch.is_some() {
             return Err("Choose the shell type when opening a new tab.".into());
         }
@@ -462,6 +692,8 @@ impl LocalSessions {
                 && pending.requested_epoch == target_epoch
                 && pending.integrated == integrated
                 && pending.restored_pane == restored_pane
+                && pending.directory == directory
+                && pending.initial_directory_grant == initial_directory_grant
         }) {
             let owned = self.registry.reader(&pending.target.session)?;
             return Ok(AttachedView {
@@ -494,13 +726,32 @@ impl LocalSessions {
                 Some(self.target_for_epoch(epoch)?)
             }
             Some(_) => return Err("local tab already active".into()),
-            None if owner.is_none() => return Err("select an existing shell tab".into()),
+            None if owner.is_none() && !initial_directory_grant => {
+                return Err("select an existing shell tab".into())
+            }
             None if self.registry.sessions.len() < MAX_LOCAL_SHELLS => None,
             None => return Err("local shell tab capacity reached".into()),
         };
         self.ensure_worker(shared)?;
         self.ensure_history_writer(history.is_some())?;
 
+        let inherited_directory = if let Some(path) = directory.as_deref() {
+            Some(open_directory(path)?)
+        } else if target_epoch.is_none() {
+            owner
+                .map(|owner| {
+                    self.registry
+                        .reader(&owner.session)?
+                        .bridge
+                        .pin_shell_directory(owner)
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let colors = *self
+            .terminal_colors
+            .get_or_insert_with(crate::appearance::saved_colors);
         let (view, input_allowed) = if let Some(target) = target {
             let owned = self.registry.owned(&target.session)?;
             let grant_input = owned.parked_input;
@@ -520,6 +771,8 @@ impl LocalSessions {
                 history,
                 window_pixels,
                 self.worker.as_ref().unwrap(),
+                colors,
+                inherited_directory,
             )?;
             let Entry::Vacant(entry) = self.registry.sessions.entry(original.session) else {
                 return Err("terminal session ID collision".into());
@@ -541,6 +794,7 @@ impl LocalSessions {
         }
         let target = &view.owner;
         self.registry.reader = Some(target.session.clone());
+        self.parked_view = None;
         let bridge = self.retained_bridge(target.epoch)?;
         let pane_history_id = bridge.completed_pane_id().map(str::to_owned);
         let pointer_file_ready = target_epoch.is_some() && bridge.activation_file_reference_ready();
@@ -549,6 +803,8 @@ impl LocalSessions {
             requested_epoch: target_epoch,
             integrated,
             restored_pane,
+            directory,
+            initial_directory_grant,
             target: target.clone(),
             input_allowed,
         });
@@ -578,6 +834,7 @@ impl LocalSessions {
                     Ok(view)
                 })?;
         if let Some(view) = &attached {
+            self.parked_view = None;
             self.retire_stale_stream(&view.owner);
             self.worker.as_ref().unwrap().wake();
         }
@@ -599,6 +856,35 @@ impl LocalSessions {
         self.retire_view(owner, false)
     }
 
+    pub(crate) fn park_for_ssh(
+        &mut self,
+        owner: &Attachment,
+        preserve_input: bool,
+        shared: Weak<Mutex<Self>>,
+    ) -> Result<(), String> {
+        if self.registry.reader.is_none()
+            && self
+                .parked_view
+                .as_ref()
+                .is_some_and(|(parked, writable)| parked == owner && *writable == preserve_input)
+            && self.registry.sessions.contains_key(&owner.session)
+        {
+            // A lost IPC receipt may only repeat the completed park of this
+            // exact attachment and cannot detach a subsequently active view.
+            return Ok(());
+        }
+        let source = self.registry.reader(&owner.session)?;
+        source.bridge.next_detached_generation(owner)?;
+        if preserve_input && !source.bridge.can_park_local_input(owner) {
+            return Err("Wait for the current shell input before switching to SSH.".into());
+        }
+        self.ensure_worker(shared)?;
+        self.retire_view(owner, preserve_input)?;
+        self.pending_tab = None;
+        self.parked_view = Some((owner.clone(), preserve_input));
+        Ok(())
+    }
+
     fn ensure_worker(&mut self, shared: Weak<Mutex<Self>>) -> Result<(), String> {
         if self.worker.is_none() {
             self.worker = Some(LocalWorker::start(shared)?);
@@ -618,6 +904,7 @@ impl LocalSessions {
             session.parked_input = false;
         }
         self.pending_tab = None;
+        self.parked_view = None;
         Ok(())
     }
 
@@ -712,6 +999,8 @@ impl LocalSessions {
 
     fn pump(&mut self) -> (Option<Duration>, Option<Delivery>) {
         let (terminal_wait, delivery) = self.pump_terminals();
+        self.notify_completed_commands();
+        let retry_metadata = self.record_command_metadata();
         #[cfg(target_os = "linux")]
         self.publish_companion_shell();
         let mut retry_history = false;
@@ -724,7 +1013,7 @@ impl LocalSessions {
         }
         let wait = terminal_wait
             .into_iter()
-            .chain(retry_history.then_some(TICK))
+            .chain((retry_history || retry_metadata).then_some(TICK))
             .min();
         (wait, delivery)
     }
@@ -880,6 +1169,92 @@ impl LocalSessions {
         self.retained_bridge(epoch)?.observe_frame(epoch, revision)
     }
 
+    pub(crate) fn validate_saved_directories(
+        &self,
+        directories: Vec<Option<std::path::PathBuf>>,
+    ) -> Result<(), String> {
+        if !self.registry.sessions.is_empty() {
+            return Err("Restore directories only before opening local shells.".into());
+        }
+        if directories.is_empty() || directories.len() > MAX_LOCAL_SHELLS {
+            return Err("Choose a bounded saved shell layout.".into());
+        }
+        let pins = directories
+            .iter()
+            .filter_map(Option::as_deref)
+            .map(open_directory)
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(pins);
+        Ok(())
+    }
+
+    pub(crate) fn working_directories(
+        &mut self,
+        owner: Option<&Attachment>,
+        tabs: Vec<SessionSelector>,
+    ) -> Result<Vec<WorkingDirectory>, String> {
+        if let Some(owner) = owner {
+            self.registry
+                .reader(&owner.session)?
+                .bridge
+                .validate_attachment(owner)?;
+        }
+        if tabs.len() > MAX_LOCAL_SHELLS {
+            return Err("Too many retained shell directories.".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rows = Vec::new();
+        for tab in tabs {
+            if !seen.insert(tab.session.clone()) {
+                return Err("Duplicate retained shell identity.".into());
+            }
+            let pty = self
+                .registry
+                .sessions
+                .get(&tab.session)
+                .filter(|pty| pty.target.epoch == tab.epoch)
+                .ok_or("Retained shell identity changed.")?;
+            let cwd = pty
+                .bridge
+                .observed_shell_directory(pty.target.epoch)?
+                .and_then(|path| path.to_str().map(str::to_owned))
+                .filter(|path| valid_directory(path));
+            rows.push(WorkingDirectory {
+                session: pty.target.session.clone(),
+                epoch: pty.target.epoch,
+                cwd,
+            });
+        }
+        Ok(rows)
+    }
+
+    pub(crate) fn pane_directories(
+        &mut self,
+        owner: &Attachment,
+    ) -> Result<Vec<(u32, std::path::PathBuf)>, String> {
+        self.registry
+            .reader(&owner.session)?
+            .bridge
+            .validate_attachment(owner)?;
+        let mut directories = Vec::new();
+        for pty in self.registry.sessions.values() {
+            if let Some(path) = pty.bridge.observed_shell_directory(pty.target.epoch)? {
+                directories.push((pty.target.epoch, path));
+            }
+        }
+        Ok(directories)
+    }
+
+    pub(crate) fn pin_active_files_directory(
+        &mut self,
+        owner: &Attachment,
+    ) -> Result<std::fs::File, String> {
+        self.registry
+            .reader(&owner.session)?
+            .bridge
+            .pin_shell_directory(owner)
+    }
+
     fn retained_bridge(&self, epoch: u32) -> Result<&LiveBridge, String> {
         self.registry
             .sessions
@@ -1006,6 +1381,9 @@ impl LocalSessions {
     }
 
     pub(crate) fn close(&mut self, owner: &Attachment) -> Result<CloseStatus, String> {
+        // Input/status IPC can observe completion before the background pump.
+        // Save those metadata records while the exact PTY is still retained.
+        self.record_command_metadata();
         // An already issued close still addresses this exact stable PTY and
         // epoch if recovery has since rotated its view generation.
         let (closed, result) = self.registry.close(&owner.session, |owned| {
@@ -1038,6 +1416,74 @@ mod tests {
         time::{Duration, Instant},
     };
     use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    #[test]
+    fn theme_defaults_apply_to_retained_and_future_local_ptys() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let format = SnapshotFormat::Channel.into();
+        let colors = crate::appearance::colors(&jterm_core::theme::Theme::builtin_dracula());
+        let mut sessions = local.lock().unwrap();
+        sessions.set_terminal_colors(Some(colors));
+        let first = sessions
+            .open(false, format, None, None, shared.clone())
+            .unwrap()
+            .owner;
+        let frame = sessions
+            .registry
+            .sessions
+            .get_mut(&first.session)
+            .unwrap()
+            .bridge
+            .recover_frame(first.epoch)
+            .unwrap();
+        assert_eq!(frame.rows[0][0].background, "#282a36");
+        sessions.detach(&first, shared.clone()).unwrap();
+        let second = sessions
+            .open_second(first.epoch, format, None, shared.clone())
+            .unwrap();
+        let frame = sessions
+            .registry
+            .sessions
+            .get_mut(&second.session)
+            .unwrap()
+            .bridge
+            .recover_frame(second.epoch)
+            .unwrap();
+        assert_eq!(frame.rows[0][0].background, "#282a36");
+        let third = sessions
+            .activate_tab(
+                Some(&second),
+                None,
+                super::TabActivation {
+                    initial_directory_grant: false,
+                    directory: None,
+                    preserve_input: false,
+                    integrated: false,
+                    format,
+                    history: None,
+                    window_pixels: None,
+                },
+                shared,
+            )
+            .unwrap()
+            .view
+            .owner;
+        let frame = sessions
+            .registry
+            .sessions
+            .get_mut(&third.session)
+            .unwrap()
+            .bridge
+            .recover_frame(third.epoch)
+            .unwrap();
+        assert_eq!(frame.rows[0][0].background, "#282a36");
+        sessions.set_terminal_colors(None);
+        for pty in sessions.registry.sessions.values_mut() {
+            let frame = pty.bridge.recover_frame(pty.target.epoch).unwrap();
+            assert_eq!(frame.rows[0][0].background, "#111820");
+        }
+    }
 
     #[test]
     fn idle_detached_pty_wakes_to_deliver_output_and_exit() {

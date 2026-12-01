@@ -48,6 +48,10 @@ pub(super) fn forward_identify_reply(
 ) -> io::Result<()> {
     forward_metadata_reply(reader, writer, request, limit, |identity| {
         identity.insert(
+            "osc52_clipboard_relay_version".into(),
+            super::clipboard::VERSION.into(),
+        );
+        identity.insert(
             "packed_snapshot_relay_version".into(),
             SSH_DENSE_FRAME_VERSION.into(),
         );

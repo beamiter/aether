@@ -127,7 +127,7 @@ function capturedOutput(document,text,ranges,current,offer){
   return output;
 }
 
-export function installCommandBlocks(document,{getOwner,read,bookmark,find,compare,exportReview,recall,returnToTerminal,copyText,previewOutput}){
+export function installCommandBlocks(document,{getOwner,read,bookmark,find,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,previewOutput}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
   const panel=document.querySelector('#command-block-panel');
@@ -144,6 +144,11 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
   const reviewStatus=document.querySelector('#command-review-status');
   const reviewMarkdown=document.querySelector('#command-review-markdown');
   const reviewJson=document.querySelector('#command-review-json');
+  const recordsPanel=document.querySelector('#command-record-export');
+  const recordsOptions=document.querySelector('#command-record-export-options');
+  const recordsMarkdown=document.querySelector('#command-record-export-markdown');
+  const recordsJson=document.querySelector('#command-record-export-json');
+  const recordsStatus=document.querySelector('#command-record-export-status');
   const cards=new Map();
   const search=installBlockSearch(document,{
     getOwner:()=>controls.hidden||panel.hidden?null:getOwner(),
@@ -160,11 +165,13 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
   let chat=false,chatVisible=false,manuallyOpen=false;
   let desiredSequence=null,displayedSequence,attemptedSequence;
   let choices=new Map(),frozen=null,reviewOperation=null;
+  let recordExport=null,recordOptions=[],pendingCommandAction=null;
+  const selectedRecords=new Map();
 
   function setOpen(open){
     panel.hidden=!open;
     toggle.setAttribute('aria-expanded',String(open));
-    if(!open){request=null;attemptedSequence=undefined;refresh.disabled=!!bookmarkOperation;search.reset();}
+    if(!open){request=null;pendingCommandAction=null;attemptedSequence=undefined;refresh.disabled=!!bookmarkOperation;search.reset();}
   }
 
   function updateOwner(){
@@ -192,6 +199,11 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
     document.querySelector('#command-review-summary').textContent='';
     reviewStatus.textContent='';
     setChoices([]);
+    recordExport=null;
+    selectedRecords.clear();
+    recordsPanel.open=false;
+    recordsStatus.textContent='';
+    showRecordOptions([]);
   }
 
   function setChatPresentation(enabled,visible,newestCompleted){
@@ -208,7 +220,7 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
   }
 
   function refreshChat(){
-    if(!chat||controls.hidden||request||bookmarkOperation||attemptedSequence===desiredSequence)return;
+    if((!chat&&!manuallyOpen)||controls.hidden||request||bookmarkOperation||attemptedSequence===desiredSequence)return;
     if(displayedSequence!==undefined&&(desiredSequence===null||
         (displayedSequence!==null&&BigInt(displayedSequence)>=BigInt(desiredSequence))))return;
     attemptedSequence=desiredSequence;
@@ -252,6 +264,92 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
   function selection(select){
     const block=choices.get(select.value);
     return block?{sequence:block.sequence,revision:block.revision}:null;
+  }
+
+  function updateRecordControls(){
+    const retired=recordOptions.some(({record,available})=>!available&&selectedRecords.has(record.revision));
+    for(const {checkbox} of recordOptions){
+      checkbox.disabled=!!recordExport||(!checkbox.checked&&selectedRecords.size===MAX_BLOCKS);
+    }
+    recordsMarkdown.disabled=recordsJson.disabled=!!recordExport||retired||!selectedRecords.size;
+  }
+
+  function showRecordOptions(blocks){
+    recordsPanel.hidden=!exportRecords||(!blocks.length&&!selectedRecords.size);
+    if(!exportRecords)return;
+    const byRevision=new Set(blocks.map(block=>block.revision));
+    const retired=[...selectedRecords.values()].filter(block=>!byRevision.has(block.revision));
+    const attachment=owner;
+    recordOptions=[...retired,...blocks].map(record=>{
+      const available=byRevision.has(record.revision);
+      const command=record.command.replace(/[\r\n\t]/g,' ');
+      const text=element('bdi',`#${record.sequence} · ${command.slice(0,130)}${command.length>130?'…':''}${available?'':' · no longer retained'}`);
+      const checkbox=element('input');
+      checkbox.type='checkbox';
+      checkbox.checked=selectedRecords.has(record.revision);
+      const label=element('label');
+      label.append(checkbox,text);
+      checkbox.addEventListener('change',()=>{
+        if(getOwner()!==attachment||panel.hidden||recordExport)return;
+        if(checkbox.checked&&available&&selectedRecords.size<MAX_BLOCKS)selectedRecords.set(record.revision,record);
+        else selectedRecords.delete(record.revision);
+        checkbox.checked=selectedRecords.has(record.revision);
+        recordsStatus.textContent='';
+        if(!available&&!checkbox.checked){
+          label.remove();recordOptions=recordOptions.filter(option=>option.checkbox!==checkbox);
+          recordsPanel.hidden=recordOptions.length===0;
+        }
+        updateRecordControls();
+      });
+      return {record,available,checkbox,label};
+    });
+    recordsOptions.replaceChildren(...recordOptions.map(option=>option.label));
+    updateRecordControls();
+  }
+
+  async function saveRecords(format){
+    const attachment=getOwner();
+    if(!attachment||panel.hidden||recordsMarkdown.disabled)return;
+    const selected=[...selectedRecords.values()].map(({sequence,revision})=>({sequence,revision}));
+    const operation={};
+    recordExport=operation;
+    updateRecordControls();
+    try{
+      const receipt=await exportRecords(attachment,selected,format);
+      if(recordExport!==operation||getOwner()!==attachment||panel.hidden)return;
+      if(receipt?.count!==selected.length||!bounded(receipt.path,4096)||!receipt.path)throw Error('Invalid command export receipt.');
+      recordsStatus.textContent=`Exported ${receipt.count} ${receipt.count===1?'command':'commands'} to ${receipt.path}`;
+    }catch(error){
+      if(recordExport===operation&&getOwner()===attachment&&!panel.hidden)recordsStatus.textContent=String(error?.message??error);
+    }finally{
+      if(recordExport===operation){recordExport=null;updateRecordControls();}
+    }
+  }
+
+  function openFromCommand(action){
+    const attachment=getOwner();
+    if(!attachment||controls.hidden)return;
+    manuallyOpen=true;
+    setOpen(true);
+    pendingCommandAction={action,attachment};
+    void refreshList();
+  }
+
+  function finishCommandAction(){
+    const pending=pendingCommandAction;
+    pendingCommandAction=null;
+    if(!pending||getOwner()!==pending.attachment||controls.hidden||panel.hidden)return;
+    const {action}=pending;
+    if(action==='search'&&!document.querySelector('#command-block-search').hidden){
+      document.querySelector('#command-block-query').focus();
+    }else if(action==='compare'&&!reviewForm.hidden){
+      beforeSelect.focus();
+    }else if(action==='markdown'||action==='json'){
+      if(recordsPanel.hidden)return;
+      recordsPanel.open=true;
+      if(!recordsMarkdown.disabled)return saveRecords(action);
+      recordOptions[0]?.checkbox.focus();
+    }
   }
 
   async function freezeSelection(event){
@@ -338,7 +436,12 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
         status.textContent=String(error?.message??error);
       }
     }finally{
-      if(bookmarkOperation===operation){bookmarkOperation=null;refresh.disabled=false;refreshChat();}
+      if(bookmarkOperation===operation){
+        bookmarkOperation=null;
+        refresh.disabled=false;
+        if(pendingCommandAction)void refreshList();
+        else refreshChat();
+      }
     }
   }
 
@@ -418,6 +521,14 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
       card.append(output);
       actions.append(copy);
     }
+    if(correct&&!restored&&Number.isInteger(block.exit)&&block.exit!==0&&block.output.kind==='text'){
+      const correction=element('button','Suggest correction');
+      correction.type='button';correction.className='command-block-correction';
+      correction.addEventListener('click',()=>{
+        if(getOwner()===attachment&&!panel.hidden)correct(block,attachment);
+      });
+      actions.append(correction);
+    }
     if(recall&&!restored){
       const insert=element('button','Insert command at shell prompt');
       insert.type='button';insert.className='command-block-recall';
@@ -441,11 +552,13 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
     const reading={};
     request=reading;
     refresh.disabled=true;
+    let loaded=false;
     try{
       const snapshot=await read(attachment);
       if(request!==reading||getOwner()!==attachment)return;
       validateCommandBlockSnapshot(snapshot,attachment);
       setChoices(snapshot.blocks);
+      showRecordOptions(snapshot.blocks);
       search.setAvailable(snapshot.blocks.length>0);
       const retained=new Map(snapshot.blocks.map(block=>[block.sequence,block.revision]));
       const bookmarked=new Set(snapshot.bookmarked);
@@ -474,10 +587,17 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
         :snapshot.blocks.length
           ?'Showing completed commands for this pane.'
           :'Waiting for a completed command reported by this local jsh.';
+      loaded=true;
     }catch(error){
       if(request===reading&&getOwner()===attachment)status.textContent=String(error?.message??error);
     }finally{
-      if(request===reading){request=null;refresh.disabled=false;refreshChat();}
+      if(request===reading){
+        request=null;
+        refresh.disabled=false;
+        if(loaded)finishCommandAction();
+        else pendingCommandAction=null;
+        refreshChat();
+      }
     }
   }
 
@@ -494,9 +614,11 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
   afterSelect.addEventListener('change',reviewControls);
   reviewMarkdown.addEventListener('click',()=>void saveReview('markdown','md'));
   reviewJson.addEventListener('click',()=>void saveReview('json','json'));
+  recordsMarkdown.addEventListener('click',()=>void saveRecords('markdown'));
+  recordsJson.addEventListener('click',()=>void saveRecords('json'));
   document.querySelector('#command-block-return').addEventListener('click',()=>{
     if(!chat){manuallyOpen=false;setOpen(false);}
     returnToTerminal();
   });
-  return {updateOwner,setChatPresentation};
+  return {updateOwner,setChatPresentation,openFromCommand};
 }

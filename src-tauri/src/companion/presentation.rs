@@ -43,7 +43,7 @@ impl Surface {
 }
 
 enum Backend {
-    Wayland(wayland::Receipts),
+    Wayland(Box<wayland::Receipts>),
     X11 {
         drawn: gdk::Atom,
         timings: gdk::Atom,
@@ -58,7 +58,7 @@ impl Backend {
                 timings: gdk::Atom::intern("_NET_WM_FRAME_TIMINGS"),
             })
         } else {
-            wayland::Receipts::new(display).map(Self::Wayland)
+            wayland::Receipts::new(display).map(|receipts| Self::Wayland(Box::new(receipts)))
         }
     }
 
@@ -193,7 +193,9 @@ impl Presentation {
         toplevel: Option<&gdk::Window>,
     ) -> Option<Instant> {
         let toplevel = toplevel.filter(|window| {
-            self.surface.as_ref().is_some_and(|surface| &surface.window == *window)
+            self.surface
+                .as_ref()
+                .is_some_and(|surface| &surface.window == *window)
         });
         match &mut self.backend {
             Some(Backend::Wayland(receipts)) => receipts.register_owner(host, toplevel),

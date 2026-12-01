@@ -1,6 +1,8 @@
 //! Native SSH terminal adapter for compatibility and packed terminal frames.
 mod catalog;
+mod registry;
 mod reload;
+pub(crate) use registry::SshTerminal;
 
 use self::catalog::{SavedShell, Store};
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,25 @@ const SESSION_UNAVAILABLE: &str = "terminal session unavailable";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation", rename_all = "snake_case")]
 pub(crate) enum Action {
+    OpenView {
+        destination: String,
+        #[serde(default = "default_activate")]
+        activate: bool,
+    },
+    RestoreView {
+        id: String,
+        #[serde(default = "default_activate")]
+        activate: bool,
+    },
+    ListViews,
+    View {
+        view_id: String,
+        action: ViewAction,
+    },
+    CloseView {
+        view_id: String,
+        owner: Option<Attachment>,
+    },
     Open {
         destination: String,
     },
@@ -53,9 +74,46 @@ pub(crate) enum Action {
     },
 }
 
+fn default_activate() -> bool {
+    true
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, tag = "operation", rename_all = "snake_case")]
+pub(crate) enum ViewAction {
+    Attach,
+    PrepareReload {
+        owner: Attachment,
+        view: reload::View,
+    },
+    ClaimReload {
+        ticket: String,
+    },
+    RecoverReloadLayout,
+    Request {
+        command: Command,
+    },
+    Suspend {
+        owner: Attachment,
+    },
+    Reactivate {
+        owner: Attachment,
+    },
+}
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Response {
+    Viewed {
+        view_id: String,
+        active: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        catalog_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        response: Option<Box<Response>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Annotated(Box<RawValue>),
     Json(Value),
     Frame(Box<RawValue>),
     Polled(RawPollReply),
@@ -103,7 +161,8 @@ pub(crate) enum SnapshotReply {
 }
 
 #[derive(Default)]
-pub(crate) struct SshTerminal {
+struct SessionActor {
+    operation_revision: u64,
     session: Option<RemoteSession>,
     pending_reload: Option<reload::Pending>,
     retained_reload: Option<reload::RetainedLayout>,
@@ -136,10 +195,15 @@ pub(crate) async fn ssh_terminal<R: tauri::Runtime>(
     keyboard: tauri::State<'_, Arc<Mutex<super::native_keyboard::Samples>>>,
 ) -> Result<Response, String> {
     super::require_terminal_window(&window)?;
-    if let Action::Request {
-        command: Command::KeyEvent { event, layout, .. },
-    } = &mut action
-    {
+    let command = match &mut action {
+        Action::Request { command }
+        | Action::View {
+            action: ViewAction::Request { command },
+            ..
+        } => Some(command),
+        _ => None,
+    };
+    if let Some(Command::KeyEvent { event, layout, .. }) = command {
         *layout = keyboard
             .lock()
             .ok()
@@ -149,10 +213,7 @@ pub(crate) async fn ssh_terminal<R: tauri::Runtime>(
     }
     let label = window.label().to_owned();
     let store = window.path().app_data_dir().ok().map(Store::new);
-    super::run_bridge(terminal.inner().clone(), move |terminal| {
-        terminal.dispatch(action, store.as_ref(), &label)
-    })
-    .await
+    registry::dispatch(terminal.inner().clone(), action, store, label).await
 }
 
 fn validate_owner(result: &Value) -> Result<Attachment, String> {
@@ -332,7 +393,7 @@ fn read_snapshot(relay: &mut Relay, command: Command) -> io::Result<Result<Snaps
     }
 }
 
-impl SshTerminal {
+impl SessionActor {
     fn dispatch(
         &mut self,
         action: Action,
@@ -362,6 +423,11 @@ impl SshTerminal {
             return Err("The SSH writer is locked while its document is replaced.".into());
         }
         let response = match action {
+            Action::OpenView { .. }
+            | Action::RestoreView { .. }
+            | Action::ListViews
+            | Action::View { .. }
+            | Action::CloseView { .. } => return Err("Use the window SSH view router.".into()),
             Action::PrepareReload { owner, view } => self.prepare_reload(owner, view, window),
             Action::ClaimReload { .. } | Action::RecoverReloadLayout => unreachable!(),
             Action::Open { destination } => {
@@ -497,6 +563,12 @@ impl SshTerminal {
                     }
                     Command::EnableKeyboardEvents { .. } => {
                         return Err("The SSH desktop negotiates keyboard reporting on open.".into());
+                    }
+                    Command::Clipboard { .. } => {
+                        return Err(
+                            "SSH clipboard effects require the native scoped clipboard adapter."
+                                .into(),
+                        )
                     }
                     Command::Recover { owner } => {
                         return session.recover(owner.clone()).map(Response::Snapshot);
@@ -1137,7 +1209,7 @@ mod reload_tests {
     use super::*;
     use tauri::ipc::{InvokeResponseBody, IpcResponse};
 
-    impl SshTerminal {
+    impl SessionActor {
         fn execute(
             &mut self,
             action: Action,
@@ -1267,9 +1339,10 @@ mod reload_tests {
             generation: 7,
         }
     }
-    fn terminal(age: Duration) -> SshTerminal {
+    pub(super) fn terminal(age: Duration) -> SessionActor {
         let view=serde_json::from_value(json!({"version":1,"tabs":[],"splitEnabled":false,"splitEpochs":[],"detachedLocal":null,"remoteDraft":""})).unwrap();
-        SshTerminal {
+        SessionActor {
+            operation_revision: 0,
             retained_reload: None,
             pending_reload: Some(reload::Pending::new(
                 owner(),

@@ -1,10 +1,15 @@
 //! Frozen comparison of two exact retained local PTY records.
 
-use jterm_core::output_compare::{compare, OutputSnapshot};
+use jterm_core::{
+    output_compare::{compare, OutputSnapshot},
+    review_input::safe_inline_display,
+    snapshot_file::ensure_private_directory,
+    workflows::{DirSources, XdgEnvDirs},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::fmt::Write;
 use std::sync::{Arc, Mutex};
+use std::{fmt::Write, io::Write as _, path::Path};
 use tauri::WebviewWindow;
 use tauri_terminal_frame_bridge::live::{BlockSelection, RetainedBlock};
 use tauri_terminal_frame_bridge::semantic::Attachment;
@@ -12,6 +17,8 @@ use uuid::Uuid;
 
 const MAX_FROZEN_REVIEWS: usize = 4;
 const EXPORT_SCHEMA: &str = "aether.command-output-review.v1";
+const RECORD_EXPORT_SCHEMA: &str = "aether.command-records.v1";
+const MAX_RECORD_EXPORT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct OutputReviews(VecDeque<FrozenReview>);
@@ -43,6 +50,90 @@ pub enum ExportFormat {
 pub struct ExportedReview {
     filename: String,
     content: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ExportedCommands {
+    path: String,
+    count: usize,
+}
+
+#[tauri::command]
+pub(crate) async fn export_selected_local_commands<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    owner: Attachment,
+    selected: Vec<BlockSelection>,
+    format: ExportFormat,
+    sessions: tauri::State<'_, Arc<Mutex<super::LocalSessions>>>,
+) -> Result<ExportedCommands, String> {
+    super::require_terminal_window(&window)?;
+    let directory = XdgEnvDirs
+        .user_data_dir()
+        .ok_or("Cannot locate the user data directory.")?
+        .join("aether/exports");
+    let records = super::run_attached(
+        sessions.inner().clone(),
+        owner.clone(),
+        move |bridge, epoch| bridge.command_blocks(epoch)?.select_records(&selected),
+    )
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        export_records(&directory, &owner, &records, format)
+    })
+    .await
+    .map_err(|_| "Command export worker is unavailable.".to_owned())?
+}
+
+fn export_records(
+    directory: &Path,
+    owner: &Attachment,
+    records: &[RetainedBlock],
+    format: ExportFormat,
+) -> Result<ExportedCommands, String> {
+    let (extension, contents) = match format {
+        ExportFormat::Markdown => {
+            let mut out = format!(
+                "# Selected terminal commands\n\nLocal PTY `{}` · epoch {} · attachment {}\n\n",
+                owner.session, owner.epoch, owner.generation,
+            );
+            for record in records {
+                append_record(&mut out, "Command", record);
+            }
+            ("md", out.into_bytes())
+        }
+        ExportFormat::Json => {
+            #[derive(Serialize)]
+            struct Document<'a> {
+                schema: &'static str,
+                owner: &'a Attachment,
+                records: &'a [RetainedBlock],
+            }
+            let contents = serde_json::to_vec_pretty(&Document {
+                schema: RECORD_EXPORT_SCHEMA,
+                owner,
+                records,
+            })
+            .map_err(|error| format!("Cannot encode command export: {error}"))?;
+            ("json", contents)
+        }
+    };
+    if contents.len() > MAX_RECORD_EXPORT_BYTES {
+        return Err("Selected commands exceed the 8 MiB export limit.".into());
+    }
+    let path = directory.join(format!("aether-commands-{}.{extension}", Uuid::new_v4()));
+    let write = || -> std::io::Result<()> {
+        ensure_private_directory(directory)?;
+        let mut staging = tempfile::NamedTempFile::new_in(directory)?;
+        staging.write_all(&contents)?;
+        staging.as_file().sync_all()?;
+        staging.persist_noclobber(&path)?;
+        Ok(())
+    };
+    write().map_err(|error| format!("Cannot save command export: {error}"))?;
+    Ok(ExportedCommands {
+        path: safe_inline_display(&path.to_string_lossy(), 4096),
+        count: records.len(),
+    })
 }
 
 #[tauri::command]
@@ -144,40 +235,7 @@ impl FrozenReview {
         let _ = write!(out, "# Frozen command output review\n\nReview {}\n\nLocal PTY `{}` · epoch {} · attachment {}\n\n{}\n\n",
             receipt.review_id, owner.session, owner.epoch, owner.generation, receipt.summary);
         for (heading, record) in [("Before", &self.before), ("After", &self.after)] {
-            let _ = write!(
-                out,
-                "## {heading} · block {}\n\nRevision `{}`\n\n",
-                record.sequence, record.revision
-            );
-            let exit = record
-                .exit
-                .map_or_else(|| "unavailable".to_owned(), |code| code.to_string());
-            let _ = writeln!(out, "PTY-reported OSC 133 · exit {exit}\n");
-            if let Some(source) = &record.output_source {
-                if let Some(identity) = &source.identity {
-                    let _ = writeln!(
-                        out,
-                        "PTY stream `{}` · execution `{}`\n",
-                        identity.stream_id, identity.execution_id
-                    );
-                }
-                let (start_cols, start_rows) = source.start_size;
-                let (end_cols, end_rows) = source.end_size;
-                let _ = writeln!(
-                    out,
-                    "PTY bytes `[{}, {})` · marker events {}–{} · grid {start_cols}×{start_rows} to {end_cols}×{end_rows}\n",
-                    source.byte_start, source.byte_end, source.start_event, source.end_event,
-                );
-            }
-            append_literal(&mut out, "Command", &record.command);
-            if let Some(cwd) = &record.cwd {
-                append_literal(&mut out, "Working directory", cwd);
-            }
-            append_literal(
-                &mut out,
-                "Retained output",
-                record.captured_output().expect("frozen output"),
-            );
+            append_record(&mut out, heading, record);
         }
         append_literal(&mut out, "Comparison", &receipt.comparison);
         out
@@ -201,6 +259,43 @@ impl FrozenReview {
     }
 }
 
+fn append_record(out: &mut String, heading: &str, record: &RetainedBlock) {
+    let _ = write!(
+        out,
+        "## {heading} · block {}\n\nRevision `{}`\n\n",
+        record.sequence, record.revision
+    );
+    let exit = record
+        .exit
+        .map_or_else(|| "unavailable".to_owned(), |code| code.to_string());
+    let _ = writeln!(out, "PTY-reported OSC 133 · exit {exit}\n");
+    if let Some(source) = &record.output_source {
+        if let Some(identity) = &source.identity {
+            let _ = writeln!(
+                out,
+                "PTY stream `{}` · execution `{}`\n",
+                identity.stream_id, identity.execution_id
+            );
+        }
+        let (start_cols, start_rows) = source.start_size;
+        let (end_cols, end_rows) = source.end_size;
+        let _ = writeln!(
+            out,
+            "PTY bytes `[{}, {})` · marker events {}–{} · grid {start_cols}×{start_rows} to {end_cols}×{end_rows}\n",
+            source.byte_start, source.byte_end, source.start_event, source.end_event,
+        );
+    }
+    append_literal(out, "Command", &record.command);
+    if let Some(cwd) = &record.cwd {
+        append_literal(out, "Working directory", cwd);
+    }
+    if let Some(text) = record.captured_output() {
+        append_literal(out, "Retained output", text);
+    } else if let Some(reason) = record.unavailable_output_reason() {
+        let _ = writeln!(out, "### Retained output\n\nUnavailable. {reason}\n");
+    }
+}
+
 fn append_literal(out: &mut String, heading: &str, contents: &str) {
     // A retained command or output can itself contain Markdown fences.
     let longest = contents
@@ -214,7 +309,7 @@ fn append_literal(out: &mut String, heading: &str, contents: &str) {
     if !contents.ends_with('\n') {
         out.push('\n');
     }
-    let _ = write!(out, "{fence}\n\n");
+    let _ = writeln!(out, "{fence}\n");
 }
 
 #[cfg(test)]

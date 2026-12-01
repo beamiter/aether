@@ -80,6 +80,15 @@ and explicit close reaps both children. With the jsh fixture, both X11 and
 Wayland verify that the second tab restores as a jsh with Terminal Chat
 selected and Workflows available at its prompt.
 
+`scripts/test-layout-cwd-webkit.py` expands the restart journey to eight mixed
+plain and jsh panes, each with its own working directory. It checks the actual
+shell directories before and after restart, the saved split tree, and the jsh
+history identities. It also removes one saved directory and verifies that
+Restore starts zero PTYs and keeps the checkpoint. Put a real jsh on `PATH`,
+then pass the desktop executable, its `--sha256`, and a fresh `--output`
+directory. Use private Xvfb for the default X11 journey or pass
+`--backend wayland` inside a private D-Bus session.
+
 Add `--jsh /absolute/path/to/jsh` to the driver invocation to include the
 command-block journey. The isolated application PATH resolves that executable
 through the normal Aether launch path. The journey exercises the real jsh OSC
@@ -310,7 +319,7 @@ second stage opens two real PTYs and cancels a pending preedit when switching
 tabs. Fresh input reaches the newly selected shell. The input-method fixture
 is built from Frost's `scripts/native-ime-client.c`.
 
-## SSH Files and remote Workspace
+## Local and SSH Files and remote Workspace
 
 Build the desktop and the `aether-terminal-host` helper. Supply their absolute
 paths to the driver. It uses WebKitWebDriver, bubblewrap, an OpenSSH client
@@ -329,9 +338,41 @@ dbus-run-session -- python3 scripts/test-remote-project-webkit.py \
 The fixture pins an ephemeral loopback host key, creates separate local and
 remote Workspace stores, and reads back the actual downloaded bytes. It checks
 same-name local and remote files, changed file versions, directory navigation,
-binary transfer and no-overwrite upload. It checks the expected host ID, both
+binary transfer and no-overwrite upload. The file management journey also
+checks creation, rename and delete confirmation, mixed-success copy and cut,
+retry after a collision, and copying or moving a directory. Use `--files-only`
+to run the file journey separately. Current helpers exercise streamed binary
+round trips above 1 MiB, cancellation in each direction, renderer reload,
+staging cleanup, the size limit, and empty transfers afterward. Set
+`AETHER_TEST_STREAM_BYTES=536870912` for a round trip at the 512 MiB boundary.
+With an older helper, `--legacy-files` checks the original browsing and
+transfer workflow. `--legacy-managed-files` also checks the management
+actions against an earlier helper that predates streaming. `--legacy-stream-files`
+checks a v3 helper. The current helper runs folder download and cross-host
+copy and cut with two separate OpenSSH servers. Both display backends exercise
+the native local project and upload folder pickers, chooser cancellation, local
+file operations, transfers between a local project and SSH, and opening a shell
+in the selected folder with empty and existing tab layouts. The Wayland chooser
+uses its observed Sway client geometry for pointer input, `wtype` for its location
+entry, and AT-SPI for confirmation. The shell checks read its actual cwd and PID.
+
+`cargo test --manifest-path bridge/Cargo.toml --test local_files` also drives the
+same v4 protocol through real self and helper subprocesses. It verifies the
+executed inode, inherited UID/GID, fixed CLI mode, pinned root after a rename,
+stale-entry refusal, and staged-data cleanup and process reaping after a dropped
+connection.
+
+`scripts/test-docker-files-webkit.py` runs the Docker file panel against a
+disposable non-root container. Use a static helper built by
+`scripts/build-release.sh` and an Xvfb display. See the script's `--help`
+for executable hashes and the output directory.
+The Workspace journey checks the expected host ID, both
 kinds of pagination, stale search selections, and the document's exact revision.
 Successful output includes the case ID, display backend and both binary hashes.
+Use `--mixed-terminal-tabs` to exercise one local shell and two authenticated
+SSH hosts under a single desktop window. The two remote hosts each issue epoch
+1. The fixture returns to each actual PTY, checks its draft and input receipts,
+and verifies targeted close while the other shells keep running.
 The hosted workflow uses `--runner-ssh-config` on its disposable account when
 the fixture cannot depend on a user namespace. The option reserves an empty
 `~/.ssh/config` slot for the ephemeral host and removes the link on exit.

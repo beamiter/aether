@@ -214,6 +214,8 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
                 Some(&source),
                 Some(target_epoch),
                 super::TabActivation {
+                    initial_directory_grant: false,
+                    directory: None,
                     preserve_input: true,
                     integrated: false,
                     format: super::SnapshotFormat::Compatibility.into(),
@@ -263,6 +265,43 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
         "close_shell",
         json!({"owner":read_only["Ok"]["owner"]}),
     );
+}
+
+#[test]
+fn local_ssh_switch_parks_exact_writer_until_its_new_snapshot_is_acknowledged() {
+    let app = super::application(tauri::test::mock_builder())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let first = invoke(&window, "open_shell", json!({}));
+    let park = json!({"owner":first,"preserveInput":true});
+    let request_ipc =
+        |command, args| tauri::test::get_ipc_response(&window, request(command, args));
+    assert!(request_ipc("park_local_tab_for_ssh", park.clone()).is_ok());
+    assert!(request_ipc("park_local_tab_for_ssh", park.clone()).is_ok());
+    let write = |owner: &Value| request_ipc("write_shell", json!({"owner":owner,"bytes":[120]}));
+    assert!(write(&first).is_err());
+    let restored = invoke(
+        &window,
+        "activate_local_tab",
+        json!({
+            "owner":null,"targetEpoch":first["epoch"],"preserveInput":false
+        }),
+    );
+    let next = &restored["Ok"]["owner"];
+    assert_eq!(next["session"], first["session"]);
+    assert_eq!(restored["Ok"]["input_allowed"], true);
+    assert!(request_ipc("park_local_tab_for_ssh", park).is_err());
+    assert!(write(next).is_err());
+    invoke(
+        &window,
+        "ack_shell",
+        json!({"owner":next,"revision":restored["Ok"]["frame"]["revision"]}),
+    );
+    assert!(write(next).is_ok());
+    invoke(&window, "close_shell", json!({"owner":next}));
 }
 
 #[test]
@@ -1139,4 +1178,31 @@ fn three_local_tabs_keep_physical_geometry_and_observers_cannot_resize() {
     for owner in [&readonly, &second, &third] {
         invoke(&window, "close_shell", json!({"owner":owner}));
     }
+}
+
+#[test]
+fn notification_preferences_accept_frontend_field_names_and_reject_invalid_thresholds() {
+    let app = super::application(tauri::test::mock_builder())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    assert_eq!(
+        invoke(
+            &window,
+            "configure_terminal_notifications",
+            json!({"enabled":false,"threshold_ms":20000})
+        ),
+        Value::Null
+    );
+    let error = tauri::test::get_ipc_response(
+        &window,
+        request(
+            "configure_terminal_notifications",
+            json!({"enabled":true,"threshold_ms":0}),
+        ),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("between 1 second and 24 hours"));
 }

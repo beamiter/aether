@@ -2,7 +2,7 @@ import {installTerminalCursor} from '../web/terminal-cursor.js';
 import {admittedRows,rowCell,DenseChannelRow} from '../web/channel-rows.js';
 import {paneInputIntent} from '../web/pane-input-intent.js';
 import {installTerminalKeys,modifierKey} from '../web/terminal-keys.js';
-import {directionalPaneNeighbor,retainedPaneTree} from '../web/pane-geometry.js';
+import {directionalPaneNeighbor,retainedPaneTree,paneRectangles,mapPaneTree,splitPaneTree,removePaneTree} from '../web/pane-geometry.js';
 import {makePassiveSurfaces} from '../web/passive-surfaces.js';
 import {validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from '../web/ssh-reload.js';
 import {installPasteReview} from '../web/paste.js';
@@ -63,13 +63,13 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const listen=events=>(name,fn)=>events.set(name,[...(events.get(name)??[]),fn]);
  const fire=(events,name)=>{for(const fn of events.get(name)??[])fn({target:document.activeElement});};
  const document={querySelector:el,querySelectorAll:()=>[],createElement:element,body:element(),activeElement:null,hidden:false,hasFocus:()=>true,addEventListener:listen(pageEvents)};
- const context={installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,retainedPaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
- installInlineHistory,
+ const context={installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,retainedPaneTree,paneRectangles,mapPaneTree,splitPaneTree,removePaneTree,makePassiveSurfaces,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ installInlineHistory,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},
  plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
- return {el,timers,keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
+ return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
   visibility(hidden){document.hidden=hidden;fire(pageEvents,'visibilitychange');},
   pointer(name,extra={}){
@@ -848,7 +848,7 @@ test('a missing image resource requests a fresh graphics snapshot on the same PT
 
 test('split observations paint the inactive shell and cannot claim live input',async()=>{
  const a={session:'a'.repeat(32),epoch:1,generation:1},b={session:'b'.repeat(32),epoch:2,generation:2};
- const returned={...a,generation:3};
+ const returned={...a,generation:3},c={session:'c'.repeat(32),epoch:3,generation:4};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const frame=owner=>({...raw,session:owner.session,epoch:owner.epoch});
  const events=[],observers=[],painted=[],adopted=[],writes=[],previewReceipts=[];
@@ -860,10 +860,11 @@ test('split observations paint the inactive shell and cannot claim live input',a
    case 'open_shell':return a;
    case 'subscribe_local_shell':events.push(args.stream.onmessage);return null;
    case 'set_local_observer':observers.push(args.observer);return null;
+   case 'set_local_observers':return null;
    case 'ack_shell':return null;
    case 'ack_local_stream':previewReceipts.push(args.preview);return null;
    case 'activate_local_tab':{
-    const owner=args.targetEpoch===null?b:returned;
+    const owner=args.targetEpoch===null?(adopted.includes(2)?c:b):returned;
     adopted.push(owner.epoch);
     assert.equal(args.frameVersion,CHANNEL_DENSE_VERSION);
     return {Ok:{owner,frame:channelSnapshot(frame(owner)),input_allowed:true}};
@@ -940,12 +941,13 @@ test('split observations paint the inactive shell and cannot claim live input',a
  assert.deepEqual(adopted,[2,1]);assert.deepEqual(writes,[2,1]);
  h.keydown({key:'D',ctrlKey:true,shiftKey:true,target:{closest:()=>true},preventDefault(){}});
  await tick();
- assert.equal(panes.dataset.split,'top');
- assert.equal(balance.value,'50','a corrupt saved height falls back to equal panes');
- assert.equal(h.el('#split-balance-label').textContent,'Top pane height');
+ assert.equal(panes.dataset.nested,'true','a second split divides the focused leaf');
+ assert.deepEqual(adopted,[2,1,3]);
+ assert.equal(balance.value,'50');
+ assert.equal(h.el('#split-balance-label').textContent,'Top sibling height');
  balance.value='10';balance.handlers.input();balance.handlers.change();
- assert.equal(balance.getAttribute('aria-valuetext'),'10% top, 90% bottom');
- assert.equal(prefs.get('aether.split-share.rows.v1'),'10');
+ assert.equal(h.el('#active-pane').style['--pane-height'],'90%');
+ assert.equal(prefs.get('aether.split-share.rows.v1'),'09','nested shares belong to the tree');
  assert.equal(prefs.get('aether.split-share.columns.v1'),'64');
  assert.equal(prefs.get('aether.local-shell-layout'),'keep an old roster byte for byte');
  await h.click('#split-local');
@@ -3263,4 +3265,142 @@ test('visible wrapped copy omits certified growth padding and clears proofs on m
  const delta={kind:'delta',stamp:{...payload.stamp,revision:'2'},base_revision:'1',rows:[],wrap_margins:[[0,'resized']]};
  await outgoing({owner,kind:'update',sequence:'2',frame:JSON.stringify(delta),status:channelHealth(1)});
  await h.click('#copy-visible');assert.equal(h.el('#history-output').value,'AB    CD','omitting complete proof metadata restores physical-copy fallback');
+});
+
+test('tab rename, marking and pinning preserve shell identity and pinned close is explicit',async()=>{
+ let closes=0;
+ const h=harness(async name=>{
+  if(name==='open_shell')return 1;
+  if(name==='close_shell'){closes++;return null;}
+  return null;
+ });
+ const form=h.el('#local-tab-rename');form.elements={title:{value:'',focus(){}}};
+ await h.click('#open');await tick();
+ h.click('#local-tab-rename-open');
+ form.elements.title.value='Build 中文';
+ form.handlers.submit({preventDefault(){}});
+ assert.equal(h.el('#local-tab-list').options[0].textContent,'Build 中文');
+ h.click('#local-tab-mark');
+ assert.equal(h.el('#local-tab-list').options[0].textContent,'★ Build 中文');
+ h.click('#local-tab-pin');
+ assert.equal(h.el('#local-tab-list').options[0].textContent,'📌 ★ Build 中文');
+ await h.click('#close');
+ assert.equal(closes,0);
+ assert.match(h.el('#status').textContent,/Unpin/);
+ h.click('#local-tab-pin');await h.click('#close');
+ assert.equal(closes,1);
+});
+
+test('moving and pinning tabs keep PTY identities and duplicate creates a fresh shell',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const own=number=>({session:number.toString(16).padStart(32,'0'),epoch:number,generation:1});
+ let created=1;const activations=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return own(1);
+  if(name==='activate_local_tab'){
+   const number=args.targetEpoch??++created,owner=own(number);activations.push(number);
+   return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch:number}),input_allowed:true}};
+  }
+  return null;
+ },undefined,undefined,undefined,{},testChannel());
+ await h.click('#open');await h.click('#new-local-tab');await h.click('#new-local-tab');
+ const order=()=>h.el('#local-tab-list').options.map(tab=>Number(tab.dataset.epoch));
+ assert.deepEqual(order(),[1,2,3]);
+ h.click('#local-tab-left');assert.deepEqual(order(),[1,3,2]);
+ h.click('#local-tab-pin');assert.deepEqual(order(),[3,1,2]);
+ assert.deepEqual(activations,[2,3]);
+ await h.click('#local-tab-duplicate');assert.equal(created,4);
+ assert.deepEqual(order(),[3,1,2,4]);
+ assert.deepEqual(activations,[2,3,4]);
+});
+
+test('normal nested splits support eight independent leaves and close only their immediate split',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const generations=new Map(),observed=[];let created=1;
+ const own=number=>({session:number.toString(16).padStart(32,'0'),epoch:number,generation:generations.get(number)??1});
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return own(1);
+  if(name==='activate_local_tab'){
+   const number=args.targetEpoch??++created;generations.set(number,(generations.get(number)??1)+1);
+   const owner=own(number);
+   return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch:number}),input_allowed:true}};
+  }
+  if(name==='set_local_observers'){observed.push(args.observers.filter(Boolean));return null;}
+  return null;
+ },undefined,undefined,undefined,{},testChannel());
+ await h.click('#open');await h.click('#new-local-tab');
+ await h.click('#split-focused-columns');
+ for(let number=3;number<=8;number++)await h.click(number%2?'#split-focused-rows':'#split-focused-columns');
+ assert.equal(created,8);
+ assert.equal(h.el('#terminal-panes').dataset.nested,'true');
+ assert.equal(observed.at(-1).length,7);
+ assert.equal(new Set(observed.at(-1).map(target=>target.epoch)).size,7);
+ await h.click('#split-focused-rows');assert.equal(created,8);
+ assert.match(h.el('#status').textContent,/Eight panes/);
+ await h.click('#close');
+ assert.equal(h.el('#local-tab-list').options.length,7);
+ assert.equal(observed.at(-1).length,6);
+ assert.equal(h.el('#terminal-panes').dataset.nested,'true');
+});
+
+test('an opened terminal block reader follows completed commands and stops reading when closed',async()=>{
+ let completed=null,reads=0;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='poll_shell')return null;
+  if(name==='local_command_blocks'){reads++;return {owner:args.owner,enabled:true,blocks:[],bookmarked:[]};}
+  throw Error('unexpected IPC '+name);
+ },({epoch})=>({...channelHealth(epoch),chat:{surface:'prompt',prompt:'1',newest_completed:completed}}));
+ await h.click('#open-integrated');
+ h.click('#command-block-toggle');await tick();
+ const openedReads=reads;
+ completed='1';await h.timers.values().next().value();await tick();
+ assert.equal(h.el('#command-block-panel').hidden,false);
+ assert.ok(reads>openedReads,'a newly completed command refreshes the visible reader');
+ const refreshedReads=reads;
+ h.click('#command-block-toggle');
+ completed='2';await h.timers.values().next().value();await tick();
+ assert.equal(h.el('#command-block-panel').hidden,true);
+ assert.equal(reads,refreshedReads,'closed block readers do not keep scanning');
+});
+
+
+test('Files folder token can start the initial local shell and releases only after attachment',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const owner={session:'e'.repeat(32),epoch:1,generation:2};
+ const calls=[];
+ const h=harness(async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='activate_local_tab')return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch:1}),input_allowed:true}};
+  return null;
+ },undefined,undefined,undefined,{},testChannel());
+ const request={token:'12345678-1234-1234-1234-123456789abc',started:false};
+ h.filesTerminal(request);assert.equal(request.started,true);await request.operation;
+ const activation=calls.find(([name])=>name==='activate_local_tab')[1];
+ assert.equal(activation.owner,null);assert.equal(activation.folderLaunchToken,request.token);
+ assert.equal(h.el('#local-tab-list').options.length,1);
+ assert.equal(calls.filter(([name,args])=>name==='ssh_files'&&args.action.operation==='release_terminal_directory').length,1);
+});
+
+test('ambiguous Files folder activation retains its token for the same retry',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const owner={session:'d'.repeat(32),epoch:2,generation:2};
+ const activations=[],releases=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='activate_local_tab'){
+   activations.push(args);
+   if(activations.length===1)throw Error('lost reply');
+   return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch:2}),input_allowed:true}};
+  }
+  if(name==='ssh_files')releases.push(args);
+  return null;
+ },undefined,undefined,undefined,{},testChannel());
+ await h.click('#open');
+ const request={token:'12345678-1234-1234-1234-123456789abc',started:false};
+ h.filesTerminal(request);await assert.rejects(request.operation,/unconfirmed/);
+ assert.equal(releases.length,0);assert.equal(h.el('#retry-local-tab').hidden,false);
+ await h.click('#retry-local-tab');
+ assert.equal(activations.length,2);assert.equal(activations[1].folderLaunchToken,request.token);
+ assert.equal(releases.length,1);
 });

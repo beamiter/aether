@@ -1806,7 +1806,7 @@ dependencies = [
 [[package]]
 name = "jterm_core"
 version = "0.2.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=dca1d659be4a919c91cd857cf7372fc0d2bded90#dca1d659be4a919c91cd857cf7372fc0d2bded90"
+source = "git+https://github.com/beamiter/jterm_core?rev=4905f35971cfbc01a86afa4c20d85e7d7375e540#4905f35971cfbc01a86afa4c20d85e7d7375e540"
 dependencies = [
  "companion-client",
  "companion-core",
@@ -1841,7 +1841,7 @@ dependencies = [
 [[package]]
 name = "jterm_engine"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=dca1d659be4a919c91cd857cf7372fc0d2bded90#dca1d659be4a919c91cd857cf7372fc0d2bded90"
+source = "git+https://github.com/beamiter/jterm_core?rev=4905f35971cfbc01a86afa4c20d85e7d7375e540#4905f35971cfbc01a86afa4c20d85e7d7375e540"
 dependencies = [
  "smallvec",
  "unicode-normalization",
@@ -1852,7 +1852,7 @@ dependencies = [
 [[package]]
 name = "jterm_protocol"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=dca1d659be4a919c91cd857cf7372fc0d2bded90#dca1d659be4a919c91cd857cf7372fc0d2bded90"
+source = "git+https://github.com/beamiter/jterm_core?rev=4905f35971cfbc01a86afa4c20d85e7d7375e540#4905f35971cfbc01a86afa4c20d85e7d7375e540"
 dependencies = [
  "jterm_engine",
  "serde",
@@ -1861,7 +1861,7 @@ dependencies = [
 [[package]]
 name = "jterm_remote_client"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=dca1d659be4a919c91cd857cf7372fc0d2bded90#dca1d659be4a919c91cd857cf7372fc0d2bded90"
+source = "git+https://github.com/beamiter/jterm_core?rev=4905f35971cfbc01a86afa4c20d85e7d7375e540#4905f35971cfbc01a86afa4c20d85e7d7375e540"
 dependencies = [
  "serde",
  "serde_json",
@@ -1870,7 +1870,7 @@ dependencies = [
 [[package]]
 name = "jterm_runtime"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=dca1d659be4a919c91cd857cf7372fc0d2bded90#dca1d659be4a919c91cd857cf7372fc0d2bded90"
+source = "git+https://github.com/beamiter/jterm_core?rev=4905f35971cfbc01a86afa4c20d85e7d7375e540#4905f35971cfbc01a86afa4c20d85e7d7375e540"
 dependencies = [
  "crossbeam-channel",
  "jterm_engine",
@@ -3661,6 +3661,7 @@ dependencies = [
  "jterm_protocol",
  "libc",
  "png",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
@@ -3681,10 +3682,12 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-terminal-frame-bridge",
  "tempfile",
+ "toml 0.8.2",
  "uuid",
  "wayland-client",
  "wayland-protocols",

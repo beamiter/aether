@@ -9,12 +9,14 @@ import os
 from pathlib import Path
 import pwd
 import runpy
+import shlex
 import shutil
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 import zlib
 
 native = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
@@ -45,7 +47,7 @@ def runner_ssh_config(home, fixture):
             config.unlink()
 
 
-def exercise_files(driver, owned, *, wayland_env=None):
+def exercise_files(driver, owned, *, wayland_env=None, files_only=False, file_protocol=4):
     project = owned / "remote-project"
     project.mkdir()
     local = owned / "local-project"
@@ -66,15 +68,27 @@ def exercise_files(driver, owned, *, wayland_env=None):
     def choose(entry):
         selector = f'#files-entries option[value="{entry}"]'
         wait(lambda: exists(selector), f"missing remote entry {entry}")
-        driver.click(selector)
+        wait(lambda: not driver.execute("return document.querySelector('#files-entries').disabled"), "remote entries busy")
+        selected = driver.execute("return Array.from(document.querySelector('#files-entries').selectedOptions,o=>o.value)")
+        for current in selected:
+            if current != entry:
+                driver.click(f'#files-entries option[value="{current}"]')
+        if entry not in selected:
+            driver.click(selector)
     def status_contains(value):
-        return wait(lambda: value in text("#files-status"), f"SSH Files status {value!r}, observed {text('#files-status')!r}")
+        try:
+            return wait(lambda: value in text("#files-status"), f"SSH Files status {value!r}")
+        except AssertionError as error:
+            raise AssertionError(f"SSH Files expected {value!r}, observed {text('#files-status')!r}") from error
+
+    def check_local_selection():
+        driver.click("#preview-show")
+        wait(lambda: text("#preview-source") == "Local snapshot only\n", "local preview did not open its own file")
+        driver.click("#preview-close")
 
     # Same basename in a user-selected local preview and in the remote project.
     driver.type("#preview-single", str(local / name))
-    driver.click("#preview-show")
-    wait(lambda: text("#preview-source") == "Local snapshot only\n", "local snapshot not opened")
-    driver.click("#preview-close")
+    check_local_selection()
     driver.click("#ssh-files > summary")
     driver.type("#files-host", "aether-qa")
     driver.type("#files-root", str(project))
@@ -86,6 +100,12 @@ def exercise_files(driver, owned, *, wayland_env=None):
     version = hashlib.sha256(remote_text.encode()).hexdigest()
     assert version in text("#files-version") and "aether-qa" in text("#files-version")
     assert not exists("#files-text script")
+    # The new file has the same byte length. A size check alone must not pass,
+    # and a rejected checksum must leave the SSH project available for retry.
+    (project / name).write_text(remote_text.replace("Remote", "remote", 1))
+    driver.click("#files-download")
+    status_contains("changed since preview")
+    assert not (owned / "downloads" / name).exists()
     (project / name).write_text("New revision\n")
     driver.click("#files-download")
     status_contains("changed since preview")
@@ -116,16 +136,836 @@ def exercise_files(driver, owned, *, wayland_env=None):
     assert (owned / "downloads" / binary.name).read_bytes() == payload
     driver.click("#files-parent")
     choose(name)
+    if file_protocol == 1:
+        assert driver.execute("return ['new-file','rename','delete','copy','cut','paste'].every(name=>document.getElementById('files-'+name).disabled)")
+        print(json.dumps({"case": "PRODUCT.REMOTE.FILES.LEGACY.NATIVE.001", "result": "passed",
+                          "checks": ["negotiated legacy fallback", "versioned preview/download", "mkdir/upload", "management controls disabled"]}), flush=True)
+    else:
+        exercise_file_management(driver, project, choose, status_contains)
+        if file_protocol >= 3:
+            check_local_selection()
+            exercise_file_streaming(driver, project, local, owned / "downloads", choose, status_contains)
+            # The streaming journey deliberately reloads the WebView. Its
+            # new file picker needs a new selection from the local user.
+            driver.type("#preview-single", str(local / name))
+            if file_protocol == 4:
+                exercise_directory_transfer(driver, local, project, owned / "downloads", choose, status_contains, wayland_env)
+                exercise_cross_host_files(driver, owned, project, choose, status_contains)
+                exercise_local_files(driver, owned, project, choose, status_contains, wayland_env=wayland_env)
+            else:
+                assert driver.execute("return document.querySelector('#files-upload-folder').disabled")
+        else:
+            assert driver.execute("return document.querySelector('#files-transfer-limit').textContent") == "1 MiB"
+            print(json.dumps({"case": "PRODUCT.REMOTE.FILES.LEGACY_MANAGED.NATIVE.001", "result": "passed",
+                              "checks": ["negotiated v2 management", "legacy upload and download path"]}), flush=True)
     driver.click("#files-close")
     wait(lambda: text("#files-source") == "" and text("#files-text") == "", "retired file source")
-    driver.click("#preview-show")
-    wait(lambda: text("#preview-source") == "Local snapshot only\n", "local selection changed after SSH")
-    driver.click("#preview-close")
-    exercise_local_raster_size(driver, owned)
-    exercise_local_source_find(driver, owned, wayland_env=wayland_env)
-    exercise_local_markdown_reading(driver, owned, wayland_env=wayland_env)
+    if file_protocol >= 3:
+        # The private SSH server shares this Linux procfs. A regular file
+        # with a reported size of zero can still contain bytes.
+        virtual = Path("/proc/sys/kernel/ostype")
+        virtual_bytes = virtual.read_bytes()
+        assert virtual_bytes and virtual.stat().st_size == 0
+        if driver.execute("return document.querySelector('#files-location').value") != "ssh":
+            driver.click('#files-location option[value="ssh"]')
+        driver.clear("#files-host")
+        driver.type("#files-host", "aether-qa")
+        driver.clear("#files-root")
+        driver.type("#files-root", str(virtual.parent))
+        driver.click("#files-open")
+        choose(virtual.name)
+        driver.click("#files-preview")
+        wait(lambda: text("#files-text") == virtual_bytes.decode(), "virtual file did not preview")
+        driver.click("#files-download")
+        status_contains("Downloaded to")
+        assert (owned / "downloads" / virtual.name).read_bytes() == virtual_bytes
+        driver.click("#files-close")
+        wait(lambda: text("#files-source") == "", "retired virtual file project")
+        print(json.dumps({"case": "PRODUCT.REMOTE.FILES.VIRTUAL.NATIVE.001", "result": "passed",
+                          "bytes": len(virtual_bytes), "reported_size": 0}), flush=True)
+    check_local_selection()
+    if not files_only:
+        exercise_local_raster_size(driver, owned)
+        exercise_local_source_find(driver, owned, wayland_env=wayland_env)
+        exercise_local_markdown_reading(driver, owned, wayland_env=wayland_env)
     print(json.dumps({"ssh_files_native": ["local/remote source isolation", "versioned preview and download",
           "mkdir", "binary upload and download", "existing file preserved", "close"]}), flush=True)
+
+
+def x11_folder_window(title):
+    def chooser_window():
+        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{title}$"],
+                                check=False, capture_output=True, text=True, timeout=4)
+        ids = result.stdout.split() if not result.returncode else []
+        assert len(ids) <= 1
+        return ids[0] if ids else None
+
+    return wait(chooser_window, f"the native chooser {title!r} did not open")
+
+
+def accept_x11_folder(title, path, *, button):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+    Atspi.init()
+    window = x11_folder_window(title)
+    pid = int(subprocess.check_output(["xdotool", "getwindowpid", window], text=True, timeout=4))
+    dialog = wait(lambda: native["vim9_file_chooser"](Atspi, pid, title=title),
+                  "GTK folder chooser did not expose its accessible window")
+    subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=6)
+    native["accept_native_folder"](Atspi, dialog, path, button=button)
+    wait(lambda: native["vim9_file_chooser"](Atspi, pid, closed=True, title=title),
+         "the GTK chooser did not accept the selected folder")
+
+
+def wayland_folder_window(title, environment):
+    runtime = Path(environment["XDG_RUNTIME_DIR"])
+    ipc = wait(lambda: next((path for path in runtime.glob("sway-ipc.*.sock") if path.is_socket()), None),
+               "private Sway IPC socket")
+    def nodes(node):
+        yield node
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            yield from nodes(child)
+    def chooser():
+        tree = json.loads(subprocess.check_output(["swaymsg", "-s", str(ipc), "-t", "get_tree", "-r"],
+                                                 env=environment, text=True, timeout=4))
+        matches = [node for node in nodes(tree) if node.get("name") == title and node.get("pid")]
+        assert len(matches) <= 1, "ambiguous native Wayland folder chooser"
+        return matches[0] if matches else None
+    window = wait(chooser, f"native Wayland chooser {title!r}")
+    subprocess.run(["swaymsg", "-s", str(ipc), f"[con_id={int(window['id'])}] focus"],
+                   env=environment, stdout=subprocess.DEVNULL, check=True, timeout=4)
+    return window, ipc
+
+
+def folder_accessibility(pid, title):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+    Atspi.init()
+    dialog = wait(lambda: native["vim9_file_chooser"](Atspi, pid, title=title), "accessible native folder chooser")
+    return Atspi, dialog
+
+
+def folder_descendants(node):
+    from gi.repository import GLib
+    try:
+        count = node.get_child_count()
+    except GLib.GError:
+        return
+    for index in range(count):
+        try:
+            child = node.get_child_at_index(index)
+        except GLib.GError:
+            continue
+        if child is not None:
+            yield child
+            yield from folder_descendants(child)
+
+
+def cancel_folder(title, *, wayland_env=None):
+    if wayland_env is None:
+        window = x11_folder_window(title)
+        subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=6)
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "Escape"], check=True, timeout=4)
+        return
+    window, _ = wayland_folder_window(title, wayland_env)
+    pid = int(window["pid"])
+    Atspi, dialog = folder_accessibility(pid, title)
+    cancel = wait(lambda: next((node for node in folder_descendants(dialog)
+                  if node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == "Cancel"
+                  and node.get_state_set().contains(Atspi.StateType.SENSITIVE)), None), "native Cancel button")
+    assert cancel.get_action_iface().do_action(0)
+    wait(lambda: native["vim9_file_chooser"](Atspi, pid, closed=True, title=title), "native chooser cancellation")
+
+
+def accept_folder(title, path, *, button, wayland_env=None):
+    if wayland_env is None:
+        accept_x11_folder(title, path, button=button)
+        return
+    window, ipc = wayland_folder_window(title, wayland_env)
+    pid = int(window["pid"])
+    Atspi, dialog = folder_accessibility(pid, title)
+    home = wait(lambda: next((node for node in folder_descendants(dialog)
+                if node.get_name() == "Home" and node.get_role() == Atspi.Role.LABEL
+                and node.get_state_set().contains(Atspi.StateType.SHOWING)), None), "native chooser Home location")
+    rect = home.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+    outer, client = window["rect"], window["window_rect"]
+    x = outer["x"] + client["x"] + rect.x + rect.width // 2
+    y = outer["y"] + client["y"] + rect.y + rect.height // 2
+    assert rect.width > 0 and rect.height > 0
+    assert outer["x"] + client["x"] <= x < outer["x"] + client["x"] + client["width"]
+    assert outer["y"] + client["y"] <= y < outer["y"] + client["y"] + client["height"]
+    for command in [f"seat seat0 cursor set {x} {y}", "seat seat0 cursor press button1", "seat seat0 cursor release button1"]:
+        subprocess.run(["swaymsg", "-s", str(ipc), command], env=wayland_env,
+                       stdout=subprocess.DEVNULL, check=True, timeout=4)
+    # An unmodified slash opens GTK's location field on Wayland. This avoids
+    # Ctrl-key translation differences while retaining real compositor input.
+    subprocess.run(["wtype", "/"], env=wayland_env, check=True, timeout=5)
+    location = wait(lambda: next((node for node in folder_descendants(dialog)
+                    if node.get_state_set().contains(Atspi.StateType.FOCUSED)
+                    and node.get_state_set().contains(Atspi.StateType.EDITABLE)), None), "native location entry focus")
+    assert Atspi.Text.get_text(location.get_text_iface(), 0, -1) == "/"
+    subprocess.run(["wtype", str(path)[1:]], env=wayland_env, check=True, timeout=8)
+    wait(lambda: Atspi.Text.get_text(location.get_text_iface(), 0, -1).rstrip("/") == str(path).rstrip("/"),
+         "native folder chooser location differs from the fixture")
+    accept = wait(lambda: next((node for node in folder_descendants(dialog)
+                  if node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == button
+                  and node.get_state_set().contains(Atspi.StateType.SENSITIVE)), None), f"native chooser {button}")
+    assert accept.get_action_iface().do_action(0)
+    wait(lambda: native["vim9_file_chooser"](Atspi, pid, closed=True, title=title), "native folder chooser acceptance")
+
+
+def exercise_local_files(driver, owned, remote, choose, status_contains, *, wayland_env=None):
+    project = owned / "local-managed-project"
+    subtree = project / "local-tree"
+    (subtree / "empty").mkdir(parents=True)
+    data = bytes(range(256)) * 4097 + b"end\0\xff"
+    (subtree / "payload.bin").write_bytes(data)
+    (project / "note.txt").write_text("Local files project\n")
+
+    def idle():
+        return not driver.execute("return document.querySelector('#files-refresh').disabled")
+
+    def active(label):
+        return idle() and driver.execute("return document.querySelector('#files-source').textContent").startswith(label + " · ")
+
+    def switch(prefix, active_label):
+        wait(idle, "file project did not settle")
+        position = driver.execute("""
+            const projects = document.querySelector('#files-projects');
+            return {current: projects.selectedIndex,
+                target: Array.from(projects.options).findIndex(option=>option.textContent.startsWith(arguments[0]+' · '))};
+        """, [prefix])
+        assert abs(position["current"] - position["target"]) == 1 and position["target"] >= 0, position
+        driver.type("#files-projects", "\ue015" if position["target"] > position["current"] else "\ue013")
+        wait(lambda: active(active_label), f"file project {prefix} did not activate")
+
+    wait(lambda: active("aether-qa"), "missing SSH project before local chooser")
+    driver.click("#files-add")
+    driver.click('#files-location option[value="local"]')
+    wait(lambda: driver.execute("return document.querySelector('#files-host-field').hidden && document.querySelector('#files-root-field').hidden"),
+         "local location did not switch to the native chooser")
+    driver.click("#files-open")
+    title = "Choose a local project folder"
+    cancel_folder(title, wayland_env=wayland_env)
+    wait(lambda: active("aether-qa"), "canceling the native chooser changed the active project")
+    assert driver.execute("return document.querySelector('#files-projects').options.length") == 1
+    driver.click("#files-open")
+    accept_folder(title, project, button="Open", wayland_env=wayland_env)
+    wait(lambda: active("Local"), "chosen local project did not open")
+    choose("note.txt")
+    driver.click("#files-preview")
+    wait(lambda: driver.execute("return document.querySelector('#files-text').textContent") == "Local files project\n",
+         "file preview used the wrong location")
+    driver.click("#files-rename")
+    driver.clear("#files-rename-name")
+    driver.type("#files-rename-name", "renamed.txt")
+    driver.click("#files-rename-confirm")
+    status_contains("Renamed 1 entry")
+    assert not (project / "note.txt").exists() and (project / "renamed.txt").read_text() == "Local files project\n"
+
+    choose("local-tree")
+    driver.click("#files-copy")
+    status_contains("Copied 1 entry")
+    switch("SSH aether-qa", "aether-qa")
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert (remote / "local-tree" / "payload.bin").read_bytes() == data
+    assert (remote / "local-tree" / "empty").is_dir() and subtree.is_dir()
+
+    choose("same.md")
+    driver.click("#files-copy")
+    status_contains("Copied 1 entry")
+    switch("Local", "Local")
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert (project / "same.md").read_bytes() == (remote / "same.md").read_bytes()
+    choose("same.md")
+    driver.click("#files-cut")
+    status_contains("Cut 1 entry")
+    choose("local-tree")
+    driver.click("#files-enter")
+    wait(lambda: active("Local") and driver.execute("return document.querySelector('#files-source').textContent.endsWith('/local-tree')"),
+         "local project did not enter the folder")
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert not (project / "same.md").exists() and (subtree / "same.md").is_file()
+    choose("same.md")
+    driver.click("#files-delete")
+    driver.click("#files-delete-cancel")
+    assert (subtree / "same.md").is_file()
+    driver.click("#files-delete")
+    driver.click("#files-delete-confirm")
+    status_contains("Deleted 1 entry")
+    assert not (subtree / "same.md").exists() and (subtree / "payload.bin").read_bytes() == data
+    exercise_local_terminal_here(driver, owned, project, subtree)
+    wait(idle, "local file project did not settle")
+    driver.click("#files-close")
+    wait(lambda: active("aether-qa"), "closing local Files did not activate the remaining project")
+    print(json.dumps({"case": "PRODUCT.LOCAL.FILES.NATIVE.001", "result": "passed",
+                      "checks": ["native folder chooser", "scoped browse and preview", "rename",
+                                 "directory copy Local to SSH", "file copy SSH to Local", "local cut and confirmed delete",
+                                 "terminal here with and without a previous local tab"]}), flush=True)
+
+
+def exercise_local_terminal_here(driver, owned, project, subtree):
+    read_live_tabs = """
+        const result = (() => { %s })();
+        if (document.querySelector('#local-tabs').hidden) {
+            result.tabs = [];
+            result.current_tab = null;
+        }
+        return result;
+    """ % native["READ"]
+
+    def state():
+        return driver.execute(read_live_tabs)
+
+    def close_terminal(count):
+        wait(lambda: driver.execute("return !document.querySelector('#close').disabled"),
+             "the folder terminal could not be closed")
+        before = state()
+        driver.type("#close", "\ue007")
+        def closed():
+            report = state()
+            return len(report["tabs"]) == count and report["status"].startswith("Terminal closed")
+        try:
+            wait(closed, f"closing the folder terminal did not leave {count} tabs")
+        except AssertionError:
+            status = ("tabs", "current_tab", "writable", "status")
+            print(json.dumps({"terminal_here_close_before": {key: before[key] for key in status},
+                              "terminal_here_close_after": {key: value for key, value in state().items() if key in status}}),
+                  flush=True)
+            raise
+
+    def launch(expected, count):
+        driver.click("#files-terminal-here")
+        wait(lambda: len(state()["tabs"]) == count and state()["writable"],
+             f"Terminal here did not open local tab {count}")
+        receipt = owned / f"terminal-here-{count}"
+        command = f'printf "%s\\n%s\\n" "$$" "$PWD" > {shlex.quote(str(receipt))}'
+        driver.type("#input", command)
+        driver.click("#send")
+        def report():
+            if receipt.is_file():
+                text = receipt.read_text()
+                if text.count("\n") == 2:
+                    return text.splitlines()
+        pid, cwd = wait(report, "the folder's terminal did not report its actual working directory")
+        assert Path(cwd) == expected and pid.isdecimal(), (pid, cwd, expected)
+        wait(lambda: state()["writable"] and not state()["draft"], "the new shell did not settle")
+        return int(pid), state()["current_tab"]
+
+    assert not state()["tabs"]
+    first_pid, first_tab = launch(subtree, 1)
+    driver.click("#files-parent")
+    wait(lambda: driver.execute("""
+        return !document.querySelector('#files-refresh').disabled &&
+               document.querySelector('#files-path').value===arguments[0];
+    """, [str(project)]), "local project did not return to its root")
+    second_pid, second_tab = launch(project, 2)
+    assert first_pid != second_pid and first_tab != second_tab
+    exercise_local_terminal_follow(driver, owned, project, subtree, first_tab, second_tab)
+    close_terminal(1)
+    if state()["current_tab"] != first_tab or not state()["writable"]:
+        native["click_tab"](driver, first_tab)
+        wait(lambda: state()["current_tab"] == first_tab and state()["writable"], "the first folder terminal did not return")
+    close_terminal(0)
+    wait(lambda: not Path(f"/proc/{first_pid}").exists() and not Path(f"/proc/{second_pid}").exists(),
+         "a folder terminal outlived its close")
+
+
+def exercise_local_terminal_follow(driver, owned, project, subtree, first_tab, second_tab):
+    outside = owned / "different shell directory 中文"
+    outside.mkdir()
+    (outside / "outside.txt").write_text("Outside the chosen project\n")
+
+    def folder():
+        return driver.execute("""
+            const picker = document.querySelector('#files-projects');
+            return {path: document.querySelector('#files-path').value, view: picker.value,
+                projects: Array.from(picker.options, option => option.value),
+                following: document.querySelector('#files-follow-terminal').checked,
+                idle: !document.querySelector('#files-refresh').disabled};
+        """)
+
+    def show(path, view=None):
+        def ready():
+            current = folder()
+            return current if current["idle"] and current["path"] == str(path) and (
+                view is None or current["view"] == view) else None
+        return wait(ready, f"Files did not show terminal directory {path.name!r}")
+
+    def change_directory(path, *, forged=None):
+        report = owned / f"follow-{path.name}.cwd"
+        command = f'cd {shlex.quote(str(path))} && printf "%s\\n" "$PWD" > {shlex.quote(str(report))}'
+        if forged is not None:
+            command = f"printf '\\033]7;file://localhost%s\\007' {shlex.quote(quote(str(forged)))}; " + command
+        wait(lambda: driver.execute(native["READ"])["writable"], "folder terminal is not writable")
+        driver.type("#input", command)
+        driver.type("#send", "\ue007")
+        wait(lambda: report.is_file() and report.read_text() == str(path) + "\n", "the owned shell did not change directories")
+        wait(lambda: driver.execute(native["READ"])["writable"], "the shell input did not settle")
+
+    chosen = show(project)["view"]
+    native["click_tab"](driver, first_tab)
+    driver.type("#files-terminal-directory", "\ue007")
+    show(subtree, chosen)
+    driver.type("#files-follow-terminal", "\ue00d")
+    wait(lambda: folder()["following"], "continuous terminal follow stayed off")
+    native["click_tab"](driver, second_tab)
+    show(project, chosen)
+    change_directory(subtree, forged=outside)
+    show(subtree, chosen)
+    driver.type("#files-home", "\ue007")
+    assert not show(project, chosen)["following"], "manual navigation did not pause follow"
+    change_directory(outside)
+    assert folder()["view"] == chosen and folder()["path"] == str(project)
+
+    driver.type("#files-terminal-directory", "\ue007")
+    detached = show(outside)
+    assert detached["view"] != chosen and chosen in detached["projects"]
+    assert driver.execute("return !!document.querySelector('#files-entries option[value=\"outside.txt\"]')")
+    assert not driver.execute("return !!document.querySelector('#files-entries option[value=\"renamed.txt\"]')")
+    driver.type("#files-close", "\ue007")
+    show(project, chosen)
+    print(json.dumps({"case": "PRODUCT.LOCAL.FILES.FOLLOW.NATIVE.001", "result": "passed",
+                      "checks": ["kernel cwd over OSC 7", "explicit jump", "focused tab follow",
+                                 "live directory change", "manual navigation pauses follow",
+                                 "outside cwd has a separate project and preserves chosen root"]}), flush=True)
+
+
+def exercise_directory_transfer(driver, local, project, downloads, choose, status_contains, wayland_env):
+    name = "local folder transfer"
+    source = local / name
+    (source / "nested" / "empty").mkdir(parents=True)
+    payload = bytes(range(256)) * 513 + b"partial tail\0\xff"
+    data = source / "nested" / "data.bin"
+    data.write_bytes(payload)
+    data.chmod(0o640)
+    (source / "linked data").symlink_to("nested/data.bin")
+    remote = project / name
+
+    driver.click("#files-upload-folder")
+    accept_folder("Choose a folder to upload", source, button="Upload", wayland_env=wayland_env)
+    status_contains("Created")
+    assert (remote / "nested" / "empty").is_dir()
+    assert (remote / "nested" / "data.bin").read_bytes() == payload
+    assert (remote / "nested" / "data.bin").stat().st_mode & 0o777 == 0o640
+    assert os.readlink(remote / "linked data") == "nested/data.bin"
+    choose(name)
+    driver.click("#files-download-folder")
+    status_contains("Downloaded to")
+    downloaded = downloads / name
+    assert (downloaded / "nested" / "empty").is_dir()
+    assert (downloaded / "nested" / "data.bin").read_bytes() == payload
+    assert (downloaded / "nested" / "data.bin").stat().st_mode & 0o777 == 0o640
+    assert os.readlink(downloaded / "linked data") == "nested/data.bin"
+    (downloaded / "keep.txt").write_text("keep existing folder")
+    driver.click("#files-download-folder")
+    status_contains("already exists")
+    assert (downloaded / "keep.txt").read_text() == "keep existing folder"
+    assert not any(entry.name.startswith(".aether-folder-") for entry in downloads.iterdir())
+    print(json.dumps({"case": "PRODUCT.REMOTE.FILES.DIRECTORY.NATIVE.001", "result": "passed",
+                      "native_folder_chooser_upload": True,
+                      "checks": ["recursive directory download", "empty directory", "binary file/mode", "safe link", "no overwrite"]}), flush=True)
+
+
+def exercise_cross_host_files(driver, owned, source, choose, status_contains):
+    destination = owned / "second-remote-project"
+    destination.mkdir()
+    name = "cross-host-中文.bin"
+    cut_name = "cross-host-cut.txt"
+    tree_name = "cross host tree"
+    tree = source / tree_name
+    payload = bytes(range(256)) * 8193 + b"end\0\xff"
+    (source / name).write_bytes(payload)
+    (source / cut_name).write_text("original cut payload\n")
+    (destination / cut_name).write_text("preserve existing target\n")
+    (tree / "inside" / "empty").mkdir(parents=True)
+    (tree / "inside" / "data.bin").write_bytes(b"tree content\x00\xff")
+
+    def idle():
+        return driver.execute("return !document.querySelector('#files-refresh').disabled")
+
+    def active(host):
+        return idle() and driver.execute("return document.querySelector('#files-source').textContent").startswith(host + " · ")
+
+    def switch(host):
+        wait(idle, "the active file project did not settle")
+        view = driver.execute("""
+            return Array.from(document.querySelector('#files-projects').options)
+                .find(option=>option.textContent.startsWith('SSH '+arguments[0]+' · '))?.value;
+        """, [host])
+        assert view
+        driver.click(f'#files-projects option[value="{view}"]')
+        wait(lambda: active(host), f"file project {host} did not activate")
+
+    driver.click("#files-refresh")
+    choose(name)
+    driver.click("#files-copy")
+    status_contains("Copied 1 entry")
+    wait(idle, "source clipboard did not settle")
+    driver.click("#files-add")
+    driver.type("#files-host", "aether-qa-two")
+    driver.type("#files-root", str(destination))
+    driver.click("#files-open")
+    wait(lambda: active("aether-qa-two"), "second authenticated file project did not open")
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert (destination / name).read_bytes() == payload and (source / name).read_bytes() == payload
+
+    switch("aether-qa")
+    choose(cut_name)
+    driver.click("#files-cut")
+    status_contains("Cut 1 entry")
+    switch("aether-qa-two")
+    driver.click("#files-paste")
+    status_contains("Pasted 0 entries")
+    assert (source / cut_name).read_text() == "original cut payload\n"
+    assert (destination / cut_name).read_text() == "preserve existing target\n"
+    (destination / cut_name).unlink()
+    wait(idle, "collision did not leave the destination available")
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert not (source / cut_name).exists()
+    assert (destination / cut_name).read_text() == "original cut payload\n"
+
+    switch("aether-qa")
+    choose(tree_name)
+    driver.click("#files-cut")
+    status_contains("Cut 1 entry")
+    switch("aether-qa-two")
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert not tree.exists()
+    assert (destination / tree_name / "inside" / "empty").is_dir()
+    assert (destination / tree_name / "inside" / "data.bin").read_bytes() == b"tree content\x00\xff"
+    wait(idle, "the directory move did not settle")
+    driver.click("#files-close")
+    wait(lambda: active("aether-qa"), "closing the target did not restore the source project")
+    print(json.dumps({"case": "PRODUCT.REMOTE.FILES.CROSS_HOST.NATIVE.001", "result": "passed",
+                      "checks": ["two authenticated OpenSSH hosts", "streamed binary copy", "cut collision and retry",
+                                 "cross-host directory cut after publication", "source restored after target close"]}), flush=True)
+
+
+def exercise_file_management(driver, project, choose, status_contains):
+    """Mutate only the disposable remote-project fixture through its normal UI."""
+    destination = project / "new-folder"
+    (project / "copy-tree" / "nested" / "empty").mkdir(parents=True)
+    (project / "copy-tree" / "nested" / "payload.txt").write_bytes(b"directory payload\x00\xff")
+    (project / "move-tree" / "nested").mkdir(parents=True)
+    (project / "move-tree" / "nested" / "payload.txt").write_text("move directory payload\n")
+    for name in ["copy-ok.txt", "copy-collision.txt", "move-ok.txt", "move-collision.txt", ".hidden.txt"]:
+        (project / name).write_text("source " + name)
+    for name in ["copy-collision.txt", "move-collision.txt"]:
+        (destination / name).write_text("preserve destination " + name)
+
+    def value(selector):
+        return driver.execute("return document.querySelector(arguments[0]).value", [selector])
+    def names():
+        return driver.execute("return Array.from(document.querySelector('#files-entries').options,o=>o.value)")
+    def idle():
+        return not driver.execute("return document.querySelector('#files-refresh').disabled")
+    def refresh():
+        wait(idle, "file browser did not settle")
+        driver.click("#files-refresh")
+        wait(idle, "file refresh did not settle")
+    def single_failure():
+        wait(lambda: idle() and driver.execute("return document.querySelector('#files-status').textContent"), "SSH management failure receipt")
+        message = driver.execute("return document.querySelector('#files-status').textContent")
+        assert not message.startswith(("Created ", "Renamed ", "Pasted ")), message
+    def select_many(wanted):
+        current = driver.execute("return Array.from(document.querySelector('#files-entries').selectedOptions,o=>o.value)")
+        for name in current:
+            if name not in wanted:
+                driver.click(f'#files-entries option[value="{name}"]')
+        for name in wanted:
+            if name not in current:
+                driver.click(f'#files-entries option[value="{name}"]')
+        assert set(driver.execute("return Array.from(document.querySelector('#files-entries').selectedOptions,o=>o.value)")) == set(wanted)
+    def location(relative):
+        expected = str(project / relative) if relative else str(project)
+        wait(lambda: value("#files-path") == expected and idle(), "SSH folder " + relative)
+    def root():
+        driver.click("#files-home")
+        location("")
+    def enter_destination():
+        choose("new-folder")
+        driver.click("#files-enter")
+        location("new-folder")
+    def name_input(name):
+        driver.clear("#files-name")
+        driver.type("#files-name", name)
+    def rename(name, confirm=True):
+        driver.click("#files-rename")
+        wait(lambda: driver.execute("return document.querySelector('#files-rename-dialog').open"), "rename dialog")
+        driver.clear("#files-rename-name")
+        driver.type("#files-rename-name", name)
+        driver.click("#files-rename-confirm" if confirm else "#files-rename-cancel")
+        wait(lambda: not driver.execute("return document.querySelector('#files-rename-dialog').open"), "rename dialog retirement")
+    def delete(confirm):
+        driver.click("#files-delete")
+        wait(lambda: driver.execute("return document.querySelector('#files-delete-dialog').open"), "delete dialog")
+        driver.click("#files-delete-confirm" if confirm else "#files-delete-cancel")
+        wait(lambda: not driver.execute("return document.querySelector('#files-delete-dialog').open"), "delete dialog retirement")
+
+    refresh()
+    wait(lambda: "copy-tree" in names(), "management fixture refresh")
+    name_input("created.txt")
+    driver.click("#files-new-file")
+    status_contains("Created 1 entry")
+    assert (project / "created.txt").read_bytes() == b""
+    (project / "created.txt").write_text("preserve created payload")
+    refresh()
+    name_input("created.txt")
+    driver.click("#files-new-file")
+    single_failure()
+    assert (project / "created.txt").read_text() == "preserve created payload"
+    choose("created.txt")
+    rename("same.md")
+    single_failure()
+    assert (project / "created.txt").read_text() == "preserve created payload"
+    assert (project / "same.md").read_text() == "New revision\n"
+    choose("created.txt")
+    rename("cancelled-name.txt", False)
+    assert (project / "created.txt").is_file() and not (project / "cancelled-name.txt").exists()
+    # A failed staged mutation explicitly asks for a new source stamp.
+    refresh()
+    choose("created.txt")
+    rename("renamed.txt")
+    status_contains("Renamed 1 entry")
+    assert not (project / "created.txt").exists()
+    assert (project / "renamed.txt").read_text() == "preserve created payload"
+    choose("renamed.txt")
+    delete(False)
+    assert (project / "renamed.txt").is_file()
+    delete(True)
+    status_contains("Deleted 1 entry")
+    assert not (project / "renamed.txt").exists()
+
+    choose("copy-tree")
+    driver.click("#files-copy")
+    status_contains("Copied 1 entry")
+    enter_destination()
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert (project / "copy-tree" / "nested" / "payload.txt").read_bytes() == b"directory payload\x00\xff"
+    assert (destination / "copy-tree" / "nested" / "payload.txt").read_bytes() == b"directory payload\x00\xff"
+    assert (destination / "copy-tree" / "nested" / "empty").is_dir()
+    root()
+    select_many(["copy-ok.txt", "copy-collision.txt"])
+    driver.click("#files-copy")
+    status_contains("Copied 2 entries")
+    enter_destination()
+    driver.click("#files-paste")
+    status_contains("1 failed")
+    assert (destination / "copy-ok.txt").read_text() == "source copy-ok.txt"
+    assert (destination / "copy-collision.txt").read_text() == "preserve destination copy-collision.txt"
+    assert (project / "copy-ok.txt").is_file() and (project / "copy-collision.txt").is_file()
+    root()
+    choose("move-tree")
+    driver.click("#files-cut")
+    status_contains("Cut 1 entry")
+    enter_destination()
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert not (project / "move-tree").exists()
+    assert (destination / "move-tree" / "nested" / "payload.txt").read_text() == "move directory payload\n"
+    root()
+    select_many(["move-ok.txt", "move-collision.txt"])
+    driver.click("#files-cut")
+    status_contains("Cut 2 entries")
+    enter_destination()
+    driver.click("#files-paste")
+    status_contains("1 failed")
+    assert not (project / "move-ok.txt").exists()
+    assert (project / "move-collision.txt").read_text() == "source move-collision.txt"
+    assert (destination / "move-collision.txt").read_text() == "preserve destination move-collision.txt"
+    choose("move-collision.txt")
+    delete(True)
+    status_contains("Deleted 1 entry")
+    driver.click("#files-paste")
+    status_contains("Pasted 1 entry")
+    assert not (project / "move-collision.txt").exists()
+    assert (destination / "move-collision.txt").read_text() == "source move-collision.txt"
+    choose("move-tree")
+    delete(True)
+    status_contains("Deleted 1 entry")
+    assert not (destination / "move-tree").exists()
+
+    driver.click("#files-parent")
+    location("")
+    driver.click("#files-back")
+    location("new-folder")
+    driver.click("#files-forward")
+    location("")
+    driver.clear("#files-path")
+    driver.type("#files-path", str(destination))
+    driver.click("#files-go-button")
+    location("new-folder")
+    root()
+    if driver.execute("return document.querySelector('#files-hidden').checked"):
+        driver.click("#files-hidden")
+    assert ".hidden.txt" not in names()
+    driver.click("#files-hidden")
+    wait(lambda: ".hidden.txt" in names(), "hidden-file visibility")
+    driver.type("#files-filter", "COPY-")
+    assert names() and all("copy-" in name.lower() for name in names())
+    # WebKit WebDriver's element-clear omits input events, and Ctrl-selection
+    # translation differs on Wayland. Use End/Backspace as real editing keys.
+    filter_text = value("#files-filter")
+    driver.type("#files-filter", "\ue010" + "\ue003" * len(filter_text))
+    wait(lambda: "same.md" in names(), "cleared filename filter")
+    choose("same.md")
+    driver.click("#files-preview")
+    wait(lambda: driver.execute("return document.querySelector('#files-text').textContent") == "New revision\n", "preview after management")
+    print(json.dumps({"case": "PRODUCT.REMOTE.FILES.MANAGEMENT.NATIVE.001", "result": "passed",
+          "checks": ["no-replace file creation", "no-replace and cancel rename", "cancel and confirm deletion",
+                     "recursive binary directory copy", "recursive directory cut", "copy partial collision",
+                     "cut partial collision and retry", "recursive delete", "back/forward/path/root navigation",
+                     "hidden files and case-insensitive name filter", "preview after management"]}), flush=True)
+
+
+def exercise_file_streaming(driver, project, local, downloads, choose, status_contains):
+    def idle():
+        return driver.execute("return !document.querySelector('#files-refresh').disabled")
+
+    def refresh():
+        wait(idle, "SSH Files did not become idle")
+        driver.click("#files-refresh")
+        wait(idle, "SSH folder refresh did not settle")
+
+    def upload(path):
+        wait(idle, "SSH Files is busy before upload")
+        driver.type("#files-local", str(path))
+        driver.click("#files-upload")
+
+    def completion(message, timeout):
+        def finished():
+            if not idle():
+                return False
+            status = driver.execute("return document.querySelector('#files-status').textContent")
+            assert message in status, status
+            return True
+        wait(finished, f"SSH transfer did not report {message!r}", timeout=timeout)
+
+    def active(direction, total):
+        return driver.execute("""
+            const panel = document.getElementById('files-transfer');
+            const bar = document.getElementById('files-transfer-progress');
+            const caption = document.getElementById('files-transfer-message');
+            const cancel = document.getElementById('files-transfer-cancel');
+            return !panel.hidden && !cancel.disabled && bar.max === arguments[1] &&
+                bar.value > 0 && bar.value < bar.max && caption.textContent.startsWith(arguments[0]);
+        """, [direction, total])
+
+    def digest(path):
+        sha = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(256 * 1024):
+                sha.update(chunk)
+        return sha.hexdigest()
+
+    assert driver.execute("return document.querySelector('#files-transfer-limit').textContent") == "512 MiB"
+    large = local / "stream-中文.bin"
+    stream_size = int(os.environ.get("AETHER_TEST_STREAM_BYTES", str(2 * 1024 * 1024 + 19)))
+    assert 1024 * 1024 < stream_size <= 512 * 1024 * 1024
+    block = bytes(range(256)) * 1024
+    with large.open("wb") as stream:
+        for _ in range(stream_size // len(block)):
+            stream.write(block)
+        stream.write(block[:stream_size % len(block)])
+    expected = digest(large)
+    remote = project / large.name
+    saved = downloads / large.name
+    transfer_timeout = 600 if stream_size > 32 * 1024 * 1024 else 30
+    upload(large)
+    completion("Created", transfer_timeout)
+    assert remote.stat().st_size == large.stat().st_size and digest(remote) == expected
+    choose(large.name)
+    driver.click("#files-download")
+    completion("Downloaded to", transfer_timeout)
+    assert saved.stat().st_size == large.stat().st_size and digest(saved) == expected
+
+    saved.write_bytes(b"preserve local destination")
+    choose(large.name)
+    driver.click("#files-download")
+    wait(lambda: idle() and "exist" in driver.execute("return document.querySelector('#files-status').textContent").lower(),
+         "existing local download was not reported")
+    assert saved.read_bytes() == b"preserve local destination"
+
+    cancel_size = 112 * 1024 * 1024
+    upload_source = local / "cancel-upload.bin"
+    with upload_source.open("wb") as stream:
+        stream.truncate(cancel_size)
+    before_upload = {path.name for path in project.iterdir()}
+    upload(upload_source)
+    wait(lambda: active("Uploading", cancel_size), "upload progress did not become visible")
+    assert not (project / upload_source.name).exists(), "incomplete upload published a target"
+    driver.click("#files-transfer-cancel")
+    status_contains("Transfer canceled")
+    assert {path.name for path in project.iterdir()} == before_upload, "upload staging survived cancellation"
+
+    download_source = project / "cancel-download.bin"
+    with download_source.open("wb") as stream:
+        stream.truncate(cancel_size)
+    before_download = {path.name for path in downloads.iterdir()}
+    refresh()
+    choose(download_source.name)
+    driver.click("#files-download")
+    wait(lambda: active("Downloading", cancel_size), "download progress did not become visible")
+    assert not (downloads / download_source.name).exists(), "incomplete download published a target"
+    driver.click("#files-transfer-cancel")
+    status_contains("Transfer canceled")
+    assert {path.name for path in downloads.iterdir()} == before_download, "download staging survived cancellation"
+
+    reload_source = local / "reload-upload.bin"
+    with reload_source.open("wb") as stream:
+        stream.truncate(cancel_size)
+    before_reload = {path.name for path in project.iterdir()}
+    upload(reload_source)
+    wait(lambda: active("Uploading", cancel_size), "upload did not start before reload")
+    driver.command("POST", "/refresh", {})
+    wait(lambda: native["opened_page"](driver) and driver.execute("""
+        return !document.querySelector('#files-browser').hidden &&
+               !document.querySelector('#files-refresh').disabled;
+    """), "renderer did not recover the SSH project")
+    if not driver.execute("return document.querySelector('#ssh-files').open"):
+        driver.click("#ssh-files > summary")
+    assert {path.name for path in project.iterdir()} == before_reload, "upload staging survived renderer reload"
+
+    too_large = local / "above-transfer-limit.bin"
+    with too_large.open("wb") as stream:
+        stream.truncate(512 * 1024 * 1024 + 1)
+    upload(too_large)
+    status_contains("up to 512 MiB")
+    assert {path.name for path in project.iterdir()} == before_reload, "oversized upload changed the project"
+    too_large_remote = project / too_large.name
+    with too_large_remote.open("wb") as stream:
+        stream.truncate(too_large.stat().st_size)
+    refresh()
+    choose(too_large_remote.name)
+    driver.click("#files-download")
+    status_contains("exceeds 512 MiB")
+    assert {path.name for path in downloads.iterdir()} == before_download, "oversized download changed Downloads"
+
+    empty = local / "empty-roundtrip.bin"
+    empty.touch()
+    upload(empty)
+    status_contains("Created")
+    assert (project / empty.name).stat().st_size == 0
+    choose(empty.name)
+    driver.click("#files-download")
+    status_contains("Downloaded to")
+    assert (downloads / empty.name).stat().st_size == 0
+    print(json.dumps({"case": "PRODUCT.REMOTE.FILES.STREAM.NATIVE.001", "result": "passed",
+                      "streamed_bytes": large.stat().st_size, "sha256": expected, "cancel_total": cancel_size,
+                      "checks": ["large binary upload/download", "same-name download preserved",
+                                 "upload and download progress", "cancel leaves no staging or destination",
+                                 "renderer reload retires an upload", "files above 512 MiB refused without staging",
+                                 "empty file round trip after cancel"]}), flush=True)
 
 
 def write_preview_png(path, width, height):
@@ -517,7 +1357,92 @@ def exercise_workspace(driver, binary, host_id, store):
           "paged evidence search", "replaced revision refused", "exact document", "disconnect"]}), flush=True)
 
 
-def exercise(app, helper, backend, compositor_libraries, terminal_only=False, use_runner_config=False):
+def exercise_mixed_terminal_tabs(driver, owned):
+    def stage():
+        return driver.execute("""
+            const result = (() => { %s })();
+            result.remote = document.querySelector('#ssh-view-tab-list [aria-current]')?.textContent;
+            return result;
+        """ % native["READ"])
+
+    def selected(alias):
+        current = stage()
+        return current["writable"] and (current["remote"] or None) == alias
+
+    def open_remote(alias):
+        wait(lambda: driver.execute("return !document.querySelector('#new-ssh-tab').disabled"), "New SSH tab is disabled")
+        driver.type("#new-ssh-tab", "\ue007")
+        driver.clear("#ssh-terminal-host")
+        driver.type("#ssh-terminal-host", alias)
+        driver.type("#open-ssh", "\ue007")
+        wait(lambda: selected(alias), f"SSH tab {alias} was not activated")
+
+    def send_receipt(name):
+        receipt = owned / (name + ".pid")
+        driver.type("#input", f'printf "%s\\n" "$$" > {shlex.quote(str(receipt))}')
+        driver.type("#send", "\ue007")
+        wait(lambda: receipt.is_file() and receipt.read_text().strip().isdigit(), f"missing shell receipt {name}")
+        wait(lambda: stage()["writable"] and not stage()["draft"], "shell input did not settle")
+        return native["shell_identity"](receipt)
+
+    def show_remote(alias):
+        selector = driver.execute("""
+            const tab = Array.from(document.querySelectorAll('#ssh-view-tab-list button')).find(tab => tab.textContent === arguments[0]);
+            return tab ? '#ssh-view-tab-list [data-ssh-view="' + tab.dataset.sshView + '"]' : null;
+        """, [alias])
+        assert selector
+        driver.type(selector, "\ue007")
+        wait(lambda: selected(alias), f"the SSH shell on {alias} did not return")
+
+    def close_current(identity):
+        driver.type("#close", "\ue007")
+        pid, birth = identity
+        wait(lambda: native["birth"](pid) != birth, "the selected PTY was not reaped")
+        wait(lambda: stage()["status"].startswith("Terminal closed"), "the closed view was not retired")
+
+    driver.type("#open", "\ue007")
+    wait(lambda: selected(None), "the local shell did not open")
+    local = send_receipt("mixed-local-before")
+    open_remote("aether-qa")
+    first = send_receipt("mixed-ssh-first-before")
+    forbidden = owned / "mixed-draft-must-not-submit"
+    draft = "touch " + shlex.quote(str(forbidden))
+    driver.type("#input", draft)
+    open_remote("aether-qa-two")
+    second = send_receipt("mixed-ssh-second-before")
+    assert len({local, first, second}) == 3
+
+    catalog = json.loads((owned / "data" / "local.jterm.frame-lab" / "ssh-terminals" / "sessions.json").read_text())
+    remote_targets = [item["target"] for item in catalog["shells"]]
+    assert len(remote_targets) == 2 and [item["epoch"] for item in remote_targets] == [1, 1]
+    assert remote_targets[0]["session"] != remote_targets[1]["session"]
+
+    driver.type("#return-to-local-view", "\ue007")
+    wait(lambda: selected(None), "the local shell did not return from SSH")
+    assert send_receipt("mixed-local-after") == local
+    show_remote("aether-qa")
+    assert stage()["draft"] == draft and not forbidden.exists()
+    driver.clear("#input")
+    assert send_receipt("mixed-ssh-first-after") == first
+    show_remote("aether-qa-two")
+    assert send_receipt("mixed-ssh-second-after") == second
+    close_current(second)
+    assert native["birth"](first[0]) == first[1] and native["birth"](local[0]) == local[1]
+    show_remote("aether-qa")
+    close_current(first)
+    assert native["birth"](local[0]) == local[1]
+    wait(lambda: len(stage()["tabs"]) == 1, "the retained local shell disappeared")
+    native["click_tab"](driver, stage()["tabs"][0])
+    wait(lambda: selected(None), "the last retained local shell did not return")
+    assert send_receipt("mixed-local-last") == local and not forbidden.exists()
+    close_current(local)
+    print(json.dumps({"case": "PRODUCT.MIXED.TERMINAL.TABS.NATIVE.001", "result": "passed",
+                      "checks": ["local and two authenticated SSH PTYs", "same numeric remote epoch",
+                                 "read and write each original PTY after switching", "SSH draft isolation",
+                                 "targeted close and reap"]}), flush=True)
+
+
+def exercise(app, helper, backend, compositor_libraries, terminal_only=False, use_runner_config=False, files_only=False, file_protocol=4, mixed_only=False):
     uid = os.getuid()
     account = pwd.getpwuid(uid)
     home = Path(account.pw_dir)
@@ -567,8 +1492,35 @@ PermitTTY no
 PermitUserRC no
 SetEnv JTERM_WORKSPACE_STATE_DIR={state}
 """)
+        terminal_socket = owned / "terminal-one.sock"
+        if mixed_only:
+            start([helper, "serve", terminal_socket], "terminal-one.log")
+            wait(terminal_socket.is_socket, "first terminal supervisor")
+            config.write_text(config.read_text().replace(f"SetEnv JTERM_WORKSPACE_STATE_DIR={state}\n",
+                f"SetEnv JTERM_WORKSPACE_STATE_DIR={state} AETHER_TEST_TERMINAL_SOCKET={terminal_socket}\n"))
         daemon = start(["/usr/sbin/sshd", "-D", "-e", "-f", config], "sshd.log")
         wait(lambda: (owned / "sshd.pid").is_file() or daemon.poll() is not None, "private sshd")
+        if file_protocol == 4 and not terminal_only:
+            host_key_two = owned / "host-key-two"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", host_key_two], check=True)
+            port_two = port()
+            with (ssh / "known_hosts").open("a") as hosts:
+                hosts.write(f"[127.0.0.1]:{port_two} " + host_key_two.with_suffix(".pub").read_text())
+            client_config = ssh / "config"
+            existing_config = client_config.read_text()
+            with client_config.open("a") as hosts:
+                hosts.write(existing_config.replace("aether-qa", "aether-qa-two").replace(f"Port {ssh_port}", f"Port {port_two}"))
+            config_two = owned / "sshd-two.conf"
+            server = config.read_text().replace(f"Port {ssh_port}", f"Port {port_two}")
+            server = server.replace(f"HostKey {host_key}\n", f"HostKey {host_key_two}\n").replace("/sshd.pid", "/sshd-two.pid")
+            if mixed_only:
+                other_socket = owned / "terminal-two.sock"
+                start([helper, "serve", other_socket], "terminal-two.log")
+                wait(other_socket.is_socket, "second terminal supervisor")
+                server = server.replace(str(terminal_socket), str(other_socket))
+            config_two.write_text(server)
+            daemon_two = start(["/usr/sbin/sshd", "-D", "-e", "-f", config_two], "sshd-two.log")
+            wait(lambda: (owned / "sshd-two.pid").is_file() or daemon_two.poll() is not None, "second private sshd")
         if use_runner_config:
             # The hosted runner's account is disposable and its user namespaces
             # may be restricted. Both native SSH clients still use OpenSSH config.
@@ -586,20 +1538,33 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
                                capture_output=True, text=True, timeout=10)
         if probe.returncode:
             raise RuntimeError(f"Loopback SSH failed: {probe.stderr}\n{(owned / 'sshd.log').read_text()}")
+        if file_protocol == 4 and not terminal_only:
+            subprocess.run([*wrap, "/usr/bin/ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "aether-qa-two", "true"],
+                           check=True, timeout=10)
         if terminal_only:
             script = Path(__file__).with_name("test-ssh-terminal-webview.py").resolve()
             subprocess.run([*wrap, sys.executable, "-B", script, app, "aether-qa", helper],
                            check=True, timeout=180)
             return
-        remote_env = os.environ | {"JTERM_WORKSPACE_STATE_DIR": str(state)}
-        host = start([app, "--jterm-session-host"], "host.log", remote_env)
-        store = state / "run" / "host.sock"
-        wait(lambda: store.is_socket() or host.poll() is not None, "remote Workspace daemon")
-        host_id = subprocess.check_output([app, "--jterm-workspace-host-id"], env=remote_env, text=True).strip()
+        if not files_only and not mixed_only:
+            remote_env = os.environ | {"JTERM_WORKSPACE_STATE_DIR": str(state)}
+            host = start([app, "--jterm-session-host"], "host.log", remote_env)
+            store = state / "run" / "host.sock"
+            wait(lambda: store.is_socket() or host.poll() is not None, "remote Workspace daemon")
+            host_id = subprocess.check_output([app, "--jterm-workspace-host-id"], env=remote_env, text=True).strip()
 
         env = os.environ | {"TAURI_WEBVIEW_AUTOMATION": "true", "GDK_BACKEND": backend,
                             "LIBGL_ALWAYS_SOFTWARE": "1", "AETHER_SSH_TERMINAL_HELPER": str(helper),
                             "JTERM_WORKSPACE_STATE_DIR": str(owned / "local-state")}
+        if mixed_only:
+            wrapper = owned / "terminal-helper"
+            wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(helper)) + ' "$1" "$AETHER_TEST_TERMINAL_SOCKET"\n')
+            wrapper.chmod(0o700)
+            env["AETHER_SSH_TERMINAL_HELPER"] = str(wrapper)
+            env.pop("AETHER_SSH_TERMINAL_SOCKET", None)
+        if file_protocol == 4 and not mixed_only:
+            env["AT_SPI_BUS_ADDRESS"] = os.environ["AT_SPI_BUS_ADDRESS"] = native["private_accessibility_address"]()
+            env["NO_AT_BRIDGE"] = "0"
         for setting in ["CONFIG", "CACHE", "DATA", "STATE", "RUNTIME"]:
             directory = owned / setting.lower()
             directory.mkdir(mode=0o700)
@@ -640,18 +1605,22 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
         stack.callback(driver.close)
         wait(lambda: native["opened_page"](driver), "Aether's embedded page")
         try:
-            exercise_files(driver, owned, wayland_env=env if backend == "wayland" else None)
-            exercise_workspace(driver, app, host_id, store)
+            if mixed_only:
+                exercise_mixed_terminal_tabs(driver, owned)
+                return
+            exercise_files(driver, owned, wayland_env=env if backend == "wayland" else None, files_only=files_only, file_protocol=file_protocol)
+            if not files_only:
+                exercise_workspace(driver, app, host_id, store)
             def digest(path):
                 sha = hashlib.sha256()
                 with path.open("rb") as content:
                     for chunk in iter(lambda: content.read(1024 * 1024), b""):
                         sha.update(chunk)
                 return sha.hexdigest()
-            print(json.dumps({"case": "PRODUCT.REMOTE.001.NATIVE.001", "backend": backend, "result": "passed",
+            print(json.dumps({"case": "PRODUCT.REMOTE.FILES.NATIVE.001" if files_only else "PRODUCT.REMOTE.001.NATIVE.001", "backend": backend, "result": "passed",
                               "desktop_sha256": digest(app), "helper_sha256": digest(helper)}), flush=True)
         except Exception:
-            print(driver.execute("return ['files-status','rws-status','rws-source'].map(id=>document.getElementById(id).textContent)"), flush=True)
+            print(driver.execute("return {status:['files-status','rws-status','rws-source'].map(id=>document.getElementById(id).textContent),filter:document.querySelector('#files-filter').value,focused:document.activeElement?.id,names:Array.from(document.querySelector('#files-entries').options,o=>o.value)}"), flush=True)
             print((owned / "sshd.log").read_text()[-2000:], flush=True)
             raise
 
@@ -662,12 +1631,26 @@ if __name__ == "__main__":
     parser.add_argument("helper", type=Path)
     parser.add_argument("--backend", choices=["x11", "wayland"], default="x11")
     parser.add_argument("--compositor-libraries", type=Path)
+    legacy = parser.add_mutually_exclusive_group()
+    legacy.add_argument("--legacy-files", action="store_const", const=1, default=4, dest="file_protocol",
+                        help="verify the v1 file helper fallback; implies --files-only")
+    legacy.add_argument("--legacy-managed-files", action="store_const", const=2, dest="file_protocol",
+                        help="verify the v2 management helper fallback; implies --files-only")
+    legacy.add_argument("--legacy-stream-files", action="store_const", const=3, dest="file_protocol",
+                        help="verify the v3 file streaming helper fallback; implies --files-only")
+    parser.add_argument("--files-only", action="store_true", help="exercise SSH file reads, transfers and management without Workspace/local preview journeys")
     parser.add_argument("--interactive-terminal", action="store_true",
                         help="exercise the SSH terminal and reconnect over a private X11 display")
+    parser.add_argument("--mixed-terminal-tabs", action="store_true", help="exercise local and two SSH shells in the same window")
     parser.add_argument("--runner-ssh-config", action="store_true",
                         help="use an empty SSH configuration slot in the disposable runner account")
     args = parser.parse_args()
+    files_only = args.files_only or args.file_protocol != 4
+    if files_only and args.interactive_terminal:
+        parser.error("--files-only and --interactive-terminal select different journeys")
     if args.interactive_terminal and args.backend != "x11":
         parser.error("--interactive-terminal uses a private X11 display")
+    if args.mixed_terminal_tabs and (files_only or args.interactive_terminal):
+        parser.error("--mixed-terminal-tabs selects a separate journey")
     exercise(args.aether.resolve(strict=True), args.helper.resolve(strict=True), args.backend,
-             args.compositor_libraries, args.interactive_terminal, args.runner_ssh_config)
+             args.compositor_libraries, args.interactive_terminal, args.runner_ssh_config, files_only, args.file_protocol, args.mixed_terminal_tabs)

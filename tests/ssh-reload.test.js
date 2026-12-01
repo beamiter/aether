@@ -26,3 +26,22 @@ test('a malformed one-use ticket is consumed and reported rather than mistaken f
  const items=new Map([['aether.ssh-writer-reload','invalid']]),storage={getItem:k=>items.get(k),removeItem:k=>items.delete(k)};
  assert.throws(()=>takeReloadTicket(storage));assert.equal(items.size,0);
 });
+
+test('reload preserves bounded tab names, pins and marks with exact shell identities',()=>{
+ const original=view();Object.assign(original.tabs[0],{title:'Build 中文',pinned:true,marked:true});
+ const restored=validateReloadView(original);assert.deepEqual(restored,original);
+ for(const patch of [{title:'x'.repeat(81)},{title:'hidden\u202ename'},{pinned:'true'},{marked:1}]){
+  const invalid=view();Object.assign(invalid.tabs[0],patch);assert.throws(()=>validateReloadView(invalid));
+ }
+});
+
+test('nested reload keeps retained topology and collapses only dead leaves',async()=>{
+ const {retainedReloadView}=await import('../web/ssh-reload.js');
+ const original=view();original.splitEnabled=false;original.splitEpochs=[];
+ original.tree={arrangement:'columns',share:600,first:{epoch:1},second:{arrangement:'rows',share:400,first:{epoch:2},second:{epoch:3}}};
+ assert.deepEqual(validateReloadView(original),original);
+ assert.deepEqual(retainedReloadView(original,[1,3]).tree,{arrangement:'columns',share:600,first:{epoch:1},second:{epoch:3}});
+ assert.equal(retainedReloadView(original,[1]).tree,undefined);
+ const foreign={...original,tree:{...original.tree,first:{epoch:9}}};
+ assert.throws(()=>validateReloadView(foreign));
+});

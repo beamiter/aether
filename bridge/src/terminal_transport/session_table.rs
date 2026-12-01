@@ -49,6 +49,14 @@ impl<T, const LIMIT: usize> SessionTable<T, LIMIT> {
         self.sessions.get_mut(id).map(|owned| &mut owned.value)
     }
 
+    pub(super) fn activity_ids_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (&str, &mut T, &mut Instant)> {
+        self.sessions
+            .iter_mut()
+            .map(|(id, owned)| (id.as_str(), &mut owned.value, &mut owned.last_used))
+    }
+
     pub(super) fn activity_mut(&mut self) -> impl Iterator<Item = (&mut T, &mut Instant)> {
         self.sessions
             .values_mut()

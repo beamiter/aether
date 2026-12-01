@@ -20,6 +20,13 @@ pub struct CommandBlockSnapshot {
     restored: Vec<String>,
 }
 
+pub struct CommandHistoryMetadata {
+    pub sequence: u64,
+    pub command: String,
+    pub cwd: Option<String>,
+    pub exit: i32,
+}
+
 pub struct CommandActivity {
     pub alternate_screen: bool,
     pub prompt: Option<Counter>,
@@ -178,6 +185,14 @@ impl RetainedBlock {
             Output::ScreenOperation | Output::ByteLimit => None,
         }
     }
+
+    pub fn unavailable_output_reason(&self) -> Option<&'static str> {
+        match self.output {
+            Output::Text { .. } => None,
+            Output::ScreenOperation => Some("Output used live screen operations."),
+            Output::ByteLimit => Some("Output exceeded the capture limit."),
+        }
+    }
 }
 
 fn canonical_number(value: &str) -> Option<u64> {
@@ -308,6 +323,23 @@ impl CommandBlockSnapshot {
         &self.blocks
     }
 
+    /// Project exactly the selected revisions, oldest first, from one attachment.
+    pub fn select_records(
+        mut self,
+        selected: &[BlockSelection],
+    ) -> Result<Vec<RetainedBlock>, String> {
+        if selected.is_empty() || selected.len() > MAX_BLOCKS {
+            return Err("Choose at least one retained command.".into());
+        }
+        self.blocks
+            .retain(|record| selected.iter().any(|choice| choice.matches(record)));
+        if self.blocks.len() != selected.len() {
+            return Err("A selected command revision is duplicated or no longer retained. Review the selection.".into());
+        }
+        self.blocks.reverse();
+        Ok(self.blocks)
+    }
+
     /// Take two exact complete records from one already-validated attachment.
     pub fn select_pair(
         self,
@@ -434,6 +466,96 @@ impl LiveBridge {
         })
     }
 
+    /// Select a live failed revision while binding its review to the current prompt.
+    pub fn correction_block(
+        &self,
+        epoch: u32,
+        selection: &BlockSelection,
+    ) -> Result<(RetainedBlock, Counter), String> {
+        let activity = self.command_activity(epoch)?;
+        let prompt = activity
+            .prompt
+            .filter(|_| !activity.running && !activity.alternate_screen)
+            .ok_or("Wait for the integrated shell prompt before reviewing a correction.")?;
+        let snapshot = self.command_blocks(epoch)?;
+        let block = snapshot
+            .blocks
+            .into_iter()
+            .find(|block| {
+                selection.matches(block)
+                    && !snapshot.restored.contains(&block.sequence)
+                    && block.provenance == "shell_reported"
+                    && block.exit.is_some_and(|exit| exit != 0)
+            })
+            .ok_or(
+                "The selected live failed command revision has expired. Refresh the commands.",
+            )?;
+        Ok((block, prompt))
+    }
+
+    /// Metadata from newly observed live completions only. Restored cards are
+    /// stored separately and never enter the default command-history index.
+    pub fn command_history_completions(
+        &self,
+        epoch: u32,
+        after: u64,
+    ) -> Result<Vec<CommandHistoryMetadata>, String> {
+        self.check(epoch)?;
+        Ok(self
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .completed_command_blocks()
+            .into_iter()
+            .flatten()
+            .filter(|block| {
+                block.sequence > after
+                    && block.provenance
+                        == jterm_engine::block_contract::CompletionProvenance::ShellReported
+            })
+            .filter_map(|block| {
+                block
+                    .outcome
+                    .reported_exit_code()
+                    .map(|exit| CommandHistoryMetadata {
+                        sequence: block.sequence,
+                        command: block.command.clone(),
+                        cwd: block.cwd.clone(),
+                        exit,
+                    })
+            })
+            .collect())
+    }
+
+    /// Copy a single exact live shell completion for a host notification.
+    pub fn notification_completion(
+        &self,
+        epoch: u32,
+        sequence: u64,
+    ) -> Result<Option<(String, i32)>, String> {
+        self.check(epoch)?;
+        let completed = self
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .completed_command_blocks();
+        Ok(completed
+            .and_then(|blocks| blocks.back())
+            .filter(|block| {
+                block.sequence == sequence
+                    && block.provenance
+                        == jterm_engine::block_contract::CompletionProvenance::ShellReported
+            })
+            .and_then(|block| {
+                block
+                    .outcome
+                    .reported_exit_code()
+                    .map(|exit| (block.command.clone(), exit))
+            }))
+    }
+
     /// The caller holds the attachment's writable input lease. Advance PTY
     /// state before checking the displayed prompt and its foreground group.
     pub fn submit_prompt_enter(&mut self, epoch: u32, prompt: Counter) -> Result<bool, String> {
@@ -445,6 +567,16 @@ impl LiveBridge {
         // shell's keyboard encoding does not contain a literal carriage return.
         self.submitted_chat_prompt = Some(prompt);
         Ok(true)
+    }
+
+    /// Review-only recall uses the shared input boundary and the exact prompt.
+    pub fn insert_prompt_history(
+        &mut self,
+        epoch: u32,
+        prompt: Counter,
+        command: &str,
+    ) -> Result<(), String> {
+        self.insert_prompt_workflow(epoch, prompt, command)
     }
 
     /// Insert a rendered workflow at the live cursor using one ordered paste event.
@@ -765,6 +897,23 @@ mod tests {
         assert!(snapshot().select_pair(&before, &before).is_err());
         assert!(snapshot()
             .select_pair(&selection(record(1, Ok("changed"))), &after)
+            .is_err());
+        let selected = snapshot()
+            .select_records(&[
+                selection(record(3, Err(OutputUnavailable::ByteLimit))),
+                selection(record(1, Ok("before\n"))),
+            ])
+            .unwrap();
+        assert_eq!(selected[0].sequence, "1");
+        assert_eq!(
+            selected[1].unavailable_output_reason(),
+            Some("Output exceeded the capture limit.")
+        );
+        assert!(snapshot()
+            .select_records(&[selection(record(2, Ok(""))), after])
+            .is_err());
+        assert!(snapshot()
+            .select_records(&[selection(record(2, Ok("changed")))])
             .is_err());
         assert!(snapshot()
             .select_pair(

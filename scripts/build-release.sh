@@ -61,6 +61,17 @@ build_desktop() {
     fi
 }
 
+build_file_helper() {
+    # The same self-contained ELF serves SSH and can be started temporarily
+    # inside a Docker container whose userspace differs from this host.
+    local triple
+    triple=$(rustc --print host-tuple) || die "cannot determine the Rust host target"
+    run env "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static" \
+        "$@" --target "$triple" --bin aether-terminal-host
+    run install -m 0755 -- "$CARGO_TARGET_DIR/$triple/release/aether-terminal-host" \
+        "$CARGO_TARGET_DIR/release/aether-terminal-host"
+}
+
 if ((local_sources == 1)); then
     runner="$repo/../jterm_core/scripts/family-cargo.py"
     if ((dry_run == 0)); then
@@ -68,8 +79,8 @@ if ((local_sources == 1)); then
         python3 -c 'import tomllib' 2>/dev/null || die "--local-sources requires Python 3.11+"
     fi
     build_desktop python3 "$runner" aether build --release --bin tauri-terminal-lab
-    run python3 "$runner" aether-bridge build --release --bin aether-terminal-host
+    build_file_helper python3 "$runner" aether-bridge build --release
 else
     build_desktop cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin tauri-terminal-lab
-    run cargo build --release --locked --manifest-path bridge/Cargo.toml --bin aether-terminal-host
+    build_file_helper cargo build --release --locked --manifest-path bridge/Cargo.toml
 fi

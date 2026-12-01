@@ -8,9 +8,9 @@ use companion_host::{
     conversation_switch::ProjectConversationSwitch,
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueStatus},
-    AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange, MemoryManagementEntry,
-    MemoryReview, MemoryScope, Presence, ProactivityAction, ProactivityView, Reply, Request,
-    SelectionEvidence, SharedHost, TaskStatus,
+    AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
+    MemoryManagementEntry, MemoryReview, MemoryScope, Presence, ProactivityAction, ProactivityView,
+    Reply, Request, SelectionEvidence, SharedHost, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -413,7 +413,9 @@ impl Card {
             return admission_changed;
         }
         let now = Instant::now();
-        let expired = self.work_card_deadline().is_some_and(|deadline| deadline <= now);
+        let expired = self
+            .work_card_deadline()
+            .is_some_and(|deadline| deadline <= now);
         self.project_conversation.expire(now);
         let pane = shell.map_or("companion-card", |shell| shell.session.as_str());
         let same_pane = self
@@ -667,7 +669,8 @@ impl Card {
                     .iter_mut()
                     .find(|line| line.id == turn_id && line.pending)
                 {
-                    line.editable_failure = reply.is_none() && work_card::editable_dialogue_failure(&status);
+                    line.editable_failure =
+                        reply.is_none() && work_card::editable_dialogue_failure(&status);
                     let status = DialogueStatus::from_wire(&status);
                     line.status = status.text;
                     line.pending = status.pending();
@@ -1039,20 +1042,21 @@ impl Card {
             .then(|| self.project_conversation.begin_return(context))
             .flatten()
             .ok_or("The Eva project conversation choice has changed.")?;
-        let target = sessions
-            .retained_companion_shell(&origin.pane_id)
-            .and_then(|(epoch, shell)| {
-                let task = self.observed_task(&shell);
-                let (project, task) =
-                    self.scope_ids(host.gate.host_id(), &shell.session, task.as_ref());
-                (origin.host_id == host.gate.host_id()
-                    && origin.project_id == project
-                    && origin.task_id == task)
-                    .then_some(ConversationPane {
-                        session: shell.session,
-                        epoch,
-                    })
-            });
+        let target =
+            sessions
+                .retained_companion_shell(&origin.pane_id)
+                .and_then(|(epoch, shell)| {
+                    let task = self.observed_task(&shell);
+                    let (project, task) =
+                        self.scope_ids(host.gate.host_id(), &shell.session, task.as_ref());
+                    (origin.host_id == host.gate.host_id()
+                        && origin.project_id == project
+                        && origin.task_id == task)
+                        .then_some(ConversationPane {
+                            session: shell.session,
+                            epoch,
+                        })
+                });
         if target.is_some() {
             self.project_return_revision = Some(scope_revision);
         } else {
@@ -1103,14 +1107,18 @@ impl Card {
             }
             Action::StartProjectConversation { scope_revision } => {
                 if !self.conversation.can_reset() {
-                    return Err("Wait for Eva to confirm the conversation before resetting it.".into());
+                    return Err(
+                        "Wait for Eva to confirm the conversation before resetting it.".into(),
+                    );
                 }
                 if context.revision != scope_revision
                     || !self.project_conversation.start_here(&context)
                 {
                     return Err("The Eva project conversation choice has changed.".into());
                 }
-                Action::Conversation { action: ConversationAction::New }
+                Action::Conversation {
+                    action: ConversationAction::New,
+                }
             }
             Action::OriginalConversationUnavailable { scope_revision } => {
                 if self.project_return_revision == Some(scope_revision) {
@@ -1901,11 +1909,15 @@ mod tests {
         let parse = |value| serde_json::from_value::<Action>(value);
         assert!(matches!(
             parse(serde_json::json!({"operation": "presence", "mode": "follow_me"})),
-            Ok(Action::Presence { mode: PresenceMode::FollowMe })
+            Ok(Action::Presence {
+                mode: PresenceMode::FollowMe
+            })
         ));
         assert!(matches!(
             parse(serde_json::json!({"operation": "presence", "mode": "stay_here"})),
-            Ok(Action::Presence { mode: PresenceMode::StayHere })
+            Ok(Action::Presence {
+                mode: PresenceMode::StayHere
+            })
         ));
         assert!(parse(serde_json::json!({"operation": "presence", "mode": "hidden"})).is_err());
         assert!(parse(serde_json::json!({
@@ -1960,7 +1972,12 @@ mod tests {
         };
         assert!(card.can_edit_failure("failed", &scope));
         assert!(!card.can_edit_failure("another-turn", &scope));
-        for status in ["waiting_provider", "generated", "cancelled", "stale_context"] {
+        for status in [
+            "waiting_provider",
+            "generated",
+            "cancelled",
+            "stale_context",
+        ] {
             assert!(!work_card::editable_dialogue_failure(status));
         }
         card.selection = Some(SelectionReview {
@@ -2001,7 +2018,10 @@ mod tests {
             serde_json::from_value::<Action>(serde_json::json!({
                 "operation":"send", "text":"normal manual send",
             })),
-            Ok(Action::Send { edit_scope: None, .. })
+            Ok(Action::Send {
+                edit_scope: None,
+                ..
+            })
         ));
     }
 

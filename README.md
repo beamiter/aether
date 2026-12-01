@@ -40,10 +40,26 @@ An inactive split retains its PTY size until it takes focus.
 | `Ctrl+Shift+C` | Copy the selected live terminal text |
 | `Ctrl+Shift+P` | Open the searchable command palette |
 
+Use **Shortcuts** to see the current bindings and their action names. Add
+overrides to `$XDG_CONFIG_HOME/aether/keybindings.toml` (usually
+`~/.config/aether/keybindings.toml`) using entries such as
+`"ctrl+alt+t" = "session:new"`. Use `"none"` to unbind a shortcut. Aether
+reloads edits while running and keeps the previous bindings if the file cannot
+be read or parsed. Shortcut chords use the same aliases as the other terminals.
+
 **Session** contains connection, detach, geometry and diagnostic controls.
 **Recover output snapshot** resynchronizes the current view. **Detach view**
 leaves the shell running for **Reconnect view**, which restores the output in
 read-only mode. Reloading the desktop page also leaves the local shell running.
+
+**Clipboard** controls OSC 52 reads and writes for programs in local PTYs.
+Each direction starts disabled and has its own opt-in. Permission applies to
+the active writable terminal in the focused native window. Switching views,
+blur, recovery and document replacement retire pending clipboard access.
+Writes reject spoofing characters and payloads above 100 KiB. Reads return
+valid UTF-8 and cap the encoded reply at 4 MiB. A denied read returns an empty
+reply. Native X11 and Wayland checks cover both consents, exact clipboard bytes,
+focus changes and inactive terminals.
 
 Use **New shell tab** or **New jsh tab** to open a second local shell. Select the
 numbered tabs to return to each shell's output, draft, and working process. A tab that was parked
@@ -52,20 +68,35 @@ acknowledged. Switching does not submit drafts or repeat pending input. Closing
 the active shell leaves any surviving tab available for selection. **Detach
 view** and **Reconnect view** still provide an explicit read-only path.
 
-After restarting Aether, **Restore shell tabs** opens fresh PTYs with each
-saved shell type and Terminal Chat preference. It restores the selected tab
-and the split layout. **Split** shows two local shells side by side. The split
-shortcuts open a second shell of the same type when needed and can change the
-orientation of an existing pair. Use **Left pane width** or **Top pane height**
-to resize the two visible panes with the pointer or arrow keys. The balance
-stays on the same physical side when you switch panes. Width and height are
-remembered separately on this device, including after restarting Aether.
-Click the other pane to transfer keyboard
-input and sizing to that shell. **Single pane** keeps both shells running.
-Closing the last shell clears the saved layout. In the opt-in **Three panes**
-preview, **Left pane width** and **Top-right pane height** adjust the fixed L
-layout. Those proportions survive a restart on this device and do not
-overwrite the saved two-pane proportions.
+Use the active tab actions to rename, mark, pin, duplicate or move a local
+tab. Pinning places it before the unpinned tabs and protects it from ordinary
+close. Duplication opens a fresh PTY with the same shell, presentation and observed
+working directory. Newly created split panes inherit the focused shell’s
+directory through a pinned native directory descriptor.
+
+**Split focused pane** or the split shortcuts divide the focused leaf along
+either axis. A local window can contain up to eight live PTYs. Use the balance
+control to resize the focused split, and **Maximize pane** to temporarily give
+the focused terminal the whole layout. Click another pane or use
+**Ctrl+Alt+Arrow** to transfer keyboard focus. Closing a pane collapses its
+split and retains the remaining shells.
+
+Drag a tab onto an edge of a visible pane to add it to that split, or drag a
+pane heading back to the tab bar. The shell and its pending draft follow the
+move. Releasing over the middle of a pane cancels the drag.
+
+After restarting Aether, **Restore shell tabs** opens fresh PTYs and restores
+tab order, the active tab, each shell type and Terminal Chat preference, each
+tab's independently observed working directory, and the saved split tree and
+proportions. Saved directories are checked before opening the first PTY. A
+missing directory leaves the previous checkpoint available and reports the
+restore error. Older layouts without directory metadata retain their startup
+default. **Split** also offers a simple two-pane
+layout. **Single pane** parks the peers while their shells continue to run.
+
+Local pane headings show the working directory and the Git branch and dirty
+state when available. **Notifications** controls the minimum duration for
+completion alerts from jsh commands in inactive panes or unfocused windows.
 
 For a remote PTY, run `aether-terminal-host serve` on the Linux host and use
 **Open SSH shell** with an OpenSSH host alias or `user@host`. The same terminal
@@ -100,9 +131,21 @@ hold limit is reached.
 Open **History** to read the local archive. The history
 viewport displays retained styles and images at the current terminal width.
 Select cells in the viewport or use the text field to copy its snapshot.
-**Find in local history** searches the selected shell with a literal,
-case-sensitive query and selects the match. **Older match** continues the
-same search, and **Cancel** stops between history windows.
+**Find in local history** searches the selected shell and selects the match.
+**Match case** defaults on. Turn it off for Unicode case-insensitive matching,
+or enable **Regular expression** for pattern matching. Queries accept up to
+128 UTF-8 bytes. Pattern search captures up to 1024 retained rows within an
+8 MiB text budget and searches the complete captured text, including soft wraps
+and patterns crossing history windows. Invalid patterns or captures and matches
+exceeding resource limits show an error. Pattern matching runs in a cancellable
+worker with a 250 ms scan budget and a 65,536-match cache limit. **Older match**
+and **Newer match** navigate the same immutable search source from cached offsets.
+Enter or F3 moves older, while Shift+Enter or Shift+F3 moves newer inside the
+open history panel. The status shows the selected position and known match
+count, with `+` while older rows remain unsearched. Reaching the oldest match
+establishes the exact total. **Find** starts a fresh search, and **Cancel** stops
+between history windows. Navigation retains shared immutable text with an
+8 MiB text limit and 65,536-match limit; exceeding either shows an error.
 
 With jsh installed on the application's PATH, **Open jsh** starts
 an integrated local shell. **Command blocks** shows completed commands with
@@ -178,14 +221,72 @@ saved shell** removes the local listing. **Close shell** in the connected
 view closes the remote PTY. The restart workflow requires a current
 `aether-terminal-host` on the SSH host.
 
-Under **Tools → SSH Files**, enter a known OpenSSH host and an absolute Linux project
-directory. Install `aether-terminal-host` on that host's PATH. Aether starts
+Use **New SSH tab** from an active local or SSH shell to open another host in
+the same window. Select an SSH tab or **Local shells** to return to its live
+PTY and draft. A reactivated SSH view confirms the new output snapshot before
+its writable input resumes. **Close shell** closes the selected PTY.
+
+Open **Tools → Files** to manage projects over Local, SSH or Docker. Choose
+**Local** and select a folder in the native picker. The local file service
+runs with your desktop user's permissions and keeps operations inside the
+chosen project. Preview, rename, delete and copy or cut work across local and
+remote projects. **Terminal here** opens a new local shell in the folder
+currently shown in the panel.
+**Go to terminal directory** shows the active local shell's working directory.
+Enable **Follow terminal directory** to track directory and tab changes while
+Files is open. Manual navigation pauses follow. When a shell moves outside the
+chosen project, Files opens a separate terminal directory and keeps the
+original project available.
+
+For **SSH**, enter a known OpenSSH host and an absolute Linux project directory.
+Install `aether-terminal-host` on that host's PATH. Aether starts
 `aether-terminal-host files` on an independent SSH connection and holds the
 chosen directory open until **Close SSH project**. Browse directories, preview
-UTF-8 text up to 256 KiB and transfer files up to 1 MiB. Uploads create new
-files and preserve existing names. The browser skips symlinks. A preview labels
-the host, path and SHA-256. Downloading a previewed file requires the same
-bytes. Preview again to select a changed version.
+UTF-8 text up to 256 KiB, and transfer files up to 512 MiB with a current
+helper. The progress control shows bytes transferred and lets you cancel
+before the file is published. Each transfer has a 15-minute limit. Downloads
+go into the configured Downloads folder. Uploads and streamed downloads
+preserve existing destinations. The browser skips symlinks. A preview labels
+the host, path and SHA-256.
+Downloading a previewed file requires the same bytes. Preview again to select
+a changed version.
+Linux virtual files that report a zero size use a snapshot capped at 1 MiB.
+
+Use **Back**, **Forward**, **Project root**, or the absolute path field to move
+within the project. The name filter and hidden-entry toggle apply to the
+current page. Use Ctrl or Shift with the entry list to select multiple items.
+**Copy paths** copies the selected absolute paths.
+
+Use **Add project** to open another location and **Open projects** to switch
+between them. Aether keeps up to eight projects open. **Copy** or **Cut** can
+capture entries in one project and **Paste** can transfer them to another host
+or container. The destination is published after checksum verification. A cut
+then verifies the original source before deleting it. Failed entries remain
+available for retry.
+
+**Upload folder** opens the native local folder chooser. **Download folder**
+saves the selected remote tree to Downloads. Folder transfers preserve empty
+directories, ordinary modes, modification times, regular-file hard links and
+safe relative symbolic links, with a 512 MiB content limit. Absolute or
+escaping link targets, device nodes, FIFOs and sockets are refused. Updating
+the helper enables folder transfers.
+
+Select **Docker** as the location for a running container, enter its name or
+ID, and choose an absolute directory. Aether starts its packaged helper
+temporarily using the container's configured user. This supports matching-CPU
+Linux containers with `/bin/sh`, `mktemp`, `head` and `chmod`. Development
+builds can set `AETHER_DOCKER_FILES_HELPER` to the absolute path of the static
+helper produced by `scripts/build-release.sh`.
+
+With a current helper, create empty files, rename entries, and copy or cut
+selected files and directories to another folder in the same project. Delete
+asks for confirmation, including when the selection contains directories.
+Copy preserves symbolic links inside a directory as links and supports up to
+512 MiB per selected entry. Existing destinations are preserved. A batch
+reports per-item failures and keeps failed cut entries available for retry.
+The original helper retains browsing, preview, folder creation and 1 MiB
+file transfers. A v3 helper retains 512 MiB regular-file streaming. Folder
+transfers require a v4 helper at each participating location.
 
 In **Remote Workspace (read-only)**, enter the SSH alias, the absolute path to the
 remote Workspace-capable executable, and its expected host ID. Obtain the ID
@@ -193,7 +294,7 @@ on that host with `tauri-terminal-lab --jterm-workspace-host-id` when using
 Aether as the executable. Browse catalog pages, search all conversations or
 one selected conversation, and open an exact evidence revision. If the host
 replaces a result, run the search again to select the new revision.
-[Native SSH acceptance](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md#ssh-files-and-remote-workspace)
+[Native Files and SSH acceptance](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md#local-and-ssh-files-and-remote-workspace)
 
 ## Agent Workspace
 
@@ -302,6 +403,31 @@ To check the X11 pane with private displays, run
 The check uses Xvfb, Metacity, xdotool, xwininfo, xprop, xsetroot, wmctrl,
 ImageMagick and Python Pillow.
 
+## Command line
+
+The installed `aether` executable supports native launch options and headless diagnostics.
+
+```bash
+aether --help
+aether --version
+aether --mode chat --no-restore
+aether --title 'Build' -d ~/project -e /usr/bin/make
+aether --doctor --json
+aether --config ~/.config/aether/custom-keys.toml --init-config
+aether --check-config ~/.config/aether/custom-keys.toml --json
+```
+
+`-d` / `--working-directory` opens the initial interactive shell in the requested
+directory.
+
+`-e` / `--execute` passes the remaining arguments directly to the initial terminal process. Its working directory comes from `-d` / `--working-directory`, and arguments retain their boundaries. Opening another tab or reloading the WebView keeps the existing command process. `--mode block` opens an integrated jsh session with the command reader visible, and completed commands appear as cards as they finish. `--mode chat` opens its prompt and transcript presentation. `--title`, `--fullscreen` and `--maximized` configure the native window.
+
+`--no-restore` hides the saved-layout offer for this launch and preserves the previous layout on disk. An explicit command launch also enables this behavior.
+
+The keybindings configuration defaults to `$XDG_CONFIG_HOME/aether/keybindings.toml`, with `~/.config/aether/keybindings.toml` as the usual path. `--config PATH` and `AETHER_CONFIG` select an alternate file for this process, including the Shortcuts panel and hot reload. `--config-path` prints that effective path. `--print-default-config` prints example TOML, and `--init-config` creates it without replacing an existing file. `--check-config` uses the same syntax, type and shortcut-chord validation as the app. Invalid configuration checks return exit code 1, and invalid command-line arguments return 2.
+
+`--doctor` reports keybindings diagnostics and the available shell, jsh, Git, desktop notification helper and display environment. `--doctor --json` works without opening a graphical window.
+
 ## Build and check
 
 Use Linux, Python 3.11+, Node 24 and the Rust toolchain specified in
@@ -400,6 +526,33 @@ smoke use the shared `jterm-256color` profile. Unsupported sequences and
 Unicode shaping limitations remain explicit. See [lifecycle policy](LIFECYCLE-POLICY.md) and
 [session contracts](session/README.md).
 
+## Command history
+
+At a writable jsh prompt, open **Command history** or press `Ctrl+Shift+H`.
+Completed live commands save metadata to `$XDG_STATE_HOME/aether/history.jsonl`
+(normally `~/.local/state/aether/history.jsonl`). This index contains the exact
+command, reported directory, exit status and observed completion time.
+Command output stays in the separate opt-in output checkpoints.
+Restored command cards never enter the metadata index again.
+
+The picker loads recent records in the background. Type a fuzzy query, filter
+by directory or outcome, then select a command or choose **Insert first match**.
+The exact native record is inserted into the original live shell prompt for
+review. Press Enter in the shell to execute it. Changing panes or prompts closes
+the picker. **Reload history** retries failed reads while preserving filters.
+The bounded recent tail and any skipped completion windows show diagnostics.
+
+## Appearance
+
+Open **Appearance** to select **Aether Default**, a shared built-in theme, or a
+custom theme from `$XDG_CONFIG_HOME/aether/themes` (normally
+`~/.config/aether/themes`). Custom files use the shared theme TOML format.
+**Refresh themes** reloads the available files. **Apply theme** saves the
+selection in `aether/appearance.json` in the user configuration directory and
+updates every retained local terminal. New local shells inherit the selection.
+Applications' OSC palette overrides keep their own values until reset.
+Aether Default restores the original terminal palette and application colors.
+
 ## History
 
 Aether was imported from the v19 terminal laboratory checkpoint. Historical counts,
@@ -439,6 +592,12 @@ Use **Export Markdown** or **Export JSON** to download the frozen review.
 Each export includes both captured records and the comparison. Commands whose
 output used live-screen operations or exceeded the capture limit remain in
 the block list without a comparison option.
+
+Use **Export selected command records** to check individual records and save
+them as Markdown or JSON. Both formats preserve command order and capture
+status. The files are saved under `$XDG_DATA_HOME/aether/exports/`, normally
+`~/.local/share/aether/exports/`. The command palette can open the review or
+export the current selection directly.
 
 ## Vim9 Workbench
 
@@ -524,7 +683,7 @@ The directory chooser's snapshot is not live disk data; choose it again to refre
 
 Terminal path matching in this local picker accepts visible, unwrapped relative
 names in the selected folder. SSH project browsing has its own source and file
-controls in **SSH Files**.
+controls in **Files**.
 Node tests cover container admission and the actual controller with a model DOM, mocked decoder and File objects; native
 WebKit directory chooser, physical Ctrl-click and screen-reader acceptance remain
 unverified. A browser without directory selection fails closed instead of guessing

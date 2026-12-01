@@ -71,3 +71,31 @@ export function directionalPaneNeighbor(tree, active, direction) {
   // L preview's spanning left pane); corner contact isn't a neighbor.
   return selected?.epoch ?? null;
 }
+
+export function mapPaneTree(tree, map) {
+  if (!paneRectangles(tree)) return null;
+  const visit = node => Object.hasOwn(node,'epoch') ? {epoch:map(node.epoch)} :
+    {...node,first:visit(node.first),second:visit(node.second)};
+  const result=visit(tree);
+  return paneRectangles(result) ? result : null;
+}
+
+export function splitPaneTree(tree, target, added, arrangement, before = false) {
+  if (!['rows','columns'].includes(arrangement) || !paneRectangles(tree)?.has(target) ||
+      paneRectangles(tree).has(added)) return null;
+  const visit = node => Object.hasOwn(node,'epoch') ?
+    (node.epoch===target ? (before?split(arrangement,leaf(added),node):split(arrangement,node,leaf(added))) : node) :
+    {...node,first:visit(node.first),second:visit(node.second)};
+  const result=visit(tree);
+  return paneRectangles(result) ? result : null;
+}
+
+export function removePaneTree(tree, target) {
+  if (!paneRectangles(tree)?.has(target)) return tree;
+  const visit = node => {
+    if (Object.hasOwn(node,'epoch')) return node.epoch===target ? null : node;
+    const first=visit(node.first),second=visit(node.second);
+    return first&&second ? {...node,first,second} : first??second;
+  };
+  return visit(tree);
+}

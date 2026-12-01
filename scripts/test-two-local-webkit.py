@@ -1796,8 +1796,14 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     finally:
         optional_tab_evidence(driver, SPLIT_SHORTCUT_EVIDENCE_FINISH)
     keys(ctrl, shift, "E")
-    wait_for(lambda: state()["split"] == "right", "left/right shortcut did not reorient the same panes")
-    assert len(state()["tabs"]) == 2
+    third = wait_for(lambda: (tab if (tab := session()) not in [None, first, second]
+                             and len(state()["tabs"]) == 3 else None),
+                     "left/right shortcut did not split the focused leaf")
+    assert driver.execute("return document.querySelector('#terminal-panes').dataset.nested === 'true';")
+    keys(ctrl, shift, "W")
+    wait_for(lambda: state()["tabs"] == [first, second], "closing a nested leaf affected its sibling tabs")
+    click_tab(driver, second)
+    wait_for(lambda: session() == second, "the retained sibling did not regain input")
     keys(ctrl, "\ue004")
     wait_for(lambda: session() == first, "Ctrl+Tab did not return to the first shell")
     keys(ctrl, shift, "\ue004")
@@ -1984,7 +1990,7 @@ def exercise_restart(driver, owned, binary, integrated=False):
     print(json.dumps(result), flush=True)
 
 
-def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboard=None):
+def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboard=None, data_home=None):
     # Leave room to reach the expanded card after its review controls appear.
     driver.command("POST", "/window/rect", {"width": 1380, "height": 1000})
 
@@ -1998,7 +2004,8 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
         return wait_for(snapshot, f"native live grid did not display {text!r}")
 
     def send(command):
-        wait_for(lambda: state()["writable"], "integrated shell does not own input")
+        wait_for(lambda: state()["writable"] and driver.execute("return !document.querySelector('#workflows').disabled;"),
+                 "integrated shell has not reached its input-ready prompt")
         driver.type("#input", command)
         driver.click("#send")
         wait_for(lambda: state()["writable"] and state()["draft"] == "", "shell command input is still pending")
@@ -2112,10 +2119,13 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     driver.type("#ime-input", f"; printf recalled > {shlex.quote(str(recalled))}\ue007")
     wait_for(lambda: recalled.is_file() and recalled.read_text() == "recalled",
              "the appended recall command did not run after explicit Enter")
+    wait_for(lambda: driver.execute("return !document.querySelector('#workflows').disabled;"),
+             "the integrated shell did not return to its input-ready prompt after recall")
 
     # The actual live PTY receives hidden input while a command is running.
     # The input is never included in that command's OSC metadata or output.
-    driver.click("#command-block-return")
+    driver.type("#command-block-return", "\ue007")
+    wait_for(lambda: state()["focused"] == "ime-input", "return action did not focus the terminal")
     secret_receipt = owned / "hidden-input"
     secret_command = ("/bin/sh -c 'stty -echo; printf \"AETHER_%s\\n\" PRIVATE_READY; "
                       "IFS= read -r input; stty echo; printf \"%s\" \"$input\" > "
@@ -2142,7 +2152,9 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     # integrated PTY. The fullscreen screen contents do not become a block.
     editor_file = owned / "vim-fixture.txt"
     editor_file.write_text("AETHER_NATIVE_VIM\n")
-    editor = f"vim -Nu NONE -i NONE -n -X {shlex.quote(str(editor_file))}"
+    # The Wayland fixture traces WebKit's protocol. A child Vim can probe the
+    # clipboard protocol and print that trace to its retained terminal output.
+    editor = f"env -u WAYLAND_DEBUG vim -Nu NONE -i NONE -n -X {shlex.quote(str(editor_file))}"
     send(editor)
     visible("AETHER_NATIVE_VIM")
     driver.type("#ime-input", "\ue00c:q!\ue007")
@@ -2167,7 +2179,8 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     assert refresh_for(command)["output"] == first["output"]
     assert state()["split"] and birth(identity[0]) == identity[1], "block view changed the live PTY"
     if output_review:
-        exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, command)
+        exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, command,
+                                      (data_home or owned / "data") / "aether" / "exports")
         assert re.fullmatch(r"PTY bytes \[\d+, \d+\) · marker events \d+–\d+ · grid \d+×\d+",
                             first["source"] or ""), first
         driver.click("#command-block-return")
@@ -2208,7 +2221,7 @@ def exercise_terminal_chat(driver, owned):
               send: !send.hidden && !send.disabled,
               transcript: !transcript.hidden && pane.contains(transcript),
               chrome: !document.querySelector('#terminal-chat-dock').hidden,
-              cards: Array.from(transcript.querySelectorAll('details'), card => ({
+              cards: Array.from(transcript.querySelectorAll('#command-block-list details'), card => ({
                 command: card.querySelector('code').textContent,
                 body: card.textContent,
                 output: card.querySelector('textarea')?.value ?? null,
@@ -2631,7 +2644,7 @@ def exercise_bookmark_retention(driver, card):
     assert not driver.execute(f"return !!document.querySelector({json.dumps(card)});")
 
 
-def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, before):
+def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, before, private_exports):
     def select_revision(field, command):
         selector = f"#command-review-{field}"
         choice = driver.execute(f"""
@@ -2661,12 +2674,41 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
 
     frozen = wait_for(current, "frozen output comparison did not render")
     assert "-AETHER_BLOCK_ONE\n+/tmp\n" in frozen["diff"], frozen
+    driver.click("#command-record-export > summary")
+    for command in ("pwd", before):
+        index = driver.execute("""
+            const labels=Array.from(document.querySelectorAll('#command-record-export-options label'));
+            return labels.findIndex(label=>label.querySelector('bdi').textContent.endsWith(' · '+arguments[0]));
+        """, [command])
+        assert index >= 0
+        driver.click(f"#command-record-export-options label:nth-child({index+1}) input")
+    for extension, button in (("md", "markdown"), ("json", "json")):
+        driver.click("#command-record-export-" + button)
+        evidence = wait_for(lambda: next(private_exports.glob("aether-commands-*." + extension), None),
+                            f"native selected records {extension} export did not appear")
+        wait_for(lambda: "Exported 2 commands" in driver.execute(
+            "return document.querySelector('#command-record-export-status').textContent"), "native export receipt did not render")
+        assert evidence.stat().st_mode & 0o777 == 0o600
+        content = evidence.read_text()
+        if extension == "json":
+            exported = json.loads(content)
+            assert exported["schema"] == "aether.command-records.v1"
+            assert [record["revision"] for record in exported["records"]] == [before_revision, after_revision]
+        else:
+            assert content.index(before_revision) < content.index(after_revision)
+            assert content.count("PTY bytes `[") == 2
+    driver.click("#command-record-export > summary")
     for index in range(8):
         replacement = f"printf 'REVIEW_REPLACEMENT_{index}\\n'"
         send(replacement)
         refresh_for(replacement)
     assert not any(record["command"] in (before, "pwd") for record in blocks()), "old records were not evicted"
     assert current() == frozen, "live updates changed the frozen comparison"
+    assert driver.execute("""
+        const selected=Array.from(document.querySelectorAll('#command-record-export-options input:checked'));
+        return selected.length===2 && selected.every(item=>item.parentElement.textContent.includes('no longer retained')) &&
+            document.querySelector('#command-record-export-json').disabled;
+    """), "retired command survived as an exportable selection"
 
     for extension, button in (("md", "markdown"), ("json", "json")):
         driver.click("#command-review-" + button)
@@ -2705,7 +2747,8 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
     print(json.dumps({"native_output_review_exact_owned_records": True,
                       "native_output_review_stays_frozen_after_retention_eviction": True,
                       "native_output_review_preserves_pty_ranges_markers_and_geometry": True,
-                      "native_output_review_downloads_markdown_and_json": True}), flush=True)
+                      "native_output_review_downloads_markdown_and_json": True,
+                      "native_selected_export_saves_only_exact_records_and_blocks_evicted_selection": True}), flush=True)
 
 
 def stop_driver(child):
@@ -4192,7 +4235,7 @@ def exercise_vim9_overlays(driver, owned):
     print(json.dumps({"native_vim9_overlays": ["popup pixels and dismissal", "completion pixels", "selection in Vim's own buffer"]}), flush=True)
 
 
-def vim9_file_chooser(atspi, pid, *, closed=False):
+def vim9_file_chooser(atspi, pid, *, closed=False, title="Open local file in Vim9"):
     from gi.repository import GLib
 
     try:
@@ -4203,7 +4246,7 @@ def vim9_file_chooser(atspi, pid, *, closed=False):
                 continue
             for child in range(app.get_child_count()):
                 window = app.get_child_at_index(child)
-                if (window is not None and window.get_name() == "Open local file in Vim9"
+                if (window is not None and window.get_name() == title
                         and window.get_state_set().contains(atspi.StateType.SHOWING)):
                     return None if closed else window
         return closed
@@ -4215,7 +4258,7 @@ def vim9_file_chooser(atspi, pid, *, closed=False):
         return None
 
 
-def accept_vim9_file(atspi, dialog, path):
+def accept_vim9_file(atspi, dialog, path, *, button="Open"):
     def descendants(node):
         for index in range(node.get_child_count()):
             child = node.get_child_at_index(index)
@@ -4231,9 +4274,56 @@ def accept_vim9_file(atspi, dialog, path):
     wait_for(lambda: atspi.Text.get_text(location.get_text_iface(), 0, -1) == str(path),
              "GTK location differs from the fixture")
     accept = wait_for(lambda: next((node for node in descendants(dialog)
-                      if node.get_role() == atspi.Role.PUSH_BUTTON and node.get_name() == "Open"
+                      if node.get_role() == atspi.Role.PUSH_BUTTON and node.get_name() == button
                       and node.get_state_set().contains(atspi.StateType.SENSITIVE)), None),
                       "GTK file chooser did not enable Open")
+    assert accept.get_action_iface().do_action(0)
+
+
+
+def accept_native_folder(atspi, dialog, path, *, button="Upload"):
+    """Accept an existing folder using the chooser's real keyboard events."""
+    from gi.repository import GLib
+
+    def descendants(node):
+        try:
+            count = node.get_child_count()
+        except GLib.GError:
+            return
+        for index in range(count):
+            try:
+                child = node.get_child_at_index(index)
+            except GLib.GError:
+                continue
+            if child is not None:
+                yield child
+                yield from descendants(child)
+
+    home = wait_for(lambda: next((node for node in descendants(dialog)
+                    if node.get_name() == "Home" and node.get_role() == atspi.Role.LABEL
+                    and node.get_state_set().contains(atspi.StateType.SHOWING)), None),
+                    "GTK folder chooser did not expose its Home location")
+    rect = home.get_component_iface().get_extents(atspi.CoordType.SCREEN)
+    subprocess.run(["xdotool", "mousemove", str(rect.x + rect.width // 2),
+                    str(rect.y + rect.height // 2), "click", "1"], check=True, timeout=4)
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+l"], check=True, timeout=4)
+    location = wait_for(lambda: next((node for node in descendants(dialog)
+                        if node.get_state_set().contains(atspi.StateType.FOCUSED)
+                        and node.get_state_set().contains(atspi.StateType.EDITABLE)), None),
+                        "GTK folder chooser did not focus its location field")
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+a"], check=True, timeout=4)
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "1", str(path)],
+                   check=True, timeout=8)
+    try:
+        wait_for(lambda: atspi.Text.get_text(location.get_text_iface(), 0, -1).rstrip("/") == str(path).rstrip("/"),
+                 "GTK folder chooser location differs from the fixture folder")
+    except AssertionError:
+        print(json.dumps({"expected_folder": str(path), "typed_location": atspi.Text.get_text(location.get_text_iface(), 0, -1)}), flush=True)
+        raise
+    accept = wait_for(lambda: next((node for node in descendants(dialog)
+                      if node.get_role() == atspi.Role.PUSH_BUTTON and node.get_name() == button
+                      and node.get_state_set().contains(atspi.StateType.SENSITIVE)), None),
+                      f"GTK folder chooser did not enable {button}")
     assert accept.get_action_iface().do_action(0)
 
 

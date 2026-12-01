@@ -10,8 +10,25 @@ use std::{
     fs::{self, File, OpenOptions, ReadDir},
     io::{self, BufRead, Read, Write},
     iter::Peekable,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
+};
+
+pub mod directory;
+mod managed;
+pub use directory::{
+    DirectoryCapability, DIRECTORY_STREAM_VERSION, MAX_DIRECTORY_BYTES, MAX_DIRECTORY_FILE_BYTES,
+};
+pub mod transfer;
+pub use managed::{
+    valid_stamp, ChangeOutcome, ManageEntry, ManagedPage, SelectedEntry, SelectedFolder,
+};
+use managed::{ManagedReply, Request as FilesRequest, Response as FilesResponse};
+pub use transfer::{
+    StreamCapability, TransferCommand, TransferReply, MAX_STREAM_BYTES, STREAM_CHUNK_BYTES,
 };
 
 // Base64 file body plus bounded path, cursor and JSON framing. A full directory
@@ -55,6 +72,10 @@ pub fn file_version(bytes: &[u8]) -> FileVersion {
     }
 }
 
+pub fn encode_transfer(bytes: &[u8]) -> String {
+    STANDARD.encode(bytes)
+}
+
 pub fn decode_transfer(encoded: &str, limit: usize) -> Result<Vec<u8>, String> {
     if encoded.len() <= limit.div_ceil(3) * 4 {
         let bytes = STANDARD
@@ -71,8 +92,126 @@ pub fn exchange(relay: &mut Relay, command: FileCommand) -> io::Result<Result<Fi
     relay.exchange(command, RECORD_LIMIT, RECORD_LIMIT)
 }
 
+pub fn open_project(relay: &mut Relay, root: String) -> io::Result<Result<ManagedPage, String>> {
+    for version in [
+        directory::DIRECTORY_STREAM_VERSION,
+        transfer::STREAM_VERSION,
+        managed::MANAGED_VERSION,
+    ] {
+        match relay.exchange_files(
+            version,
+            FilesRequest::Base(FileCommand::Open { root: root.clone() }),
+            RECORD_LIMIT,
+        )? {
+            Err(error) if error == managed::UNSUPPORTED_VERSION => continue,
+            result => return Ok(result.and_then(managed_page)),
+        }
+    }
+    list_page(relay, false, FileCommand::Open { root })
+}
+
+pub fn list_page(
+    relay: &mut Relay,
+    extended: bool,
+    command: FileCommand,
+) -> io::Result<Result<ManagedPage, String>> {
+    if extended {
+        let retry = serde_json::to_vec(&command).map_err(io::Error::other)?;
+        let mut command = command;
+        for version in [
+            directory::DIRECTORY_STREAM_VERSION,
+            transfer::STREAM_VERSION,
+        ] {
+            match relay.exchange_files(version, FilesRequest::Base(command), RECORD_LIMIT)? {
+                Err(error) if error == managed::UNSUPPORTED_VERSION => {
+                    command = serde_json::from_slice(&retry).map_err(io::Error::other)?;
+                }
+                result => return Ok(result.and_then(managed_page)),
+            }
+        }
+        return Ok(exchange_managed(relay, FilesRequest::Base(command))?.and_then(managed_page));
+    }
+    Ok(exchange(relay, command)?.and_then(|reply| match reply {
+        FileReply::Directory { page } => Ok(page.into()),
+        _ => Err("Expected an SSH directory.".into()),
+    }))
+}
+
+fn managed_page(reply: FilesResponse) -> Result<ManagedPage, String> {
+    match reply {
+        FilesResponse::Managed(ManagedReply::ManagedDirectory { page }) => Ok(page),
+        _ => Err("Expected a managed SSH directory.".into()),
+    }
+}
+
+pub fn change(
+    relay: &mut Relay,
+    command: ManageEntry,
+) -> io::Result<Result<ChangeOutcome, String>> {
+    Ok(
+        exchange_managed(relay, FilesRequest::Managed(command))?.and_then(|reply| match reply {
+            FilesResponse::Managed(ManagedReply::Changed { change }) => {
+                Ok(ChangeOutcome::Changed(change))
+            }
+            FilesResponse::Managed(ManagedReply::ChangeRejected { failure }) => {
+                Ok(ChangeOutcome::Rejected(failure))
+            }
+            _ => Err("The SSH file change was not confirmed. Refresh the folder.".into()),
+        }),
+    )
+}
+
+pub fn transfer(
+    relay: &mut Relay,
+    command: TransferCommand,
+) -> io::Result<Result<TransferReply, String>> {
+    let protocol = if matches!(
+        command,
+        TransferCommand::BeginDirectoryUpload { .. }
+            | TransferCommand::BeginDirectoryDownload { .. }
+            | TransferCommand::DeleteTransferredDirectory { .. }
+    ) {
+        directory::DIRECTORY_STREAM_VERSION
+    } else {
+        transfer::STREAM_VERSION
+    };
+    Ok(relay
+        .exchange_files(protocol, FilesRequest::Stream(command), RECORD_LIMIT)?
+        .and_then(|reply| match reply {
+            FilesResponse::Stream(reply) => Ok(reply),
+            _ => Err("Unexpected SSH transfer reply.".into()),
+        }))
+}
+
+fn exchange_managed(
+    relay: &mut Relay,
+    command: FilesRequest,
+) -> io::Result<Result<FilesResponse, String>> {
+    relay.exchange_files(managed::MANAGED_VERSION, command, RECORD_LIMIT)
+}
+
 fn descriptor_path(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
+}
+
+pub fn private_staging(parent: &File, prefix: &str) -> io::Result<(tempfile::TempDir, File)> {
+    let directory = tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(descriptor_path(parent))?;
+    let pin = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(directory.path())?;
+    let metadata = pin.metadata()?;
+    // SAFETY: geteuid only reads this process's effective identity.
+    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SSH staging directory changed",
+        ));
+    }
+    Ok((directory, pin))
 }
 
 fn directory_at(root: &File, path: &str) -> Result<File, String> {
@@ -86,6 +225,36 @@ fn directory_at(root: &File, path: &str) -> Result<File, String> {
                 .open(descriptor_path(&directory).join(name))
                 .map_err(|e| format!("Could not open SSH directory: {e}"))?;
         }
+    }
+    Ok(directory)
+}
+
+/// Shared directory identity used by native cwd observations and Files scopes.
+pub fn local_folder_stamp(directory: &File) -> Result<String, String> {
+    let metadata = directory.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_dir() {
+        return Err("Choose a real local directory.".into());
+    }
+    Ok(managed::folder_stamp(&metadata))
+}
+
+/// Pin the same local folder inode that the Files helper selected. Native
+/// terminal launches keep this descriptor rather than trusting a later path.
+pub fn pin_local_project_folder(root: &str, selected: &SelectedFolder) -> Result<File, String> {
+    let relative = root
+        .strip_prefix('/')
+        .ok_or("Choose an absolute local project directory.")?;
+    let project = directory_at(
+        &File::open("/").map_err(|error| error.to_string())?,
+        relative,
+    )?;
+    let directory = directory_at(&project, &selected.path)?;
+    if managed::folder_stamp(&directory.metadata().map_err(|error| error.to_string())?)
+        != selected.stamp
+    {
+        return Err(
+            "The selected local folder changed. Refresh Files before opening a terminal.".into(),
+        );
     }
     Ok(directory)
 }
@@ -123,6 +292,7 @@ pub fn read_regular_file(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
 
 struct Listing {
     path: String,
+    directory: File,
     entries: Peekable<ReadDir>,
     cursor: Option<String>,
 }
@@ -135,6 +305,7 @@ impl Listing {
             .peekable();
         Ok(Self {
             path,
+            directory,
             entries,
             cursor: None,
         })
@@ -182,6 +353,7 @@ impl Listing {
 struct Project {
     root: Option<File>,
     listing: Option<Listing>,
+    transfers: transfer::Transfers,
 }
 
 impl Project {
@@ -193,6 +365,9 @@ impl Project {
     }
 
     fn execute(&mut self, command: FileCommand) -> Result<FileReply, String> {
+        if self.transfers.is_active() {
+            return Err("Finish or cancel the active SSH transfer first.".into());
+        }
         if let FileCommand::Open { root } = command {
             if self.root.is_some() {
                 return Err("An SSH project is already open.".into());
@@ -240,7 +415,9 @@ impl Project {
                 let (parent, target) = parent_at(root, &path)?;
                 // Stage on the same filesystem. Publication is no-replace even
                 // when another SSH client creates the destination concurrently.
-                let mut temp = tempfile::NamedTempFile::new_in(descriptor_path(&parent))
+                let (_temporary, staging) = private_staging(&parent, ".aether-upload-")
+                    .map_err(|e| format!("Could not stage SSH upload: {e}"))?;
+                let mut temp = tempfile::NamedTempFile::new_in(descriptor_path(&staging))
                     .map_err(|e| e.to_string())?;
                 temp.write_all(&bytes)
                     .and_then(|()| temp.as_file().sync_all())
@@ -260,15 +437,106 @@ impl Project {
             }
         }
     }
+
+    fn execute_managed(
+        &mut self,
+        command: FilesRequest,
+        streaming: bool,
+        directories: bool,
+    ) -> Result<FilesResponse, String> {
+        match command {
+            FilesRequest::Stream(command) if streaming => {
+                if !directories
+                    && matches!(
+                        command,
+                        TransferCommand::BeginDirectoryUpload { .. }
+                            | TransferCommand::BeginDirectoryDownload { .. }
+                            | TransferCommand::DeleteTransferredDirectory { .. }
+                    )
+                {
+                    return Err(managed::UNSUPPORTED_VERSION.into());
+                }
+                let root = self.root.as_ref().ok_or("Open an SSH project first.")?;
+                let reply = self.transfers.execute(root, command)?;
+                if matches!(
+                    reply,
+                    TransferReply::Uploaded { .. } | TransferReply::DirectoryDeleted { .. }
+                ) {
+                    self.listing = None;
+                }
+                Ok(FilesResponse::Stream(reply))
+            }
+            FilesRequest::Stream(_) => Err(managed::UNSUPPORTED_VERSION.into()),
+            FilesRequest::Managed(command) => {
+                if self.transfers.is_active() {
+                    return Err("Finish or cancel the active SSH transfer first.".into());
+                }
+                let root = self.root.as_ref().ok_or("Open an SSH project first.")?;
+                let reply = match managed::change(root, command) {
+                    Ok(change) => {
+                        self.listing = None;
+                        ManagedReply::Changed { change }
+                    }
+                    Err(failure) => ManagedReply::ChangeRejected { failure },
+                };
+                Ok(FilesResponse::Managed(reply))
+            }
+            FilesRequest::Base(command) => match self.execute(command)? {
+                FileReply::Directory { page } => {
+                    let listing = self
+                        .listing
+                        .as_ref()
+                        .filter(|listing| listing.path == page.path)
+                        .ok_or("SSH directory page changed. Refresh the folder.")?;
+                    let directory = &listing.directory;
+                    let metadata = directory.metadata().map_err(|error| error.to_string())?;
+                    let mut page = ManagedPage::from(page);
+                    page.folder_stamp = Some(managed::folder_stamp(&metadata));
+                    page.stream = streaming.then(StreamCapability::default);
+                    page.directory_stream =
+                        directories.then(directory::DirectoryCapability::default);
+                    page.entries.retain_mut(|entry| {
+                        let Ok(metadata) =
+                            fs::symlink_metadata(descriptor_path(directory).join(&entry.name))
+                        else {
+                            return false;
+                        };
+                        if (entry.kind == EntryKind::Directory && metadata.is_dir())
+                            || (entry.kind == EntryKind::File && metadata.is_file())
+                        {
+                            entry.stamp = Some(managed::entry_stamp(&metadata));
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    Ok(FilesResponse::Managed(ManagedReply::ManagedDirectory {
+                        page,
+                    }))
+                }
+                other => Ok(FilesResponse::Base(other)),
+            },
+        }
+    }
 }
 
 pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     let mut project = Project::default();
-    while let Some(request) = read_record::<Request<FileCommand>>(&mut input, RECORD_LIMIT)? {
-        let result = if request.protocol == VERSION && request.request != 0 {
-            project.execute(request.command)
-        } else {
-            Err("Unsupported SSH Files request.".into())
+    while let Some(request) = read_record::<Request<FilesRequest>>(&mut input, RECORD_LIMIT)? {
+        let result = match (request.request != 0, request.protocol, request.command) {
+            (true, VERSION, FilesRequest::Base(command)) => {
+                project.execute(command).map(FilesResponse::Base)
+            }
+            (true, managed::MANAGED_VERSION, command) => {
+                project.execute_managed(command, false, false)
+            }
+            (true, transfer::STREAM_VERSION, command) => {
+                project.execute_managed(command, true, false)
+            }
+            (true, directory::DIRECTORY_STREAM_VERSION, command) => {
+                project.execute_managed(command, true, true)
+            }
+            _ => Err(managed::UNSUPPORTED_VERSION.into()),
         };
         write_record(
             &mut output,
@@ -303,6 +571,37 @@ mod tests {
             path: path.into(),
             preview,
         })
+    }
+
+    #[test]
+    fn local_terminal_folder_pin_rejects_replaced_paths_and_preserves_owned_inode() {
+        let fixture = tempfile::tempdir().unwrap();
+        let project = fixture.path().join("project");
+        fs::create_dir_all(project.join("nested")).unwrap();
+        let metadata = fs::metadata(project.join("nested")).unwrap();
+        let selected = SelectedFolder {
+            path: "nested".into(),
+            stamp: managed::folder_stamp(&metadata),
+        };
+        let pinned = pin_local_project_folder(project.to_str().unwrap(), &selected).unwrap();
+        fs::rename(project.join("nested"), project.join("moved")).unwrap();
+        fs::create_dir(project.join("nested")).unwrap();
+        assert!(pin_local_project_folder(project.to_str().unwrap(), &selected).is_err());
+        fs::write(descriptor_path(&pinned).join("owned"), b"original").unwrap();
+        assert_eq!(fs::read(project.join("moved/owned")).unwrap(), b"original");
+        assert!(!project.join("nested/owned").exists());
+        fs::remove_dir(project.join("nested")).unwrap();
+        std::os::unix::fs::symlink("moved", project.join("nested")).unwrap();
+        assert!(pin_local_project_folder(project.to_str().unwrap(), &selected).is_err());
+        assert!(pin_local_project_folder("relative", &selected).is_err());
+        assert!(pin_local_project_folder(
+            project.to_str().unwrap(),
+            &SelectedFolder {
+                path: "../project".into(),
+                stamp: selected.stamp
+            }
+        )
+        .is_err());
     }
 
     #[test]
@@ -424,5 +723,165 @@ mod tests {
             })
             .unwrap();
         assert!(project.execute(more()).is_err());
+    }
+
+    fn page(project: &mut Project, path: &str) -> ManagedPage {
+        let request = FilesRequest::Base(FileCommand::List { path: path.into() });
+        managed_page(project.execute_managed(request, false, false).unwrap()).unwrap()
+    }
+
+    fn item(page: &ManagedPage, name: &str) -> SelectedEntry {
+        let entry = page
+            .entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .unwrap();
+        SelectedEntry {
+            path: child_path(&page.path, name).unwrap(),
+            stamp: entry.stamp.clone().unwrap(),
+        }
+    }
+
+    fn folder(page: &ManagedPage) -> SelectedFolder {
+        SelectedFolder {
+            path: page.path.clone(),
+            stamp: page.folder_stamp.clone().unwrap(),
+        }
+    }
+
+    fn apply(project: &mut Project, change: ManageEntry) -> Result<(), String> {
+        match project.execute_managed(FilesRequest::Managed(change), false, false)? {
+            FilesResponse::Managed(ManagedReply::Changed { .. }) => Ok(()),
+            FilesResponse::Managed(ManagedReply::ChangeRejected { failure }) => {
+                Err(failure.message)
+            }
+            _ => panic!("expected an SSH file change receipt"),
+        }
+    }
+
+    #[test]
+    fn managed_copy_move_and_delete_use_exact_entries_without_overwriting() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("source/sub")).unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        fs::write(root.join("outside"), b"unrelated").unwrap();
+        fs::write(root.join("source/sub/file"), b"copy these bytes").unwrap();
+        symlink(root.join("outside"), root.join("source/link")).unwrap();
+        let mut project = open(root);
+        let original = page(&mut project, "");
+        let target = folder(&page(&mut project, "target"));
+        let source = item(&original, "source");
+        let copy = || ManageEntry::CopyEntry {
+            source: source.clone(),
+            folder: target.clone(),
+        };
+        apply(&mut project, copy()).unwrap();
+        assert_eq!(
+            fs::read(root.join("target/source/sub/file")).unwrap(),
+            b"copy these bytes"
+        );
+        assert_eq!(
+            fs::read_link(root.join("target/source/link")).unwrap(),
+            root.join("outside")
+        );
+
+        // A read-only staged tree must be cleaned when no-replace publication loses.
+        fs::set_permissions(root.join("source"), fs::Permissions::from_mode(0o500)).unwrap();
+        let original = page(&mut project, "");
+        let fresh = item(&original, "source");
+        assert!(apply(
+            &mut project,
+            ManageEntry::CopyEntry {
+                source: fresh,
+                folder: target.clone()
+            }
+        )
+        .unwrap_err()
+        .contains("destination already exists"));
+        assert_eq!(fs::read_dir(root.join("target")).unwrap().count(), 1);
+        fs::set_permissions(root.join("source"), fs::Permissions::from_mode(0o700)).unwrap();
+
+        let original = page(&mut project, "");
+        let mutating = item(&original, "source");
+        assert!(apply(
+            &mut project,
+            ManageEntry::MoveEntry {
+                source: mutating,
+                folder: target,
+                name: "source".into()
+            }
+        )
+        .is_err());
+        assert!(root.join("source/sub/file").is_file());
+        let target_page = page(&mut project, "target");
+        let copied = item(&target_page, "source");
+        apply(&mut project, ManageEntry::DeleteEntry { source: copied }).unwrap();
+        assert!(!root.join("target/source").exists());
+        assert_eq!(fs::read(root.join("outside")).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn managed_entries_refuse_replaced_names_and_destination_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("target")).unwrap();
+        fs::write(root.join("source"), b"old source").unwrap();
+        let mut project = open(root);
+        let source = item(&page(&mut project, ""), "source");
+        let target = folder(&page(&mut project, "target"));
+        fs::rename(root.join("source"), root.join("previous")).unwrap();
+        fs::write(root.join("source"), b"replacement").unwrap();
+        assert!(apply(&mut project, ManageEntry::DeleteEntry { source })
+            .unwrap_err()
+            .contains("entry changed"));
+        assert_eq!(fs::read(root.join("source")).unwrap(), b"replacement");
+        fs::rename(root.join("target"), root.join("previous-target")).unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        assert!(apply(
+            &mut project,
+            ManageEntry::NewFile {
+                folder: target,
+                name: "new".into()
+            }
+        )
+        .unwrap_err()
+        .contains("folder changed"));
+        assert!(!root.join("target/new").exists());
+        assert!(!root.join("previous-target/new").exists());
+    }
+
+    #[test]
+    fn files_wire_keeps_the_original_directory_shape_for_old_desktops() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        for version in [VERSION, managed::MANAGED_VERSION] {
+            let command = Request {
+                protocol: version,
+                request: 11,
+                host: None,
+                command: FileCommand::Open { root: root.into() },
+            };
+            let mut input = Vec::new();
+            let mut output = Vec::new();
+            write_record(&mut input, &command, RECORD_LIMIT).unwrap();
+            serve(&input[..], &mut output).unwrap();
+            if version == VERSION {
+                let reply = read_record::<Reply<FileReply>>(&mut &output[..], RECORD_LIMIT)
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(reply.result.unwrap(), FileReply::Directory { .. }));
+            } else {
+                let reply = read_record::<Reply<FilesResponse>>(&mut &output[..], RECORD_LIMIT)
+                    .unwrap()
+                    .unwrap();
+                assert!(managed_page(reply.result.unwrap())
+                    .unwrap()
+                    .folder_stamp
+                    .is_some());
+            }
+        }
     }
 }

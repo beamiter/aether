@@ -177,3 +177,44 @@ test('the already shipped single-slot v5 is a bounded migration fallback, not an
  oldSave(legacyTwo(),env);
  assert.deepEqual(readLocalShellLayout(env),legacyTwo());assert.equal(env.entries.get(modernKey),intact);
 });
+
+
+test('tab names, marks, pins and reordered split indices survive restore',()=>{
+ const entries=new Map();
+ const environment={localStorage:{getItem:key=>entries.get(key),setItem:(key,value)=>entries.set(key,value)}};
+ const tabs=[{shell:'jsh',presentation:'chat',title:'Build 中文',pinned:true,marked:true,geometry:{rows:24,cols:80}},
+   {shell:'plain',presentation:'terminal',title:'Logs',pinned:false,marked:false,geometry:{rows:30,cols:90}}];
+ const layout={tabs,active:1,split:true,panes:[1,0]};
+ assert.equal(saveLocalShellLayout(layout,environment),true);
+ assert.deepEqual(readLocalShellLayout(environment),layout);
+ for(const patch of [{title:'x'.repeat(81)},{title:'hidden\u202ename'},{pinned:1},{marked:'yes'}]){
+   assert.equal(saveLocalShellLayout({...layout,tabs:[{...tabs[0],...patch},tabs[1]]},environment),false);
+   assert.deepEqual(readLocalShellLayout(environment),layout);
+ }
+});
+
+test('nested eight-pane geometry persists independently from reordered tab and active indices',async()=>{
+ const {splitPaneTree}=await import('../web/pane-geometry.js');
+ let tree={epoch:1};for(let index=2;index<=8;index++)tree=splitPaneTree(tree,index-1,index,index%2?'rows':'columns');
+ const entries=new Map(),environment={localStorage:{getItem:key=>entries.get(key),setItem:(key,value)=>entries.set(key,value)}};
+ const tabs=Array.from({length:8},()=>({...plainLocalTab,geometry:{rows:24,cols:80}}));
+ const layout={tabs,active:7,split:false,panes:[],tree};
+ assert.equal(saveLocalShellLayout(layout,environment),true);
+ assert.deepEqual(readLocalShellLayout(environment),layout);
+ assert.equal(saveLocalShellLayout({...layout,tree:{...tree,share:999}},environment),false);
+ assert.deepEqual(readLocalShellLayout(environment),layout);
+});
+
+test('saved cwd metadata remains bounded and preserves older layouts',()=>{
+ const entries=new Map(),environment={localStorage:{getItem:key=>entries.get(key),setItem:(key,value)=>entries.set(key,value)}};
+ const geometry={rows:24,cols:80};
+ const cwd='/'+('directory'.repeat(20)+'/').repeat(20);
+ const layout={tabs:Array.from({length:8},(_,index)=>({...plainLocalTab,geometry,cwd:cwd+index})),active:7,split:false,panes:[]};
+ assert.equal(saveLocalShellLayout(layout,environment),true);
+ assert.ok(entries.get('aether.local-shell-layout.v5').length>8192);
+ assert.deepEqual(readLocalShellLayout(environment),layout);
+ for(const cwd of ['relative','/bad\0path','/bad\ud800','/'+ '中'.repeat(1500)]){
+  assert.equal(saveLocalShellLayout({...layout,tabs:[{...plainLocalTab,geometry,cwd}]},environment),false);
+  assert.deepEqual(readLocalShellLayout(environment),layout);
+ }
+});

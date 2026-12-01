@@ -18,6 +18,11 @@ fn run() -> io::Result<()> {
             io::stdout().lock(),
         );
     }
+    if action.as_deref() == Some(std::ffi::OsStr::new("files-ephemeral")) {
+        if let Some(directory) = args.next().filter(|_| args.len() == 0) {
+            return terminal_transport::ssh::serve_ephemeral_files(&PathBuf::from(directory));
+        }
+    }
     let socket = args
         .next()
         .map(PathBuf::from)

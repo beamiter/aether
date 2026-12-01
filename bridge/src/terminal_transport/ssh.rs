@@ -1,10 +1,9 @@
 //! One authenticated OpenSSH relay, with an absolute deadline per RPC.
 use super::{
-    invalid, read_record, reply_forward::read_validated_reply, valid_identity, write_record,
-    Command, Reply, Request, HOST_CHANGED, IDENTIFY_CAPABILITIES_REQUEST, MAX_REPLY, MAX_REQUEST,
-    VERSION,
+    read_record, reply_forward::read_validated_reply, valid_identity, write_record, Command, Reply,
+    Request, HOST_CHANGED, IDENTIFY_CAPABILITIES_REQUEST, MAX_REPLY, MAX_REQUEST, VERSION,
 };
-use crate::SSH_DENSE_FRAME_VERSION;
+use crate::{semantic::Attachment, SSH_DENSE_FRAME_VERSION};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::{
@@ -14,6 +13,10 @@ use std::{
     process::{Child, Command as ProcessCommand, Stdio},
     time::{Duration, Instant},
 };
+
+mod docker;
+mod local;
+pub use docker::serve_ephemeral_files;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -114,14 +117,18 @@ impl Endpoint {
             .stderr(Stdio::null())
             .spawn()?;
         Ok(Relay {
-            child,
+            child: Some(child),
             channel: BufReader::new(DeadlineStream {
                 channel,
                 deadline: Instant::now(),
+                label: "SSH terminal",
             }),
             next_request: 1,
             host: None,
             packed_snapshots: false,
+            clipboard_supported: false,
+            docker_container: None,
+            local_files: None,
         })
     }
 }
@@ -139,6 +146,7 @@ fn quote_absolute_path(path: &Path) -> Result<String, String> {
 struct DeadlineStream {
     channel: UnixStream,
     deadline: Instant,
+    label: &'static str,
 }
 
 impl DeadlineStream {
@@ -147,7 +155,10 @@ impl DeadlineStream {
             .checked_duration_since(Instant::now())
             .filter(|time| !time.is_zero())
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::TimedOut, "SSH terminal request timed out")
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{} request timed out", self.label),
+                )
             })
     }
 }
@@ -171,11 +182,14 @@ impl Write for DeadlineStream {
 }
 
 pub struct Relay {
-    child: Child,
+    child: Option<Child>,
     channel: BufReader<DeadlineStream>,
     next_request: u32,
     host: Option<String>,
     packed_snapshots: bool,
+    clipboard_supported: bool,
+    docker_container: Option<String>,
+    local_files: Option<local::LocalLease>,
 }
 
 impl Relay {
@@ -186,6 +200,7 @@ impl Relay {
         let reply: Value = self
             .exchange_with_id(
                 IDENTIFY_CAPABILITIES_REQUEST,
+                VERSION,
                 Command::Identify,
                 MAX_REQUEST,
                 MAX_REPLY,
@@ -201,6 +216,12 @@ impl Relay {
             return Err(HOST_CHANGED.into());
         }
         self.host = Some(identity.to_owned());
+        self.clipboard_supported = reply.get("osc52_clipboard_version").and_then(Value::as_u64)
+            == Some(u64::from(super::clipboard::VERSION))
+            && reply
+                .get("osc52_clipboard_relay_version")
+                .and_then(Value::as_u64)
+                == Some(u64::from(super::clipboard::VERSION));
         let version = Some(u64::from(SSH_DENSE_FRAME_VERSION));
         self.packed_snapshots = reply.get("packed_snapshot_version").and_then(Value::as_u64)
             == version
@@ -209,6 +230,27 @@ impl Relay {
                 .and_then(Value::as_u64)
                 == version;
         Ok(identity.to_owned())
+    }
+
+    pub fn supports_clipboard(&self) -> bool {
+        self.clipboard_supported
+    }
+
+    pub fn call_clipboard(
+        &mut self,
+        owner: Attachment,
+        command: super::clipboard::Command,
+    ) -> io::Result<Result<super::clipboard::Reply, String>> {
+        if !self.clipboard_supported || self.host.is_none() {
+            return Ok(Err(
+                "Update the SSH terminal owner and helper to use clipboard effects.".into(),
+            ));
+        }
+        self.exchange(
+            Command::Clipboard { owner, command },
+            MAX_REQUEST,
+            super::clipboard::REPLY_LIMIT,
+        )
     }
 
     pub fn supports_packed_snapshots(&self) -> bool {
@@ -238,6 +280,18 @@ impl Relay {
         self.exchange_with(command, request_limit, response_limit, read_record)
     }
 
+    // Files negotiates extensions independently of the terminal protocol.
+    // A legacy helper can reject the request version in a base-version reply.
+    pub(crate) fn exchange_files<C: Serialize, T: DeserializeOwned>(
+        &mut self,
+        version: u8,
+        command: C,
+        limit: usize,
+    ) -> io::Result<Result<T, String>> {
+        let request = self.allocate_request()?;
+        self.exchange_with_id(request, version, command, limit, limit, read_record)
+    }
+
     fn exchange_with<C: Serialize, T>(
         &mut self,
         command: C,
@@ -245,16 +299,32 @@ impl Relay {
         response_limit: usize,
         read_reply: impl FnOnce(&mut BufReader<DeadlineStream>, usize) -> io::Result<Option<Reply<T>>>,
     ) -> io::Result<Result<T, String>> {
+        let request = self.allocate_request()?;
+        self.exchange_with_id(
+            request,
+            VERSION,
+            command,
+            request_limit,
+            response_limit,
+            read_reply,
+        )
+    }
+
+    fn allocate_request(&mut self) -> io::Result<u32> {
         let request = self.next_request;
-        self.next_request = request
-            .checked_add(1)
-            .ok_or_else(|| invalid("SSH terminal request IDs exhausted"))?;
-        self.exchange_with_id(request, command, request_limit, response_limit, read_reply)
+        self.next_request = request.checked_add(1).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} request IDs exhausted", self.channel.get_ref().label),
+            )
+        })?;
+        Ok(request)
     }
 
     fn exchange_with_id<C: Serialize, T>(
         &mut self,
         request: u32,
+        version: u8,
         command: C,
         request_limit: usize,
         response_limit: usize,
@@ -264,7 +334,7 @@ impl Relay {
         write_record(
             self.channel.get_mut(),
             &Request {
-                protocol: VERSION,
+                protocol: version,
                 request,
                 host: self.host.clone(),
                 command,
@@ -272,10 +342,19 @@ impl Relay {
             request_limit,
         )?;
         let reply = read_reply(&mut self.channel, response_limit)?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "SSH terminal relay closed")
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("{} relay closed", self.channel.get_ref().label),
+            )
         })?;
         if reply.protocol != VERSION || reply.request != request {
-            return Err(invalid("SSH terminal reply does not match the request"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} reply does not match the request",
+                    self.channel.get_ref().label
+                ),
+            ));
         }
         Ok(reply.result)
     }
@@ -288,8 +367,14 @@ impl Drop for Relay {
             .get_ref()
             .channel
             .shutdown(std::net::Shutdown::Both);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut child) = self.child.take() {
+            if let Some(lease) = self.local_files.take() {
+                local::retire(child, lease);
+            } else {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 }
 
@@ -324,6 +409,7 @@ mod tests {
         let mut stream = DeadlineStream {
             channel,
             deadline: Instant::now(),
+            label: "SSH terminal",
         };
         assert_eq!(
             stream.read(&mut [0; 1]).unwrap_err().kind(),

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installTerminalShell} from '../web/terminal-shell.js';
 
-function palette(actions) {
+function palette(actions, scopes = {}) {
   let composing = false;
   const doc = {activeElement: null};
   function element(tag) {
@@ -36,13 +36,15 @@ function palette(actions) {
       return nodes.get(id);
     },
   });
-  installTerminalShell(doc, {actions, isComposing: () => composing, keyboardScope: () => true});
+  const shell = installTerminalShell(doc, {actions, isComposing: () => composing,
+    keyboardScope: () => true, ...scopes});
   const dialog = doc.querySelector('#command-palette');
   const query = doc.querySelector('#command-palette-query');
   const results = doc.querySelector('#command-palette-results');
   doc.querySelector('#command-palette-open').click();
   return {
-    dialog, query, setComposing(value) { composing = value; },
+    dialog, query, shell, setComposing(value) { composing = value; },
+    press(key, flags = {}) { return doc.send('keydown', {key, target: query, ...flags}); },
     search(value) { query.value = value; query.send('input'); },
     get buttons() { return results.querySelectorAll(); },
     enter(target = query) { return dialog.send('keydown', {key: 'Enter', target}); },
@@ -72,6 +74,35 @@ test('palette explains unavailable actions without triggering them', () => {
   ui.search('workflow');
   ui.enter();
   assert.deepEqual(calls, ['workflow']);
+  assert.equal(ui.dialog.open, false);
+});
+
+test('overrides rebind and unbind actions, update help and respect IME ownership', () => {
+  let called = 0;
+  const ui = palette([{id: 'session:new', label: 'New shell', run: () => { called++; },
+    shortcuts: [['ctrl+shift+t', 'Ctrl+Shift+T']]}]);
+  assert.equal(ui.press('p', {ctrlKey: true, shiftKey: true}).defaultPrevented, true);
+  assert.equal(ui.dialog.open, false);
+  assert.equal(ui.press('T', {ctrlKey: true, shiftKey: true}).defaultPrevented, true);
+  assert.equal(called, 1);
+
+  assert.deepEqual(ui.shell.setShortcuts([
+    {key: 'ctrl+shift+t', display: 'Ctrl+Shift+T', action: null},
+    {key: 'alt+left', display: 'Alt+Left', action: 'session:new'},
+    {key: 'f8', display: 'F8', action: 'ui:command_palette'},
+    {key: 'ctrl+v', display: 'Ctrl+V', action: 'session:new'},
+    {key: 'f9', display: 'F9', action: 'removed:action'},
+  ]), ['Ctrl+V belongs to the terminal clipboard.', 'F9 has an unknown action. Use an action listed below.']);
+  assert.equal(ui.press('T', {ctrlKey: true, shiftKey: true}).defaultPrevented, undefined);
+  assert.equal(ui.press('ArrowLeft', {altKey: true, isComposing: true}).defaultPrevented, undefined);
+  assert.equal(ui.press('ArrowLeft', {altKey: true, repeat: true}).defaultPrevented, true);
+  assert.equal(called, 1);
+  assert.equal(ui.press('ArrowLeft', {altKey: true}).defaultPrevented, true);
+  assert.equal(called, 2);
+  ui.press('F8');
+  assert.equal(ui.dialog.open, true);
+  assert.equal(ui.buttons[0].children.at(-1).textContent, 'Alt+Left');
+  ui.press('F8');
   assert.equal(ui.dialog.open, false);
 });
 

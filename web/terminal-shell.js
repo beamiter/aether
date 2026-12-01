@@ -1,12 +1,45 @@
+import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
+
 export function installTerminalShell(document, {actions, isComposing, keyboardScope, paletteScope = keyboardScope}) {
   const dialog = document.querySelector('#command-palette');
   const query = document.querySelector('#command-palette-query');
   const list = document.querySelector('#command-palette-results');
   const empty = document.querySelector('#command-palette-empty');
+  const paletteButton = document.querySelector('#command-palette-open');
+  const paletteAction = {id: 'ui:command_palette', label: 'Command palette',
+    shortcuts: [['ctrl+shift+p', 'Ctrl+Shift+P']], run: toggle};
+  const bindable = [...actions, paletteAction];
   let paletteEnter = false, rows = [];
-  const bindings = new Map();
-  for (const action of actions) {
-    for (const key of action.keys ?? []) bindings.set(key, action);
+  let {bindings} = shortcutBindings(bindable);
+
+  function keysFor(action) {
+    return [...bindings.values()].filter(binding => binding.action === action).map(binding => binding.display);
+  }
+
+  function updateHint(action, label, target) {
+    const keys = keysFor(action);
+    if (label) {
+      label.textContent = keys.join(' / ');
+      label.hidden = keys.length === 0;
+    }
+    if (target) {
+      // A '+' key cannot appear in aria-keyshortcuts as a literal separator.
+      const accessible = keys.filter(key => !key.endsWith('++') && key !== '+')
+        .map(key => key.replace(/Ctrl\+/g, 'Control+').replace(/Super\+/g, 'Meta+'));
+      if (accessible.length) target.setAttribute('aria-keyshortcuts', accessible.join(' '));
+      else target.removeAttribute('aria-keyshortcuts');
+    }
+  }
+
+  function setShortcuts(overrides) {
+    const next = shortcutBindings(bindable, overrides);
+    bindings = next.bindings;
+    for (const action of actions) {
+      for (const target of action.shortcutTargets ?? []) updateHint(action, null, target);
+    }
+    updateHint(paletteAction, paletteButton.querySelector?.('kbd'), paletteButton);
+    rows.forEach(({action, hint}) => updateHint(action, hint));
+    return next.diagnostics;
   }
 
   function run(action) {
@@ -33,7 +66,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   function render() {
     const words = query.value.toLowerCase().trim().split(/\s+/);
     const matches = actions.filter(action => {
-      const label = [action.label, action.hint].join(' ').toLowerCase();
+      const label = [action.label, ...keysFor(action)].join(' ').toLowerCase();
       return words.every(word => label.includes(word));
     });
     rows = matches.map(action => {
@@ -45,16 +78,14 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       button.append(label);
       const reason = document.createElement('small');
       label.append(reason);
-      if (action.hint) {
-        const hint = document.createElement('kbd');
-        hint.textContent = action.hint;
-        button.append(hint);
-      }
+      const hint = document.createElement('kbd');
+      updateHint(action, hint);
+      button.append(hint);
       button.addEventListener('click', () => {
         if (button.getAttribute('aria-disabled') !== 'true') run(action);
       });
       item.append(button);
-      const row = {item, action, button, reason};
+      const row = {item, action, button, reason, hint};
       updateAvailability(row);
       return row;
     });
@@ -74,7 +105,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     query.focus();
   }
 
-  document.querySelector('#command-palette-open').addEventListener('click', toggle);
+  paletteButton.addEventListener('click', toggle);
   query.addEventListener('input', render);
   query.addEventListener('focus', () => list.setAttribute('data-query-focus', ''));
   query.addEventListener('blur', () => list.removeAttribute('data-query-focus'));
@@ -104,23 +135,30 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       event.preventDefault();
       return;
     }
-    if (event.defaultPrevented || !event.ctrlKey || event.altKey || event.metaKey ||
-        event.getModifierState?.('AltGraph') || event.isComposing || event.keyCode === 229 || isComposing()) return;
-    const name = event.code === 'Tab' || event.key === 'ISOLeftTab' ? 'tab' : event.key.toLowerCase();
-    const key = `${event.shiftKey ? 'Shift+' : ''}${name}`;
-    if (key === 'Shift+p' && (dialog.open || paletteScope(event.target))) {
-      event.preventDefault();
-      if (!event.repeat) toggle();
-    } else if (!dialog.open && keyboardScope(event.target)) {
-      const action = bindings.get(key);
-      if (!action) return;
-      // Host shortcuts never become input to the attached PTY.
-      event.preventDefault();
-      if (!event.repeat) run(action);
+    if (event.defaultPrevented || event.getModifierState?.('AltGraph') || event.isComposing ||
+        event.keyCode === 229 || event.key === 'Dead' || event.key === 'Process' || isComposing()) return;
+    const action = bindings.get(keyboardChord(event))?.action;
+    if (!action) return;
+    // Unmodified editing stays with form controls and the palette query. The
+    // hidden terminal textarea is the PTY's keyboard surface.
+    if (!event.ctrlKey && !event.altKey && !event.metaKey && /^.{1}$/u.test(event.key) &&
+        event.target?.id !== 'ime-input' && event.target?.closest?.('input, textarea, [contenteditable]')) return;
+    const allowed = action === paletteAction
+      ? dialog.open || paletteScope(event.target)
+      : !dialog.open && keyboardScope(event.target);
+    if (!allowed) return;
+    // Host shortcuts never become input to the attached PTY.
+    event.preventDefault();
+    if (!event.repeat) {
+      if (action === paletteAction) toggle();
+      else run(action);
     }
   }, true);
   document.addEventListener('keyup', event => {
     if (event.key === 'Enter') paletteEnter = false;
   }, true);
-  return {refreshAvailability, isOpen: () => dialog.open};
+  setShortcuts([]);
+  return {refreshAvailability, isOpen: () => dialog.open, setShortcuts,
+    shortcuts: () => bindable.filter(action => action.id)
+      .map(action => ({id: action.id, label: action.label, keys: keysFor(action)}))};
 }

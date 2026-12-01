@@ -10,6 +10,10 @@ use tauri_terminal_frame_bridge::{
 
 use jterm_remote_client as jwm_remote_session;
 mod agent_workspace;
+mod appearance;
+mod cli;
+mod command_correction;
+mod command_history;
 #[cfg(target_os = "linux")]
 mod companion;
 #[cfg(target_os = "linux")]
@@ -20,9 +24,13 @@ mod local_workflows;
 mod native_keyboard;
 mod notebook_panel;
 mod output_review;
+mod pane_git;
 mod remote_desktop;
+mod shortcut_settings;
 mod ssh_files;
 mod ssh_terminal;
+mod terminal_clipboard;
+mod terminal_notifications;
 mod vim9_workbench;
 
 const TERMINAL_VERSION: &str = concat!("Aether(", env!("CARGO_PKG_VERSION"), ")");
@@ -48,6 +56,7 @@ async fn acknowledge(
 async fn open_shell<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     integrated: Option<bool>,
+    working_directory: Option<String>,
     pane_history_id: Option<String>,
     frame_version: Option<u8>,
     window_pixels: Option<ViewportPixels>,
@@ -56,6 +65,7 @@ async fn open_shell<R: tauri::Runtime>(
     require_terminal_window(&window)?;
     let format = LiveFrameFormat::negotiate(frame_version)?;
     let integrated = integrated.unwrap_or(false);
+    let directory = local_sessions::requested_directory(working_directory)?;
     let history = HistoryRequest::new(
         integrated,
         pane_history_id,
@@ -63,8 +73,16 @@ async fn open_shell<R: tauri::Runtime>(
     )?;
     let shared = bridge.inner().clone();
     let weak = Arc::downgrade(&shared);
-    run_bridge(shared, move |bridge| {
-        bridge.open(integrated, format, history, window_pixels, weak)
+    run_bridge(shared, move |bridge| match directory {
+        Some(directory) => bridge.open_in_directory(
+            integrated,
+            format,
+            history,
+            window_pixels,
+            Some(directory),
+            weak,
+        ),
+        None => bridge.open(integrated, format, history, window_pixels, weak),
     })
     .await
 }
@@ -97,6 +115,40 @@ async fn list_local_shells<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn validate_local_shell_directories<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    directories: Vec<Option<String>>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    if directories.is_empty() || directories.len() > 8 {
+        return Err("Choose a bounded saved shell layout.".into());
+    }
+    let directories = directories
+        .into_iter()
+        .map(local_sessions::requested_directory)
+        .collect::<Result<Vec<_>, _>>()?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.validate_saved_directories(directories)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_shell_working_directories<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Option<Attachment>,
+    tabs: Vec<SessionSelector>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<Vec<local_sessions::WorkingDirectory>, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.working_directories(owner.as_ref(), tabs)
+    })
+    .await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri binds the top-level IPC fields to separate arguments.
 async fn activate_local_tab<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -104,6 +156,8 @@ async fn activate_local_tab<R: tauri::Runtime>(
     target_epoch: Option<u32>,
     preserve_input: bool,
     integrated: Option<bool>,
+    working_directory: Option<String>,
+    folder_launch_token: Option<String>,
     pane_history_id: Option<String>,
     frame_version: Option<u8>,
     window_pixels: Option<ViewportPixels>,
@@ -111,6 +165,45 @@ async fn activate_local_tab<R: tauri::Runtime>(
     require_terminal_window(&window)?;
     let format = LiveFrameFormat::negotiate(frame_version)?;
     let integrated = integrated.unwrap_or(false);
+    if folder_launch_token.is_some() && (working_directory.is_some() || target_epoch.is_some()) {
+        return Ok(Err(
+            "Choose a Files folder token only for a new shell without another directory.".into(),
+        ));
+    }
+    let directory = match local_sessions::requested_directory(working_directory) {
+        Ok(directory) => directory,
+        Err(error) => return Ok(Err(error)),
+    };
+    let folder_grant = if let Some(token) = folder_launch_token {
+        let token = match uuid::Uuid::parse_str(&token) {
+            Ok(token) => token,
+            Err(_) => return Ok(Err("Invalid Files folder token.".into())),
+        };
+        let files = window
+            .try_state::<Arc<Mutex<ssh_files::Files>>>()
+            .ok_or("Local Files are unavailable.")?
+            .inner()
+            .clone();
+        let source = owner.clone();
+        match run_bridge(files, move |files| {
+            files.bind_terminal_directory(token, source.as_ref())
+        })
+        .await
+        {
+            Ok(directory) => Some(directory),
+            Err(error) => return Ok(Err(error)),
+        }
+    } else {
+        None
+    };
+    let initial_directory_grant = folder_grant.is_some();
+    let directory = folder_grant
+        .as_ref()
+        .map(|file| {
+            use std::os::fd::AsRawFd;
+            std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        })
+        .or(directory);
     let history = HistoryRequest::new(
         integrated,
         pane_history_id,
@@ -123,10 +216,13 @@ async fn activate_local_tab<R: tauri::Runtime>(
         .clone();
     let weak = Arc::downgrade(&shared);
     run_bridge(shared, move |bridge| {
+        let _directory_lease = folder_grant;
         Ok(bridge.activate_tab(
             owner.as_ref(),
             target_epoch,
             TabActivation {
+                directory,
+                initial_directory_grant,
                 preserve_input,
                 integrated,
                 format,
@@ -177,6 +273,22 @@ async fn detach_shell(
     let shared = bridge.inner().clone();
     let weak = Arc::downgrade(&shared);
     run_bridge(shared, move |bridge| bridge.detach(&owner, weak)).await
+}
+
+#[tauri::command]
+async fn park_local_tab_for_ssh<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    preserve_input: bool,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    let shared = bridge.inner().clone();
+    let weak = Arc::downgrade(&shared);
+    run_bridge(shared, move |sessions| {
+        sessions.park_for_ssh(&owner, preserve_input, weak)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -266,11 +378,14 @@ async fn set_local_observers<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
     stream_id: u32,
-    observers: [Option<local_sessions::ObserverTarget>; 2],
+    observers: Vec<Option<local_sessions::ObserverTarget>>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
     require_terminal_window(&window)?;
     run_bridge(bridge.inner().clone(), move |bridge| {
+        if observers.len() > 7 {
+            return Err("too many split pane observations".into());
+        }
         let observers = observers.into_iter().flatten().collect::<Vec<_>>();
         bridge.set_observers(&owner, stream_id, &observers)
     })
@@ -342,20 +457,7 @@ async fn copy_terminal_text<R: tauri::Runtime>(
                 .map_err(|error| error.to_string())
                 .and_then(|native| {
                     let display = WidgetExt::display(&native);
-                    let clipboard = gtk::Clipboard::default(&display)
-                        .ok_or_else(|| "The system clipboard is unavailable.".to_owned())?;
-                    // GTK's generic setter converts newlines for the Wayland
-                    // plain-text MIME targets. Publish the originally selected
-                    // bytes under each UTF-8 target instead.
-                    let targets = ["UTF8_STRING", "text/plain;charset=utf-8", "text/plain"]
-                        .map(|mime| gtk::TargetEntry::new(mime, gtk::TargetFlags::empty(), 0));
-                    if clipboard.set_with_data(&targets, move |_, data, _| {
-                        data.set(&data.target(), 8, text.as_bytes());
-                    }) {
-                        Ok(())
-                    } else {
-                        Err("The system clipboard refused the selection.".into())
-                    }
+                    terminal_clipboard::set_display_clipboard(&display, text)
                 });
             let _ = sender.try_send(result);
         })
@@ -711,8 +813,15 @@ where
 fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .manage(agent_workspace::Workspace::default())
+        .manage(Arc::new(Mutex::new(
+            command_correction::Corrections::default(),
+        )))
+        .manage(Arc::new(Mutex::new(pane_git::PaneGit::default())))
         .manage(Arc::new(Mutex::new(DemoBridge::default())))
         .manage(Arc::new(Mutex::new(LocalSessions::default())))
+        .manage(Arc::new(Mutex::new(
+            command_history::CommandHistory::default(),
+        )))
         .manage(Arc::new(Mutex::new(native_keyboard::Samples::default())))
         .manage(Arc::new(Mutex::new(
             local_workflows::LocalWorkflows::default(),
@@ -752,6 +861,15 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             if companion::window_event(window, event) {
                 return;
             }
+            if window.label() == "main" {
+                if let tauri::WindowEvent::Focused(active) = event {
+                    if let Some(sessions) = window.try_state::<Arc<Mutex<LocalSessions>>>() {
+                        if let Ok(mut sessions) = sessions.lock() {
+                            sessions.notification_window_focus(*active);
+                        }
+                    }
+                }
+            }
             remote_desktop::window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
@@ -770,13 +888,25 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             open_shell,
             open_second_local_shell,
             list_local_shells,
+            local_shell_working_directories,
+            validate_local_shell_directories,
             activate_local_tab,
             attach_selected_local_shell,
             attach_shell,
             detach_shell,
+            park_local_tab_for_ssh,
             poll_shell,
             subscribe_local_shell,
             observe_local_shell,
+            pane_git::local_pane_directories,
+            terminal_notifications::configure_terminal_notifications,
+            terminal_clipboard::begin_terminal_clipboard_scope,
+            terminal_clipboard::tick_terminal_clipboard,
+            cli::claim_startup_options,
+            command_correction::configure_command_corrections,
+            command_correction::request_command_correction,
+            command_correction::inspect_correction_draft,
+            command_correction::insert_command_correction,
             set_local_observer,
             set_local_observers,
             ack_local_stream,
@@ -802,6 +932,11 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             submit_local_chat,
             local_workflows::local_workflow_library,
             local_workflows::insert_local_workflow,
+            shortcut_settings::read_shortcut_settings,
+            appearance::read_appearance,
+            appearance::set_appearance,
+            command_history::read_command_history,
+            command_history::insert_command_history,
             text_shell,
             paste_shell,
             close_shell,
@@ -818,6 +953,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             notebook_panel::local_notebook,
             output_review::compare_local_output,
             output_review::export_local_output,
+            output_review::export_selected_local_commands,
             vim9_workbench::local_vim9,
             ssh_terminal::ssh_terminal,
             ssh_files::ssh_files,
@@ -826,6 +962,19 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--jterm-files-rpc"))
+        && args.next().is_none()
+    {
+        if let Err(error) = tauri_terminal_frame_bridge::remote_files::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        ) {
+            eprintln!("aether files helper: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     jterm_core::identity::init(jterm_core::identity::AppIdentity {
         app_name: "aether",
         app_id: "local.jterm.frame-lab",
@@ -834,10 +983,28 @@ fn main() {
     if let Some(code) = jterm_core::agent_workspace::run_embedded_if_requested() {
         std::process::exit(code);
     }
+    match cli::prepare() {
+        Ok(Some(code)) => std::process::exit(code),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("aether: {error}\nTry 'aether --help' for usage.");
+            std::process::exit(2);
+        }
+    }
     let builder = application(tauri::Builder::default());
     #[cfg(target_os = "linux")]
     let builder = builder.setup(|app| {
         if let Some(window) = app.get_webview_window("main") {
+            let launch = cli::launch_options();
+            if let Some(title) = &launch.title {
+                window.set_title(title)?;
+            }
+            if launch.fullscreen {
+                window.set_fullscreen(true)?;
+            }
+            if launch.maximized {
+                window.maximize()?;
+            }
             let keyboard = app
                 .state::<Arc<Mutex<native_keyboard::Samples>>>()
                 .inner()

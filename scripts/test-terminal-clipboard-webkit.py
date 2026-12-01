@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""Native OSC52 consent, exact clipboard bytes, focus and owner boundaries."""
+
+import argparse
+import textwrap
+import time
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shlex
+import socket
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+F = runpy.run_path(str(HERE / "test-two-local-webkit.py"))
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def run(args):
+    binary = args.binary.absolute()
+    require(
+        binary.is_file() and not binary.is_symlink() and os.access(binary, os.X_OK),
+        "regular executable required",
+    )
+    require(digest(binary) == args.sha256, "unexpected native executable")
+    before_sources = {
+        name: digest(HERE.parent / name)
+        for name in [
+            "web/app.js",
+            "web/terminal-clipboard.js",
+            "src-tauri/src/terminal_clipboard.rs",
+            "scripts/test-two-local-webkit.py",
+            "scripts/test-terminal-clipboard-webkit.py",
+        ]
+    }
+    output = args.output.absolute()
+    output.mkdir(parents=True, exist_ok=False)
+    last_state = None
+    with (
+        tempfile.TemporaryDirectory(
+            prefix="aether-layout-", ignore_cleanup_errors=True
+        ) as temporary,
+        contextlib.ExitStack() as cleanup,
+    ):
+        owned = Path(temporary)
+        env = {
+            key: os.environ[key]
+            for key in ["PATH", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]
+            if key in os.environ
+        }
+        env.update(
+            GDK_BACKEND=args.backend,
+            LC_ALL="C.UTF-8",
+            LIBGL_ALWAYS_SOFTWARE="1",
+            TAURI_WEBVIEW_AUTOMATION="true",
+        )
+        for key in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+        ]:
+            folder = owned / key
+            folder.mkdir(mode=0o700)
+            env[key] = str(folder)
+
+        def spawn(command, name, environment=env):
+            log = cleanup.enter_context((output / name).open("wb"))
+            process = subprocess.Popen(
+                command,
+                cwd=owned,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            cleanup.callback(F["stop_driver"], process)
+            return process
+
+        if args.backend == "wayland":
+            env.pop("DISPLAY", None)
+            env.pop("XAUTHORITY", None)
+            config = owned / "sway.conf"
+            config.write_text(
+                "xwayland disable\noutput * resolution 1440x1100\nseat seat0 fallback true\n"
+            )
+            compositor = spawn(
+                ["sway", "--unsupported-gpu", "-c", str(config)],
+                "sway.log",
+                dict(
+                    env,
+                    WLR_BACKENDS="headless",
+                    WLR_RENDERER="pixman",
+                    WLR_LIBINPUT_NO_DEVICES="1",
+                ),
+            )
+
+            def display():
+                require(compositor.poll() is None, "private compositor exited")
+                return next(
+                    (
+                        p.name
+                        for p in Path(env["XDG_RUNTIME_DIR"]).glob("wayland-*")
+                        if p.is_socket()
+                    ),
+                    None,
+                )
+
+            env["WAYLAND_DISPLAY"] = F["wait_for"](
+                display, "private Wayland display did not listen"
+            )
+            spawn(["wtype", "-s", "600000", "-k", "F24"], "seat.log")
+        else:
+            require(
+                env.get("DISPLAY") and env.get("XAUTHORITY"),
+                "run with authenticated private Xvfb",
+            )
+        with socket.socket() as slot:
+            slot.bind(("127.0.0.1", 0))
+            port = slot.getsockname()[1]
+        web = spawn(
+            ["WebKitWebDriver", "--host=127.0.0.1", f"--port={port}"], "webdriver.log"
+        )
+        if args.backend == "wayland":
+            env["SWAYSOCK"] = next(
+                Path(env["XDG_RUNTIME_DIR"]).glob("sway-ipc.*.sock")
+            ).as_posix()
+        driver = F["Driver"](port)
+
+        def ready():
+            require(web.poll() is None, "WebKitWebDriver exited")
+            try:
+                return driver.request("GET", "/status", timeout=1).get("ready")
+            except OSError:
+                return False
+
+        F["wait_for"](ready, "WebDriver did not listen")
+        driver.open(binary)
+        cleanup.callback(driver.close)
+
+        def state():
+            nonlocal last_state
+            last_state = driver.execute(F["READ"])
+            return last_state
+
+        def wait(predicate, label):
+            return F["wait_for"](predicate, label, timeout=20)
+
+        def snapshot():
+            driver.click("#copy-visible")
+            return state()["dump"]
+
+        emitter = owned / "emitter.py"
+        emitter.write_text(
+            textwrap.dedent(r"""
+            import base64, json, os, select, sys, termios, time, tty
+            from pathlib import Path
+
+            op, payload, done = sys.argv[1:]
+            if op in ("query", "waitquery"):
+                if op == "waitquery":
+                    while not Path(payload + ".go").exists():
+                        time.sleep(0.01)
+                old = termios.tcgetattr(0)
+                tty.setraw(0)
+                try:
+                    os.write(1, b"\x1b]52;c;?\x1b\\")
+                    response = b""
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        if select.select([0], [], [], 0.1)[0]:
+                            response += os.read(0, 8192)
+                            if response.endswith((b"\x1b\\", b"\x07")):
+                                break
+                    Path(done).write_text(response.hex())
+                finally:
+                    termios.tcsetattr(0, termios.TCSANOW, old)
+            else:
+                if op == "wait":
+                    while not Path(payload + ".go").exists():
+                        time.sleep(0.01)
+                os.write(1, b"\x1b]52;c;" + base64.b64encode(Path(payload).read_bytes()) + b"\x07")
+                Path(done).write_text("done")
+            os.write(1, ("\r\nOSC_RESULT_" + Path(done).name + "\r\n").encode())
+        """).lstrip()
+        )
+        counter = 0
+        identities = []
+
+        def clipboard():
+            command = (
+                ["xclip", "-selection", "clipboard", "-out"]
+                if args.backend == "x11"
+                else ["wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8"]
+            )
+            try:
+                return subprocess.check_output(
+                    command, env=env, timeout=4, stderr=subprocess.DEVNULL
+                )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                return None
+
+        def set_clipboard(data):
+            command = (
+                ["xclip", "-selection", "clipboard", "-quiet"]
+                if args.backend == "x11"
+                else ["wl-copy", "--foreground", "--type", "text/plain;charset=utf-8"]
+            )
+            process = subprocess.Popen(
+                command,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            cleanup.callback(F["stop_driver"], process)
+            process.stdin.write(data)
+            process.stdin.close()
+            wait(lambda: clipboard() == data, "test clipboard owner unavailable")
+
+        def focus_once(title):
+            if args.backend == "x11":
+                xid = subprocess.check_output(
+                    ["xdotool", "search", "--name", "^" + title + "$"],
+                    env=env,
+                    text=True,
+                ).splitlines()[-1]
+                subprocess.run(
+                    ["xdotool", "windowfocus", "--sync", xid], env=env, check=True
+                )
+            else:
+                subprocess.run(
+                    ["swaymsg", f'[title="^{title}$"] focus'],
+                    env=env,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+
+        def focus(title):
+            def ready():
+                try:
+                    focus_once(title)
+                    return True
+                except (
+                    subprocess.CalledProcessError,
+                    IndexError,
+                    subprocess.TimeoutExpired,
+                ):
+                    return False
+
+            wait(ready, "native focus window unavailable: " + title)
+            if args.backend == "wayland":
+                subprocess.run(
+                    ["wtype", "-M", "shift", "-m", "shift"], env=env, check=True
+                )
+
+        def command(text):
+            driver.type("#input", text)
+            driver.click("#send")
+            wait(
+                lambda: state()["writable"] and not state()["draft"],
+                "terminal input did not settle",
+            )
+
+        def identity(label):
+            path = owned / (label + ".pid")
+            command("printf '%s' \"$$\" > " + shlex.quote(str(path)))
+            wait(
+                lambda: path.is_file() and path.read_text().strip(),
+                "shell pid not reported",
+            )
+            pid, birth = F["shell_identity"](path)
+            identities.append(
+                {"epoch": state()["current_tab"], "pid": pid, "birth": birth}
+            )
+            return identities[-1]
+
+        def emit(data, operation="set"):
+            nonlocal counter
+            if args.backend == "wayland":
+                focus("Aether")
+            counter += 1
+            payload = owned / f"payload-{counter}"
+            done = owned / f"done-{counter}"
+            payload.write_bytes(data)
+            command(
+                "/usr/bin/python3 "
+                + shlex.quote(str(emitter))
+                + " "
+                + operation
+                + " "
+                + shlex.quote(str(payload))
+                + " "
+                + shlex.quote(str(done))
+            )
+            if operation not in ("wait", "waitquery"):
+                wait(done.exists, "OSC52 emitter not finished")
+                wait(
+                    lambda: ("OSC_RESULT_" + done.name) in snapshot(),
+                    "terminal did not parse the OSC52 boundary",
+                )
+            return payload, done
+
+        def permission(value):
+            driver.click("#terminal-clipboard-open")
+            checkbox = driver.execute(
+                "return document.querySelector('#terminal-clipboard-enabled').checked;"
+            )
+            if checkbox != value:
+                driver.click("#terminal-clipboard-enabled")
+            driver.click('#terminal-clipboard-form button[type="submit"]')
+            wait(
+                lambda: (
+                    ("enabled" if value else "disabled")
+                    in driver.execute(
+                        "return document.querySelector('#terminal-clipboard-status').textContent;"
+                    )
+                ),
+                "clipboard permission not applied",
+            )
+            driver.click("#terminal-clipboard-close")
+            time.sleep(0.35)
+
+        def permissions(write, read):
+            driver.click("#terminal-clipboard-open")
+            for selector, value in [("#terminal-clipboard-enabled", write), ("#terminal-clipboard-read", read)]:
+                if driver.execute("return document.querySelector(arguments[0]).checked;", [selector]) != value:
+                    driver.click(selector)
+            driver.click('#terminal-clipboard-form button[type="submit"]')
+            expected = "Terminal clipboard writes " + ("enabled" if write else "disabled") + ". Reads " + ("enabled" if read else "disabled") + "."
+            wait(lambda: driver.execute("return document.querySelector('#terminal-clipboard-status').textContent;") == expected,
+                 "independent clipboard permissions did not apply")
+            driver.click("#terminal-clipboard-close")
+            time.sleep(0.4)
+
+        provider_count = 0
+
+        def delayed_provider_query(parked=None):
+            nonlocal provider_count
+            provider_count += 1
+            permissions(False, True)
+            provider_binary = owned / "delayed-clipboard-provider"
+            if not provider_binary.exists():
+                provider_source = owned / "delayed-clipboard-provider.c"
+                provider_source.write_text(r"""
+#include <gtk/gtk.h>
+static const char *started, *release_path;
+static gchar *payload;
+static gsize payload_length;
+static void provide(GtkClipboard *clipboard, GtkSelectionData *selection, guint info, gpointer data) {
+    g_file_set_contents(started, "started", -1, NULL);
+    while (!g_file_test(release_path, G_FILE_TEST_EXISTS)) g_usleep(10000);
+    gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8, (const guchar *)payload, payload_length);
+}
+int main(int argc, char **argv) {
+    gtk_init(&argc, &argv);
+    if (argc != 5) return 2;
+    started = argv[1]; release_path = argv[2];
+    if (!g_file_get_contents(argv[4], &payload, &payload_length, NULL)) return 3;
+    GtkTargetEntry target = {"UTF8_STRING", 0, 0};
+    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    if (!gtk_clipboard_set_with_data(clipboard, &target, 1, provide, NULL, NULL)) return 4;
+    g_file_set_contents(argv[3], "ready", -1, NULL);
+    gtk_main(); return 0;
+}
+""")
+                flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "gtk+-3.0"], text=True))
+                subprocess.run(["cc", str(provider_source), "-o", str(provider_binary), *flags], check=True)
+            started = owned / f"provider-started-{provider_count}"
+            release = owned / f"provider-release-{provider_count}"
+            ready = owned / f"provider-ready-{provider_count}"
+            data = owned / f"provider-data-{provider_count}"
+            data.write_bytes(b"DEFERRED_CLIPBOARD_SECRET")
+            spawn([str(provider_binary), str(started), str(release), str(ready), str(data)], f"delayed-provider-{provider_count}.log")
+            wait(ready.exists, "controlled native clipboard provider did not claim selection")
+            focus("Aether")
+            time.sleep(1.1)
+            payload, done = emit(b"", operation="waitquery")
+            require(not started.exists(), "clipboard was read before terminal query")
+            Path(str(payload) + ".go").touch()
+            wait(started.exists, "native clipboard query did not reach controlled provider")
+            require(not done.exists(), "clipboard query completed before deferred provider reply")
+            if parked:
+                F["click_tab"](driver, parked["epoch"])
+                wait(lambda: state()["current_tab"] == parked["epoch"] and state()["writable"], "deferred read source did not park")
+            else:
+                driver.execute("document.hasFocus=()=>true;")
+                focus("OSC52 Other")
+            release.touch()
+            wait(done.exists, "retired deferred read did not finish")
+            require(bytes.fromhex(done.read_text()) == b"\x1b]52;c;\x1b\\", "deferred clipboard callback disclosed retired content")
+            driver.execute("delete document.hasFocus;")
+            focus("Aether")
+            if parked:
+                F["click_tab"](driver, first["epoch"])
+                wait(lambda: state()["current_tab"] == first["epoch"] and state()["writable"], "deferred read source did not return")
+            time.sleep(0.3)
+            require("DEFERRED_CLIPBOARD_SECRET" not in snapshot(), "retired callback reached the shell after completion")
+
+        try:
+            wait(lambda: F["opened_page"](driver), "native page not loaded")
+            driver.command("POST", "/window/rect", {"width": 1380, "height": 1000})
+            driver.execute("""window.osc52Trace=[];const original=window.__TAURI_INTERNALS__.invoke;
+            window.__TAURI_INTERNALS__.invoke=(command,args,options)=>{
+              const record=command==='tick_terminal_clipboard'?{enabled:args.enabled,refresh:args.refresh,epoch:args.owner?.epoch}:null;
+              if(record){window.osc52Trace.push(record);if(window.osc52Trace.length>24)window.osc52Trace.shift();}
+              return original(command,args,options).then(value=>{if(record)record.result=value;return value;});
+            };""")
+            driver.click("#open")
+            wait(lambda: state()["writable"], "local shell unavailable")
+            focus("Aether")
+            first = identity("first")
+            sentinel = b"HOST_CLIPBOARD_READ_GUARD"
+            set_clipboard(sentinel)
+            emit(b"DENIED_DEFAULT")
+            time.sleep(0.35)
+            require(clipboard() == sentinel, "default OSC52 write reached provider")
+            permission(True)
+            approved = "approved 中文\r\nsecond line".encode()
+            emit(approved)
+            wait(
+                lambda: clipboard() == approved,
+                "approved OSC52 bytes not on native clipboard",
+            )
+            emit("hidden \u202evalue".encode())
+            time.sleep(0.35)
+            require(clipboard() == approved, "spoofing text reached clipboard")
+            emit(b"x" * (100 * 1024 + 1))
+            time.sleep(0.35)
+            require(
+                clipboard() == approved, "oversized clipboard text reached provider"
+            )
+            _, query = emit(b"", operation="query")
+            require(
+                bytes.fromhex(query.read_text()) == b"\x1b]52;c;\x1b\\",
+                "OSC52 GET disclosed clipboard content",
+            )
+            permissions(False, True)
+            read_text = "clipboard read 中文\r\nsecond line".encode()
+            set_clipboard(read_text)
+            _, read_query = emit(b"", operation="query")
+            require(bytes.fromhex(read_query.read_text()) == b"\x1b]52;c;" + __import__('base64').b64encode(read_text) + b"\x1b\\", "opted-in OSC52 read bytes changed")
+            emit(b"WRITE_DENIED_WHILE_READ_ENABLED")
+            time.sleep(0.35)
+            require(clipboard() == read_text, "read consent implicitly authorized writes")
+            maximum_read_bytes = (4 * 1024 * 1024 - 9) // 4 * 3
+            maximum = ("中" * (maximum_read_bytes // 3) + "x" * (maximum_read_bytes % 3)).encode()
+            require(len(maximum) == maximum_read_bytes, "bad limit fixture")
+            set_clipboard(maximum)
+            _, maximum_query = emit(b"", operation="query")
+            require(bytes.fromhex(maximum_query.read_text()) == b"\x1b]52;c;" + __import__('base64').b64encode(maximum) + b"\x1b\\", "maximum UTF8 clipboard response changed")
+            for invalid in [b"x" * (maximum_read_bytes + 1), b"invalid\xffUTF8"]:
+                set_clipboard(invalid)
+                _, refusal = emit(b"", operation="query")
+                require(bytes.fromhex(refusal.read_text()) == b"\x1b]52;c;\x1b\\", "invalid clipboard selection was disclosed")
+            permissions(True, False)
+            set_clipboard(approved)
+            other = spawn(
+                [
+                    "/usr/bin/python3",
+                    "-c",
+                    "import gi;gi.require_version('Gtk','3.0');from gi.repository import Gtk;w=Gtk.Window();w.set_title('OSC52 Other');w.add(Gtk.Label(label='Owned native focus boundary'));w.show_all();Gtk.main()",
+                ],
+                "other-focus.log",
+            )
+            if args.backend == "wayland":
+                env["SWAYSOCK"] = next(
+                    Path(env["XDG_RUNTIME_DIR"]).glob("sway-ipc.*.sock")
+                ).as_posix()
+            permissions(False, True)
+            set_clipboard(read_text)
+            payload, read_blur = emit(b"", operation="waitquery")
+            driver.execute("document.hasFocus=()=>true;")
+            focus("OSC52 Other")
+            Path(str(payload) + ".go").touch()
+            wait(read_blur.exists, "unfocused read did not finish")
+            require(bytes.fromhex(read_blur.read_text()) == b"\x1b]52;c;\x1b\\", "native blur disclosed clipboard")
+            driver.execute("delete document.hasFocus;")
+            focus("Aether")
+            permissions(True, False)
+            set_clipboard(approved)
+            if args.backend == "x11":
+                delayed_provider_query()
+                permissions(True, False)
+                set_clipboard(approved)
+            # The host must enforce native focus even if a web hint is forged.
+            focus("Aether")
+            payload, done = emit(b"DENIED_NATIVE_BLUR", operation="wait")
+            driver.execute("document.hasFocus=()=>true;")
+            wait(lambda: other.poll() is None, "owned focus window exited")
+            focus("OSC52 Other")
+            Path(str(payload) + ".go").touch()
+            wait(done.exists, "unfocused application did not emit")
+            time.sleep(0.5)
+            require(clipboard() == approved, "unfocused native window wrote clipboard")
+            driver.execute("delete document.hasFocus;")
+            focus("Aether")
+            time.sleep(0.35)
+            require(clipboard() == approved, "retired native write replayed on focus")
+            payload, done = emit(b"DENIED_PARKED_OWNER", operation="wait")
+            driver.click("#new-local-tab")
+            wait(
+                lambda: state()["writable"] and len(state()["tabs"]) == 2,
+                "second local writer unavailable",
+            )
+            second = identity("second")
+            Path(str(payload) + ".go").touch()
+            wait(done.exists, "parked application did not emit")
+            time.sleep(0.5)
+            require(clipboard() == approved, "parked owner wrote native clipboard")
+            F["click_tab"](driver, first["epoch"])
+            wait(
+                lambda: (
+                    state()["current_tab"] == first["epoch"] and state()["writable"]
+                ),
+                "source writer not restored",
+            )
+            time.sleep(0.35)
+            require(clipboard() == approved, "parked OSC52 replayed after activation")
+            permissions(False, True)
+            set_clipboard(read_text)
+            payload, parked_read = emit(b"", operation="waitquery")
+            F["click_tab"](driver, second["epoch"])
+            wait(lambda: state()["current_tab"] == second["epoch"] and state()["writable"], "read target did not park")
+            Path(str(payload) + ".go").touch()
+            wait(parked_read.exists, "parked read did not finish")
+            require(bytes.fromhex(parked_read.read_text()) == b"\x1b]52;c;\x1b\\", "parked owner disclosed clipboard")
+            F["click_tab"](driver, first["epoch"])
+            wait(lambda: state()["current_tab"] == first["epoch"] and state()["writable"], "read owner did not return")
+            permissions(True, False)
+            set_clipboard(approved)
+            if args.backend == "x11":
+                delayed_provider_query(second)
+                permissions(True, False)
+                set_clipboard(approved)
+            permission(False)
+            emit(b"DENIED_DISABLED")
+            time.sleep(0.35)
+            require(clipboard() == approved, "disabled OSC52 write reached provider")
+            for item in [first, second]:
+                if state()["current_tab"] != item["epoch"]:
+                    F["click_tab"](driver, item["epoch"])
+                wait(
+                    lambda: (
+                        state()["current_tab"] == item["epoch"] and state()["writable"]
+                    ),
+                    "owned shell unavailable for close",
+                )
+                driver.click("#close")
+                wait(
+                    lambda: F["birth"](item["pid"]) != item["birth"],
+                    "clipboard fixture shell not reaped",
+                )
+            result = {
+                "case_id": "PRODUCT.OSC52.NATIVE.001",
+                "result": "passed",
+                "backend": args.backend,
+                "binary_sha256": args.sha256,
+                "default_and_disabled_writes_denied": True,
+                "approved_exact_utf8_crlf_write": True,
+                "spoofing_and_oversize_denied": True,
+                "default_and_disabled_reads_empty": True,
+                "independent_opt_in_reads_exact_utf8": True,
+                "maximum_4MiB_wire_response": True,
+                "oversize_and_invalid_utf8_reads_denied": True,
+                "native_blur_and_parked_reads_denied": True,
+                "deferred_gtk_focus_and_owner_checked": args.backend == "x11",
+                "native_focus_and_parked_owner_denied": True,
+                "retired_writes_never_replayed": True,
+                "all_owned_children_reaped": True,
+                "identities": identities,
+            }
+        except BaseException:
+            with contextlib.suppress(Exception):
+                value = clipboard()
+                (output / "failure-clipboard.json").write_text(
+                    json.dumps(
+                        {
+                            "clipboard_hex": None if value is None else value.hex(),
+                            "settings": driver.execute(
+                                "return document.querySelector('#terminal-clipboard-status').textContent;"
+                            ),
+                            "document_focused": driver.execute(
+                                "return document.hasFocus();"
+                            ),
+                            "native_focused": driver.execute(
+                                "return window.__TAURI__?.window?.getCurrentWindow()?.isFocused();"
+                            ),
+                            "trace": driver.execute("return window.osc52Trace;"),
+                        },
+                        indent=2,
+                    )
+                    + "\n"
+                )
+            (output / "failure-state.json").write_text(
+                json.dumps(last_state, indent=2) + "\n"
+            )
+            raise
+    require(digest(binary) == args.sha256, "native executable changed")
+    require(
+        all(
+            digest(HERE.parent / name) == value
+            for name, value in before_sources.items()
+        ),
+        "source changed during native test",
+    )
+
+    (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--backend", choices=["x11", "wayland"], default="x11")
+    parser.add_argument("--output", type=Path, required=True)
+    run(parser.parse_args())

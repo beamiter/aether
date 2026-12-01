@@ -7,21 +7,63 @@
     <button id="remote-tab" type="button" aria-controls="remote-panel" aria-pressed="false">Remote Desktop</button>
   </nav>
   <button id="command-palette-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P">Commands <kbd>Ctrl ⇧ P</kbd></button>
+  <button id="terminal-clipboard-open" type="button" aria-haspopup="dialog" aria-controls="terminal-clipboard-settings">Clipboard</button>
+  <button id="notification-settings-open" type="button" aria-haspopup="dialog" aria-controls="notification-settings">Notifications</button>
+  <button id="appearance-open" type="button" aria-haspopup="dialog" aria-controls="appearance">Appearance</button>
+  <button id="shortcut-settings-open" type="button" aria-haspopup="dialog" aria-controls="shortcut-settings">Shortcuts</button>
   <button id="eva-open" type="button" aria-controls="eva-card" aria-expanded="false" hidden>Ask Eva</button>
 </header>
+<dialog id="command-history" aria-labelledby="command-history-title">
+  <h2 id="command-history-title">Command history</h2>
+  <form id="command-history-form">
+    <label>Find command <input id="command-history-query" type="search" maxlength="4096" autocomplete="off" spellcheck="false"></label>
+    <label>Directory <select id="command-history-cwd"><option value="">All directories</option></select></label>
+    <label>Outcome <select id="command-history-outcome"><option value="all">All outcomes</option><option value="success">Succeeded</option><option value="failure">Failed</option></select></label>
+    <button type="submit">Insert first match</button>
+    <button id="command-history-retry" type="button">Reload history</button>
+    <button id="command-history-close" type="button">Close</button>
+  </form>
+  <p id="command-history-status" role="status"></p>
+  <ul id="command-history-results"></ul>
+</dialog>
+<dialog id="appearance" aria-labelledby="appearance-title">
+  <h2 id="appearance-title">Appearance</h2>
+  <form id="appearance-form">
+    <label>Theme <select id="appearance-theme" name="theme"></select></label>
+    <button id="appearance-apply" type="submit">Apply theme</button>
+    <button id="appearance-refresh" type="button">Refresh themes</button>
+    <button id="appearance-close" type="button">Close</button>
+  </form>
+  <p id="appearance-status" role="status"></p>
+</dialog>
 <div id="terminal-panel">
 <main id="terminal-main">
 <div id="terminal-content">
 <div id="terminal-stage">
 <div class="terminal-toolbar" aria-label="Terminal controls">
   <div class="terminal-sessions">
-    <nav id="local-tabs" hidden aria-label="Local shell tabs"><div id="local-tab-list"></div></nav>
+    <nav id="local-tabs" hidden aria-label="Local shell tabs"><div id="local-tab-list"></div>
+      <div id="local-tab-actions" aria-label="Active tab actions">
+        <button id="local-tab-rename-open" type="button">Rename tab</button>
+        <button id="local-tab-duplicate" type="button" title="Open a new shell using the same shell and view preferences">Duplicate tab</button>
+        <button id="local-tab-pin" type="button" aria-pressed="false">Pin tab</button>
+        <button id="local-tab-mark" type="button" aria-pressed="false">Mark tab</button>
+        <button id="local-tab-left" type="button" aria-label="Move tab left">←</button>
+        <button id="local-tab-right" type="button" aria-label="Move tab right">→</button>
+      </div>
+      <form id="local-tab-rename" hidden><label>Tab name <input name="title" maxlength="80" autocomplete="off"></label><button type="submit">Save name</button><button id="local-tab-rename-cancel" type="button">Cancel</button></form>
+    </nav>
+    <nav id="ssh-view-tabs" aria-label="SSH shell tabs" hidden>
+      <button id="return-to-local-view" type="button" hidden>Local shells</button>
+      <div id="ssh-view-tab-list"></div>
+    </nav>
     <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" disabled>+ New shell</button>
-    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab (Ctrl+Shift+T)" disabled hidden>+</button>
+    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab" disabled hidden>+</button>
     <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
     <button id="save-recovered-layout" type="button" hidden disabled>Save current tabs instead</button>
   </div>
   <div class="terminal-actions">
+    <button id="new-ssh-tab" type="button" hidden disabled>New SSH tab</button>
     <button id="new-jsh-tab" type="button" disabled hidden>New jsh tab</button>
     <button id="split-local" type="button" aria-pressed="false" aria-keyshortcuts="Control+Shift+E" disabled>Split</button>
     <button id="maximize-active-pane" type="button" aria-label="Maximize active pane" aria-pressed="false" hidden disabled>Maximize pane</button>
@@ -31,8 +73,11 @@
     <label id="split-stack-control" hidden>Top-right pane height
       <input id="split-stack-balance" type="range" min="10" max="90" step="1" value="50" disabled>
     </label>
+    <button id="split-focused-columns" type="button">Split focused pane ↔</button>
+    <button id="split-focused-rows" type="button">Split focused pane ↕</button>
     <button id="split-three-local" type="button" aria-pressed="false" hidden disabled>Three panes</button>
     <button id="terminal-chat-toggle" type="button" aria-pressed="false" disabled>Chat</button>
+    <button id="command-history-open" type="button" aria-haspopup="dialog" aria-controls="command-history" aria-keyshortcuts="Control+Shift+H" disabled>Command history</button>
     <button id="workflows" type="button" aria-controls="workflow-picker" aria-expanded="false" disabled>Workflows</button>
     <button id="retry-local-tab" type="button" hidden>Retry tab switch</button>
     <button id="show-history" type="button" aria-controls="terminal-history">History</button>
@@ -59,6 +104,7 @@
 </section>
 <div id="terminal-panes">
   <section id="active-pane" aria-label="Active terminal pane">
+    <button id="active-pane-heading" class="pane-heading" type="button" hidden title="Drag this heading to a pane edge or the tab bar">Active shell</button>
     <div id="terminal-chat-transcript"></div>
     <div id="terminal-chat-dock" hidden>
       <span id="terminal-chat-surface"></span>
@@ -92,6 +138,11 @@
     <button id="focus-preview-pane-2" class="focus-preview-pane" type="button">Focus shell</button>
     <div class="viewport"><canvas id="preview-canvas-2" aria-label="Inactive terminal output"></canvas></div>
   </section>
+  <section id="preview-pane-3" hidden aria-label="Inactive terminal pane 3"><button id="focus-preview-pane-3" class="focus-preview-pane" type="button">Focus shell</button><div class="viewport"><canvas id="preview-canvas-3" aria-label="Inactive terminal output"></canvas></div></section>
+  <section id="preview-pane-4" hidden aria-label="Inactive terminal pane 4"><button id="focus-preview-pane-4" class="focus-preview-pane" type="button">Focus shell</button><div class="viewport"><canvas id="preview-canvas-4" aria-label="Inactive terminal output"></canvas></div></section>
+  <section id="preview-pane-5" hidden aria-label="Inactive terminal pane 5"><button id="focus-preview-pane-5" class="focus-preview-pane" type="button">Focus shell</button><div class="viewport"><canvas id="preview-canvas-5" aria-label="Inactive terminal output"></canvas></div></section>
+  <section id="preview-pane-6" hidden aria-label="Inactive terminal pane 6"><button id="focus-preview-pane-6" class="focus-preview-pane" type="button">Focus shell</button><div class="viewport"><canvas id="preview-canvas-6" aria-label="Inactive terminal output"></canvas></div></section>
+  <section id="preview-pane-7" hidden aria-label="Inactive terminal pane 7"><button id="focus-preview-pane-7" class="focus-preview-pane" type="button">Focus shell</button><div class="viewport"><canvas id="preview-canvas-7" aria-label="Inactive terminal output"></canvas></div></section>
   <div id="pane-divider" class="pane-divider" hidden aria-hidden="true"></div>
   <div id="pane-stack-divider" class="pane-divider" data-axis="rows" hidden aria-hidden="true"></div>
 </div>
@@ -169,6 +220,15 @@
       <label>After <select id="command-review-after" disabled></select></label>
       <button id="command-review-compare" type="submit" disabled>Compare captured outputs</button>
     </form>
+    <details id="command-record-export" hidden data-panel>
+      <summary>Export selected command records</summary>
+      <div id="command-record-export-options"></div>
+      <div class="command-block-controls">
+        <button id="command-record-export-markdown" type="button" disabled>Export selected Markdown</button>
+        <button id="command-record-export-json" type="button" disabled>Export selected JSON</button>
+      </div>
+      <p id="command-record-export-status" role="status"></p>
+    </details>
     <section id="command-review" aria-labelledby="command-review-title" hidden>
       <h3 id="command-review-title">Frozen output comparison</h3>
       <p id="command-review-summary"></p>
@@ -193,8 +253,11 @@
   </div>
   <form id="history-find-form" hidden>
     <label>Find in local history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false"></label>
+    <label><input id="history-find-case" type="checkbox" checked> Match case</label>
+    <label><input id="history-find-regex" type="checkbox"> Regular expression</label>
     <button id="history-find" type="submit">Find</button>
     <button id="history-find-older" type="button" disabled>Older match</button>
+    <button id="history-find-newer" type="button" disabled>Newer match</button>
     <button id="history-find-cancel" type="button" disabled>Cancel</button>
   </form>
   <p id="history-find-status" role="status"></p>
@@ -545,35 +608,87 @@
   </details>
 </details>
 <details id="ssh-files" hidden>
-  <summary>SSH Files</summary>
+  <summary>Files</summary>
+  <div class="workspace-controls">
+    <button id="files-terminal-directory" type="button" disabled>Go to terminal directory</button>
+    <label><input id="files-follow-terminal" type="checkbox" disabled> Follow terminal directory</label>
+  </div>
+  <div id="files-project-controls" class="workspace-controls" hidden>
+    <label>Open projects <select id="files-projects"></select></label>
+    <button id="files-add" type="button">Add project</button>
+  </div>
   <form id="files-connect" class="workspace-controls">
-    <label>SSH host <input id="files-host" maxlength="255" autocomplete="off" spellcheck="false" required></label>
-    <label>Project directory <input id="files-root" placeholder="/home/user/project" maxlength="4096" spellcheck="false" required></label>
+    <label>Location <select id="files-location"><option value="ssh">SSH</option><option value="local">Local</option><option value="docker">Docker</option></select></label>
+    <label id="files-host-field"><span id="files-host-label">SSH host</span> <input id="files-host" maxlength="255" autocomplete="off" spellcheck="false" required></label>
+    <label id="files-root-field">Project directory <input id="files-root" placeholder="/home/user/project" maxlength="4096" spellcheck="false" required></label>
     <button id="files-open">Open SSH project</button>
+    <button id="files-add-cancel" type="button" hidden>Cancel</button>
   </form>
   <div id="files-browser" hidden>
     <p id="files-source"></p>
     <div class="workspace-controls">
+      <button id="files-back" type="button">Back</button>
+      <button id="files-forward" type="button">Forward</button>
+      <button id="files-home" type="button">Project root</button>
       <button id="files-parent" type="button">Parent folder</button>
       <button id="files-refresh" type="button">Refresh folder</button>
       <button id="files-next" type="button">Next entries</button>
-      <button id="files-close" type="button">Close SSH project</button>
+      <button id="files-terminal-here" type="button" hidden>Terminal here</button>
+      <button id="files-close" type="button">Close project</button>
     </div>
-    <label>Remote entries <select id="files-entries" size="6"></select></label>
+    <form id="files-go" class="workspace-controls">
+      <label>Folder path <input id="files-path" maxlength="4096" autocomplete="off" spellcheck="false" required></label>
+      <button id="files-go-button" type="submit">Go to path</button>
+    </form>
+    <div class="workspace-controls">
+      <label>Filter names <input id="files-filter" type="search" maxlength="255" autocomplete="off"></label>
+      <label><input id="files-hidden" type="checkbox" checked> Show hidden entries</label>
+    </div>
+    <label>Entries <select id="files-entries" size="8" multiple></select></label>
     <div class="workspace-controls">
       <button id="files-enter" type="button">Open folder</button>
       <button id="files-preview" type="button">Preview text</button>
       <button id="files-download" type="button">Download file</button>
+      <button id="files-download-folder" type="button">Download folder</button>
+      <button id="files-copy-path" type="button">Copy paths</button>
+      <button id="files-copy" type="button">Copy</button>
+      <button id="files-cut" type="button">Cut</button>
+      <button id="files-paste" type="button">Paste</button>
+      <button id="files-rename" type="button">Rename</button>
+      <button id="files-delete" type="button">Delete</button>
     </div>
     <form id="files-new-directory" class="workspace-controls">
-      <label>New folder name <input id="files-name" maxlength="255" required></label>
+      <label>File or folder name <input id="files-name" maxlength="255" autocomplete="off" required></label>
       <button id="files-mkdir">Create folder</button>
+      <button id="files-new-file" type="button">Create file</button>
     </form>
+    <dialog id="files-rename-dialog" aria-labelledby="files-rename-title">
+      <h2 id="files-rename-title">Rename entry</h2>
+      <form id="files-rename-form" class="workspace-controls">
+        <label>New name <input id="files-rename-name" maxlength="255" autocomplete="off" required autofocus></label>
+        <button id="files-rename-confirm" type="submit">Rename entry</button>
+        <button id="files-rename-cancel" type="button">Cancel</button>
+      </form>
+    </dialog>
+    <dialog id="files-delete-dialog" aria-labelledby="files-delete-title">
+      <h2 id="files-delete-title">Delete entries</h2>
+      <p id="files-delete-description"></p>
+      <form id="files-delete-form" class="workspace-controls">
+        <button id="files-delete-confirm" type="submit">Delete selected entries</button>
+        <button id="files-delete-cancel" type="button" autofocus>Cancel</button>
+      </form>
+    </dialog>
     <form id="files-upload-form" class="workspace-controls">
-      <label>Local file (up to 1 MiB) <input id="files-local" type="file" required></label>
+      <label>Local file (up to <span id="files-transfer-limit">1 MiB</span>) <input id="files-local" type="file" required></label>
       <button id="files-upload">Upload as new file</button>
+      <button id="files-upload-folder" type="button">Upload folder</button>
     </form>
-    <section id="files-snapshot" aria-label="SSH file snapshot" hidden>
+    <div id="files-transfer" class="workspace-controls" hidden>
+      <label><span id="files-transfer-message">File transfer</span>
+        <progress id="files-transfer-progress" aria-labelledby="files-transfer-message"></progress></label>
+      <button id="files-transfer-cancel" type="button">Cancel transfer</button>
+    </div>
+    <section id="files-snapshot" aria-label="File snapshot" hidden>
       <p id="files-version"></p><pre id="files-text" tabindex="0"></pre>
     </section>
   </div>
@@ -747,12 +862,57 @@
   <ul id="command-palette-results" aria-label="Matching commands"></ul>
   <p id="command-palette-empty" role="status" hidden>No matching commands</p>
 </dialog>
+<dialog id="shortcut-settings" aria-labelledby="shortcut-settings-title">
+  <h2 id="shortcut-settings-title">Keyboard shortcuts</h2>
+  <p>Aether reloads this file when it changes. <code id="shortcut-settings-path">~/.config/aether/keybindings.toml</code></p>
+  <p>Bind a shortcut with <code>"ctrl+alt+t" = "session:new"</code>. Set the action to <code>"none"</code> to remove a binding.</p>
+  <p id="shortcut-settings-status" role="status"></p>
+  <ul id="shortcut-settings-list" aria-label="Actions and active shortcuts"></ul>
+  <form method="dialog"><button type="submit" autofocus>Close</button></form>
+</dialog>
 <script type="module" src="app.js"></script>
 <script type="module" src="agent-workspace.js"></script>
 <script type="module" src="workspace-chat.js"></script>
 <script type="module" src="workspace-native.js"></script>
 <script type="module" src="notebook-panel.js"></script>
 <script type="module" src="vim9-workbench.js"></script>
-<script type="module" src="ssh-files.js"></script>
 <script type="module" src="remote-workspace.js"></script>
 <script type="module" src="remote-desktop.js"></script></html>
+
+<dialog id="terminal-clipboard-settings" aria-labelledby="terminal-clipboard-title">
+  <h2 id="terminal-clipboard-title">Terminal clipboard</h2>
+  <form id="terminal-clipboard-form">
+    <label><input id="terminal-clipboard-enabled" type="checkbox"> Allow focused terminal apps to write the clipboard using OSC 52</label>
+    <label><input id="terminal-clipboard-read" type="checkbox"> Allow focused terminal apps to read the system clipboard using OSC 52</label>
+    <p>Read and write permissions apply separately while this window and its local terminal are active. UTF-8 read responses are limited to 4 MiB.</p>
+    <button type="submit">Apply</button>
+    <button id="terminal-clipboard-close" type="button">Close</button>
+  </form>
+  <p id="terminal-clipboard-status" role="status"></p>
+</dialog>
+<dialog id="notification-settings" aria-labelledby="notification-settings-title">
+  <h2 id="notification-settings-title">Command notifications</h2>
+  <form id="notification-settings-form">
+    <label><input id="notification-settings-enabled" type="checkbox" checked> Notify when a long command finishes in an inactive pane or unfocused window</label>
+    <label>Minimum duration in seconds <input id="notification-settings-threshold" type="number" min="1" max="86400" step="1" value="10" required></label>
+    <p id="notification-settings-status" role="status"></p>
+    <button id="notification-settings-save" type="submit">Save</button>
+    <button id="notification-settings-close" type="button">Close</button>
+  </form>
+</dialog>
+
+<dialog id="command-correction" aria-labelledby="command-correction-title">
+  <h2 id="command-correction-title">Review a command correction</h2>
+  <label><input id="command-correction-enabled" type="checkbox"> Enable command corrections</label>
+  <label><input id="command-correction-share" type="checkbox"> Share this failed command, working directory and output with the configured AI provider when local evidence has no suggestion</label>
+  <pre id="command-correction-original"></pre>
+  <button id="command-correction-request" type="button">Suggest correction</button>
+  <p id="command-correction-evidence"></p>
+  <form id="command-correction-form">
+    <label>Command draft <input id="command-correction-draft" maxlength="16384" autocomplete="off" spellcheck="false" disabled></label>
+    <p id="command-correction-risk" role="status"></p>
+    <p id="command-correction-status" role="status"></p>
+    <button id="command-correction-insert" type="submit" disabled>Insert for review</button>
+    <button id="command-correction-close" type="button">Close</button>
+  </form>
+</dialog>
