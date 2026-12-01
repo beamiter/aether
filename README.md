@@ -38,7 +38,7 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous local tab |
 | `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous local tab |
 | `Ctrl+Shift+E` / `Ctrl+Shift+D` | Split left/right / top/bottom |
-| `Ctrl+Shift+F` | Search retained history in the active local shell |
+| `Ctrl+Shift+F` | Search retained history in the active local or compatible SSH shell |
 | `Ctrl+Shift+C` | Copy the selected live terminal text |
 | `Ctrl+Shift+P` | Open the searchable command palette |
 
@@ -142,15 +142,19 @@ process output and input while holding the last complete frame through a
 short repaint burst. It publishes once output is quiet or the one-second
 hold limit is reached.
 
-Open **History** to read the local archive. The history
+Open **History** to read the active shell's archive. The history
 viewport displays retained styles and images at the current terminal width.
 Select cells in the viewport or use the text field to copy its snapshot.
-**Find in local history** searches the selected shell and selects the match.
+**Find in terminal history** searches the active shell and selects the match.
+SSH search and verified archive selection require a current `aether-terminal-host`
+relay. New SSH sessions on that helper retain up to 10,000 rows within the
+engine's byte budget. Older helpers continue to provide text snapshots.
 **Match case** defaults on. Turn it off for Unicode case-insensitive matching,
 or enable **Regular expression** for pattern matching. Queries accept up to
-128 UTF-8 bytes. Pattern search captures up to 1024 retained rows within an
+128 UTF-8 bytes. Pattern search captures the retained rows within an
 8 MiB text budget and searches the complete captured text, including soft wraps
-and patterns crossing history windows. Invalid patterns or captures and matches
+and patterns crossing history windows. If a logical line spans more than 128
+physical rows, use literal search. Invalid patterns or captures and matches
 exceeding resource limits show an error. Pattern matching runs in a cancellable
 worker with a 250 ms scan budget and a 65,536-match cache limit. **Older match**
 and **Newer match** navigate the same immutable search source from cached offsets.
@@ -424,6 +428,15 @@ To check the X11 pane with private displays, run
 The check uses Xvfb, Metacity, xdotool, xwininfo, xprop, xsetroot, wmctrl,
 ImageMagick and Python Pillow.
 
+## Terminal appearance
+
+Open **Appearance** to choose the terminal font family and size. The new
+font applies to displayed terminals and history immediately. Choose an absolute
+shell executable path to use it for new local terminals, or leave the path
+blank for the default shell. Scrollback capacity accepts 0–65,536 rows and
+applies to new local terminals. A shared byte budget can limit actual retention.
+The defaults are an 18 px monospace font, the automatic shell, and 1,024 rows.
+
 ## Command line
 
 The installed `aether` executable supports native launch options and headless diagnostics.
@@ -436,6 +449,10 @@ aether --title 'Build' -d ~/project -e /usr/bin/make
 aether --doctor --json
 aether --config ~/.config/aether/custom-keys.toml --init-config
 aether --check-config ~/.config/aether/custom-keys.toml --json
+aether --safe-mode
+aether --restore-config-backup
+aether --shell-integration bash
+aether --generate-completion bash
 ```
 
 `-d` / `--working-directory` opens the initial interactive shell in the requested
@@ -444,6 +461,10 @@ directory.
 `-e` / `--execute` passes the remaining arguments directly to the initial terminal process. Its working directory comes from `-d` / `--working-directory`, and arguments retain their boundaries. Opening another tab or reloading the WebView keeps the existing command process. `--mode block` opens an integrated jsh session with the command reader visible, and completed commands appear as cards as they finish. `--mode chat` opens its prompt and transcript presentation. `--title`, `--fullscreen` and `--maximized` configure the native window.
 
 `--no-restore` hides the saved-layout offer for this launch and preserves the previous layout on disk. An explicit command launch also enables this behavior.
+
+`--safe-mode` starts a fresh plain shell with default settings and private temporary configuration and WebKit storage. `--restore-config-backup` validates a `keybindings.toml.bak` alongside the effective config, restores it atomically, and preserves an existing config under a `.before-restore-…` name.
+
+`--shell-integration` and `--generate-completion` print scripts for Bash, Zsh, Fish, or PowerShell. Review and source the output in the chosen shell to enable it.
 
 The keybindings configuration defaults to `$XDG_CONFIG_HOME/aether/keybindings.toml`, with `~/.config/aether/keybindings.toml` as the usual path. `--config PATH` and `AETHER_CONFIG` select an alternate file for this process, including the Shortcuts panel and hot reload. `--config-path` prints that effective path. `--print-default-config` prints example TOML, and `--init-config` creates it without replacing an existing file. `--check-config` uses the same syntax, type and shortcut-chord validation as the app. Invalid configuration checks return exit code 1, and invalid command-line arguments return 2.
 
@@ -614,11 +635,16 @@ Each export includes both captured records and the comparison. Commands whose
 output used live-screen operations or exceeded the capture limit remain in
 the block list without a comparison option.
 
-Use **Export selected command records** to check individual records and save
+Use **Selected command records** to check individual records and save
 them as Markdown or JSON. Both formats preserve command order and capture
 status. The files are saved under `$XDG_DATA_HOME/aether/exports/`, normally
 `~/.local/share/aether/exports/`. The command palette can open the review or
 export the current selection directly.
+
+The same selection supports **Collapse selected output** and **Expand selected
+output**. These change only the retained cards in the current pane; captured
+output and shell input stay intact. Refresh and select again if a selected
+record is no longer retained.
 
 ## Vim9 Workbench
 

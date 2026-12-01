@@ -3,6 +3,7 @@ mod catalog;
 pub(crate) mod clipboard;
 mod close_work;
 pub(crate) mod directory;
+mod history;
 mod observe;
 mod registry;
 mod reload;
@@ -132,6 +133,9 @@ pub(crate) enum ViewAction {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Response {
+    HistoryProjection(String),
+    HistorySearch(history::SearchReply),
+    HistoryCopy(history::CopyReply),
     Observed(observe::Receipt),
     Resized(observe::ResizeReceipt),
     Viewed {
@@ -630,7 +634,10 @@ impl SessionActor {
                             "The SSH desktop negotiates the recovery snapshot format.".into()
                         );
                     }
-                    Command::Detach { owner }
+                    Command::HistoryProjected { owner, .. }
+                    | Command::SearchHistory { owner, .. }
+                    | Command::HistoryCopy { owner, .. }
+                    | Command::Detach { owner }
                     | Command::Poll { owner }
                     | Command::PollWithStatus { owner, .. }
                     | Command::PollPacked { owner, .. }
@@ -655,6 +662,11 @@ impl SessionActor {
                     return Err("SSH terminal input is unavailable for this attachment.".into());
                 }
                 match command {
+                    command @ (Command::HistoryProjected { .. }
+                    | Command::SearchHistory { .. }
+                    | Command::HistoryCopy { .. }) => {
+                        return session.history_request(command);
+                    }
                     Command::Detach { .. } => {
                         let result = session.exchange(command, false);
                         session.relay = None;
@@ -1165,7 +1177,23 @@ impl RemoteSession {
         self.keypad_reporting = keypad_capability(instance, status);
         self.poll_with_status = instance.is_some_and(valid_identity)
             && status.get("poll_with_status") == Some(&Value::Bool(true));
+        let history = self
+            .relay
+            .as_ref()
+            .is_some_and(Relay::supports_projected_history)
+            && status
+                .get("projected_history_version")
+                .and_then(Value::as_u64)
+                == Some(1);
         if let Some(status) = status.as_object_mut() {
+            status.remove("projected_history_version");
+            if !history {
+                status.remove("history_oldest_row");
+                status.remove("inline_codex_history");
+            }
+            if history {
+                status.insert("projected_history_version".into(), 1.into());
+            }
             status.remove("packed_frame_relay");
             status.remove("packed_frame_relay_version");
             status.remove("dense_frame_version");

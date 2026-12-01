@@ -101,7 +101,7 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
       return;
     }
     context.fillStyle = palette.foreground;
-    context.font = `${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${line * .75}px monospace`;
+    context.font = `${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${options?.font ?? `${line * .75}px monospace`}`;
     if (run.text.length === run.cells && /^[\x20-\x7e]+$/.test(run.text)) {
       for (let index = 0; index < run.cells; index++) {
         // Background and whole-run decorations are painted separately.

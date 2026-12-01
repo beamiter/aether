@@ -95,3 +95,89 @@ test('frozen output receipts bind to the exact local attachment',()=>{
     assert.throws(()=>validateFrozenReview({...receipt,...changes},owner));
   }
 });
+
+test('bulk output folding validates the entire exact pane and revision selection before presentation changes',async()=>{
+  const {setSelectedOutputOpen}=await import('../web/command-blocks.js');
+  const second={...block,sequence:'5',revision:'b'.repeat(64)};
+  const card=record=>({dataset:{sequence:record.sequence,revision:record.revision},open:true});
+  const firstCard=card(block),secondCard=card(second);
+  const cards=new Map([[block.sequence,firstCard],[second.sequence,secondCard]]);
+  const selected=[block,second];
+  assert.equal(setSelectedOutputOpen(owner,owner,selected,cards,false),2);
+  assert.equal(firstCard.open,false);assert.equal(secondCard.open,false);
+  assert.equal(setSelectedOutputOpen(owner,owner,selected,cards,true),2);
+  assert.equal(firstCard.open,true);assert.equal(secondCard.open,true);
+  for(const [current,selection,retained] of [
+    [{...owner,generation:owner.generation+1},selected,cards],
+    [{...owner},selected,cards],
+    [null,selected,cards],
+    [owner,[],cards],
+    [owner,[block,block],cards],
+    [owner,selected,new Map([[block.sequence,firstCard]])],
+    [owner,[block,{...second,revision:'c'.repeat(64)}],cards],
+    [owner,[block,{...second,sequence:'6'}],cards],
+  ]){
+    assert.throws(()=>setSelectedOutputOpen(owner,current,selection,retained,false));
+    assert.equal(firstCard.open,true,'invalid selection must not partially fold earlier cards');
+    assert.equal(secondCard.open,true);
+  }
+  assert.deepEqual(selected,[block,second],'folding preserves captured record content and selection');
+});
+
+test('selected-card controls and palette folding preserve capture and retire stale pane selections',async()=>{
+  const {installCommandBlocks}=await import('../web/command-blocks.js');
+  const elements=new Map();
+  let focused=null;
+  const create=(tag='div')=>({
+    tagName:tag.toUpperCase(),children:[],dataset:{},events:{},value:'',textContent:'',hidden:false,disabled:false,open:false,isConnected:true,
+    append(...items){for(const child of items){child.parent=this;this.children.push(child);}},
+    prepend(child){child.parent=this;this.children.unshift(child);},
+    replaceChildren(...items){this.children=[];this.append(...items);},
+    addEventListener(name,fn){this.events[name]=fn;},
+    setAttribute(){},focus(){focused=this;},
+    querySelector(selector){
+      const matches=node=>selector.startsWith('.')?node.className===selector.slice(1):node.tagName===selector.toUpperCase();
+      for(const child of this.children){if(matches(child))return child;const found=child.querySelector(selector);if(found)return found;}
+      return null;
+    },
+    remove(){this.isConnected=false;if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);},
+    click(){if(!this.disabled)return this.events.click?.();},
+  });
+  const get=selector=>{if(!elements.has(selector))elements.set(selector,create());return elements.get(selector);};
+  let active=owner;
+  const second={...block,sequence:'5',revision:'b'.repeat(64),command:'second',output:{kind:'text',text:'second output\n'}};
+  let retained=[second,block],reads=0,writes=0;
+  const blocks=installCommandBlocks({querySelector:get,createElement:create}, {
+    getOwner:()=>active,read:async attachment=>{reads++;return {owner:attachment,enabled:true,blocks:retained,bookmarked:[]};},
+    exportRecords:()=>{writes++;},recall:()=>{writes++;},returnToTerminal:()=>{writes++;},
+  });
+  blocks.updateOwner();
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  blocks.openFromCommand('expand');await tick();
+  const options=get('#command-record-export-options');
+  assert.equal(focused,options.children[0].children[0]);
+  assert.match(get('#command-record-export-status').textContent,/Select retained/);
+  const choose=()=>{for(const label of options.children){const checkbox=label.children[0];checkbox.checked=true;checkbox.events.change();}};
+  choose();
+  const cards=get('#command-block-list').children;
+  assert.equal(get('#command-record-expand').disabled,false);
+  get('#command-record-expand').click();
+  assert.ok(cards.every(card=>card.open));
+  assert.equal(cards.find(card=>card.dataset.sequence===block.sequence).querySelector('textarea').value,block.output.text);
+  get('#command-record-collapse').click();
+  assert.ok(cards.every(card=>!card.open));
+  blocks.openFromCommand('expand');await tick();
+  assert.ok(cards.every(card=>card.open),'palette acts on the selected exact retained records');
+  retained=[second];
+  blocks.openFromCommand('collapse');await tick();
+  assert.equal(get('#command-record-collapse').disabled,true);
+  assert.equal(cards.find(card=>card.dataset.sequence===second.sequence).open,true,'stale selection must not partially fold a retained card');
+  assert.match(get('#command-record-export-status').textContent,/changed|retained/);
+  active={...owner,generation:owner.generation+1};
+  get('#command-record-expand').events.click();
+  assert.equal(writes,0,'folding never sends input or requests an export');
+  blocks.updateOwner();
+  assert.equal(get('#command-record-export').hidden,true);
+  assert.equal(get('#command-record-expand').disabled,true);
+  assert.ok(reads>=3);
+});

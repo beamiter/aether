@@ -12,10 +12,10 @@ use jterm_engine::history_search::{HistoryMatch, HistorySearchProgress};
 use jterm_engine::terminal::Terminal;
 use regex::Regex;
 
-// The engine retains at most 1024 archive rows for Aether. Both capture bytes
-// and regex automata have independent limits; oversized archives fail visibly.
+// Capture rows, bytes, wall time and regex automata have independent bounds.
+// Pages stay within the core128-row guard; offsets retain only row starts.
 const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CAPTURE_ROWS: usize = 1024;
+const MAX_CAPTURE_ROWS: usize = crate::protocol_v4::MAX_PROJECTED_HISTORY_ROWS;
 const MAX_MATCHES: usize = 65_536;
 const MAX_PATTERN_WORKERS: usize = 8;
 const SCAN_BUDGET: Duration = Duration::from_millis(250);
@@ -39,6 +39,56 @@ impl Drop for ScanPermit {
     fn drop(&mut self) {
         PATTERN_WORKERS.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+fn capture(terminal: &Terminal, rows: usize) -> Result<(u64, String, Vec<usize>), String> {
+    let until = Instant::now() + SCAN_BUDGET;
+    let mut text = String::new();
+    let mut offsets = Vec::with_capacity(rows);
+    let mut units = 0usize;
+    let mut revision = 0;
+    let mut first = 0;
+    while first < rows {
+        if Instant::now() >= until {
+            return Err("History capture exceeded its time budget.".into());
+        }
+        let mut count = (rows - first).min(128);
+        let mut page = terminal
+            .history_page_with_text_limit(rows - first - count, count, MAX_CAPTURE_BYTES)?
+            .ok_or("History search exceeds its 8 MiB capture limit.")?;
+        // The public core copy API owns trimming of printed/tab padding and
+        // synthetic gaps. End batches only at a hard break so no soft-wrap
+        // suffix is independently trimmed or assigned the wrong row offset.
+        if first + count < rows && page.row(count - 1).is_some_and(|row| row.wrapped) {
+            count=(0..count).rev().find(|index|page.row(*index).is_some_and(|row|!row.wrapped))
+                .map(|index|index+1).ok_or("History pattern capture reached a logical line longer than 128 physical rows. Use literal search.")?;
+            page = terminal
+                .history_page_with_text_limit(rows - first - count, count, MAX_CAPTURE_BYTES)?
+                .ok_or("History search exceeds its 8 MiB capture limit.")?;
+        }
+        if text
+            .len()
+            .checked_add(page.text.len())
+            .and_then(|size| size.checked_add(1))
+            .is_none_or(|size| size > MAX_CAPTURE_BYTES)
+        {
+            return Err("History search exceeds its 8 MiB capture limit.".into());
+        }
+        offsets.extend(
+            page.copy_offsets_utf16()?
+                .iter()
+                .map(|row| units + row.first().copied().unwrap_or(0) as usize),
+        );
+        units += page.text.encode_utf16().count();
+        text.push_str(&page.text);
+        revision = page.revision;
+        first += count;
+        if first < rows {
+            text.push('\n');
+            units += 1;
+        }
+    }
+    Ok((revision, text, offsets))
 }
 
 struct CachedMatch {
@@ -144,15 +194,8 @@ impl HistorySearch {
                 return Err("History search exceeds its retained-row limit.".into());
             }
             let permit = ScanPermit::acquire()?;
-            let page = terminal
-                .history_page_with_text_limit(0, rows, MAX_CAPTURE_BYTES)?
-                .ok_or("History search exceeds its 8 MiB capture limit.")?;
-            let row_offsets = page
-                .copy_offsets_utf16()?
-                .iter()
-                .map(|row| row.first().copied().unwrap_or(0) as usize)
-                .collect();
-            let text: Arc<str> = Arc::from(page.text);
+            let (revision, text, row_offsets) = capture(terminal, rows)?;
+            let text: Arc<str> = Arc::from(text);
             let canceled = Arc::new(AtomicBool::new(false));
             let (sender, result) = mpsc::sync_channel(1);
             let scan_text = text.clone();
@@ -168,7 +211,7 @@ impl HistorySearch {
                 .map_err(|error| format!("Unable to start history search: {error}"))?;
             self.source = Some(Source {
                 extent: extent.clone(),
-                revision: page.revision,
+                revision,
                 text,
                 row_offsets,
                 matches: None,
@@ -205,6 +248,11 @@ impl HistorySearch {
             .saturating_sub(1)
             .max(first);
         let row_count = last - first + 1;
+        if row_count > 128 {
+            return Err(
+                "History match exceeds its 128-row display limit. Refine the expression.".into(),
+            );
+        }
         let newer_rows = (extent.end - source.extent.end) as usize;
         let offset = source.row_offsets.len() - last - 1 + newer_rows;
         let page = terminal
@@ -243,6 +291,50 @@ impl HistorySearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_batch_capture_matches_core_copy_with_tabs_clusters_and_wrapped_padding() {
+        let mut terminal = Terminal::new(2, 8).unwrap();
+        terminal.enable_grapheme_clusters();
+        terminal
+            .feed("中e\u{301}🙂  \r\nab\t \r\nlong-line-wrap-tail\r\n\r\n".as_bytes())
+            .unwrap();
+        let rows = terminal.history_rows();
+        let core = terminal.history_page(0, rows).unwrap();
+        let (_, text, offsets) = capture(&terminal, rows).unwrap();
+        assert_eq!(text, core.text);
+        assert_eq!(
+            offsets,
+            core.copy_offsets_utf16()
+                .unwrap()
+                .iter()
+                .map(|row| row.first().copied().unwrap_or(0) as usize)
+                .collect::<Vec<_>>()
+        );
+    }
+    #[test]
+    fn regex_capture_reaches_older_than1024_rows_with_core_bounded_pages() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.set_history_row_limit(4096);
+        terminal.feed(b"OLDEST-NEEDLE\r\n").unwrap();
+        for index in 0..1300 {
+            terminal
+                .feed(format!("ordinary-{index:04}\r\n").as_bytes())
+                .unwrap();
+        }
+        assert!(terminal.history_rows() > 1024);
+        let mut search = HistorySearch::new(
+            Regex::new("OLDEST.NEEDLE").unwrap(),
+            false,
+            crate::protocol::MAX_HISTORY_SNAPSHOT_BYTES,
+        )
+        .unwrap();
+        let HistorySearchProgress::Match(found) = ready(&mut search, &terminal) else {
+            panic!("oldest regex match missing");
+        };
+        assert_eq!(&found.text[found.range], "OLDEST-NEEDLE");
+        assert!(found.offset > 1024);
+    }
 
     fn ready(search: &mut HistorySearch, terminal: &Terminal) -> HistorySearchProgress {
         for _ in 0..1000 {

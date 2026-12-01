@@ -31,6 +31,7 @@ mod ssh_files;
 mod ssh_terminal;
 mod terminal_clipboard;
 mod terminal_notifications;
+mod terminal_preferences;
 mod vim9_workbench;
 #[cfg(target_os = "linux")]
 mod window_close;
@@ -1001,6 +1002,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             shortcut_settings::read_shortcut_settings,
             appearance::read_appearance,
             appearance::set_appearance,
+            appearance::set_terminal_preferences,
             command_history::read_command_history,
             command_history::insert_command_history,
             text_shell,
@@ -1063,6 +1065,9 @@ fn main() {
     let builder = builder.setup(|app| {
         if let Some(window) = app.get_webview_window("main") {
             let launch = cli::launch_options();
+            if launch.safe_mode && launch.title.is_none() {
+                window.set_title("Aether · Safe mode")?;
+            }
             if let Some(title) = &launch.title {
                 window.set_title(title)?;
             }
@@ -1096,8 +1101,13 @@ fn main() {
         Ok(())
     });
     builder
-        .run(tauri::generate_context!())
-        .expect("Tauri runtime");
+        .build(tauri::generate_context!())
+        .expect("Tauri runtime")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                cli::cleanup_safe_mode();
+            }
+        });
 }
 
 #[cfg(test)]

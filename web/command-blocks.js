@@ -127,6 +127,23 @@ function capturedOutput(document,text,ranges,current,offer){
   return output;
 }
 
+// Resolve the entire selection before changing presentation. A retired card
+// must never cause an action to partially fold the remaining records.
+export function setSelectedOutputOpen(owner,currentOwner,selected,cards,open){
+  if(!owner||currentOwner!==owner)throw Error('The selected command pane changed.');
+  if(typeof open!=='boolean'||!selected.length||selected.length>MAX_BLOCKS)throw Error('Select retained command records first.');
+  const seen=new Set();
+  const targets=selected.map(record=>{
+    const card=cards.get(record.sequence);
+    if(seen.has(record.revision)||!card||card.isConnected===false||card.dataset.sequence!==record.sequence||card.dataset.revision!==record.revision)
+      throw Error('The selected command records changed. Refresh and select retained records.');
+    seen.add(record.revision);
+    return card;
+  });
+  for(const card of targets)card.open=open;
+  return targets.length;
+}
+
 export function installCommandBlocks(document,{getOwner,read,bookmark,find,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,previewOutput}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
@@ -149,6 +166,8 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
   const recordsMarkdown=document.querySelector('#command-record-export-markdown');
   const recordsJson=document.querySelector('#command-record-export-json');
   const recordsStatus=document.querySelector('#command-record-export-status');
+  const collapseSelected=document.querySelector('#command-record-collapse');
+  const expandSelected=document.querySelector('#command-record-expand');
   const cards=new Map();
   const search=installBlockSearch(document,{
     getOwner:()=>controls.hidden||panel.hidden?null:getOwner(),
@@ -271,12 +290,13 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
     for(const {checkbox} of recordOptions){
       checkbox.disabled=!!recordExport||(!checkbox.checked&&selectedRecords.size===MAX_BLOCKS);
     }
-    recordsMarkdown.disabled=recordsJson.disabled=!!recordExport||retired||!selectedRecords.size;
+    recordsMarkdown.hidden=recordsJson.hidden=!exportRecords;
+    recordsMarkdown.disabled=recordsJson.disabled=!exportRecords||!!recordExport||retired||!selectedRecords.size;
+    collapseSelected.disabled=expandSelected.disabled=!!request||!!recordExport||!!bookmarkOperation||retired||!selectedRecords.size||getOwner()!==owner||panel.hidden;
   }
 
   function showRecordOptions(blocks){
-    recordsPanel.hidden=!exportRecords||(!blocks.length&&!selectedRecords.size);
-    if(!exportRecords)return;
+    recordsPanel.hidden=!blocks.length&&!selectedRecords.size;
     const byRevision=new Set(blocks.map(block=>block.revision));
     const retired=[...selectedRecords.values()].filter(block=>!byRevision.has(block.revision));
     const attachment=owner;
@@ -304,6 +324,15 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
       return {record,available,checkbox,label};
     });
     recordsOptions.replaceChildren(...recordOptions.map(option=>option.label));
+    updateRecordControls();
+  }
+
+  function foldSelected(open){
+    if(panel.hidden||controls.hidden||request||recordExport||bookmarkOperation)return;
+    try{
+      const count=setSelectedOutputOpen(owner,getOwner(),[...selectedRecords.values()],cards,open);
+      recordsStatus.textContent=`${open?'Expanded':'Collapsed'} output for ${count} selected ${count===1?'command':'commands'}.`;
+    }catch(error){recordsStatus.textContent=String(error?.message??error);}
     updateRecordControls();
   }
 
@@ -344,6 +373,12 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
       document.querySelector('#command-block-query').focus();
     }else if(action==='compare'&&!reviewForm.hidden){
       beforeSelect.focus();
+    }else if(action==='collapse'||action==='expand'){
+      if(recordsPanel.hidden)return;
+      recordsPanel.open=true;
+      if(selectedRecords.size)return foldSelected(action==='expand');
+      recordsStatus.textContent='Select retained command records before changing output.';
+      recordOptions[0]?.checkbox.focus();
     }else if(action==='markdown'||action==='json'){
       if(recordsPanel.hidden)return;
       recordsPanel.open=true;
@@ -553,6 +588,7 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
     request=reading;
     refresh.disabled=true;
     let loaded=false;
+    updateRecordControls();
     try{
       const snapshot=await read(attachment);
       if(request!==reading||getOwner()!==attachment)return;
@@ -594,6 +630,7 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
       if(request===reading){
         request=null;
         refresh.disabled=false;
+        updateRecordControls();
         if(loaded)finishCommandAction();
         else pendingCommandAction=null;
         refreshChat();
@@ -616,6 +653,8 @@ export function installCommandBlocks(document,{getOwner,read,bookmark,find,compa
   reviewJson.addEventListener('click',()=>void saveReview('json','json'));
   recordsMarkdown.addEventListener('click',()=>void saveRecords('markdown'));
   recordsJson.addEventListener('click',()=>void saveRecords('json'));
+  collapseSelected.addEventListener('click',()=>foldSelected(false));
+  expandSelected.addEventListener('click',()=>foldSelected(true));
   document.querySelector('#command-block-return').addEventListener('click',()=>{
     if(!chat){manuallyOpen=false;setOpen(false);}
     returnToTerminal();

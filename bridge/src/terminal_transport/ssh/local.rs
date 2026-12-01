@@ -186,6 +186,7 @@ fn spawn(mut executable: File, mode: &'static str, external: bool) -> Result<Rel
         clipboard_supported: false,
         observation_supported: false,
         close_work_supported: false,
+        projected_history_supported: false,
         directory_supported: false,
         files_broker_supported: false,
         files_scope: None,

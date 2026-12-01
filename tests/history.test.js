@@ -320,6 +320,41 @@ test('a matched history window supplies the next ordinary page offset',async()=>
  h.requests[1].resolve({...page(1,'older',14,200),row_count:4});await older;
  assert.equal(h.output.value,'older');
 });
+
+test('projected SSH match copy verifies the exact search receipt even across its paint window',async()=>{
+ const element=()=>({value:'',textContent:'',style:{},dataset:{},handlers:{},selectionStart:0,selectionEnd:0,focus(){},
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,action){this.handlers[name]=action;}});
+ const output=element(), button=element(), status=element(), requests=[], writes=[];
+ const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),
+  cancel:element(),status:element(),enabled:()=>true};
+ let owner={session:'remote',epoch:1,generation:3};
+ const context={setTransform(){},clearRect(){},fillRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){}};
+ installHistory({older:element(),newer:element(),refresh:element(),output,label:element(),getOwner:()=>owner,
+  visual:{viewport:{...element(),scrollTop:0,clientHeight:96},spacer:element(),canvas:{...element(),getContext:()=>context}},
+  searchControls:controls,enableProjection:()=>true,copyControls:{button,status,verify:()=>true,write:text=>writes.push(text)},
+  invoke:(name,args)=>new Promise(resolve=>requests.push({name,args,resolve}))});
+ const text='ab', source={row:'42',column:0}, revision='9';
+ const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision,cols:1,offset:1,total_rows:2,text,
+  rows:[{source,text_offsets:[0,1],paint:packedRow({wrapped:true,cells:[
+   {text:'a',foreground:'#ffffff',background:'#000000',width:1,style:0}]})}]});
+ controls.query.value=text;
+ const find=controls.form.handlers.submit({preventDefault(){}});
+ requests[0].resolve({kind:'match',id:1,epoch:1,start:0,end:2,position:1,found:1,
+  snapshot:{epoch:1,revision,text,offset:1,total_rows:2,row_count:1},projection});
+ await find;
+ assert.equal(output.value,text);
+ assert.match(controls.status.textContent,/Match selected/);
+ const wrong=button.handlers.click();
+ assert.deepEqual(requests[1].args.selection,{search_id:1,position:1,revision,start:0,end:2,expected:text});
+ requests[1].resolve({owner:{...owner,generation:2},text});await wrong;
+ assert.deepEqual(writes,[]);
+ const correct=button.handlers.click();requests[2].resolve({owner,text});await correct;
+ assert.deepEqual(writes,[text]);
+ const expired=button.handlers.click();const previous=owner;owner={...owner,generation:4};
+ requests[3].resolve({owner:previous,text});await expired;
+ assert.deepEqual(writes,[text]);
+});
 test('dismissed history ignores a late match even after reopening on the same pane',async()=>{
  const h=searchSetup();
  const stale=h.find('old');
@@ -664,6 +699,8 @@ test('Enter and Shift+F3 step existing search and a closed panel cannot navigate
  const next=h.output.handlers.keydown(key('Enter'));
  assert.equal(h.requests[1].args.search.restart,false);
  h.requests[1].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle old'),start:0,end:6,position:2,found:2});await next;
+ await h.controls.form.handlers.keydown({...key('Enter'),target:{closest:()=>h.controls.newer}});
+ assert.equal(h.requests.length,2,'focused button retains its native Enter activation');
  const previous=h.output.handlers.keydown(key('F3',true));
  assert.equal(h.requests[2].args.search.direction,'newer');
  h.requests[2].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle'),start:0,end:6,position:1,found:2});await previous;

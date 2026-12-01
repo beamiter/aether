@@ -678,7 +678,10 @@ impl SshTerminal {
 
 fn command_owner(command: &Command) -> Option<&Attachment> {
     match command {
-        Command::Recover { owner }
+        Command::HistoryProjected { owner, .. }
+        | Command::SearchHistory { owner, .. }
+        | Command::HistoryCopy { owner, .. }
+        | Command::Recover { owner }
         | Command::RecoverPacked { owner }
         | Command::Detach { owner }
         | Command::Poll { owner }

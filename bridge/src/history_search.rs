@@ -10,7 +10,7 @@ use jterm_engine::{
     terminal::Terminal,
 };
 
-#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SearchDirection {
     #[default]
@@ -18,7 +18,7 @@ pub(crate) enum SearchDirection {
     Newer,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistorySearchRequest {
     pub(crate) id: u32,
@@ -46,7 +46,7 @@ impl HistorySearchRequest {
     }
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HistorySearchResponse {
     Match {
@@ -64,7 +64,7 @@ pub enum HistorySearchResponse {
     More {
         id: u32,
         epoch: u32,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pending: bool,
     },
     End {
@@ -146,6 +146,47 @@ impl HistorySearch {
             selected: None,
             complete: false,
         })
+    }
+
+    pub(crate) fn copy_window(
+        &self,
+        terminal: &Terminal,
+        id: u32,
+        position: u32,
+        revision: u64,
+        start: u32,
+        end: u32,
+    ) -> Result<String, String> {
+        let extent = terminal.history_extent();
+        let source = self
+            .source
+            .as_ref()
+            .ok_or("History search selection expired.")?;
+        if id != self.id
+            || position == 0
+            || self.selected != Some((position - 1) as usize)
+            || source.start != extent.start
+            || extent.end < source.end
+        {
+            return Err("History search selection changed. Start a new search.".into());
+        }
+        let (found, _) = self
+            .matches
+            .get((position - 1) as usize)
+            .ok_or("History search selection expired.")?;
+        if found.revision != revision
+            || start >= end
+            || end as usize > found.text.encode_utf16().count()
+        {
+            return Err("History search selection changed. Refresh its current text.".into());
+        }
+        let units: Vec<u16> = found
+            .text
+            .encode_utf16()
+            .skip(start as usize)
+            .take((end - start) as usize)
+            .collect();
+        String::from_utf16(&units).map_err(|_| "Select complete history characters.".into())
     }
 
     pub(crate) fn matches(&self, request: &HistorySearchRequest) -> bool {
@@ -407,6 +448,109 @@ mod tests {
         terminal.feed(b"\x1b[3J").unwrap();
         assert!(search
             .navigate(&terminal, 1, None, SearchDirection::Newer)
+            .is_err());
+    }
+
+    #[test]
+    fn literal_more_reply_roundtrips_with_omitted_false_pending() {
+        let response = HistorySearchResponse::More {
+            id: 17,
+            epoch: 2,
+            pending: false,
+        };
+        let value = serde_json::to_value(response).unwrap();
+        assert!(value.get("pending").is_none());
+        assert!(matches!(
+            serde_json::from_value::<HistorySearchResponse>(value).unwrap(),
+            HistorySearchResponse::More { pending: false, .. }
+        ));
+    }
+    #[test]
+    fn retained_literal_copy_includes_cross_window_prefix_beyond_painted_rows() {
+        let mut probe = Terminal::new(2, 32).unwrap();
+        for _ in 0..260 {
+            probe.feed(b"ordinary\r\n").unwrap();
+        }
+        probe.feed(b"\r\n\r\n").unwrap();
+        let boundary = probe.history_rows() - 128;
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        for index in 0..260 {
+            if index == boundary - 1 {
+                terminal
+                    .feed(format!("{}LEFT", "x".repeat(28)).as_bytes())
+                    .unwrap();
+            } else {
+                let line = if index == boundary {
+                    "RIGHT"
+                } else {
+                    "ordinary"
+                };
+                terminal.feed(format!("{line}\r\n").as_bytes()).unwrap();
+            }
+        }
+        terminal.feed(b"\r\n\r\n").unwrap();
+        let mut search = HistorySearch::new(19, "LEFTRIGHT".into()).unwrap();
+        let HistorySearchResponse::Match {
+            snapshot,
+            start,
+            end,
+            position,
+            ..
+        } = ready(&mut search, &terminal)
+        else {
+            panic!("cross-window match");
+        };
+        let revision = snapshot.revision.parse().unwrap();
+        assert_eq!(
+            search
+                .copy_window(
+                    &terminal,
+                    19,
+                    position as u32,
+                    revision,
+                    start as u32,
+                    end as u32
+                )
+                .unwrap(),
+            "LEFTRIGHT"
+        );
+        assert!(snapshot.row_count.unwrap() <= 128);
+    }
+
+    #[test]
+    fn retained_search_copy_preserves_utf16_scope_after_append_and_rejects_surrogate_splits() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.feed("🙂 needle\r\n\r\n".as_bytes()).unwrap();
+        let mut search = HistorySearch::new(9, "needle".into()).unwrap();
+        let HistorySearchResponse::Match {
+            snapshot, position, ..
+        } = ready(&mut search, &terminal)
+        else {
+            panic!("match");
+        };
+        let revision = snapshot.revision.parse().unwrap();
+        assert_eq!(
+            search
+                .copy_window(&terminal, 9, position as u32, revision, 0, 2)
+                .unwrap(),
+            "🙂"
+        );
+        assert!(search
+            .copy_window(&terminal, 9, position as u32, revision, 1, 2)
+            .is_err());
+        assert!(search
+            .copy_window(&terminal, 9, position as u32 + 1, revision, 0, 2)
+            .is_err());
+        terminal.feed(b"appended\r\n\r\n").unwrap();
+        assert_eq!(
+            search
+                .copy_window(&terminal, 9, position as u32, revision, 0, 2)
+                .unwrap(),
+            "🙂"
+        );
+        terminal.feed(b"\x1b[3J").unwrap();
+        assert!(search
+            .copy_window(&terminal, 9, position as u32, revision, 0, 2)
             .is_err());
     }
 

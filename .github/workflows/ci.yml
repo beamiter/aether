@@ -68,4 +68,6 @@ jobs:
       - name: Real Vim PTY smoke (not GUI or IME)
         run: cargo run --locked --manifest-path session/Cargo.toml --example real_vim -- /usr/bin/vim
       - name: Compile Linux desktop executable (no window launch)
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml
+          python3 -B scripts/test-cli-recovery.py "$CARGO_TARGET_DIR/debug/tauri-terminal-lab"

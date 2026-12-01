@@ -23,8 +23,11 @@ on:
       - 'scripts/test-remote-project-webkit.py'
       - 'scripts/test-mixed-restart-webkit.py'
       - 'scripts/test-mixed-split-webkit.py'
+      - 'scripts/test-safe-mode-webkit.py'
       - 'scripts/test-ssh-files-follow-webkit.py'
+      - 'scripts/test-ssh-history-webkit.py'
       - 'scripts/test-terminal-close-webkit.py'
+      - 'scripts/test-terminal-preferences-webkit.py'
       - 'scripts/test-window-close-webkit.py'
       - 'scripts/test-docker-files-webkit.py'
       - 'tests/raster-fixtures.json'
@@ -54,6 +57,7 @@ on:
       - 'src-tauri/src/command_correction.rs'
       - 'src-tauri/src/command_history.rs'
       - 'src-tauri/src/cli.rs'
+      - 'src-tauri/src/cli/**'
       - 'src-tauri/src/output_review.rs'
       - 'src-tauri/src/pane_git.rs'
       - 'src-tauri/src/shortcut_settings.rs'
@@ -62,6 +66,7 @@ on:
       - 'src-tauri/src/ssh_terminal.rs'
       - 'src-tauri/src/ssh_terminal/**'
       - 'src-tauri/src/terminal_notifications.rs'
+      - 'src-tauri/src/terminal_preferences.rs'
       - 'src-tauri/src/terminal_clipboard.rs'
       - 'src-tauri/src/terminal_clipboard/**'
       - 'src-tauri/src/vim9_workbench.rs'
@@ -179,6 +184,24 @@ jobs:
           dbus-run-session -- timeout --kill-after=5s 80s /usr/bin/python3 -B \
             scripts/test-terminal-clipboard-webkit.py "$app" --sha256 "$checksum" \
             --backend wayland --output "$RUNNER_TEMP/aether-clipboard-wayland"
+      - name: Terminal preferences and isolated safe-mode startup
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
+          checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
+              scripts/test-safe-mode-webkit.py "$app"
+          for backend in x11 wayland; do
+            display=()
+            if [ "$backend" = x11 ]; then
+              display=(xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp")
+            fi
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
+              scripts/test-terminal-preferences-webkit.py --binary "$app" --sha256 "$checksum" \
+                --backend "$backend" --output "$RUNNER_TEMP/aether-terminal-preferences-$backend"
+          done
       - name: Observe GTK file choosers without WebDriver on X11 (diagnostic only)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 2
@@ -391,6 +414,8 @@ jobs:
               "${display[@]}" dbus-run-session -- timeout --kill-after=5s 90s /usr/bin/python3 -B \
                 "scripts/test-$fixture-webkit.py" "$app" "$helper" --backend "$backend" --runner-ssh-config
             done
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 90s /usr/bin/python3 -B \
+              scripts/test-ssh-history-webkit.py "$app" "$helper" --backend "$backend" --runner-ssh-config
             "${display[@]}" dbus-run-session -- timeout --kill-after=5s 100s /usr/bin/python3 -B \
               scripts/test-remote-project-webkit.py "$app" "$helper" --backend "$backend" \
                 --runner-ssh-config --ssh-clipboard "$RUNNER_TEMP/aether-ssh-clipboard-$backend"

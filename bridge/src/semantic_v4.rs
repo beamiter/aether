@@ -120,9 +120,30 @@ impl FrameScratch {
         version: u8,
         binary: BinaryChannelParts,
     ) -> Result<(wire::Counter, EncodedChannelFrame), String> {
+        self.encode_frame_for_epoch(
+            previous,
+            frame,
+            session,
+            version,
+            binary,
+            frame.stamp().epoch,
+        )
+    }
+    /// A transport owner may use a fresh native runtime whose internal epoch
+    /// begins at one. Publish its caller-owned epoch consistently for Channel
+    /// snapshots, deltas and resource generations.
+    pub(crate) fn encode_frame_for_epoch(
+        &self,
+        previous: Option<&CellFrame>,
+        frame: &CellFrame,
+        session: &str,
+        version: u8,
+        binary: BinaryChannelParts,
+        epoch: u64,
+    ) -> Result<(wire::Counter, EncodedChannelFrame), String> {
         let packed = version == DENSE_FRAME_VERSION || wire::supports_packed_rows(version);
         let mut cells = Vec::new();
-        let projected = project_update(
+        let mut projected = project_update(
             previous,
             frame,
             session,
@@ -137,6 +158,13 @@ impl FrameScratch {
                 }
             },
         )?;
+        let stamp = match &mut projected.update {
+            wire::UpdateRows::Snapshot { stamp, .. } | wire::UpdateRows::Delta { stamp, .. } => {
+                stamp
+            }
+        };
+        stamp.epoch = counter(epoch)?;
+        stamp.resource_generation = stamp.epoch;
         encode_update(projected, cells)
     }
 }
@@ -226,6 +254,29 @@ pub(crate) fn encode(
     FrameScratch::acquire()
         .ok_or(ENCODERS_BUSY)?
         .encode(previous, frame, session, version)
+}
+
+pub(crate) fn encode_for_epoch(
+    previous: Option<&CellFrame>,
+    frame: &CellFrame,
+    session: &str,
+    version: u8,
+    epoch: u32,
+) -> Result<(wire::Counter, String), String> {
+    if frame.stamp().epoch == u64::from(epoch) {
+        return encode(previous, frame, session, version);
+    }
+    FrameScratch::acquire()
+        .ok_or(ENCODERS_BUSY)?
+        .encode_frame_for_epoch(
+            previous,
+            frame,
+            session,
+            version,
+            BinaryChannelParts::default(),
+            u64::from(epoch),
+        )
+        .map(|(revision, frame)| (revision, frame.into_json()))
 }
 
 fn encode_json(

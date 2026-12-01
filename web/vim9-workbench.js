@@ -1,6 +1,6 @@
 import { installTerminalKeys } from './terminal-keys.js';
 import {acceptChannelFrame, channelCounter} from './frames-v4.js';
-import {clearPaint, paint} from './frames.js';
+import {CELL_WIDTH,CELL_HEIGHT,TERMINAL_FONT,clearPaint,paint} from './frames.js';
 import {installIme} from './ime.js';
 import {installPasteReview} from './paste.js';
 import {canPaintVim9, paintVim9} from './vim9-canvas.js';
@@ -26,7 +26,7 @@ function installVim9(document, invoke) {
   const preedit = byId('vim9-preedit');
   const report = byId('vim9-status');
   let current = null, terminal = null, native = null, timer = null, busy = false;
-  let paintedRender = null, paintedScale = null;
+  let paintedRender = null, paintedScale = null, paintedFont = null;
   let inputQueue = Promise.resolve(), inputPending = 0;
   const command = (action, fields = {}) => invoke('local_vim9', {request: {action, ...fields}});
   const inputEntry = () => current?.ptyLive ? current.entryId : null;
@@ -88,14 +88,16 @@ function installVim9(document, invoke) {
 
   function paintView() {
     const frame = native?.frame;
-    const showNative = current?.connected && current.ptyLive && !fallback.checked && canPaintVim9(frame, native?.metrics, terminal);
+    const nativeMetrics = native?.metrics && {...native.metrics,cell_width:CELL_WIDTH,line_height:CELL_HEIGHT};
+    const showNative = current?.connected && current.ptyLive && !fallback.checked && canPaintVim9(frame, nativeMetrics, terminal);
     if (terminal) paint(terminalCanvas, terminal);
     guiCanvas.hidden = !showNative;
     const scale = globalThis.devicePixelRatio || 1;
-    if (showNative && (paintedRender !== frame || paintedScale !== scale)) {
-      paintVim9(guiCanvas, frame, native.metrics, scale, VIM9_PAINT_OPTIONS);
+    if (showNative && (paintedRender !== frame || paintedScale !== scale || paintedFont !== TERMINAL_FONT)) {
+      paintVim9(guiCanvas, frame, nativeMetrics, scale, {...VIM9_PAINT_OPTIONS,font:TERMINAL_FONT});
       paintedRender = frame;
       paintedScale = scale;
+      paintedFont = TERMINAL_FONT;
     }
     stack.dataset.source = showNative ? 'vim9' : current?.ptyLive ? 'terminal' : 'stale';
     const liveLabel = showNative ? 'Vim buffer' : current?.ptyLive ? 'Live terminal' :
@@ -105,7 +107,7 @@ function installVim9(document, invoke) {
     }
     const cursor = showNative ? frame.cursor : terminal && {row: terminal.cursor_row, column: terminal.cursor_col};
     if (cursor) {
-      const metrics = showNative ? native.metrics : {origin_x: 0, origin_y: 0, cell_width: 12, line_height: 24};
+      const metrics = showNative ? nativeMetrics : {origin_x:0,origin_y:0,cell_width:CELL_WIDTH,line_height:CELL_HEIGHT};
       for (const layer of [input, preedit]) {
         layer.style.left = `${metrics.origin_x + cursor.column * metrics.cell_width}px`;
         layer.style.top = `${metrics.origin_y + cursor.row * metrics.line_height}px`;
@@ -181,6 +183,7 @@ function installVim9(document, invoke) {
   quit.addEventListener('click', () => void action('quit', current?.entryId));
   release.addEventListener('click', () => void action('release', current?.entryId));
   fallback.addEventListener('change', paintView);
+  document.addEventListener('aether-terminal-font', paintView);
   terminalCanvas.addEventListener('click', () => { if (inputEntry()) input.focus(); });
   input.addEventListener('keydown', event => {
     keyboard.clearText();

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installAppearance} from '../web/appearance.js';
 
-function setup(invoke) {
+function setup(invoke,applyFont) {
   const elements = new Map();
   const styles = new Map();
   const document = {
@@ -19,7 +19,7 @@ function setup(invoke) {
       return elements.get(selector);
     },
   };
-  installAppearance(document, invoke);
+  installAppearance(document, invoke, applyFont);
   return {document, styles, control: id => document.querySelector(`#appearance-${id}`)};
 }
 const defaultSettings = {selected: 'aether-default', themes: ['aether-default', 'dracula'], theme: null, diagnostics: []};
@@ -53,4 +53,31 @@ test('appearance restores native selection, applies only successful changes and 
   assert.equal(h.styles.size, 0);
   assert.equal(h.control('apply').disabled, false);
   assert.equal(calls[1][0], 'set_appearance');
+});
+
+test('terminal preferences apply only after native persistence and an invalid edit stays available',async()=>{
+  const saved={font_family:'monospace',font_size:18,local_shell:null,scrollback_rows:1024};
+  const applied=[],calls=[];
+  const h=setup(async(command,args)=>{
+    if(command==='read_appearance')return {...defaultSettings,preferences:saved};
+    calls.push([command,args]);
+    if(args.preferences.local_shell==='sh')throw Error('Use an absolute path');
+    return {...defaultSettings,preferences:args.preferences};
+  },value=>applied.push(value));
+  const el=id=>h.document.querySelector(`#terminal-${id}`);
+  await tick();
+  assert.equal(el('font-size').value,'18');
+  el('font-family').value='DejaVu Sans Mono';
+  el('font-size').value='25';
+  el('local-shell').value='sh';
+  el('scrollback').value='0';
+  const submit=()=>el('preferences-form').handlers.submit({preventDefault(){}});
+  await submit();
+  assert.deepEqual(applied,[saved]);
+  assert.equal(el('local-shell').value,'sh');
+  assert.match(h.control('status').textContent,/absolute path/);
+  el('local-shell').value='/bin/sh';
+  await submit();
+  assert.equal(calls[1][0],'set_terminal_preferences');
+  assert.deepEqual(applied.at(-1),{font_family:'DejaVu Sans Mono',font_size:25,local_shell:'/bin/sh',scrollback_rows:0});
 });

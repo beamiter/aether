@@ -1,9 +1,31 @@
 import {createTruecolorPainter} from '../web/truecolor-raster.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
-import {acceptFull,acceptUpdate,clearPaint,paint} from '../web/frames.js';
+import {acceptFull,acceptUpdate,clearPaint,configureTerminalFont,paint} from '../web/frames.js';
 import {cursorTarget} from '../web/viewport.js';
 const demo=()=>JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
 test('accept actual Rust engine fixture and isolate external mutation',()=>{const raw=demo(),f=acceptFull(null,raw);raw.rows[0][0].text='X';assert.notEqual(f.rows[0][0].text,'X');assert.equal(f.cols,64);});
+
+test('font preference repaints the same immutable frame and updates cursor geometry',()=>{
+ const frame=acceptFull(null,demo()), fonts=[];
+ const g={setTransform(){},clearRect(){},fillRect(){},save(){},beginPath(){},rect(){},clip(){},
+  fillText(){fonts.push(this.font);},restore(){},strokeRect(){}};
+ const document={createElement:()=>({getContext:()=>({measureText:()=>({width:11})})})};
+ const canvas={style:{},getContext:()=>g};
+ paint(canvas,frame,1);
+ try{
+  fonts.length=0;
+  const change=configureTerminalFont(document,{font_family:'Test Mono',font_size:18});
+  assert.deepEqual(change,{family:'"Test Mono", monospace',size:18,width:12,height:24});
+  paint(canvas,frame,1);
+  assert.ok(fonts.some(font=>font.includes('18px "Test Mono", monospace')));
+  configureTerminalFont(document,{font_family:'monospace',font_size:30});
+  paint(canvas,frame,1);
+  assert.equal(canvas.style.width,`${frame.cols*20}px`);
+  assert.equal(canvas.style.height,`${frame.rows.length*40}px`);
+  assert.equal(cursorTarget({...frame,cursor_row:2,cursor_col:3},canvas,
+   {scrollWidth:1000,scrollHeight:1000,clientWidth:40,clientHeight:40}).top,60);
+ }finally{configureTerminalFont(document,{font_family:'monospace',font_size:18});}
+});
 
 test('semantic deltas update only validated rows and require the exact base',()=>{
  const fixture=demo(),full=acceptUpdate(null,{kind:'snapshot',frame:fixture});

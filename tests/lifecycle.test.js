@@ -2540,6 +2540,9 @@ test('explicit preview restore brings back ordered visible slots and leaves the 
 test('restore creates fresh tabs with their saved shell and presentation, then selects the saved position',async()=>{
  const layout={tabs:[plainLocalTab,{shell:'jsh',presentation:'chat'}],active:0,split:false};
  const storage=layoutStorage(layout);
+ const ids=['1'.repeat(32),'2'.repeat(32)];
+ assert.equal(saveMixedWorkspaceLayout({version:1,local:layout,
+  views:ids.map((id,localIndex)=>({kind:'local',id,localIndex})),order:ids,active:ids[0]},storage),true);
  const first={session:'a'.repeat(32),epoch:7,generation:1};
  const second={session:'b'.repeat(32),epoch:8,generation:2};
  const frame=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
@@ -2569,6 +2572,7 @@ test('restore creates fresh tabs with their saved shell and presentation, then s
  assert(!calls.some(([name])=>name==='write_shell'||name==='key_event_shell'||name==='text_shell'));
  const withGeometry={...layout,tabs:layout.tabs.map(tab=>({...tab,geometry:{rows:frame.rows.length,cols:frame.cols}})),panes:[]};
  assert.deepEqual(readLocalShellLayout(storage),withGeometry);
+ assert.equal(readMixedWorkspaceLayout(storage),null);
  h.el('#local-tab-list').options.find(tab=>tab.dataset.epoch==='8').handlers.click();await tick();
  assert.equal(h.el('#command').hidden,true);
  assert.deepEqual(readLocalShellLayout(storage),{...withGeometry,active:1});
@@ -3435,6 +3439,18 @@ test('mixed restart is explicit and an unavailable saved SSH leaf remains discon
  assert.match(tab.textContent,/Disconnected/);
  await tab.handlers.click();
  assert.equal(calls.length,1);
+});
+
+test('no-restore hides an SSH-only checkpoint without replacing its storage',async()=>{
+ const storage=layoutStorage(null),id='a'.repeat(32),catalogId='b'.repeat(32);
+ const layout={version:1,local:null,views:[{id,kind:'ssh',catalogId}],order:[id],active:id};
+ assert.equal(saveMixedWorkspaceLayout(layout,storage),true);
+ const original=storage.localStorage.getItem('aether.mixed-workspace-layout.v1');
+ const h=harness(async()=>{throw Error('Unexpected startup request');},undefined,undefined,undefined,storage,undefined,
+  {initializeStartup:async options=>options.noRestore()});
+ await tick();
+ assert.equal(h.el('#restore-local-layout').hidden,true);
+ assert.equal(storage.localStorage.getItem('aether.mixed-workspace-layout.v1'),original);
 });
 
 test('a local and equal-epoch SSH tab share one mixed split and passive frames carry only the target owner',async()=>{

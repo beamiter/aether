@@ -610,6 +610,7 @@ impl LocalSessions {
                 .map_err(|error| format!("Cannot open startup directory: {error}"))?,
             None => None,
         };
+        let preferences = crate::appearance::saved_preferences();
         let execute = (prev_epoch == 0)
             .then_some(launch.execute.as_deref())
             .flatten();
@@ -645,6 +646,19 @@ impl LocalSessions {
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
             )?
+        } else if let Some(shell) = preferences
+            .local_shell
+            .as_deref()
+            .filter(|_| launch.mode.is_none())
+        {
+            bridge.open_desktop_custom_shell(
+                24,
+                80,
+                std::path::Path::new(shell),
+                window_pixels,
+                crate::TERMINAL_PROGRAM_VERSION,
+                inherited_directory.as_ref().map(AsFd::as_fd),
+            )?
         } else {
             bridge.open_desktop_shell_in_directory(
                 24,
@@ -655,6 +669,7 @@ impl LocalSessions {
                 inherited_directory.as_ref().map(AsFd::as_fd),
             )?
         };
+        bridge.set_history_row_limit(preferences.scrollback_rows)?;
         bridge.set_terminal_version(crate::TERMINAL_VERSION)?;
         bridge.configure_clipboard_write(
             false,
@@ -1592,6 +1607,85 @@ mod tests {
         time::{Duration, Instant},
     };
     use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    #[test]
+    fn saved_preferences_apply_to_each_fresh_local_pty() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "AETHER_TEST_SAVED_PREFS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let private = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let config = private.path().join("aether");
+            jterm_core::snapshot_file::ensure_private_directory(&config).unwrap();
+            let shell = private.path().join("selected-shell");
+            std::fs::write(&shell,b"#!/bin/sh\nprintf 'SELECTED_SHELL=%s\\n' \"$SHELL\" > \"$AETHER_TEST_SAVED_PREFS_CHILD\"\nprintf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\\n18\\n19\\n20\\n21\\n22\\n23\\n24\\n25\\n26\\n27\\n28\\n29\\nPREF_DONE\\n'\nexec /bin/sh -i\n").unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let saved = serde_json::json!({"theme":"aether-default","preferences":{"font_family":"monospace","font_size":22,"local_shell":shell,"scrollback_rows":0}});
+            jterm_core::snapshot_file::write_atomic_private(
+                &config.join("appearance.json"),
+                &serde_json::to_vec(&saved).unwrap(),
+            )
+            .unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "local_sessions::tests::saved_preferences_apply_to_each_fresh_local_pty",
+                    "--nocapture",
+                ])
+                .env("XDG_CONFIG_HOME", private.path())
+                .env(CHILD, private.path().join("proof"))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert_eq!(crate::appearance::saved_preferences().font_size, 22);
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let mut sessions = local.lock().unwrap();
+        for _ in 0..2 {
+            let owner = sessions
+                .open(
+                    false,
+                    SnapshotFormat::Channel.into(),
+                    None,
+                    None,
+                    Arc::downgrade(&local),
+                )
+                .unwrap()
+                .owner;
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let bridge = &mut sessions
+                    .registry
+                    .sessions
+                    .get_mut(&owner.session)
+                    .unwrap()
+                    .bridge;
+                if let Some(frame) = bridge.poll(owner.epoch).unwrap() {
+                    bridge.acknowledge(owner.epoch, frame.revision).unwrap();
+                }
+                let frame = bridge.recover_frame(owner.epoch).unwrap();
+                bridge.acknowledge(owner.epoch, frame.revision).unwrap();
+                let text = frame
+                    .rows
+                    .iter()
+                    .flatten()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>();
+                if text.contains("PREF_DONE") {
+                    assert_eq!(bridge.history(owner.epoch, 0).unwrap().total_rows, 0);
+                    break;
+                }
+                assert!(Instant::now() < until, "{text}");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(std::fs::read_to_string(std::env::var_os(CHILD).unwrap())
+                .unwrap()
+                .contains("selected-shell"));
+            sessions.close(&owner).unwrap();
+        }
+    }
 
     #[test]
     fn close_work_roster_and_guard_cover_real_exec_replaced_local_shell() {

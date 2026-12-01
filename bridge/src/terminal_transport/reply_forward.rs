@@ -52,6 +52,10 @@ pub(super) fn forward_identify_reply(
             super::files_broker::BROKER_VERSION.into(),
         );
         identity.insert(
+            "projected_history_relay_version".into(),
+            super::history::VERSION.into(),
+        );
+        identity.insert(
             "close_work_relay_version".into(),
             crate::live::close_work::VERSION.into(),
         );

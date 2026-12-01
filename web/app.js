@@ -36,7 +36,7 @@ import {installCommandBlocks} from './command-blocks.js';
 import {installTerminalChat,validateChatStatus} from './terminal-chat.js';
 import {installWorkflows} from './workflows.js';
 import {plainLocalTab,readLocalShellLayout,saveLocalShellLayout,readThreePaneLayout,saveThreePaneLayout,validPaneId,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair} from './local-layout.js';
-import {backingGeometry,acceptFull,acceptUpdate,clearPaint,paint} from './frames.js'; import {installIme} from './ime.js';
+import {backingGeometry,acceptFull,acceptUpdate,CELL_HEIGHT,clearPaint,configureTerminalFont,paint,repaintTerminalSurface} from './frames.js'; import {installIme} from './ime.js';
 import {acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_DENSE_VERSION,decodeLocalChannelEvent,supportsChannelRendition} from './frames-v4.js';
 const canvas=document.querySelector('canvas'),status=document.querySelector('#status'),button=document.querySelector('#demo');
 const open=document.querySelector('#open'),attach=document.querySelector('#attach'),detach=document.querySelector('#detach'),close=document.querySelector('#close'),input=document.querySelector('#input'),send=document.querySelector('#send');
@@ -90,7 +90,7 @@ let state=null,epoch=null,owner=null,timer=null,polling=null,generation=0,transp
 let sshSession=null,sshInputSuspended=false,detachedLocal=null,sshReloadNeeded=false,retainedLayoutBlocked=false;
 const sshTabsById=new Map();
 let activeSshView=null,switchingSshView=false,pendingTerminalClose=null,terminalCloseReview=null;
-let sshFocusOwner=null,sshMouseOwner=null,sshKeyboardOwner=null;
+let sshFocusOwner=null,sshMouseOwner=null,sshKeyboardOwner=null,sshHistoryOwner=null;
 let sshPoll=null;
 const showSavedSsh=document.querySelector('#show-saved-ssh'),savedSshPanel=document.querySelector('#saved-ssh');
 const savedSshSelect=document.querySelector('#saved-ssh-shell'),resumeSavedSsh=document.querySelector('#resume-saved-ssh'),forgetSavedSsh=document.querySelector('#forget-saved-ssh');
@@ -313,7 +313,7 @@ const acceptAttachedSnapshot=(frame,attachment,options)=>options.frameVersion
 let savedWorkspace=invoke?readMixedWorkspaceLayout():null,mixedRestoreInProgress=false;
 const workspaceLocalIds=new Map();
 let savedLayout=invoke?(threePanePreview?readThreePaneLayout():null)??readLocalShellLayout():null,protectSavedLayout=false;
-const sshCommands={poll_shell:'poll',poll_ssh_shell:'poll_with_status',poll_packed_shell:'poll_packed',ack_shell:'ack',shell_status:'status',history_shell:'history',recover_shell:'recover',detach_shell:'detach',close_shell:'close',write_shell:'write',key_shell:'key',key_event_shell:'key_event',text_shell:'text',paste_shell:'paste',resize_shell:'resize',focus_shell:'focus',mouse_shell:'mouse'};
+const sshCommands={poll_shell:'poll',poll_ssh_shell:'poll_with_status',poll_packed_shell:'poll_packed',ack_shell:'ack',shell_status:'status',history_shell:'history',search_local_history:'search_history',copy_projected_history:'history_copy',recover_shell:'recover',detach_shell:'detach',close_shell:'close',write_shell:'write',key_shell:'key',key_event_shell:'key_event',text_shell:'text',paste_shell:'paste',resize_shell:'resize',focus_shell:'focus',mouse_shell:'mouse'};
 function sshPollFor(attachment,info){
   if(info?.poll_with_status!==true)return null;
   const version=info.packed_frame_version;
@@ -1049,7 +1049,8 @@ localSelection.addEventListener('change',updateLocalSelection);
 function invokeAttached(command,{epoch:target,...args},attachment=owner) {
   if(!attachment||attachment.epoch!==target) return Promise.reject(new Error('terminal session changed'));
   if(attachment.session===sshSession){
-    const kind=command==='ack_shell'&&typeof args.revision==='string'?'ack_packed':sshCommands[command];
+    const kind=command==='ack_shell'&&typeof args.revision==='string'?'ack_packed':
+      command==='history_shell'&&args.frameVersion!==undefined?'history_projected':sshCommands[command];
     if(!kind)return Promise.reject(new Error('Unknown SSH terminal command'));
     return invoke('ssh_terminal',{action:{operation:'request',command:{kind,owner:attachment,...args}}});
   }
@@ -1069,18 +1070,20 @@ function acceptLocalPane(result){
 }
 const pasteReviewPanel=document.querySelector('#paste-review');
 const pasteReview=installPasteReview({panel:pasteReviewPanel,preview:document.querySelector('#paste-preview'),escaped:document.querySelector('#paste-escaped'),confirm:document.querySelector('#paste-confirm'),cancel:document.querySelector('#paste-cancel'),getEpoch:inputOwner,send:(text,attachment)=>{if(attachment===owner)enqueueLogical('paste_shell',{text});},onError:message=>{status.textContent=message;}});
+const historyProjection=attachment=>attachment.session===sshSession?attachment===sshHistoryOwner:typeof Channel==='function';
 const history=installHistory({older:document.querySelector('#history-older'),newer:document.querySelector('#history-newer'),refresh:document.querySelector('#history-refresh'),output:document.querySelector('#history-output'),label:document.querySelector('#history-label'),
  invoke:(command,{owner:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),
  getOwner:()=>changingTab?null:owner,
  visual:{viewport:document.querySelector('#history-viewport'),spacer:document.querySelector('#history-grid-size'),canvas:document.querySelector('#history-canvas'),overlay:document.querySelector('#history-selection')},
  copyControls:{button:document.querySelector('#history-copy'),status:document.querySelector('#history-copy-status'),
+  verify:attachment=>attachment.session===sshSession&&attachment===sshHistoryOwner,
   write:text=>invoke('copy_terminal_text',{text})},
- enableProjection:attachment=>typeof Channel==='function'&&attachment.session!==sshSession,
+ enableProjection:historyProjection,
  searchControls:{form:document.querySelector('#history-find-form'),query:document.querySelector('#history-find-query'),
   matchCase:document.querySelector('#history-find-case'),regex:document.querySelector('#history-find-regex'),
   find:document.querySelector('#history-find'),older:document.querySelector('#history-find-older'),newer:document.querySelector('#history-find-newer'),
   cancel:document.querySelector('#history-find-cancel'),status:document.querySelector('#history-find-status'),
-  enabled:attachment=>attachment.session!==sshSession&&!restoringLocalLayout&&!recovery}});
+  enabled:attachment=>!restoringLocalLayout&&!recovery&&(attachment.session!==sshSession||attachment===sshHistoryOwner)}});
 const localView=()=>owner&&owner.session!==sshSession&&!changingTab&&!recovery&&!restoringLocalLayout?owner:null;
 const keyboardView=()=>localView()??(!recovery&&owner===sshKeyboardOwner?owner:null);
 const corrections=installCommandCorrection(document,{invoke,getOwner:localView});
@@ -1190,7 +1193,9 @@ function validateShellStatus(info,expectedEpoch){
   if(local){
     validateChatStatus(info.chat);
     acceptLocalPane(info);
-    if(info.history_oldest_row!==undefined)channelCounter(info.history_oldest_row);
+  }
+  if(local||info.projected_history_version===1){
+    if(info.history_oldest_row!=null)channelCounter(info.history_oldest_row);
     if(info.inline_codex_history!==undefined&&typeof info.inline_codex_history!=='boolean')
       throw new Error('invalid inline history state');
   }
@@ -1240,6 +1245,13 @@ function showShellStatus(info,mode){
       sshFocusOwner = capable;
       terminalFocus.refresh();
     }
+    const historyOwner=info.projected_history_version===1?owner:null;
+    if(historyOwner!==sshHistoryOwner){
+      sshHistoryOwner=historyOwner;
+      history.updateSearchControls();
+    }
+    if(historyOwner&&info.history_oldest_row!==undefined)history.updateRetained(owner,info.history_oldest_row);
+    inlineHistory.update(owner,!!historyOwner&&info.inline_codex_history===true,info.history_oldest_row);
   }
   if(owner&&owner.session!==sshSession){
     terminalChat.showStatus(info,owner);
@@ -1256,6 +1268,7 @@ function showShellStatus(info,mode){
 }
 function stopTransport(){
   inlineHistory.update(null,false);
+  sshHistoryOwner=null;
   sshPoll = null;
   mouseView = null;
   terminalMouse?.frameChanged();
@@ -1822,7 +1835,7 @@ async function parkCurrentTerminalView(){
     void startTransport();
     throw error;
   }
-  if(record)history.reset();else if(history.park)history.park();else history.reset();
+  if(history.park)history.park();else history.reset();
   owner=null;epoch=null;activeSshView=null;sshSession=null;sshKeyboardOwner=null;
   sshInputSuspended=sshReloadNeeded=false;state=null;input.value='';
   filePreview.dismiss();pasteReview.reset();ime.reset();
@@ -1852,6 +1865,7 @@ async function showManagedSsh(result,id,destination,returned=false,catalogId=nul
     if(!confirmed.polling){keyQueue.locked=!writable;setActiveControls(writable);await startTransport();}
   }else await startTransport();
   if(owner!==attachment)return;
+  if(returned)void history.restoreParked?.();
   if(!returned||!keyQueue.locked||!writable){
     status.textContent=`SSH shell on ${destination}${keyQueue.locked?' · Read only':' active'}.`;
     if(typeof result.save_warning==='string')status.textContent+=' '+result.save_warning;
@@ -2854,7 +2868,7 @@ const actions=[
   {label:'Restore split layout',enabled:()=>!!maximizedPane&&!maximizePane.disabled,run:togglePaneMaximize},
   ...directionalPaneActions,
   {label:'Return to one pane',enabled:()=>(nestedTree||splitEnabled||tripleIsVisible())&&!splitToggle.disabled,run:()=>setSplit(null)},
-  {id:'search:open',label:'Search terminal history',shortcuts:[['ctrl+shift+f','Ctrl+Shift+F']],enabled:canUseHistory,unavailableReason:()=> 'Requires a local terminal with searchable history.',run:()=>showHistory(true)},
+  {id:'search:open',label:'Search terminal history',shortcuts:[['ctrl+shift+f','Ctrl+Shift+F']],enabled:canUseHistory,unavailableReason:()=> 'The active terminal does not support history search.',run:()=>showHistory(true)},
   {id:'edit:copy',label:'Copy terminal selection',shortcuts:[['ctrl+shift+c','Ctrl+Shift+C']],
     enabled:()=>!!owner&&!copySelection.disabled,unavailableReason:()=> 'Select text in the attached terminal first.',run:copyTerminalSelection},
   ...[
@@ -2862,6 +2876,8 @@ const actions=[
     ['compare','block:compare_selected','Review and compare command output'],
     ['markdown','block:export_selected_markdown','Export selected command records as Markdown'],
     ['json','block:export_selected_json','Export selected command records as JSON'],
+    ['collapse','block:collapse_selected','Collapse selected command outputs'],
+    ['expand','block:expand_selected','Expand selected command outputs'],
   ].map(([mode,id,label])=>({id,label,
     enabled:()=>!!localView()&&!document.querySelector('#command-blocks').hidden,
     unavailableReason:()=> 'Requires a visible local command-block view.',run:()=>blocks.openFromCommand(mode),
@@ -2905,7 +2921,26 @@ const commandPalette=installTerminalShell(document,{
     (target===document.body||!!target?.closest?.('#terminal-stage, #app-header, #terminal-history')),
 });
 installShortcutSettings(document,invoke,commandPalette);
-installAppearance(document,invoke);
+const appearanceReady=installAppearance(document,invoke,preferences=>{
+  const oldHeight=CELL_HEIGHT;
+  const metrics=configureTerminalFont(document,preferences);
+  if(!metrics)return;
+  const style=document.documentElement.style;
+  style.setProperty('--terminal-font-family',metrics.family);
+  style.setProperty('--terminal-font-size',`${metrics.size}px`);
+  style.setProperty('--terminal-cell-width',`${metrics.width}px`);
+  style.setProperty('--terminal-cell-height',`${metrics.height}px`);
+  const frame=visibleLiveFrame();
+  if(frame){
+    paintTerminalFrame(frame);
+    liveSelection?.refreshGeometry();
+    describeCursor(frame);
+  }
+  for(const surface of [peerCanvas,historyCanvas,...passivePanes.map(pane=>pane.canvas)])repaintTerminalSurface(surface);
+  history.refreshGeometry(oldHeight);
+  document.dispatchEvent(new Event('aether-terminal-font'));
+  requestFit();
+});
 document.querySelector('#remote-tab').addEventListener('click',()=>eva.close(false));
 eva.start();
 function paneDragCapture(number,kind){
@@ -2960,10 +2995,14 @@ const paneDrag=installPaneDrag(document,{
 });
 globalThis.addEventListener?.('blur',()=>paneDrag.cancel());
 renderTerminalStage();
-void claimSshReload().then(()=>initializeStartup({
+void Promise.resolve(appearanceReady).then(claimSshReload).then(()=>initializeStartup({
   invoke,
   canOpen:()=>!owner&&epoch===null&&!changingTab&&!restoringLocalLayout&&!open.disabled,
-  noRestore:()=>{if(savedLayout)protectSavedLayout=true;savedLayout=null;renderSavedLayout();},
+  noRestore:()=>{
+    if(savedLayout||savedWorkspace)protectSavedLayout=true;
+    savedLayout=savedWorkspace=null;
+    renderSavedLayout();
+  },
   open:async configuration=>{await openShell({configuration});return!!owner;},
   showBlocks:()=>blocks.openFromCommand('browse'),
   report:message=>{status.textContent=message;},
@@ -3005,6 +3044,11 @@ if(invoke)terminalFiles=installSshFiles(document,invoke,{getTerminal:()=>{
 
 
 function saveCurrentWorkspace(local,epochs){
+  if(!sshTabsById.size){
+    if(!saveMixedWorkspaceLayout(null))return false;
+    savedWorkspace=null;
+    return true;
+  }
   const views=epochs.map((number,localIndex)=>{
     if(!workspaceLocalIds.has(number))workspaceLocalIds.set(number,crypto.randomUUID().replaceAll('-',''));
     return {id:workspaceLocalIds.get(number),kind:'local',localIndex};
@@ -3014,7 +3058,6 @@ function saveCurrentWorkspace(local,epochs){
     if(!record.catalogId)return false;
     views.push({id:record.id.replaceAll('-',''),kind:'ssh',catalogId:record.catalogId});
   }
-  if(!views.length){saveMixedWorkspaceLayout(null);savedWorkspace=null;return true;}
   const active=activeSshView?activeSshView.replaceAll('-',''):workspaceLocalIds.get(epoch)??views[0].id;
   const next={version:1,local,views,order:views.map(view=>view.id),active};
   if(isMixedTree()){
@@ -3027,6 +3070,10 @@ function saveCurrentWorkspace(local,epochs){
 async function restoreWorkspace(){
   if(restoreLayout.disabled||owner||localTabEpochs.size||mixedRestoreInProgress)return;
   const checkpoint=savedWorkspace;
+  if(checkpoint.views.every(view=>view.kind==='local')){
+    savedLayout=checkpoint.local;
+    return restoreLocalSavedLayout();
+  }
   mixedRestoreInProgress=true;protectSavedLayout=true;
   let complete=false;
   const runtimeViews=new Map();

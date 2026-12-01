@@ -371,10 +371,11 @@ impl LiveBridge {
     // when the writer has selected physical key events.
     pub(crate) fn open_remote(&mut self, rows: usize, cols: usize) -> Result<u32, String> {
         let epoch = self.open(rows, cols)?;
-        self.session
-            .as_mut()
-            .unwrap()
-            .enable_keyboard_disambiguation();
+        let session = self.session.as_mut().unwrap();
+        session.enable_keyboard_disambiguation();
+        session.enable_grapheme_clusters();
+        session.enable_underline_colors();
+        session.enable_history_preserving_resize();
         Ok(epoch)
     }
 
@@ -528,6 +529,71 @@ impl LiveBridge {
             }
             Ok(session)
         })
+    }
+
+    /// Launch a selected interactive executable without shell interpolation,
+    /// entering the native caller's inherited cwd descriptor before exec.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_desktop_custom_shell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        shell: &std::path::Path,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+    ) -> Result<u32, String> {
+        use std::os::fd::AsFd;
+        if !shell.is_absolute() {
+            return Err("Select an absolute shell executable.".into());
+        }
+        let directory_file = if directory.is_none() {
+            Some(std::fs::File::open(".").map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        let directory = directory
+            .or_else(|| directory_file.as_ref().map(AsFd::as_fd))
+            .unwrap();
+        let argv = [shell.as_os_str().to_owned(), "-i".into()];
+        let mut environment: BTreeMap<std::ffi::OsString, std::ffi::OsString> =
+            std::env::vars_os().collect();
+        environment.extend(
+            jterm_headless_session_spike::terminal_profile::environment()
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into())),
+        );
+        environment.insert(
+            "TERM_PROGRAM".into(),
+            if self.inline_graphics {
+                "aether-kitty"
+            } else {
+                "aether"
+            }
+            .into(),
+        );
+        environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
+        environment.insert("SHELL".into(), shell.as_os_str().to_owned());
+        let environment: Vec<_> = environment.into_iter().collect();
+        self.open_session(close_work::Profile::custom_interactive(shell), |_| {
+            let mut session =
+                Session::spawn_pinned_command(rows, cols, &argv, directory, &environment)?;
+            if let Some(pixels) = pixels {
+                session.set_window_pixels(rows, cols, pixels.native())?;
+            }
+            Ok(session)
+        })
+    }
+    /// A local launch preference. Apply before history restore and output IO.
+    pub fn set_history_row_limit(&mut self, rows: usize) -> Result<(), String> {
+        if rows > MAX_PROJECTED_HISTORY_ROWS {
+            return Err("Scrollback capacity exceeds the projected history limit.".into());
+        }
+        self.session
+            .as_mut()
+            .ok_or("no session")?
+            .set_history_row_limit(rows);
+        Ok(())
     }
 
     /// Change terminal defaults through the runtime owner. Normal publication
@@ -829,9 +895,15 @@ impl LiveBridge {
         &mut self,
         expected: Option<&Attachment>,
     ) -> Result<Option<Resume<String>>, String> {
-        self.resume_with(expected, |frame, session, _| {
-            crate::semantic_v4::encode(None, frame, session, crate::SSH_DENSE_FRAME_VERSION)
-                .map(|(_, snapshot)| snapshot)
+        self.resume_with(expected, |frame, session, epoch| {
+            crate::semantic_v4::encode_for_epoch(
+                None,
+                frame,
+                session,
+                crate::SSH_DENSE_FRAME_VERSION,
+                epoch,
+            )
+            .map(|(_, snapshot)| snapshot)
         })
     }
 
@@ -1367,7 +1439,14 @@ impl LiveBridge {
         } else {
             self.accepted.as_deref()
         };
-        let update = scratch.encode_frame(previous, &frame, &self.id, version, binary)?;
+        let update = scratch.encode_frame_for_epoch(
+            previous,
+            &frame,
+            &self.id,
+            version,
+            binary,
+            u64::from(epoch),
+        )?;
         self.publish(frame);
         Ok(ScheduledChannelPoll {
             publication: ChannelPoll {
@@ -1485,7 +1564,14 @@ impl LiveBridge {
                     && revision.is_some_and(|id| id.get() == base.frame.stamp().revision)
             })
             .map(|base| &*base.frame);
-        let encoded = scratch.encode_frame(previous, &frame, &self.id, version, binary)?;
+        let encoded = scratch.encode_frame_for_epoch(
+            previous,
+            &frame,
+            &self.id,
+            version,
+            binary,
+            u64::from(epoch),
+        )?;
         let retained = if retain_base {
             self.reserve_publication(frame).map(|frame| ObserverFrame {
                 session: self.id.clone(),
@@ -1537,13 +1623,41 @@ impl LiveBridge {
             epoch,
             revision: page.revision.to_string(),
             offset: page.offset,
-            total_rows: page.total_rows,
+            total_rows: page.total_rows.min(MAX_HISTORY_OFFSET),
             row_count: Some(page.row_count),
             text: page.text,
         })
     }
 
     /// Paint and copy one bounded page from the shared primary-history layout.
+    pub(crate) fn history_search_for_copy(
+        &self,
+        epoch: u32,
+        id: u32,
+        position: u32,
+        revision: crate::protocol_v4::Counter,
+        start: u32,
+        end: u32,
+    ) -> Result<String, String> {
+        self.check(epoch)?;
+        self.history_search
+            .as_ref()
+            .ok_or("History search selection expired.")?
+            .copy_window(
+                self.session.as_ref().unwrap().terminal(),
+                id,
+                position,
+                revision.get(),
+                start,
+                end,
+            )
+    }
+
+    pub(crate) fn session_terminal_for_history(&self, epoch: u32) -> Result<&Terminal, String> {
+        self.check(epoch)?;
+        Ok(self.session.as_ref().unwrap().terminal())
+    }
+
     pub fn history_projection(
         &self,
         epoch: u32,
@@ -1604,8 +1718,7 @@ impl LiveBridge {
         self.check(epoch)?;
         let session = self.session.as_ref().unwrap();
         let terminal = session.terminal();
-        if !self.local_desktop
-            || terminal.alternate_screen_active()
+        if terminal.alternate_screen_active()
             || (!session.is_drained() && terminal.publication_held())
         {
             return Ok(None);
@@ -2030,7 +2143,7 @@ impl LiveBridge {
     }
 }
 
-fn projected_history_page(
+pub(crate) fn projected_history_page(
     terminal: &Terminal,
     offset: usize,
     anchor: Option<HistorySource>,
@@ -2086,7 +2199,7 @@ fn bounded_history_page(terminal: &Terminal, offset: usize) -> Result<HistoryPag
     if offset > MAX_HISTORY_OFFSET {
         return Err("history page out of bounds".into());
     }
-    let rows = terminal.history_rows();
+    let rows = terminal.history_rows().min(MAX_HISTORY_OFFSET);
     let mut limit = HISTORY_PAGE_ROWS;
     loop {
         let oldest_offset = rows.saturating_sub(limit);
@@ -3792,5 +3905,123 @@ os.write(1, b'\x1b[?2026l')
                 compact
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod terminal_preferences_tests {
+    use super::*;
+    use std::{
+        os::fd::AsFd,
+        time::{Duration, Instant},
+    };
+    #[test]
+    fn custom_interactive_shell_preserves_pinned_cwd_environment_and_history_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let pin = std::fs::File::open(directory.path()).unwrap();
+        let mut bridge = LiveBridge::local_desktop_after(7);
+        let epoch = bridge
+            .open_desktop_custom_shell(
+                4,
+                80,
+                std::path::Path::new("/bin/sh"),
+                None,
+                "preference-test",
+                Some(pin.as_fd()),
+            )
+            .unwrap();
+        assert_eq!(epoch, 8);
+        let initial = crate::snapshot_encoder(SnapshotFormat::Channel)(
+            &bridge.session.as_ref().unwrap().terminal().frame().unwrap(),
+            &bridge.id,
+            epoch,
+        )
+        .unwrap();
+        let crate::LocalSnapshot::Channel(initial) = initial else {
+            panic!("expected Channel snapshot")
+        };
+        let stamp: serde_json::Value = serde_json::from_str(&initial).unwrap();
+        assert_eq!(stamp["stamp"]["epoch"], "8");
+        assert_eq!(stamp["stamp"]["resource_generation"], "8");
+        let (_, observed) = bridge
+            .observe_channel_frame(epoch, None, SnapshotFormat::Channel)
+            .unwrap()
+            .unwrap();
+        let stamp: serde_json::Value = serde_json::from_str(&observed).unwrap();
+        assert_eq!(stamp["stamp"]["epoch"], "8");
+        let (_, streamed) = bridge
+            .poll_channel_frame(epoch, true, SnapshotFormat::Channel)
+            .unwrap()
+            .unwrap();
+        let stamp: serde_json::Value = serde_json::from_str(&streamed).unwrap();
+        assert_eq!(stamp["stamp"]["epoch"], "8");
+
+        assert_eq!(
+            bridge.observed_shell_directory(epoch).unwrap().as_deref(),
+            Some(directory.path())
+        );
+        bridge.set_history_row_limit(3).unwrap();
+        let command = b"printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n'; printf 'PREF%s %s %s %s\\n' S_DONE \"$SHELL\" \"$TERM_PROGRAM\" \"$TERM_PROGRAM_VERSION\"\n";
+        bridge.write(epoch, command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            bridge.pump_unpublished_with_activity().unwrap();
+            let terminal = bridge.session.as_ref().unwrap().terminal();
+            let text = terminal
+                .frame()
+                .unwrap()
+                .rows()
+                .iter()
+                .flat_map(|row| row.cells.iter())
+                .map(|cell| cell.character)
+                .collect::<String>();
+            if text.contains("PREFS_DONE /bin/sh aether preference-test")
+                && terminal.history_rows() == 3
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "custom shell did not produce bounded history"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(bridge
+            .set_history_row_limit(MAX_PROJECTED_HISTORY_ROWS + 1)
+            .is_err());
+        bridge.set_history_row_limit(0).unwrap();
+        assert_eq!(
+            bridge.session.as_ref().unwrap().terminal().history_rows(),
+            0
+        );
+        bridge.close(epoch).unwrap();
+    }
+    #[test]
+    fn custom_shell_close_guard_uses_selected_executable_identity() {
+        let shell = std::path::Path::new("/bin/bash");
+        if !shell.exists() {
+            return;
+        }
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_custom_shell(8, 80, shell, None, "test", None)
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            bridge.pump_unpublished_with_activity().unwrap();
+            let work = bridge.close_work(&owner).unwrap();
+            if !work.requires_confirmation {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "{}: {}",
+                work.reason,
+                work.description
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        bridge.close(epoch).unwrap();
     }
 }

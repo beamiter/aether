@@ -227,6 +227,10 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       revision: String(visible.revision), anchor: selection.range.anchor, active: selection.range.active,
     }),
     cancelDrag: () => finish(false, true),
+    refreshGeometry() {
+      renderedSelection = undefined;
+      drawSelection();
+    },
     reset() {
       latest = null;
       if (drag) finish(false, true);

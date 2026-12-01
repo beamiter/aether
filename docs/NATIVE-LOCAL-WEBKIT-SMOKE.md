@@ -71,6 +71,21 @@ The history journey searches text produced by a real PTY and selects the
 newest matching text in the native textarea. **Older match** reaches a prior
 history window, and searching the same term in the other shell finds no match.
 
+`scripts/test-ssh-history-webkit.py` runs the history journey against two
+independent SSH PTYs. It verifies projected rows and Unicode search in the
+native canvas, reads the system clipboard after copying, and checks that the
+active SSH view retains its own archive when switching through local and SSH
+tabs. Pass the desktop executable and its `aether-terminal-host` helper.
+
+`scripts/test-terminal-preferences-webkit.py` verifies font repaint and input
+geometry, then restarts the same private profile to check that a configured
+shell and scrollback are applied to new local PTYs. Pass `--binary`,
+`--sha256`, and a fresh `--output` directory. Both fixtures support
+`--backend wayland` in a private D-Bus session. On X11,
+`scripts/test-safe-mode-webkit.py` checks a clean WebKit profile and fresh
+plain shell while keeping an existing profile intact. Pass the desktop
+executable and run it under authenticated Xvfb.
+
 The restart journey closes the desktop with two writable tabs and the first
 selected, waits for both original child identities to disappear, and launches
 the same binary in the same private profile. **Restore shell tabs** opens two

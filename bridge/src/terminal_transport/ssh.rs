@@ -129,6 +129,7 @@ impl Endpoint {
             clipboard_supported: false,
             observation_supported: false,
             close_work_supported: false,
+            projected_history_supported: false,
             directory_supported: false,
             files_broker_supported: false,
             files_scope: None,
@@ -195,6 +196,7 @@ pub struct Relay {
     clipboard_supported: bool,
     observation_supported: bool,
     close_work_supported: bool,
+    projected_history_supported: bool,
     directory_supported: bool,
     files_broker_supported: bool,
     files_scope: Option<super::files_broker::Claim>,
@@ -226,6 +228,7 @@ impl Relay {
             return Err(HOST_CHANGED.into());
         }
         self.host = Some(identity.to_owned());
+        self.projected_history_supported = super::history::negotiated(&reply);
         self.close_work_supported = reply.get("close_work_version").and_then(Value::as_u64)
             == Some(1)
             && reply
@@ -359,6 +362,74 @@ impl Relay {
                 observation.validate(&owner)?;
                 Ok(observation)
             }),
+        )
+    }
+
+    pub fn supports_projected_history(&self) -> bool {
+        self.projected_history_supported && self.host.is_some()
+    }
+    fn require_projected_history(&self) -> io::Result<()> {
+        if self.supports_projected_history() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Update the SSH terminal owner and helper to use projected history and find.",
+            ))
+        }
+    }
+    pub fn history_projected(
+        &mut self,
+        owner: Attachment,
+        offset: usize,
+        frame_version: u8,
+        compact_offsets: bool,
+        anchor: Option<crate::protocol_v4::HistorySource>,
+        shift: i32,
+    ) -> io::Result<Result<String, String>> {
+        self.require_projected_history()?;
+        self.exchange(
+            Command::HistoryProjected {
+                owner,
+                offset,
+                frame_version,
+                compact_offsets,
+                anchor,
+                shift,
+            },
+            MAX_REQUEST,
+            MAX_REPLY,
+        )
+    }
+    pub fn search_history(
+        &mut self,
+        owner: Attachment,
+        search: crate::history_search::HistorySearchRequest,
+        frame_version: u8,
+        compact_offsets: bool,
+    ) -> io::Result<Result<crate::history_search::HistorySearchResponse, String>> {
+        self.require_projected_history()?;
+        self.exchange(
+            Command::SearchHistory {
+                owner,
+                search,
+                frame_version,
+                compact_offsets,
+            },
+            MAX_REQUEST,
+            MAX_REPLY,
+        )
+    }
+    pub fn history_copy(
+        &mut self,
+        owner: Attachment,
+        selection: super::history::Selection,
+    ) -> io::Result<Result<super::history::CopyReceipt, String>> {
+        self.require_projected_history()?;
+        self.exchange(
+            Command::HistoryCopy { owner, selection },
+            MAX_REQUEST,
+            MAX_REPLY,
         )
     }
 

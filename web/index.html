@@ -27,14 +27,26 @@
   <ul id="command-history-results"></ul>
 </dialog>
 <dialog id="appearance" aria-labelledby="appearance-title">
-  <h2 id="appearance-title">Appearance</h2>
+  <h2 id="appearance-title">Appearance and terminal settings</h2>
   <form id="appearance-form">
     <label>Theme <select id="appearance-theme" name="theme"></select></label>
     <button id="appearance-apply" type="submit">Apply theme</button>
     <button id="appearance-refresh" type="button">Refresh themes</button>
-    <button id="appearance-close" type="button">Close</button>
+  </form>
+  <form id="terminal-preferences-form">
+    <label for="terminal-font-family">Terminal font</label>
+    <input id="terminal-font-family" type="text" maxlength="128" required spellcheck="false" value="monospace">
+    <label for="terminal-font-size">Font size (px)</label>
+    <input id="terminal-font-size" type="number" min="8" max="48" step="1" required value="18">
+    <label for="terminal-local-shell">Local shell path</label>
+    <input id="terminal-local-shell" type="text" placeholder="Automatic" spellcheck="false" aria-describedby="terminal-preferences-scope">
+    <label for="terminal-scrollback">Scrollback rows</label>
+    <input id="terminal-scrollback" type="number" min="0" max="65536" step="1" required value="1024" aria-describedby="terminal-preferences-scope">
+    <p id="terminal-preferences-scope">Shell and scrollback changes apply to new local terminals. Leave the shell path empty to use the default.</p>
+    <button id="terminal-preferences-apply" type="submit">Save terminal settings</button>
   </form>
   <p id="appearance-status" role="status"></p>
+  <button id="appearance-close" type="button">Close</button>
 </dialog>
 <div id="terminal-panel">
 <main id="terminal-main">
@@ -224,9 +236,11 @@
       <button id="command-review-compare" type="submit" disabled>Compare captured outputs</button>
     </form>
     <details id="command-record-export" hidden data-panel>
-      <summary>Export selected command records</summary>
+      <summary>Selected command records</summary>
       <div id="command-record-export-options"></div>
       <div class="command-block-controls">
+        <button id="command-record-collapse" type="button" disabled>Collapse selected output</button>
+        <button id="command-record-expand" type="button" disabled>Expand selected output</button>
         <button id="command-record-export-markdown" type="button" disabled>Export selected Markdown</button>
         <button id="command-record-export-json" type="button" disabled>Export selected JSON</button>
       </div>
@@ -255,7 +269,7 @@
   <button id="history-copy" type="button" disabled>Copy selection</button>
   </div>
   <form id="history-find-form" hidden>
-    <label>Find in local history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false"></label>
+    <label>Find in terminal history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false"></label>
     <label><input id="history-find-case" type="checkbox" checked> Match case</label>
     <label><input id="history-find-regex" type="checkbox"> Regular expression</label>
     <button id="history-find" type="submit">Find</button>

@@ -31,6 +31,11 @@ button:disabled {opacity: .48; cursor: default;}
    document origin at the surface and scroll the body contents inside it. */
 html,body{height:100%}html{overflow:hidden}body{overflow:auto}
 form{display:flex;gap:12px;align-items:center;margin-top:16px}label{flex:1}input{box-sizing:border-box;width:75%;background:#111820;color:#d9e5ef;border:1px solid #52627a;border-radius:5px;padding:9px}
+#terminal-preferences-form{display:grid;grid-template-columns:max-content minmax(8rem,1fr)}
+#terminal-preferences-form input{width:100%;min-width:0}
+#terminal-preferences-scope{grid-column:1/-1;margin:0;font-size:.9em}
+#terminal-preferences-apply{grid-column:1/-1;justify-self:start}
+#appearance{max-width:min(33rem,calc(100% - 24px))}
 input:is([type="checkbox"],[type="radio"]) {width: auto; accent-color: var(--accent);}
 #ssh-terminal-form[hidden]{display:none}#ssh-terminal-form{margin:12px 0;flex-wrap:wrap}#ssh-terminal-form label{display:flex;gap:8px;align-items:center;flex:0 1 25rem}#ssh-terminal-host{flex:1;min-width:8rem}
 #peer-canvas{cursor:pointer}
@@ -127,8 +132,8 @@ input:is([type="checkbox"],[type="radio"]) {width: auto; accent-color: var(--acc
 #native-draft-goal{max-height:18rem;overflow:auto}
 
 textarea{display:block;box-sizing:border-box;width:100%;background:#111820;color:#d9e5ef;border:1px solid #52627a;margin-top:8px;padding:8px;font:16px monospace}
-#ime-input,#terminal-preedit{position:absolute;pointer-events:none;font:18px/24px monospace}
-#ime-input{width:72px;height:24px;margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;background:transparent;color:transparent;caret-color:transparent}
+#ime-input,#terminal-preedit{position:absolute;pointer-events:none;font:var(--terminal-font-size,18px)/var(--terminal-cell-height,24px) var(--terminal-font-family,monospace)}
+#ime-input{width:calc(6 * var(--terminal-cell-width,12px));height:var(--terminal-cell-height,24px);margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;background:transparent;color:transparent;caret-color:transparent}
 #terminal-preedit{z-index:1;max-width:100%;overflow:hidden;white-space:pre;background:#263748;color:#edf4ff;text-decoration:underline}
 
 .viewport{position:relative;max-height:480px;overscroll-behavior:contain}#cols,#rows{width:6em}#cursor-status{font:13px monospace}
@@ -192,8 +197,8 @@ textarea{display:block;box-sizing:border-box;width:100%;background:#111820;color
 #vim9-terminal{cursor:text}
 #vim9-render,#vim9-input,#vim9-preedit{position:absolute;top:0;left:0;pointer-events:none}
 #vim9-render[hidden]{display:none}
-#vim9-input,#vim9-preedit{font:18px/24px monospace}
-#vim9-input{width:72px;height:24px;margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;background:transparent;color:transparent;caret-color:transparent}
+#vim9-input,#vim9-preedit{font:var(--terminal-font-size,18px)/var(--terminal-cell-height,24px) var(--terminal-font-family,monospace)}
+#vim9-input{width:calc(6 * var(--terminal-cell-width,12px));height:var(--terminal-cell-height,24px);margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;background:transparent;color:transparent;caret-color:transparent}
 #vim9-preedit{z-index:1;white-space:pre;background:#263748;color:#edf4ff;text-decoration:underline}
 #vim9-paste-review{padding:10px;margin-top:10px;border:1px solid #2d3c4f;border-radius:8px}
 #vim9-paste-review pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16em;overflow:auto}

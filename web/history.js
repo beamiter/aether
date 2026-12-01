@@ -7,10 +7,10 @@ import {MAX_LOCAL_SHELLS} from './local-layout.js';
 // Bounded immutable text snapshots. No ANSI parsing or clipboard privilege.
 // UTF-16 length is a lower bound on UTF-8 bytes. Reject oversized strings
 // before encoding so validation never allocates an unbounded second copy.
-export function acceptHistory(value, epoch) {
+export function acceptHistory(value, epoch, rowLimit=1024) {
   if (!value || value.epoch !== epoch || typeof value.revision !== 'string' || !/^\d{1,20}$/.test(value.revision) ||
-      !Number.isInteger(value.offset) || value.offset < 0 || value.offset > 1024 ||
-      !Number.isInteger(value.total_rows) || value.total_rows < 0 || value.total_rows > 1024 || value.offset > value.total_rows ||
+      !Number.isInteger(value.offset) || value.offset < 0 || value.offset > rowLimit ||
+      !Number.isInteger(value.total_rows) || value.total_rows < 0 || value.total_rows > rowLimit || value.offset > value.total_rows ||
       typeof value.text !== 'string' || value.text.length > 131200 || new TextEncoder().encode(value.text).length > 131200 || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(value.text)) throw new Error('invalid history snapshot');
   const count=value.row_count;
   if(count!==undefined&&(!Number.isInteger(count)||count<Number(value.total_rows>0)||
@@ -44,6 +44,24 @@ function remapSelection(previous,next,start,end){
     if(previous.text.slice(first,last)===next.text.slice(first+shift,last+shift))return [start+shift,end+shift];
   }
   return null;
+}
+
+function projectedCopyRange(page, start, end) {
+  let first, last;
+  for (const [row, offsets] of page.offsets.entries()) {
+    for (const [col, offset] of offsets.entries()) {
+      if (offset <= start) first = {row,col,offset};
+      if (offset >= end) {
+        last = {row,col,offset};
+        break;
+      }
+    }
+    if (last) break;
+  }
+  return first && last ? {
+    selection:{start_row:first.row,start_col:first.col,end_row:last.row,end_col:last.col},
+    expected:page.text.slice(first.offset,last.offset),from:start-first.offset,to:end-first.offset,
+  } : null;
 }
 
 function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
@@ -195,6 +213,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   canvas.addEventListener('lostpointercapture',()=>{pointer=null;});
   return {
     hasRectangle:()=>rectangle!==null,
+    selectedRectangle:()=>rectangle,
     rectangleText:()=>rectangle ? rectangleText(page.rows,page.cols,rectangle) : null,
     rectangleBookmark(){
       return rectangle && {range:rectangle,text:rectangleText(page.rows,page.cols,rectangle)};
@@ -210,6 +229,15 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       if(!tile||tile.page!==page||viewport.hidden)return null;
       const point=terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
       return point&&{frame:page,row:point.row+tile.first,col:point.col};
+    },
+    refreshGeometry(oldHeight) {
+      if (!page?.rows.length) return;
+      const row = viewport.scrollTop / oldHeight;
+      tile = null;
+      spacer.style.width = `${page.cols*CELL_WIDTH}px`;
+      spacer.style.height = `${page.rows.length*CELL_HEIGHT}px`;
+      viewport.scrollTop = row*CELL_HEIGHT;
+      render();
     },
     show(next, match=null, scrollTop=null){
       clearRectangle();
@@ -229,7 +257,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
 }
 
 export function installHistory({older,newer,refresh,output,label,invoke,getOwner,searchControls,copyControls,visual,enableProjection}) {
-  let group=null,activeSearch=null,searchId=0,retained=null;
+  let group=null,activeSearch=null,searchId=0,copyId=0,retained=null;
   const parkedPages=new Map();
   const shellKey=owner=>JSON.stringify([owner.session,owner.epoch]);
   const grid=visual?historyGrid(visual,output,updateCopy):null;
@@ -238,7 +266,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   const sameShell=(a,b)=>a?.session===b?.session&&a?.epoch===b?.epoch;
   const expired='History source expired. Refresh to view retained rows.';
   const isExpired=(page,owner)=>page?.sources.length&&retained?.owner===owner&&
-    channelCounter(page.sources[0].row)<retained.first;
+    (retained.first===null||channelCounter(page.sources[0].row)<retained.first);
 
   function hasSelection(){
     return grid?.hasRectangle() || output.selectionEnd>output.selectionStart;
@@ -249,13 +277,47 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   }
 
   async function copySelection(){
-    const owner=getOwner(),text=grid?.rectangleText()??output.value.slice(output.selectionStart,output.selectionEnd);
+    const owner=getOwner(),current=group;
+    const {selectionStart:start,selectionEnd:end}=output;
+    const rectangle=grid?.selectedRectangle();
+    const text=rectangle?grid.rectangleText():output.value.slice(start,end);
     if(!owner||!text)return;
+    const projection=current?.projection;
+    const id=++copyId;
+    const isCurrent=()=>copyId===id&&getOwner()===owner&&group===current&&current?.projection===projection;
     try{
+      const page=current?.owner===owner&&projection;
+      if(page&&copyControls.verify?.(owner)){
+        const search=current.search;
+        const range=rectangle?{
+          selection:{start_row:rectangle.top,start_col:rectangle.left,end_row:rectangle.bottom+1,
+            end_col:rectangle.right,rectangular:true},expected:text,from:0,to:text.length,
+        }:search?{
+          selection:{search_id:search.id,position:search.position,revision:page.revision,start,end},
+          expected:text,from:0,to:text.length,
+        }:projectedCopyRange(page,start,end);
+        if(!range)throw Error('History selection changed. Refresh to copy its current text.');
+        const {selection,expected,from,to}=range;
+        if(!search||rectangle){
+          Object.assign(selection,{anchor:page.sources[0],columns:page.cols});
+          if(search)Object.assign(selection,{raw_rows:true,row_count:page.rows.length});
+        }
+        const bytes=new TextEncoder().encode(expected);
+        if(bytes.length>16384){
+          const digest=await globalThis.crypto.subtle.digest('SHA-256',bytes);
+          selection.expected_sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+        }else selection.expected=expected;
+        if(!isCurrent())return;
+        const receipt=await invoke('copy_projected_history',{owner,selection});
+        if(!isCurrent())return;
+        if(receipt?.owner?.session!==owner.session||receipt.owner.epoch!==owner.epoch||
+            receipt.owner.generation!==owner.generation||receipt.text!==expected||receipt.text.slice(from,to)!==text)
+          throw Error('History selection changed. Refresh to copy its current text.');
+      }
       await copyControls.write(text);
-      if(getOwner()===owner)copyControls.status.textContent='Selection copied.';
+      if(isCurrent())copyControls.status.textContent='Selection copied.';
     }catch(error){
-      if(getOwner()===owner)copyControls.status.textContent=String(error?.message??error);
+      if(isCurrent())copyControls.status.textContent=String(error?.message??error);
     }
   }
 
@@ -272,7 +334,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   function updateSearchControls(){
     if(!searchControls)return;
     const owner=getOwner(),enabled=owner!==null&&searchControls.enabled(owner);
-    if(activeSearch&&activeSearch.owner!==owner){
+    if(activeSearch&&(!enabled||activeSearch.owner!==owner)){
       activeSearch=null;
       searchControls.status.textContent='Search again in the current view.';
     }
@@ -311,11 +373,11 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     updateSearchControls();
     searchControls.status.textContent='Searching retained history…';
     try{
-      // A search visits at most 1,024 rows. Byte-limited windows still
-      // contain at least 16 rows until the oldest window. Allow one extra
-      // request for the remainder of the currently visible window.
-      for(let steps=0;steps<65;steps++){
-        const options=format(owner);
+      const options=format(owner);
+      // Byte-limited search windows admit at least 16 rows until the oldest
+      // window. One extra step can finish the currently visible window.
+      const stepsLimit=MAX_PROJECTED_HISTORY_ROWS/16+1;
+      for(let steps=0;steps<stepsLimit;steps++){
         const result=await invoke('search_local_history',{owner,...options,search:{id:current.id,query:current.query,match_case:current.match_case,regex:current.regex,restart,...(direction==='newer'?{direction}:{})}});
         if(!isCurrent())return;
         restart=false;
@@ -336,7 +398,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           return;
         }
         if(result.kind!=='match')throw new Error('invalid history search response');
-        const snapshot=acceptHistory(result.snapshot,owner.epoch);
+        const snapshot=acceptHistory(result.snapshot,owner.epoch,MAX_PROJECTED_HISTORY_ROWS);
         const projection=options.frameVersion?acceptHistoryProjection(result.projection,owner,true,options.frameVersion):null;
         if(projection&&(projection.text!==snapshot.text||projection.revision!==snapshot.revision||
             projection.offset!==snapshot.offset||projection.total_rows!==snapshot.total_rows||projection.rows.length!==snapshot.row_count))
@@ -360,7 +422,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         label.textContent=`History snapshot ${page.revision}. Select or copy the matching text.`;
         current.position=position;current.found=found;current.complete=result.complete??current.complete;
         searchControls.status.textContent=`Match selected in retained history. Match ${position} of ${found}${current.complete?'':'+'}.`;
-        group={owner,offset:page.offset,total:page.total_rows,rows:snapshot.row_count??HISTORY_PAGE_ROWS,desired:page.offset,pending:null,promise:null,projection,search:true};
+        group={owner,offset:page.offset,total:page.total_rows,rows:snapshot.row_count??HISTORY_PAGE_ROWS,desired:page.offset,pending:null,promise:null,projection,search:{id:current.id,position}};
         current.hasHit=true;
         return;
       }
@@ -490,6 +552,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       const panel=searchControls.form.closest?.('details');
       if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||event.metaKey||
           searchControls.form.hidden||panel&&!panel.open||!['Enter','F3'].includes(event.key))return;
+      if(event.key==='Enter'&&event.target?.closest?.('button'))return;
       event.preventDefault();
       if(event.repeat)return;
       return find(!activeSearch,event.shiftKey?'newer':'older');
@@ -532,6 +595,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     previewPoint(event){
       return group?.owner===getOwner() ? grid?.previewPoint(event) : null;
     },
+    refreshGeometry: oldHeight=>grid?.refreshGeometry(oldHeight),
     updateSearchControls,
     dismiss(){
       stopSearch();
@@ -539,7 +603,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       if(group)group={...group,desired:group.offset,pending:null,promise:null};
     },
     updateRetained(owner,first){
-      retained={owner,first:channelCounter(first)};
+      retained={owner,first:first===null?null:channelCounter(first)};
       if(sameShell(group?.owner,owner)&&isExpired(group.projection,owner))dropPage(expired);
     },
     refreshProjection(){if(group?.projection&&!group.search&&!activeSearch?.busy)return load(0);},

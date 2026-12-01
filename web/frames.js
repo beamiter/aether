@@ -5,7 +5,33 @@ import {CELL_CONCEALED, CELL_OVERLINE, rowMoveForBase} from './frames-v4.js';
 import {createPalettePainter} from './palette-raster.js';
 import {canRasterizeInk, createTruecolorPainter} from './truecolor-raster.js';
 
-export const CELL_WIDTH = 12, CELL_HEIGHT = 24;
+export let CELL_WIDTH = 12, CELL_HEIGHT = 24, TERMINAL_FONT = '18px monospace';
+let CELL_TEXT_TOP = 2, fontRevision = 0;
+
+export function configureTerminalFont(document, {font_family: family, font_size: size}) {
+  if (typeof family !== 'string' || !family || family.length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(family) ||
+      !Number.isInteger(size) || size < 8 || size > 48) return null;
+  const generic = family.toLowerCase() === 'monospace';
+  const cssFamily = generic ? 'monospace' : `${JSON.stringify(family)}, monospace`;
+  const font = `${size}px ${cssFamily}`;
+  if (font === TERMINAL_FONT) return null;
+  let width = Math.ceil(size * 2 / 3);
+  if (!generic) {
+    const context = document.createElement('canvas').getContext?.('2d');
+    if (context?.measureText) {
+      context.font = font;
+      const advance = Math.max(...['M', 'W', '0'].map(glyph => context.measureText(glyph).width));
+      if (Number.isFinite(advance) && advance > 0) width = Math.min(64, size * 2, Math.ceil(advance + 1));
+    }
+  }
+  CELL_WIDTH = width;
+  CELL_HEIGHT = Math.ceil(size * 4 / 3);
+  CELL_TEXT_TOP = Math.round(size / 9);
+  TERMINAL_FONT = font;
+  fontRevision++;
+  paintTruecolor = createTruecolorPainter(CELL_WIDTH, CELL_HEIGHT, CELL_TEXT_TOP);
+  return {family: cssFamily, size, width, height: CELL_HEIGHT};
+}
 
 // One Unicode scalar occupies at most two UTF-16 units.
 const singleScalar = text => typeof text === 'string' &&
@@ -116,9 +142,8 @@ const GLYPH_ATLAS_COLUMNS = 16;
 const GLYPH_ATLAS_MIN_DAMAGE = 512;
 const WARM_GLYPH_ATLAS_MIN_DAMAGE = 16;
 const GLYPH_ATLAS_SAMPLE = 768;
-const CELL_TEXT_TOP = 2;
 const paintPalette = createPalettePainter();
-const paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
+let paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
 
 function paintImages(canvas, g, frame, damage, cw, ch, aligned) {
   let safeComposition;
@@ -167,6 +192,11 @@ export function clearPaint(canvas) {
   canvas.width = canvas.width;
 }
 
+export function repaintTerminalSurface(canvas) {
+  const last = painted.get(canvas);
+  if (last) paint(canvas, last.frame);
+}
+
 function underlineKind(cell) {
   return cell.underline ?? (cell.style & 4 || cell.hyperlink_id ? 'single' : null);
 }
@@ -212,7 +242,7 @@ function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = fal
     if (cell.foreground !== foregroundReady) g.fillStyle = cssColor(cell.foreground);
     if (!space) {
       if (!baseFontReady || (cell.style & 3)) {
-        g.font = `${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}18px monospace`;
+        g.font = `${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}${TERMINAL_FONT}`;
       }
       g.fillText(cell.text,x,y+CELL_TEXT_TOP);
     }
@@ -339,7 +369,7 @@ function matchingGlyphLayout(cache, canvas, g, scale,
   language = canvas.closest?.('[lang]')?.lang ?? canvas.ownerDocument.documentElement?.lang ?? '',
   fontsReady = canvas.ownerDocument.fonts?.status !== 'loading') {
   const layout = cache?.layout;
-  return fontsReady && layout?.scale === scale &&
+  return fontsReady && layout?.scale === scale && layout.fontRevision === fontRevision &&
     layout.language === language && layout.textBaseline === g.textBaseline &&
     layout.textAlign === g.textAlign && layout.direction === g.direction ? layout : undefined;
 }
@@ -497,7 +527,7 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cac
     paintCellInk(texture,cell,x,y);
     byKey.set(key,pos);
   }
-  if (fontsReady) cache.layout = {byKey,used,scale,language,textBaseline,textAlign,direction};
+  if (fontsReady) cache.layout = {byKey,used,scale,language,textBaseline,textAlign,direction,fontRevision};
   return result;
 }
 
@@ -644,7 +674,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Fractional row edges can blend with the next row in Canvas2D. Only
   // clear individual rows when their boundaries align to backing pixels.
   const full = !last || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
-    last.scale !== scale || !Number.isInteger(rowPixels) ||
+    last.fontRevision !== fontRevision || last.scale !== scale || !Number.isInteger(rowPixels) ||
     canvas.width !== width || canvas.height !== height ||
     previous.session !== frame.session || previous.epoch !== frame.epoch ||
     previous.layout !== frame.layout || previous.screen !== frame.screen || previous.cols !== frame.cols ||
@@ -707,7 +737,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     }
   }
   if (!damage.length && !copy) {
-    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision});
+    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision,fontRevision});
     return;
   }
   // Canvas mutations after this point can fail partway. A recovery must
@@ -744,7 +774,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   }
   // Main fallback ink can retain this font; atlas/mask setup writes only
   // its own offscreen contexts, and each styled glyph restores this state.
-  g.font = '18px monospace'; g.textBaseline = 'top';
+  g.font = TERMINAL_FONT; g.textBaseline = 'top';
   // Integer backing pixels allow a pixel-for-pixel copy of an opaque tile.
   const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale) : null;
   const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan));
@@ -840,5 +870,5 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     else g.strokeRect(x+.5,y+.5,width-1,ch-1);
     cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
   }
-  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision});
+  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision,fontRevision});
 }

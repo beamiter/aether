@@ -35,6 +35,9 @@ pub(super) enum Profile {
     },
 }
 impl Profile {
+    pub(super) fn custom_interactive(path: &std::path::Path) -> Self {
+        File::open(path).map_or(Self::Unknown, |executable| Self::Interactive { executable })
+    }
     pub(super) fn interactive(integrated: bool) -> Self {
         let path = if integrated {
             std::env::var_os("PATH").and_then(|path| {

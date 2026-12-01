@@ -1,4 +1,7 @@
 //! Native launch and headless utilities run before the Tauri runtime starts.
+mod recovery;
+mod safe_mode;
+mod shell;
 use jterm_core::{
     helper::{TrustedHelper, NOTIFY_SEND},
     review_input::safe_inline_display,
@@ -14,7 +17,7 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --mode block|chat         Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check keybindings syntax, types and shortcuts\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
+pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --mode block|chat         Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check keybindings syntax, types and shortcuts\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
 
 const DEFAULT_CONFIG: &str = "# Aether shortcut overrides, merged with the built-in shortcuts.\n# Keep entries commented to use defaults.\n# Set an action to 'none' to unbind a shortcut.\n# \"ctrl+shift+t\" = \"session:new\"\n# \"ctrl+shift+p\" = \"ui:command_palette\"\n";
 
@@ -23,6 +26,7 @@ pub(crate) struct LaunchOptions {
     pub execute: Option<Vec<OsString>>,
     pub mode: Option<LaunchMode>,
     pub no_restore: bool,
+    pub safe_mode: bool,
     pub config: Option<PathBuf>,
     pub working_directory: Option<PathBuf>,
     pub title: Option<String>,
@@ -46,6 +50,9 @@ enum Utility {
     ConfigPath,
     InitConfig,
     DefaultConfig,
+    RestoreConfigBackup,
+    ShellIntegration(shell::Shell),
+    Completion(shell::Shell),
 }
 
 #[derive(Default, Debug)]
@@ -103,6 +110,23 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             }
             Some("--init-config") => utility(&mut parsed, Utility::InitConfig)?,
             Some("--print-default-config") => utility(&mut parsed, Utility::DefaultConfig)?,
+            Some("--restore-config-backup") => utility(&mut parsed, Utility::RestoreConfigBackup)?,
+            Some("--shell-integration" | "--generate-completion" | "--completion") => {
+                let name = argument(&mut args, "shell")?;
+                let shell = shell::Shell::parse(name.to_str().ok_or("Shell name must be UTF-8.")?)?;
+                utility(
+                    &mut parsed,
+                    if value == "--shell-integration" {
+                        Utility::ShellIntegration(shell)
+                    } else {
+                        Utility::Completion(shell)
+                    },
+                )?;
+            }
+            Some("--safe-mode") => {
+                parsed.launch.safe_mode = true;
+                parsed.launch.no_restore = true;
+            }
             Some("--json") => parsed.json = true,
             Some("-c" | "--config") => set_path(
                 &mut parsed.launch.config,
@@ -152,6 +176,18 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
                     )?;
                 }
             }
+            Some(option) if option.starts_with("--shell-integration=") => utility(
+                &mut parsed,
+                Utility::ShellIntegration(shell::Shell::parse(&option[20..])?),
+            )?,
+            Some(option) if option.starts_with("--generate-completion=") => utility(
+                &mut parsed,
+                Utility::Completion(shell::Shell::parse(&option[22..])?),
+            )?,
+            Some(option) if option.starts_with("--completion=") => utility(
+                &mut parsed,
+                Utility::Completion(shell::Shell::parse(&option[13..])?),
+            )?,
             Some(option) if option.starts_with("--config=") => {
                 set_path(&mut parsed.launch.config, option[9..].into(), "--config")?
             }
@@ -191,6 +227,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             || parsed.launch.no_restore)
     {
         return Err("Launch options accompany a GUI invocation.".into());
+    }
+    if parsed.launch.safe_mode
+        && (parsed.launch.execute.is_some()
+            || parsed.launch.mode.is_some()
+            || parsed.launch.config.is_some())
+    {
+        return Err("--safe-mode cannot combine with --execute, --mode or --config.".into());
     }
     if parsed.launch.execute.is_some() && parsed.launch.mode.is_some() {
         return Err("Choose --mode for an integrated shell or --execute for a command.".into());
@@ -319,6 +362,12 @@ fn run_utility(command: Utility, path: &Path, json_output: bool) -> Result<i32, 
         Utility::Version => println!("aether {}", env!("CARGO_PKG_VERSION")),
         Utility::ConfigPath => println!("{}", path.display()),
         Utility::DefaultConfig => print!("{DEFAULT_CONFIG}"),
+        Utility::ShellIntegration(shell) => print!("{}", shell.integration()),
+        Utility::Completion(shell) => print!("{}", shell.completion()),
+        Utility::RestoreConfigBackup => println!(
+            "Restored validated keybindings from {}",
+            recovery::restore(path)?.display()
+        ),
         Utility::InitConfig => {
             let parent = path
                 .parent()
@@ -410,7 +459,11 @@ pub(crate) fn prepare() -> Result<Option<i32>, String> {
     if let Some(command) = parsed.utility {
         let path = if matches!(
             command,
-            Utility::Help | Utility::Version | Utility::DefaultConfig
+            Utility::Help
+                | Utility::Version
+                | Utility::DefaultConfig
+                | Utility::ShellIntegration(_)
+                | Utility::Completion(_)
         ) {
             PathBuf::new()
         } else {
@@ -423,6 +476,9 @@ pub(crate) fn prepare() -> Result<Option<i32>, String> {
                 1
             }
         }));
+    }
+    if parsed.launch.safe_mode {
+        safe_mode::isolate()?;
     }
     let path = config_path(parsed.launch.config.as_deref())?;
     parsed.launch.config = Some(path);
@@ -461,7 +517,8 @@ pub(crate) fn claim_startup_options<R: tauri::Runtime>(
     let apply = !STARTUP_CLAIMED.swap(true, std::sync::atomic::Ordering::AcqRel);
     Ok(StartupOptions {
         apply,
-        start: launch.execute.is_some()
+        start: launch.safe_mode
+            || launch.execute.is_some()
             || launch.working_directory.is_some()
             || launch.mode.is_some(),
         no_restore: launch.no_restore,
@@ -545,5 +602,46 @@ mod tests {
         assert!(run_utility(Utility::InitConfig, &path, false).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+}
+
+pub(crate) fn cleanup_safe_mode() {
+    safe_mode::cleanup();
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    #[test]
+    fn safe_launch_is_plain_fresh_and_rejects_config_or_command_overrides() {
+        let parsed = parse([OsString::from("--safe-mode")]).unwrap();
+        assert!(parsed.launch.safe_mode && parsed.launch.no_restore);
+        for options in [
+            ["--safe-mode", "--mode", "chat"],
+            ["--safe-mode", "-e", "true"],
+            ["--safe-mode", "-c", "other.toml"],
+        ] {
+            assert!(parse(options.map(OsString::from)).is_err());
+        }
+    }
+    #[test]
+    fn shell_utility_equals_forms_preserve_single_prefix_and_reject_unknown_shells() {
+        assert_eq!(
+            parse([OsString::from("--shell-integration=bash")])
+                .unwrap()
+                .utility,
+            Some(Utility::ShellIntegration(shell::Shell::Bash))
+        );
+        assert_eq!(
+            parse([OsString::from("--completion=powershell")])
+                .unwrap()
+                .utility,
+            Some(Utility::Completion(shell::Shell::Pwsh))
+        );
+        assert!(parse([OsString::from(
+            "--shell-integration=--shell-integration=bash"
+        )])
+        .is_err());
+        assert!(parse([OsString::from("--generate-completion=unknown")]).is_err());
     }
 }

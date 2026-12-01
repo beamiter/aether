@@ -2,6 +2,7 @@
 pub mod clipboard;
 pub mod directory;
 pub mod files_broker;
+pub mod history;
 pub mod observe;
 mod reply_forward;
 mod session_table;
@@ -58,6 +59,31 @@ pub struct Request<C = Command> {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub enum Command {
+    HistoryProjected {
+        owner: Attachment,
+        offset: usize,
+        #[serde(alias = "frameVersion")]
+        frame_version: u8,
+        #[serde(default, alias = "compactOffsets")]
+        compact_offsets: bool,
+        #[serde(default)]
+        anchor: Option<crate::protocol_v4::HistorySource>,
+        #[serde(default)]
+        shift: i32,
+    },
+    SearchHistory {
+        owner: Attachment,
+        search: crate::history_search::HistorySearchRequest,
+        #[serde(alias = "frameVersion")]
+        frame_version: u8,
+        #[serde(default, alias = "compactOffsets")]
+        compact_offsets: bool,
+    },
+    HistoryCopy {
+        owner: Attachment,
+        selection: history::Selection,
+    },
+
     CloseWork {
         owner: Attachment,
     },
@@ -264,6 +290,9 @@ enum HostReply {
         keyboard_events_enabled: bool,
     },
     History(HistorySnapshot),
+    HistoryProjected(String),
+    SearchHistory(crate::history_search::HistorySearchResponse),
+    HistoryCopy(history::CopyReceipt),
     Observed(observe::Observation),
     CloseWork(crate::live::CloseWork),
     CloseGuarded(crate::live::CloseOutcome),
@@ -340,6 +369,9 @@ fn reply_value(value: impl Serialize) -> Result<Value, String> {
 
 fn terminal_status(bridge: &LiveBridge, epoch: u32) -> Result<Value, String> {
     let mut status = reply_value(bridge.status(epoch)?)?;
+    status["projected_history_version"] = history::VERSION.into();
+    status["history_oldest_row"] = reply_value(bridge.history_oldest_row(epoch)?)?;
+    status["inline_codex_history"] = bridge.inline_codex_history(epoch)?.into();
     status["focus_reporting"] = Value::Bool(true);
     status["mouse_reporting"] = Value::Bool(true);
     status["keypad_reporting"] = Value::Bool(true);
@@ -451,6 +483,9 @@ impl Host {
         } else if (matches!(
             &request.command,
             Command::Focus { .. }
+                | Command::HistoryProjected { .. }
+                | Command::SearchHistory { .. }
+                | Command::HistoryCopy { .. }
                 | Command::CloseWork { .. }
                 | Command::CloseGuarded { .. }
                 | Command::ObserveFrame { .. }
@@ -479,6 +514,7 @@ impl Host {
             HostReply::json(serde_json::json!({
                 "instance": &self.identity,
                 "packed_snapshot_version": SSH_DENSE_FRAME_VERSION,
+                "projected_history_version": history::VERSION,
                 "close_work_version": crate::live::close_work::VERSION,
                 "frame_observation_version": observe::VERSION,
                 "osc52_clipboard_version": clipboard::VERSION,
@@ -527,6 +563,7 @@ impl Host {
                 return self.sessions.admit(|| {
                     let mut bridge = LiveBridge::default();
                     let epoch = bridge.open_remote(rows, cols)?;
+                    bridge.set_history_row_limit(history::DEFAULT_RETAINED_ROWS)?;
                     bridge.configure_clipboard_write(false, clipboard::is_spoofing);
                     bridge.notify_on_output(move || wake.notify())?;
                     let owner = bridge.attachment(epoch)?;
@@ -714,6 +751,48 @@ impl Host {
             Command::Status { owner } => self.attached(owner, false, |bridge, epoch| {
                 terminal_status(bridge, epoch).map(HostReply::Json)
             })?,
+            Command::HistoryProjected {
+                owner,
+                offset,
+                frame_version,
+                compact_offsets,
+                anchor,
+                shift,
+            } => self.attached(owner, false, |bridge, epoch| {
+                let version = crate::SnapshotFormat::negotiate(Some(frame_version))?
+                    .history_version()
+                    .ok_or("History projection format required.")?;
+                bridge
+                    .history_projection_at_version_with_compact_offsets(
+                        epoch,
+                        offset,
+                        anchor,
+                        shift,
+                        version,
+                        compact_offsets,
+                    )
+                    .map(HostReply::HistoryProjected)
+            })?,
+            Command::SearchHistory {
+                owner,
+                search,
+                frame_version,
+                compact_offsets,
+            } => self.attached(owner, false, |bridge, epoch| {
+                let format = crate::SnapshotFormat::negotiate(Some(frame_version))?;
+                if format.history_version().is_none() {
+                    return Err("History projection format required.".into());
+                }
+                bridge
+                    .search_history_with_compact_offsets(epoch, search, format, compact_offsets)
+                    .map(HostReply::SearchHistory)
+            })?,
+            Command::HistoryCopy { owner, selection } => {
+                let receipt = self
+                    .bridge(&owner.session)?
+                    .copy_projected_history(&owner, selection)?;
+                (owner.session, HostReply::HistoryCopy(receipt))
+            }
             Command::History { owner, offset } => {
                 self.attached(owner, false, |bridge, epoch| {
                     bridge.history(epoch, offset).map(HostReply::History)

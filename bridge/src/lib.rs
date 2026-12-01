@@ -71,7 +71,7 @@ pub fn snapshot_encoder(
     let version = format.into().channel_version();
     move |frame, session, epoch| match version {
         None => from_engine(frame, session, epoch).map(LocalSnapshot::Compatibility),
-        Some(version) => semantic_v4::encode(None, frame, session, version)
+        Some(version) => semantic_v4::encode_for_epoch(None, frame, session, version, epoch)
             .map(|(_, data)| LocalSnapshot::Channel(data)),
     }
 }
