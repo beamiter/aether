@@ -1,6 +1,7 @@
 import {acceptHistoryProjection,CHANNEL_RENDITION_VERSION,MAX_PROJECTED_HISTORY_ROWS,channelCounter} from './frames-v4.js';
 import {CELL_WIDTH,CELL_HEIGHT,clearPaint,paint} from './frames.js';
 import {terminalCellAt} from './viewport.js';
+import {rectangleRange,rectangleRow,rectangleText} from './terminal-selection.js';
 
 // Bounded immutable text snapshots. No ANSI parsing or clipboard privilege.
 // UTF-16 length is a lower bound on UTF-8 bytes. Reject oversized strings
@@ -44,9 +45,9 @@ function remapSelection(previous,next,start,end){
   return null;
 }
 
-function historyGrid({viewport,spacer,canvas,overlay},output) {
+function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   const overscan = 3;
-  let page = null, tile = null, pointer = null, layoutKey = Symbol();
+  let page = null, tile = null, pointer = null, rectangle = null, layoutKey = Symbol();
   const document = overlay?.ownerDocument;
   let fontRevision = 0;
   function clearOverlay() {
@@ -86,7 +87,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
     // Layer eligibility/physical alignment is rechecked before any real paint
     // or selection; font/direction changes must still refresh the bitmap now.
     if(fromScroll===true && document && tile?.page===page && tile.first===first && tile.end===end &&
-        tile.scale===scale && tile.appearance===appearance && start===tile.start && stop===tile.stop && stop<=start) return;
+        tile.scale===scale && tile.appearance===appearance && start===tile.start && stop===tile.stop && stop<=start && !rectangle) return;
     const rect=document?canvas.getBoundingClientRect():null;
     const aligned=rect && Number.isInteger(rect.left) && Number.isInteger(rect.top) &&
       rect.width===(Number.parseFloat(canvas.style.width)||canvas.width) &&
@@ -97,12 +98,18 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
       effectiveDirection==='ltr' && context.textAlign==='start');
     const sameBase=tile?.page===page && tile.first===first && tile.end===end && tile.scale===scale &&
       tile.layered===layered && tile.appearance===appearance;
-    if (sameBase && tile.start===start && tile.stop===stop) return;
+    if (sameBase && tile.start===start && tile.stop===stop && tile.rectangle===rectangle) return;
     // Invalidate the paint cache without resetting the owned context's state.
     if(tile && tile.appearance!==appearance)layoutKey=Symbol();
     const rows = sameBase && layered ? tile.frame.rows : page.rows.slice(first,end);
     let selection;
-    if (stop > start) for (let index = first; index < end; index++) {
+    if (rectangle) {
+      selection = [];
+      for (let index = Math.max(first,rectangle.top); index < Math.min(end,rectangle.bottom+1); index++) {
+        const {left,right} = rectangleRow(page.rows[index],page.cols,rectangle);
+        selection.push({row:index-first,first:left,last:right});
+      }
+    } else if (stop > start) for (let index = first; index < end; index++) {
       const bounds = page.offsets[index];
       let selected = -1, last = 0;
       for(let col=0;col+1<bounds.length;col++){
@@ -116,7 +123,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
     const frame = sameBase && layered ? tile.frame : {...page, rows, layout:layoutKey, selection:layered?undefined:selection};
     let retained;
     if (tile?.page === page && tile.stop <= tile.start && stop <= start &&
-        tile.scale === scale && tile.end - tile.first === rows.length) {
+        !tile.rectangle && !rectangle && tile.scale === scale && tile.end - tile.first === rows.length) {
       const shift = first - tile.first, count = rows.length - Math.abs(shift);
       if (shift && count > 0) retained = {
         base:tile.frame, from:Math.max(0,shift), to:Math.max(0,-shift), count,
@@ -125,23 +132,35 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
     if (!(sameBase && layered))paint(canvas,frame,scale,retained);
     if(layered)showOverlay(selection,first,rows.length);else clearOverlay();
     if(!(sameBase && layered))canvas.dataset.firstRow = String(first);
-    tile = {page,frame,first,end,start,stop,scale,layered,appearance};
+    tile = {page,frame,first,end,start,stop,scale,layered,appearance,rectangle};
   }
 
-  function hit(event) {
+  function hit(event, block) {
     if (!tile) return null;
     const point = terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
     if (!point) return null;
     const row = point.row + tile.first;
+    if (block) return row * page.cols + point.col;
     const cells = page.rows[row], offsets = page.offsets[row];
     if (point.col >= offsets.length-1) return null;
     const column = point.col - Number(cells[point.col].width===0);
     return {start:offsets[column],end:offsets[column+cells[column].width]};
   }
 
-  function select(a,b) {
-    output.setSelectionRange(Math.min(a.start,b.start),Math.max(a.end,b.end));
+  function select(a,b,block) {
+    if (block) {
+      rectangle = rectangleRange(page.cols,a,b);
+      selectionChanged();
+    } else {
+      output.setSelectionRange(Math.min(a.start,b.start),Math.max(a.end,b.end));
+    }
     render();
+  }
+
+  function clearRectangle() {
+    if (!rectangle) return;
+    rectangle = null;
+    selectionChanged();
   }
 
   const fontChanged=()=>{fontRevision++;if(page)void Promise.resolve().then(()=>{if(page)render();});};
@@ -149,28 +168,40 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
   document?.fonts?.addEventListener?.('loadingerror',fontChanged);
   viewport.addEventListener('scroll',()=>render(true));
   output.addEventListener('select',render);
+  output.addEventListener('pointerdown',()=>{clearRectangle();render();});
+  output.addEventListener('keydown',event=>{
+    if (event.shiftKey) {clearRectangle();render();}
+  });
   globalThis.addEventListener?.('resize',render);
   canvas.addEventListener('pointerdown',event=>{
-    if (event.button!==0 || event.ctrlKey || event.metaKey) return;
-    const point=hit(event);if(!point)return;
+    if (event.button!==0 || event.ctrlKey || event.metaKey || event.getModifierState?.('AltGraph')) return;
+    const block = Boolean(event.altKey);
+    const point = hit(event,block);
+    if (point===null) return;
     event.preventDefault();
-    pointer={id:event.pointerId,point};
+    clearRectangle();
+    pointer={id:event.pointerId,point,block};
     canvas.setPointerCapture?.(event.pointerId);
     output.focus({preventScroll:true});
-    select(point,point);
+    if (block) output.setSelectionRange(output.selectionStart,output.selectionStart);
+    select(point,point,block);
   });
   canvas.addEventListener('pointermove',event=>{
     if(pointer?.id!==event.pointerId)return;
-    const point=hit(event);if(point)select(pointer.point,point);
+    const point=hit(event,pointer.block);
+    if (point!==null) select(pointer.point,point,pointer.block);
   });
   canvas.addEventListener('lostpointercapture',()=>{pointer=null;});
   return {
+    hasRectangle:()=>rectangle!==null,
+    rectangleText:()=>rectangle ? rectangleText(page.rows,page.cols,rectangle) : null,
     previewPoint(event){
       if(!tile||tile.page!==page||viewport.hidden)return null;
       const point=terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
       return point&&{frame:page,row:point.row+tile.first,col:point.col};
     },
     show(next, match=null){
+      clearRectangle();
       page=next;tile=null;pointer=null;layoutKey=Symbol();clearOverlay();
       viewport.hidden=!page?.rows.length;
       if(viewport.hidden){clearPaint(canvas);return;}
@@ -187,7 +218,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output) {
 
 export function installHistory({older,newer,refresh,output,label,invoke,getOwner,searchControls,copyControls,visual,enableProjection}) {
   let group=null,activeSearch=null,searchId=0,retained=null;
-  const grid=visual?historyGrid(visual,output):null;
+  const grid=visual?historyGrid(visual,output,updateCopy):null;
   const format=owner=>grid&&enableProjection?.(owner)?{frameVersion:CHANNEL_RENDITION_VERSION,compactOffsets:true}:{};
   const sameSource=(a,b)=>a?.row===b?.row&&a?.column===b?.column;
   const sameShell=(a,b)=>a?.session===b?.session&&a?.epoch===b?.epoch;
@@ -195,12 +226,16 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   const isExpired=(page,owner)=>page?.sources.length&&retained?.owner===owner&&
     channelCounter(page.sources[0].row)<retained.first;
 
+  function hasSelection(){
+    return grid?.hasRectangle() || output.selectionEnd>output.selectionStart;
+  }
+
   function updateCopy(){
-    if(copyControls)copyControls.button.disabled=!(getOwner()&&output.selectionEnd>output.selectionStart);
+    if(copyControls)copyControls.button.disabled=!(getOwner()&&hasSelection());
   }
 
   async function copySelection(){
-    const owner=getOwner(),text=output.value.slice(output.selectionStart,output.selectionEnd);
+    const owner=getOwner(),text=grid?.rectangleText()??output.value.slice(output.selectionStart,output.selectionEnd);
     if(!owner||!text)return;
     try{
       await copyControls.write(text);
@@ -397,8 +432,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     copyControls.button.addEventListener('click',copySelection);
     output.addEventListener('select',updateCopy);
     output.addEventListener('keydown',event=>{
-      if((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='c'&&
-          output.selectionEnd>output.selectionStart){
+      if((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='c'&&hasSelection()){
         event.preventDefault();void copySelection();
       }
     });

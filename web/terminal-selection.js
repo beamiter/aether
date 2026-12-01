@@ -7,7 +7,7 @@ function sameSurface(a, b) {
     a.cols === b.cols && a.rows.length === b.rows.length;
 }
 
-function cellAt(frame, canvas, event, clamp) {
+function cellAt(frame, canvas, event, clamp, snapWide = true) {
   const rect = canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0 ||
       !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
@@ -21,7 +21,35 @@ function cellAt(frame, canvas, event, clamp) {
   const cells = admittedRows(frame.rows)[row];
   const cell = cells && rowCell(cells,col);
   if (!cell) return null;
-  return row * frame.cols + col - Number(cell.width === 0);
+  return row * frame.cols + col - Number(snapWide && cell.width === 0);
+}
+
+export function rectangleRange(columns, anchor, active) {
+  const firstRow = Math.floor(anchor / columns), lastRow = Math.floor(active / columns);
+  const firstCol = anchor % columns, lastCol = active % columns;
+  return {
+    top: Math.min(firstRow, lastRow), bottom: Math.max(firstRow, lastRow),
+    left: Math.min(firstCol, lastCol), right: Math.max(firstCol, lastCol) + 1,
+  };
+}
+
+export function rectangleRow(cells, columns, {left, right}) {
+  if (left > 0 && rowCell(cells, left)?.width === 0) left--;
+  if (right < columns && rowCell(cells, right - 1)?.width === 2) right++;
+  return {left, right};
+}
+
+export function rectangleText(rows, columns, rectangle) {
+  let text = '';
+  for (let row = rectangle.top; row <= rectangle.bottom; row++) {
+    if (row > rectangle.top) text += '\n';
+    const cells = rows[row], {left, right} = rectangleRow(cells, columns, rectangle);
+    for (let column = left; column < right; column++) {
+      const cell = rowCell(cells, column);
+      if (cell?.width !== 0) text += cell?.text ?? ' ';
+    }
+  }
+  return text;
 }
 
 function selectionRows(frame, range, rows = admittedRows(frame.rows)) {
@@ -37,6 +65,9 @@ function selectionRows(frame, range, rows = admittedRows(frame.rows)) {
 
 function selectedText(frame, range, joinWrappedRows) {
   const rows = admittedRows(frame.rows);
+  if (range.rectangle) {
+    return rectangleText(rows, frame.cols, rectangleRange(frame.cols, range.anchor, range.active));
+  }
   const {top, bottom, left, right} = selectionRows(frame, range, rows);
   let text = '';
   for (let row = top; row <= bottom; row++) {
@@ -73,9 +104,13 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       renderedSelection = null;
       return;
     }
-    const {top, bottom, left, right} = selectionRows(visible, range);
+    const geometry = range.rectangle
+      ? rectangleRange(visible.cols, range.anchor, range.active)
+      : selectionRows(visible, range);
+    const {top, bottom, left, right} = geometry;
     if (renderedSelection && renderedSelection.top === top && renderedSelection.bottom === bottom &&
-        renderedSelection.left === left && renderedSelection.right === right && renderedSelection.cols === visible.cols) return;
+        renderedSelection.left === left && renderedSelection.right === right && renderedSelection.cols === visible.cols &&
+        renderedSelection.rectangle === range.rectangle && (!range.rectangle || renderedSelection.frame === visible)) return;
     const rectangles = [];
     function add(row, col, rows, cols) {
       const rectangle = document.createElement('span');
@@ -85,7 +120,13 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       rectangle.style.height = `${rows * CELL_HEIGHT}px`;
       rectangles.push(rectangle);
     }
-    if (top === bottom) {
+    if (range.rectangle) {
+      const rows = admittedRows(visible.rows);
+      for (let row = top; row <= bottom; row++) {
+        const band = rectangleRow(rows[row], visible.cols, geometry);
+        add(row, band.left, 1, band.right - band.left);
+      }
+    } else if (top === bottom) {
       add(top, left, 1, right - left);
     } else {
       add(top, left, 1, visible.cols - left);
@@ -93,7 +134,8 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       add(bottom, 0, 1, right);
     }
     overlay.replaceChildren(...rectangles);
-    renderedSelection = {top,bottom,left,right,cols:visible.cols};
+    renderedSelection = {top,bottom,left,right,cols:visible.cols,
+      rectangle: range.rectangle, frame: range.rectangle ? visible : null};
   }
 
   function showLatest() {
@@ -123,8 +165,9 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     if (drag || !event.isPrimary || event.button !== 0) return;
     suppressClick = false;
     if (!visible || event.defaultPrevented || event.pointerType !== 'mouse' ||
-        event.ctrlKey || event.altKey || event.metaKey) return;
-    const anchor = cellAt(visible, canvas, event, false);
+        event.ctrlKey || event.metaKey || event.getModifierState?.('AltGraph')) return;
+    const rectangle = Boolean(event.altKey);
+    const anchor = cellAt(visible, canvas, event, false, !rectangle);
     if (anchor === null) return;
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -133,7 +176,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       generation,
       x: event.clientX,
       y: event.clientY,
-      range: {anchor, active: anchor},
+      range: {anchor, active: anchor, rectangle},
       moved: false,
     };
     selection = null;
@@ -142,7 +185,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
   });
   function update(event) {
     if (drag?.pointerId !== event.pointerId) return;
-    const active = cellAt(visible, canvas, event, true);
+    const active = cellAt(visible, canvas, event, true, !drag.range.rectangle);
     if (active === null) return;
     const changed = active !== drag.range.active;
     const moved = changed || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 3;
@@ -179,7 +222,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     },
     visibleFrame: () => visible,
     snapshot: () => selection && {text: selection.text, revision: selection.revision},
-    evidenceRange: () => selection?.range && visible && ({
+    evidenceRange: () => !selection?.range || selection.range.rectangle || !visible ? null : ({
       revision: String(visible.revision), anchor: selection.range.anchor, active: selection.range.active,
     }),
     cancelDrag: () => finish(false, true),

@@ -313,3 +313,18 @@ test('hard copy end preserves written spaces and clips only intermediate rows', 
  h.event('pointerup',point(0,7));
  assert.equal(h.selection.snapshot().text,'    ');
 });
+
+test('alt rectangle copies wide cells per row from the frozen selection', () => {
+ const h = harness();
+ const wide = {text:'界',width:2}, tail = {text:' ',width:0};
+ h.selection.present(frame(1,{rows:[[{text:'A',width:1},wide,tail,{text:'B',width:1}],
+   [{text:'D',width:1},{text:'E',width:1},wide,tail],cells('GHIJ')]}));
+ for (const [start,end] of [[point(0,2),point(1,3)],[point(1,3),point(0,2)]]) {
+  assert.equal(h.event('pointerdown',{...start,altKey:true}),true);
+  h.event('pointermove',{...end,altKey:true});
+  assert.deepEqual(h.overlay.rectangles.map(item=>item.style.width),['36px','24px']);
+  h.event('pointerup',{...end,altKey:true});
+  assert.deepEqual(h.selection.snapshot(),{text:'界B\n界',revision:1});
+  assert.equal(h.selection.evidenceRange(),null);
+ }
+});
