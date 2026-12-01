@@ -174,6 +174,7 @@ async fn activate_local_tab<R: tauri::Runtime>(
     owner: Option<Attachment>,
     target_epoch: Option<u32>,
     preserve_input: bool,
+    fresh_local: Option<bool>,
     integrated: Option<bool>,
     working_directory: Option<String>,
     folder_launch_token: Option<String>,
@@ -182,6 +183,17 @@ async fn activate_local_tab<R: tauri::Runtime>(
     window_pixels: Option<ViewportPixels>,
 ) -> Result<Result<local_sessions::AttachedView, String>, String> {
     require_terminal_window(&window)?;
+    let fresh_local = fresh_local.unwrap_or(false);
+    if fresh_local
+        && (owner.is_some()
+            || target_epoch.is_some()
+            || preserve_input
+            || working_directory.is_some()
+            || folder_launch_token.is_some()
+            || pane_history_id.is_some())
+    {
+        return Ok(Err("Choose freshLocal only for a new local shell without a source, directory, Files token, or restored history identity.".into()));
+    }
     let format = LiveFrameFormat::negotiate(frame_version)?;
     let integrated = integrated.unwrap_or(false);
     if folder_launch_token.is_some() && (working_directory.is_some() || target_epoch.is_some()) {
@@ -236,20 +248,20 @@ async fn activate_local_tab<R: tauri::Runtime>(
     let weak = Arc::downgrade(&shared);
     run_bridge(shared, move |bridge| {
         let _directory_lease = folder_grant;
-        Ok(bridge.activate_tab(
-            owner.as_ref(),
-            target_epoch,
-            TabActivation {
-                directory,
-                initial_directory_grant,
-                preserve_input,
-                integrated,
-                format,
-                history,
-                window_pixels,
-            },
-            weak,
-        ))
+        let options = TabActivation {
+            directory,
+            initial_directory_grant,
+            preserve_input,
+            integrated,
+            format,
+            history,
+            window_pixels,
+        };
+        Ok(if fresh_local {
+            bridge.activate_fresh_local(options, weak)
+        } else {
+            bridge.activate_tab(owner.as_ref(), target_epoch, options, weak)
+        })
     })
     .await
 }

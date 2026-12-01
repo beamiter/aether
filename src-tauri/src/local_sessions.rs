@@ -239,6 +239,7 @@ struct PendingTab {
     restored_pane: Option<String>,
     directory: Option<std::path::PathBuf>,
     initial_directory_grant: bool,
+    fresh_local: bool,
     target: Attachment,
     input_allowed: bool,
 }
@@ -718,6 +719,39 @@ impl LocalSessions {
         options: TabActivation,
         shared: Weak<Mutex<Self>>,
     ) -> Result<AttachedView, String> {
+        self.activate_tab_inner(owner, target_epoch, options, shared, false)
+    }
+
+    /// An explicit New Local request from a parked remote view. No submitted
+    /// host path or Files grant can supply this launch's working directory.
+    pub(crate) fn activate_fresh_local(
+        &mut self,
+        options: TabActivation,
+        shared: Weak<Mutex<Self>>,
+    ) -> Result<AttachedView, String> {
+        if options.directory.is_some()
+            || options.initial_directory_grant
+            || options.preserve_input
+            || options
+                .history
+                .as_ref()
+                .is_some_and(|history| history.pane.is_some())
+        {
+            return Err(
+                "A fresh local shell requires no source, directory, restored history identity, or preserved input.".into(),
+            );
+        }
+        self.activate_tab_inner(None, None, options, shared, true)
+    }
+
+    fn activate_tab_inner(
+        &mut self,
+        owner: Option<&Attachment>,
+        target_epoch: Option<u32>,
+        options: TabActivation,
+        shared: Weak<Mutex<Self>>,
+        fresh_local: bool,
+    ) -> Result<AttachedView, String> {
         let TabActivation {
             preserve_input,
             integrated,
@@ -741,8 +775,12 @@ impl LocalSessions {
                 && pending.restored_pane == restored_pane
                 && pending.directory == directory
                 && pending.initial_directory_grant == initial_directory_grant
+                && pending.fresh_local == fresh_local
         }) {
             let owned = self.registry.reader(&pending.target.session)?;
+            if fresh_local && owned.bridge.validate_input(&pending.target).is_ok() {
+                return Err("A local shell reader is already active. Use its exact attachment to open another tab.".into());
+            }
             return Ok(AttachedView {
                 view: Resume {
                     owner: pending.target.clone(),
@@ -773,7 +811,7 @@ impl LocalSessions {
                 Some(self.target_for_epoch(epoch)?)
             }
             Some(_) => return Err("local tab already active".into()),
-            None if owner.is_none() && !initial_directory_grant => {
+            None if owner.is_none() && !initial_directory_grant && !fresh_local => {
                 return Err("select an existing shell tab".into())
             }
             None if self.registry.sessions.len() < MAX_LOCAL_SHELLS => None,
@@ -852,6 +890,7 @@ impl LocalSessions {
             restored_pane,
             directory,
             initial_directory_grant,
+            fresh_local,
             target: target.clone(),
             input_allowed,
         });
@@ -1728,6 +1767,208 @@ mod tests {
         time::{Duration, Instant},
     };
     use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    fn fresh_options() -> super::TabActivation {
+        super::TabActivation {
+            preserve_input: false,
+            integrated: false,
+            format: SnapshotFormat::Compatibility.into(),
+            history: None,
+            window_pixels: None,
+            directory: None,
+            initial_directory_grant: false,
+        }
+    }
+    #[test]
+    fn explicit_fresh_local_preserves_default_files_guards_and_has_one_pending_receipt() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let directory = tempfile::tempdir().unwrap();
+        let mut sessions = local.lock().unwrap();
+        let first = sessions
+            .open_in_directory(
+                false,
+                SnapshotFormat::Compatibility.into(),
+                None,
+                None,
+                Some(directory.path().to_owned()),
+                shared.clone(),
+            )
+            .unwrap()
+            .owner;
+        let frame = sessions
+            .registry
+            .sessions
+            .get_mut(&first.session)
+            .unwrap()
+            .bridge
+            .recover_frame(first.epoch)
+            .unwrap();
+        sessions
+            .acknowledge_frame(&first, u64::from(frame.revision))
+            .unwrap();
+        assert!(sessions
+            .activate_fresh_local(fresh_options(), shared.clone())
+            .err()
+            .unwrap()
+            .contains("already active"));
+        sessions
+            .park_for_ssh(&first, false, shared.clone())
+            .unwrap();
+        assert!(
+            sessions
+                .activate_tab(None, None, fresh_options(), shared.clone())
+                .is_err(),
+            "legacy no-source open must remain denied"
+        );
+        let mut forbidden = fresh_options();
+        forbidden.directory = Some(directory.path().to_owned());
+        assert!(sessions
+            .activate_fresh_local(forbidden, shared.clone())
+            .is_err());
+        let mut files = fresh_options();
+        files.directory = Some(directory.path().to_owned());
+        files.initial_directory_grant = true;
+        assert!(
+            sessions
+                .activate_fresh_local(files, shared.clone())
+                .is_err(),
+            "Files grant is not a fresh-local option"
+        );
+        let mut files = fresh_options();
+        files.directory = Some(directory.path().to_owned());
+        files.initial_directory_grant = true;
+        let file_view = sessions
+            .activate_tab(None, None, files, shared.clone())
+            .unwrap()
+            .view;
+        let super::LocalSnapshot::Compatibility(frame) = file_view.frame else {
+            panic!("compatibility frame")
+        };
+        sessions
+            .acknowledge_frame(&file_view.owner, u64::from(frame.revision))
+            .unwrap();
+        sessions
+            .park_for_ssh(&file_view.owner, false, shared.clone())
+            .unwrap();
+        let opened = sessions
+            .activate_fresh_local(fresh_options(), shared.clone())
+            .unwrap()
+            .view;
+        assert!(opened.owner.epoch > file_view.owner.epoch);
+        assert_ne!(opened.owner.session, first.session);
+        let replay = sessions
+            .activate_fresh_local(fresh_options(), shared.clone())
+            .unwrap()
+            .view;
+        assert_eq!(replay.owner, opened.owner);
+        assert_eq!(sessions.registry.sessions.len(), 3);
+        let cwd = sessions.registry.sessions[&opened.owner.session]
+            .bridge
+            .observed_shell_directory(opened.owner.epoch)
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            cwd,
+            directory.path(),
+            "source-less local launch must not inherit a parked source cwd"
+        );
+        let super::LocalSnapshot::Compatibility(frame) = opened.frame else {
+            panic!("compatibility frame")
+        };
+        sessions
+            .acknowledge_frame(&opened.owner, u64::from(frame.revision))
+            .unwrap();
+        assert!(sessions.registry.sessions[&opened.owner.session]
+            .bridge
+            .validate_input(&opened.owner)
+            .is_ok());
+        assert!(sessions
+            .activate_fresh_local(fresh_options(), shared)
+            .err()
+            .unwrap()
+            .contains("already active"));
+        assert_eq!(sessions.registry.sessions.len(), 3);
+        sessions
+            .write_raw(opened.owner.clone(), b"exit\n".to_vec())
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !sessions.registry.sessions[&opened.owner.session]
+            .bridge
+            .status(opened.owner.epoch)
+            .unwrap()
+            .exited
+        {
+            let _ = sessions
+                .registry
+                .sessions
+                .get_mut(&opened.owner.session)
+                .unwrap()
+                .bridge
+                .poll(opened.owner.epoch);
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(sessions
+            .activate_fresh_local(fresh_options(), Arc::downgrade(&local))
+            .is_err());
+        assert_eq!(
+            sessions.registry.sessions.len(),
+            3,
+            "an acknowledged, finished reader is never an allocation retry"
+        );
+    }
+    #[test]
+    fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let mut sessions = local.lock().unwrap();
+        for epoch in 1..=MAX_LOCAL_SHELLS as u32 {
+            sessions.registry.sessions.insert(
+                format!("{epoch:032x}"),
+                super::OwnedLocalPty {
+                    bridge: tauri_terminal_frame_bridge::live::LiveBridge::local_desktop(),
+                    history: None,
+                    target: tauri_terminal_frame_bridge::semantic::SessionSelector {
+                        session: format!("{epoch:032x}"),
+                        epoch,
+                    },
+                    output_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    parked_input: false,
+                    passive_owner: None,
+                    passive_resize_allowed: false,
+                    passive_resize: None,
+                    history_recorded: 0,
+                },
+            );
+        }
+        assert!(sessions
+            .activate_fresh_local(fresh_options(), shared.clone())
+            .err()
+            .unwrap()
+            .contains("capacity"));
+        assert_eq!(sessions.registry.sessions.len(), MAX_LOCAL_SHELLS);
+        assert!(sessions.registry.reader.is_none());
+        assert!(sessions.pending_tab.is_none());
+        sessions.registry.sessions.clear();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("not-a-directory");
+        std::fs::write(&file, b"fixture").unwrap();
+        let mut options = fresh_options();
+        options.directory = Some(file);
+        assert!(sessions
+            .activate_fresh_local(options, shared.clone())
+            .err()
+            .unwrap()
+            .contains("directory"));
+        assert!(sessions.registry.sessions.is_empty());
+        assert!(sessions.registry.reader.is_none());
+        assert!(sessions.pending_tab.is_none());
+        assert!(sessions
+            .activate_fresh_local(fresh_options(), shared)
+            .is_ok());
+        assert_eq!(sessions.registry.sessions.len(), 1);
+    }
 
     #[test]
     fn grouped_reload_is_one_use_and_only_restores_native_parked_permissions() {

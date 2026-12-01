@@ -2473,6 +2473,55 @@ test('editable tabs keep per-shell drafts and recover a lost snapshot ACK withou
  assert.deepEqual(acknowledged,[2,2,1]);assert.deepEqual(writes,[2,1]);
 });
 
+test('new local from SSH retries the same fresh request or returns to the exact parked SSH view after rejection',async()=>{
+ const id='d'.repeat(32),catalog='e'.repeat(32);
+ const remote={session:'a'.repeat(32),epoch:1,generation:1},resumed={...remote,generation:2};
+ const local={session:'b'.repeat(32),epoch:1,generation:2};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const frame=owner=>({...raw,session:owner.session,epoch:owner.epoch});
+ for(const [loseReceipt,rejected] of [[true,false],[true,true],[false,true]]){
+  const requests=[],viewCalls=[];
+  const h=harness(async(name,args)=>{
+   if(name==='activate_local_tab'){
+    requests.push(structuredClone(args));
+    if(loseReceipt&&requests.length===1)throw Error('activation receipt lost');
+    return rejected?{Err:'The configured shell could not start.'}:{Ok:{owner:local,frame:frame(local),input_allowed:true}};
+   }
+   if(name==='poll_shell'||name==='ack_shell')return null;
+   if(name==='ssh_terminal'){
+    const {action}=args;
+    if(action.operation==='open')return {view_id:id,catalog_id:catalog,owner:remote};
+    if(action.operation==='request')return action.command.kind==='status'?channelHealth(remote.epoch):null;
+    if(action.operation==='view'){
+     assert.equal(action.view_id,id);assert.deepEqual(structuredClone(action.action.owner),remote);
+     viewCalls.push(action.action.operation);
+     return {view_id:id,response:action.action.operation==='reactivate'?{owner:resumed,frame:frame(resumed),input_allowed:true}:null};
+    }
+   }
+   throw Error('unexpected IPC '+name);
+  });
+  h.el('#ssh-terminal-host').value='remote';await h.submitSsh();
+  h.el('#input').value='unsent SSH draft';
+  assert.equal(h.el('#new-local-tab').hidden,false);assert.equal(h.el('#new-local-tab').disabled,false);
+  await h.click('#new-local-tab');
+  if(loseReceipt){
+   assert.equal(h.el('#input').disabled,true);assert.equal(h.el('#retry-local-tab').hidden,false);
+   assert.deepEqual(viewCalls,['suspend']);
+   await h.click('#retry-local-tab');
+   assert.deepEqual(requests[0],requests[1]);
+  }
+  assert.equal(h.el('#retry-local-tab').hidden,true);assert.equal(h.el('#input').disabled,false);
+  assert.equal(requests.length,loseReceipt?2:1);
+  const {owner,targetEpoch,freshLocal,preserveInput,workingDirectory,folderLaunchToken}=requests[0];
+  assert.deepEqual([owner,targetEpoch,freshLocal,preserveInput,workingDirectory,folderLaunchToken],[null,null,true,false,undefined,undefined]);
+  const groups=h.el('#workspace-group-tab-list').options;
+  assert.equal(groups.length,rejected?1:2);
+  assert.equal(h.el('#input').value,rejected?'unsent SSH draft':'');
+  assert.deepEqual(viewCalls,rejected?['suspend','reactivate']:['suspend']);
+  if(rejected)assert.match(h.el('#status').textContent,/configured shell could not start/);
+ }
+});
+
 function layoutStorage(layout){
  const entries=new Map();
  const environment={localStorage:{getItem:key=>entries.get(key),setItem:(key,value)=>entries.set(key,value),

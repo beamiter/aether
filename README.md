@@ -115,9 +115,12 @@ split and retains the remaining shells.
 
 Each workspace tab owns its own split, divider ratios and last focused pane.
 Switch workspace tabs from the top strip or **Find tab**. The retained pane
-controls let you select a particular shell directly. Opening a new shell
-creates a new workspace tab. Adding a pane from another tab moves that pane
-and leaves the other tab's remaining split available.
+controls let you select a particular shell directly. The **+** button and
+`Ctrl+Shift+T` open a new local workspace tab from either a local or SSH pane.
+**Duplicate tab** opens a fresh local shell and copies the current tab's name
+and title privacy. Both actions use the default local directory when invoked
+from SSH. Adding a pane from another tab moves that pane and leaves the other
+tab's remaining split available.
 
 To place a running local or SSH tab in the split, select it under **Tab to
 split** and choose **Add tab as pane** along the desired axis. Select a pane

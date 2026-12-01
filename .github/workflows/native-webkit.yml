@@ -28,6 +28,7 @@ on:
       - 'scripts/test-pane-groups-webkit.py'
       - 'scripts/test-ssh-group-reload-webkit.py'
       - 'scripts/test-workspace-group-actions-webkit.py'
+      - 'scripts/test-new-local-from-ssh-webkit.py'
       - 'scripts/test-title-privacy-webkit.py'
       - 'scripts/test-window-opacity-webkit.py'
       - 'scripts/test-safe-mode-webkit.py'
@@ -443,6 +444,22 @@ jobs:
             "${display[@]}" dbus-run-session -- timeout --kill-after=5s 100s /usr/bin/python3 -B \
               scripts/test-remote-project-webkit.py "$app" "$helper" --backend "$backend" \
                 --runner-ssh-config --ssh-clipboard "$RUNNER_TEMP/aether-ssh-clipboard-$backend"
+          done
+      - name: Open and duplicate local tabs from active SSH panes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
+          helper="$CARGO_TARGET_DIR/debug/aether-terminal-host"
+          checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
+          for backend in x11 wayland; do
+            display=()
+            if [ "$backend" = x11 ]; then
+              display=(xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp")
+            fi
+            "${display[@]}" dbus-run-session -- timeout --kill-after=5s 95s /usr/bin/python3 -B \
+              scripts/test-new-local-from-ssh-webkit.py "$app" "$helper" --sha256 "$checksum" \
+                --backend "$backend" --runner-ssh-config --output "$RUNNER_TEMP/aether-new-local-from-ssh-$backend"
           done
       - name: Tab title privacy and native compositor opacity
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
