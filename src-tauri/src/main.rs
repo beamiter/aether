@@ -1077,14 +1077,19 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             webview
                 .state::<agent_workspace::Workspace>()
                 .reset_attention_subscriber();
-            if let Ok(mut requests) = webview.state::<Arc<Mutex<native_ime::Requests>>>().lock() {
-                requests.clear();
-            }
             let sessions = webview.state::<Arc<Mutex<LocalSessions>>>();
             let Ok(mut sessions) = sessions.lock() else {
                 return;
             };
-            if let Err(error) = sessions.retire_renderer() {
+            let retired = sessions.retire_renderer();
+            if let Ok(mut requests) = webview.state::<Arc<Mutex<native_ime::Requests>>>().lock() {
+                if retired.is_ok() {
+                    requests.renderer_retired();
+                } else {
+                    requests.clear();
+                }
+            }
+            if let Err(error) = retired {
                 eprintln!("Cannot detach the previous local terminal view: {error}");
             }
         })

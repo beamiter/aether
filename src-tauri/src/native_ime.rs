@@ -6,6 +6,7 @@ use tauri_terminal_frame_bridge::semantic::Attachment;
 #[derive(Default)]
 pub(crate) struct Requests {
     serial: u64,
+    high_water: u32,
     latest: Option<(Attachment, u32)>,
     applied: Option<(Attachment, u64, [i32; 4])>,
 }
@@ -15,16 +16,18 @@ impl Requests {
         self.latest = None;
         self.applied = None;
     }
+    pub(crate) fn renderer_retired(&mut self) {
+        self.clear();
+        self.high_water = 0;
+    }
     fn begin(&mut self, owner: &Attachment, request: u32) -> Option<u64> {
-        if request == 0
-            || self
-                .latest
-                .as_ref()
-                .is_some_and(|(old, n)| old == owner && request <= *n)
-        {
+        // A document numbers every refresh and retirement in one sequence,
+        // including across pane changes and ordinary composition resets.
+        if request <= self.high_water {
             return None;
         }
         self.serial = self.serial.checked_add(1)?;
+        self.high_water = request;
         self.latest = Some((owner.clone(), request));
         Some(self.serial)
     }
@@ -135,17 +138,20 @@ pub(crate) async fn refresh_terminal_ime_geometry<R: tauri::Runtime>(
         use gtk::prelude::WidgetExt;
         use javascriptcore::ValueExt;
         use webkit2gtk::{InputMethodContextExt, WebViewExt};
-        bridge
-            .lock()
-            .map_err(|_| "terminal state unavailable")?
-            .input(&owner, |_, _| Ok(()))?;
         let requests = requests.inner().clone();
         let bridge = bridge.inner().clone();
-        let Some(serial) = requests
+        // Page navigation retires the attachment before resetting the request
+        // counter. Admission holds the same session lock across both checks.
+        let serial = bridge
             .lock()
-            .ok()
-            .and_then(|mut gate| gate.begin(&owner, request))
-        else {
+            .map_err(|_| "terminal state unavailable")?
+            .input(&owner, |_, _| {
+                Ok(requests
+                    .lock()
+                    .ok()
+                    .and_then(|mut gate| gate.begin(&owner, request)))
+            })?;
+        let Some(serial) = serial else {
             return Ok(());
         };
         if retire {
@@ -321,13 +327,28 @@ mod tests {
         assert_eq!(requests.begin(&a, 1), None);
         let next = requests.begin(&a, 2).unwrap();
         assert!(!requests.current(first, &a, 1));
-        let switched = requests.begin(&b, 1).unwrap();
+        let switched = requests.begin(&b, 3).unwrap();
         assert!(!requests.current(next, &a, 2));
-        assert!(requests.current(switched, &b, 1));
+        assert!(requests.current(switched, &b, 3));
+        assert_eq!(requests.begin(&a, 2), None);
+        assert!(requests.current(switched, &b, 3));
         requests.clear();
-        assert!(!requests.current(switched, &b, 1));
+        assert!(!requests.current(switched, &b, 3));
+        assert_eq!(requests.begin(&a, 2), None);
+        assert_eq!(requests.begin(&b, 3), None);
         requests.serial = u64::MAX;
-        assert_eq!(requests.begin(&a, 3), None);
+        assert_eq!(requests.begin(&a, 4), None);
+    }
+    #[test]
+    fn retiring_a_renderer_starts_a_new_request_sequence() {
+        let mut requests = Requests::default();
+        let old = owner(1);
+        let current = owner(2);
+        let old_serial = requests.begin(&old, 10).unwrap();
+        requests.renderer_retired();
+        let new_serial = requests.begin(&current, 1).unwrap();
+        assert!(!requests.current(old_serial, &old, 10));
+        assert!(requests.current(new_serial, &current, 1));
     }
     #[test]
     fn same_geometry_does_not_repeat_native_writes_and_failed_old_work_cannot_cache() {
