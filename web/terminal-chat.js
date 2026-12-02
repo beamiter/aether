@@ -110,6 +110,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     modeFor: session => selection(session) ? 'chat' : 'terminal',
     restoreMode: (session, presentation) => setSelection(session, presentation === 'chat'),
     currentPrompt: () => currentStatus()?.chat?.prompt ?? null,
+    currentSurface: () => currentStatus()?.chat?.surface,
     showStatus(info, attachment) {
       lastStatus = {owner: attachment, info};
       if (owner && getOwner() === owner) render();

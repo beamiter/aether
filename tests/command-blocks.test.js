@@ -134,7 +134,9 @@ function commandBlockDom(){
     insertBefore(child,next){child.parent=this;this.children.splice(next?this.children.indexOf(next):this.children.length,0,child);},
     replaceChildren(...items){this.children=[];this.append(...items);},
     addEventListener(name,fn){this.events[name]=fn;},
-    setAttribute(){},focus(){focused=this;},
+    attributes:{},setAttribute(name,value){this.attributes[name]=value;},removeAttribute(name){delete this.attributes[name];},
+    focus(){focused=this;},scrollIntoView(options){this.lastScroll=options;},
+    showModal(){this.open=true;},close(){this.open=false;this.events.close?.();},
     querySelector(selector){
       const matches=node=>selector.startsWith('.')?node.className===selector.slice(1):node.tagName===selector.toUpperCase();
       for(const child of this.children){if(matches(child))return child;const found=child.querySelector(selector);if(found)return found;}
@@ -227,4 +229,89 @@ test('clear retires the selected cards, undo merges newer rows, and late mutatio
   reply({...native,blocks:[],bookmarked:[],visibility_revision:'4',can_undo_clear:true});await stale;
   assert.equal(undo.hidden,true);assert.equal(list.children.length,0);
   assert.deepEqual(calls,[[owner,'clear'],[owner,'undo-clear'],[owner,'clear']]);
+});
+
+test('navigation follows exact visible records, wraps bookmarks and extends selections without writing input',async()=>{
+  const {get,document,focused}=commandBlockDom();
+  const records=[7,6,5,4].map((sequence,index)=>({...block,sequence:String(sequence),revision:String(index+1).repeat(64),
+    exit:sequence===5?1:sequence===6?130:0,command:`record ${sequence}`}));
+  const marked=new Set(['7','4']),writes=[];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({owner,enabled:true,blocks:records,bookmarked:[...marked]}),
+    bookmark:async(attachment,record,value)=>{writes.push([attachment,record,value]);if(value)marked.add(record.sequence);else marked.delete(record.sequence);},
+    recall:()=>assert.fail('Navigation sent shell input'),returnToTerminal:()=>{},
+  });
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const list=get('#command-block-list'),control=action=>get(`#command-block-${action}`);
+  const current=()=>list.children.find(card=>card.dataset.current==='true');
+  const card=sequence=>list.children.find(item=>item.dataset.sequence===String(sequence));
+  blocks.updateOwner();blocks.navigateCommandBlocks('previous');await tick();
+  assert.equal(current(),card(7));assert.equal(focused(),card(7).querySelector('summary'));
+  assert.equal(current().querySelector('summary').attributes['aria-current'],'true');
+  assert.equal(control('next').disabled,true);
+  control('previous-failed').click();assert.equal(current(),card(5),'a conventional SIGINT result is skipped');
+  control('next-bookmark').click();assert.equal(current(),card(7));
+  control('next-bookmark').click();assert.equal(current(),card(4),'bookmark traversal wraps');
+  control('previous-bookmark').click();assert.equal(current(),card(7));
+  const output=card(7).querySelector('textarea');output.scrollHeight=120;
+  control('bottom').click();assert.equal(output.scrollTop,120);assert.equal(current(),card(7));
+  control('top').click();assert.equal(output.scrollTop,0);assert.equal(current(),card(7));
+  output.tagName='PRE';output.className='command-block-annotated-output';output.scrollTop=60;
+  control('bottom').click();assert.equal(output.scrollTop,120);
+  control('top').click();assert.equal(output.scrollTop,0);
+  let prevented=false;
+  card(5).querySelector('summary').events.click({shiftKey:true,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);assert.equal(current(),card(5));
+  const checked=()=>get('#command-record-export-options').children.map(label=>label.children[0].checked);
+  assert.deepEqual(checked(),[true,true,true,false]);
+  control('select-all').click();assert.deepEqual(checked(),[true,true,true,true]);
+  control('next-bookmark').click();blocks.navigateCommandBlocks('toggle-bookmark');await tick();
+  assert.deepEqual(writes,[[owner,{sequence:'7',revision:records[0].revision},false]]);
+  control('next-bookmark').click();assert.equal(current(),card(4));
+  control('next-bookmark').click();assert.equal(current(),card(4),'singleton bookmark remains selected');
+  control('bookmarked').click();control('select-all').click();assert.deepEqual(checked(),[false,false,false,true]);
+});
+
+test('native read fencing prevents pending navigation crossing owners with overlapping sequences',async()=>{
+  const {get,document}=commandBlockDom();
+  const other={...owner,session:'b'.repeat(32)};
+  const second={...block,revision:'b'.repeat(64),command:'another pane'};
+  let active=owner,release;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:attachment=>attachment===owner?new Promise(resolve=>{release=resolve;}):
+      Promise.resolve({owner:other,enabled:true,blocks:[second],bookmarked:[]}),returnToTerminal:()=>{},
+  });
+  blocks.updateOwner();blocks.navigateCommandBlocks('previous-bookmark');
+  active=other;blocks.updateOwner();blocks.navigateCommandBlocks('previous');
+  release({owner,enabled:true,blocks:[block],bookmarked:[block.sequence]});
+  await new Promise(resolve=>setImmediate(resolve));
+  const list=get('#command-block-list');
+  assert.deepEqual(list.children.map(card=>[card.dataset.revision,card.dataset.current]),[[second.revision,'true']]);
+  assert.equal(get('#command-block-previous-bookmark').disabled,true);
+});
+
+test('a selected batch opens with verified chronological records and copy checks native retention again',async()=>{
+  const {get,document}=commandBlockDom();
+  const newer={...block,sequence:'5',revision:'b'.repeat(64),command:'printf second'};
+  const order=[block,newer],requests=[],copies=[];
+  let retained=[newer,block];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({owner,enabled:true,blocks:retained,bookmarked:[]}),
+    prepareBatch:async(attachment,records)=>{
+      requests.push([attachment,records]);
+      return {owner:{...owner},records,commands:order.map(record=>record.command),
+        text:order.map(record=>record.command).join('\n'),ticket:'review',insertMode:'first',canInsert:true,reason:null};
+    },
+    insertBatch:()=>assert.fail('Copy should not write input'),copyText:async text=>copies.push(text),returnToTerminal:()=>{},
+  });
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  blocks.updateOwner();blocks.openFromCommand('browse');await tick();
+  for(const {children:[checkbox]} of get('#command-record-export-options').children){checkbox.checked=true;checkbox.events.change();}
+  await get('#command-record-batch-review').click();
+  assert.deepEqual(requests,[[owner,order.map(({sequence,revision})=>({sequence,revision}))]]);
+  assert.equal(get('#command-block-batch-review').open,true);
+  assert.equal(get('#command-block-batch-review-commands').value,order.map(record=>record.command).join('\n'));
+  const copy=get('#command-block-batch-review-copy');copy.click();await tick();assert.equal(copies.length,1);
+  retained=[newer];copy.click();await tick();assert.equal(copies.length,1);
+  assert.match(get('#command-block-batch-review-status').textContent,/records changed/);
 });

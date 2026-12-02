@@ -207,12 +207,34 @@ the insertion. **Back to live terminal** returns keyboard
 focus to the same PTY. Command blocks are kept in memory for that shell.
 [Shell integration contract](SHELL-INTEGRATION-CONTRACT.md)
 
-**Find in completed commands** searches the retained commands and their
-captured output by literal text. Choose a result to open the matching record
-and select the text in its original command or output. Expand a card to
-**Bookmark** it. **Bookmarked only** shows saved cards from that shell in
-both the command panel and Terminal Chat. A bookmark follows its live PTY
-until its command leaves the bounded history or the shell closes.
+**Find in completed commands** (`Ctrl+Shift+G`) searches retained commands and
+their captured output. Matching is case-insensitive by default. Use **Match
+case**, **Regex**, **Whole word**, or the command/output scope to refine it.
+**Failed** and **Bookmarked** can be combined with those options. An empty
+query browses the records in the selected scope. Each occurrence has its own
+result. Select a row or use `F3` and `Shift+F3` to open the matching record and
+select its exact text. **Reset search** clears the query and search options.
+
+Bookmark a command on its card or directly from a result. `Ctrl+Shift+B`
+toggles the bookmark on the selected result. **Bookmarked only**
+shows saved cards from the current shell in both the command panel and Terminal
+Chat. A bookmark follows its live PTY until its command leaves the bounded
+history or the shell closes.
+
+The command navigation controls work in both presentations. Use
+`Ctrl+Shift+[` / `Ctrl+Shift+]` for older and newer completed commands,
+`Ctrl+Shift+,` / `Ctrl+Shift+.` for failed commands, or `Ctrl+,` / `Ctrl+.` to
+cycle through bookmarks. `Ctrl+Shift+Up` / `Ctrl+Shift+Down` moves to the top
+or bottom of the current block. Shift-click a card or use Shift with the
+arrow keys on a card to select a range. **Select all** selects the visible
+retained records for the existing output and export actions.
+
+Use **Review selected commands** or `Ctrl+Shift+I` to review a batch in
+chronological order. Enter on the current card also opens the review. Copy
+preserves the complete selection. **Insert first command · not run** places
+the first command at a fresh jsh prompt for editing. The review keeps Insert
+disabled when the shell prompt or its draft is unavailable. Enter inside the
+review leaves the shell untouched.
 
 **Terminal Chat** in the local tab bar places completed command cards above
 that tab's live shell. At a ready jsh prompt, **Send command** presses Enter in

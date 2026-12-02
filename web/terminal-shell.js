@@ -11,6 +11,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const bindable = [...actions, paletteAction];
   let paletteEnter = false, rows = [];
   let {bindings} = shortcutBindings(bindable);
+  const heldKeys = new Set();
+  const physicalKey = event => event.code && event.code !== 'Unidentified' ? event.code : event.key?.toLowerCase();
 
   function keysFor(action) {
     return [...bindings.values()].filter(binding => binding.action === action).map(binding => binding.display);
@@ -131,6 +133,11 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   });
 
   document.addEventListener('keydown', event => {
+    const key = physicalKey(event);
+    if (event.repeat && heldKeys.has(key)) {
+      event.preventDefault();
+      return;
+    }
     if (paletteEnter && event.key === 'Enter' && event.repeat) {
       event.preventDefault();
       return;
@@ -145,18 +152,22 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         event.target?.id !== 'ime-input' && event.target?.closest?.('input, textarea, [contenteditable]')) return;
     const allowed = action === paletteAction
       ? dialog.open || paletteScope(event.target)
-      : !dialog.open && keyboardScope(event.target);
+      : !dialog.open && keyboardScope(event.target, action);
     if (!allowed) return;
+    if (action.shortcutEnabled && (!action.shortcutEnabled() || action.enabled?.() === false)) return;
     // Host shortcuts never become input to the attached PTY.
     event.preventDefault();
     if (!event.repeat) {
+      if (action.captureRepeats && key) heldKeys.add(key);
       if (action === paletteAction) toggle();
       else run(action);
     }
   }, true);
   document.addEventListener('keyup', event => {
+    heldKeys.delete(physicalKey(event));
     if (event.key === 'Enter') paletteEnter = false;
   }, true);
+  document.defaultView?.addEventListener('blur', () => heldKeys.clear());
   setShortcuts([]);
   return {refreshAvailability, isOpen: () => dialog.open, setShortcuts,
     shortcuts: () => bindable.filter(action => action.id)

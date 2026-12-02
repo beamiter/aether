@@ -12,6 +12,7 @@ use jterm_remote_client as jwm_remote_session;
 mod agent_workspace;
 mod appearance;
 mod cli;
+mod command_batch;
 mod command_correction;
 mod command_history;
 #[cfg(target_os = "linux")]
@@ -1047,6 +1048,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         .manage(Arc::new(Mutex::new(
             command_history::CommandHistory::default(),
         )))
+        .manage(Arc::new(Mutex::new(command_batch::Reviews::default())))
         .manage(Arc::new(Mutex::new(native_keyboard::Samples::default())))
         .manage(Arc::new(Mutex::new(native_ime::Requests::default())))
         .manage(Arc::new(Mutex::new(
@@ -1172,6 +1174,8 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             appearance::set_appearance,
             appearance::set_window_opacity,
             appearance::set_terminal_preferences,
+            command_batch::prepare_local_command_batch,
+            command_batch::insert_local_command_batch,
             command_history::read_command_history,
             command_history::insert_command_history,
             text_shell,

@@ -94,6 +94,26 @@ completion, and a restart after clear at the same completion cursor. Pass
 the desktop, its helper, `--sha256`, `--jsh`, and an `--output` directory.
 Both scripts support `--backend wayland` in a private D-Bus session.
 
+`scripts/test-command-block-search-webkit.py` completes commands in a real jsh
+PTY and checks multiple hits on one output line, Rust regex, Unicode whole
+words, search scopes, and failed and bookmarked filters. It verifies the
+selected text and checks that the search retains the same shell and attachment.
+Pass the desktop, its helper, `--sha256`, `--jsh`, and `--output`. Use
+`--backend wayland` to test the same journey in a private Wayland session.
+
+`scripts/test-command-block-navigation-webkit.py` uses two real jsh PTYs to
+verify completed command order, failed command boundaries, bookmark wrapping,
+and the selected block's output edges. The test checks that each pane keeps
+its own retained records, attachment and unsent text. Pass the desktop, its
+helper, `--sha256`, `--jsh`, and `--output`, with `--backend wayland` for the
+Wayland journey.
+
+`scripts/test-command-batch-review-webkit.py` uses real jsh panes to check
+chronological review, complete clipboard bytes, explicit editable insertion,
+and stale receipt rejection. It holds both the Aether draft and live editor
+draft in separate checks. Pass the desktop, helper, `--sha256`, `--jsh`, and
+`--output`. Use `--backend wayland` for the Wayland run.
+
 `scripts/test-pane-groups-webkit.py` checks independent mixed and local
 workspace tabs, remembered focus, divider ratios and a parked singleton. It
 restarts under the same private profile and opens the saved groups through the

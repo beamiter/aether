@@ -28,7 +28,7 @@ pub use crate::protocol::{CloseStatus, HistorySnapshot, SessionStatus};
 pub mod close_work;
 pub use close_work::{CloseOutcome, CloseWork};
 pub use command_blocks::{
-    BlockSelection, CommandActivity, CommandBlockSnapshot, CommandHistoryMetadata,
+    BlockSelection, CommandActivity, CommandBatch, CommandBlockSnapshot, CommandHistoryMetadata,
     CompletedPaneHistory, RetainedBlock,
 };
 pub use keyboard::{KeyEvent, KeyPhase, NativeKeyState};
@@ -172,6 +172,8 @@ pub struct LiveBridge {
         Option<std::sync::Arc<jterm_engine::retained_bytes::RetainedBytesBudget>>,
     history_search: Option<HistorySearch>,
     submitted_chat_prompt: Option<crate::protocol_v4::Counter>,
+    command_batch_edits: Option<u64>,
+    command_batch_dirty_prompt: Option<u64>,
     command_bookmarks: BTreeMap<String, String>,
     command_source_stream: Option<String>,
     restored_commands: command_blocks::RestoredCommands,
@@ -655,6 +657,8 @@ impl LiveBridge {
         self.accepted = None;
         self.history_search = None;
         self.submitted_chat_prompt = None;
+        self.command_batch_edits = Some(0);
+        self.command_batch_dirty_prompt = None;
         self.command_source_stream = command_source_stream;
         self.restored_commands = Default::default();
         self.completed_visibility = Default::default();
@@ -1837,6 +1841,7 @@ impl LiveBridge {
         let touched = !bytes.is_empty();
         self.session.as_mut().unwrap().submit_input(bytes)?;
         self.close_touched |= touched;
+        self.note_command_batch_input(touched);
         Ok(())
     }
     /// A preview may follow a pane activation only from its exact primary
@@ -2060,11 +2065,13 @@ impl LiveBridge {
         self.check(epoch)?;
         self.session.as_mut().unwrap().submit_paste(text)?;
         self.close_touched |= !text.is_empty();
+        self.note_command_batch_input(!text.is_empty());
         Ok(())
     }
     pub fn write_owned_raw(&mut self, owner: Attachment, bytes: Vec<u8>) -> Result<usize, String> {
         self.validate_input(&owner)?;
         self.close_touched |= !bytes.is_empty();
+        self.note_command_batch_input(!bytes.is_empty());
         let session = self.session.as_mut().unwrap();
         self.raw
             .write(owner, bytes, |bytes| session.write_transaction_chunk(bytes))

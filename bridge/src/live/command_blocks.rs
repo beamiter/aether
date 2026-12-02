@@ -104,13 +104,68 @@ impl From<&CommandOutputSource> for RetainedOutputSource {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockSelection {
     pub sequence: String,
     pub revision: String,
 }
 
+/// Immutable exact review text. Native baseline insertion is deliberately the
+/// first command only until the runtime can preserve LF in bracketed paste.
+pub struct CommandBatch {
+    pub records: Vec<BlockSelection>,
+    pub commands: Vec<String>,
+    pub text: String,
+    pub prompt: Option<Counter>,
+    pub input_revision: Option<u64>,
+    pub refusal: Option<String>,
+}
+impl CommandBatch {
+    pub fn insert_mode(&self) -> &'static str {
+        if self.records.len() == 1 {
+            "full"
+        } else {
+            "first"
+        }
+    }
+}
+
+fn command_batch_payload(
+    snapshot: CommandBlockSnapshot,
+    selected: &[BlockSelection],
+) -> Result<(Vec<BlockSelection>, Vec<String>, String), String> {
+    let records = snapshot.select_records(selected)?;
+    if records.iter().any(|record| {
+        record.command.trim().is_empty()
+            || record.provenance != "shell_reported"
+            || record.execution_id.is_empty()
+    }) {
+        return Err("Choose real completed command records, not background output.".into());
+    }
+    let commands = records
+        .iter()
+        .map(|record| record.command.clone())
+        .collect::<Vec<_>>();
+    if commands
+        .iter()
+        .any(|command| command.len() > shell_markers::MAX_OSC133_COMMAND_BYTES)
+    {
+        return Err("A selected command exceeds the review byte limit.".into());
+    }
+    let text = commands.join("\n");
+    if text.len() > MAX_BLOCKS * shell_markers::MAX_OSC133_COMMAND_BYTES + MAX_BLOCKS - 1 {
+        return Err("Selected commands exceed the batch review byte limit.".into());
+    }
+    let choices = records
+        .iter()
+        .map(|record| BlockSelection {
+            sequence: record.sequence.clone(),
+            revision: record.revision.clone(),
+        })
+        .collect();
+    Ok((choices, commands, text))
+}
 impl BlockSelection {
     fn matches(&self, block: &RetainedBlock) -> bool {
         self.sequence == block.sequence && self.revision == block.revision
@@ -345,6 +400,10 @@ pub(super) struct RestoredCommands {
 impl CommandBlockSnapshot {
     pub fn retained_blocks(&self) -> &[RetainedBlock] {
         &self.blocks
+    }
+
+    pub fn bookmarked(&self, sequence: &str) -> bool {
+        self.bookmarked.iter().any(|entry| entry == sequence)
     }
 
     /// Project exactly the selected revisions, oldest first, from one attachment.
@@ -602,6 +661,125 @@ impl LiveBridge {
         Ok(true)
     }
 
+    pub(super) fn note_command_batch_input(&mut self, touched: bool) {
+        if !touched {
+            return;
+        }
+        self.command_batch_edits = self
+            .command_batch_edits
+            .and_then(|value| value.checked_add(1));
+        if let Some(prompt) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.terminal().command_prompt_generation())
+        {
+            self.command_batch_dirty_prompt = Some(prompt);
+        }
+    }
+    fn command_batch_records(
+        &self,
+        epoch: u32,
+        selected: &[BlockSelection],
+    ) -> Result<(Vec<BlockSelection>, Vec<String>, String), String> {
+        command_batch_payload(self.command_blocks(epoch)?, selected)
+    }
+
+    fn command_batch_refusal(
+        &mut self,
+        epoch: u32,
+        prompt: Option<Counter>,
+        first: &str,
+    ) -> Result<Option<String>, String> {
+        if first
+            .chars()
+            .any(|ch| ch.is_control() || crate::terminal_transport::clipboard::is_spoofing(ch))
+        {
+            return Ok(Some("The first reviewed command is multiline or contains editor-ambiguous text. Copy the reviewed batch instead.".into()));
+        }
+        let Some(prompt) = prompt else {
+            return Ok(Some(
+                "Wait for an acknowledged integrated shell prompt, then reopen the review.".into(),
+            ));
+        };
+        let owner = self.attachment(epoch)?;
+        if self.validate_logical_input(&owner).is_err()
+            || !self.prompt_accepts_input(epoch, prompt)?
+        {
+            return Ok(Some(
+                "The original writable shell prompt is no longer ready. Reopen the review.".into(),
+            ));
+        }
+        if self.command_batch_edits.is_none()
+            || self.command_batch_dirty_prompt == Some(prompt.get())
+        {
+            return Ok(Some(
+                "The shell prompt has received input. Start a fresh prompt (for example Ctrl+C), then reopen the review."
+                    .into(),
+            ));
+        }
+        if !self
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .bracketed_paste_active()
+        {
+            return Ok(Some(
+                "The shell prompt must support bracketed paste for editable insertion.".into(),
+            ));
+        }
+        Ok(None)
+    }
+    pub fn prepare_command_batch(
+        &mut self,
+        epoch: u32,
+        selected: &[BlockSelection],
+    ) -> Result<CommandBatch, String> {
+        self.check(epoch)?;
+        if self.flight.is_some() {
+            self.pump_attached_io(epoch)?;
+        } else {
+            self.pump_unpublished()?;
+        }
+        let (records, commands, text) = self.command_batch_records(epoch, selected)?;
+        let prompt = self.command_activity(epoch)?.prompt;
+        let refusal = self.command_batch_refusal(epoch, prompt, &commands[0])?;
+        Ok(CommandBatch {
+            records,
+            commands,
+            text,
+            prompt,
+            input_revision: self.command_batch_edits,
+            refusal,
+        })
+    }
+    /// Revalidate every selected capture and the exact unchanged prompt lease;
+    /// admit one single-line ordered bracketed paste and never an Enter.
+    pub fn insert_command_batch(
+        &mut self,
+        epoch: u32,
+        selected: &[BlockSelection],
+        prompt: Counter,
+        input_revision: u64,
+    ) -> Result<(), String> {
+        self.check(epoch)?;
+        if self.flight.is_some() {
+            self.pump_attached_io(epoch)?;
+        } else {
+            self.pump_unpublished()?;
+        }
+        if self.command_batch_edits != Some(input_revision) {
+            return Err(
+                "Input changed after this review. Nothing was inserted; reopen the review.".into(),
+            );
+        }
+        let (_, commands, _) = self.command_batch_records(epoch, selected)?;
+        if let Some(reason) = self.command_batch_refusal(epoch, Some(prompt), &commands[0])? {
+            return Err(reason);
+        }
+        self.insert_prompt_workflow(epoch, prompt, &commands[0])
+    }
+
     /// Review-only recall uses the shared input boundary and the exact prompt.
     pub fn insert_prompt_history(
         &mut self,
@@ -632,6 +810,7 @@ impl LiveBridge {
             );
         }
         session.submit_native_paste(command)?;
+        self.note_command_batch_input(true);
         Ok(())
     }
 
@@ -1219,5 +1398,77 @@ mod tests {
                 &selection(record(3, Err(OutputUnavailable::ByteLimit)))
             )
             .is_err());
+    }
+    #[test]
+    fn selected_batch_payload_is_exact_chronological_and_rejects_partial_or_duplicate_choices() {
+        let make = |sequence, command: &str| {
+            let mut record = record(sequence, Ok("output"));
+            record.command = command.into();
+            record.revision.clear();
+            record.revision = record.digest_without_revision();
+            record
+        };
+        let records = vec![
+            make(3, "echo third"),
+            make(2, "printf 'two'\nprintf 'line2'"),
+            make(1, "echo first # comment"),
+        ];
+        let selection = |index: usize| BlockSelection {
+            sequence: records[index].sequence.clone(),
+            revision: records[index].revision.clone(),
+        };
+        let snapshot = || CommandBlockSnapshot {
+            owner: Attachment {
+                session: "a".repeat(32),
+                epoch: 1,
+                generation: 1,
+            },
+            enabled: true,
+            blocks: records.clone(),
+            bookmarked: vec![],
+            can_undo_clear: false,
+            visibility_revision: "1".into(),
+            restored: vec![],
+        };
+        let (choices, commands, text) =
+            command_batch_payload(snapshot(), &[selection(0), selection(2), selection(1)]).unwrap();
+        assert_eq!(
+            choices
+                .iter()
+                .map(|choice| choice.sequence.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "2", "3"]
+        );
+        assert_eq!(
+            commands,
+            [
+                "echo first # comment",
+                "printf 'two'\nprintf 'line2'",
+                "echo third"
+            ]
+        );
+        assert_eq!(text, commands.join("\n"));
+        assert!(command_batch_payload(snapshot(), &[selection(0), selection(0)]).is_err());
+        let stale = BlockSelection {
+            sequence: "2".into(),
+            revision: "f".repeat(64),
+        };
+        assert!(command_batch_payload(snapshot(), &[selection(0), stale]).is_err());
+        assert!(command_batch_payload(snapshot(), &[]).is_err());
+    }
+    #[test]
+    fn batch_edit_lease_changes_before_echo_and_does_not_reset_with_the_same_prompt() {
+        let mut bridge = LiveBridge::local_desktop();
+        bridge.command_batch_edits = Some(5);
+        bridge.note_command_batch_input(true);
+        assert_eq!(bridge.command_batch_edits, Some(6));
+        bridge.note_command_batch_input(false);
+        assert_eq!(bridge.command_batch_edits, Some(6));
+        bridge.command_batch_edits = Some(u64::MAX);
+        bridge.note_command_batch_input(true);
+        assert_eq!(
+            bridge.command_batch_edits, None,
+            "exhaustion never aliases a prior edit stamp"
+        );
     }
 }

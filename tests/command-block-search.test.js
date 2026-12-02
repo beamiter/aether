@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installBlockSearch} from '../web/command-block-search.js';
 
-function fixture() {
+function fixture(config={}) {
+  let focused=null;const ranges=[],calls=[];
   const el = () => ({
-    value: '', disabled: true, children: [], events: {},
+    value: '', disabled: true, children: [], events: {},dataset:{},
     addEventListener(name, fn) { this.events[name] = fn; },
     replaceChildren() { this.children = []; },
     append(item) { this.children.push(item); },
     contains(item) { return item === this || this.children.some(child => child.contains(item)); },
     click() { return this.events.click?.(); },
-    focus() {},
+    focus() { focused=this; },
+    setAttribute(name,value){this[name]=value;},
     setSelectionRange(start, end) { this.selection = [start, end]; },
     scrollIntoView() {},
   });
@@ -27,17 +29,21 @@ function fixture() {
   const textareas = [null, el(), el()];
   textareas[1].value = '😀 word'; textareas[2].value = 'word twice';
   const hits = [1, 2].map((sequence, index) => ({
-    record: {sequence}, surface: 'output', start: index ? 0 : 3,
+    record: {sequence:String(sequence),revision:'a'.repeat(64)}, surface: 'output', text:'word',bookmarked:false,start: index ? 0 : 3,
     end: index ? 4 : 7, label: 'word',
   }));
-  let owner = {}, scans = 0;
-  installBlockSearch({querySelector: get, createElement: el}, {
+  let owner = config.owner??{session:'source',epoch:1,generation:1}, scans = 0;
+  const document={querySelector:get,createElement:el,createTreeWalker:target=>{let used=false;return {nextNode(){if(used)return null;used=true;return target.firstChild;}};},
+    createRange:()=>({setStart(node,offset){this.start=offset;},setEnd(node,offset){this.end=offset;}}),
+    getSelection:()=>({removeAllRanges(){},addRange(range){ranges.push([range.start,range.end]);}})};
+  const controller=installBlockSearch(document, {
     getOwner: () => owner,
-    scan: async () => { scans++; return {hits, scanIncomplete: true}; },
-    cardFor: ({sequence}) => ({querySelector: () => textareas[sequence]}),
+    scan: async (...args) => { scans++;calls.push(args);return config.scan?config.scan(...args):{hits,scanIncomplete:true,capped:false}; },
+    cardFor: config.cardFor??(({sequence}) => ({querySelector: () => textareas[sequence]})),
+    onBookmark:config.onBookmark,onRefresh:config.onRefresh,onClose:config.onClose,
   });
-  const search = async () => {
-    input.value = 'word';
+  const search = async (query='word') => {
+    input.value = query;
     await form.events.submit({preventDefault() {}});
   };
   const press = (target, changes = {}) => {
@@ -46,7 +52,7 @@ function fixture() {
     panel.events.keydown(event);
     return event.defaultPrevented;
   };
-  return {status, search, press, form, scans: () => scans, input, textareas, prev, next, changeOwner: () => owner = {},
+  return {status, search, press, form,controller,get,document,ranges,calls,hits,focus:()=>focused,scans: () => scans, input, textareas, prev, next, changeOwner: next => owner = next??{},
     results: get('#command-block-matches')};
 }
 
@@ -123,4 +129,127 @@ test('result shortcuts ignore IME, unrelated controls, modified keys, hidden sea
   f.form.hidden = false;
   f.changeOwner();
   assert.equal(f.press(f.input), false);
+});
+
+const done=(hits,extra={})=>({hits,scanIncomplete:false,capped:false,scanLimited:false,unavailableOutputs:0,...extra});
+const hit=(sequence,text,start=0,surface='output',extra={})=>({record:{sequence:String(sequence),revision:'a'.repeat(64)},
+ surface,start,end:start+text.length,text,label:'printf fixture',bookmarked:false,...extra});
+const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('matcher filters are always explicit and returned exact text selects each case-folded or regex occurrence',async()=>{
+ const hits=[hit(1,'WORD',3),hit(1,'word',8)],f=fixture({scan:async()=>done(hits)});
+ f.textareas[1].value='😀 WORD word';f.get('#command-block-regex').checked=true;
+ f.get('#command-block-scope').value='output';f.get('#command-block-search-failed').checked=true;
+ await f.search('(?i)word');
+ assert.deepEqual(f.calls[0][2],{matchCase:false,regex:true,wholeWord:false,scope:'output',failed:true,bookmarked:false});
+ f.next.click();assert.deepEqual(f.textareas[1].selection,[3,7]);
+ f.next.click();assert.deepEqual(f.textareas[1].selection,[8,12]);assert.equal(f.next.disabled,true);
+ assert.equal(f.results.children[1].children[0]['aria-current'],'true');
+});
+
+test('one active scan plus latest queued intent bounds burst input and option changes',async()=>{
+ const jobs=[],f=fixture({scan:(owner,query,options)=>{const job=deferred();jobs.push({query,options,...job});return job.promise;}});
+ const first=f.search('one');await tick();assert.equal(jobs.length,1);
+ f.input.value='two';const second=f.input.events.input();
+ f.input.value='three';const third=f.input.events.input();
+ f.get('#command-block-whole-word').checked=true;const latest=f.get('#command-block-whole-word').events.change();
+ assert.equal(jobs.length,1);jobs[0].resolve(done([hit(1,'one')]));await tick();
+ assert.equal(jobs.length,2);assert.equal(jobs[1].query,'three');assert.equal(jobs[1].options.wholeWord,true);
+ f.textareas[1].value='three';jobs[1].resolve(done([hit(1,'three')]));await Promise.all([first,second,third,latest]);
+ assert.equal(f.results.children.length,1);f.next.click();assert.deepEqual(f.textareas[1].selection,[0,5]);
+});
+
+test('new card reads retire old activation immediately and wait for latest filters before scanning',async()=>{
+ const f=fixture();await f.search();const old=f.results.children[0].children[0],count=f.scans();
+ f.controller.invalidateForRefresh();old.click();assert.equal(f.textareas[1].selection,undefined);
+ f.input.value='latest';await f.input.events.input();f.get('#command-block-scope').value='command';await f.get('#command-block-scope').events.change();
+ assert.equal(f.scans(),count);assert.equal(f.results.children.length,0);
+ await f.controller.refresh();assert.equal(f.scans(),count+1);assert.equal(f.calls.at(-1)[1],'latest');assert.equal(f.calls.at(-1)[2].scope,'command');
+});
+
+test('query or option changes reject stale buttons and delayed responses without disturbing newer errors',async()=>{
+ let pending=null;const f=fixture({scan:async(owner,query)=>{
+  if(query==='invalid')throw Error('Invalid regex fixture');if(pending)return pending.promise;return done([hit(1,'word',3)]);
+ }});
+ await f.search();const old=f.results.children[0].children[0];pending=deferred();
+ f.get('#command-block-regex').checked=true;const toggled=f.get('#command-block-regex').events.change();old.click();assert.equal(f.textareas[1].selection,undefined);
+ const invalid=f.search('invalid');pending.resolve(done([hit(1,'word',3)]));await toggled;await invalid;
+ assert.match(f.status.textContent,/Invalid regex fixture/);assert.equal(f.results.children.length,0);old.click();assert.equal(f.textareas[1].selection,undefined);
+});
+
+test('empty query browses one real representative and capped, scan-limited and unavailable statuses stay distinct',async()=>{
+ const f=fixture({scan:async()=>done([hit(2,'word')],{capped:true,scanIncomplete:true,scanLimited:false,unavailableOutputs:2})});
+ await f.search('');assert.equal(f.calls[0][1],'');assert.match(f.status.textContent,/1 completed commands/);
+ assert.match(f.status.textContent,/result limit/);assert.match(f.status.textContent,/unavailable for 2/);assert.doesNotMatch(f.status.textContent,/scan limit/);
+ f.next.click();assert.deepEqual(f.textareas[2].selection,[0,4]);
+});
+
+test('background refresh preserves active identity/rank across revisions without stealing selection or focus',async()=>{
+ let version='a';
+ const stable=fixture({scan:async()=>done([hit(1,'word',3,'output',{record:{sequence:'1',revision:version.repeat(64)}}),hit(2,'word')])});
+ await stable.search();stable.next.click();const focused=stable.focus();stable.textareas[1].selection=['manual selection'];
+ stable.controller.invalidateForRefresh();version='b';await stable.controller.refresh();
+ assert.deepEqual(stable.textareas[1].selection,['manual selection']);assert.equal(stable.focus(),focused);
+ assert.match(stable.status.textContent,/Match 1 of 2/);assert.equal(stable.results.children[0].children[0]['aria-current'],'true');
+ assert.equal(stable.press(focused),true);assert.deepEqual(stable.textareas[2].selection,[0,4]);
+});
+
+test('refresh selects the nearest surviving position when retention drops the active hit',async()=>{
+ let retired=false;
+ const f=fixture({scan:async()=>done(retired?[hit(1,'word',3)]:[hit(1,'word',3),hit(2,'word')])});
+ await f.search();f.next.click();f.next.click();
+ f.controller.invalidateForRefresh();retired=true;await f.controller.refresh();
+ assert.match(f.status.textContent,/Match 1 of 1/);
+ assert.equal(f.results.children[0].children[0]['aria-current'],'true');
+});
+
+test('session intent survives suspend/generation change while invalid current query is not reactivated on reopen',async()=>{
+ const owner={session:'first',epoch:1,generation:1};
+ const f=fixture({owner,scan:async(_owner,query)=>{if(query==='[')throw Error('Invalid regex');return done([hit(1,'word',3)]);}});
+ await f.search();f.next.click();await f.search('[');assert.equal(f.input.value,'[');assert.match(f.status.textContent,/Invalid regex/);
+ f.controller.suspend();f.changeOwner({...owner,generation:2});f.controller.setAvailable(true);assert.equal(f.input.value,'word');
+ await f.controller.refresh();assert.match(f.status.textContent,/Match 1 of 1/);
+ f.controller.suspend();f.changeOwner({session:'second',epoch:1,generation:1});f.controller.setAvailable(true);assert.equal(f.input.value,'');
+});
+
+test('keyboard option toggles, query clear/reset and F5 are scoped and do not consume unrelated Ctrl repeats',async()=>{
+ let refreshed=0,closed=0;const f=fixture({onRefresh:()=>refreshed++,onClose:()=>closed++});await f.search();
+ assert.equal(f.press(f.input,{key:'q',ctrlKey:true,repeat:true}),false);
+ assert.equal(f.press(f.input,{key:'w',ctrlKey:true,shiftKey:true}),false);
+ f.press(f.input,{key:'i',ctrlKey:true});f.press(f.input,{key:'r',ctrlKey:true});f.press(f.input,{key:'w',ctrlKey:true});f.press(f.input,{key:'o',ctrlKey:true});await tick();
+ assert.deepEqual(f.calls.at(-1)[2],{matchCase:true,regex:true,wholeWord:true,scope:'command',failed:false,bookmarked:false});
+ f.press(f.input,{key:'u',ctrlKey:true});await tick();assert.equal(f.input.value,'');assert.equal(f.get('#command-block-regex').checked,true);
+ f.press(f.input,{key:'u',ctrlKey:true,shiftKey:true});await tick();assert.equal(f.get('#command-block-regex').checked,false);assert.equal(f.get('#command-block-scope').value,'all');
+ assert.equal(f.press(f.input,{key:'F5',shiftKey:true}),false);f.press(f.input,{key:'F5',repeat:true});assert.equal(refreshed,0);
+ f.press(f.input,{key:'F5'});await tick();assert.equal(refreshed,1);assert.equal(f.focus(),f.input);
+ f.press(f.input,{key:'Escape'});assert.equal(closed,1);
+});
+
+test('arrows wrap only inside search controls while F3 and native button Enter remain non-conflicting',async()=>{
+ const f=fixture();await f.search();f.press(f.input,{key:'ArrowUp'});assert.deepEqual(f.textareas[2].selection,[0,4]);
+ f.press(f.input,{key:'ArrowDown'});assert.deepEqual(f.textareas[1].selection,[3,7]);
+ const row=f.results.children[0].children[0];assert.equal(f.press(row,{key:'Enter'}),false);assert.equal(f.press(f.input,{key:'End'}),false);
+ f.press(row,{key:'End'});assert.equal(f.next.disabled,true);f.press(row,{key:'Home'});assert.equal(f.prev.disabled,true);
+ f.press(f.input);f.press(f.input);assert.equal(f.next.disabled,true);assert.match(f.status.textContent,/Match 2 of 2/);
+});
+
+test('row bookmark is native-backed, retires stale clicks and refreshes actual flags after completion',async()=>{
+ let marked=false;const bookmarks=[];
+ const f=fixture({scan:async()=>done([hit(1,'word',3,'output',{bookmarked:marked})]),onBookmark:async(record,next)=>{bookmarks.push([record,next]);marked=next;}});
+ await f.search();const old=f.results.children[0].children[1];await old.click();assert.equal(bookmarks.length,1);assert.equal(bookmarks[0][1],true);
+ assert.equal(f.results.children[0].children[1].textContent,'Unbookmark');await old.click();assert.equal(bookmarks.length,1);
+});
+
+test('a rejected bookmark write leaves the next query usable',async()=>{
+ const f=fixture({onBookmark:async()=>{throw Error('Bookmark changed elsewhere.');}});
+ await f.search();await f.results.children[0].children[1].click();
+ assert.match(f.status.textContent,/Bookmark changed elsewhere/);assert.equal(f.results.children.length,0);
+ await f.search('different');assert.equal(f.calls.at(-1)[1],'different');assert.equal(f.results.children.length,2);
+});
+
+test('invalid native hit ranges/text or metadata cannot activate even when an older valid row was retained',async()=>{
+ for(const invalid of [hit(1,'word',-1),hit(1,'',3),hit(1,'word',3,'foreign'),hit(1,'word',3,'output',{end:99}),hit(1,'word',3,'output',{bookmarked:'yes'})]){
+  const f=fixture({scan:async()=>done([invalid])});await f.search();assert.equal(f.results.children.length,0);assert.match(f.status.textContent,/Invalid completed-command/);f.next.click();assert.equal(f.textareas[1].selection,undefined);
+ }
 });

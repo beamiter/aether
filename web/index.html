@@ -246,16 +246,42 @@
       <button id="command-block-return" type="button">Back to live terminal</button>
       <button id="command-block-bookmarked" type="button" aria-pressed="false" hidden>Bookmarked only</button>
     </div>
+    <div id="command-block-navigation" role="group" aria-label="Completed command navigation" hidden>
+      <button id="command-block-previous" type="button" title="Go to the previous completed command" disabled>Previous</button>
+      <button id="command-block-next" type="button" title="Go to the next completed command" disabled>Next</button>
+      <button id="command-block-previous-failed" type="button" title="Go to the previous failed command" disabled>Previous failed</button>
+      <button id="command-block-next-failed" type="button" title="Go to the next failed command" disabled>Next failed</button>
+      <button id="command-block-previous-bookmark" type="button" title="Go to the previous bookmarked command" disabled>Previous bookmark</button>
+      <button id="command-block-next-bookmark" type="button" title="Go to the next bookmarked command" disabled>Next bookmark</button>
+      <button id="command-block-top" type="button" title="Go to the top of the current command block" disabled>Block top</button>
+      <button id="command-block-bottom" type="button" title="Go to the bottom of the current command block" disabled>Block bottom</button>
+      <button id="command-block-select-all" type="button" title="Select all available completed command records" disabled>Select all</button>
+    </div>
     <p id="command-block-status" role="status"></p>
     <form id="command-block-search" hidden>
-      <label>Find in completed commands <input id="command-block-query" type="search" maxlength="128" autocomplete="off" spellcheck="false" required></label>
+      <label>Find in completed commands <input id="command-block-query" type="search" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="command-block-search-status"></label>
       <button type="submit">Find</button>
       <button id="command-block-match-previous" type="button" aria-keyshortcuts="Shift+F3" disabled title="Previous result (Shift+F3)">Previous result</button>
       <button id="command-block-match-next" type="button" aria-keyshortcuts="F3" disabled title="Next result (F3)">Next result</button>
       <button id="command-block-query-clear" type="button">Clear search</button>
+      <button id="command-block-search-reset" type="button" aria-keyshortcuts="Control+Shift+U">Reset search</button>
+      <div class="command-block-search-options" role="group" aria-label="Match options">
+        <label title="Match case (Ctrl+I)"><input id="command-block-match-case" type="checkbox" aria-keyshortcuts="Control+I"> Match case</label>
+        <label title="Regular expression (Ctrl+R)"><input id="command-block-regex" type="checkbox" aria-keyshortcuts="Control+R"> Regex</label>
+        <label title="Unicode whole word (Ctrl+W)"><input id="command-block-whole-word" type="checkbox" aria-keyshortcuts="Control+W"> Whole word</label>
+        <label>Search in <select id="command-block-scope" aria-keyshortcuts="Control+O">
+          <option value="all">All</option>
+          <option value="command">Commands</option>
+          <option value="output">Output</option>
+        </select></label>
+      </div>
+      <div class="command-block-search-options" role="group" aria-label="Filter completed commands">
+        <label><input id="command-block-search-failed" type="checkbox"> Failed</label>
+        <label><input id="command-block-search-bookmarked" type="checkbox"> Bookmarked</label>
+      </div>
     </form>
     <p id="command-block-search-status" role="status"></p>
-    <ul id="command-block-matches"></ul>
+    <ul id="command-block-matches" aria-label="Completed command matches"></ul>
     <form id="command-review-form" hidden>
       <label>Before <select id="command-review-before" disabled></select></label>
       <label>After <select id="command-review-after" disabled></select></label>
@@ -263,6 +289,7 @@
     </form>
     <details id="command-record-export" hidden data-panel>
       <summary>Selected command records</summary>
+      <button id="command-record-batch-review" type="button" disabled>Review selected commands</button>
       <div id="command-record-export-options"></div>
       <div class="command-block-controls">
         <button id="command-record-collapse" type="button" disabled>Collapse selected output</button>
@@ -905,6 +932,18 @@
   <div class="buttons">
     <button id="terminal-close-cancel" type="button" autofocus>Cancel</button>
     <button id="terminal-close-confirm" type="button">Close terminal</button>
+  </div>
+</dialog>
+<dialog id="command-block-batch-review" aria-labelledby="command-block-batch-review-title" aria-describedby="command-block-batch-review-detail">
+  <h2 id="command-block-batch-review-title">Review selected commands</h2>
+  <p id="command-block-batch-review-detail">Review the complete batch. Insert puts editable text into the shell prompt without submitting it.</p>
+  <label for="command-block-batch-review-commands">Commands in chronological order</label>
+  <textarea id="command-block-batch-review-commands" readonly rows="12" wrap="off" spellcheck="false"></textarea>
+  <p id="command-block-batch-review-status" role="status"></p>
+  <div class="buttons">
+    <button id="command-block-batch-review-close" type="button" autofocus>Close</button>
+    <button id="command-block-batch-review-copy" type="button" disabled>Copy complete batch</button>
+    <button id="command-block-batch-review-insert" type="button" disabled>Insert into prompt · not run</button>
   </div>
 </dialog>
 <dialog id="terminal-tab-picker" aria-labelledby="terminal-tab-picker-title">

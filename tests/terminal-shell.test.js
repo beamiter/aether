@@ -45,6 +45,7 @@ function palette(actions, scopes = {}) {
   return {
     dialog, query, shell, setComposing(value) { composing = value; },
     press(key, flags = {}) { return doc.send('keydown', {key, target: query, ...flags}); },
+    release(key, flags = {}) { return doc.send('keyup', {key, target: query, ...flags}); },
     search(value) { query.value = value; query.send('input'); },
     get buttons() { return results.querySelectorAll(); },
     enter(target = query) { return dialog.send('keydown', {key: 'Enter', target}); },
@@ -122,4 +123,23 @@ test('query Enter picks the first available action, focused disabled Enter does 
   ui.setComposing(false);
   ui.enter();
   assert.equal(called, 1);
+});
+
+test('block search shortcut leaves unsupported terminals alone and consumes repeats after modifier release', () => {
+  let calls = 0, supported = false, prompt = true;
+  const chord = {code:'KeyG',ctrlKey:true,shiftKey:true};
+  const ui = palette([{id:'block:search',label:'Find in completed commands',run:()=>{ calls++; },
+    enabled:()=>supported,shortcutEnabled:()=>prompt,captureRepeats:true,shortcuts:[['ctrl+shift+g','Ctrl+Shift+G']]}]);
+  ui.dialog.close();
+  assert.equal(ui.press('G',chord).defaultPrevented,undefined);
+  supported = true; prompt = false;
+  assert.equal(ui.press('G',chord).defaultPrevented,undefined);
+  prompt = true;
+  assert.equal(ui.press('G',chord).defaultPrevented,true);
+  assert.equal(ui.press('g',{code:'KeyG',repeat:true}).defaultPrevented,true);
+  assert.equal(calls,1);
+  ui.release('g',{code:'KeyG'});
+  assert.equal(ui.press('g',{code:'KeyG',repeat:true}).defaultPrevented,undefined);
+  assert.equal(ui.press('G',chord).defaultPrevented,true);
+  assert.equal(calls,2);
 });

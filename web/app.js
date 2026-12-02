@@ -1197,6 +1197,7 @@ function acceptLocalPane(result){
   return pane;
 }
 const pasteReviewPanel=document.querySelector('#paste-review');
+const commandBatchDialog=document.querySelector('#command-block-batch-review');
 const pasteReview=installPasteReview({panel:pasteReviewPanel,preview:document.querySelector('#paste-preview'),escaped:document.querySelector('#paste-escaped'),confirm:document.querySelector('#paste-confirm'),cancel:document.querySelector('#paste-cancel'),getEpoch:inputOwner,send:(text,attachment)=>{if(attachment===owner)enqueueLogical('paste_shell',{text});},onError:message=>{status.textContent=message;}});
 const historyProjection=attachment=>attachment.session===sshSession?attachment===sshHistoryOwner:typeof Channel==='function';
 const history=installHistory({older:document.querySelector('#history-older'),newer:document.querySelector('#history-newer'),refresh:document.querySelector('#history-refresh'),output:document.querySelector('#history-output'),label:document.querySelector('#history-label'),
@@ -1215,6 +1216,40 @@ const history=installHistory({older:document.querySelector('#history-older'),new
 const localView=()=>owner&&owner.session!==sshSession&&!changingTab&&!recovery&&!restoringLocalLayout?owner:null;
 const keyboardView=()=>localView()??(!recovery&&owner===sshKeyboardOwner?owner:null);
 const corrections=installCommandCorrection(document,{invoke,getOwner:localView});
+function commandBatchInputProblem(attachment){
+  if(localView()!==attachment||inputOwner()!==attachment||keyQueue.locked||!ime.isSettled()||pendingTerminalClose){
+    return 'The selected shell is unavailable for input.';
+  }
+  if(input.value)return 'Clear or send the current command draft before inserting.';
+  if(!pasteReviewPanel.hidden)return 'Finish the open paste review before inserting a command.';
+  return null;
+}
+async function prepareReviewedBatch(attachment,selections){
+  const review=await invokeAttached('prepare_local_command_batch',{epoch:attachment.epoch,selections},attachment);
+  const reason=commandBatchInputProblem(attachment);
+  return review&&reason?{...review,canInsert:false,reason}:review;
+}
+function insertReviewedBatch({owner:attachment,ticket}){
+  const denied=commandBatchInputProblem(attachment);
+  if(denied)return Promise.reject(Error(denied));
+  const queue=keyQueue;
+  if(queue.pending)return Promise.reject(Error('Wait for the pending shell input and review the selection again.'));
+  paneIntent.cancel();inlineHistory.reset();
+  queue.pending++;
+  const result=queue.chain.then(async()=>{
+    const reason=commandBatchInputProblem(attachment);
+    if(reason||!ownsInput(attachment,queue)||!commandBatchDialog.open)throw Error(reason||'The batch review closed.');
+    const receipt=await invokeAttached('insert_local_command_batch',{epoch:attachment.epoch,ticket},attachment);
+    if(receipt?.inserted!==true)throw Error(receipt?.reason||'The shell declined the reviewed insertion.');
+    return true;
+  }).finally(()=>{
+    queue.pending--;
+    if(ownsInput(attachment,queue)){commandPalette.refreshAvailability();paneIntent.settle(queue);}
+  });
+  queue.chain=result.catch(()=>{});
+  commandPalette.refreshAvailability();
+  return result;
+}
 const blocks=installCommandBlocks(document,{
   correct:(block,attachment)=>corrections.offer(block,attachment),
   copyText:text=>invoke('copy_terminal_text',{text}),
@@ -1226,10 +1261,12 @@ const blocks=installCommandBlocks(document,{
   bookmark:(attachment,selection,bookmarked)=>invokeAttached('set_local_command_bookmark',{
     epoch:attachment.epoch,selection,bookmarked,
   },attachment),
-  find:(attachment,query)=>invokeAttached('search_local_blocks',{epoch:attachment.epoch,query},attachment),
+  find:(attachment,query,options)=>invokeAttached('search_local_blocks',{epoch:attachment.epoch,query,options},attachment),
   compare:(attachment,before,after)=>invokeAttached('compare_local_output',{epoch:attachment.epoch,before,after},attachment),
   exportReview:(reviewId,format)=>invoke('export_local_output',{reviewId,format}),
   exportRecords:(attachment,selected,format)=>invoke('export_selected_local_commands',{owner:attachment,selected,format}),
+  prepareBatch:invoke?prepareReviewedBatch:undefined,
+  insertBatch:invoke?insertReviewedBatch:undefined,
   recall:(block,attachment,origin,report)=>{
     if(inputOwner()!==attachment){report('The selected terminal is read-only.');return;}
     pasteReview.offer(block.command,origin,(_text,expected)=>{
@@ -3597,6 +3634,26 @@ if (typeof Channel === 'function') {
     // The work card can still refresh through its existing actions.
   }
 }
+const canBrowseCompletedCommands=()=>!!localView()&&localShellKinds.get(owner.session)==='jsh'&&
+  !document.querySelector('#command-blocks').hidden;
+const completedCommandShortcuts=[
+  ['previous','Previous completed command',[['ctrl+shift+[','Ctrl+Shift+['],['ctrl+shift+{','Ctrl+Shift+{']]],
+  ['next','Next completed command',[['ctrl+shift+]','Ctrl+Shift+]'],['ctrl+shift+}','Ctrl+Shift+}']]],
+  ['previous-failed','Previous failed command',[['ctrl+shift+,','Ctrl+Shift+,'],['ctrl+shift+<','Ctrl+Shift+<']]],
+  ['next-failed','Next failed command',[['ctrl+shift+.','Ctrl+Shift+.'],['ctrl+shift+>','Ctrl+Shift+>']]],
+  ['previous-bookmark','Previous bookmarked command',[['ctrl+,','Ctrl+,']]],
+  ['next-bookmark','Next bookmarked command',[['ctrl+.','Ctrl+.']]],
+  ['top','Top of selected command block',[['ctrl+shift+up','Ctrl+Shift+Up']]],
+  ['bottom','Bottom of selected command block',[['ctrl+shift+down','Ctrl+Shift+Down']]],
+  ['select-all','Select all retained command blocks',[['ctrl+a','Ctrl+A']]],
+  ['toggle-bookmark','Toggle selected command bookmark',[['ctrl+shift+b','Ctrl+Shift+B']]],
+].map(([mode,label,shortcuts])=>({id:`block:${mode}`,label,shortcuts,commandBlockNavigation:mode,
+  shortcutTargets:mode==='toggle-bookmark'?[]:[document.querySelector(`#command-block-${mode}`)],
+  enabled:()=>canBrowseCompletedCommands()&&(!['top','bottom','toggle-bookmark'].includes(mode)||blocks.hasCurrentCommandBlock()),
+  shortcutEnabled:()=>!['running','fullscreen'].includes(terminalChat.currentSurface()),
+  unavailableReason:()=> 'Requires a local jsh command-block view with a matching record.',
+  run:()=>blocks.navigateCommandBlocks(mode),
+}));
 const actions=[
   {id:'session:new',label:'New local shell',shortcuts:[['ctrl+shift+t','Ctrl+Shift+T']],shortcutTargets:[open,newTab],
     enabled:()=>owner?!newTab.disabled:!open.disabled,run:()=>(owner?newTab:open).click()},
@@ -3641,8 +3698,18 @@ const actions=[
   {id:'search:open',label:'Search terminal history',shortcuts:[['ctrl+shift+f','Ctrl+Shift+F']],enabled:canUseHistory,unavailableReason:()=> 'The active terminal does not support history search.',run:()=>showHistory(true)},
   {id:'edit:copy',label:'Copy terminal selection',shortcuts:[['ctrl+shift+c','Ctrl+Shift+C']],
     enabled:()=>!!owner&&!copySelection.disabled,unavailableReason:()=> 'Select text in the attached terminal first.',run:copyTerminalSelection},
+  {id:'block:search',label:'Find in completed commands',shortcuts:[['ctrl+shift+g','Ctrl+Shift+G']],
+    shortcutTargets:[document.querySelector('#command-block-toggle')],captureRepeats:true,
+    enabled:canBrowseCompletedCommands,
+    shortcutEnabled:()=>!['running','fullscreen'].includes(terminalChat.currentSurface()),
+    unavailableReason:()=> 'Requires a visible local jsh command-block view.',run:()=>blocks.toggleSearch()},
+  {id:'block:review_selected',label:'Review selected commands',shortcuts:[['ctrl+shift+i','Ctrl+Shift+I']],
+    shortcutTargets:[document.querySelector('#command-record-batch-review')],commandBlockNavigation:'review-batch',captureRepeats:true,
+    enabled:()=>canBrowseCompletedCommands()&&blocks.canReviewBatch(),
+    shortcutEnabled:()=>!commandBatchDialog.open&&terminalChat.currentSurface()!=='fullscreen',
+    unavailableReason:()=> 'Select retained command blocks in the current jsh pane.',run:()=>blocks.reviewCommandBatch()},
+  ...completedCommandShortcuts,
   ...[
-    ['search','block:search','Find in completed commands'],
     ['compare','block:compare_selected','Review and compare command output'],
     ['markdown','block:export_selected_markdown','Export selected command records as Markdown'],
     ['json','block:export_selected_json','Export selected command records as JSON'],
@@ -3687,10 +3754,20 @@ availableActions.push({id:'ui:shortcuts',...clickAction('Keyboard shortcuts','#s
 const commandPalette=installTerminalShell(document,{
   actions:availableActions,
   isComposing:()=>ime.isComposing(),
-  paletteScope:target=>pasteReviewPanel.hidden&&(target===document.body||
+  paletteScope:target=>!commandBatchDialog.open&&pasteReviewPanel.hidden&&(target===document.body||
     !!target?.closest?.('#app-header, #terminal-main, #remote-panel')),
-  keyboardScope:target=>!terminalPanel.hidden&&pasteReviewPanel.hidden&&
-    (target===document.body||!!target?.closest?.('#terminal-stage, #app-header, #terminal-history')),
+  keyboardScope:(target,action)=>{
+    if(terminalPanel.hidden||!pasteReviewPanel.hidden||commandBatchDialog.open)return false;
+    const inTerminal=target===document.body||!!target?.closest?.('#terminal-stage, #app-header, #terminal-history');
+    const inBlocks=!!target?.closest?.('#command-block-panel');
+    const mode=action.commandBlockNavigation;
+    if(!mode)return inTerminal||(action.id==='block:search'&&inBlocks);
+    if(mode==='select-all'&&!inBlocks)return false;
+    if(mode==='toggle-bookmark'&&blocks.searchOwnsBookmark(target))return false;
+    const editing=target?.closest?.('input, textarea, select, [contenteditable]');
+    if(editing&&editing!==imeInput)return false;
+    return inTerminal||inBlocks;
+  },
 });
 installShortcutSettings(document,invoke,commandPalette);
 terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,onSelected:focusTerminal,selectTab:async tab=>{

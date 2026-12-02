@@ -1,135 +1,236 @@
-function selectStyledRange(document, target, start, end) {
-  const nodes = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
-  const range = document.createRange();
-  let offset = 0, hasStart = false;
-  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
-    const next = offset + node.length;
-    if (!hasStart && next >= start) {
-      range.setStart(node, start - offset);
-      hasStart = true;
+const defaults=()=>({matchCase:false,regex:false,wholeWord:false,scope:'all',failed:false,bookmarked:false});
+const decimal=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
+const revision=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const boundary=(text,index)=>!(index>0&&index<text.length&&/[\ud800-\udbff]/.test(text[index-1])&&/[\udc00-\udfff]/.test(text[index]));
+function selectStyledRange(document,target,start,end){
+  const nodes=document.createTreeWalker(target,document.defaultView?.NodeFilter?.SHOW_TEXT??4),range=document.createRange();
+  let offset=0,hasStart=false;
+  for(let node=nodes.nextNode();node;node=nodes.nextNode()){
+    const next=offset+node.length;
+    if(!hasStart&&next>=start){range.setStart(node,start-offset);hasStart=true;}
+    if(hasStart&&next>=end){
+      range.setEnd(node,end-offset);const selection=document.getSelection();selection.removeAllRanges();selection.addRange(range);return true;
     }
-    if (next >= end) {
-      range.setEnd(node, end - offset);
-      const selection = document.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      break;
-    }
-    offset = next;
+    offset=next;
   }
+  return false;
 }
 
-export function installBlockSearch(document, {getOwner, scan, cardFor}) {
-  const panel = document.querySelector('#command-block-panel');
-  const form = document.querySelector('#command-block-search');
-  const input = document.querySelector('#command-block-query');
-  const results = document.querySelector('#command-block-matches');
-  const status = document.querySelector('#command-block-search-status');
-  const previous = document.querySelector('#command-block-match-previous');
-  const next = document.querySelector('#command-block-match-next');
-  let request = null;
-
-  function updateNavigation(current) {
-    const count = current?.hits?.length ?? 0;
-    const available = count > 0 && request === current && getOwner() === current.owner;
-    previous.disabled = !available || current.index <= 0;
-    next.disabled = !available || current.index >= count - 1;
-  }
-
-  function clear() {
-    request = null;
-    results.replaceChildren();
-    status.textContent = '';
-    updateNavigation(null);
-  }
-
-  function reset() {
-    input.value = '';
-    clear();
-  }
-
-  function select(current, index) {
-    if (request !== current || !current || getOwner() !== current.owner) return;
-    const hit = current.hits?.[index];
-    if (!hit) return;
-    current.index = index;
-    updateNavigation(current);
-    const card = cardFor(hit.record);
-    const output = hit.surface === 'output';
-    const textarea = output ? card?.querySelector('textarea') : null;
-    const target = textarea ?? card?.querySelector(output ? '.command-block-annotated-output' : 'summary code');
-    const text = textarea?.value ?? target?.textContent;
-    if (text?.slice(hit.start, hit.end) !== current.query) {
-      status.textContent = 'Refresh blocks to open this result, then search again.';
-      return;
+export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,onRefresh,onClose,onSelection}){
+  const panel=document.querySelector('#command-block-panel'),form=document.querySelector('#command-block-search');
+  const input=document.querySelector('#command-block-query'),results=document.querySelector('#command-block-matches');
+  const status=document.querySelector('#command-block-search-status');
+  const previous=document.querySelector('#command-block-match-previous'),next=document.querySelector('#command-block-match-next');
+  const controls={matchCase:document.querySelector('#command-block-match-case'),regex:document.querySelector('#command-block-regex'),
+    wholeWord:document.querySelector('#command-block-whole-word'),scope:document.querySelector('#command-block-scope'),
+    failed:document.querySelector('#command-block-search-failed'),bookmarked:document.querySelector('#command-block-search-bookmarked')};
+  let request=null,intentOwner=null,refreshingCards=false,refreshFocus=null,runningScan=null,queuedScan=null;const intents=new Map();
+  const session=owner=>typeof owner?.session==='string'&&Number.isInteger(owner.epoch)?JSON.stringify([owner.session,owner.epoch]):owner;
+  const options=()=>({matchCase:!!controls.matchCase?.checked,regex:!!controls.regex?.checked,wholeWord:!!controls.wholeWord?.checked,
+    scope:controls.scope?.value??'all',failed:!!controls.failed?.checked,bookmarked:!!controls.bookmarked?.checked});
+  const signature=(query,opts)=>JSON.stringify([query,opts]);
+  const hitKey=hit=>JSON.stringify([hit.record.sequence,hit.surface,hit.start,hit.end,hit.text]);
+  function applyOptions(value){for(const [key,control] of Object.entries(controls))if(control){if(key==='scope')control.value=value.scope;else control.checked=value[key];}}
+  applyOptions(defaults());
+  function saveIntent(){
+    const owner=intentOwner??request?.owner;if(!owner)return;
+    const prior=intents.get(session(owner));
+    const selected=request?.owner===owner&&request.index>=0?request.hits?.[request.index]:null;
+    const opts=options(),value={query:input.value,options:opts,selected:selected?hitKey(selected):prior?.selected??null,
+      rank:selected?request.index:prior?.rank??null,valid:prior?.valid,
+      invalid:!!request?.invalid&&request.signature===signature(input.value,opts)};
+    if(request?.validated&&request.signature===signature(input.value,opts)){
+      value.valid={query:value.query,options:{...opts},selected:value.selected,rank:value.rank};
     }
-    card.open = true;
-    current.focusTarget = output ? target : target.parentElement;
-    current.focusTarget.focus();
-    if (output) {
-      if (textarea) target.setSelectionRange(hit.start, hit.end);
-      else selectStyledRange(document, target, hit.start, hit.end);
-    } else {
-      const range = document.createRange();
-      range.setStart(target.firstChild, hit.start);
-      range.setEnd(target.firstChild, hit.end);
-      const selection = document.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-    target.scrollIntoView({block: 'nearest'});
-    status.textContent = `Match ${index + 1} of ${current.hits.length}.${current.scanIncomplete ? ' The search reached its scan limit.' : ''}`;
+    intents.delete(session(owner));intents.set(session(owner),value);
+    while(intents.size>32)intents.delete(intents.keys().next().value);
   }
-
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const owner = getOwner();
-    if (form.hidden || !owner || !input.value) return;
-    clear();
-    const current = {owner, query: input.value};
-    request = current;
-    status.textContent = 'Searching completed commands…';
-    try {
-      const {hits, scanIncomplete} = await scan(owner, current.query);
-      if (request !== current || getOwner() !== owner) return;
-      Object.assign(current, {hits, scanIncomplete, index: -1});
-      updateNavigation(current);
-      for (const [index, hit] of hits.entries()) {
-        const item = document.createElement('li');
-        const button = document.createElement('button');
-        button.type = 'button';
-        const surface = hit.surface === 'output' ? 'Output' : 'Command';
-        button.textContent = `${surface} · #${hit.record.sequence} · ${hit.label}`;
-        button.addEventListener('click', () => select(current, index));
-        item.append(button);
+  function enterOwner(){
+    const owner=getOwner();if(!owner)return null;
+    if(intentOwner!==owner){
+      saveIntent();const saved=intents.get(session(owner));intentOwner=owner;
+      const restored=saved?.invalid?saved.valid:saved;
+      input.value=restored?.query??'';applyOptions(restored?.options??defaults());
+      if(saved?.invalid&&saved.valid)intents.set(session(owner),{...saved,...saved.valid,invalid:false});
+    }
+    return owner;
+  }
+  const current=value=>!!value&&request===value&&getOwner()===value.owner&&!form.hidden&&
+    signature(input.value,options())===value.signature;
+  function navigation(value){
+    const available=current(value)&&value.hits?.length>0;
+    previous.disabled=!available||value.index<=0;next.disabled=!available||value.index>=value.hits.length-1;
+    for(const [index,button] of (value?.buttons??[]).entries()){
+      if(button.dataset)button.dataset.selected=String(value.index===index);
+      button.setAttribute?.('aria-current',value.index===index?'true':'false');
+    }
+  }
+  function cancelQueuedScan(){if(queuedScan){queuedScan.resolve(null);queuedScan=null;}}
+  function drainScan(){
+    if(runningScan||!queuedScan)return;
+    const job=queuedScan;queuedScan=null;runningScan=job;
+    Promise.resolve().then(()=>current(job.value)?scan(job.value.owner,job.value.query,{...job.value.options}):null)
+      .then(job.resolve,job.reject).finally(()=>{runningScan=null;drainScan();});
+  }
+  function scheduleScan(value){
+    cancelQueuedScan();
+    return new Promise((resolve,reject)=>{queuedScan={value,resolve,reject};drainScan();});
+  }
+  function retire(message=''){
+    request=null;cancelQueuedScan();results.replaceChildren();status.textContent=message;navigation(null);
+  }
+  function invalidateForRefresh(){
+    if(current(request)&&request.focusTarget)refreshFocus=request.focusTarget;
+    saveIntent();refreshingCards=true;retire('Refreshing completed commands…');
+  }
+  function suspend(){saveIntent();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
+  function refreshFailed(owner,error){
+    if(getOwner()!==owner||form.hidden)return;
+    refreshingCards=false;refreshFocus=null;status.textContent=String(error?.message??error);
+  }
+  function validateResult(value){
+    if(!Array.isArray(value?.hits)||value.hits.length>500||typeof value.scanIncomplete!=='boolean'||
+        value.capped!==undefined&&typeof value.capped!=='boolean'||value.scanLimited!==undefined&&typeof value.scanLimited!=='boolean'||
+        value.unavailableOutputs!==undefined&&(!Number.isInteger(value.unavailableOutputs)||value.unavailableOutputs<0||value.unavailableOutputs>65536))throw Error('Invalid completed-command search response.');
+    const seen=new Set();
+    return {scanIncomplete:value.scanIncomplete,scanLimited:value.scanLimited??value.scanIncomplete,unavailableOutputs:value.unavailableOutputs??0,capped:value.capped===true,hits:value.hits.map(hit=>{
+      if(!hit||!decimal(hit.record?.sequence)||!revision(hit.record.revision)||!['command','output'].includes(hit.surface)||
+          typeof hit.label!=='string'||hit.label.length>1024||typeof hit.text!=='string'||!hit.text.length||hit.text.length>16384||
+          /[\ud800-\udfff]/u.test(hit.text)||!Number.isSafeInteger(hit.start)||!Number.isSafeInteger(hit.end)||hit.start<0||
+          hit.end<=hit.start||hit.end-hit.start!==hit.text.length||typeof hit.bookmarked!=='boolean')throw Error('Invalid completed-command search hit.');
+      const clean={record:{sequence:hit.record.sequence,revision:hit.record.revision},surface:hit.surface,label:hit.label,
+        start:hit.start,end:hit.end,text:hit.text,bookmarked:hit.bookmarked};
+      const key=hitKey(clean);if(seen.has(key))throw Error('Duplicate completed-command search hit.');seen.add(key);return clean;
+    })};
+  }
+  function select(value,index,{focus=true,scroll=true}={}){
+    if(!current(value)||!Number.isInteger(index)||index<0||index>=value.hits.length)return false;
+    const hit=value.hits[index];value.index=index;navigation(value);saveIntent();
+    const card=cardFor(hit.record),output=hit.surface==='output';
+    const textarea=output?card?.querySelector('textarea'):null;
+    const target=textarea??card?.querySelector(output?'.command-block-annotated-output':'summary code');
+    const text=textarea?.value??target?.textContent;
+    if(typeof text!=='string'||hit.end>text.length||!boundary(text,hit.start)||!boundary(text,hit.end)||text.slice(hit.start,hit.end)!==hit.text){
+      status.textContent='Refresh blocks to open this result, then search again.';return false;
+    }
+    card.open=true;value.focusTarget=output?target:target.parentElement;
+    if(focus)value.focusTarget?.focus();
+    if(textarea)textarea.setSelectionRange(hit.start,hit.end);
+    else if(!selectStyledRange(document,target,hit.start,hit.end)){status.textContent='Refresh blocks to open this result, then search again.';return false;}
+    if(scroll)target.scrollIntoView({block:'nearest'});
+    onSelection?.(hit.record);
+    status.textContent=`${value.browse?'Command':'Match'} ${index+1} of ${value.hits.length}.${limits(value)}`;return true;
+  }
+  function limits(value){return `${value.capped?' The result limit was reached.':''}${value.scanLimited?' The search reached its scan limit.':''}${value.unavailableOutputs?` Captured output is unavailable for ${value.unavailableOutputs} completed ${value.unavailableOutputs===1?'command':'commands'}.`:''}`;}
+  async function bookmark(value,index){
+    if(!current(value)||!onBookmark)return;
+    const hit=value.hits[index],owner=value.owner;if(!hit)return;
+    invalidateForRefresh();
+    try{
+      const done=await onBookmark(hit.record,!hit.bookmarked);
+      if(getOwner()!==owner||form.hidden)return;
+      if(done===false)throw Error('The command bookmark was not confirmed.');
+      await refresh();
+    }catch(error){refreshFailed(owner,error);}
+  }
+  async function search({preserveSelection=false}={}){
+    const owner=enterOwner();if(form.hidden||!owner)return;
+    saveIntent();if(refreshingCards){retire('Refreshing completed commands…');return;}
+    const intent=intents.get(session(owner));
+    const wanted=preserveSelection?intent?.selected:null;
+    const priorFocus=preserveSelection?(request?.focusTarget??refreshFocus):null;
+    refreshFocus=null;
+    if(!preserveSelection&&intent){intent.selected=null;intent.rank=null;}
+    retire();const opts=options(),query=input.value;
+    const value={owner,query,options:opts,signature:signature(query,opts),hits:[],buttons:[],index:-1,browse:!query};request=value;
+    status.textContent=query?'Searching completed commands…':'Loading completed commands…';
+    try{
+      if(!['all','command','output'].includes(opts.scope))throw Error('Choose a valid completed-command search scope.');
+      const response=await scheduleScan(value);
+      if(!current(value))return;
+      const found=validateResult(response);
+      Object.assign(value,found,{validated:true});saveIntent();
+      for(const [index,hit] of found.hits.entries()){
+        const item=document.createElement('li'),button=document.createElement('button');button.type='button';button.className='command-block-match';
+        button.textContent=`${hit.surface==='output'?'Output':'Command'} · #${hit.record.sequence} · ${hit.label} · ${index+1}`;
+        button.addEventListener('click',()=>select(value,index));item.append(button);value.buttons.push(button);
+        if(onBookmark){
+          const mark=document.createElement('button');mark.type='button';mark.textContent=hit.bookmarked?'Unbookmark':'Bookmark';
+          mark.addEventListener('click',()=>bookmark(value,index));item.append(mark);
+        }
         results.append(item);
       }
-      status.textContent = scanIncomplete
-        ? 'The search reached its scan limit.'
-        : hits.length ? `${hits.length} matches in retained commands or captured output.` : 'No matches in retained commands or captured output.';
-    } catch (error) {
-      if (request === current && getOwner() === owner) status.textContent = String(error?.message ?? error);
+      navigation(value);
+      status.textContent=`${found.hits.length?`${found.hits.length} ${value.browse?'completed commands':'matches in retained commands or captured output'}.`:
+        value.browse?'No eligible completed commands.':'No matches in retained commands or captured output.'}${limits(value)}`;
+      const retained=wanted?found.hits.findIndex(hit=>hitKey(hit)===wanted):-1;
+      const index=retained>=0?retained:wanted&&Number.isInteger(intent.rank)?Math.min(intent.rank,found.hits.length-1):-1;
+      if(index>=0){
+        value.index=index;
+        if(retained>=0&&priorFocus?.isConnected!==false)value.focusTarget=priorFocus;
+        navigation(value);saveIntent();
+        status.textContent=`${value.browse?'Command':'Match'} ${index+1} of ${value.hits.length}.${limits(value)}`;
+      }
+    }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
+  }
+  function refresh({preserveSelection=true}={}){refreshingCards=false;return search({preserveSelection});}
+  function changed(){
+    saveIntent();refreshFocus=null;
+    const intent=intentOwner&&intents.get(session(intentOwner));
+    if(intent){intent.selected=null;intent.rank=null;}
+    retire();return search();
+  }
+  function clearQuery(){input.value='';return changed();}
+  function reset(){input.value='';applyOptions(defaults());return changed();}
+  form.addEventListener('submit',event=>{event.preventDefault();return search();});
+  input.addEventListener('input',changed);
+  for(const control of Object.values(controls))control?.addEventListener('change',changed);
+  document.querySelector('#command-block-query-clear').addEventListener('click',clearQuery);
+  document.querySelector('#command-block-search-reset')?.addEventListener('click',reset);
+  previous.addEventListener('click',()=>{if(request?.index>0)select(request,request.index-1);});
+  next.addEventListener('click',()=>{if(request)select(request,request.index+1);});
+  const ownsBookmarkShortcut=target=>!!onBookmark&&current(request)&&request.index>=0&&
+    (form.contains(target)||results.contains(target)||target===request.focusTarget);
+  panel.addEventListener('keydown',event=>{
+    const value=request;
+    if(event.defaultPrevented||event.altKey||event.metaKey||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
+    const inQuery=event.target===input,inResults=results.contains(event.target),inForm=form.contains(event.target);
+    const related=inForm||inResults||event.target===value?.focusTarget;
+    if(!related)return;
+    if(event.ctrlKey){
+      const key=event.key.toLowerCase(),toggle=event.shiftKey?undefined:{i:'matchCase',r:'regex',w:'wholeWord'}[key];
+      const mark=key==='b'&&event.shiftKey&&ownsBookmarkShortcut(event.target);
+      const recognized=toggle&&controls[toggle]||key==='o'&&!event.shiftKey&&controls.scope||key==='u'||mark;
+      if(!recognized)return;
+      event.preventDefault();if(event.repeat)return;
+      if(toggle) {controls[toggle].checked=!controls[toggle].checked;void changed();}
+      else if(key==='o'){const scopes=['all','command','output'];controls.scope.value=scopes[(scopes.indexOf(controls.scope.value)+1)%3];void changed();}
+      else if(key==='u'){if(event.shiftKey)void reset();else void clearQuery();}
+      else if(mark)void bookmark(value,value.index);
+      return;
     }
+    if(event.key==='Escape'){event.preventDefault();suspend();onClose?.();return;}
+    if(event.key==='F5'){
+      if(event.shiftKey)return;
+      event.preventDefault();if(event.repeat)return;
+      invalidateForRefresh();input.focus();
+      if(onRefresh){const owner=getOwner();void Promise.resolve().then(onRefresh).catch(error=>refreshFailed(owner,error));}
+      else void refresh();
+      return;
+    }
+    if(!current(value)||!value.hits.length)return;
+    let index;
+    if(event.key==='F3')index=value.index+(event.shiftKey?-1:1);
+    else if((inQuery||inResults)&&event.key==='ArrowDown')index=(value.index+1)%value.hits.length;
+    else if((inQuery||inResults)&&event.key==='ArrowUp')index=value.index<0?value.hits.length-1:(value.index-1+value.hits.length)%value.hits.length;
+    else if(inResults&&event.key==='Home')index=0;
+    else if(inResults&&event.key==='End')index=value.hits.length-1;
+    else if(inResults&&event.key==='PageDown')index=Math.min(value.hits.length-1,Math.max(0,value.index)+10);
+    else if(inResults&&event.key==='PageUp')index=Math.max(0,value.index-10);
+    if(index===undefined)return;
+    event.preventDefault();select(value,index,{focus:!inQuery&&!inResults});
+    if(inResults&&index>=0&&index<value.buttons.length)value.buttons[index].focus();
   });
-  previous.addEventListener('click', () => { if (request?.index > 0) select(request, request.index - 1); });
-  next.addEventListener('click', () => { if (request) select(request, request.index + 1); });
-  panel.addEventListener('keydown', event => {
-    const current = request;
-    if (event.defaultPrevented || event.key !== 'F3' || event.ctrlKey || event.altKey || event.metaKey ||
-        event.isComposing || event.keyCode === 229 || form.hidden || !current?.hits?.length ||
-        getOwner() !== current.owner) return;
-    // Don't capture F3 on the live terminal, saved comparisons, or unrelated card actions.
-    if (!form.contains(event.target) && !results.contains(event.target) && event.target !== current.focusTarget) return;
-    event.preventDefault();
-    select(current, current.index + (event.shiftKey ? -1 : 1));
-  });
-  input.addEventListener('input', clear);
-  document.querySelector('#command-block-query-clear').addEventListener('click', reset);
-  return {
-    reset,
-    setAvailable(available) {
-      form.hidden = !available;
-      if (!available) reset();
-    },
-  };
+  enterOwner();
+  return {reset,refresh,invalidateForRefresh,suspend,ownsBookmarkShortcut,setAvailable(available){form.hidden=!available;if(available)enterOwner();else suspend();}};
 }
