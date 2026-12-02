@@ -1,0 +1,195 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {installWorkspace, validateWorkspace, TERMINAL_GRANT_KEY, NATIVE_GRANT_KEY} from '../web/browser-workspace/workspace.js';
+
+const row = {title: 'Build project', kind: 'Native', provider: 'Codex', state: 'Running', updated_at_ms: 1};
+const snapshot = (rows = [row], has_more = false) => ({schema: 'jterm-workspace-browser/v1', rows, has_more});
+const response = (status, value) => ({status, ok: status >= 200 && status < 300, json: async () => value});
+class Element {
+  constructor() { this.children = []; this.dataset = {}; this.hidden = false; this.disabled = false; this.value = ''; this.textContent = ''; this.listeners = {}; }
+  set innerHTML(_) { throw Error('HTML insertion is forbidden'); }
+  append(child) { this.children.push(child); }
+  replaceChildren() { this.children = []; }
+  setAttribute() {}
+  addEventListener(kind, listener) { this.listeners[kind] = listener; }
+  async emit(kind) { return this.listeners[kind]?.({preventDefault() {}}); }
+}
+function fixture(replies, options = {}) {
+  const nodes = new Map();
+  const document = {getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); }, createElement() { return new Element(); }};
+  const calls = [];
+  const fetcher = async (url, options) => { calls.push({url, options}); const next = replies.shift(); if (next instanceof Error) throw next; if (typeof next === 'function') return next(); assert.ok(next, 'unexpected request'); return next; };
+  const controller = installWorkspace(document, fetcher, options);
+  return {nodes, calls, controller, get: id => document.getElementById(id)};
+}
+
+test('catalog contract enforces UTF-8 bounds, row count and exact field types', () => {
+  assert.equal(validateWorkspace(snapshot()).rows[0], row);
+  assert.doesNotThrow(() => validateWorkspace(snapshot([{...row, provider: ''}])));
+  assert.doesNotThrow(() => validateWorkspace(snapshot([{...row, title: '界'.repeat(85)}])));
+  for (const value of [snapshot(Array(51).fill(row)), snapshot([{...row, title: '界'.repeat(86)}]),
+    snapshot([{...row, kind: 'x'.repeat(17)}]), snapshot([{...row, provider: null}]),
+    snapshot([{...row, state: 'x'.repeat(65)}]), snapshot([{...row, updated_at_ms: -1}]),
+    snapshot([{...row, updated_at_ms: Number.MAX_SAFE_INTEGER + 1}]), {...snapshot(), has_more: 1},
+    {...snapshot(), schema: 'other'}]) assert.throws(() => validateWorkspace(value), /invalid workspace/);
+});
+
+test('401 pairs through JSON and cookie fetch, clears code before awaiting and re-fetches catalog', async () => {
+  let finish;
+  const f = fixture([response(401), () => new Promise(resolve => { finish = resolve; }), response(200, snapshot())]);
+  await f.controller.ready;
+  assert.equal(f.get('pair-panel').hidden, false);
+  assert.equal(f.get('catalog-panel').hidden, true);
+  f.get('pair-code').value = 'private pairing code';
+  const pending = f.get('pair-form').emit('submit');
+  assert.equal(f.get('pair-code').value, '');
+  assert.equal(f.get('pair-button').disabled, true);
+  await f.controller.refresh();
+  assert.equal(f.calls.length, 2, 'no request races during pairing');
+  assert.equal(f.calls[1].url, '/api/pair');
+  assert.deepEqual(JSON.parse(f.calls[1].options.body), {code: 'private pairing code'});
+  finish(response(204));
+  await pending;
+  assert.equal(f.get('catalog-panel').hidden, false);
+  assert.equal(f.get('pair-panel').hidden, true);
+  for (const call of f.calls) {
+    assert.equal(call.options.credentials, 'same-origin');
+    assert.equal(call.options.cache, 'no-store');
+    assert.ok(!call.url.includes('private'));
+  }
+  assert.deepEqual(f.calls.map(c => c.url), ['/api/workspace', '/api/pair', '/api/workspace']);
+});
+
+test('untrusted catalog strings use text nodes, empty provider and truncation are explicit', async () => {
+  const literal = '<img src=x onerror=alert(1)>';
+  const f = fixture([response(200, snapshot([{...row, title: literal, provider: ''}], true))]);
+  await f.controller.ready;
+  const cells = f.get('catalog-rows').children[0].children;
+  assert.equal(cells[0].textContent, literal);
+  assert.equal(cells[2].textContent, '—');
+  assert.match(f.get('catalog-summary').textContent, /More items/);
+});
+
+test('expired session or invalid snapshot clears previous catalog', async () => {
+  const f = fixture([response(200, snapshot()), response(200, snapshot([{...row, state: null}])), response(401)]);
+  await f.controller.ready;
+  await f.controller.refresh();
+  assert.equal(f.get('catalog-rows').children.length, 0);
+  assert.equal(f.get('status').dataset.error, 'true');
+  await f.controller.refresh();
+  assert.equal(f.get('pair-panel').hidden, false);
+  assert.equal(f.get('catalog-panel').hidden, true);
+});
+
+test('used or expired pairing code gives host restart recovery and remains cleared', async () => {
+  const f = fixture([response(401), response(409)]);
+  await f.controller.ready;
+  f.get('pair-code').value = 'expired';
+  await f.get('pair-form').emit('submit');
+  assert.match(f.get('status').textContent, /restart.*fresh code/);
+  assert.equal(f.get('pair-code').value, '');
+  assert.equal(f.get('pair-button').disabled, false);
+  assert.equal(f.get('pair-panel').hidden, false);
+});
+
+test('logout is honest on failure, clears data, allows retry and confirms 204', async () => {
+  const f = fixture([response(200, snapshot()), new Error('network'), response(204)]);
+  await f.controller.ready;
+  await f.get('logout').emit('click');
+  assert.equal(f.get('catalog-rows').children.length, 0);
+  assert.match(f.get('status').textContent, /not confirmed/);
+  assert.equal(f.get('logout').disabled, false);
+  await f.get('logout').emit('click');
+  assert.equal(f.get('catalog-panel').hidden, true);
+  assert.equal(f.get('pair-panel').hidden, false);
+  assert.match(f.get('status').textContent, /Signed out/);
+  assert.equal(f.calls[2].options.method, 'POST');
+});
+
+test('initial network failure is recoverable without exposing backend errors', async () => {
+  const f = fixture([new Error('secret backend detail'), response(200, snapshot([]))]);
+  await f.controller.ready;
+  assert.equal(f.get('retry').hidden, false);
+  assert.ok(!f.get('status').textContent.includes('secret'));
+  await f.get('retry').emit('click');
+  assert.match(f.get('catalog-summary').textContent, /No workspace items/);
+  assert.equal(f.get('retry').hidden, true);
+});
+
+test('entry has external assets only and never uses code storage or HTML sinks', () => {
+  const html = fs.readFileSync(new URL('../web/browser-workspace/index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../web/browser-workspace/workspace.js', import.meta.url), 'utf8');
+  assert.match(html, /type="password"/);
+  assert.match(html, /<form[^>]+method="post"[^>]+action="\/api\/pair"/);
+  assert.match(html, /src="\/workspace.js"/);
+  assert.match(html, /href="\/workspace.css"/);
+  assert.doesNotMatch(html, /<style|\sstyle=|\son\w+=/);
+  assert.doesNotMatch(js, /localStorage|innerHTML|location\./);
+});
+
+function terminalStorage(value = null) {
+  const saved = new Map(value ? [[TERMINAL_GRANT_KEY, value]] : []);
+  return {saved, getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key)};
+}
+const grant = 'a'.repeat(43);
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+test('only a terminal grant response header persists per-tab; pairing code is not stored', async () => {
+  const storage = terminalStorage(); let enabled = 0;
+  const paired = response(204); paired.headers = {get: name => name === 'X-Aether-Terminal-Grant' ? grant : null};
+  const f = fixture([response(401), paired, response(200, snapshot()), response(204)], {
+    storage, loadTerminal: async () => ({installBrowserTerminal(_document, options) {
+      assert.equal(options.grant, grant); enabled++; return {reset() {}};
+    }}),
+  });
+  await f.controller.ready;
+  f.get('pair-code').value = 'never-store-this-code'; await f.get('pair-form').emit('submit'); await turn();
+  assert.deepEqual([...storage.saved], [[TERMINAL_GRANT_KEY, grant]]);
+  assert.equal(f.get('pair-code').value, ''); assert.equal(enabled, 1);
+  assert.ok(!f.get('status').textContent.includes(grant));
+  await f.get('logout').emit('click'); assert.equal(storage.saved.size, 0);
+});
+
+test('catalog-only pairing never loads terminal renderer; saved grant reload does', async () => {
+  let loaded = 0;
+  const loadTerminal = async () => { loaded++; return {installBrowserTerminal: () => ({reset() {}})}; };
+  const empty = fixture([response(200, snapshot())], {storage: terminalStorage(), loadTerminal});
+  await empty.controller.ready; await turn(); assert.equal(loaded, 0);
+  const stored = fixture([response(200, snapshot()), response(401)], {storage: terminalStorage(grant), loadTerminal});
+  await stored.controller.ready; await turn(); assert.equal(loaded, 1);
+  await stored.controller.refresh();
+  assert.equal(stored.get('pair-panel').hidden, false);
+});
+
+test('lost session invalidates pending module import; storage errors keep current pairing operational', async () => {
+  let finish, enabled = 0;
+  const storage = terminalStorage(grant);
+  const f = fixture([response(200, snapshot()), response(401)], {storage,
+    loadTerminal: () => new Promise(resolve => { finish = resolve; })});
+  await f.controller.ready; await f.controller.refresh();
+  finish({installBrowserTerminal() { enabled++; return {reset() {}}; }}); await turn();
+  assert.equal(enabled, 0); assert.equal(storage.saved.size, 0);
+  const broken = {getItem() { throw Error('disabled'); }, setItem() { throw Error('disabled'); }, removeItem() { throw Error('disabled'); }};
+  const paired = response(204); paired.headers = {get: () => grant};
+  const memory = fixture([response(401), paired, response(200, snapshot())], {storage: broken,
+    loadTerminal: async () => ({installBrowserTerminal() { enabled++; return {reset() {}}; }})});
+  await memory.controller.ready; memory.get('pair-code').value = 'ephemeral'; await memory.get('pair-form').emit('submit'); await turn();
+  assert.equal(enabled, 1); assert.equal(memory.get('catalog-panel').hidden, false);
+});
+
+test('native grant pairing and reload enable only the separately authorized native module', async () => {
+  const storage = terminalStorage(); let native = 0, terminal = 0;
+  const paired = response(204); paired.headers = {get: name => name === 'X-Aether-Native-Grant' ? grant : null};
+  const options = {storage,
+    loadTerminal: async () => { terminal++; return {installBrowserTerminal: () => ({reset() {}})}; },
+    loadNative: async () => ({installBrowserNative(_document, config) { native++; assert.equal(config.grant, grant); return {reset() {}}; }}),
+  };
+  const f = fixture([response(401), paired, response(200, snapshot()), response(204)], options);
+  await f.controller.ready; f.get('pair-code').value = 'native-pair-code'; await f.get('pair-form').emit('submit'); await turn();
+  assert.deepEqual([...storage.saved], [[NATIVE_GRANT_KEY, grant]]); assert.equal(native, 1); assert.equal(terminal, 0);
+  const reload = fixture([response(200, snapshot()), response(401)], options);
+  await reload.controller.ready; await turn(); assert.equal(native, 2); assert.equal(terminal, 0);
+  await reload.controller.refresh(); assert.equal(storage.saved.size, 0);
+  await f.get('logout').emit('click'); assert.equal(storage.saved.size, 0);
+});

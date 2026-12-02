@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Aether Workspace</title>
+  <link rel="stylesheet" href="/workspace.css">
+  <script type="module" src="/workspace.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">Aether</p>
+      <h1>Workspace</h1>
+      <p class="intro">View the workspace catalog on your connected host.</p>
+    </header>
+    <p id="status" class="status" role="status" aria-live="polite">Connecting to the host…</p>
+    <section id="pair-panel" hidden aria-labelledby="pair-title">
+      <h2 id="pair-title">Pair this browser</h2>
+      <p>Enter the pairing code shown by the host.</p>
+      <form id="pair-form" method="post" action="/api/pair" autocomplete="off">
+        <label for="pair-code">Pairing code</label>
+        <input id="pair-code" name="pairing-code" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" required>
+        <button id="pair-button" type="submit">Pair browser</button>
+      </form>
+    </section>
+    <section id="catalog-panel" hidden aria-labelledby="catalog-title">
+      <div class="toolbar">
+        <h2 id="catalog-title">Host catalog</h2>
+        <div class="actions">
+          <button id="refresh" type="button">Refresh</button>
+          <button id="logout" class="secondary" type="button">Sign out</button>
+        </div>
+      </div>
+      <p class="hint">Catalog view. Terminal control is available only when authorized by the host.</p>
+      <p id="catalog-summary"></p>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Workspace catalog">
+        <table>
+          <caption class="visually-hidden">Workspace items on the connected host</caption>
+          <thead><tr><th scope="col">Title</th><th scope="col">Kind</th><th scope="col">Provider</th><th scope="col">State</th><th scope="col">Updated</th></tr></thead>
+          <tbody id="catalog-rows"></tbody>
+        </table>
+      </div>
+      <section id="browser-terminal-panel" hidden aria-labelledby="browser-terminal-title">
+        <h2 id="browser-terminal-title">Authorized terminal</h2>
+        <p class="hint">Continue the one running terminal selected by the host. Detach before using another device. Leaving this tab releases control.</p>
+        <div class="actions terminal-actions">
+          <label>Rows <input id="browser-terminal-rows" type="number" min="1" max="120" value="24"></label>
+          <label>Columns <input id="browser-terminal-cols" type="number" min="1" max="256" value="80"></label>
+          <button id="browser-terminal-attach" type="button">Attach terminal</button>
+          <button id="browser-terminal-detach" type="button" disabled>Detach</button>
+          <button id="browser-terminal-resize" type="button" disabled>Apply size</button>
+        </div>
+        <p id="browser-terminal-status" role="status" aria-live="polite"></p>
+        <div class="terminal-scroll" tabindex="0" role="region" aria-label="Host terminal screen">
+          <canvas id="browser-terminal-canvas" hidden aria-label="Running terminal screen"></canvas>
+        </div>
+        <label for="browser-terminal-input">Type into terminal</label>
+        <textarea id="browser-terminal-input" rows="2" disabled autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="browser-terminal-input-help"></textarea>
+        <p id="browser-terminal-input-help" class="hint">Keys go to the attached terminal. Enter sends Return; pasted text is reviewed before sending.</p>
+        <div id="browser-terminal-paste-review" hidden>
+          <label for="browser-terminal-paste-preview">Review pasted text</label>
+          <textarea id="browser-terminal-paste-preview" rows="4" readonly></textarea>
+          <div class="actions">
+            <button id="browser-terminal-paste-confirm" type="button">Paste into terminal</button>
+            <button id="browser-terminal-paste-cancel" type="button">Cancel paste</button>
+          </div>
+        </div>
+        <button id="browser-terminal-discard" class="secondary" type="button">Forget terminal access</button>
+      </section>
+      <section id="browser-native-panel" hidden aria-labelledby="browser-native-heading">
+        <h2 id="browser-native-heading">Running Agent</h2>
+        <p class="hint">Continue the running Agent selected by the host. Review or decline pending requests and send a follow-up when the Agent is ready.</p>
+        <div class="actions">
+          <button id="browser-native-attach" type="button">Attach Agent</button>
+          <button id="browser-native-detach" type="button" disabled>Detach Agent</button>
+        </div>
+        <p id="browser-native-status" role="status" aria-live="polite"></p>
+        <h3 id="browser-native-title"></h3>
+        <dl class="native-details">
+          <dt>Provider</dt><dd id="browser-native-provider"></dd>
+          <dt>Project</dt><dd id="browser-native-project"></dd>
+          <dt>Branch</dt><dd id="browser-native-branch"></dd>
+          <dt>Revision</dt><dd id="browser-native-revision"></dd>
+        </dl>
+        <pre id="browser-native-output" class="native-output" tabindex="0" aria-label="Agent output"></pre>
+        <p id="browser-native-truncation" class="hint"></p>
+        <h3>Pending approval requests</h3>
+        <div id="browser-native-approvals"></div>
+        <label for="browser-native-follow-up">Follow-up message</label>
+        <textarea id="browser-native-follow-up" rows="3" disabled autocomplete="off"></textarea>
+        <label class="native-consent"><input id="browser-native-consent" type="checkbox" disabled> I reviewed the current Agent state and want to send this message.</label>
+        <button id="browser-native-send" type="button" disabled>Send follow-up</button>
+        <button id="browser-native-discard" class="secondary" type="button">Forget Agent access</button>
+      </section>
+    </section>
+    <button id="retry" type="button" hidden>Try again</button>
+    <noscript>This page needs JavaScript to pair with the host and show its workspace catalog.</noscript>
+  </main>
+</body>
+</html>

@@ -433,7 +433,9 @@ mod tests {
                 &[
                     "/bin/sh".into(),
                     "-c".into(),
-                    "sleep 30 </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > \"$1\"; exit 0"
+                    // The core intentionally kills the exited root's process group.
+                    // A survivor must use another group in that same PTY session.
+                    "set -m; (trap '' HUP; printf ready > \"$1.ready\"; exec sleep 30) </dev/null >/dev/null 2>&1 & child=$!; while [ ! -e \"$1.ready\" ]; do sleep 0.01; done; printf '%s' \"$child\" > \"$1\"; exit 0"
                         .into(),
                     "close-work".into(),
                     marker.clone().into_os_string(),
@@ -451,12 +453,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         let background = fs::read_to_string(marker).unwrap().parse::<i32>().unwrap();
-        if stat(background).is_ok_and(|value| !matches!(value.state, 'Z' | 'X' | 'x')) {
-            let work = bridge.close_work(&owner).unwrap();
-            assert!(work.requires_confirmation, "{work:?}");
-            assert_eq!(work.reason, "attached_job");
-            assert!(!bridge.close_guarded(&owner, false).unwrap().closed);
+        struct Background(i32);
+        impl Drop for Background {
+            fn drop(&mut self) {
+                // Reap the synthetic survivor even if an assertion fails.
+                unsafe { libc::kill(self.0, libc::SIGKILL) };
+            }
         }
+        let _cleanup = Background(background);
+        let survivor = stat(background).expect("fixture job must survive the exited root");
+        assert!(!matches!(survivor.state, 'Z' | 'X' | 'x'));
+        assert_eq!(survivor.session, bridge.close_pid.unwrap());
+        assert_ne!(survivor.group, survivor.session);
+        let work = bridge.close_work(&owner).unwrap();
+        assert!(work.requires_confirmation, "{work:?}");
+        assert_eq!(work.reason, "attached_job");
+        assert!(!bridge.close_guarded(&owner, false).unwrap().closed);
         bridge.close_guarded(&owner, true).unwrap();
     }
     #[test]

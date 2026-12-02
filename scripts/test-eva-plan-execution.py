@@ -25,16 +25,22 @@ for name in (
 ):
     p.add_argument("--" + name, type=Path, required=True)
 p.add_argument(
+    "--receiver-binary",
     "--forge-binary",
+    "--gtk-binary",
     type=Path,
-    help="optional exact GTK receiver for verified plan transfer",
+    help="optional exact native receiver for verified plan transfer",
 )
 p.add_argument(
     "--gtk-plan-editor", type=Path, help="exact native GTK accessibility helper"
 )
+p.add_argument(
+    "--receiver-app", "--gtk-app", choices=("anvil", "ember", "forge", "frost"), default="forge"
+)
 a = p.parse_args()
-if a.forge_binary and not a.gtk_plan_editor:
-    p.error("--forge-binary requires --gtk-plan-editor")
+gtk_receiver = a.receiver_app in ("anvil", "forge")
+if a.receiver_binary and gtk_receiver and not a.gtk_plan_editor:
+    p.error("GTK receivers require --gtk-plan-editor")
 a.output.mkdir(mode=0o700, parents=True, exist_ok=False)
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(a.coordinator_source / "tests"))
@@ -52,25 +58,33 @@ wait = support["wait_for"]
 session = support["private_session_type"](NativeSession, edit_setting)(
     SimpleNamespace(
         host=[("aether", a.binary)]
-        + ([("forge", a.forge_binary)] if a.forge_binary else []),
+        + ([(a.receiver_app, a.receiver_binary)] if a.receiver_binary else []),
         daemon=a.daemon,
         wm=a.wm,
         shell=a.jsh,
         renderer="cairo",
         compositor="glx",
-        screen="1600x1050",
+        screen="1840x1200" if a.receiver_binary and a.receiver_app == "frost" else "1600x1050",
         frame_sync=True,
         task_canvas=False,
         performance_run=True,
         aether_fixtures=Path(__file__).with_name("test-two-local-webkit.py"),
     )
 )
-report = {"passed": False, "scope": __doc__, "binaries": session.binary_hashes}
+script = Path(__file__).resolve()
+drivers = [script, creation / "aether_ui.py"]
+if a.receiver_binary:
+    drivers.append(script.with_name("eva-plan-transfer-native.py"))
+    if not gtk_receiver:
+        drivers.extend([script.with_name("eva_plan_transfer_rust.py"), creation / "rust_ui.py"])
+report = {
+    "passed": False, "scope": __doc__, "binaries": session.binary_hashes,
+    "driver_sha256": {str(path.resolve()): hashlib.sha256(path.read_bytes()).hexdigest() for path in drivers},
+}
 try:
-    if a.forge_binary:
-        from gtk_ui import configure_session as configure_gtk_session
-
-        configure_gtk_session(session, "forge")
+    if a.receiver_binary:
+        transfer = runpy.run_path(str(Path(__file__).with_name("eva-plan-transfer-native.py")))
+        transfer["configure_receiver"](session, a.receiver_app)
     configure_session(session, "aether")
     requests = configure_provider(session)
     fixtures = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
@@ -462,12 +476,9 @@ try:
         + "\n"
     )
     assert len(requests.read_text().splitlines()) == 1
-    if a.forge_binary:
-        transfer = runpy.run_path(
-            str(Path(__file__).with_name("eva-plan-transfer-native.py"))
-        )
+    if a.receiver_binary:
         report["native_transfer"] = transfer["exercise"](
-            session, d, project_id, plan, checked, a, a.output
+            session, d, project_id, plan, checked, a, a.output, wait
         )
     report.update(
         passed=True,

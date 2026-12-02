@@ -1,14 +1,21 @@
 // Desktop composition ordering adapter. Preedit stays in the view.
 export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{},preedit=()=>{},afterEnd=callback=>callback(),canCommit=()=>true}){
  let active=false,owner=null,duplicate=null,discard=false,pending=null;
+ let armedOwner=null,retiredComposition=false;
  const clear=()=>{element.value='';};
  const flush=()=>{
    const completed=pending;pending=null;
    if(completed&&completed.epoch===getEpoch()&&canCommit())commit(completed.text,completed.epoch);
  };
- const reset=()=>{active=false;owner=null;duplicate=null;discard=true;pending=null;clear();preedit('');};
+ const reset=()=>{retiredComposition=retiredComposition||active||pending!==null||duplicate!==null;active=false;owner=null;duplicate=null;discard=true;pending=null;clear();preedit('');};
+ // Opt-in for a newly acknowledged browser lease. A blur cannot re-arm the
+ // same owner, nor can a lease change admit a retired composition's late edit.
+ const beginLease=epoch=>{
+   if(epoch===null||epoch===armedOwner||epoch!==getEpoch()||active||pending!==null||retiredComposition)return false;
+   armedOwner=epoch;duplicate=null;discard=false;clear();return true;
+ };
  element.addEventListener('compositionstart',()=>{
-   flush();onCompose();active=true;owner=getEpoch();duplicate=null;discard=false;preedit('');
+   flush();onCompose();active=true;owner=getEpoch();duplicate=null;discard=false;retiredComposition=false;preedit('');
  });
  element.addEventListener('compositionupdate',event=>{
    const text=event.data??'';
@@ -35,7 +42,7 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    // Some IMEs report keyCode 229 without isComposing or a Process key.
    // It is not a new ordinary key and must not release late-input guards.
    if(!active&&!event.isComposing&&event.keyCode!==229&&event.key!=='Process'&&event.key!=='Dead'){
-     flush();duplicate=null;discard=false;
+     flush();duplicate=null;discard=false;retiredComposition=false;
    }
  });
  element.addEventListener('input',event=>{
@@ -51,6 +58,6 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    const epoch=getEpoch();if(epoch!==null&&text)typed(text,epoch);
  });
  element.addEventListener('blur',reset);
- return {reset,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
+ return {reset,beginLease,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
 }
 

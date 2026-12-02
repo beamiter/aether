@@ -145,3 +145,16 @@ test('already consumed keys preserve composition duplicate and stale-input guard
 test('read-only composition owner remains the captured attachment until reset/end',()=>{
  const h=setup();h.event('compositionstart');assert.equal(h.ime.compositionOwner(),1);h.setEpoch(2);assert.equal(h.ime.compositionOwner(),1);h.ime.reset();assert.equal(h.ime.compositionOwner(),null);
 });
+
+test('explicit fresh lease re-arm preserves blur and retired composition quarantine',()=>{
+ const h=setup();h.ime.reset();
+ assert.equal(h.ime.beginLease(1),true);
+ h.event('input',{data:'mobile',inputType:'insertText'});assert.deepEqual(h.sent,[[1,'mobile']]);
+ h.event('blur');assert.equal(h.ime.beginLease(1),false);
+ h.event('input',{data:'late',inputType:'insertText'});assert.equal(h.sent.length,1);
+ h.setEpoch(2);assert.equal(h.ime.beginLease(2),true);
+ h.event('compositionstart');h.event('blur');h.setEpoch(3);
+ assert.equal(h.ime.beginLease(3),false);
+ h.event('compositionend',{data:'stale'});h.event('input',{data:'stale',inputType:'insertText'});
+ assert.equal(h.sent.length,1);
+});

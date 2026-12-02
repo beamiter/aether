@@ -294,6 +294,23 @@ the controlling pane, review the plan, and create a transfer code. Claim that
 code from the receiving pane. The plan retains the original execution and
 verification receipts.
 
+The native plan replay uses matched binaries in a private display. It runs the
+Aether task through explicit launch and verification, then checks that the
+receiving pane keeps the task and its receipt, sees the next node ready, and
+does not launch the test Provider again. Set the paths to the exact build and
+run the replay once per receiver. [Native plan replay](scripts/test-eva-plan-execution.py)
+
+```sh
+python3 -B scripts/test-eva-plan-execution.py \
+  --binary "$AETHER_BIN" --daemon "$JCOMPANIOND_BIN" --wm "$JWM_BIN" --jsh "$JSH_BIN" \
+  --core-source "$JTERM_CORE_SOURCE" --coordinator-source "$JCOMPANION_SOURCE" \
+  --receiver-app frost --receiver-binary "$FROST_BIN" --output "$NEW_RECEIPT_DIR"
+```
+
+The other receiver names are `anvil`, `ember` and `forge`. For Anvil or Forge,
+also pass `--gtk-plan-editor` with the matched Forge source's
+`scripts/gtk-plan-editor.py`.
+
 Eva requires `wp_presentation` on Wayland or extended `_NET_WM_FRAME_TIMINGS`
 from a compositing window manager such as JWM on X11. Aether waits for
 presentation feedback before requesting a shared body. Closing a window that
@@ -481,6 +498,89 @@ before provider launch. Open **Task queue** to save its dependency plan.
 The host checks that dependencies have been accepted and the saved
 worktree still matches. A ready draft starts only after you confirm sharing
 and choose **Start queued task**. The queue and draft survive reopening.
+
+### Workspace in a browser
+
+On a workstation with a running Workspace host, use Node.js 22 and a
+`jterm-sessiond` build that supports `--jterm-browser-catalog`. Pass the
+absolute binary path and the running host's existing state directory. If the
+host uses a custom `TMPDIR`, start the gateway with the same value.
+
+```sh
+node scripts/serve-browser-workspace.mjs \
+  --sessiond "$SESSIOND" --state-dir "$WORKSPACE_STATE_DIR" --port 48721
+```
+
+Open the printed loopback URL and enter the one-time code from the gateway's
+terminal. The code expires after ten minutes and the browser session after one
+hour. To get another code, restart the gateway. The browser shows up to 50
+catalog entries with their titles, kinds, providers, states and update times.
+
+From a second computer with SSH access to the workstation, forward the same
+loopback port to preserve the browser origin.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
+  -L 127.0.0.1:48721:127.0.0.1:48721 workstation
+```
+
+Open `http://127.0.0.1:48721/` on the second computer and enter the code from
+the workstation's gateway terminal.
+
+To continue a specific running CLI terminal in the browser, list the current
+runtime epochs on the workstation.
+
+```sh
+JTERM_WORKSPACE_STATE_DIR="$WORKSPACE_STATE_DIR" "$SESSIOND" --jterm-live-sessions
+```
+
+Use a `jterm-sessiond` build with terminal relay support for the running host
+and the gateway. Restart the gateway with `--terminal-epoch "$RUNTIME_EPOCH"`
+for the selected terminal. Pair the browser using the new code. Detach the
+current terminal view, then choose **Attach terminal** in the browser. One view holds the input
+lease at a time. **Detach terminal** releases it immediately. After a lost
+browser connection, the gateway releases it after eight seconds without
+terminal requests. The Workspace host keeps the provider running.
+
+To continue a running native Agent, list the native runtime epochs on the
+workstation with the same Workspace host build used by the gateway.
+
+```sh
+JTERM_WORKSPACE_STATE_DIR="$WORKSPACE_STATE_DIR" "$SESSIOND" --jterm-live-native
+node scripts/serve-browser-workspace.mjs \
+  --sessiond "$SESSIOND" --state-dir "$WORKSPACE_STATE_DIR" --port 48721 \
+  --native-epoch "$RUNTIME_EPOCH"
+```
+
+Pair the browser, release the current native view, and choose **Attach Agent**.
+The browser shows the project, branch, provider output and pending review
+requests from the running Agent. Choose **Decline request** to decline the
+current request. When the Agent is ready, review the current state, enter a
+follow-up and confirm sharing before sending. **Detach Agent** or signing out
+releases control and the Agent keeps running on the workstation. An idle
+browser lease expires after eight seconds without native requests.
+
+To check pairing, reload and sign-out with a private Workspace and headless
+Chrome, run `node scripts/test-browser-workspace-integration.mjs --sessiond
+"$SESSIOND"`. Pass `--chrome` with an absolute path if Chrome is installed
+outside `/usr/bin/google-chrome`. Pass `--long-state` to check a Workspace
+whose socket lives in a custom temporary directory.
+
+To check a running PTY with a private Workspace, a synthetic provider and
+headless Chrome, run the browser reconnect test.
+
+```sh
+python3 scripts/test-browser-terminal-reconnect.py \
+  --sessiond "$SESSIOND" --aether-root "$PWD" --output "$NEW_RECEIPT_DIR"
+```
+
+To check native Agent review and follow-up across a browser handoff, use the
+native reconnect test with headless Chrome and the local Codex fixture.
+
+```sh
+python3 scripts/test-browser-native-reconnect.py \
+  --sessiond "$SESSIOND" --aether-root "$PWD" --output "$NEW_RECEIPT_DIR"
+```
 
 ## JWM remote desktop
 

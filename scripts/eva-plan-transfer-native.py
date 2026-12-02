@@ -1,23 +1,28 @@
-"""Optional actual GTK receiver for the Aether verified-plan execution witness."""
+"""Transfer the executed plan from Aether to one actual native receiver."""
 
-import json
 import hashlib
+import json
 import re
-from pathlib import Path
-import sys
+
+from native_eva_graphical_api import wire_frames
 
 
-def exercise(session, driver, project, plan, checked, args, output):
-    creation = args.core_source / "tests/terminal-family/eva-draft/creation"
-    sys.path.insert(0, str(creation))
-    from gtk_ui import GtkCreationUI, configure_session, start_accessibility
-    from importlib.machinery import SourceFileLoader
+def configure_receiver(session, app):
+    if app in ("anvil", "forge"):
+        from gtk_ui import configure_session
+    else:
+        from rust_ui import configure_session
 
-    support = SourceFileLoader(
-        "plan_native_support", str(creation.parent / "native.py")
-    ).load_module()
-    wait = support.wait_for
-    assert getattr(session, "_gtk_creation_prepared", None) == "forge"
+    configure_session(session, app)
+    if app == "frost":
+        session.env.update(WGPU_BACKEND="gl", LP_NUM_THREADS="2")
+
+
+def prepare_gtk_receiver(session, project, args, output, wait):
+    from gtk_ui import GtkCreationUI, start_accessibility
+
+    app = args.receiver_app
+    assert getattr(session, "_gtk_creation_prepared", None) == app
     session.env["SHELL"] = "/bin/bash"
     session.env["GTK_A11Y"] = "atspi"
     start_accessibility(session)
@@ -28,7 +33,19 @@ def exercise(session, driver, project, plan, checked, args, output):
         session.focus(name)
 
     session.launch_host(1, instance="plan-receiver", place_window=place)
-    ui = GtkCreationUI(session, "forge", instance="plan-receiver")
+    ui = GtkCreationUI(session, app, instance="plan-receiver")
+    if app == "anvil":
+
+        def current_failure_status():
+            node = ui._visible("Failed", role="label")
+            return {
+                "label": node["name"],
+                "role": node["role"],
+                "observed_exit_code": None,
+            }
+
+        ui._source_failure_status = current_failure_status
+
     repo = session.root / "receiver-repository"
     repo.mkdir(mode=0o700)
     ui.run_failed_command(repo, profile=session.root / "profile")
@@ -46,11 +63,7 @@ def exercise(session, driver, project, plan, checked, args, output):
         wait("owned Eva toolbar button", eva_button), label="transfer_work_card_open"
     )
     ui._visible("Message Eva", kind="editable")
-    editor = getattr(
-        args,
-        "gtk_plan_editor",
-        args.core_source.parent / "forge/scripts/gtk-plan-editor.py",
-    ).resolve(strict=True)
+    editor = args.gtk_plan_editor.resolve(strict=True)
 
     def activate(name):
         def found():
@@ -87,8 +100,50 @@ def exercise(session, driver, project, plan, checked, args, output):
     activate("Project plans")
     activate("Transfer plan control")
     address = read("Plan receiver address")
+
+    def claim(offer):
+        field("Plan transfer code", offer)
+        activate("Claim plan")
+        activate("Refresh plans")
+
+    def review(task_id):
+        ui._click(
+            ui._visible("Choose a plan", kind="button"), label="receiver_plan_picker_open"
+        )
+        wait(
+            "receiver plan chooser opened",
+            lambda: any(
+                "Build the reviewed fixture" in node.get("name", "")
+                for node in ui._probe_state({})["nodes"]
+            ),
+        )
+        ui._keys("End", "Return")
+        activate("Review plan")
+        wait(
+            "transferred proof in GTK",
+            lambda: any(task_id in node.get("name", "") for node in ui._probe_state({})["nodes"]),
+        )
+        session.command("import", "-window", "root", str(output / f"{app}-transferred-plan.png"))
+
+    return address, claim, review, {
+        "input": "actual native DOM and GTK accessibility controls",
+        "gtk_helper": {
+            "path": str(editor),
+            "sha256": hashlib.sha256(editor.read_bytes()).hexdigest(),
+        },
+    }
+
+
+def exercise(session, driver, project, plan, checked, args, output, wait):
+    app = args.receiver_app
+    if app in ("anvil", "forge"):
+        address, claim, review, evidence = prepare_gtk_receiver(session, project, args, output, wait)
+    else:
+        from eva_plan_transfer_rust import prepare_rust_receiver
+
+        address, claim, review, evidence = prepare_rust_receiver(session, project, app, output, wait)
     receiver = json.loads(address)
-    assert receiver["project_id"] == project
+    assert receiver["project_id"] == project and receiver["host_id"].startswith(app + "-")
     session.focus("original")
     wait(
         "actual narrow tiled source viewport",
@@ -140,24 +195,17 @@ def exercise(session, driver, project, plan, checked, args, output):
         ),
     )
     session.focus("plan-receiver")
-    field("Plan transfer code", offer)
-    activate("Claim plan")
-    activate("Refresh plans")
-    from native_eva_graphical_api import wire_frames
+    claim(offer)
+
+    def coordinator_frames():
+        wire = (output / "coordinator-ipc.strace").read_text(errors="replace").splitlines()
+        return [frame for _, _, frame in wire_frames(wire)]
 
     def receiver_catalog():
-        frames = [
-            frame
-            for _, _, frame in wire_frames(
-                (output / "coordinator-ipc.strace")
-                .read_text(errors="replace")
-                .splitlines()
-            )
-        ]
         return next(
             (
                 f
-                for f in reversed(frames)
+                for f in reversed(coordinator_frames())
                 if f.get("type") == "plan_catalog"
                 and f.get("context") == receiver
                 and any(p.get("plan_id") == plan for p in f.get("plans", []))
@@ -166,29 +214,7 @@ def exercise(session, driver, project, plan, checked, args, output):
         )
 
     wait("receiver catalog contains transferred exact plan", receiver_catalog)
-    # Select the one transferred graph through its actual GTK dropdown.
-    ui._click(
-        ui._visible("Choose a plan", kind="button"), label="receiver_plan_picker_open"
-    )
-    wait(
-        "receiver plan chooser opened",
-        lambda: any(
-            "Build the reviewed fixture" in n.get("name", "")
-            for n in ui._probe_state({})["nodes"]
-        ),
-    )
-    ui._keys("End", "Return")
-    activate("Review plan")
-    wait(
-        "transferred proof in GTK",
-        lambda: any(
-            checked["task_id"] in node.get("name", "")
-            for node in ui._probe_state({})["nodes"]
-        ),
-    )
-    session.command(
-        "import", "-window", "root", str(output / "forge-transferred-plan.png")
-    )
+    review(checked["task_id"])
     ledger = json.loads((session.root / "profile/operations.json").read_text())
     records = ledger["records"] + list(ledger.get("retained", {}).values())
     record = next(
@@ -199,20 +225,12 @@ def exercise(session, driver, project, plan, checked, args, output):
         and record["binding"]["created"] == checked["task_id"]
     )
     assert len((session.root / "native-provider-starts").read_text().splitlines()) == 1
-    from native_eva_graphical_api import wire_frames
 
-    frames = [
-        frame
-        for _, _, frame in wire_frames(
-            (output / "coordinator-ipc.strace").read_text(errors="replace").splitlines()
-        )
-    ]
-    proof = next(
-        f
-        for f in frames
-        if f.get("type") == "plan_proof_page"
-        and f.get("context") == receiver
-        and f.get("plan_id") == plan
+    proof = wait(
+        "receiver proof page for the exact plan",
+        lambda: next((f for f in coordinator_frames()
+                      if f.get("type") == "plan_proof_page" and f.get("context") == receiver
+                      and f.get("plan_id") == plan), None),
     )
     built = next(n for n in proof["nodes"] if n["node_id"] == "build")
     dependent = next(n for n in proof["nodes"] if n["node_id"] == "verify")
@@ -224,6 +242,7 @@ def exercise(session, driver, project, plan, checked, args, output):
         checked["task_id"] in json.dumps(built["proof"])
         and dependent["state"] == "ready"
     )
+    frames = coordinator_frames()
     exported = next(f for f in frames if f.get("type") == "plan_transfer_export")
     claimed = next(f for f in frames if f.get("type") == "plan_transfer_claim")
     transferred = next(f for f in frames if f.get("type") == "plan_control_transferred")
@@ -245,6 +264,7 @@ def exercise(session, driver, project, plan, checked, args, output):
     )
     result = {
         "passed": True,
+        "receiver_app": app,
         "plan_id": plan,
         "source_viewport": source_viewport,
         "receiver": receiver,
@@ -252,11 +272,7 @@ def exercise(session, driver, project, plan, checked, args, output):
         "task_id": checked["task_id"],
         "provider_starts": 1,
         "replayed": False,
-        "input": "actual native DOM and GTK accessibility controls",
-        "gtk_helper": {
-            "path": str(editor),
-            "sha256": hashlib.sha256(editor.read_bytes()).hexdigest(),
-        },
+        **evidence,
     }
     (output / "native-transfer.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
