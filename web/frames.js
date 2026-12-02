@@ -135,6 +135,15 @@ export function acceptUpdate(previous, update, expected = {session:'frame-demo',
 }
 const painted = new WeakMap();
 const rasterCanvas = createRasterCanvasCache(32 * 1024 * 1024);
+// Explicit, primitive-only diagnostics for the actual shared app cache.
+// Enabling observation never changes cache admission, eviction, or retention.
+export function setRasterCacheDiagnostics(enabled) {
+  return rasterCanvas.setDiagnosticsEnabled(enabled === true);
+}
+export function rasterCacheDiagnostics() {
+  return rasterCanvas.diagnostics();
+}
+
 const glyphCanvases = new WeakMap();
 const MIN_CELL_DAMAGE_GAP = 4;
 const CELL_DECORATIONS = 4 | 8 | CELL_OVERLINE;

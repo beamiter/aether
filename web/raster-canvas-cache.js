@@ -4,14 +4,19 @@ import {channelRasterBytes} from './frames-v4.js';
 export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
   const entries = new Map();
   let retainedBytes = 0;
-  return (document, resource) => {
+  // Off by default. These counters describe this cache's policy charges and
+  // explicit canvas resets, never browser GC, native memory, or GPU residency.
+  let diagnostics = null;
+  const get = (document, resource) => {
     const cached = entries.get(resource);
     if (cached) {
+      if (diagnostics) diagnostics.hits++;
       entries.delete(resource);
       entries.set(resource, cached);
       return cached.canvas;
     }
 
+    if (diagnostics) diagnostics.misses++;
     const raw = channelRasterBytes(resource);
     // Count decoded pixels, retained source bytes, and entry overhead.
     const bytes = resource.width * resource.height * 4 + (raw?.byteLength ?? resource.rgba.length * 2) + 256;
@@ -23,6 +28,11 @@ export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
         entries.delete(oldest);
         retainedBytes -= expired.bytes;
         expired.canvas.width = 0;
+        if (diagnostics) {
+          diagnostics.evictions++;
+          diagnostics.explicit_canvas_resets++;
+          diagnostics.released_logical_bytes += expired.bytes;
+        }
       }
     }
 
@@ -45,7 +55,31 @@ export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
     if (retain) {
       entries.set(resource, {canvas, bytes});
       retainedBytes += bytes;
-    }
+      if (diagnostics) {
+        diagnostics.admissions++;
+        diagnostics.admitted_logical_bytes += bytes;
+        diagnostics.peak_entries = Math.max(diagnostics.peak_entries, entries.size);
+        diagnostics.peak_owned_logical_bytes = Math.max(diagnostics.peak_owned_logical_bytes, retainedBytes);
+      }
+    } else if (diagnostics) diagnostics.uncached++;
     return canvas;
   };
+  get.diagnostics = () => diagnostics && Object.freeze({
+    ...diagnostics,
+    current_entries: entries.size,
+    owned_logical_bytes: retainedBytes,
+    entry_limit: entryLimit,
+    byte_limit: byteLimit,
+  });
+  get.setDiagnosticsEnabled = enabled => {
+    if (enabled) diagnostics ??= {
+      hits: 0, misses: 0, admissions: 0, evictions: 0, uncached: 0,
+      explicit_canvas_resets: 0, admitted_logical_bytes: 0, released_logical_bytes: 0,
+      initial_entries: entries.size, initial_owned_logical_bytes: retainedBytes,
+      peak_entries: entries.size, peak_owned_logical_bytes: retainedBytes,
+    };
+    else diagnostics = null;
+    return get.diagnostics();
+  };
+  return get;
 }

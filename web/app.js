@@ -40,7 +40,14 @@ import {installCommandBlocks} from './command-blocks.js';
 import {installTerminalChat,validateChatStatus} from './terminal-chat.js';
 import {installWorkflows} from './workflows.js';
 import {plainLocalTab,readLocalShellLayout,saveLocalShellLayout,readThreePaneLayout,saveThreePaneLayout,validPaneId,MAX_LOCAL_SHELLS,validLocalGeometry} from './local-layout.js';
-import {backingGeometry,acceptFull,acceptUpdate,CELL_HEIGHT,clearPaint,configureTerminalFont,paint,repaintTerminalSurface} from './frames.js'; import {installIme} from './ime.js';
+import {backingGeometry,acceptFull,acceptUpdate,CELL_HEIGHT,clearPaint,configureTerminalFont,paint,repaintTerminalSurface,setRasterCacheDiagnostics,rasterCacheDiagnostics} from './frames.js';
+// Explicit opt-in, including in automation. Bind the actual bundled app cache;
+// importing frames.js separately from the release bundle would create a shadow.
+globalThis.__aetherRasterCacheDiagnostics = Object.freeze({
+  setEnabled: enabled => setRasterCacheDiagnostics(enabled),
+  snapshot: () => rasterCacheDiagnostics(),
+});
+import {installIme} from './ime.js';
 import {acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_DENSE_VERSION,decodeLocalChannelEvent,supportsChannelRendition} from './frames-v4.js';
 const canvas=document.querySelector('canvas'),statusNode=document.querySelector('#status'),button=document.querySelector('#demo');
 const status={get textContent(){return statusNode.textContent;},
