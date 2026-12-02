@@ -43,6 +43,6 @@
   "scope": "Exact versioned host/protocol/client source overlay with GTK frame identity and negotiated withdrawal resumption. Public core/atlas/jterm_core pins stay immutable. This is local reviewable source, not a published Git revision or installation.",
   "version": "0.1.0",
   "adapter_source_core_base": "dca1d659be4a919c91cd857cf7372fc0d2bded90",
-  "frontend_core_revision": "a4873dd0d5b35095199b6a5566eac4a90a3d14fd",
+  "frontend_core_revision": "58843a094fb43c0c5ff322f5d01433280a646cfd",
   "core_pin_verification": "Frozen adapter origins remain historical; the frontend revision is verified through all three actual production Cargo graphs."
 }
