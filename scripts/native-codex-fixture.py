@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import uuid
 
 if sys.version_info >= (3, 11):
@@ -97,6 +98,19 @@ for line in sys.stdin:
     elif method == "turn/start":
         assert params["threadId"] == fixture_thread and params["approvalPolicy"] == "never"
         prompt = params["input"][0]["text"]
+        if "AETHER_NATIVE_FOLLOWUP_WITNESS" in prompt:
+            fixture_turn = "controlled-followup"
+            record("native-followup-prompts", {"pid": os.getpid(), "thread": fixture_thread, "text": prompt})
+            send({"id": rpc, "result": {"turn": {"id": fixture_turn}}})
+            delta("AETHER_NATIVE_FOLLOWUP_BUSY")
+            deadline = time.monotonic() + 20
+            while not (root / "native-followup-release").exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            delta(" AETHER_NATIVE_FOLLOWUP_RESPONSE")
+            send({"method": "turn/completed", "params": {
+                "threadId": fixture_thread, "turn": {"id": fixture_turn, "status": "completed"},
+            }})
+            continue
         assert "Review the fixture approval" in prompt
         brief = next(json.loads(line) for line in prompt.splitlines() if line.startswith('{"goal":'))
         record("native-task-prompts", {"pid": os.getpid(), "brief": brief})

@@ -30,6 +30,11 @@ const initialView = {
   memory_sources: [],
   memory_entries: [],
 };
+const activePlans = {
+  project_id: 'project-alpha', loaded: true, pending: false, status: '', saved_plan: null,
+  rows: [{plan_id: 'plan-a', label: 'Build the fixture', state: 'ready'}],
+  review: null,
+};
 const flush = () => new Promise(setImmediate);
 
 function fixture({activateConversationPane, onAction} = {}) {
@@ -93,6 +98,140 @@ function fixture({activateConversationPane, onAction} = {}) {
     },
   };
 }
+
+test('the plan author sends task dependencies with the current scope and leaves execution to the daemon', async () => {
+  const {card, document, actions, setView} = fixture();
+  const get = id => document.getElementById(id);
+  setView({...initialView, plans: activePlans});
+  await card.open();
+  assert.equal(get('eva-plans').hidden, false);
+  get('eva-plan-add').fire('click');
+  const [build, verify] = get('eva-plan-draft').children;
+  const inputFor = (row, name) => row.children.map(node => node.children[0]).find(node => node?.name === name);
+  inputFor(build, 'plan-task-id').value = 'build';
+  inputFor(build, 'plan-task-goal').value = 'Build the fixture';
+  inputFor(verify, 'plan-task-id').value = 'verify';
+  inputFor(verify, 'plan-task-goal').value = 'Verify the fixture';
+  inputFor(verify, 'plan-task-role').value = 'testing';
+  inputFor(verify, 'plan-task-dependencies').value = 'build';
+  get('eva-plan-form').fire('submit');
+  await flush();
+  assert.deepEqual(actions.slice(1), [{operation: 'plans', scope_revision: 4, action: {kind: 'create', tasks: [
+    {id: 'build', role: 'coding', description: 'Build the fixture', dependencies: []},
+    {id: 'verify', role: 'testing', description: 'Verify the fixture', dependencies: ['build']},
+  ]}}]);
+});
+
+test('retirement requires a visible exact review and fresh consent after a scope change', async () => {
+  const {card, document, actions, setView} = fixture();
+  const get = id => document.getElementById(id);
+  const review = {
+    plan_id: 'plan-a', retirement_digest: 'c'.repeat(64),
+    graph: {tasks: [{id: 'build', description: 'Build the fixture', role: 'coding', dependencies: []}]},
+    nodes: [{node_id: 'build', state: 'ready'}],
+  };
+  setView({...initialView, plans: {...activePlans, review}});
+  await card.open();
+  const list = get('eva-plans-list');
+  const retire = get('eva-plan-retire');
+  const confirm = get('eva-plan-retire-consent');
+  list.value = 'plan-a';
+  list.fire('change');
+  retire.fire('click');
+  assert.equal(actions.length, 1);
+  confirm.checked = true;
+  confirm.fire('change');
+  assert.equal(retire.disabled, false);
+
+  setView({...initialView, scope_revision: 5, plans: {...activePlans, review: null}});
+  await card.act({operation: 'snapshot'});
+  assert.equal(confirm.checked, false);
+  retire.fire('click');
+  assert.ok(actions.every(action => action.operation === 'snapshot'));
+
+  setView({...initialView, scope_revision: 5, plans: {...activePlans, review}});
+  await card.act({operation: 'snapshot'});
+  confirm.checked = true;
+  confirm.fire('change');
+  retire.fire('click');
+  await flush();
+  assert.deepEqual(actions.at(-1), {
+    operation: 'plans', scope_revision: 5,
+    action: {kind: 'retire', plan_id: 'plan-a', digest: review.retirement_digest},
+  });
+  assert.equal(confirm.checked, false);
+});
+
+test('plan binding and approval require separate actions and an acknowledged selection', async () => {
+  const {card, document, actions, setView} = fixture();
+  const get = id => document.getElementById(id);
+  const review = {
+    plan_id: 'plan-a', retirement_digest: 'c'.repeat(64),
+    graph: {tasks: [{id: 'build', description: 'Build the fixture', role: 'coding', dependencies: []}]},
+    nodes: [{node_id: 'build', state: 'ready'}],
+  };
+  const proposal = {proposal_id: 'proposal-a', title: 'Build fixture', text: 'Build the selected fixture.', digest: 'e'.repeat(64)};
+  const state = {...initialView, proposals: [{id: proposal.proposal_id, text: proposal.text}],
+    plans: {...activePlans, review, proposals: [proposal]}};
+  setView(state);
+  await card.open();
+  get('eva-plans-list').value = 'plan-a';
+  get('eva-plans-list').fire('change');
+  get('eva-plan-node').value = 'build';
+  get('eva-plan-node').fire('change');
+  get('eva-plan-proposal').value = proposal.proposal_id;
+  get('eva-plan-proposal').fire('change');
+  assert.equal(get('eva-plan-proposal-preview').textContent, proposal.text);
+  assert.equal(get('eva-plan-approve').disabled, true);
+  get('eva-plan-approve').fire('click');
+  assert.equal(actions.length, 1);
+
+  get('eva-plan-bind').fire('click');
+  await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'plans', scope_revision: 4, action: {
+    kind: 'bind', plan_id: 'plan-a', node_id: 'build', proposal_id: proposal.proposal_id, proposal_digest: proposal.digest,
+  }});
+  assert.equal(get('eva-plan-approve').disabled, true);
+
+  const binding = {plan_id: 'plan-a', node_id: 'build', selection_id: 'selection-a', text: proposal.text};
+  setView({...state, plans: {...state.plans, binding}, proposals: [{...state.proposals[0], bound_to_plan: true}]});
+  await card.act({operation: 'snapshot'});
+  assert.equal(get('eva-plan-bound').hidden, false);
+  assert.equal(get('eva-plan-bound-text').textContent, proposal.text);
+  assert.equal(get('eva-attention-items').children[0].children.some(item => item.textContent === 'Apply suggestion'), false);
+  get('eva-plan-approve').fire('click');
+  await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'plans', scope_revision: 4,
+    action: {kind: 'approve', selection_id: binding.selection_id}});
+});
+
+test('plan transfer exports a reviewed plan and claims a code only on explicit actions', async () => {
+  const {card, document, actions, setView} = fixture();
+  const get = id => document.getElementById(id);
+  const review = {plan_id: 'plan-a', retirement_digest: null, graph: {tasks: []}, nodes: []};
+  const address = '{"host_id":"forge","pane_id":"receiver","project_id":"project-alpha","revision":8}';
+  setView({...initialView, plans: {...activePlans, review, receiver_address: 'current-address'}});
+  await card.open();
+  assert.equal(get('eva-plan-transfer-address').value, 'current-address');
+  const list = get('eva-plans-list');
+  list.value = 'plan-a';
+  list.fire('change');
+  get('eva-plan-transfer-export').fire('click');
+  get('eva-plan-transfer-claim').fire('click');
+  assert.equal(actions.length, 1);
+  get('eva-plan-transfer-destination').value = address;
+  get('eva-plan-transfer-destination').fire('input');
+  get('eva-plan-transfer-export').fire('click');
+  await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'plans', scope_revision: 4,
+    action: {kind: 'export', plan_id: 'plan-a', receiver_address: address}});
+  get('eva-plan-transfer-code').value = 'a'.repeat(32);
+  get('eva-plan-transfer-code').fire('input');
+  get('eva-plan-transfer-claim').fire('click');
+  await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'plans', scope_revision: 4,
+    action: {kind: 'claim', code: 'a'.repeat(32)}});
+});
 
 test('a visible failed message fills an empty draft and still requires manual Send', async () => {
   const {card, input, edit, send, actions, document} = fixture();

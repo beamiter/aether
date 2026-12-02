@@ -3159,13 +3159,32 @@ def exercise_workspace(driver, owned, binary, env, transcripts):
         assert [row["id"] for row in read_state()["choices"]] == [conversation]
         assert all(path.read_bytes() == data for path, data in saved_files.items())
         assert birth(identity[0]) == identity[1]
-        driver.click("#workspace-attach")
-        wait_for(lambda: read_state()["writable"], "reopened app did not recover the same Workspace terminal")
+
+        # A live selection is backed by the host's runtime, so the view can
+        # reattach while the provider history file is temporarily absent.
+        live_transcript = transcripts[profile]
+        live_transcript.unlink()
+        try:
+            driver.click("#workspace-refresh")
+            wait_for(lambda: not driver.execute("return document.querySelector('#workspace-refresh').disabled;"),
+                     "the live-only Workspace catalog did not refresh")
+            assert [choice["id"] for choice in read_state()["choices"]] == [conversation]
+            assert driver.execute("return document.querySelector('#workspace-remove').disabled;")
+            driver.click("#workspace-attach")
+            wait_for(lambda: read_state()["writable"], "live Workspace terminal required provider history")
+        finally:
+            live_transcript.write_bytes(saved_files[live_transcript])
         shows("WORKSPACE_REPLY:from-aether")
         driver.type("#workspace-input", "exit-fixture" + "\ue007")
         wait_for(lambda: "exited with status 7" in read_state()["status"], "native Workspace exit receipt missing")
         assert not read_state()["writable"]
         shows("WORKSPACE_LAST_OUTPUT")
+        driver.click("#workspace-detach")
+        wait_for(lambda: "Terminal detached" in read_state()["status"], "the completed view did not detach")
+        driver.click("#workspace-attach")
+        wait_for(lambda: "No live provider terminal matches this runtime epoch" in read_state()["status"],
+                 "the stale live selection did not require a fresh catalog")
+        assert not read_state()["visible"] and not read_state()["writable"]
         assert received.read_text().splitlines() == [
             "from-existing-terminal", "legacy-query-fixture", "detached-query-fixture",
             "from-aether", "grapheme-fixture", "query-fixture", "paste-fixture", "exit-fixture",
@@ -3176,6 +3195,8 @@ def exercise_workspace(driver, owned, binary, env, transcripts):
             "native_workspace_duplicate_uuid_preserves_source": True,
             "native_workspace_conflicting_cli_lease_refused": True,
             "native_workspace_reopens_existing_provider_pty": True,
+            "native_workspace_live_selection_survives_missing_history": True,
+            "native_workspace_stale_epoch_never_relaunches": True,
             "native_workspace_provider_input_and_exit_once": True,
             "native_workspace_grapheme_clusters_and_delta": True,
             "native_workspace_protocol_reply_bytes": True,
@@ -3906,7 +3927,7 @@ def exercise_native_queue(driver, command, reopen_task, accepted_task, repositor
     wait_for(lambda: birth(active["pid"]) != started, "queued task provider was not reaped")
 
 
-def exercise_native_task(driver, owned, binary, env, fixture):
+def exercise_native_task(driver, owned, binary, env, fixture, device_runner=None):
     repository, baseline = fixture
     runtime = Path("/run/user") / str(os.getuid())
     bus = runtime / "bus"
@@ -3934,6 +3955,7 @@ def exercise_native_task(driver, owned, binary, env, fixture):
         "&& printf 'AETHER_VERIFICATION_PASSED\\n'"
     )
     provider_identity = None
+    device_checked = False
 
     def status():
         return driver.execute("""
@@ -3969,7 +3991,12 @@ def exercise_native_task(driver, owned, binary, env, fixture):
         return workspace_command(socket_file, kind, values)
 
     def reopen_task(task):
+        nonlocal device_checked
         driver.close()
+        if device_runner is not None and not device_checked:
+            subprocess.run([str(device_runner), str(binary), env["JTERM_WORKSPACE_STATE_DIR"], task],
+                           env=env, check=True, timeout=40)
+            device_checked = True
         driver.open(binary)
         wait_for(lambda: opened_page(driver), "Aether did not reopen for the native task")
         show_tasks()
@@ -4033,6 +4060,26 @@ def exercise_native_task(driver, owned, binary, env, fixture):
                  "native provider did not receive the explicit decline")
         assert [json.loads(line) for line in receipts.read_text().splitlines()] == [{"decision": "decline"}]
         assert starts_file.read_text().splitlines() == starts
+        # Ordinary UI follow-up continues the same reviewed provider session.
+        followup_receipts = owned / "native-followup-prompts"
+        wait_for(lambda: driver.execute("return !document.querySelector('#native-followup-input').disabled"),
+                 "review point did not enable the native follow-up composer")
+        driver.type("#native-followup-input", "AETHER_NATIVE_FOLLOWUP_WITNESS")
+        assert driver.execute("return document.querySelector('#native-followup-send').disabled")
+        assert not followup_receipts.exists(), "unapproved text reached the provider"
+        driver.click("#native-followup-consent")
+        driver.click("#native-followup-send")
+        wait_for(lambda: "AETHER_NATIVE_FOLLOWUP_BUSY" in status()["output"],
+                 "follow-up did not reach the existing provider")
+        assert driver.execute("return document.querySelector('#native-followup-send').disabled")
+        observed = [json.loads(line) for line in followup_receipts.read_text().splitlines()]
+        assert len(observed) == 1 and observed[0]["pid"] == provider_identity[0]
+        assert observed[0]["thread"] == launch["thread"]
+        assert starts_file.read_text().splitlines() == starts
+        (owned / "native-followup-release").touch()
+        wait_for(lambda: status()["finish"] and "AETHER_NATIVE_FOLLOWUP_RESPONSE" in status()["output"],
+                 "second native response did not become visible at review")
+        assert len(followup_receipts.read_text().splitlines()) == 1
         driver.click("#native-finish")
         wait_for(lambda: status()["canInspect"] and birth(provider_identity[0]) != provider_identity[1],
                  "native Finish did not release the real provider scope")
@@ -4103,6 +4150,10 @@ def exercise_native_task(driver, owned, binary, env, fixture):
             "native_task_conflicting_view_refused": True,
             "native_task_reopens_exact_pending_approval": True,
             "native_task_decline_receipt_once": True,
+            "native_task_followup_requires_explicit_sharing": True,
+            "native_task_followup_uses_same_process_and_thread_once": True,
+            "native_task_followup_busy_send_disabled_and_response_visible": True,
+            "native_task_external_device_handoff_checked": device_checked,
             "native_task_finish_and_read_only_diff": True,
             "native_verification_explicit_and_owned": True,
             "native_verification_reopens_running_without_replay": True,
@@ -4122,7 +4173,7 @@ def exercise_native_task(driver, owned, binary, env, fixture):
             "native_queue_ready_does_not_launch_until_explicit_consent": True,
         }), flush=True)
     except Exception:
-        print("Native task fixture:", log.read_text()[-4000:], status())
+        print("Native task fixture:", log.read_text()[-4000:], status() if driver.session is not None else "GUI closed")
         raise
     finally:
         verification_gate.touch()
@@ -5151,7 +5202,7 @@ def select_vim9(launch, env, explicit=None, caller_path=None):
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
         inline_graphics_only=False, history_graphics_only=False, workspace_only=False, backend="x11",
         vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False, family_probe=None,
-        channel_drag_only=False):
+        channel_drag_only=False, native_task_only=False, native_device_runner=None):
     executable = shutil.which("WebKitWebDriver")
     if not executable:
         raise RuntimeError("run with official WebKitWebDriver")
@@ -5238,6 +5289,9 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
                 if workspace_only:
                     exercise_workspace(driver, owned, binary, env, transcripts)
                     return
+                if native_task_only:
+                    exercise_native_task(driver, owned, binary, env, native_fixture, native_device_runner)
+                    return
                 if workflow_only:
                     results = exercise_terminal_workflows(driver, owned, verify_bookmarks=False)
                     binary_hash = hashlib.sha256()
@@ -5269,7 +5323,7 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
                 if api:
                     exercise_api_chat(driver, owned, binary, env, fixture)
                 if native:
-                    exercise_native_task(driver, owned, binary, env, native_fixture)
+                    exercise_native_task(driver, owned, binary, env, native_fixture, native_device_runner)
                 if notebook:
                     exercise_notebook(driver, owned)
                 if vim9:
@@ -5296,6 +5350,8 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("x11", "wayland"), default="x11", help="display backend for standalone journeys")
     parser.add_argument("--api-chat", action="store_true", help="include the isolated local streaming API conversation")
     parser.add_argument("--native-task", action="store_true", help="include the isolated scoped native Codex task and approval")
+    parser.add_argument("--native-task-only", action="store_true", help="run the isolated native task journey by itself")
+    parser.add_argument("--native-device-runner", type=Path, help="optional owned test driver for handoff while the GUI is closed")
     parser.add_argument("--notebook", action="store_true", help="include native file selection and a supervised notebook run/stop")
     parser.add_argument("--output-review", action="store_true", help="compare and export actual local jsh outputs after eviction")
     parser.add_argument("--vim9", action="store_true", help="open an actual local workbench and edit/save through Vim and its fallback PTY")
@@ -5309,6 +5365,10 @@ if __name__ == "__main__":
     parser.add_argument("--shell-chrome-only", action="store_true", help="exercise the native terminal controls and shortcuts")
     parser.add_argument("--three-shells-only", action="store_true", help="verify three native PTYs and two passive canvases")
     args = parser.parse_args()
+    if args.native_device_runner:
+        args.native_device_runner = args.native_device_runner.resolve(strict=True)
+        if not args.native_task_only or not args.native_device_runner.is_file() or not os.access(args.native_device_runner, os.X_OK):
+            parser.error("--native-device-runner requires --native-task-only and an executable driver")
     if not args.binary.is_absolute() or args.binary.is_symlink() or not args.binary.is_file() or not os.access(args.binary, os.X_OK):
         parser.error("an absolute regular executable is required")
     if args.jsh and (not args.jsh.is_absolute() or not args.jsh.is_file() or not os.access(args.jsh, os.X_OK)
@@ -5330,9 +5390,10 @@ if __name__ == "__main__":
     if args.backend == "wayland" and not (args.workspace_only or args.workflow_only or args.three_shells_only):
         parser.error("--backend wayland requires a standalone journey")
     signal.signal(signal.SIGTERM, interrupted)
-    run(args.binary, args.jsh, args.workspace, args.api_chat, args.native_task, args.notebook,
+    run(args.binary, args.jsh, args.workspace, args.api_chat, args.native_task or args.native_task_only, args.notebook,
         args.output_review, args.vim9, args.inline_graphics_only, args.history_graphics_only,
         workspace_only=args.workspace_only, backend=args.backend,
         vim_binary=args.vim_binary.resolve() if args.vim_binary else None, workflow_only=args.workflow_only,
         shell_chrome_only=args.shell_chrome_only, three_shells_only=args.three_shells_only, family_probe=args.family_probe,
-        channel_drag_only=args.channel_drag_only)
+        channel_drag_only=args.channel_drag_only, native_task_only=args.native_task_only,
+        native_device_runner=args.native_device_runner)

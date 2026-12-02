@@ -9,7 +9,7 @@ const task={
   identity:{task:'jterm:task:fixture',incarnation,generation:4},sequence:'6',
   title:'Native task',status:'Waiting for approval',worktree:'/tmp/managed',branch:'aether/fixture',
   detail:null,output:'Pending',truncated:false,controlled:true,can_stop:true,can_finish:false,
-  can_inspect:false,draft_goal:null,approvals:[approval],
+  can_inspect:false,follow_up_ready:false,draft_goal:null,approvals:[approval],
   verification:{recipe:null,shell:null,status:'Not run',output:'',truncated:false,can_start:false},
 };
 
@@ -19,6 +19,13 @@ test('native approval snapshots are scoped to the current task, incarnation and 
   assert.throws(()=>validateNativeTask({...task,identity:{...task.identity,generation:3}},task),/Stale or foreign/);
   assert.throws(()=>validateNativeTask({...task,identity:{...task.identity,incarnation:approval.id}},task),/Stale or foreign/);
   assert.throws(()=>validateNativeTask({...task,approvals:[approval,approval]}),/Invalid native approval evidence/);
+});
+
+test('follow-up readiness is reported only for a controlled running task',()=>{
+  assert.equal(validateNativeTask({...task,follow_up_ready:true}).follow_up_ready,true);
+  assert.equal(validateNativeTask({...task,controlled:false,follow_up_ready:null}).follow_up_ready,null);
+  assert.throws(()=>validateNativeTask({...task,controlled:false}),/Invalid native task/);
+  assert.throws(()=>validateNativeTask({...task,follow_up_ready:'true'}),/Invalid native task/);
 });
 
 test('verification snapshots must include bounded output and owned recipe admission',()=>{

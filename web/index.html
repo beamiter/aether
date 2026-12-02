@@ -453,6 +453,55 @@
       <button id="eva-memory-approve" type="button">Apply change</button><button id="eva-memory-decline" type="button">Discard change</button>
     </section>
   </details>
+  <details id="eva-plans" hidden>
+    <summary>Project plans</summary>
+    <div class="eva-buttons">
+      <button id="eva-plans-refresh" type="button" disabled>Refresh plans</button>
+      <label>Saved plan <select id="eva-plans-list" disabled></select></label>
+      <button id="eva-plans-review" type="button" disabled>Review plan</button>
+    </div>
+    <p id="eva-plans-status" role="status"></p>
+    <section id="eva-plan-review" aria-labelledby="eva-plan-review-title" hidden>
+      <h3 id="eva-plan-review-title">Plan review</h3>
+      <div id="eva-plan-nodes"></div>
+      <section id="eva-plan-task-binding" aria-labelledby="eva-plan-task-binding-title" hidden>
+        <h4 id="eva-plan-task-binding-title">Bind an Eva task suggestion</h4>
+        <div class="eva-buttons">
+          <label>Ready node <select id="eva-plan-node" disabled></select></label>
+          <label>Task suggestion <select id="eva-plan-proposal" disabled></select></label>
+        </div>
+        <pre id="eva-plan-proposal-preview" aria-label="Selected task suggestion" hidden></pre>
+        <button id="eva-plan-bind" type="button" disabled>Bind suggestion</button>
+        <div id="eva-plan-bound" hidden>
+          <p id="eva-plan-bound-node"></p>
+          <pre id="eva-plan-bound-text" aria-label="Bound task suggestion"></pre>
+          <button id="eva-plan-approve" type="button" disabled>Approve task for this node</button>
+        </div>
+      </section>
+      <label id="eva-plan-retire-consent-row" hidden><input id="eva-plan-retire-consent" type="checkbox"> I reviewed this plan and want to retire it</label>
+      <button id="eva-plan-retire" type="button" disabled hidden>Retire plan</button>
+    </section>
+    <details id="eva-plan-transfer">
+      <summary>Transfer plan control</summary>
+      <label>Plan receiver address <input id="eva-plan-transfer-address" readonly></label>
+      <label>Destination pane address <input id="eva-plan-transfer-destination" maxlength="2048" autocomplete="off" spellcheck="false"></label>
+      <button id="eva-plan-transfer-export" type="button" disabled>Create plan transfer code</button>
+      <label id="eva-plan-transfer-offer-row" hidden>Plan transfer offer code <input id="eva-plan-transfer-offer" readonly></label>
+      <label>Plan transfer code <input id="eva-plan-transfer-code" maxlength="128" autocomplete="off" spellcheck="false"></label>
+      <button id="eva-plan-transfer-claim" type="button" disabled>Claim plan</button>
+    </details>
+    <details id="eva-plan-author">
+      <summary>Author a plan</summary>
+      <form id="eva-plan-form">
+        <div id="eva-plan-draft"></div>
+        <p id="eva-plan-author-status" role="status"></p>
+        <div class="eva-buttons">
+          <button id="eva-plan-add" type="button" disabled>Add task</button>
+          <button id="eva-plan-save" type="submit" disabled>Save plan</button>
+        </div>
+      </form>
+    </details>
+  </details>
   <details id="eva-provider" hidden>
     <summary>Connection and usage</summary>
     <p id="eva-provider-summary" class="eva-multiline"></p>
@@ -564,6 +613,11 @@
       <pre id="native-draft-goal" aria-label="Saved task goal" hidden></pre>
       <pre id="native-output" aria-label="Native provider output"></pre>
       <div id="native-approvals" aria-label="Pending native approval requests"></div>
+      <form id="native-follow-up" hidden>
+        <label>Message to the Agent <textarea id="native-followup-input" rows="3" maxlength="16384" required disabled></textarea></label>
+        <label class="native-consent"><input id="native-followup-consent" type="checkbox" required disabled> Share this follow-up with the Agent</label>
+        <button id="native-followup-send" type="submit" disabled>Send follow-up</button>
+      </form>
       <section id="native-verification" aria-labelledby="native-verification-title" hidden>
         <h3 id="native-verification-title">Verification</h3>
         <p id="native-verification-shell"></p>

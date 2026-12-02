@@ -1,4 +1,5 @@
 import {viewportDimensions} from './viewport.js';
+import {installEvaPlans} from './eva-plans.js';
 
 const utf8 = new TextEncoder();
 const MIN_TERMINAL_COLS = 80;
@@ -58,6 +59,7 @@ export function installEvaWorkCard(document, {
     const input = memorySourceInput(kind);
     return !input.disabled && input.checked;
   });
+  const plans = installEvaPlans(document, act);
 
   function dockFits() {
     const view = document.defaultView;
@@ -176,6 +178,7 @@ export function installEvaWorkCard(document, {
     control('eva-provider-test', !view?.provider?.connection_test_label || busy || view.provider.checking);
     control('eva-memory-use', !view?.connected || busy || view.memory_sources_pending || !chosenMemorySources().length);
     control('eva-memory-stop', !view?.connected || busy || view.memory_sources_pending);
+    plans.update(view, busy || projectBusy);
     label('eva-send', view?.selection ? 'Send and analyze' : 'Send to Eva');
     const editReady = canEditAndResend();
     for (const row of replyRows.values()) row.edit.disabled = !editReady;
@@ -383,8 +386,9 @@ export function installEvaWorkCard(document, {
       article.append(node('p', item.kind === 'draft' ? `Task draft · ${item.title}` : item.text));
       switch (item.kind) {
         case 'proposal':
-          article.append(button('Apply suggestion', () => void act({operation: 'review_proposal', id: item.id, approve: true})),
-            button('Decline', () => void act({operation: 'review_proposal', id: item.id, approve: false})));
+          if (item.bound_to_plan) article.append(node('p', 'Use the bound plan node to approve this suggestion.'));
+          else article.append(button('Apply suggestion', () => void act({operation: 'review_proposal', id: item.id, approve: true})));
+          article.append(button('Decline', () => void act({operation: 'review_proposal', id: item.id, approve: false})));
           break;
         case 'draft':
           article.append(button('Open task composer', () => {
@@ -737,6 +741,7 @@ export function installEvaWorkCard(document, {
   }
 
   function close(restoreFocus = true) {
+    plans.close();
     if (!active) return;
     active = false;
     openGeneration++;

@@ -19,6 +19,7 @@ export function validateNativeTask(task,previous=null){
      !bounded(task.branch,1024)||!nullable(task.detail,65536)||!bounded(task.output,262144)||
      !nullable(task.draft_goal,16384)||
      !['truncated','controlled','can_stop','can_finish','can_inspect'].every(key=>typeof task[key]==='boolean')||
+     (task.follow_up_ready!==null&&(typeof task.follow_up_ready!=='boolean'||!task.controlled))||
      !Array.isArray(task.approvals)||task.approvals.length>64||
      !nullable(verification?.recipe,65536)||!nullable(verification.shell,4096)||!bounded(verification.status,128)||
      !bounded(verification.output,65536)||typeof verification.truncated!=='boolean'||
@@ -69,6 +70,8 @@ export function installNativeTasks(document,invoke){
   const refresh=byId('native-refresh'),more=byId('native-more'),open=byId('native-open'),detach=byId('native-detach');
   const repository=byId('native-repository'),title=byId('native-title'),goal=byId('native-goal'),consent=byId('native-consent');
   const stop=byId('native-stop'),finish=byId('native-finish'),inspect=byId('native-inspect');
+  const followUp=byId('native-follow-up'),followUpInput=byId('native-followup-input');
+  const followUpConsent=byId('native-followup-consent'),followUpSend=byId('native-followup-send');
   const approvals=byId('native-approvals'),resultPanel=byId('native-result');
   const recipe=byId('native-verification-recipe'),verification=byId('native-verification');
   const verify=byId('native-verify'),accept=byId('native-accept-verified');
@@ -119,6 +122,10 @@ export function installNativeTasks(document,invoke){
     for(const field of [repository,title,goal,recipe,consent])field.disabled=busy||!!active;
     stop.disabled=busy||!active?.task.can_stop;
     finish.disabled=busy||!active?.task.can_finish;
+    const canFollowUp=!busy&&active?.task.follow_up_ready===true;
+    followUpInput.disabled=!canFollowUp;
+    followUpConsent.disabled=!canFollowUp||!followUpInput.value.trim();
+    followUpSend.disabled=followUpConsent.disabled||!followUpConsent.checked;
     inspect.disabled=busy||!active?.task.can_inspect;
     verify.disabled=busy||!active?.task.verification.can_start;
     const canAccept=active?.task.controlled&&active.review?.sequence===active.task.sequence;
@@ -172,7 +179,10 @@ export function installNativeTasks(document,invoke){
     if(previous?.sequence!==task.sequence){
       view.review=null;
       resultPanel.hidden=true;
+      followUpConsent.checked=false;
     }
+    followUp.hidden=task.follow_up_ready===null;
+    if(followUp.hidden)resetFollowUp();
     text('native-task-title',task.title);
     text('native-worktree',`${task.branch} · ${task.worktree}`);
     text('native-lifecycle',task.status);
@@ -249,6 +259,7 @@ export function installNativeTasks(document,invoke){
       decision.kind==='accept_manual'?'Reviewed work accepted by the Workspace host.':
       decision.kind==='launch_draft'?'Queued task launch recorded by the Workspace host.':
       decision.kind==='verify'?'Verification request received by the Workspace host.':
+      decision.kind==='follow_up'?'Follow-up sent to the Agent.':
       'Operation received by the Workspace host.';
   }
 
@@ -291,7 +302,13 @@ export function installNativeTasks(document,invoke){
     clearInterval(view.timer);active=null;panel.hidden=true;resultPanel.hidden=true;
     approvals.replaceChildren();text('native-output','');
     text('native-verification-command','');text('native-verification-output','');
+    resetFollowUp();
     context.reset();
+  }
+
+  function resetFollowUp(){
+    followUp.reset();
+    followUpInput.setCustomValidity('');
   }
 
   root.hidden=false;
@@ -331,6 +348,28 @@ export function installNativeTasks(document,invoke){
   open.addEventListener('click',()=>work(()=>choose({operation:'open',task:select.value})));
   detach.addEventListener('click',()=>work(release));
   consent.addEventListener('change',controls);
+  followUpInput.addEventListener('input',()=>{
+    followUpConsent.checked=false;
+    const size=new TextEncoder().encode(followUpInput.value).length;
+    followUpInput.setCustomValidity(size>16384?'Keep the message within 16 KiB.':'');
+    controls();
+  });
+  followUpConsent.addEventListener('change',controls);
+  followUp.addEventListener('submit',event=>{
+    event.preventDefault();
+    if(followUpSend.disabled)return;
+    const view=active,sequence=view.task.sequence,message=followUpInput.value;
+    followUpConsent.checked=false;
+    void work(async()=>{
+      if(active!==view||view.task.sequence!==sequence||view.task.follow_up_ready!==true){
+        throw new Error('The native turn changed. Review the current task before sending.');
+      }
+      await decide({kind:'follow_up',text:message,consent:true});
+      resetFollowUp();
+    },error=>{
+      status.textContent=`Follow-up unconfirmed. Review the current task before sending again. ${String(error?.message??error)}`;
+    });
+  });
   form.addEventListener('submit',event=>{
     event.preventDefault();
     if(!start.disabled)void work(()=>choose({

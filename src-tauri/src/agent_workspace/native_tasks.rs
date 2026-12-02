@@ -7,8 +7,8 @@ use jterm_core::{
     },
     agent_workspace::{
         native_worktrees_directory, task_id, ConversationId, NativeAction, NativeControlLease,
-        NativeDraft, NativeLaunch, NativeLaunchContext, NativeSnapshot, NativeTaskMutation,
-        WorkspaceClient, WorkspaceCommand as Command, WorkspaceReply,
+        NativeDraft, NativeFollowUpText, NativeLaunch, NativeLaunchContext, NativeSnapshot,
+        NativeTaskMutation, WorkspaceClient, WorkspaceCommand as Command, WorkspaceReply,
     },
 };
 use std::path::PathBuf;
@@ -91,6 +91,10 @@ pub(crate) enum Decision {
     },
     Stop,
     Finish,
+    FollowUp {
+        text: String,
+        consent: bool,
+    },
     Verify,
     AcceptVerified,
     AcceptManual,
@@ -146,6 +150,7 @@ pub(crate) struct TaskView {
     can_stop: bool,
     can_finish: bool,
     can_inspect: bool,
+    follow_up_ready: Option<bool>,
     draft_goal: Option<String>,
     approvals: Vec<CodexAppServerApproval>,
     verification: VerificationView,
@@ -186,6 +191,7 @@ struct View {
     identity: Identity,
     token: String,
     sequence: u64,
+    runtime_epoch: Option<Uuid>,
     control: Option<NativeControlLease>,
     reviewed: Option<Review>,
     context_preview: Option<jterm_core::agent_workspace::WorkspaceHandoff>,
@@ -555,12 +561,20 @@ impl Tasks {
         self.available()?;
         let original = self.inspect(&task)?;
         let token = Uuid::new_v4().to_string();
-        let (snapshot, control) = self
-            .request(Command::AttachNative {
+        let attach = match original.runtime_epoch {
+            Some(epoch) => Command::AttachRunningNative {
+                id: task.clone(),
+                epoch,
+                view: token.clone(),
+            },
+            None => Command::AttachNative {
                 id: task.clone(),
                 incarnation: original.incarnation.clone(),
                 view: token.clone(),
-            })
+            },
+        };
+        let (snapshot, control) = self
+            .request(attach)
             .and_then(native)
             .unwrap_or((original.clone(), None));
         if snapshot.id != task || snapshot.incarnation != original.incarnation {
@@ -605,6 +619,7 @@ impl Tasks {
             identity,
             token,
             sequence: snapshot.sequence,
+            runtime_epoch: snapshot.runtime_epoch,
             control,
             reviewed: None,
             context_preview: None,
@@ -629,6 +644,7 @@ impl Tasks {
             .control
             .clone()
             .ok_or("This view does not own native task control")?;
+        let runtime_epoch = view.runtime_epoch;
         let acceptance = match (&decision, &view.reviewed) {
             (Decision::AcceptVerified, Some(Review::Verified(reviewed)))
                 if *reviewed == sequence =>
@@ -676,6 +692,23 @@ impl Tasks {
             }
             Decision::Stop if can_stop(&current) => NativeAction::Cancel,
             Decision::Finish if current.live && current.can_prompt => NativeAction::Finish,
+            Decision::FollowUp { text, consent } => {
+                if !consent {
+                    return Err("Confirm sharing this follow-up with the Agent".into());
+                }
+                let epoch = runtime_epoch
+                    .filter(|epoch| Some(*epoch) == current.runtime_epoch)
+                    .filter(|_| current.sequence == sequence && current.can_prompt)
+                    .ok_or("The native turn changed or is still busy. Review the current snapshot.")?;
+                let (snapshot, _) = native(self.request(Command::PromptRunningNative {
+                    control,
+                    epoch,
+                    sequence,
+                    operation: operation_id,
+                    text: NativeFollowUpText(text),
+                })?)?;
+                return self.project(snapshot);
+            }
             Decision::Verify if current.sequence == sequence && can_verify(&current) => {
                 NativeAction::Validate {
                     expected_sequence: sequence,
@@ -684,7 +717,7 @@ impl Tasks {
             Decision::LaunchDraft {
                 queue_revision,
                 consent,
-            } if current.sequence == sequence && current.saved_draft => {
+            } if current.sequence == sequence && current.can_launch_authored_draft() => {
                 if !consent {
                     return Err("Confirm sharing before starting the saved task".into());
                 }
@@ -802,6 +835,8 @@ impl Tasks {
             view.reviewed = None;
             view.sequence = snapshot.sequence;
         }
+        view.runtime_epoch = snapshot.runtime_epoch;
+        let launchable_draft = snapshot.can_launch_authored_draft();
         let controlled = view.control.is_some();
         let can_stop = controlled && can_stop(&snapshot);
         let can_verify = controlled && can_verify(&snapshot);
@@ -836,7 +871,7 @@ impl Tasks {
             .task
             .brief
             .as_ref()
-            .filter(|_| snapshot.saved_draft)
+            .filter(|_| launchable_draft)
             .map(|brief| brief.goal.clone());
         Ok(Reply::Task {
             task: Box::new(TaskView {
@@ -853,6 +888,8 @@ impl Tasks {
                 can_stop,
                 can_finish: controlled && snapshot.live && snapshot.can_prompt,
                 can_inspect: !snapshot.ownership_locked,
+                follow_up_ready: (controlled && snapshot.runtime_epoch.is_some())
+                    .then_some(snapshot.can_prompt),
                 draft_goal,
                 approvals,
                 verification,
@@ -934,6 +971,72 @@ fn native(reply: WorkspaceReply) -> Result<(NativeSnapshot, Option<NativeControl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_host_eva_draft_exposes_authored_goal_without_changing_its_start_flag() {
+        let id = ConversationId("jterm:task:cross-surface-fixture".into());
+        let incarnation = Uuid::new_v4().to_string();
+        let snapshot: NativeSnapshot = serde_json::from_value(serde_json::json!({
+            "saved_draft": false,
+            "id": id,
+            "namespace": "fixture",
+            "incarnation": incarnation,
+            "sequence": 1,
+            "task": {
+                "id": Uuid::new_v4(), "title": "Imported Eva draft", "provider": "claude",
+                "status": "created", "repo_root": "/tmp/fixture-repo",
+                "worktree_path": "/tmp/fixture-worktree", "branch": "fixture",
+                "base_commit": "fixture-base", "source": null, "source_context": null,
+                "brief": TaskBrief::new("Review this authored goal", None).unwrap(),
+                "eva_handoff": { "operation_id": "op-55555555555555555555555555555555",
+                    "origin_host_id": "gtk-origin", "project_id": "fixture", "origin_revision": 3 },
+                "runtime_kind": "unassigned", "terminal_session_id": null,
+                "exit_code": null, "status_detail": null, "created_at_ms": 1, "updated_at_ms": 1
+            },
+            "view": null, "preparing": false, "live": false, "ownership_locked": false,
+            "interrupted": false, "can_prompt": false, "can_resume": true,
+            "can_continue_in_terminal": false, "exit": null, "events": [],
+            "native_home": null, "provider_home": "/tmp/fixture-profile",
+            "source_profile": "/tmp/fixture-profile", "handoff_pending": false,
+            "terminal": null, "operations": [],
+            "review_baseline": { "head": "fixture-head", "branch": "fixture",
+                "base_commit": "fixture-base", "fingerprint": "fixture-review",
+                "status": "", "diff": "", "untracked_files": 0,
+                "captured_at_ms": 1, "attribution": "fixture" }
+        }))
+        .unwrap();
+        assert!(!snapshot.saved_draft);
+        assert!(snapshot.can_launch_authored_draft());
+        let mut tasks = Tasks {
+            active: Some(View {
+                identity: Identity {
+                    task: id,
+                    incarnation,
+                    generation: 1,
+                },
+                token: "fixture".into(),
+                sequence: 1,
+                control: None,
+                reviewed: None,
+                context_preview: None,
+            }),
+            ..Tasks::default()
+        };
+        let Reply::Task { task } = tasks.project(snapshot.clone()).unwrap() else {
+            panic!("native task view");
+        };
+        assert_eq!(
+            task.draft_goal.as_deref(),
+            Some("Review this authored goal")
+        );
+        let mut consumed = snapshot;
+        consumed.task.runtime_kind = jterm_core::agent_task::TaskRuntimeKind::Native;
+        assert!(!consumed.can_launch_authored_draft());
+        let Reply::Task { task } = tasks.project(consumed).unwrap() else {
+            panic!("native task view");
+        };
+        assert!(task.draft_goal.is_none());
+    }
 
     #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
     #[test]

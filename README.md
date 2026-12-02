@@ -279,6 +279,21 @@ code to continue the conversation. **Connection and usage** shows available
 model roles, the cloud mode, the local budget and the cost limit before a paid
 connection test.
 
+With a project selected, open **Project plans** to author and save named tasks,
+roles and dependencies. **Review plan** shows dependency readiness and any
+available execution evidence. Select a ready node and a current Eva task
+suggestion, review the proposed work, then choose **Bind suggestion**. After
+the coordinator confirms the binding, choose **Approve task for this node**
+to receive the draft in **Needs your attention**. The task composer and queue
+provide the separate save and start controls. Retiring a settled plan requires
+a current review and explicit confirmation.
+
+To continue a plan from another connected pane in the same project, open
+**Transfer plan control** on both panes. Copy the receiving pane's address into
+the controlling pane, review the plan, and create a transfer code. Claim that
+code from the receiving pane. The plan retains the original execution and
+verification receipts.
+
 Eva requires `wp_presentation` on Wayland or extended `_NET_WM_FRAME_TIMINGS`
 from a compositing window manager such as JWM on X11. Aether waits for
 presentation feedback before requesting a shared body. Closing a window that
@@ -390,6 +405,12 @@ profile and session ID. Select a conversation and choose **Attach terminal**
 to resume it or take over its running terminal after the other view detaches.
 **Detach terminal** releases the input lease while the host keeps the provider
 running. Reopening Aether can attach to that same provider later.
+For a running terminal, **Attach terminal** uses the exact runtime observed
+in the catalog. Refresh the catalog if that instance has exited or changed.
+In an Aether SSH shell, run `jterm-sessiond --jterm-live-sessions` on the host,
+then `jterm-sessiond --jterm-reattach RUNTIME_EPOCH` to continue the listed live
+provider terminal there. Close the shell view or press **Ctrl+]** to release
+that lease.
 Use **Remove from Workspace** on an idle local CLI conversation to review and
 remove its catalog entry and indexed evidence. The original transcript belongs
 to the CLI provider.
@@ -418,8 +439,10 @@ checkout, and the Workspace host owns the provider runtime. Aether displays
 the provider's output and pending review evidence.
 The current native approval policy allows the controlling view to decline a
 request. Closing the view lets a later attachment recover the same pending
-request. **Finish native session** releases an idle provider, and **Inspect
-result** reads the worktree diff and validation status from the shared host.
+request. When a task you control reaches a review point, enter a follow-up,
+confirm sharing, and choose **Send follow-up** to continue the same running
+Agent. **Finish native session** releases an idle provider, and **Inspect result**
+reads the worktree diff and validation status from the shared host.
 Add a verification command when authoring a task to run that exact one-line
 command in the worktree with `/bin/sh`. The command is included in the task brief
 shared with Codex. **Run verification** starts a separate

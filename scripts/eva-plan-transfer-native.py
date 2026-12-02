@@ -1,0 +1,262 @@
+"""Optional actual GTK receiver for the Aether verified-plan execution witness."""
+
+import json
+import hashlib
+import re
+from pathlib import Path
+import sys
+
+
+def exercise(session, driver, project, plan, checked, args, output):
+    creation = args.core_source / "tests/terminal-family/eva-draft/creation"
+    sys.path.insert(0, str(creation))
+    from gtk_ui import GtkCreationUI, configure_session, start_accessibility
+    from importlib.machinery import SourceFileLoader
+
+    support = SourceFileLoader(
+        "plan_native_support", str(creation.parent / "native.py")
+    ).load_module()
+    wait = support.wait_for
+    assert getattr(session, "_gtk_creation_prepared", None) == "forge"
+    session.env["SHELL"] = "/bin/bash"
+    session.env["GTK_A11Y"] = "atspi"
+    start_accessibility(session)
+
+    def place(index, name, window):
+        session.command("xdotool", "windowsize", window, "1500", "1000")
+        session.command("xdotool", "windowmove", window, "0", "0")
+        session.focus(name)
+
+    session.launch_host(1, instance="plan-receiver", place_window=place)
+    ui = GtkCreationUI(session, "forge", instance="plan-receiver")
+    repo = session.root / "receiver-repository"
+    repo.mkdir(mode=0o700)
+    ui.run_failed_command(repo, profile=session.root / "profile")
+    ui.wait_failed_fact(session.root / "profile")
+
+    def eva_button():
+        matches = [
+            node
+            for node in ui._probe_state({"kind": "button"})["nodes"]
+            if re.fullmatch(r"Eva(?:\s+[0-9]+)?", node.get("name", ""))
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    ui._click(
+        wait("owned Eva toolbar button", eva_button), label="transfer_work_card_open"
+    )
+    ui._visible("Message Eva", kind="editable")
+    editor = getattr(
+        args,
+        "gtk_plan_editor",
+        args.core_source.parent / "forge/scripts/gtk-plan-editor.py",
+    ).resolve(strict=True)
+
+    def activate(name):
+        def found():
+            node = ui._probe({"name": name, "kind": "button"})
+            return node if node and node.get("sensitive") else None
+
+        ui._click(wait("enabled " + name, found), label="plan_transfer_" + name)
+
+    def field(name, value):
+        ui._visible(name, kind="editable")
+        result = session.command(
+            "/usr/bin/python3", str(editor), str(ui.pid), name, value, timeout=10
+        )
+        assert json.loads(result.stdout)["text"] == value
+
+    def read(name):
+        wait(
+            "native readable " + name,
+            lambda: any(
+                node.get("role") in ("text", "entry")
+                for node in ui._probe_state({"name": name})["nodes"]
+            ),
+        )
+        return json.loads(
+            session.command(
+                "/usr/bin/python3", str(editor), str(ui.pid), name, "--read", timeout=10
+            ).stdout
+        )["text"]
+
+    activate("Memory and appearance")
+    activate("Memory · inspect / propose / review")
+    field("Eva project scope ID", project)
+    activate("Assign named project to current pane context")
+    activate("Project plans")
+    activate("Transfer plan control")
+    address = read("Plan receiver address")
+    receiver = json.loads(address)
+    assert receiver["project_id"] == project
+    session.focus("original")
+    wait(
+        "actual narrow tiled source viewport",
+        lambda: driver.execute("return innerWidth < 900"),
+    )
+    source_viewport = driver.execute("return {width:innerWidth,height:innerHeight}")
+
+    def click(selector):
+        driver.execute(
+            "document.querySelector(arguments[0]).scrollIntoView({block:'center',inline:'nearest'})",
+            [selector],
+        )
+        try:
+            driver.click(selector)
+        except Exception:
+            state = driver.execute(
+                """return (() => { const e = document.querySelector(arguments[0]); return {html:e.outerHTML,rect:e.getBoundingClientRect().toJSON(),width:innerWidth,height:innerHeight,ancestors:Array.from((function*(n){while(n){yield n;n=n.parentElement}})(e)).map(n=>({tag:n.tagName,id:n.id,hidden:n.hidden,open:n.open,display:getComputedStyle(n).display,rect:n.getBoundingClientRect().toJSON()}))}; })()""",
+                [selector],
+            )
+            (output / "transfer-dom-failure.json").write_text(
+                json.dumps(state, indent=2)
+            )
+            raise
+
+    if not driver.execute("return document.querySelector('#eva-plans').open"):
+        click("#eva-plans > summary")
+    click("#eva-plans-refresh")
+    wait(
+        "source saved plan available",
+        lambda: driver.execute(
+            "return !document.querySelector('#eva-plans-review').disabled"
+        ),
+    )
+    click("#eva-plans-review")
+    wait(
+        "source plan review visible",
+        lambda: driver.execute(
+            "return !document.querySelector('#eva-plan-review').hidden"
+        ),
+    )
+    if not driver.execute("return document.querySelector('#eva-plan-transfer').open"):
+        click("#eva-plan-transfer > summary")
+    driver.type("#eva-plan-transfer-destination", address)
+    click("#eva-plan-transfer-export")
+    offer = wait(
+        "native plan transfer offer",
+        lambda: driver.execute(
+            "return document.querySelector('#eva-plan-transfer-offer').value || document.querySelector('#eva-plan-transfer-offer').textContent"
+        ),
+    )
+    session.focus("plan-receiver")
+    field("Plan transfer code", offer)
+    activate("Claim plan")
+    activate("Refresh plans")
+    from native_eva_graphical_api import wire_frames
+
+    def receiver_catalog():
+        frames = [
+            frame
+            for _, _, frame in wire_frames(
+                (output / "coordinator-ipc.strace")
+                .read_text(errors="replace")
+                .splitlines()
+            )
+        ]
+        return next(
+            (
+                f
+                for f in reversed(frames)
+                if f.get("type") == "plan_catalog"
+                and f.get("context") == receiver
+                and any(p.get("plan_id") == plan for p in f.get("plans", []))
+            ),
+            None,
+        )
+
+    wait("receiver catalog contains transferred exact plan", receiver_catalog)
+    # Select the one transferred graph through its actual GTK dropdown.
+    ui._click(
+        ui._visible("Choose a plan", kind="button"), label="receiver_plan_picker_open"
+    )
+    wait(
+        "receiver plan chooser opened",
+        lambda: any(
+            "Build the reviewed fixture" in n.get("name", "")
+            for n in ui._probe_state({})["nodes"]
+        ),
+    )
+    ui._keys("End", "Return")
+    activate("Review plan")
+    wait(
+        "transferred proof in GTK",
+        lambda: any(
+            checked["task_id"] in node.get("name", "")
+            for node in ui._probe_state({})["nodes"]
+        ),
+    )
+    session.command(
+        "import", "-window", "root", str(output / "forge-transferred-plan.png")
+    )
+    ledger = json.loads((session.root / "profile/operations.json").read_text())
+    records = ledger["records"] + list(ledger.get("retained", {}).values())
+    record = next(
+        r for r in records if r["op"]["operation_id"] == checked["operation_id"]
+    )
+    assert (
+        record["op"]["state"] == "succeeded"
+        and record["binding"]["created"] == checked["task_id"]
+    )
+    assert len((session.root / "native-provider-starts").read_text().splitlines()) == 1
+    from native_eva_graphical_api import wire_frames
+
+    frames = [
+        frame
+        for _, _, frame in wire_frames(
+            (output / "coordinator-ipc.strace").read_text(errors="replace").splitlines()
+        )
+    ]
+    proof = next(
+        f
+        for f in frames
+        if f.get("type") == "plan_proof_page"
+        and f.get("context") == receiver
+        and f.get("plan_id") == plan
+    )
+    built = next(n for n in proof["nodes"] if n["node_id"] == "build")
+    dependent = next(n for n in proof["nodes"] if n["node_id"] == "verify")
+    assert (
+        built["operation_id"] == checked["operation_id"]
+        and built["state"] == "completed"
+    )
+    assert (
+        checked["task_id"] in json.dumps(built["proof"])
+        and dependent["state"] == "ready"
+    )
+    exported = next(f for f in frames if f.get("type") == "plan_transfer_export")
+    claimed = next(f for f in frames if f.get("type") == "plan_transfer_claim")
+    transferred = next(f for f in frames if f.get("type") == "plan_control_transferred")
+    assert exported["plan_id"] == transferred["plan_id"] == plan
+    assert exported["receiver"] == claimed["context"] == receiver
+    assert claimed["code"] == offer and exported["evidence_digest"]
+    assert any(
+        f.get("type") == "plan_transfer_result"
+        and f.get("status") == "plan_transfer_claimed"
+        and f.get("plan_id") == plan
+        for f in frames
+    )
+    (output / "native-transfer-ipc.json").write_text(
+        json.dumps(
+            {"export": exported, "claim": claimed, "source_revocation": transferred},
+            indent=2,
+        )
+        + "\n"
+    )
+    result = {
+        "passed": True,
+        "plan_id": plan,
+        "source_viewport": source_viewport,
+        "receiver": receiver,
+        "source_operation": checked["operation_id"],
+        "task_id": checked["task_id"],
+        "provider_starts": 1,
+        "replayed": False,
+        "input": "actual native DOM and GTK accessibility controls",
+        "gtk_helper": {
+            "path": str(editor),
+            "sha256": hashlib.sha256(editor.read_bytes()).hexdigest(),
+        },
+    }
+    (output / "native-transfer.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result

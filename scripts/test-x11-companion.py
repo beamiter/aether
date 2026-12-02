@@ -278,6 +278,12 @@ def exercise_card_layout_keyboard(driver, fixtures, resize_window, keyboard):
     wait_for(lambda: card_mode() == "full" and driver.execute("return document.activeElement.id === 'eva-message'"),
              "the explicit keyboard action did not open and focus the full-width card")
     assert driver.execute("return document.querySelector('#terminal-content').inert")
+    wait_for(lambda: driver.execute("""
+        const card = document.querySelector('#eva-card');
+        const bounds = card.getBoundingClientRect();
+        const header = document.querySelector('#app-header').getBoundingClientRect();
+        return bounds.height > 0 && bounds.top >= Math.max(0, header.bottom) && bounds.bottom <= innerHeight;
+    """), "the full-width work card expanded beyond the viewport")
     driver.type("#eva-message", "Unsent narrow draft")
     if not driver.execute("return document.querySelector('#eva-details').open"):
         click_card_control(driver, "#eva-details > summary")
@@ -323,7 +329,8 @@ def exercise_card_layout_keyboard(driver, fixtures, resize_window, keyboard):
     wait_for(lambda: card_mode() == "full", "the card kept docking after the primary pane lost its 80-column capacity")
     return {"measured_dock": dock, "split_width_forces_full_card": True, "shift_enter_newline": True,
             "enter_sends": True, "ctrl_enter_preference": True, "escape_restores_terminal_focus": True,
-            "narrow_terminal_scroll_and_draft_preserved": True, "new_reply_preserves_history_read_position": True}
+            "narrow_terminal_scroll_and_draft_preserved": True, "narrow_card_stays_in_viewport": True,
+            "new_reply_preserves_history_read_position": True}
 
 
 def exercise_work_card_ime(driver, wait_for, keyboard):

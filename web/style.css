@@ -112,6 +112,9 @@ input:is([type="checkbox"],[type="radio"]) {width: auto; accent-color: var(--acc
 #native-create label:not(.native-consent){display:grid;gap:3px}
 #native-create input:not([type="checkbox"]){width:100%}
 #native-create button{justify-self:start}
+#native-follow-up:not([hidden]){display:grid;gap:10px;margin:12px 0;max-width:780px}
+#native-follow-up label:not(.native-consent){display:grid;gap:3px}
+#native-follow-up button{justify-self:start}
 .native-consent input{width:auto}
 #native-view pre{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
 #native-worktree{overflow-wrap:anywhere}
@@ -535,12 +538,17 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 #eva-card #eva-selection {padding:8px; border:1px solid var(--border); border-radius:6px;}
 #eva-memory-sources {min-width:0; border:1px solid var(--border); padding:8px; margin:8px 0; border-radius:6px;}
 #eva-memory-sources label {display:block; margin-block:4px;}
+#eva-plan-draft fieldset, #eva-plan-nodes article {min-width:0; border:1px solid var(--border); border-radius:6px; margin-block:6px; padding:8px;}
+#eva-plan-draft label {display:grid; gap:3px; margin-block:5px;}
+#eva-plan-transfer label {display:grid; gap:3px; margin-block:5px;}
+#eva-plans pre {max-height:15rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext;}
 #eva-card details {border-top:1px solid var(--border); padding-block:8px;}
 #eva-card summary {cursor:pointer; margin-bottom:4px;}
 #terminal-main.eva-open:not(.eva-docked) > #terminal-content,
 #terminal-panel:has(#terminal-main.eva-open:not(.eva-docked)) > #terminal-tools {visibility:hidden;}
 #terminal-main.eva-open:not(.eva-docked) > #eva-card {
-  position:fixed; z-index:1; inset:var(--eva-card-top, 52px) 12px 0;
+  position:fixed; z-index:1; top:var(--eva-card-top, 52px); left:12px; right:12px;
+  height:calc(100vh - var(--eva-card-top, 52px) - 16px);
   max-height:none; overscroll-behavior:contain;
 }
 

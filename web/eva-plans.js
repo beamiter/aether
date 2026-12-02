@@ -1,0 +1,344 @@
+const TASK_ROLES = ['architect', 'research', 'coding', 'testing', 'review', 'optimization'];
+const TASK_LIMIT = 32;
+const titleCase = value => value ? value[0].toUpperCase() + value.slice(1).replaceAll('_', ' ') : '';
+
+export function installEvaPlans(document, act) {
+  const byId = id => document.getElementById(id);
+  const root = byId('eva-plans');
+  const list = byId('eva-plans-list');
+  const refresh = byId('eva-plans-refresh');
+  const reviewButton = byId('eva-plans-review');
+  const reviewSection = byId('eva-plan-review');
+  const bindingSection = byId('eva-plan-task-binding');
+  const target = byId('eva-plan-node');
+  const suggestions = byId('eva-plan-proposal');
+  const preview = byId('eva-plan-proposal-preview');
+  const bind = byId('eva-plan-bind');
+  const boundPanel = byId('eva-plan-bound');
+  const approve = byId('eva-plan-approve');
+  const address = byId('eva-plan-transfer-address');
+  const destination = byId('eva-plan-transfer-destination');
+  const exportPlan = byId('eva-plan-transfer-export');
+  const offer = byId('eva-plan-transfer-offer');
+  const transferCode = byId('eva-plan-transfer-code');
+  const claimPlan = byId('eva-plan-transfer-claim');
+  const confirm = byId('eva-plan-retire-consent');
+  const retire = byId('eva-plan-retire');
+  const draft = byId('eva-plan-draft');
+  const add = byId('eva-plan-add');
+  const save = byId('eva-plan-save');
+  const form = byId('eva-plan-form');
+  let activeView = null;
+  let blocked = false;
+  let projectKey = null;
+  let revision = null;
+  let savedId = null;
+  let selectedId = '';
+  let rowsSignature = null;
+  let reviewSignature = null;
+  let bindingScope = null;
+  let bindingSignature = null;
+  let draftTasks = [];
+
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function selectedReview() {
+    const review = activeView?.plans?.review;
+    return review?.plan_id === list.value ? review : null;
+  }
+
+  function selectedProposal() {
+    return activeView?.plans?.proposals?.find(row => row.proposal_id === suggestions.value);
+  }
+
+  function selectedBinding() {
+    const binding = activeView?.plans?.binding;
+    return binding && binding.plan_id === selectedReview()?.plan_id ? binding : null;
+  }
+
+  function controls() {
+    const plans = activeView?.plans;
+    const pending = blocked || !plans || plans.pending;
+    const canRetire = Boolean(selectedReview()?.retirement_digest);
+    refresh.disabled = pending;
+    list.disabled = pending || !plans?.rows.length;
+    reviewButton.disabled = list.disabled || !list.value;
+    const binding = selectedBinding();
+    const canBind = !pending && !plans?.binding && !bindingSection.hidden;
+    target.disabled = suggestions.disabled = !canBind;
+    bind.disabled = !canBind || !target.value || !selectedProposal();
+    approve.disabled = pending || !binding;
+    const transfer = selectedReview()?.plan_id === plans?.transfer?.plan_id ? plans?.transfer : null;
+    byId('eva-plan-transfer-offer-row').hidden = !transfer;
+    if (offer.value !== (transfer?.code ?? '')) offer.value = transfer?.code ?? '';
+    destination.disabled = transferCode.disabled = pending;
+    exportPlan.disabled = pending || !selectedReview() || !destination.value.trim();
+    claimPlan.disabled = pending || !transferCode.value.trim();
+    confirm.disabled = pending || !canRetire || !!binding;
+    retire.hidden = byId('eva-plan-retire-consent-row').hidden = !canRetire;
+    retire.disabled = confirm.disabled || !confirm.checked;
+    add.disabled = pending || draftTasks.length >= TASK_LIMIT;
+    save.disabled = pending || !plans?.loaded || !draftTasks.length;
+    for (const task of draftTasks) {
+      task.fields.disabled = pending;
+      task.remove.disabled = pending || draftTasks.length === 1;
+    }
+  }
+
+  function request(action) {
+    if (!activeView?.plans || !Number.isSafeInteger(activeView.scope_revision)) return;
+    void act({operation: 'plans', scope_revision: activeView.scope_revision, action});
+  }
+
+  function field(name, tag, attributes) {
+    const control = element(tag);
+    Object.assign(control, attributes);
+    const label = element('label', name);
+    label.append(control);
+    return {control, label};
+  }
+
+  function addTask() {
+    const fields = element('fieldset');
+    const heading = element('legend');
+    const id = field('Task ID', 'input', {name: 'plan-task-id', required: true, maxLength: 128});
+    const role = field('Role', 'select', {name: 'plan-task-role'});
+    for (const value of TASK_ROLES) {
+      const option = element('option', titleCase(value));
+      option.value = value;
+      role.control.append(option);
+    }
+    role.control.value = 'coding';
+    const description = field('Task goal', 'textarea', {
+      name: 'plan-task-goal', required: true, rows: 2, maxLength: 4096,
+    });
+    const dependencies = field('Depends on task IDs (comma-separated)', 'input', {
+      name: 'plan-task-dependencies', maxLength: 4096,
+    });
+    const remove = element('button', 'Remove task');
+    remove.type = 'button';
+    const task = {fields, heading, id: id.control, role: role.control, description: description.control,
+      dependencies: dependencies.control, remove};
+    remove.addEventListener('click', () => {
+      if (remove.disabled) return;
+      draftTasks = draftTasks.filter(row => row !== task);
+      fields.remove();
+      numberTasks();
+      controls();
+    });
+    fields.append(heading, id.label, role.label, description.label, dependencies.label, remove);
+    draftTasks.push(task);
+    draft.append(fields);
+    numberTasks();
+    return task;
+  }
+
+  function numberTasks() {
+    draftTasks.forEach(({heading}, index) => { heading.textContent = `Task ${index + 1}`; });
+  }
+
+  function resetDraft() {
+    draft.replaceChildren();
+    draftTasks = [];
+    byId('eva-plan-author-status').textContent = '';
+    if (activeView?.plans) addTask();
+  }
+
+  function renderReview() {
+    const review = selectedReview();
+    const signature = JSON.stringify(review);
+    if (signature === reviewSignature) return;
+    reviewSignature = signature;
+    confirm.checked = false;
+    reviewSection.hidden = !review;
+    const children = [];
+    if (review) {
+      const tasks = new Map(review.graph.tasks.map(task => [task.id, task]));
+      for (const node of review.nodes) {
+        const task = tasks.get(node.node_id);
+        const item = element('article');
+        item.append(element('h4', `${node.node_id} · ${titleCase(node.state)}`));
+        if (task) {
+          item.append(element('p', task.description), element('p', titleCase(task.role)));
+          if (task.dependencies.length) {
+            item.append(element('p', `Depends on ${task.dependencies.join(', ')}`));
+          }
+        }
+        if (node.proof) {
+          const evidence = element('details');
+          evidence.append(element('summary', 'Execution evidence'),
+            element('pre', JSON.stringify(node.proof, null, 2)));
+          item.append(evidence);
+        }
+        if (node.operation_id) item.append(element('p', `Operation ${node.operation_id}`));
+        children.push(item);
+      }
+    }
+    byId('eva-plan-nodes').replaceChildren(...children);
+  }
+
+  function renderBinding() {
+    const review = selectedReview();
+    const binding = selectedBinding();
+    const nodes = review?.nodes.filter(node => node.state === 'ready') ?? [];
+    const proposals = activeView?.plans?.proposals ?? [];
+    bindingSection.hidden = !review || (!binding && (!nodes.length || !proposals.length));
+    const scope = JSON.stringify([activeView?.scope_revision, review?.plan_id]);
+    const signature = JSON.stringify([scope, nodes, proposals]);
+    if (signature !== bindingSignature) {
+      const [oldNode, oldSuggestion] = [target.value, suggestions.value];
+      const resetChoice = scope !== bindingScope;
+      bindingScope = scope;
+      bindingSignature = signature;
+      const options = (select, prompt, rows, value, label, previous) => {
+        const placeholder = element('option', prompt);
+        placeholder.value = '';
+        select.replaceChildren(placeholder, ...rows.map(row => {
+          const option = element('option', label(row));
+          option.value = value(row);
+          return option;
+        }));
+        select.value = !resetChoice && rows.some(row => value(row) === previous) ? previous : '';
+      };
+      options(target, 'Choose a node', nodes, node => node.node_id, node => node.node_id, oldNode);
+      options(suggestions, 'Choose a suggestion', proposals, row => row.proposal_id, row => row.title, oldSuggestion);
+    }
+    const proposal = selectedProposal();
+    preview.hidden = !proposal || !!binding;
+    if (preview.textContent !== (proposal?.text ?? '')) preview.textContent = proposal?.text ?? '';
+    boundPanel.hidden = !binding;
+    byId('eva-plan-bound-node').textContent = binding ? `Bound to ${binding.node_id}` : '';
+    byId('eva-plan-bound-text').textContent = binding?.text ?? '';
+  }
+
+  function update(view, busy) {
+    const previousStatus = activeView?.plans?.status;
+    activeView = view;
+    blocked = busy;
+    const plans = view?.plans;
+    const key = plans ? JSON.stringify([view.pane, plans.project_id]) : null;
+    root.hidden = !plans;
+    if (key !== projectKey) {
+      projectKey = key;
+      savedId = null;
+      selectedId = '';
+      resetDraft();
+    }
+    if (view?.scope_revision !== revision) {
+      revision = view?.scope_revision;
+      confirm.checked = false;
+      destination.value = '';
+      transferCode.value = '';
+    }
+    if (address.value !== (plans?.receiver_address ?? '')) address.value = plans?.receiver_address ?? '';
+    if (plans?.status !== previousStatus && plans?.status === 'Plan claimed. Review it in this pane.') {
+      transferCode.value = '';
+    }
+    const rows = plans?.rows ?? [];
+    const signature = JSON.stringify(rows);
+    const saved = plans?.saved_plan ?? null;
+    if (saved && saved !== savedId) {
+      selectedId = saved;
+      resetDraft();
+    }
+    if (signature !== rowsSignature || saved !== savedId) {
+      rowsSignature = signature;
+      savedId = saved;
+      list.replaceChildren(...rows.map(row => {
+        const option = element('option', `${row.label} · ${titleCase(row.state)}`);
+        option.value = row.plan_id;
+        return option;
+      }));
+      if (rows.some(row => row.plan_id === selectedId)) list.value = selectedId;
+    }
+    const status = plans?.status || (plans?.loaded && !rows.length ? 'No saved plans in this project.' : '');
+    if (byId('eva-plans-status').textContent !== status) byId('eva-plans-status').textContent = status;
+    renderReview();
+    renderBinding();
+    controls();
+  }
+
+  root.addEventListener('toggle', () => {
+    if (!root.open) {
+      confirm.checked = false;
+      controls();
+    } else if (!refresh.disabled && !activeView.plans.loaded) {
+      request({kind: 'catalog'});
+    }
+  });
+  refresh.addEventListener('click', () => {
+    if (!refresh.disabled) request({kind: 'catalog'});
+  });
+  list.addEventListener('change', () => {
+    selectedId = list.value;
+    confirm.checked = false;
+    renderReview();
+    renderBinding();
+    controls();
+  });
+  reviewButton.addEventListener('click', () => {
+    if (!reviewButton.disabled) request({kind: 'review', plan_id: list.value});
+  });
+  target.addEventListener('change', controls);
+  suggestions.addEventListener('change', () => {
+    renderBinding();
+    controls();
+  });
+  bind.addEventListener('click', () => {
+    const proposal = selectedProposal();
+    const review = selectedReview();
+    if (bind.disabled || !proposal || !review) return;
+    request({kind: 'bind', plan_id: review.plan_id, node_id: target.value,
+      proposal_id: proposal.proposal_id, proposal_digest: proposal.digest});
+  });
+  approve.addEventListener('click', () => {
+    const binding = selectedBinding();
+    if (approve.disabled || !binding) return;
+    request({kind: 'approve', selection_id: binding.selection_id});
+  });
+  destination.addEventListener('input', controls);
+  transferCode.addEventListener('input', controls);
+  exportPlan.addEventListener('click', () => {
+    const review = selectedReview();
+    if (!exportPlan.disabled && review) {
+      request({kind: 'export', plan_id: review.plan_id, receiver_address: destination.value});
+    }
+  });
+  claimPlan.addEventListener('click', () => {
+    if (!claimPlan.disabled) request({kind: 'claim', code: transferCode.value});
+  });
+  confirm.addEventListener('change', controls);
+  retire.addEventListener('click', () => {
+    const review = selectedReview();
+    if (retire.disabled || !review?.retirement_digest) return;
+    confirm.checked = false;
+    controls();
+    request({kind: 'retire', plan_id: review.plan_id, digest: review.retirement_digest});
+  });
+  add.addEventListener('click', () => {
+    if (add.disabled) return;
+    const task = addTask();
+    controls();
+    task.id.focus();
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const tasks = draftTasks.map(task => ({
+      id: task.id.value.trim(), role: task.role.value, description: task.description.value.trim(),
+      dependencies: task.dependencies.value.split(',').map(id => id.trim()).filter(Boolean),
+    }));
+    if (tasks.some(task => !task.id || !task.description) || new Set(tasks.map(task => task.id)).size !== tasks.length) {
+      byId('eva-plan-author-status').textContent = 'Give each task a unique ID and a goal.';
+      return;
+    }
+    byId('eva-plan-author-status').textContent = '';
+    request({kind: 'create', tasks});
+  });
+
+  return {update, close() { root.open = false; confirm.checked = false; controls(); }};
+}

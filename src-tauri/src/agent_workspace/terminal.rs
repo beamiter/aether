@@ -10,6 +10,11 @@ use tauri_terminal_frame_bridge::{semantic::Attachment, WireFrame};
 const ROWS: u16 = 24;
 const COLS: u16 = 80;
 
+pub(super) enum Source {
+    Recorded(AgentSession),
+    Running(uuid::Uuid),
+}
+
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
@@ -44,7 +49,7 @@ impl Views {
         &mut self,
         request: u32,
         conversation: ConversationId,
-        source: &AgentSession,
+        source: &Source,
     ) -> Result<Attached, String> {
         if let Some(view) = &self.active {
             if view.opening_request == request
@@ -59,8 +64,14 @@ impl Views {
             .generation
             .checked_add(1)
             .ok_or("Workspace view exhausted")?;
-        let (connection, snapshot, frame) =
-            WorkspaceViewportAttachment::attach(source, ROWS, COLS, generation)?;
+        let (connection, snapshot, frame) = match source {
+            Source::Recorded(session) => {
+                WorkspaceViewportAttachment::attach(session, ROWS, COLS, generation)
+            }
+            Source::Running(epoch) => {
+                WorkspaceViewportAttachment::reattach(&conversation, *epoch, ROWS, COLS, generation)
+            }
+        }?;
         if snapshot.id != conversation {
             return Err("Workspace host returned a different conversation".into());
         }

@@ -79,7 +79,8 @@ def exercise(driver, wait_for, root, profile, saved_record, fixture, restart_gui
     def text(selector):
         return driver.execute('return document.querySelector(arguments[0]).textContent;', [selector])
 
-    entry, = catalog()
+    initial_catalog = catalog()
+    entry, = [entry for entry in initial_catalog if entry['task_id'] == bound['created']]
     task = entry['id']
 
     def snapshot():
@@ -162,7 +163,7 @@ def exercise(driver, wait_for, root, profile, saved_record, fixture, restart_gui
     assert after['incarnation'] == before['incarnation'] and after['task']['eva_handoff'] == origin
     assert check['cwd'] == str(worktree) and check['shell'] == '/bin/sh' and check['command'] == recipe
     assert check['unchanged_after_run'] and (repository / 'tracked.txt').read_text() == 'original native fixture baseline\n'
-    assert len(catalog()) == 1 and len(starts.read_text().splitlines()) == 1
+    assert len(catalog()) == len(initial_catalog) and len(starts.read_text().splitlines()) == 1
     return {**restarted, 'native_task_draft_bound': True, 'explicit_launch_verified': True,
             'explicit_verification_and_acceptance': True, 'original_operation_verified': True,
             'task_started': True, 'operation_id': operation, 'task_id': bound['created'],

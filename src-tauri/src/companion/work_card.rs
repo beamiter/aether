@@ -6,6 +6,7 @@ use crate::{
 };
 use companion_host::{
     conversation_switch::ProjectConversationSwitch,
+    plan_work_card as plans,
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueStatus},
     AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
@@ -71,6 +72,10 @@ pub enum Action {
     },
     ReviewFailedCommand {},
     DiscardSelection {},
+    Plans {
+        scope_revision: u64,
+        action: plans::Action,
+    },
     EditAndResend {
         id: String,
         scope: EditScope,
@@ -231,6 +236,13 @@ struct Item {
 }
 
 #[derive(Serialize)]
+struct ProposalItem {
+    id: String,
+    text: String,
+    bound_to_plan: bool,
+}
+
+#[derive(Serialize)]
 struct SelectionView {
     text: String,
     bytes: usize,
@@ -302,7 +314,7 @@ pub struct View {
     can_choose_project: bool,
     watching_available: bool,
     goals: Vec<Item>,
-    proposals: Vec<Item>,
+    proposals: Vec<ProposalItem>,
     notice: Option<Item>,
     proposal_status: String,
     memory_entries: Vec<MemoryView>,
@@ -312,6 +324,7 @@ pub struct View {
     memory_more: bool,
     memory_paused: bool,
     memory_review: Option<String>,
+    plans: Option<plans::View>,
     handoff: Option<HandoffView>,
 }
 
@@ -355,6 +368,7 @@ pub(super) struct Card {
     memory_sources: Option<(Vec<Scope>, Instant)>,
     memory_sources_pending: Option<MemorySourceChange>,
     memory_paused: bool,
+    plans: plans::PlanWorkCard,
     handoff: Option<AgentHandoff>,
     handoff_opened: bool,
     handoff_saving: Option<String>,
@@ -388,6 +402,7 @@ impl Card {
             )
             .chain(self.conversation.deadline())
             .chain(self.project_conversation.return_deadline())
+            .chain(self.plans.deadline())
             .min()
     }
 
@@ -559,6 +574,7 @@ impl Card {
         self.memory_change = None;
         self.memory_status.clear();
         self.memory_sources = None;
+        self.plans = plans::PlanWorkCard::default();
     }
 
     fn request_memory_sources(
@@ -605,6 +621,7 @@ impl Card {
 
     fn drain(&mut self, host: &mut SharedHost) {
         let now = Instant::now();
+        self.plans.drain(host, self.context.as_ref(), now);
         if self
             .memory_sources
             .as_ref()
@@ -947,9 +964,11 @@ impl Card {
             proposals: host
                 .proposals
                 .proposals()
-                .map(|proposal| Item {
+                .map(|proposal| ProposalItem {
                     id: proposal.proposal_id.clone(),
                     text: companion_host::proposal::card_text(proposal),
+                    bound_to_plan: self.plans.manages_proposal(&proposal.proposal_id)
+                        || host.proposals.is_plan_bound(&proposal.proposal_id),
                 })
                 .collect(),
             notice: host.notices.latest().map(|notice| Item {
@@ -992,6 +1011,10 @@ impl Card {
                         ),
                     MemoryChange::Clear { .. } => "Clear all memories in this scope?".into(),
                 }),
+            plans: self
+                .context
+                .as_ref()
+                .and_then(|context| self.plans.view(host, context)),
             handoff: self
                 .handoff
                 .as_ref()
@@ -1135,6 +1158,12 @@ impl Card {
             | Action::ContinueOriginalConversation { .. }
             | Action::StartProjectConversation { .. }
             | Action::OriginalConversationUnavailable { .. } => unreachable!(),
+            Action::Plans { scope_revision, action } => {
+                if scope_revision != context.revision {
+                    return Err("The project context changed. Load its plans again.".into());
+                }
+                self.plans.begin(host, context, action)?;
+            }
             Action::Presence { mode } => host.send(Request::Presence {
                 mode: match mode {
                     PresenceMode::FollowMe => Presence::FollowMe,
@@ -1477,6 +1506,9 @@ impl Card {
             Action::StopWatching { id } => host.cancel_goal(&id),
             Action::ReviewProposal { id, approve } => {
                 if approve {
+                    if self.plans.manages_proposal(&id) || host.proposals.is_plan_bound(&id) {
+                        return Err("Approve this suggestion from its bound plan node.".into());
+                    }
                     host.approve_proposal(&id);
                 } else {
                     host.decline_proposal(&id);

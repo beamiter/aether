@@ -1,3 +1,4 @@
+import {EVA_ACTIONS} from './eva-actions-generated.js';
 import {imeCaretGeometry} from './ime-geometry.js';
 import {acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget} from './terminal-close-review.js';
 import {mixedPaneKeys,mixedTree,passiveMixedFrames} from './mixed-pane-layout.js';
@@ -3728,11 +3729,11 @@ const actions=[
     enabled:()=>!!localView()&&!document.querySelector('#command-blocks').hidden,
     unavailableReason:()=> 'Requires a visible local command-block view.',run:()=>blocks.openFromCommand(mode),
   })),
-  {label:'Ask Eva',enabled:eva.available,run:()=>eva.open()},
-  {label:'Explain selection with Eva',enabled:()=>eva.available()&&!!evaSelection(),
+  {id:'eva:ask',label:EVA_ACTIONS['eva:ask'].title,enabled:eva.available,run:()=>eva.open()},
+  {id:'eva:explain_selection',label:EVA_ACTIONS['eva:explain_selection'].title,enabled:()=>eva.available()&&!!evaSelection(),
     unavailableReason:()=> 'Select text in the active local terminal first.',run:()=>eva.open({explain:true})},
-  {label:'Show what needs your attention in Eva',enabled:eva.available,run:()=>eva.open({focusAttention:true})},
-  {label:'Pause Eva cloud requests',enabled:eva.available,run:()=>eva.pauseCloud()},
+  {id:'eva:needs_you',label:EVA_ACTIONS['eva:needs_you'].title,enabled:eva.available,run:()=>eva.open({focusAttention:true})},
+  {id:'eva:pause_cloud',label:EVA_ACTIONS['eva:pause_cloud'].title,enabled:eva.available,run:()=>eva.pauseCloud()},
   clickAction('Detach terminal view','#detach'),
   clickAction('Recover output snapshot','#recover'),
   clickAction('Terminal Chat','#terminal-chat-toggle'),

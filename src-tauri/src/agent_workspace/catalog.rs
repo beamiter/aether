@@ -40,6 +40,8 @@ struct Row {
 struct Availability {
     reopenable: bool,
     removable: bool,
+    #[serde(skip)]
+    live_epoch: Option<uuid::Uuid>,
 }
 
 impl Catalog {
@@ -90,18 +92,40 @@ impl Catalog {
         else {
             return Err("Unexpected Workspace catalog receipt".into());
         };
+        let live = if rows.iter().any(|row| {
+            row.kind == ConversationKind::Cli
+                && matches!(row.runtime, RuntimeState::Running | RuntimeState::Attached)
+        }) {
+            match self.request(WorkspaceCommand::ListLiveTerminals)? {
+                WorkspaceReply::LiveTerminals { sessions } => sessions
+                    .into_iter()
+                    .map(|session| {
+                        uuid::Uuid::parse_str(&session.epoch)
+                            .map(|epoch| (session.id, epoch))
+                            .map_err(|_| "Workspace host returned an invalid live terminal epoch")
+                    })
+                    .collect::<Result<HashMap<_, _>, _>>()?,
+                _ => return Err("Unexpected live Workspace terminal receipt".into()),
+            }
+        } else {
+            HashMap::new()
+        };
         let rows = rows
             .into_iter()
             .filter(|row| row.kind == ConversationKind::Cli)
             .map(|row| {
                 let local = self.sources.contains_key(&row.id);
+                let live_epoch = live.get(&row.id).copied();
                 let availability = Availability {
-                    reopenable: local && !row.archived,
+                    reopenable: !row.archived
+                        && (live_epoch.is_some() || (local && !row.runtime.is_live())),
                     removable: local
+                        && live_epoch.is_none()
                         && !row.runtime.is_live()
                         && row.runtime != RuntimeState::Conflict,
+                    live_epoch,
                 };
-                if local {
+                if local || live_epoch.is_some() {
                     self.shown.insert(row.id.clone(), availability);
                 }
                 Row {
@@ -126,12 +150,17 @@ impl Catalog {
         &self,
         generation: u32,
         id: &ConversationId,
-    ) -> Result<AgentSession, String> {
-        let (source, availability) = self.selected(generation, id)?;
+    ) -> Result<super::terminal::Source, String> {
+        let availability = self.selected(generation, id)?;
         if !availability.reopenable {
             return Err("This Workspace conversation is unavailable to resume".into());
         }
-        Ok(source.clone())
+        if let Some(epoch) = availability.live_epoch {
+            return Ok(super::terminal::Source::Running(epoch));
+        }
+        Ok(super::terminal::Source::Recorded(
+            self.recorded_source(id)?.clone(),
+        ))
     }
 
     pub(super) fn remove(
@@ -139,13 +168,14 @@ impl Catalog {
         generation: u32,
         id: ConversationId,
     ) -> Result<ConversationId, String> {
-        let (source, availability) = self.selected(generation, &id)?;
+        let availability = self.selected(generation, &id)?;
         if !availability.removable {
             return Err("This Workspace conversation is unavailable to remove".into());
         }
+        let source = self.recorded_source(&id)?.clone();
         let result = self.request(WorkspaceCommand::DeleteCliSession {
             id: id.clone(),
-            session: Box::new(source.clone()),
+            session: Box::new(source),
         });
         // Refresh after a lost receipt too. The host may already have committed it.
         self.shown.clear();
@@ -156,18 +186,19 @@ impl Catalog {
         }
     }
 
-    fn selected(
-        &self,
-        generation: u32,
-        id: &ConversationId,
-    ) -> Result<(&AgentSession, Availability), String> {
-        let Some(&availability) = self.shown.get(id).filter(|_| generation == self.generation)
-        else {
-            return Err("Workspace selection changed; refresh and select the conversation".into());
-        };
+    fn selected(&self, generation: u32, id: &ConversationId) -> Result<Availability, String> {
+        self.shown
+            .get(id)
+            .filter(|_| generation == self.generation)
+            .copied()
+            .ok_or_else(|| {
+                "Workspace selection changed; refresh and select the conversation".into()
+            })
+    }
+
+    fn recorded_source(&self, id: &ConversationId) -> Result<&AgentSession, String> {
         self.sources
             .get(id)
-            .map(|source| (source, availability))
             .ok_or_else(|| "Workspace conversation no longer resolves to a local CLI source".into())
     }
 
