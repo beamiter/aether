@@ -8,7 +8,7 @@ use companion_host::{
     conversation_switch::ProjectConversationSwitch,
     plan_work_card as plans,
     provider::{CloudMode, ConnectionPhase, ModelRole},
-    work_card::{self, ConversationTransferView, DialogueStatus},
+    work_card::{self, ConversationTransferView, DialogueState, DialogueStatus},
     AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
     MemoryManagementEntry, MemoryReview, MemoryScope, Presence, ProactivityAction, ProactivityView,
     Reply, Request, SelectionEvidence, SharedHost, TaskStatus,
@@ -219,7 +219,17 @@ struct Line {
     pending: bool,
     editable_failure: bool,
     #[serde(skip)]
+    phase: DialogueState,
+    #[serde(skip)]
     displayed: bool,
+}
+
+impl Line {
+    fn set_status(&mut self, status: DialogueStatus) {
+        self.status = status.text;
+        self.pending = status.pending();
+        self.phase = status.state;
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -389,6 +399,23 @@ struct MemorySourceChange {
 }
 
 impl Card {
+    pub(super) fn activity_status(&self) -> Option<&'static str> {
+        self.context.as_ref()?;
+        if let Some(status) = self.conversation.reset_status() {
+            return Some(status);
+        }
+        let line = self.lines.back()?;
+        match line.phase {
+            DialogueState::Preparing
+            | DialogueState::WaitingProvider
+            | DialogueState::UsingTool
+            | DialogueState::NeedsYou
+            | DialogueState::Unavailable
+            | DialogueState::Offline => Some(line.status),
+            DialogueState::ReplyAvailable if !line.displayed => Some(line.status),
+            _ => None,
+        }
+    }
     pub(super) fn work_card_deadline(&self) -> Option<Instant> {
         self.selection
             .as_ref()
@@ -689,8 +716,7 @@ impl Card {
                     line.editable_failure =
                         reply.is_none() && work_card::editable_dialogue_failure(&status);
                     let status = DialogueStatus::from_wire(&status);
-                    line.status = status.text;
-                    line.pending = status.pending();
+                    line.set_status(status);
                     if !line.pending {
                         line.reply_parts = reply.as_deref().map_or_else(Vec::new, |text| {
                             work_card::reply_parts(text)
@@ -1283,14 +1309,14 @@ impl Card {
                     status: DialogueStatus::PREPARING.text,
                     pending: true,
                     editable_failure: false,
+                    phase: DialogueStatus::PREPARING.state,
                     displayed: false,
                 });
                 host.send(request);
             }
             Action::Cancel {} => {
                 if let Some(line) = self.lines.back_mut().filter(|line| line.pending) {
-                    line.pending = false;
-                    line.status = DialogueStatus::from_wire("cancelled").text;
+                    line.set_status(DialogueStatus::from_wire("cancelled"));
                     host.send(Request::DialogueCancel {
                         turn_id: line.id.clone(),
                     });
@@ -1324,8 +1350,7 @@ impl Card {
                         | ConversationAction::RevokeSelection
                 ) {
                     if let Some(line) = self.lines.back_mut().filter(|line| line.pending) {
-                        line.pending = false;
-                        line.status = DialogueStatus::from_wire("cancelled").text;
+                        line.set_status(DialogueStatus::from_wire("cancelled"));
                         host.send(Request::DialogueCancel {
                             turn_id: line.id.clone(),
                         });
@@ -1926,6 +1951,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_activity_uses_current_scope_status_and_retires_displayed_replies() {
+        let mut card = Card::default();
+        card.lines.push_back(Line {
+            id: "current-turn".into(),
+            user: "private user text".into(),
+            reply: None,
+            reply_parts: Vec::new(),
+            status: DialogueStatus::PREPARING.text,
+            pending: true,
+            editable_failure: false,
+            phase: DialogueStatus::PREPARING.state,
+            displayed: false,
+        });
+        assert_eq!(card.activity_status(), None);
+        card.context = Some(ContextRef {
+            host_id: "aether".into(),
+            pane_id: "pane".into(),
+            task_id: None,
+            project_id: None,
+            revision: 1,
+        });
+        assert_eq!(card.activity_status(), Some("Preparing your message…"));
+        for wire in [
+            "waiting_provider",
+            "using_tool_search_memory",
+            "provider_Timeout",
+            "stale_context",
+            "provider_CredentialMissing",
+        ] {
+            let status = DialogueStatus::from_wire(wire);
+            card.lines.back_mut().unwrap().set_status(status);
+            assert_eq!(card.activity_status(), Some(status.text));
+            assert!(!card
+                .activity_status()
+                .unwrap()
+                .contains("private user text"));
+        }
+        card.lines
+            .back_mut()
+            .unwrap()
+            .set_status(DialogueStatus::from_wire("generated"));
+        assert_eq!(card.activity_status(), Some("Reply ready"));
+        card.lines.back_mut().unwrap().displayed = true;
+        assert_eq!(card.activity_status(), None);
+        card.lines
+            .back_mut()
+            .unwrap()
+            .set_status(DialogueStatus::from_wire("cancelled"));
+        assert_eq!(card.activity_status(), None);
+        card.context = None;
+        assert_eq!(card.activity_status(), None);
+    }
+
+    #[test]
     fn owner_location_action_can_only_request_the_current_native_diagnostic() {
         let command = serde_json::json!({"operation": "locate_previous_owner"});
         assert!(matches!(
@@ -1999,6 +2078,7 @@ mod tests {
             status: DialogueStatus::from_wire("provider_Timeout").text,
             pending: false,
             editable_failure: work_card::editable_dialogue_failure("provider_Timeout"),
+            phase: DialogueStatus::from_wire("provider_Timeout").state,
             displayed: false,
         });
         let scope = EditScope {

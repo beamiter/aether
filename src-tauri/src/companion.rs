@@ -67,6 +67,7 @@ struct Outcome {
 struct Feedback {
     session: Option<String>,
     last_completed: Option<u64>,
+    running: bool,
     latest: Option<Outcome>,
 }
 
@@ -76,6 +77,7 @@ impl Feedback {
             *self = Self::default();
             return;
         };
+        self.running = view.running;
         if self.session.as_ref() != Some(&view.session) {
             self.session = Some(view.session);
             self.last_completed = view.completed;
@@ -89,13 +91,37 @@ impl Feedback {
                 since: now,
             });
         }
-        if self
-            .latest
-            .as_ref()
-            .is_some_and(|outcome| now.duration_since(outcome.since) >= FEEDBACK_DURATION)
+        if self.running
+            || self
+                .latest
+                .as_ref()
+                .is_some_and(|outcome| now.duration_since(outcome.since) >= FEEDBACK_DURATION)
         {
             self.latest = None;
         }
+    }
+
+    fn status(&self) -> Option<&'static str> {
+        if self.running {
+            Some("Terminal command running")
+        } else {
+            self.latest.as_ref().map(|result| {
+                if result.success {
+                    "Command succeeded"
+                } else {
+                    "Command failed"
+                }
+            })
+        }
+    }
+}
+
+fn activity_status(cognition: Option<&str>, terminal: Option<&str>) -> String {
+    match (cognition, terminal) {
+        (Some(cognition), Some(terminal)) => format!("{cognition} · {terminal}"),
+        (Some(cognition), None) => cognition.into(),
+        (None, Some(terminal)) => terminal.into(),
+        (None, None) => "Eva ready".into(),
     }
 }
 
@@ -266,8 +292,8 @@ impl Companion {
         received || card_changed || connected
     }
 
-    fn status(&self, enabled: bool) -> &str {
-        if self.closing {
+    fn status(&self, enabled: bool) -> String {
+        let status = if self.closing {
             "Waiting for Eva to leave this window before closing."
         } else if !enabled {
             ""
@@ -279,17 +305,19 @@ impl Companion {
             "Eva follows the focused local shell."
         } else if let Some(client) = &self.client {
             if self.scene.is_some() && !client.gate.body_presentation_pending() {
-                match self.feedback.latest.as_ref() {
-                    Some(result) if result.success => "Command succeeded",
-                    Some(_) => "Command failed",
-                    None => "Eva ready",
-                }
+                let cognition = client
+                    .gate
+                    .admits_work_card()
+                    .then(|| self.card.activity_status())
+                    .flatten();
+                return activity_status(cognition, self.feedback.status());
             } else {
                 client.gate.status()
             }
         } else {
             "Connecting to Eva."
-        }
+        };
+        status.into()
     }
 
     fn draw(&mut self, area: &gtk::DrawingArea, cr: &cairo::Context) {
@@ -421,7 +449,7 @@ impl Driver {
         let message = state.status(enabled);
         let status_changed = status.text().as_str() != message;
         if status_changed {
-            status.set_text(message);
+            status.set_text(&message);
         }
         if cancel.is_visible() != state.closing {
             cancel.set_visible(state.closing);
@@ -695,5 +723,43 @@ mod tests {
         assert!(feedback.latest.is_some());
         feedback.observe(view("left", 3, Some(0)), now + FEEDBACK_DURATION);
         assert!(feedback.latest.is_none());
+    }
+
+    #[test]
+    fn running_shell_edges_replace_old_completion_and_detach_clears_activity() {
+        let now = Instant::now();
+        let mut feedback = Feedback::default();
+        feedback.observe(view("left", 1, Some(0)), now);
+        feedback.observe(view("left", 2, Some(0)), now);
+        assert_eq!(feedback.status(), Some("Command succeeded"));
+        let mut running = view("left", 2, Some(0)).unwrap();
+        running.running = true;
+        feedback.observe(Some(running), now);
+        assert_eq!(feedback.status(), Some("Terminal command running"));
+        assert!(feedback.latest.is_none());
+        feedback.observe(view("left", 3, None), now);
+        assert_eq!(feedback.status(), None);
+        feedback.observe(None, now);
+        assert_eq!(feedback.status(), None);
+    }
+
+    #[test]
+    fn footer_preserves_concurrent_cognition_and_terminal_facts() {
+        assert_eq!(activity_status(None, None), "Eva ready");
+        assert_eq!(
+            activity_status(Some("Waiting for a reply…"), None),
+            "Waiting for a reply…"
+        );
+        assert_eq!(
+            activity_status(None, Some("Terminal command running")),
+            "Terminal command running"
+        );
+        assert_eq!(
+            activity_status(
+                Some("Checking approved memories…"),
+                Some("Terminal command running")
+            ),
+            "Checking approved memories… · Terminal command running"
+        );
     }
 }
