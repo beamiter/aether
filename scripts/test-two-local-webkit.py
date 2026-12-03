@@ -5615,7 +5615,7 @@ if __name__ == "__main__":
     if args.vim9 and (not (args.vim_binary or shutil.which("vim"))
                       or any(not shutil.which(tool) for tool in ("rg", "xdotool"))):
         parser.error("--vim9 requires Vim 9, ripgrep and xdotool")
-    if args.backend == "wayland" and not (args.workspace_only or args.workflow_only or args.three_shells_only):
+    if args.backend == "wayland" and not (args.workspace_only or args.workflow_only or args.three_shells_only or args.native_task_only):
         parser.error("--backend wayland requires a standalone journey")
     signal.signal(signal.SIGTERM, interrupted)
     run(args.binary, args.jsh, args.workspace, args.api_chat, args.native_task or args.native_task_only, args.notebook,
