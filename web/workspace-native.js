@@ -2,6 +2,7 @@ import {installWorkspaceContext} from './workspace-context.js';
 import {installWorkspaceMissions} from './workspace-missions.js';
 import {installWorkspaceTools} from './workspace-tools.js';
 import {installWorkspaceQueue} from './workspace-queue.js';
+import {installNativeRepair} from './workspace-native-repair.js';
 
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const decimal=value=>typeof value==='string'&&/^[0-9]{1,20}$/.test(value);
@@ -84,6 +85,9 @@ export function installNativeTasks(document,invoke){
   let request=0,active=null,busy=false,cursor=null,catalogLoaded=false,polling=null;
   let evaDraft=null;
   const confirmedTask=()=>active?.confirmed?active.task:null;
+  const repair=installNativeRepair(document,{owner:confirmedTask,sameIdentity:same,call,work,status,
+    retireResult(){if(active){active.review=null;resultPanel.hidden=true;}},
+  });
   const missions=installWorkspaceMissions(document,{invoke,source:confirmedTask});
   const tools=installWorkspaceTools(document,{invoke,source:confirmedTask});
   const queue=installWorkspaceQueue(document,{
@@ -153,6 +157,7 @@ export function installNativeTasks(document,invoke){
     missions.controls();
     tools.controls();
     queue.controls(busy);
+    repair.controls(busy||unconfirmed);
   }
 
   function work(task,onError=error=>{status.textContent=String(error?.message??error);}){
@@ -184,6 +189,7 @@ export function installNativeTasks(document,invoke){
     select.replaceChildren(...reply.rows.map(row=>{
       const option=node('option',row.title);option.value=row.id;return option;
     }));
+    repair.catalog(reply.rows);
     status.textContent=reply.rows.length?'':cursor?'Use Next page to continue.':'No native tasks on this page.';
   }
 
@@ -193,6 +199,7 @@ export function installNativeTasks(document,invoke){
     view.task=task;
     if(sameView&&previous.sequence===task.sequence&&previous.controlled===task.controlled)return;
     if(!sameView||previous?.sequence!==task.sequence){
+      repair.invalidate();
       view.review=null;
       resultPanel.hidden=true;
       followUpConsent.checked=false;
@@ -278,6 +285,7 @@ export function installNativeTasks(document,invoke){
   }
 
   function unconfirm(view,error){
+    repair.invalidate();
     context.invalidatePreview();
     view.confirmed=false;
     view.review=null;
@@ -312,6 +320,7 @@ export function installNativeTasks(document,invoke){
   }
 
   async function inspectResult(){
+    repair.invalidate();
     const view=active;
     if(view?.task.can_inspect&&!view.confirmed)await refreshCurrent(view);
     if(!confirmedTask()?.can_inspect)throw new Error('Wait for confirmation of the current native task before inspecting.');
@@ -338,6 +347,7 @@ export function installNativeTasks(document,invoke){
       view.review={sequence:result.sequence,kind:result.can_accept?'accept_verified':'accept_manual'};
     }
     status.textContent='Worktree inspected.';
+    if(result.can_review_repair===true)repair.open();
   }
 
   async function release(){
@@ -349,6 +359,7 @@ export function installNativeTasks(document,invoke){
   }
 
   function clearView(view){
+    repair.invalidate();
     clearInterval(view.timer);active=null;panel.hidden=true;resultPanel.hidden=true;
     approvals.replaceChildren();text('native-output','');
     text('native-verification-command','');text('native-verification-output','');

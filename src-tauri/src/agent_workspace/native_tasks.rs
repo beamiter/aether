@@ -7,9 +7,9 @@ use jterm_core::{
     },
     agent_workspace::{
         native_worktrees_directory, task_id, ConversationId, NativeAction, NativeControlLease,
-        NativeDraft, NativeFollowUpText, NativeLaunch, NativeLaunchContext, NativeSnapshot,
-        NativeTaskMutation, WorkspaceAttention, WorkspaceClient, WorkspaceCommand as Command,
-        WorkspaceReply,
+        NativeDraft, NativeFollowUpText, NativeLaunch, NativeLaunchContext, NativeRepairEvidence,
+        NativeSnapshot, NativeTaskMutation, WorkspaceAttention, WorkspaceClient,
+        WorkspaceCommand as Command, WorkspaceReply,
     },
 };
 use std::path::PathBuf;
@@ -114,6 +114,14 @@ pub(crate) enum Action {
     Result {
         identity: Identity,
     },
+    ReviewRepair {
+        identity: Identity,
+        source: ConversationId,
+    },
+    ApplyRepair {
+        identity: Identity,
+        review_digest: String,
+    },
     Detach {
         identity: Identity,
     },
@@ -156,6 +164,12 @@ pub(crate) enum Reply {
     },
     Result {
         result: Box<ResultView>,
+    },
+    RepairReview {
+        review: serde_json::Value,
+    },
+    RepairApplied {
+        receipt: serde_json::Value,
     },
     Context {
         context: Box<context::ContextView>,
@@ -219,12 +233,18 @@ pub(crate) struct ResultView {
     validation: String,
     can_accept: bool,
     can_accept_review: bool,
+    can_review_repair: bool,
     detail: Option<String>,
 }
 
 enum Review {
     Verified(u64),
     Manual { sequence: u64, fingerprint: String },
+}
+
+struct ReviewedRepair {
+    evidence: NativeRepairEvidence,
+    digest: String,
 }
 
 struct View {
@@ -235,6 +255,7 @@ struct View {
     runtime_epoch: Option<Uuid>,
     control: Option<NativeControlLease>,
     reviewed: Option<Review>,
+    repair: Option<ReviewedRepair>,
     context_preview: Option<jterm_core::agent_workspace::WorkspaceHandoff>,
 }
 
@@ -445,6 +466,11 @@ impl Tasks {
                 decision,
             } => self.decide(identity, sequence, operation_id, decision),
             Action::Result { identity } => self.result(identity),
+            Action::ReviewRepair { identity, source } => self.review_repair(identity, source),
+            Action::ApplyRepair {
+                identity,
+                review_digest,
+            } => self.apply_repair(identity, review_digest),
             Action::Detach { identity } => self.detach(&identity),
             Action::Context { identity, choice } => {
                 self.selected_confirmed(&identity)?;
@@ -720,6 +746,7 @@ impl Tasks {
             runtime_epoch: snapshot.runtime_epoch,
             control,
             reviewed: None,
+            repair: None,
             context_preview: None,
         });
         self.generation = generation;
@@ -746,6 +773,7 @@ impl Tasks {
             if let Some(view) = &mut self.active {
                 view.confirmed = false;
                 view.reviewed = None;
+                view.repair = None;
                 view.context_preview = None;
             }
         }
@@ -956,8 +984,100 @@ impl Tasks {
                 validation: report.validation_status,
                 can_accept,
                 can_accept_review,
+                can_review_repair: report.can_review_repair,
                 detail: report.error,
             }),
+        })
+    }
+
+    fn review_repair(
+        &mut self,
+        identity: Identity,
+        source: ConversationId,
+    ) -> Result<Reply, String> {
+        let sequence = self.selected_confirmed(&identity)?.sequence;
+        self.active.as_mut().expect("selected task").repair = None;
+        let WorkspaceReply::NativeRepairReview { review } =
+            self.request(Command::InspectNativeRepair {
+                target: identity.task.clone(),
+                source: source.clone(),
+            })?
+        else {
+            return Err("The Workspace host did not return a repair review.".into());
+        };
+        let evidence = &review.evidence;
+        if evidence.target != identity.task
+            || evidence.source != source
+            || evidence.target_sequence != sequence
+            || evidence.target_incarnation != identity.incarnation
+        {
+            return Err("The selected repair or target task changed. Review again.".into());
+        }
+        let displayed = repair_sequences(&review, evidence)?;
+        self.active.as_mut().expect("selected task").repair = Some(ReviewedRepair {
+            evidence: review.evidence,
+            digest: review.digest,
+        });
+        Ok(Reply::RepairReview { review: displayed })
+    }
+
+    fn apply_repair(&mut self, identity: Identity, review_digest: String) -> Result<Reply, String> {
+        let view = self.selected_confirmed(&identity)?;
+        let control = view
+            .control
+            .clone()
+            .ok_or("This view does not own the repair target.")?;
+        if !view.repair.as_ref().is_some_and(|review| {
+            review.digest == review_digest
+                && review.evidence.target == identity.task
+                && review.evidence.target_incarnation == identity.incarnation
+                && review.evidence.target_sequence == view.sequence
+        }) {
+            return Err("Review the exact repair on the current task before applying it.".into());
+        }
+        let view = self.active.as_mut().expect("selected task");
+        let reviewed = view.repair.take().expect("matching repair review");
+        view.reviewed = None;
+        let operation = Uuid::new_v4().to_string();
+        let response = self.request(Command::ControlNative {
+            control,
+            operation: operation.clone(),
+            action: Box::new(NativeAction::ApplyReviewedRepair {
+                source: reviewed.evidence.source.clone(),
+                expected_sequence: reviewed.evidence.target_sequence,
+                review_digest: reviewed.digest.clone(),
+            }),
+        });
+        let response = match response {
+            Ok(reply) => reply,
+            Err(error) => match self.request(Command::InspectNativeRepairReceipt {
+                target: identity.task,
+                operation: operation.clone(),
+            }) {
+                Ok(reply @ WorkspaceReply::NativeRepairReceipt { receipt: Some(_) }) => reply,
+                _ => return Err(error),
+            },
+        };
+        let WorkspaceReply::NativeRepairReceipt {
+            receipt: Some(receipt),
+        } = response
+        else {
+            return Err("The Workspace host did not return the reviewed repair receipt.".into());
+        };
+        if receipt.operation != operation
+            || receipt.evidence != reviewed.evidence
+            || receipt.digest != reviewed.digest
+        {
+            return Err("The Workspace host returned a different repair receipt.".into());
+        }
+        self.active.as_mut().expect("selected task").confirmed = false;
+        if !receipt.applied {
+            return Err(format!(
+                "Repair outcome is unconfirmed. Inspect operation {operation} and the worktree."
+            ));
+        }
+        Ok(Reply::RepairApplied {
+            receipt: repair_sequences(&receipt, &receipt.evidence)?,
         })
     }
 
@@ -971,6 +1091,7 @@ impl Tasks {
         }
         if view.sequence != snapshot.sequence {
             view.reviewed = None;
+            view.repair = None;
             view.sequence = snapshot.sequence;
         }
         view.confirmed = true;
@@ -1079,6 +1200,26 @@ impl Tasks {
     fn request(&mut self, command: Command) -> Result<WorkspaceReply, String> {
         super::request_host(&mut self.client, command)
     }
+}
+
+fn repair_sequences(
+    value: impl serde::Serialize,
+    evidence: &NativeRepairEvidence,
+) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(value).map_err(|error| error.to_string())?;
+    let fields = value
+        .get_mut("evidence")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("The repair evidence could not be displayed.")?;
+    fields.insert(
+        "target_sequence".into(),
+        evidence.target_sequence.to_string().into(),
+    );
+    fields.insert(
+        "source_sequence".into(),
+        evidence.source_sequence.to_string().into(),
+    );
+    Ok(value)
 }
 
 fn can_stop(snapshot: &NativeSnapshot) -> bool {
@@ -1320,6 +1461,7 @@ mod tests {
                 runtime_epoch: None,
                 control: None,
                 reviewed: None,
+                repair: None,
                 context_preview: None,
             }),
             ..Tasks::default()
@@ -1438,6 +1580,7 @@ mod tests {
                 runtime_epoch: None,
                 control: None,
                 reviewed: None,
+                repair: None,
                 context_preview: None,
             }),
             ..Tasks::default()
@@ -1503,6 +1646,7 @@ mod tests {
             runtime_epoch: None,
             control: None,
             reviewed: None,
+            repair: None,
             context_preview: None,
         });
         let mut stale = id.clone();
@@ -1558,6 +1702,7 @@ mod tests {
                     generation: Uuid::new_v4().to_string(),
                 }),
                 reviewed: Some(Review::Verified(3)),
+                repair: None,
                 context_preview: None,
             }),
             ..Tasks::default()

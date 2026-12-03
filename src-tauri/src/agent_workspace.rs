@@ -143,8 +143,18 @@ fn request_host(
     command: WorkspaceCommand,
 ) -> Result<WorkspaceReply, String> {
     let client = client.get_or_insert_with(WorkspaceClient::new);
+    let timeout = if matches!(&command, WorkspaceCommand::InspectNativeRepair { .. })
+        || matches!(
+            &command,
+            WorkspaceCommand::ControlNative { action, .. }
+                if matches!(action.as_ref(), jterm_core::agent_workspace::NativeAction::ApplyReviewedRepair { .. })
+        ) {
+        65
+    } else {
+        18
+    };
     let request = client.send(command)?;
-    let deadline = Instant::now() + Duration::from_secs(18);
+    let deadline = Instant::now() + Duration::from_secs(timeout);
     while Instant::now() < deadline {
         for WorkspaceEvent::Reply { request_id, result } in client.poll() {
             if request_id == request {

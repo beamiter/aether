@@ -686,6 +686,20 @@
         <pre id="native-diff"></pre>
         <button id="native-accept-verified" type="button" hidden disabled>Accept verified work</button>
         <button id="native-accept-reviewed" type="button" hidden disabled>Accept reviewed work</button>
+        <section id="native-repair-transfer" aria-label="Reviewed repair transfer" hidden>
+          <h4>Transfer a reviewed repair</h4>
+          <label>Repair task candidate or exact task ID
+            <input id="native-repair-source" list="native-repair-candidates" maxlength="16384">
+            <datalist id="native-repair-candidates"></datalist>
+          </label>
+          <p>The Workspace host checks that the repair is accepted and eligible. Selecting a task does not apply changes.</p>
+          <button id="native-repair-review" type="button" disabled>Preview repair transfer</button>
+          <section id="native-repair-preview" aria-label="Exact repair transfer preview" hidden>
+            <pre id="native-repair-diff"></pre>
+            <label><input id="native-repair-consent" type="checkbox" disabled> Apply only these reviewed changes to the original task</label>
+            <button id="native-repair-apply" type="button" disabled>Apply reviewed repair</button>
+          </section>
+        </section>
       </section>
     </section>
   </details>
