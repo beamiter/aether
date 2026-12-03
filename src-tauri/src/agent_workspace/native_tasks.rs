@@ -231,6 +231,7 @@ struct View {
     identity: Identity,
     token: String,
     sequence: u64,
+    confirmed: bool,
     runtime_epoch: Option<Uuid>,
     control: Option<NativeControlLease>,
     reviewed: Option<Review>,
@@ -272,7 +273,7 @@ pub(super) struct Tasks {
 impl Tasks {
     #[cfg(target_os = "linux")]
     pub(super) fn check_material_selection(&self, identity: &Identity) -> Result<(), String> {
-        self.selected(identity).map(|_| ())
+        self.selected_confirmed(identity).map(|_| ())
     }
 
     #[cfg(target_os = "linux")]
@@ -328,7 +329,7 @@ impl Tasks {
         &mut self,
         identity: &Identity,
     ) -> Result<NativeSnapshot, String> {
-        self.selected(identity)?;
+        self.selected_confirmed(identity)?;
         let snapshot = self.inspect(&identity.task)?;
         if snapshot.incarnation != identity.incarnation {
             return Err("The selected native task run changed".into());
@@ -436,11 +437,7 @@ impl Tasks {
             Action::OpenEvaAttention { .. } => {
                 Err("Workspace must confirm the Eva attention item.".into())
             }
-            Action::Observe { identity } => {
-                self.selected(&identity)?;
-                let snapshot = self.inspect(&identity.task)?;
-                self.project(snapshot)
-            }
+            Action::Observe { identity } => self.observe(&identity),
             Action::Decide {
                 identity,
                 sequence,
@@ -450,7 +447,7 @@ impl Tasks {
             Action::Result { identity } => self.result(identity),
             Action::Detach { identity } => self.detach(&identity),
             Action::Context { identity, choice } => {
-                self.selected(&identity)?;
+                self.selected_confirmed(&identity)?;
                 if matches!(&choice, context::Choice::Use { .. }) && self.prepared.is_some() {
                     return Err(
                         "Resolve the previous task admission before opening a handoff".into(),
@@ -719,6 +716,7 @@ impl Tasks {
             identity,
             token,
             sequence: snapshot.sequence,
+            confirmed: true,
             runtime_epoch: snapshot.runtime_epoch,
             control,
             reviewed: None,
@@ -728,6 +726,40 @@ impl Tasks {
         self.project(snapshot)
     }
 
+    fn observe(&mut self, identity: &Identity) -> Result<Reply, String> {
+        self.selected(identity)?;
+        let result = self.inspect(&identity.task).and_then(|snapshot| {
+            if snapshot.incarnation == identity.incarnation {
+                self.project(snapshot)
+            } else {
+                // A new incarnation is fresh evidence for the same task, with
+                // a new view identity and no authority from the old host.
+                self.install(snapshot, None, Uuid::new_v4().to_string())
+            }
+        });
+        self.withdraw_after_error(&result);
+        result
+    }
+
+    fn withdraw_after_error<T>(&mut self, result: &Result<T, String>) {
+        if result.is_err() {
+            if let Some(view) = &mut self.active {
+                view.confirmed = false;
+                view.reviewed = None;
+                view.context_preview = None;
+            }
+        }
+    }
+
+    fn host_action(&mut self, command: Command) -> Result<NativeSnapshot, String> {
+        let result = self
+            .request(command)
+            .and_then(native)
+            .map(|(snapshot, _)| snapshot);
+        self.withdraw_after_error(&result);
+        result
+    }
+
     fn decide(
         &mut self,
         identity: Identity,
@@ -735,7 +767,7 @@ impl Tasks {
         operation_id: String,
         decision: Decision,
     ) -> Result<Reply, String> {
-        let view = self.selected(&identity)?;
+        let view = self.selected_confirmed(&identity)?;
         let sequence = number(&sequence)?;
         if sequence != view.sequence || Uuid::parse_str(&operation_id).is_err() {
             return Err("Native task evidence changed; review the current snapshot".into());
@@ -770,7 +802,9 @@ impl Tasks {
             _ => None,
         };
         let accepting = acceptance.is_some();
-        let current = self.inspect(&identity.task)?;
+        let current = self.inspect_selected(&identity);
+        self.withdraw_after_error(&current);
+        let current = current?;
         if current.incarnation != identity.incarnation {
             return Err("Native task incarnation changed".into());
         }
@@ -802,13 +836,13 @@ impl Tasks {
                     .ok_or(
                         "The native turn changed or is still busy. Review the current snapshot.",
                     )?;
-                let (snapshot, _) = native(self.request(Command::PromptRunningNative {
+                let snapshot = self.host_action(Command::PromptRunningNative {
                     control,
                     epoch,
                     sequence,
                     operation: operation_id,
                     text: NativeFollowUpText(text),
-                })?)?;
+                })?;
                 return self.project(snapshot);
             }
             Decision::Verify if current.sequence == sequence && can_verify(&current) => {
@@ -848,11 +882,11 @@ impl Tasks {
         if accepting {
             self.active.as_mut().expect("selected task").reviewed = None;
         }
-        let (snapshot, _) = native(self.request(Command::ControlNative {
+        let snapshot = self.host_action(Command::ControlNative {
             control,
             operation: operation_id,
             action: Box::new(action),
-        })?)?;
+        })?;
         if accepting && snapshot.task.status != TaskStatus::Completed {
             return Err("The Workspace host did not confirm task acceptance".into());
         }
@@ -860,12 +894,14 @@ impl Tasks {
     }
 
     fn result(&mut self, identity: Identity) -> Result<Reply, String> {
-        let view = self.selected(&identity)?;
+        let view = self.selected_confirmed(&identity)?;
         let sequence = view.sequence;
         let controlled = view.control.is_some();
         self.active.as_mut().expect("selected task").reviewed = None;
-        let current = self.inspect(&identity.task)?;
-        if current.incarnation != identity.incarnation || current.ownership_locked {
+        let current = self.inspect_selected(&identity);
+        self.withdraw_after_error(&current);
+        let current = current?;
+        if current.ownership_locked {
             return Err(
                 "Finish the native session and verification before inspecting its worktree".into(),
             );
@@ -937,6 +973,7 @@ impl Tasks {
             view.reviewed = None;
             view.sequence = snapshot.sequence;
         }
+        view.confirmed = true;
         view.runtime_epoch = snapshot.runtime_epoch;
         let launchable_draft = snapshot.can_launch_authored_draft();
         let controlled = view.control.is_some();
@@ -1021,6 +1058,14 @@ impl Tasks {
             .as_ref()
             .filter(|view| &view.identity == identity)
             .ok_or_else(|| "Stale native task view".into())
+    }
+
+    fn selected_confirmed(&self, identity: &Identity) -> Result<&View, String> {
+        let view = self.selected(identity)?;
+        if !view.confirmed {
+            return Err("Host runtime state is unconfirmed. Wait for a fresh observation.".into());
+        }
+        Ok(view)
     }
 
     fn inspect(&mut self, id: &ConversationId) -> Result<NativeSnapshot, String> {
@@ -1271,6 +1316,7 @@ mod tests {
                 },
                 token: "fixture".into(),
                 sequence: 1,
+                confirmed: true,
                 runtime_epoch: None,
                 control: None,
                 reviewed: None,
@@ -1388,6 +1434,7 @@ mod tests {
                 },
                 token: "fixture".into(),
                 sequence: 1,
+                confirmed: true,
                 runtime_epoch: None,
                 control: None,
                 reviewed: None,
@@ -1452,6 +1499,7 @@ mod tests {
             identity: id.clone(),
             token: "fixture".into(),
             sequence: 3,
+            confirmed: true,
             runtime_epoch: None,
             control: None,
             reviewed: None,
@@ -1502,6 +1550,7 @@ mod tests {
                 identity: identity.clone(),
                 token: "fixture".into(),
                 sequence: 4,
+                confirmed: true,
                 runtime_epoch: None,
                 control: Some(NativeControlLease {
                     id: identity.task.clone(),

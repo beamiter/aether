@@ -38,24 +38,108 @@ test('verification snapshots must include bounded output and owned recipe admiss
   assert.throws(()=>validateNativeTask({...task,verification:{...ready,output:'x'.repeat(65537)}}),/Invalid native task/);
 });
 
-function authoringHarness(){
+function authoringHarness(respond){
   const fields=new Map(),actions=[];
-  const element=()=>({value:'',checked:false,disabled:false,options:[],dataset:{},events:new Map(),
+  const element=(tag='')=>({tag,value:'',checked:false,disabled:false,options:[],dataset:{},events:new Map(),
     textContent:'',children:[],hidden:false,
     addEventListener(name,handler){this.events.set(name,handler);},
-    querySelectorAll(){return [];},replaceChildren(...children){this.children=children;},
+    querySelectorAll(tag){return this.children.flatMap(child=>[
+      ...(child.tag===tag?[child]:[]),...child.querySelectorAll(tag),
+    ]);},
+    append(...children){this.children.push(...children);},
+    replaceChildren(...children){this.children=children;},
     reportValidity(){return true;},setCustomValidity(){},scrollIntoView(){},focus(){},reset(){},
     fire(name){return this.events.get(name)?.({preventDefault(){}});}});
   const get=id=>{if(!fields.has(id))fields.set(id,element());return fields.get(id);};
-  const document={getElementById:get,createElement:element};
+  const document={getElementById:get,createElement:element,dispatchEvent(){}};
   get('native-verification-shell-choice').value='posix';
   installNativeTasks(document,async(command,args)=>{
     assert.equal(command,'workspace_native');
     actions.push(args.action);
+    if(respond)return {request:args.request,value:await respond(args.action)};
     throw new Error('Stop at the real authoring request boundary');
   });
   return {get,actions,async save(){get('native-save-draft').fire('click');await new Promise(setImmediate);}};
 }
+
+test('host loss withdraws queued approval and permits only fresh exact task evidence',async t=>{
+  let observe,rejectPoll,respond;
+  t.mock.method(globalThis,'setInterval',callback=>{observe=callback;});
+  const settle=()=>new Promise(setImmediate);
+  const h=authoringHarness(action=>{
+    if(action.operation==='open')return {kind:'task',task};
+    if(action.operation==='observe')return respond();
+    assert.fail(`Unexpected request ${action.operation}`);
+  });
+  h.get('native-select').value=task.identity.task;
+  h.get('native-open').fire('click');
+  await settle();
+  const panel=h.get('native-approvals'),draft=h.get('native-followup-input');
+  const button=panel.querySelectorAll('button')[0];
+  assert.equal(button.disabled,false);
+  draft.value='My unsent follow-up';
+  respond=()=>new Promise((_,reject)=>{rejectPoll=reject;});
+  observe();
+  button.fire('click');
+  rejectPoll(new Error('Workspace connection closed'));
+  await settle();
+  assert.deepEqual(h.actions.map(action=>action.operation),['open','observe']);
+  assert.ok(panel.hidden&&button.disabled&&draft.readOnly);
+  assert.equal(draft.value,'My unsent follow-up');
+  assert.equal(h.get('native-output').textContent,'Pending');
+  assert.match(h.get('native-connection').textContent,/runtime state is unconfirmed/);
+  assert.equal(h.get('native-connection').hidden,false);
+
+  const replacement={...task,
+    identity:{...task.identity,generation:5,incarnation:approval.id},sequence:'1',
+    status:'Interrupted',can_stop:false,can_inspect:false,approvals:[],
+  };
+  respond=()=>({kind:'task',task:replacement});
+  observe();
+  await settle();
+  assert.ok(panel.hidden,'An unexpected controllable incarnation cannot be installed');
+  respond=()=>({kind:'task',task});
+  observe();
+  await settle();
+  assert.ok(!panel.hidden&&!button.disabled,'A fresh same-incarnation receipt restores control');
+  assert.equal(h.get('native-connection').hidden,true);
+
+  respond=()=>({kind:'task',task:{...replacement,controlled:false,follow_up_ready:null}});
+  observe();
+  await settle();
+  assert.equal(h.get('native-lifecycle').textContent,'Interrupted');
+  assert.equal(panel.querySelectorAll('button').length,0);
+  assert.equal(draft.value,'My unsent follow-up');
+  assert.ok(draft.readOnly&&h.get('native-followup-send').disabled);
+});
+
+test('manual inspection refreshes authority without waiting for the next poll after rejection',async t=>{
+  t.mock.method(globalThis,'setInterval',()=>{});
+  const settle=()=>new Promise(setImmediate);
+  const ready={...task,status:'Ready for review',can_inspect:true,approvals:[]};
+  const h=authoringHarness(action=>{
+    if(action.operation==='open'||action.operation==='observe')return {kind:'task',task:ready};
+    if(action.operation==='result')return {kind:'result',result:{
+      identity:ready.identity,sequence:ready.sequence,status:'',diff:'Reviewed change',
+      truncated:false,validation:'Not run',can_accept:false,can_accept_review:true,detail:null,
+    }};
+    if(action.operation==='decide')throw new Error('Worktree changed after inspection. Inspect the current diff before accepting.');
+    assert.fail(`Unexpected request ${action.operation}`);
+  });
+  const click=async id=>{h.get(id).fire('click');await settle();};
+  h.get('native-select').value=ready.identity.task;
+  await click('native-open');
+  await click('native-inspect');
+  assert.equal(h.get('native-accept-reviewed').disabled,false);
+  await click('native-accept-reviewed');
+  assert.match(h.get('native-status').textContent,/^Worktree changed after inspection/);
+  assert.equal(h.get('native-connection').hidden,false);
+  assert.equal(h.get('native-accept-reviewed').disabled,true);
+  assert.equal(h.get('native-inspect').disabled,false);
+  await click('native-inspect');
+  assert.deepEqual(h.actions.map(action=>action.operation),['open','result','decide','observe','result']);
+  assert.ok(h.get('native-connection').hidden&&!h.get('native-accept-reviewed').disabled);
+});
 
 test('ordinary native authoring defaults to POSIX and sends an explicitly selected jsh choice',async()=>{
   const h=authoringHarness();

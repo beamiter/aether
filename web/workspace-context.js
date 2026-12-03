@@ -31,6 +31,11 @@ export function installWorkspaceContext(document,{owner,sameIdentity,call,work,c
   function clearPreview(){
     reviewed=null;packet.hidden=true;body.textContent='';
   }
+  function invalidatePreview(){
+    if(!reviewed)return;
+    clearPreview();
+    status.textContent='Preview the current saved context again.';
+  }
   function reset(){
     saved=null;clearPreview();root.open=false;
     status.textContent='';note.value='';materials.replaceChildren();
@@ -128,5 +133,5 @@ export function installWorkspaceContext(document,{owner,sameIdentity,call,work,c
   for(const input of [note,...Object.values(inputs)]){
     input.addEventListener('input',()=>{clearPreview();controls();});
   }
-  return {controls,reset};
+  return {controls,reset,invalidatePreview};
 }

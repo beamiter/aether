@@ -67,6 +67,7 @@ export function installNativeTasks(document,invoke){
   if(!invoke)return;
   const byId=id=>document.getElementById(id);
   const root=byId('workspace-native'),form=byId('native-create'),status=byId('native-status');
+  const connection=byId('native-connection');
   const panel=byId('native-view'),start=byId('native-start'),select=byId('native-select');
   const saveDraft=byId('native-save-draft'),draftGoal=byId('native-draft-goal');
   const discardEva=byId('native-discard-eva');
@@ -82,17 +83,18 @@ export function installNativeTasks(document,invoke){
   const acceptReviewed=byId('native-accept-reviewed');
   let request=0,active=null,busy=false,cursor=null,catalogLoaded=false,polling=null;
   let evaDraft=null;
-  const missions=installWorkspaceMissions(document,{invoke,source:()=>active?.task});
-  const tools=installWorkspaceTools(document,{invoke,source:()=>active?.task});
+  const confirmedTask=()=>active?.confirmed?active.task:null;
+  const missions=installWorkspaceMissions(document,{invoke,source:confirmedTask});
+  const tools=installWorkspaceTools(document,{invoke,source:confirmedTask});
   const queue=installWorkspaceQueue(document,{
-    invoke,source:()=>active?.task,
+    invoke,source:confirmedTask,
     launch(identity,revision){
-      if(busy||!same(active?.task.identity,identity))throw new Error('The selected saved task changed.');
+      if(busy||!same(confirmedTask()?.identity,identity))throw new Error('The selected saved task changed.');
       return work(()=>decide({kind:'launch_draft',queue_revision:revision,consent:true}),error=>{throw error;});
     },
   });
   const context=installWorkspaceContext(document,{
-    owner:()=>active?.task.identity,
+    owner:()=>confirmedTask()?.identity,
     sameIdentity:same,call,work,
     reviewWithEva(identity, revision) {
       if(!reviewEvaContext)throw new Error('Eva is not available for project material review.');
@@ -118,6 +120,9 @@ export function installNativeTasks(document,invoke){
   }
 
   function controls(){
+    const task=confirmedTask();
+    const unconfirmed=!!active&&!active.confirmed;
+    connection.hidden=!unconfirmed;
     refresh.disabled=busy||!!active;
     more.disabled=refresh.disabled||!cursor;
     select.disabled=refresh.disabled||!select.options.length;
@@ -128,21 +133,23 @@ export function installNativeTasks(document,invoke){
     discardEva.hidden=!evaDraft;
     discardEva.disabled=busy;
     for(const field of [repository,title,goal,recipe,verificationShell,consent])field.disabled=busy||!!active;
-    stop.disabled=busy||!active?.task.can_stop;
-    finish.disabled=busy||!active?.task.can_finish;
-    const canFollowUp=!busy&&active?.task.follow_up_ready===true;
-    followUpInput.disabled=!canFollowUp;
+    stop.disabled=busy||!task?.can_stop;
+    finish.disabled=busy||!task?.can_finish;
+    const canFollowUp=!busy&&task?.follow_up_ready===true;
+    followUpInput.disabled=!canFollowUp&&!followUpInput.value;
+    followUpInput.readOnly=!canFollowUp;
     followUpConsent.disabled=!canFollowUp||!followUpInput.value.trim();
     followUpSend.disabled=followUpConsent.disabled||!followUpConsent.checked;
     inspect.disabled=busy||!active?.task.can_inspect;
-    verify.disabled=busy||!active?.task.verification.can_start;
-    const canAccept=active?.task.controlled&&active.review?.sequence===active.task.sequence;
+    verify.disabled=busy||!task?.verification.can_start;
+    const canAccept=task?.controlled&&active.review?.sequence===task.sequence;
     accept.disabled=busy||!canAccept||active.review.kind!=='accept_verified';
     acceptReviewed.disabled=busy||!canAccept||active.review.kind!=='accept_manual';
+    approvals.hidden=unconfirmed;
     for(const button of approvals.querySelectorAll('button')){
-      button.disabled=busy||!active?.task.controlled;
+      button.disabled=busy||!task?.controlled;
     }
-    context.controls(busy);
+    context.controls(busy||unconfirmed);
     missions.controls();
     tools.controls();
     queue.controls(busy);
@@ -182,14 +189,16 @@ export function installNativeTasks(document,invoke){
 
   function render(view,task){
     const previous=view.task;
+    const sameView=same(previous?.identity,task.identity);
     view.task=task;
-    if(previous?.sequence===task.sequence&&previous.controlled===task.controlled)return;
-    if(previous?.sequence!==task.sequence){
+    if(sameView&&previous.sequence===task.sequence&&previous.controlled===task.controlled)return;
+    if(!sameView||previous?.sequence!==task.sequence){
       view.review=null;
       resultPanel.hidden=true;
       followUpConsent.checked=false;
     }
-    followUp.hidden=task.follow_up_ready===null;
+    if(previous&&!sameView)context.reset();
+    followUp.hidden=task.follow_up_ready===null&&!followUpInput.value;
     if(followUp.hidden)resetFollowUp();
     text('native-task-title',task.title);
     text('native-worktree',`${task.branch} · ${task.worktree}`);
@@ -205,7 +214,7 @@ export function installNativeTasks(document,invoke){
     text('native-verification-status',check.status);
     text('native-verification-output',check.output+(check.truncated?'\n[Earlier verification output was trimmed.]':''));
     stop.textContent=check.status==='Running'?'Stop verification':'Stop task';
-    const sameApprovals=JSON.stringify(previous?.approvals)===JSON.stringify(task.approvals);
+    const sameApprovals=sameView&&JSON.stringify(previous.approvals)===JSON.stringify(task.approvals);
     if(previous?.status!==task.status||previous?.verification.status!==task.verification.status||!sameApprovals){
       document.dispatchEvent(new Event('aether-workspace-attention-changed'));
     }
@@ -218,7 +227,9 @@ export function installNativeTasks(document,invoke){
         if(approval.reason)card.append(node('p',approval.reason));
         for(const file of approval.file_changes)card.append(node('pre',`${file.path}\n${file.diff}`));
         const decline=node('button','Decline request');decline.type='button';
-        decline.addEventListener('click',()=>work(()=>decide({kind:'decline',approval:approval.id})));
+        decline.addEventListener('click',()=>{
+          if(!decline.disabled)void work(()=>decide({kind:'decline',approval:approval.id}));
+        });
         card.append(decline);
         return card;
       }));
@@ -232,7 +243,7 @@ export function installNativeTasks(document,invoke){
     if(reply?.kind!=='task')throw new Error('Missing native task admission receipt.');
     const task=validateNativeTask(reply.task);
     if(action.task&&task.identity.task!==action.task)throw new Error('Native task selection changed.');
-    const view={task:null,timer:null,review:null};
+    const view={task:null,timer:null,review:null,confirmed:true};
     active=view;panel.hidden=false;resultPanel.hidden=true;
     view.timer=setInterval(()=>void observe(view),250);
     render(view,task);
@@ -244,25 +255,54 @@ export function installNativeTasks(document,invoke){
 
   function observe(view){
     if(busy||polling||active!==view)return;
-    polling=call({operation:'observe',identity:view.task.identity}).then(reply=>{
-      if(active!==view)return;
-      if(reply?.kind!=='task')throw new Error('Missing native task progress receipt.');
-      render(view,validateNativeTask(reply.task,view.task));
-      controls();
-    }).catch(error=>{
-      if(active===view&&!busy)status.textContent=String(error?.message??error);
+    polling=refreshCurrent(view).catch(error=>{
+      if(active===view)unconfirm(view,error);
     }).finally(()=>{polling=null;});
   }
 
-  async function decide(decision){
-    const view=active,task=view.task;
-    if(['verify','accept_verified','accept_manual'].includes(decision.kind))view.review=null;
-    const reply=await call({
-      operation:'decide',identity:task.identity,sequence:task.sequence,operation_id:operationId(),decision,
-    });
+  async function refreshCurrent(view){
+    const reply=await call({operation:'observe',identity:view.task.identity});
     if(active!==view)return;
-    if(reply?.kind!=='task')throw new Error('Missing native task operation receipt.');
-    render(view,validateNativeTask(reply.task,task));
+    if(reply?.kind!=='task')throw new Error('Missing native task progress receipt.');
+    const previous=view.task;
+    const replaced=!same(reply.task?.identity,previous.identity);
+    const task=validateNativeTask(reply.task,replaced?null:previous);
+    if(replaced&&(task.identity.task!==previous.identity.task||task.identity.incarnation===previous.identity.incarnation||
+                 task.identity.generation!==previous.identity.generation+1||task.controlled)){
+      throw new Error('Stale or foreign native task snapshot.');
+    }
+    view.confirmed=true;
+    render(view,task);
+    if(replaced)status.textContent='Viewing the task recovered by the Workspace host.';
+    controls();
+  }
+
+  function unconfirm(view,error){
+    context.invalidatePreview();
+    view.confirmed=false;
+    view.review=null;
+    resultPanel.hidden=true;
+    followUpConsent.checked=false;
+    const message=`Host runtime state is unconfirmed. ${String(error?.message??error)}`;
+    if(connection.textContent!==message)connection.textContent=message;
+    controls();
+  }
+
+  async function decide(decision){
+    const view=active,task=confirmedTask();
+    if(!task?.controlled)throw new Error('Wait for confirmation of the current native task before acting.');
+    if(['verify','accept_verified','accept_manual'].includes(decision.kind))view.review=null;
+    try{
+      const reply=await call({
+        operation:'decide',identity:task.identity,sequence:task.sequence,operation_id:operationId(),decision,
+      });
+      if(active!==view)return;
+      if(reply?.kind!=='task')throw new Error('Missing native task operation receipt.');
+      render(view,validateNativeTask(reply.task,task));
+    }catch(error){
+      if(active===view)unconfirm(view,error);
+      throw error;
+    }
     status.textContent=decision.kind==='accept_verified'?'Verified work accepted by the Workspace host.':
       decision.kind==='accept_manual'?'Reviewed work accepted by the Workspace host.':
       decision.kind==='launch_draft'?'Queued task launch recorded by the Workspace host.':
@@ -273,6 +313,8 @@ export function installNativeTasks(document,invoke){
 
   async function inspectResult(){
     const view=active;
+    if(view?.task.can_inspect&&!view.confirmed)await refreshCurrent(view);
+    if(!confirmedTask()?.can_inspect)throw new Error('Wait for confirmation of the current native task before inspecting.');
     view.review=null;
     const reply=await call({operation:'result',identity:view.task.identity});
     if(active!==view)return;
@@ -370,7 +412,7 @@ export function installNativeTasks(document,invoke){
     const view=active,sequence=view.task.sequence,message=followUpInput.value;
     followUpConsent.checked=false;
     void work(async()=>{
-      if(active!==view||view.task.sequence!==sequence||view.task.follow_up_ready!==true){
+      if(active!==view||!confirmedTask()||view.task.sequence!==sequence||view.task.follow_up_ready!==true){
         throw new Error('The native turn changed. Review the current task before sending.');
       }
       await decide({kind:'follow_up',text:message,consent:true});

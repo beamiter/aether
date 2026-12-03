@@ -21,6 +21,10 @@ test('Review with Eva sends the displayed saved identity and revision and reject
     work: async fn => fn(),
     call: async action => {
       native.push(action);
+      if (action.choice.kind === 'preview') return {kind: 'context_preview', preview: {
+        identity, revision: '7', title: 'Review saved work', repository: '/tmp/fixture',
+        body: 'Saved context for the worktree',
+      }};
       return {kind: 'context', context: {
         identity, revision: '7', fields: {goal: 'Review saved work', completed: '', remaining: '', constraints: ''},
         materials: [{id: 'note', kind: 'Note', label: 'Saved note', text: 'saved text'}],
@@ -38,8 +42,18 @@ test('Review with Eva sends the displayed saved identity and revision and reject
   await get('native-context-eva').fire('click');
   assert.deepEqual(reviewed, [{owner: identity, revision: '7'}]);
   assert.deepEqual(native, [{operation: 'context', identity, choice: {kind: 'read'}}]);
+  await get('native-context-preview').fire('click');
+  context.controls();
+  assert.equal(get('native-context-use').disabled, false);
+  context.invalidatePreview();
+  context.controls();
+  assert.equal(get('native-context-use').disabled, true);
+  assert.equal(get('native-context-preview').disabled, false);
+  assert.equal(get('native-context-goal').value, 'Review saved work');
   get('native-context-note').value = 'Unsaved material';
   get('native-context-note').fire('input');
+  context.invalidatePreview();
+  assert.equal(get('native-context-note').value, 'Unsaved material');
   assert.equal(get('native-context-eva').disabled, true);
   await get('native-context-eva').fire('click');
   assert.equal(reviewed.length, 1);
