@@ -4645,8 +4645,8 @@ def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identiti
     def state():
         return driver.execute(READ)
 
-    def fitted(previous=None):
-        sizes = driver.execute("""
+    def fit_snapshot():
+        return driver.execute("""
             const pane = document.querySelector('#active-pane .viewport');
             const style = getComputedStyle(pane), box = pane.getBoundingClientRect();
             const px = prop => parseFloat(style[prop]) || 0;
@@ -4658,16 +4658,41 @@ def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identiti
             if (!document.querySelector('#fit-size').checked || usableWidth <= 0 || usableHeight <= 0) return null;
             return {
                 requested: [Number(document.querySelector('#rows').value), Number(document.querySelector('#cols').value)],
+                painted: document.querySelector('#cursor-status').textContent,
                 measured: [Math.max(1, Math.min(128, Math.floor(usableHeight / 24))),
                            Math.max(1, Math.min(256, Math.floor(usableWidth / 12)))],
             };
         """)
-        match = re.match(r"(\d+) × (\d+) cells", state()["cursor"])
-        if sizes and match and sizes["requested"] == sizes["measured"]:
-            measured = tuple(sizes["measured"])
+
+    def fitted_size(snapshot, previous=None):
+        match = re.match(r"(\d+) × (\d+) cells", snapshot["painted"]) if snapshot else None
+        if snapshot and match and snapshot["requested"] == snapshot["measured"]:
+            measured = tuple(snapshot["measured"])
             if (int(match[2]), int(match[1])) == measured and measured != previous:
                 return measured
         return None
+
+    def fitted(previous=None):
+        return fitted_size(fit_snapshot(), previous)
+
+    def observed_pty_fit(identity, previous, expected, label):
+        observations = []
+        for _ in range(3):
+            before = fit_snapshot()
+            actual = pty_size(identity)
+            after = fit_snapshot()
+            observation = {"pane": label, "expected": expected, "actual_pty": actual,
+                           "before": before, "after": after}
+            observations.append(observation)
+            if fitted_size(before, previous) == fitted_size(after, previous) == expected:
+                assert actual == expected, observation
+                print(json.dumps({"three_pane_fit_observations": observations}), flush=True)
+                return expected
+            # The PID witness may move the viewport. Observe the new fit before
+            # comparing the same owned PTY again; stable mismatches fail above.
+            expected = wait_for(lambda: fitted(previous),
+                                f"{label} did not settle after the PID witness")
+        raise AssertionError("the fitted viewport kept changing during the PTY witness", observations)
 
     # Retain a non-default real viewport on the old process and another on
     # the new process. Do not simulate ResizeObserver or change canvas CSS.
@@ -4695,7 +4720,7 @@ def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identiti
     assert state()["current_tab"] == tabs[2] and state()["writable"]
     settled = wait_for(lambda: fitted(before_size), "new active pane did not adapt to its viewport")
     active_id = write_from_current_tab(driver, owned / "three-fit-active.pid")
-    assert pty_size(active_id) == settled == fitted(before_size)
+    settled = observed_pty_fit(active_id, before_size, settled, "restored active pane")
     wait_for(lambda: state()["draft"] == "", "fitted active shell write still pending")
 
     # The passive frames report their native geometry before either shell
@@ -4710,7 +4735,7 @@ def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identiti
              "fitted preview could not activate its first peer")
     first_size = wait_for(lambda: fitted(passive_sizes[0]), "new active peer did not fit its own viewport")
     first_id = write_from_current_tab(driver, owned / "three-fit-first.pid")
-    assert pty_size(first_id) == first_size == fitted(passive_sizes[0])
+    first_size = observed_pty_fit(first_id, passive_sizes[0], first_size, "focused first peer")
     assert pty_size(active_id) == settled, "fitting first peer resized the previously active PTY"
     wait_for(lambda: state()["draft"] == "", "fitted peer write still pending")
     # Pause Fit before inspecting B and parked D so their activation does not
