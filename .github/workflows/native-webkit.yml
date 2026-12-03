@@ -614,6 +614,7 @@ jobs:
         with:
           node-version: '24'
       - name: Rehearse Debian install, upgrade and Workspace backup rollback
+        id: deb-lifecycle
         if: ${{ !cancelled() && steps.previous.outcome == 'success' }}
         timeout-minutes: 5
         run: |
@@ -627,4 +628,53 @@ jobs:
             "$CARGO_TARGET_DIR/debug/aether-terminal-host" "$stage/packages" 0.0.1-qa)
           candidate=$(scripts/package-linux-deb.sh "$stage/candidate/desktop" "$stage/candidate/host" \
             "$stage/packages" 0.0.2-qa)
-          python3 -B scripts/test-linux-deb.py "$previous" "$candidate"
+          artifacts="$stage/verified-qa-candidate"
+          mkdir "$artifacts"
+          python3 -B scripts/test-linux-deb.py "$previous" "$candidate" > "$artifacts/lifecycle.json"
+          cat "$artifacts/lifecycle.json"
+          python3 -B - "$candidate" "$artifacts" <<'PY_RECEIPT'
+          import hashlib, json, os, shutil, subprocess, sys
+          from pathlib import Path
+
+          candidate, output = map(Path, sys.argv[1:])
+          gate = json.loads((output / 'lifecycle.json').read_text())
+          assert gate['case'] == 'INSTALL.LINUX.DEB.001'
+          assert all(gate[key] is True for key in ('clean_install', 'upgraded', 'rolled_back', 'terminfo_restored'))
+          package = subprocess.check_output(['dpkg-deb', '--field', candidate, 'Package'], text=True).strip()
+          version = subprocess.check_output(['dpkg-deb', '--field', candidate, 'Version'], text=True).strip()
+          architecture = subprocess.check_output(['dpkg-deb', '--field', candidate, 'Architecture'], text=True).strip()
+          assert package == 'aether-terminal' and version == gate['candidate_version']
+          digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+          assert digest == gate['candidate_package_sha256']
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+          source = git('rev-parse', 'HEAD')
+          assert source == os.environ['GITHUB_SHA']
+          shutil.copyfile(candidate, output / candidate.name)
+          (output / 'SHA256SUMS').write_text(f'{digest}  {candidate.name}\n')
+          receipt = {
+              'schema': 'aether-linux-deb-qa/v1',
+              'repository': os.environ['GITHUB_REPOSITORY'],
+              'source_commit': source,
+              'previous_source_commit': git('-C', 'rollback-base', 'rev-parse', 'HEAD'),
+              'run_id': os.environ['GITHUB_RUN_ID'],
+              'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'run_url': f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              'build_profile': 'debug', 'package_version': gate['candidate_version'],
+              'production_release': False,
+              'package': candidate.name, 'package_name': package, 'architecture': architecture,
+              'package_sha256': digest,
+              'lifecycle_command': 'python3 -B scripts/test-linux-deb.py PREVIOUS CANDIDATE',
+              'lifecycle_exit_code': 0, 'lifecycle_receipt': 'lifecycle.json',
+              'scope': 'QA candidate from the successful private-root install, upgrade, terminfo and Workspace backup rollback rehearsal.',
+          }
+          (output / 'provenance.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
+          PY_RECEIPT
+      - name: Preserve verified Debian QA candidate
+        if: ${{ success() && steps.deb-lifecycle.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v7.0.1
+        with:
+          name: aether-linux-deb-qa-${{ github.sha }}
+          path: ${{ runner.temp }}/aether-rollback/verified-qa-candidate/
+          if-no-files-found: error
+          retention-days: 14
