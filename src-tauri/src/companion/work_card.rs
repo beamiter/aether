@@ -12,7 +12,7 @@ use companion_host::{
     plan_work_card as plans,
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueState, DialogueStatus},
-    AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
+    workspace_review, AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
     MemoryManagementEntry, MemoryReview, MemoryScope, Presence, ProactivityAction, ProactivityView,
     Reply, Request, SelectionEvidence, SharedHost, TaskStatus,
 };
@@ -27,8 +27,6 @@ use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
 
 #[path = "work_card_conversation.rs"]
 mod conversation;
-#[path = "work_card_workspace.rs"]
-mod workspace_review;
 
 const MAX_LINES: usize = 8;
 const MAX_SELECTION_BYTES: usize = 4096;
@@ -234,6 +232,12 @@ struct SelectionReview {
     received: Option<SelectionEvidence>,
 }
 
+struct WorkspaceReview {
+    identity: EvaMaterialIdentity,
+    mission_revision: u64,
+    review: workspace_review::Review,
+}
+
 #[derive(Clone, Serialize)]
 struct Line {
     id: String,
@@ -389,7 +393,7 @@ pub(super) struct Card {
     projects: BTreeMap<String, PaneProject>,
     lines: VecDeque<Line>,
     selection: Option<SelectionReview>,
-    workspace_review: Option<workspace_review::Review>,
+    workspace_review: Option<WorkspaceReview>,
     workspace_status: Option<String>,
     workspace_turn: Option<String>,
     conversation: conversation::Conversation,
@@ -455,7 +459,7 @@ impl Card {
             .chain(
                 self.workspace_review
                     .as_ref()
-                    .map(|review| review.deadline()),
+                    .map(|pending| pending.review.deadline()),
             )
             .chain(self.memory_sources.as_ref().map(|(_, expires)| *expires))
             .chain(
@@ -619,7 +623,7 @@ impl Card {
             .take()
             .filter(|_| host.gate.admits_work_card() && host.gate.workspace_context_supported())
         {
-            host.send(review.cancel());
+            host.send(review.review.cancel());
         }
         self.workspace_status = None;
     }
@@ -743,7 +747,7 @@ impl Card {
         if self
             .workspace_review
             .as_ref()
-            .is_some_and(|review| now >= review.deadline())
+            .is_some_and(|pending| now >= pending.review.deadline())
         {
             self.discard_workspace_review(host);
             self.workspace_status =
@@ -762,7 +766,7 @@ impl Card {
                 }
                 reply => {
                     if let Some(review) = self.workspace_review.as_mut() {
-                        match review.advance(reply) {
+                        match review.review.advance(reply) {
                             Ok(Some(request)) => host.send(request),
                             Ok(None) => {}
                             Err(reason) => {
@@ -985,7 +989,10 @@ impl Card {
                     .context
                     .as_ref()
                     .is_some_and(|context| context.project_id.is_some()),
-            workspace_review: self.workspace_review.as_ref().map(|review| review.view()),
+            workspace_review: self
+                .workspace_review
+                .as_ref()
+                .map(|pending| pending.review.view()),
             workspace_status: self.workspace_status.clone(),
             conversation_controls: host.gate.conversation_supported(),
             conversation_reset_available: host.gate.conversation_supported()
@@ -1291,12 +1298,20 @@ impl Card {
                 if self.lines.back().is_some_and(|line| line.pending) {
                     return Err("Wait for the reply or stop it before reviewing materials.".into());
                 }
-                let source = verified_materials.ok_or("Workspace did not verify the materials.")?;
+                let EvaMaterialProof {
+                    identity,
+                    mission_revision,
+                    packet,
+                } = verified_materials.ok_or("Workspace did not verify the materials.")?;
                 let (review, request) =
-                    workspace_review::Review::begin(source, context, Instant::now())?;
+                    workspace_review::Review::begin(packet, context, Instant::now())?;
                 self.discard_workspace_review(host);
                 self.selection = None;
-                self.workspace_review = Some(review);
+                self.workspace_review = Some(WorkspaceReview {
+                    identity,
+                    mission_revision,
+                    review,
+                });
                 host.send(request);
             }
             Action::SubmitWorkspaceContext {
@@ -1306,10 +1321,9 @@ impl Card {
             } => {
                 if scope_revision != context.revision
                     || !host.gate.workspace_context_supported()
-                    || !self
-                        .workspace_review
-                        .as_ref()
-                        .is_some_and(|review| review.ready(&context, &packet_id, Instant::now()))
+                    || !self.workspace_review.as_ref().is_some_and(|pending| {
+                        pending.review.ready(&context, &packet_id, Instant::now())
+                    })
                 {
                     return Err("The selected Workspace review is no longer current.".into());
                 }
@@ -1326,12 +1340,16 @@ impl Card {
                     .workspace_review
                     .take()
                     .ok_or("The selected Workspace review is no longer current.")?;
-                if verified_materials.as_ref() != Some(&reviewed.source) {
-                    host.send(reviewed.cancel());
+                if !verified_materials.as_ref().is_some_and(|proof| {
+                    proof.identity == reviewed.identity
+                        && proof.mission_revision == reviewed.mission_revision
+                        && &proof.packet == reviewed.review.packet()
+                }) {
+                    host.send(reviewed.review.cancel());
                     return Err("The saved Workspace materials changed. Review again.".into());
                 }
                 let turn_id = uuid::Uuid::new_v4().to_string();
-                let request = reviewed.submit(turn_id.clone(), text.clone())?;
+                let request = reviewed.review.submit(turn_id.clone(), text.clone())?;
                 self.workspace_turn = Some(turn_id.clone());
                 self.workspace_status = None;
                 self.remember_send(turn_id, text);
@@ -1345,7 +1363,7 @@ impl Card {
                     && self
                         .workspace_review
                         .as_ref()
-                        .is_some_and(|review| review.matches(&context, &packet_id))
+                        .is_some_and(|pending| pending.review.matches(&context, &packet_id))
                 {
                     self.discard_workspace_review(host);
                 }
@@ -2142,16 +2160,16 @@ async fn prepare_workspace_materials<R: tauri::Runtime>(
                 let review = card
                     .workspace_review
                     .as_ref()
-                    .filter(|review| {
+                    .filter(|pending| {
                         context.revision == revision
-                            && review.ready(context, &packet_id, Instant::now())
+                            && pending.review.ready(context, &packet_id, Instant::now())
                     })
                     .ok_or("The selected Workspace review is no longer current.")?;
                 Ok((
                     context.clone(),
-                    review.source.identity.clone(),
-                    review.source.packet.revision,
-                    Some(review.source.mission_revision),
+                    review.identity.clone(),
+                    review.review.packet().revision,
+                    Some(review.mission_revision),
                 ))
             })
             .await?

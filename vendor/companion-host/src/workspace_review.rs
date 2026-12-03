@@ -1,7 +1,7 @@
-//! One native Workspace review. The WebView sees the packet but never supplies
-//! its contents or the coordinator's approval digest.
-use crate::agent_workspace::EvaMaterialProof;
-use companion_host::{
+//! The client half of a single reviewed Workspace materials request.
+//! The frontend must validate the live Workspace owner before opening the
+//! review and again before submitting the same packet.
+use companion_protocol::{
     ContextRef, Reply, Request, WorkspaceContextPacket, MAX_WORKSPACE_CHUNK, MAX_WORKSPACE_UPLOAD,
 };
 use serde::Serialize;
@@ -16,8 +16,8 @@ enum Phase {
     Ready { review_id: String },
 }
 
-pub(super) struct Review {
-    pub source: EvaMaterialProof,
+pub struct Review {
+    packet: WorkspaceContextPacket,
     context: ContextRef,
     packet_id: String,
     digest: String,
@@ -27,23 +27,26 @@ pub(super) struct Review {
 }
 
 #[derive(Serialize)]
-pub(super) struct View {
-    packet_id: String,
-    ready: bool,
-    revision: String,
-    packet: WorkspaceContextPacket,
+pub struct View {
+    pub packet_id: String,
+    pub ready: bool,
+    pub revision: String,
+    pub packet: WorkspaceContextPacket,
 }
 
 impl Review {
-    pub(super) fn begin(
-        source: EvaMaterialProof,
+    pub fn begin(
+        packet: WorkspaceContextPacket,
         context: ContextRef,
         now: Instant,
     ) -> Result<(Self, Request), String> {
-        if context.project_id.as_deref() != Some(source.packet.project_id.as_str()) {
+        if !packet.valid() {
+            return Err("Workspace did not provide a valid saved materials packet.".into());
+        }
+        if context.project_id.as_deref() != Some(packet.project_id.as_str()) {
             return Err("The active Eva project changed. Review the materials again.".into());
         }
-        let wire = serde_json::to_string(&source.packet)
+        let wire = serde_json::to_string(&packet)
             .map_err(|_| "Workspace materials could not be serialized.")?;
         if wire.len() > MAX_WORKSPACE_UPLOAD {
             return Err("The exact Workspace materials exceed the review limit.".into());
@@ -53,14 +56,14 @@ impl Review {
         let request = Request::WorkspaceContextBegin {
             context: context.clone(),
             packet_id: packet_id.clone(),
-            conversation: source.packet.conversation.clone(),
-            revision: source.packet.revision,
+            conversation: packet.conversation.clone(),
+            revision: packet.revision,
             bytes: wire.len(),
             digest: digest.clone(),
         };
         Ok((
             Self {
-                source,
+                packet,
                 context,
                 packet_id,
                 digest,
@@ -72,37 +75,49 @@ impl Review {
         ))
     }
 
-    pub(super) fn deadline(&self) -> Instant {
+    pub fn context(&self) -> &ContextRef {
+        &self.context
+    }
+
+    pub fn packet(&self) -> &WorkspaceContextPacket {
+        &self.packet
+    }
+
+    pub fn packet_id(&self) -> &str {
+        &self.packet_id
+    }
+
+    pub fn deadline(&self) -> Instant {
         self.deadline
     }
 
-    pub(super) fn matches(&self, context: &ContextRef, packet_id: &str) -> bool {
+    pub fn matches(&self, context: &ContextRef, packet_id: &str) -> bool {
         self.context == *context && self.packet_id == packet_id
     }
 
-    pub(super) fn ready(&self, context: &ContextRef, packet_id: &str, now: Instant) -> bool {
+    pub fn ready(&self, context: &ContextRef, packet_id: &str, now: Instant) -> bool {
         self.matches(context, packet_id)
             && now < self.deadline
             && matches!(self.phase, Phase::Ready { .. })
     }
 
-    pub(super) fn view(&self) -> View {
+    pub fn view(&self) -> View {
         View {
             packet_id: self.packet_id.clone(),
-            ready: matches!(self.phase, Phase::Ready { .. }),
-            revision: self.source.packet.revision.to_string(),
-            packet: self.source.packet.clone(),
+            ready: self.ready(&self.context, &self.packet_id, Instant::now()),
+            revision: self.packet.revision.to_string(),
+            packet: self.packet.clone(),
         }
     }
 
-    pub(super) fn cancel(self) -> Request {
+    pub fn cancel(self) -> Request {
         Request::WorkspaceContextCancel {
             context: self.context,
             packet_id: self.packet_id,
         }
     }
 
-    pub(super) fn advance(&mut self, reply: Reply) -> Result<Option<Request>, &'static str> {
+    pub fn advance(&mut self, reply: Reply) -> Result<Option<Request>, &'static str> {
         const MISMATCH: &str = "Eva returned a different materials review. Review again.";
         match reply {
             Reply::WorkspaceContextProgress {
@@ -147,7 +162,7 @@ impl Review {
                 material_count,
                 text_bytes,
             } if self.matches(&context, &packet_id) => {
-                let packet = &self.source.packet;
+                let packet = &self.packet;
                 if !matches!(self.phase, Phase::Review)
                     || conversation != packet.conversation
                     || revision != packet.revision
@@ -165,7 +180,13 @@ impl Review {
         }
     }
 
-    pub(super) fn submit(self, turn_id: String, text: String) -> Result<Request, String> {
+    pub fn submit(self, turn_id: String, text: String) -> Result<Request, String> {
+        if Instant::now() >= self.deadline {
+            return Err("The Workspace materials review expired.".into());
+        }
+        if text.trim().is_empty() || text.len() > 8192 {
+            return Err("Enter a question of at most 8192 UTF-8 bytes.".into());
+        }
         let Phase::Ready { review_id } = self.phase else {
             return Err("Wait for Eva to confirm the materials before sending.".into());
         };
@@ -197,23 +218,16 @@ mod tests {
     use super::*;
 
     fn begin(now: Instant) -> Review {
-        let source = EvaMaterialProof {
-            identity: serde_json::from_value(serde_json::json!({
-                "task": "jterm:task:demo", "incarnation": "run", "generation": 1
-            }))
-            .unwrap(),
-            mission_revision: 1,
-            packet: WorkspaceContextPacket {
-                schema_version: 1,
-                project_id: "mission:demo".into(),
-                conversation: "jterm:task:demo".into(),
-                revision: 4,
-                goal: format!("{}中", "a中".repeat(3000)),
-                completed: String::new(),
-                remaining: String::new(),
-                constraints: String::new(),
-                materials: Vec::new(),
-            },
+        let packet = WorkspaceContextPacket {
+            schema_version: 1,
+            project_id: "mission:demo".into(),
+            conversation: r#"jterm:task:v1:["owner","desktop","run"]"#.into(),
+            revision: 4,
+            goal: format!("{}中", "a中".repeat(3000)),
+            completed: String::new(),
+            remaining: String::new(),
+            constraints: String::new(),
+            materials: Vec::new(),
         };
         let context = ContextRef {
             host_id: "host".into(),
@@ -222,7 +236,7 @@ mod tests {
             project_id: Some("mission:demo".into()),
             revision: 2,
         };
-        let (review, request) = Review::begin(source, context, now).unwrap();
+        let (review, request) = Review::begin(packet, context, now).unwrap();
         assert!(
             matches!(request, Request::WorkspaceContextBegin { bytes, .. } if bytes == review.wire.len())
         );
@@ -242,12 +256,12 @@ mod tests {
         Reply::WorkspaceContextReview {
             context: review.context.clone(),
             packet_id: review.packet_id.clone(),
-            conversation: review.source.packet.conversation.clone(),
-            revision: review.source.packet.revision,
+            conversation: review.packet.conversation.clone(),
+            revision: review.packet.revision,
             review_id: "exact-review".into(),
             digest,
-            material_count: review.source.packet.materials.len(),
-            text_bytes: visible_bytes(&review.source.packet),
+            material_count: review.packet.materials.len(),
+            text_bytes: visible_bytes(&review.packet),
         }
     }
 
@@ -272,7 +286,7 @@ mod tests {
                 _ => panic!("unexpected request during materials upload"),
             }
         }
-        assert_eq!(wire, serde_json::to_string(&review.source.packet).unwrap());
+        assert_eq!(wire, serde_json::to_string(&review.packet).unwrap());
         assert!(!review.ready(&review.context, &review.packet_id, now));
         assert!(review
             .advance(approval(&review, "stale-digest".into()))
