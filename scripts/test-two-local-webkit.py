@@ -4063,6 +4063,7 @@ def exercise_native_task(driver, owned, binary, env, fixture, device_runner=None
     )
     provider_identity = None
     device_checked = False
+    device_handoff = None
 
     def status():
         return driver.execute("""
@@ -4101,8 +4102,18 @@ def exercise_native_task(driver, owned, binary, env, fixture, device_runner=None
         nonlocal device_checked
         driver.close()
         if device_runner is not None and not device_checked:
-            subprocess.run([str(device_runner), str(binary), env["JTERM_WORKSPACE_STATE_DIR"], task],
-                           env=env, check=True, timeout=40)
+            receiver_args = [str(device_runner), str(binary), env["JTERM_WORKSPACE_STATE_DIR"], task]
+            receiver_settings = ("FORGE_NATIVE_RECEIVER_BINARY", "FORGE_NATIVE_RECEIVER_SHA256",
+                                 "FORGE_NATIVE_RECEIVER_GTK_PROBE", "FORGE_NATIVE_RECEIVER_OUTPUT")
+            receiver_env = {**env, **{key: os.environ[key] for key in receiver_settings if key in os.environ}}
+            receiver = subprocess.Popen(receiver_args, env=receiver_env, stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
+            try:
+                if code := receiver.wait(timeout=90):
+                    raise subprocess.CalledProcessError(code, receiver_args)
+            finally:
+                if receiver.poll() is None:
+                    stop_driver(receiver)
             device_checked = True
         driver.open(binary)
         wait_for(lambda: opened_page(driver), "Aether did not reopen for the native task")
@@ -4162,6 +4173,9 @@ def exercise_native_task(driver, owned, binary, env, fixture, device_runner=None
         assert birth(provider_identity[0]) == provider_identity[1]
         wait_for(lambda: status()["hasApproval"], "reopened Aether did not regain the pending native approval")
         assert status()["approval"] == presented["approval"] and not receipts.exists()
+        if device_checked:
+            pending = command("InspectNative", {"id": task})["Ok"]["Native"]["snapshot"]
+            assert pending["view"]["pending_approvals"] == snapshot["view"]["pending_approvals"]
         driver.click("#native-approvals button")
         wait_for(lambda: status()["finish"] and "Decline observed" in status()["output"],
                  "native provider did not receive the explicit decline")
@@ -4187,6 +4201,16 @@ def exercise_native_task(driver, owned, binary, env, fixture, device_runner=None
         wait_for(lambda: status()["finish"] and "AETHER_NATIVE_FOLLOWUP_RESPONSE" in status()["output"],
                  "second native response did not become visible at review")
         assert len(followup_receipts.read_text().splitlines()) == 1
+        if device_checked:
+            returned = command("InspectNative", {"id": task})["Ok"]["Native"]["snapshot"]
+            assert returned["id"] == task and returned["incarnation"] == snapshot["incarnation"]
+            assert returned["live"] and returned["runtime_epoch"] == snapshot["runtime_epoch"]
+            device_handoff = dict(
+                task_id=task, incarnation=returned["incarnation"], runtime_epoch=returned["runtime_epoch"],
+                provider_pid=observed[0]["pid"],
+                provider_thread=observed[0]["thread"], provider_launches=len(starts),
+                approval_decision="decline", followup_count=len(observed),
+            )
         driver.click("#native-finish")
         wait_for(lambda: status()["canInspect"] and birth(provider_identity[0]) != provider_identity[1],
                  "native Finish did not release the real provider scope")
@@ -4261,6 +4285,7 @@ def exercise_native_task(driver, owned, binary, env, fixture, device_runner=None
             "native_task_followup_uses_same_process_and_thread_once": True,
             "native_task_followup_busy_send_disabled_and_response_visible": True,
             "native_task_external_device_handoff_checked": device_checked,
+            "native_task_external_device_handoff": device_handoff,
             "native_task_finish_and_read_only_diff": True,
             "native_verification_explicit_and_owned": True,
             "native_verification_reopens_running_without_replay": True,
