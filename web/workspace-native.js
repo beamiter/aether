@@ -3,6 +3,7 @@ import {installWorkspaceMissions} from './workspace-missions.js';
 import {installWorkspaceTools} from './workspace-tools.js';
 import {installWorkspaceQueue} from './workspace-queue.js';
 import {installNativeRepair} from './workspace-native-repair.js';
+import {installNativeRecovery} from './workspace-native-recovery.js';
 
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const decimal=value=>typeof value==='string'&&/^[0-9]{1,20}$/.test(value);
@@ -30,6 +31,10 @@ export function validateNativeTask(task,previous=null){
   }
   if(previous&&(!same(identity,previous.identity)||BigInt(task.sequence)<BigInt(previous.sequence))){
     throw new Error('Stale or foreign native task snapshot.');
+  }
+  if(task.pending_repair_operation!=null&&(!uuid(task.pending_repair_operation)||task.controlled||
+     task.can_stop||task.can_finish||task.can_inspect||verification.can_start||task.approvals.length)){
+    throw new Error('Invalid protected repair task snapshot.');
   }
   const ids=new Set();
   for(const approval of task.approvals){
@@ -87,6 +92,18 @@ export function installNativeTasks(document,invoke){
   const confirmedTask=()=>active?.confirmed?active.task:null;
   const repair=installNativeRepair(document,{owner:confirmedTask,sameIdentity:same,call,work,status,
     retireResult(){if(active){active.review=null;resultPanel.hidden=true;}},
+  });
+  const recovery=installNativeRecovery(document,{owner:confirmedTask,sameIdentity:same,call,work,status,
+    unconfirmed(selected,error){
+      if(active&&same(active.task?.identity,selected.identity))unconfirm(active,error);
+    },
+    adopt(task,selected){
+      const view=active;
+      if(!view?.confirmed||!same(view.task.identity,selected.identity)||view.task.sequence!==selected.sequence){
+        throw new Error('The protected task view changed before reopening.');
+      }
+      render(view,validateNativeTask(task));
+    },
   });
   const missions=installWorkspaceMissions(document,{invoke,source:confirmedTask});
   const tools=installWorkspaceTools(document,{invoke,source:confirmedTask});
@@ -158,6 +175,7 @@ export function installNativeTasks(document,invoke){
     tools.controls();
     queue.controls(busy);
     repair.controls(busy||unconfirmed);
+    recovery.controls(busy||unconfirmed);
   }
 
   function work(task,onError=error=>{status.textContent=String(error?.message??error);}){
@@ -197,9 +215,11 @@ export function installNativeTasks(document,invoke){
     const previous=view.task;
     const sameView=same(previous?.identity,task.identity);
     view.task=task;
-    if(sameView&&previous.sequence===task.sequence&&previous.controlled===task.controlled)return;
-    if(!sameView||previous?.sequence!==task.sequence){
+    if(sameView&&previous.sequence===task.sequence&&previous.controlled===task.controlled&&
+       previous.pending_repair_operation===task.pending_repair_operation)return;
+    if(!sameView||previous?.sequence!==task.sequence||previous.pending_repair_operation!==task.pending_repair_operation){
       repair.invalidate();
+      recovery.invalidate();
       view.review=null;
       resultPanel.hidden=true;
       followUpConsent.checked=false;
@@ -286,6 +306,7 @@ export function installNativeTasks(document,invoke){
 
   function unconfirm(view,error){
     repair.invalidate();
+    recovery.invalidate();
     context.invalidatePreview();
     view.confirmed=false;
     view.review=null;
@@ -360,6 +381,7 @@ export function installNativeTasks(document,invoke){
 
   function clearView(view){
     repair.invalidate();
+    recovery.invalidate();
     clearInterval(view.timer);active=null;panel.hidden=true;resultPanel.hidden=true;
     approvals.replaceChildren();text('native-output','');
     text('native-verification-command','');text('native-verification-output','');

@@ -13,6 +13,17 @@ const task={
   verification:{recipe:null,shell:null,status:'Not run',output:'',truncated:false,can_start:false},
 };
 
+test('optional pending repair projection grants only a protected read-only history view',()=>{
+  assert.equal(validateNativeTask(task),task);
+  const protectedTask={...task,controlled:false,can_stop:false,can_finish:false,can_inspect:false,
+    follow_up_ready:null,approvals:[],pending_repair_operation:approval.id};
+  assert.equal(validateNativeTask(protectedTask),protectedTask);
+  for(const change of [{controlled:true},{can_stop:true},{can_inspect:true},
+    {approvals:[approval]},{pending_repair_operation:'invalid'}]){
+    assert.throws(()=>validateNativeTask({...protectedTask,...change}),/Invalid/);
+  }
+});
+
 test('native approval snapshots are scoped to the current task, incarnation and generation',()=>{
   assert.equal(validateNativeTask(task),task);
   assert.throws(()=>validateNativeTask({...task,sequence:'5'},task),/Stale or foreign/);

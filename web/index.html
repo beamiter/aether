@@ -639,6 +639,17 @@
       <p id="native-connection" role="status" hidden></p>
       <p id="native-lifecycle" role="status"></p>
       <p id="native-detail"></p>
+      <section id="native-repair-recovery" aria-label="Interrupted repair recovery" hidden>
+        <h3>Review an interrupted repair</h3>
+        <p id="native-repair-recovery-operation"></p>
+        <p>The task stays protected until you confirm the observed outcome.</p>
+        <button id="native-repair-recovery-review" type="button" disabled>Review interrupted repair</button>
+        <section id="native-repair-recovery-preview" aria-label="Observed repair outcome" hidden>
+          <pre id="native-repair-recovery-body"></pre>
+          <label><input id="native-repair-recovery-consent" type="checkbox" disabled> I reviewed this outcome</label>
+          <button id="native-repair-recovery-confirm" type="button" disabled>Confirm observed outcome</button>
+        </section>
+      </section>
       <pre id="native-draft-goal" aria-label="Saved task goal" hidden></pre>
       <pre id="native-output" aria-label="Native provider output"></pre>
       <div id="native-approvals" aria-label="Pending native approval requests"></div>

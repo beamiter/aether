@@ -8,6 +8,7 @@ use jterm_core::{
     agent_workspace::{
         native_worktrees_directory, task_id, ConversationId, NativeAction, NativeControlLease,
         NativeDraft, NativeFollowUpText, NativeLaunch, NativeLaunchContext, NativeRepairEvidence,
+        NativeRepairReceipt, NativeRepairResolutionOutcome, NativeRepairResolutionReview,
         NativeSnapshot, NativeTaskMutation, WorkspaceAttention, WorkspaceClient,
         WorkspaceCommand as Command, WorkspaceReply,
     },
@@ -122,6 +123,15 @@ pub(crate) enum Action {
         identity: Identity,
         review_digest: String,
     },
+    ReviewRepairResolution {
+        identity: Identity,
+        repair_operation: String,
+    },
+    ResolveRepair {
+        identity: Identity,
+        repair_operation: String,
+        review_digest: String,
+    },
     Detach {
         identity: Identity,
     },
@@ -171,6 +181,13 @@ pub(crate) enum Reply {
     RepairApplied {
         receipt: serde_json::Value,
     },
+    RepairResolutionReview {
+        review: serde_json::Value,
+    },
+    RepairResolved {
+        receipt: serde_json::Value,
+        task: Box<TaskView>,
+    },
     Context {
         context: Box<context::ContextView>,
     },
@@ -208,6 +225,8 @@ pub(crate) struct TaskView {
     draft_goal: Option<String>,
     approvals: Vec<CodexAppServerApproval>,
     verification: VerificationView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_repair_operation: Option<String>,
     #[cfg(target_os = "linux")]
     #[serde(skip)]
     pub(super) eva_report: Option<crate::companion::work_card::TaskReport>,
@@ -256,6 +275,8 @@ struct View {
     control: Option<NativeControlLease>,
     reviewed: Option<Review>,
     repair: Option<ReviewedRepair>,
+    pending_repair_operation: Option<String>,
+    resolution: Option<NativeRepairResolutionReview>,
     context_preview: Option<jterm_core::agent_workspace::WorkspaceHandoff>,
 }
 
@@ -471,6 +492,15 @@ impl Tasks {
                 identity,
                 review_digest,
             } => self.apply_repair(identity, review_digest),
+            Action::ReviewRepairResolution {
+                identity,
+                repair_operation,
+            } => self.review_repair_resolution(identity, repair_operation),
+            Action::ResolveRepair {
+                identity,
+                repair_operation,
+                review_digest,
+            } => self.resolve_repair(identity, repair_operation, review_digest),
             Action::Detach { identity } => self.detach(&identity),
             Action::Context { identity, choice } => {
                 self.selected_confirmed(&identity)?;
@@ -747,6 +777,8 @@ impl Tasks {
             control,
             reviewed: None,
             repair: None,
+            pending_repair_operation: None,
+            resolution: None,
             context_preview: None,
         });
         self.generation = generation;
@@ -774,6 +806,7 @@ impl Tasks {
                 view.confirmed = false;
                 view.reviewed = None;
                 view.repair = None;
+                view.resolution = None;
                 view.context_preview = None;
             }
         }
@@ -1081,6 +1114,103 @@ impl Tasks {
         })
     }
 
+    fn review_repair_resolution(
+        &mut self,
+        identity: Identity,
+        operation: String,
+    ) -> Result<Reply, String> {
+        let view = self.selected_confirmed(&identity)?;
+        let sequence = view.sequence;
+        if view.pending_repair_operation.as_deref() != Some(operation.as_str())
+            || Uuid::parse_str(&operation).is_err()
+        {
+            return Err("Review the pending repair on this protected task.".into());
+        }
+        self.active.as_mut().expect("selected task").resolution = None;
+        let WorkspaceReply::NativeRepairResolution { review } =
+            self.request(Command::InspectNativeRepairResolution {
+                target: identity.task.clone(),
+                operation: Some(operation.clone()),
+            })?
+        else {
+            return Err("The Workspace host did not return a repair resolution review.".into());
+        };
+        if !resolution_matches(&review, &identity, sequence, &operation) {
+            return Err(
+                "The protected task or observed repair outcome changed. Review again.".into(),
+            );
+        }
+        let displayed = resolution_sequences(&review)?;
+        self.active.as_mut().expect("selected task").resolution = Some(*review);
+        Ok(Reply::RepairResolutionReview { review: displayed })
+    }
+
+    fn resolve_repair(
+        &mut self,
+        identity: Identity,
+        operation: String,
+        review_digest: String,
+    ) -> Result<Reply, String> {
+        let view = self.selected_confirmed(&identity)?;
+        let reviewed = view
+            .resolution
+            .as_ref()
+            .filter(|review| {
+                view.pending_repair_operation.as_deref() == Some(operation.as_str())
+                    && review.digest == review_digest
+                    && resolution_matches(review, &identity, view.sequence, &operation)
+            })
+            .cloned()
+            .ok_or("Review the exact observed repair outcome before confirming it.")?;
+        let view = self.active.as_mut().expect("selected task");
+        view.resolution = None;
+        view.reviewed = None;
+        view.repair = None;
+        view.confirmed = false;
+        let WorkspaceReply::NativeRepairReceipt {
+            receipt: Some(receipt),
+        } = self.request(Command::ResolveNativeRepair {
+            target: identity.task.clone(),
+            operation,
+            review_digest,
+        })?
+        else {
+            return Err("The Workspace host did not confirm the repair resolution.".into());
+        };
+        if !resolved_receipt_matches(&receipt, &reviewed) {
+            return Err(
+                "The Workspace host returned a different repair resolution receipt.".into(),
+            );
+        }
+        let displayed = repair_sequences(&receipt, &receipt.evidence)?;
+        // The old read-only identity never becomes a control lease. Only a
+        // successful resolution may open a new, independently attached view.
+        let previous = self.active.take().expect("selected task");
+        let generation = self.generation;
+        let reopened = self.open(identity.task.clone());
+        if let Ok(Reply::Task { task }) = reopened {
+            if task.identity.task == identity.task
+                && task.identity.incarnation == reviewed.current_incarnation
+                && task.identity.generation == identity.generation.saturating_add(1)
+                && number(&task.sequence).is_ok_and(|sequence| sequence > reviewed.current_sequence)
+                && task.pending_repair_operation.is_none()
+            {
+                return Ok(Reply::RepairResolved {
+                    receipt: displayed,
+                    task,
+                });
+            }
+        }
+        if let Some(unpublished) = self.active.take() {
+            let _ = self.request(Command::DetachNativeView {
+                view: unpublished.token,
+            });
+        }
+        self.generation = generation;
+        self.active = Some(previous);
+        Err("The outcome was recorded, but the fresh task view was not confirmed. Reopen it before acting.".into())
+    }
+
     fn project(&mut self, mut snapshot: NativeSnapshot) -> Result<Reply, String> {
         let view = self.active.as_mut().ok_or("Select a native task")?;
         if view.identity.task != snapshot.id
@@ -1089,10 +1219,26 @@ impl Tasks {
         {
             return Err("Stale or foreign native task projection".into());
         }
-        if view.sequence != snapshot.sequence {
+        let pending = snapshot.pending_repair_operation.clone();
+        if pending.as_ref().is_some_and(|operation| {
+            Uuid::parse_str(operation).is_err()
+                || !snapshot.interrupted
+                || !snapshot.ownership_locked
+                || snapshot.live
+                || snapshot.preparing
+                || snapshot.handoff_pending
+        }) {
+            return Err("Invalid protected repair task projection.".into());
+        }
+        if view.sequence != snapshot.sequence || view.pending_repair_operation != pending {
             view.reviewed = None;
             view.repair = None;
+            view.resolution = None;
             view.sequence = snapshot.sequence;
+        }
+        view.pending_repair_operation = pending;
+        if view.pending_repair_operation.is_some() {
+            view.control = None;
         }
         view.confirmed = true;
         view.runtime_epoch = snapshot.runtime_epoch;
@@ -1168,6 +1314,7 @@ impl Tasks {
                 draft_goal,
                 approvals,
                 verification,
+                pending_repair_operation: view.pending_repair_operation.clone(),
                 #[cfg(target_os = "linux")]
                 eva_report,
             }),
@@ -1219,6 +1366,59 @@ fn repair_sequences(
         "source_sequence".into(),
         evidence.source_sequence.to_string().into(),
     );
+    Ok(value)
+}
+
+fn resolution_matches(
+    review: &NativeRepairResolutionReview,
+    identity: &Identity,
+    sequence: u64,
+    operation: &str,
+) -> bool {
+    let head = match review.outcome {
+        NativeRepairResolutionOutcome::Applied => &review.receipt.evidence.repair_head,
+        NativeRepairResolutionOutcome::NotApplied => &review.receipt.evidence.target_head,
+    };
+    review.receipt.operation == operation
+        && review.receipt.evidence.target == identity.task
+        && review.receipt.is_pending()
+        && review.current_incarnation == identity.incarnation
+        && review.current_sequence == sequence
+        && sequence > review.receipt.evidence.target_sequence
+        && review.observed_head == *head
+        && valid_sha256_digest(&review.digest)
+        && review
+            .observed_fingerprint
+            .strip_prefix("sha256:")
+            .is_some_and(valid_sha256_digest)
+}
+
+fn valid_sha256_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn resolved_receipt_matches(
+    receipt: &NativeRepairReceipt,
+    review: &NativeRepairResolutionReview,
+) -> bool {
+    let applied = review.outcome == NativeRepairResolutionOutcome::Applied;
+    receipt.operation == review.receipt.operation
+        && receipt.evidence == review.receipt.evidence
+        && receipt.digest == review.receipt.digest
+        && receipt.resolution_digest.as_deref() == Some(review.digest.as_str())
+        && receipt.applied == applied
+        && receipt.resolved_unapplied != applied
+}
+
+fn resolution_sequences(
+    review: &NativeRepairResolutionReview,
+) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(review).map_err(|error| error.to_string())?;
+    value["receipt"] = repair_sequences(&review.receipt, &review.receipt.evidence)?;
+    value["current_sequence"] = review.current_sequence.to_string().into();
     Ok(value)
 }
 
@@ -1462,6 +1662,8 @@ mod tests {
                 control: None,
                 reviewed: None,
                 repair: None,
+                pending_repair_operation: None,
+                resolution: None,
                 context_preview: None,
             }),
             ..Tasks::default()
@@ -1581,6 +1783,8 @@ mod tests {
                 control: None,
                 reviewed: None,
                 repair: None,
+                pending_repair_operation: None,
+                resolution: None,
                 context_preview: None,
             }),
             ..Tasks::default()
@@ -1647,6 +1851,8 @@ mod tests {
             control: None,
             reviewed: None,
             repair: None,
+            pending_repair_operation: None,
+            resolution: None,
             context_preview: None,
         });
         let mut stale = id.clone();
@@ -1703,6 +1909,8 @@ mod tests {
                 }),
                 reviewed: Some(Review::Verified(3)),
                 repair: None,
+                pending_repair_operation: None,
+                resolution: None,
                 context_preview: None,
             }),
             ..Tasks::default()
@@ -1723,5 +1931,105 @@ mod tests {
         });
         assert!(matches!(manual, Err(error) if error.contains("Inspect the current")));
         assert!(tasks.client.is_none());
+    }
+}
+
+#[cfg(test)]
+mod repair_resolution_tests {
+    use super::*;
+
+    fn review() -> NativeRepairResolutionReview {
+        serde_json::from_value(serde_json::json!({
+            "receipt": {"operation":"22222222-2222-4222-8222-222222222222",
+                "evidence": {"target":"jterm:task:original", "source":"jterm:task:repair",
+                    "target_sequence":6,"source_sequence":4,
+                    "target_incarnation":"44444444-4444-4444-8444-444444444444",
+                    "source_incarnation":"33333333-3333-4333-8333-333333333333",
+                    "target_head":"b".repeat(40),"repair_head":"c".repeat(40),
+                    "target_fingerprint":format!("sha256:{}","a".repeat(64)),
+                    "source_fingerprint":format!("sha256:{}","d".repeat(64)),
+                    "target_validation_run_id":"validation-original", "source_validation_run_id":"validation-repair",
+                    "target_validation_attempt":1,"source_validation_attempt":1},
+                "digest":"e".repeat(64),"applied":false},
+            "observed_head":"b".repeat(40),"observed_fingerprint":format!("sha256:{}","a".repeat(64)),
+            "current_incarnation":"11111111-1111-4111-8111-111111111111", "current_sequence":7,
+            "outcome":"not_applied", "digest":"f".repeat(64)
+        })).unwrap()
+    }
+
+    #[test]
+    fn resolution_review_uses_current_identity_not_the_pre_crash_incarnation() {
+        let review = review();
+        let identity = Identity {
+            task: review.receipt.evidence.target.clone(),
+            incarnation: review.current_incarnation.clone(),
+            generation: 4,
+        };
+        assert!(resolution_matches(
+            &review,
+            &identity,
+            7,
+            &review.receipt.operation
+        ));
+        assert!(!resolution_matches(
+            &review,
+            &identity,
+            8,
+            &review.receipt.operation
+        ));
+        assert!(!resolution_matches(
+            &review,
+            &identity,
+            7,
+            "another-operation"
+        ));
+        let mut stale = identity;
+        stale.incarnation = review.receipt.evidence.target_incarnation.clone();
+        assert!(!resolution_matches(
+            &review,
+            &stale,
+            7,
+            &review.receipt.operation
+        ));
+        let displayed = resolution_sequences(&review).unwrap();
+        assert_eq!(displayed["current_sequence"], "7");
+        assert_eq!(displayed["receipt"]["evidence"]["target_sequence"], "6");
+        assert_eq!(displayed["receipt"]["evidence"]["source_sequence"], "4");
+    }
+
+    #[test]
+    fn final_resolution_receipt_must_match_operation_evidence_digest_and_outcome() {
+        let review = review();
+        let mut receipt = review.receipt.clone();
+        receipt.resolved_unapplied = true;
+        receipt.resolution_digest = Some(review.digest.clone());
+        assert!(resolved_receipt_matches(&receipt, &review));
+        receipt.resolution_digest = None;
+        assert!(!resolved_receipt_matches(&receipt, &review));
+        receipt.resolution_digest = Some(review.digest.clone());
+        receipt.applied = true;
+        assert!(!resolved_receipt_matches(&receipt, &review));
+        let mut applied = review.clone();
+        applied.outcome = NativeRepairResolutionOutcome::Applied;
+        receipt.resolved_unapplied = false;
+        assert!(resolved_receipt_matches(&receipt, &applied));
+        receipt.evidence.target_sequence += 1;
+        assert!(!resolved_receipt_matches(&receipt, &applied));
+    }
+
+    #[test]
+    fn resolution_action_keeps_discriminator_and_repair_operation_separate() {
+        let review = review();
+        let identity = Identity {
+            task: review.receipt.evidence.target.clone(),
+            incarnation: review.current_incarnation,
+            generation: 4,
+        };
+        let wire = serde_json::json!({"operation":"resolve_repair","identity":identity,
+            "repair_operation":review.receipt.operation,"review_digest":review.digest});
+        assert!(matches!(
+            serde_json::from_value::<Action>(wire).unwrap(),
+            Action::ResolveRepair { .. }
+        ));
     }
 }

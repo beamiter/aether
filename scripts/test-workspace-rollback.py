@@ -86,9 +86,10 @@ def exercise(previous, candidate):
 
         # A future owner may use a different journal mode. Check the exact
         # database bytes as well as the refusal from the real host process.
+        # The idle schema can be below a version supported for in-flight work.
+        version = 1 << 30
         with closing(sqlite3.connect(future / filename)) as db:
             assert db.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
-            version = db.execute("SELECT version FROM schema_version").fetchone()[0] + 1
             db.execute("UPDATE schema_version SET version=?", (version,))
             db.commit()
         before = digest(future / filename)
