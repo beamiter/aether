@@ -134,6 +134,12 @@ pub enum Action {
     DeleteMemory {
         id: i64,
     },
+    AssessMemory {
+        scope_revision: u64,
+        id: i64,
+        assessment: String,
+        half_life_days: String,
+    },
     ReviewMemory {
         approve: bool,
     },
@@ -1036,6 +1042,7 @@ impl Card {
                             |entry| format!("Delete {}?\n{}", entry.key, entry.value),
                         ),
                     MemoryChange::Clear { .. } => "Clear all memories in this scope?".into(),
+                    MemoryChange::SetConfidence { .. } => work_card::memory_review_text(review),
                 }),
             plans: self
                 .context
@@ -1485,6 +1492,32 @@ impl Card {
                     expected_revision,
                     expires_at,
                 };
+                self.memory_review = None;
+                self.memory_change = Some(change.clone());
+                host.send(Request::MemoryPropose { context, change });
+            }
+            Action::AssessMemory {
+                scope_revision,
+                id,
+                assessment,
+                half_life_days,
+            } => {
+                if scope_revision != context.revision {
+                    return Err("The memory context changed. Reload its entries.".into());
+                }
+                if !host.gate.memory_confidence_supported() {
+                    return Err(
+                        "This coordinator does not support memory confidence reviews.".into(),
+                    );
+                }
+                let entry = self
+                    .memory_entries
+                    .iter()
+                    .map(|row| &row.entry)
+                    .find(|entry| entry.id == id)
+                    .ok_or("Reload this memory before assessing it.")?;
+                let change =
+                    work_card::memory_confidence_change(entry, &assessment, &half_life_days)?;
                 self.memory_review = None;
                 self.memory_change = Some(change.clone());
                 host.send(Request::MemoryPropose { context, change });

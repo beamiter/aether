@@ -465,3 +465,36 @@ test('start current project is a separate exact-scope action without navigation'
   await flush();
   assert.deepEqual(actions.slice(1), [{operation: 'start_project_conversation', scope_revision: 4}]);
 });
+
+test('confidence changes retain their scope and require a separate exact approval', async () => {
+  const {card, document, actions, setView} = fixture();
+  const get = id => document.getElementById(id);
+  setView({...initialView, memory_entries: [{
+    id: 12, key: 'build', value: 'cargo test', details: ['Source · verified'],
+  }]});
+  await card.open();
+  get('eva-memory-confidence').value = '750';
+  get('eva-memory-half-life').value = '30';
+  const assess = get('eva-memory-items').children[0].children.find(child => child.textContent === 'Review confidence');
+  assess.fire('click');
+  await flush();
+  assert.deepEqual(actions.slice(1), [{
+    operation: 'assess_memory', scope_revision: 4, id: 12, assessment: '750', half_life_days: '30',
+  }]);
+  assert.equal(actions.some(action => action.operation === 'review_memory'), false);
+});
+
+test('an old memory control retains the context revision it displayed', async () => {
+  const {card, document, actions, setView} = fixture();
+  const get = id => document.getElementById(id);
+  const row = {id: 12, key: 'build', value: 'cargo test', details: []};
+  setView({...initialView, memory_entries: [row]});
+  await card.open();
+  const oldAssess = get('eva-memory-items').children[0].children.find(child => child.textContent === 'Review confidence');
+  setView({...initialView, scope_revision: 5, memory_entries: []});
+  await card.act({operation: 'snapshot'});
+  oldAssess.fire('click');
+  await flush();
+  assert.equal(actions.at(-1).operation, 'assess_memory');
+  assert.equal(actions.at(-1).scope_revision, 4);
+});

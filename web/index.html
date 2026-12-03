@@ -441,6 +441,8 @@
       <div class="eva-buttons"><button id="eva-memory-use" type="button">Use selected sources</button><button id="eva-memory-stop" type="button">Remove reply sources</button></div>
     </fieldset>
     <p id="eva-memory-status" role="status"></p>
+    <label>Confidence 0–1000 (empty clears) <input id="eva-memory-confidence" maxlength="4" inputmode="numeric"></label>
+    <label>Confidence half-life in days (optional) <input id="eva-memory-half-life" maxlength="12" inputmode="numeric"></label>
     <div id="eva-memory-items"></div>
     <form id="eva-memory-edit">
       <label>Memory name <input id="eva-memory-key" maxlength="128" placeholder="quick-test" required></label>

@@ -338,7 +338,7 @@ dependencies = [
 [[package]]
 name = "companion-core"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jcompanion.git?rev=f730cec5e31b3da34f4e67f81746b1904fc28502#f730cec5e31b3da34f4e67f81746b1904fc28502"
+source = "git+https://github.com/beamiter/jcompanion.git?rev=240fe5ac33f34d86906e40ad5baa64fc2a9d90d9#240fe5ac33f34d86906e40ad5baa64fc2a9d90d9"
 dependencies = [
  "companion-protocol",
  "serde",
@@ -784,7 +784,7 @@ dependencies = [
 [[package]]
 name = "eva-character-atlas"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jcompanion.git?rev=f730cec5e31b3da34f4e67f81746b1904fc28502#f730cec5e31b3da34f4e67f81746b1904fc28502"
+source = "git+https://github.com/beamiter/jcompanion.git?rev=240fe5ac33f34d86906e40ad5baa64fc2a9d90d9#240fe5ac33f34d86906e40ad5baa64fc2a9d90d9"
 
 [[package]]
 name = "fallible-iterator"
@@ -1555,7 +1555,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "jagent"
 version = "0.7.0"
-source = "git+https://github.com/beamiter/jagent.git?rev=6d4b1b180314a775affe957b167fba3c2a0b80f8#6d4b1b180314a775affe957b167fba3c2a0b80f8"
+source = "git+https://github.com/beamiter/jagent.git?rev=b6ecae39a901f4836543541b0147a15a76ecbc4e#b6ecae39a901f4836543541b0147a15a76ecbc4e"
 dependencies = [
  "regex",
  "serde",
@@ -1684,7 +1684,7 @@ dependencies = [
 [[package]]
 name = "jterm_core"
 version = "0.2.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=f05a4e51859eda9b40c27833166e474898f79e30#f05a4e51859eda9b40c27833166e474898f79e30"
+source = "git+https://github.com/beamiter/jterm_core?rev=cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5#cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5"
 dependencies = [
  "companion-client",
  "companion-core",
@@ -1720,7 +1720,7 @@ dependencies = [
 [[package]]
 name = "jterm_engine"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=f05a4e51859eda9b40c27833166e474898f79e30#f05a4e51859eda9b40c27833166e474898f79e30"
+source = "git+https://github.com/beamiter/jterm_core?rev=cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5#cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5"
 dependencies = [
  "smallvec",
  "unicode-normalization",
@@ -1731,7 +1731,7 @@ dependencies = [
 [[package]]
 name = "jterm_protocol"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=f05a4e51859eda9b40c27833166e474898f79e30#f05a4e51859eda9b40c27833166e474898f79e30"
+source = "git+https://github.com/beamiter/jterm_core?rev=cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5#cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5"
 dependencies = [
  "jterm_engine",
  "serde",
@@ -1740,7 +1740,7 @@ dependencies = [
 [[package]]
 name = "jterm_remote_client"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=f05a4e51859eda9b40c27833166e474898f79e30#f05a4e51859eda9b40c27833166e474898f79e30"
+source = "git+https://github.com/beamiter/jterm_core?rev=cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5#cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5"
 dependencies = [
  "serde",
  "serde_json",
@@ -1749,7 +1749,7 @@ dependencies = [
 [[package]]
 name = "jterm_runtime"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=f05a4e51859eda9b40c27833166e474898f79e30#f05a4e51859eda9b40c27833166e474898f79e30"
+source = "git+https://github.com/beamiter/jterm_core?rev=cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5#cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5"
 dependencies = [
  "crossbeam-channel",
  "jterm_engine",
@@ -2243,7 +2243,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 [[package]]
 name = "organism_contracts"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=f05a4e51859eda9b40c27833166e474898f79e30#f05a4e51859eda9b40c27833166e474898f79e30"
+source = "git+https://github.com/beamiter/jterm_core?rev=cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5#cf3d4cd4b8311281b13ff271c3c79f7fd0f850b5"
 dependencies = [
  "serde",
  "serde_json",

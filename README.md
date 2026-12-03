@@ -271,6 +271,14 @@ the coordinator supports that option. The same card provides memory review
 and local task watches. Approved repair suggestions open the existing native
 task composer, where you can choose a repository and save a task draft.
 
+The memory panel also supports an explicit confidence assessment when the
+coordinator negotiates `MemoryConfidenceV1`. View the entry, enter an integer
+from 0 to 1000 and optionally a positive whole number of half-life days, then
+request its confidence review. Leave both fields empty to clear the assessment.
+The review includes the exact memory body, revision, source and assessment.
+Approve that displayed change separately. The source details show the original
+assessment and the coordinator's decayed value when available.
+
 Under **Conversation and memory**, use **Choose Workspace project** to
 associate this pane with a saved Mission that links to a verified local task
 run. After a project change, earlier commands remain in their original scopes.

@@ -512,6 +512,7 @@ export function installEvaWorkCard(document, {
     show('eva-memory-review', !!view.memory_review);
     label('eva-memory-review-text', view.memory_review ?? '');
     patchList('eva-memory-items', view.memory_entries, entry => {
+      const scopeRevision = view.scope_revision;
       const article = node('article');
       const details = node('details');
       details.append(node('summary', 'Source and validity'));
@@ -525,6 +526,11 @@ export function installEvaWorkCard(document, {
           byId('eva-memory-value').focus();
           show('eva-memory-reset', true);
         }),
+        button('Review confidence', () => void act({
+          operation: 'assess_memory', scope_revision: scopeRevision, id: entry.id,
+          assessment: byId('eva-memory-confidence').value,
+          half_life_days: byId('eva-memory-half-life').value,
+        })),
         button('Review removal', () => void act({operation: 'delete_memory', id: entry.id})));
       return article;
     });
