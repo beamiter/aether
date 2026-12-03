@@ -65,10 +65,9 @@ impl Lease {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn lease() -> (Lease, Attachment) {
-        let mut actor = super::super::reload_tests::terminal(std::time::Duration::ZERO);
+impl Lease {
+    pub(crate) fn test_lease() -> (Lease, Attachment) {
+        let mut actor = super::reload_tests::terminal(std::time::Duration::ZERO);
         actor.pending_reload = None;
         let owner = actor.session.as_ref().unwrap().owner.clone();
         (
@@ -79,6 +78,14 @@ mod tests {
             },
             owner,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn lease() -> (Lease, Attachment) {
+        Lease::test_lease()
     }
     fn poll() -> Command {
         Command::Poll {

@@ -317,7 +317,7 @@ pub(crate) async fn tick_terminal_clipboard<R: tauri::Runtime>(
         )
         .await;
     }
-    ssh::retire(&authorization);
+    ssh::retire_current(&authorization, sequence);
     let shared = sessions.inner().clone();
     let target = window.clone();
     let (sender, mut receiver) = tauri::async_runtime::channel(1);

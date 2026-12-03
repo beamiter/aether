@@ -58,6 +58,18 @@ pub(super) fn retire(authorization: &Authorization) {
     }
 }
 
+// A tick may finish GTK preflight after a newer presentation was admitted.
+// Only that tick's current sequence may retire the shared context slot.
+pub(super) fn retire_current(authorization: &Authorization, sequence: u32) {
+    if let Ok(mut slot) = authorization.remote.lock() {
+        if current(authorization, sequence) {
+            if let Some(context) = slot.take() {
+                context.retire();
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn tick<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -72,7 +84,7 @@ pub(super) async fn tick<R: tauri::Runtime>(
     refresh: bool,
 ) -> Result<bool, String> {
     if !tauri_terminal_frame_bridge::terminal_transport::valid_identity(&view) {
-        retire(&authorization);
+        retire_current(&authorization, sequence);
         return Err("Invalid SSH clipboard view.".into());
     }
     // Consent and presentation changes revoke immediately even if a caller
@@ -82,6 +94,9 @@ pub(super) async fn tick<R: tauri::Runtime>(
             .remote
             .lock()
             .map_err(|_| "SSH clipboard unavailable.")?;
+        if !current(&authorization, sequence) {
+            return Ok(false);
+        }
         let changed = slot.as_ref().is_some_and(|context| {
             refresh
                 || context.view != view
@@ -97,7 +112,7 @@ pub(super) async fn tick<R: tauri::Runtime>(
         }
     }
     let Some(owner) = owner else {
-        retire(&authorization);
+        retire_current(&authorization, sequence);
         return Ok(false);
     };
     let target = window.clone();
@@ -113,7 +128,7 @@ pub(super) async fn tick<R: tauri::Runtime>(
         })
         .map_err(|error| error.to_string())?;
     if !receiver.recv().await.unwrap_or(false) || (!read && !write) {
-        retire(&authorization);
+        retire_current(&authorization, sequence);
         return Ok(false);
     }
     let context = {
@@ -121,6 +136,9 @@ pub(super) async fn tick<R: tauri::Runtime>(
             .remote
             .lock()
             .map_err(|_| "SSH clipboard unavailable.")?;
+        if !current(&authorization, sequence) {
+            return Ok(false);
+        }
         let same = slot.as_ref().is_some_and(|context| {
             context.view == view && context.owner == owner && context.fence.load(Ordering::Acquire)
         });
@@ -407,6 +425,42 @@ fn begin_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_gtk_preflight_cannot_retire_a_successor_approval() {
+        let (lease, owner) = Lease::test_lease();
+        let context = Arc::new(Context {
+            view: "a".repeat(32),
+            owner,
+            scope: "b".repeat(32),
+            lease,
+            fence: Arc::new(AtomicBool::new(true)),
+            policy: Mutex::new(None),
+            read: false,
+            write: true,
+        });
+        let authorization = Authorization {
+            scope: "b".repeat(32),
+            sequence: AtomicU32::new(2),
+            current: AtomicBool::new(true),
+            read: Mutex::new(None),
+            remote: Mutex::new(Some(context.clone())),
+        };
+        // Sequence 1 was suspended in GTK before sequence 2 installed its
+        // approved context. Its late refusal must leave the successor intact.
+        retire_current(&authorization, 1);
+        assert!(Arc::ptr_eq(
+            authorization.remote.lock().unwrap().as_ref().unwrap(),
+            &context
+        ));
+        assert!(context.fence.load(Ordering::Acquire));
+        assert!(context.allowed(&authorization));
+        // The current presentation still revokes immediately, including its
+        // native effect fence. No transport is issued by this fixture.
+        retire_current(&authorization, 2);
+        assert!(authorization.remote.lock().unwrap().is_none());
+        assert!(!context.fence.load(Ordering::Acquire));
+        assert!(!context.allowed(&authorization));
+    }
     #[test]
     fn remote_limits_cannot_expand_native_selection_copy() {
         let maximum = jterm_engine::clipboard::MAX_CLIPBOARD_READ_BYTES as u32;
