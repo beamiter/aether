@@ -144,6 +144,8 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
 
     toggle = wait_for(lambda: named(Atspi.Role.TOGGLE_BUTTON, "Eva"), "Eva's GTK control did not appear")
     process = toggle.get_process_id()
+    process_birth = fixtures["birth"](process)
+    assert process_birth is not None, "native Eva application has no live process identity"
     assert not active_body(), "a window without a local shell acquired Eva"
     driver.click("#open-integrated")
     first = wait_for(current_writable, "the integrated shell did not activate")
@@ -159,6 +161,8 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
     results = wait_for(lambda: received_status("succeeded"), "the shared coordinator missed the successful result")
     assert len(results) == 1 and results[0]["host_id"] == token["host_id"]
     first_identity = fixtures["shell_identity"](first_pid_file)
+    wait_for(lambda: state()["pixel"] == [173, 25, 63, 255],
+             "the first PTY did not present its distinct fixture pixels")
 
     driver.click("#new-jsh-tab")
     second = wait_for(lambda: (tab if (tab := current_writable()) and tab != first else None), "the peer shell did not activate")
@@ -173,6 +177,9 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
     assert len(failures) == 1 and failures[0]["task_id"] != results[0]["task_id"]
     assert failures[0]["host_id"] == token["host_id"]
     peer_identity = fixtures["shell_identity"](peer_pid_file)
+    wait_for(lambda: state()["pixel"] == [31, 47, 191, 255]
+             and state()["peer_pixel"] == [173, 25, 63, 255],
+             "the split PTYs did not present their distinct fixture pixels")
 
     fixtures["click_tab"](driver, first)
     wait_for(lambda: label("Eva ready"), "returning to the first tab replayed previous feedback")
@@ -201,7 +208,11 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
         wait_for(lambda: label("Eva ready"), "Aether did not restore its native slot after expansion")
     close_window(process)
     wait_for(lambda: retired(live_token), "closing Aether did not retire its exact presented body")
-    wait_for(lambda: not named(Atspi.Role.TOGGLE_BUTTON, "Eva", process), "Aether stayed open after withdrawal was accepted")
+    # The accepted withdrawal destroys this application's accessible objects.
+    # Observe its original process identity instead of making a new D-Bus call
+    # through a defunct AT-SPI object (which may itself time out).
+    wait_for(lambda: fixtures["birth"](process) != process_birth,
+             "Aether stayed open after withdrawal was accepted")
     driver.session = None
     return {"case_id": "PRODUCT.COMPANION.001.NATIVE.001", "result": "passed",
             "native_body_presented_and_retired": True, "split_feedback_isolated": True,
