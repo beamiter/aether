@@ -47,7 +47,12 @@ jobs:
         run: |
           for crate in session bridge src-tauri; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check
-            cargo test --locked --manifest-path "$crate/Cargo.toml"
+            test_options=()
+            if [[ "$crate" == src-tauri ]]; then
+              # Independent desktop tests share the process-wide PTY reaper's capacity.
+              test_options=(-- --test-threads=1)
+            fi
+            cargo test --locked --manifest-path "$crate/Cargo.toml" "${test_options[@]}"
             cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
           done
       - name: Two local PTYs through the built host (not SSH or GUI)

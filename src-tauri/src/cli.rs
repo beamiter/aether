@@ -605,10 +605,6 @@ mod tests {
     }
 }
 
-pub(crate) fn cleanup_safe_mode() {
-    safe_mode::cleanup();
-}
-
 #[cfg(test)]
 mod parity_tests {
     use super::*;

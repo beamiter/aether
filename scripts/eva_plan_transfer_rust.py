@@ -100,20 +100,30 @@ class FrostPlanUI(RustPlanUI):
         left, top, right, bottom = toolbar_box
         self._click_point((round((left + right) / 2), round((top + bottom) / 2)), "open_eva_toolbar")
 
-    def _scan(self, *, psm=11):
+    def _scan(self, *, psm=11, deadline=None):
         from PIL import Image
 
-        # The selected labels and text-input borders need a fixed contrast
-        # threshold in the Iced renderer at its production scale.
+        # Keep Frost's contrast pass within the caller's capture budget.
+        scan_deadline = time.monotonic() + 27
+        if deadline is not None:
+            scan_deadline = min(scan_deadline, deadline)
         self._assert_live()
         current = self.directory / "current.png"
         processed = self.directory / "current-ocr.png"
-        self.session.command("import", "-window", str(self.window), str(current), timeout=15)
+        capture_timeout = min(15, scan_deadline - time.monotonic())
+        if capture_timeout <= 0:
+            raise TimeoutError("Frost OCR budget expired before a fresh capture")
+        self.session.command(
+            "import", "-window", str(self.window), str(current), timeout=capture_timeout
+        )
         with Image.open(current) as source:
             self._width, self._height = source.size
             high_contrast(source).resize((source.width * 2, source.height * 2)).save(processed)
+        ocr_timeout = min(12, scan_deadline - time.monotonic())
+        if ocr_timeout <= 0:
+            raise TimeoutError("Frost OCR budget expired before recognition")
         result = self.session.command(
-            self.ocr, str(processed), "stdout", "--psm", str(psm), "-c", "tessedit_create_tsv=1", timeout=12
+            self.ocr, str(processed), "stdout", "--psm", str(psm), "-c", "tessedit_create_tsv=1", timeout=ocr_timeout
         )
         self._tsv = result.stdout
         (self.directory / "current.tsv").write_text(self._tsv)
@@ -211,7 +221,11 @@ class FrostPlanUI(RustPlanUI):
 
 
 def prepare_rust_receiver(session, project, app, output, wait):
-    assert getattr(session, "_rust_creation_prepared", None) == app
+    prepared_apps = getattr(session, "_rust_creation_prepared_apps", None)
+    if prepared_apps is None:
+        assert getattr(session, "_rust_creation_prepared", None) == app
+    else:
+        assert app in prepared_apps
     width, height = (1740, 1140) if app == "frost" else (1480, 1020)
 
     def place(_index, name, window):

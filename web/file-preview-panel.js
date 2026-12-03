@@ -9,6 +9,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  let pressed=null,released=null,observedIntent=null;
  let escapeFocus=null;
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
+ if(typeof globalThis.__TAURI__?.core?.invoke==='function')picker.accept='application/x-aether-folder-snapshot';
  const terminalCanvas=document.querySelector('canvas');
  const histories=new Map(historySurfaces.map(({canvas,hit})=>[canvas,hit]));
  const raster=document.querySelector('#preview-raster');

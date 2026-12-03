@@ -8,7 +8,8 @@ use jterm_core::{
     agent_workspace::{
         native_worktrees_directory, task_id, ConversationId, NativeAction, NativeControlLease,
         NativeDraft, NativeFollowUpText, NativeLaunch, NativeLaunchContext, NativeSnapshot,
-        NativeTaskMutation, WorkspaceClient, WorkspaceCommand as Command, WorkspaceReply,
+        NativeTaskMutation, WorkspaceAttention, WorkspaceClient, WorkspaceCommand as Command,
+        WorkspaceReply,
     },
 };
 use std::path::PathBuf;
@@ -156,7 +157,7 @@ pub(crate) struct TaskView {
     verification: VerificationView,
     #[cfg(target_os = "linux")]
     #[serde(skip)]
-    pub(super) eva_report: crate::companion::work_card::TaskReport,
+    pub(super) eva_report: Option<crate::companion::work_card::TaskReport>,
 }
 
 #[derive(serde::Serialize)]
@@ -699,7 +700,9 @@ impl Tasks {
                 let epoch = runtime_epoch
                     .filter(|epoch| Some(*epoch) == current.runtime_epoch)
                     .filter(|_| current.sequence == sequence && current.can_prompt)
-                    .ok_or("The native turn changed or is still busy. Review the current snapshot.")?;
+                    .ok_or(
+                        "The native turn changed or is still busy. Review the current snapshot.",
+                    )?;
                 let (snapshot, _) = native(self.request(Command::PromptRunningNative {
                     control,
                     epoch,
@@ -840,6 +843,21 @@ impl Tasks {
         let controlled = view.control.is_some();
         let can_stop = controlled && can_stop(&snapshot);
         let can_verify = controlled && can_verify(&snapshot);
+        let status = if snapshot.interrupted {
+            WorkspaceAttention::Interrupted.label()
+        } else {
+            snapshot.task.status.label()
+        };
+        // Recovery records interruption with an unknown outcome. Publishing
+        // the stored Failed sentinel would present it as observed evidence.
+        #[cfg(target_os = "linux")]
+        let eva_report = (!snapshot.interrupted).then(|| {
+            crate::companion::work_card::TaskReport::new(
+                snapshot.task.id.to_string(),
+                snapshot.task.status,
+                snapshot.task.validation.status,
+            )
+        });
         let mut output = String::new();
         let mut approvals = Vec::new();
         let mut truncated = false;
@@ -878,7 +896,7 @@ impl Tasks {
                 identity: view.identity.clone(),
                 sequence: snapshot.sequence.to_string(),
                 title: snapshot.task.title,
-                status: snapshot.task.status.label(),
+                status,
                 worktree: snapshot.task.worktree_path,
                 branch: snapshot.task.branch,
                 detail,
@@ -894,11 +912,7 @@ impl Tasks {
                 approvals,
                 verification,
                 #[cfg(target_os = "linux")]
-                eva_report: crate::companion::work_card::TaskReport::new(
-                    snapshot.task.id.to_string(),
-                    snapshot.task.status,
-                    snapshot.task.validation.status,
-                ),
+                eva_report,
             }),
         })
     }
@@ -973,7 +987,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rust_host_eva_draft_exposes_authored_goal_without_changing_its_start_flag() {
+    fn native_history_distinguishes_an_authored_draft_from_an_interrupted_run() {
         let id = ConversationId("jterm:task:cross-surface-fixture".into());
         let incarnation = Uuid::new_v4().to_string();
         let snapshot: NativeSnapshot = serde_json::from_value(serde_json::json!({
@@ -1033,10 +1047,26 @@ mod tests {
         let mut consumed = snapshot;
         consumed.task.runtime_kind = jterm_core::agent_task::TaskRuntimeKind::Native;
         assert!(!consumed.can_launch_authored_draft());
-        let Reply::Task { task } = tasks.project(consumed).unwrap() else {
+        let Reply::Task { task } = tasks.project(consumed.clone()).unwrap() else {
             panic!("native task view");
         };
         assert!(task.draft_goal.is_none());
+        #[cfg(target_os = "linux")]
+        assert!(task.eva_report.is_some());
+
+        consumed.interrupted = true;
+        consumed.task.status = TaskStatus::Failed;
+        consumed.task.status_detail = Some("Previous outcome is unknown".into());
+        let Reply::Task { task } = tasks.project(consumed).unwrap() else {
+            panic!("historical native task view");
+        };
+        assert_eq!(task.status, "Result unconfirmed");
+        assert_eq!(task.detail.as_deref(), Some("Previous outcome is unknown"));
+        assert!(task.draft_goal.is_none());
+        assert!(!task.can_stop && !task.can_finish && !task.verification.can_start);
+        assert!(task.follow_up_ready.is_none() && task.approvals.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(task.eva_report.is_none());
     }
 
     #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]

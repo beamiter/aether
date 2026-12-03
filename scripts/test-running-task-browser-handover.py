@@ -8,6 +8,7 @@ Workspace observer is read-only. Provider is a private synthetic Codex app-serve
 import argparse
 import contextlib
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,17 @@ def identity(pid):
     after=proc.joinpath('stat').read_text().rsplit(') ',1)[1].split()[19]
     if before!=after:raise RuntimeError('process changed during identity read')
     return {'pid':pid,'start_ticks':int(before),'exe_sha256':digest}
+
+
+def start_codex_control(ui):
+    # New adapters scope duplicate labels by their actually shown card. Older
+    # QA14 adapters keep their existing strict unique-node behavior unchanged.
+    selector = {"role": "push button"}
+    if "sibling_label" in inspect.signature(ui._visible).parameters:
+        selector["sibling_label"] = "Ready to start"
+    control = ui._visible("Start Codex", **selector)
+    ui._record("start_control_observed", control=control, selector=selector)
+    return ui._click(control, label="forge_start_codex_clicked")
 
 
 def main():
@@ -89,7 +101,7 @@ def main():
         def fill(name,text):
             ui._click(ui._visible(name,kind='editable'),label=name.replace(' ','_'));ui._keys('ctrl+a');ui._type(text);require(ui._visible(name,kind='editable')['text']==text,'actual Forge field changed: '+name)
         fill('Task title','Forge browser migration witness');fill('Repository directory',str(repo));fill('Task goal','Review the fixture approval. Preserve this task through browser control and native return.')
-        picture('01-forge-authored');ui._click(ui._visible('Create task',kind='button'),label='ordinary_task_create_clicked');time.sleep(2);ui._click(ui._visible('Start Codex',role='push button'),label='forge_start_codex_clicked')
+        picture('01-forge-authored');ui._click(ui._visible('Create task',kind='button'),label='ordinary_task_create_clicked');time.sleep(2);start_codex_control(ui)
         entries=wait('one native task',lambda:catalog() or None);require(len(entries)==1,'duplicate fixture task');task=entries[0]['id']
         def snapshot():return command('InspectNative',{'id':task})['Native']['snapshot']
         before=wait('real pending native review',lambda:(s if (s.get('view') or {}).get('pending_approvals') else None) if (s:=snapshot()) else None)

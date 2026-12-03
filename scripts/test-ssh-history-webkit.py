@@ -46,12 +46,34 @@ def exercise(driver,owned,backend):
         driver.type('#open-ssh','\ue007')
         wait(lambda:state()['writable'] and state().get('remote')==alias,'remote '+alias)
 
+    supplementary_entries = []
     def search(query):
         wait(lambda:state()['search'],'negotiated SSH history v1 capability')
         driver.clear('#history-find-query')
-        driver.type('#history-find-query',query)
-        if driver.execute("return document.querySelector('#history-find-query').value")!=query:
-            driver.execute("const input=document.querySelector('#history-find-query');input.value=arguments[0];input.dispatchEvent(new Event('input',{bubbles:true}))",[query])
+        if any(ord(character) > 0xffff for character in query):
+            # WebKitGTK SendKeys can abort/hang on supplementary scalars.
+            # Keep the exact query and use a real native editable control route.
+            if backend == 'wayland':
+                window, ipc = shared['wayland_folder_window']('Aether', env)
+                outer, client = window['rect'], window['window_rect']
+                x = outer['x'] + client['x'] + client['width'] // 2
+                y = outer['y'] + client['y'] + client['height'] // 2
+                for action in [f'seat seat0 cursor set {x} {y}', 'seat seat0 cursor press button1', 'seat seat0 cursor release button1']:
+                    subprocess.run(['swaymsg', '-s', str(ipc), action], env=env,
+                                   stdout=subprocess.DEVNULL, check=True, timeout=4)
+                driver.execute("document.querySelector('#history-find-query').focus()")
+                subprocess.run(['wtype', '--', query], env=env, check=True, timeout=5)
+            else:
+                subprocess.run(['xclip', '-selection', 'clipboard', '-in'], input=query.encode('utf-8'), env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=3)
+                driver.type('#history-find-query','\ue009v\ue000')
+            wait(lambda:driver.execute("return document.querySelector('#history-find-query').value")==query,
+                 'exact supplementary Unicode query entered natively')
+            supplementary_entries.append(True)
+        else:
+            driver.type('#history-find-query',query)
+            if driver.execute("return document.querySelector('#history-find-query').value")!=query:
+                driver.execute("const input=document.querySelector('#history-find-query');input.value=arguments[0];input.dispatchEvent(new Event('input',{bubbles:true}))",[query])
         assert driver.execute("return document.querySelector('#history-find-query').value")==query
         driver.type('#history-find','\ue007')
 
@@ -175,7 +197,8 @@ def exercise(driver,owned,backend):
     assert len({local,first,second})==3
     assert all(native['birth'](pid)==birth for pid,birth in [local,first,second])
     assert not forbidden.exists()
-    print(json.dumps({'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,'local':local,'first':first,'second':second,
+    assert supplementary_entries, 'supplementary query path was not exercised'
+    print(json.dumps({'supplementary_query_native_entries':len(supplementary_entries),'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,'local':local,'first':first,'second':second,
                       'checks':['negotiated exact helper history v1','4200 real PTY rows','older/newer projected pages','ordinary non-search projected selection copy','case-insensitive ANSI-row regex','Unicode search across archive pages','actual archive canvas pixels','verified OS clipboard','equal remote epoch isolation','park/reactivate/local switch preserves PTYs and draft']}),flush=True)
 
 

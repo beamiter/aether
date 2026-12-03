@@ -504,30 +504,52 @@ def known_owned_shell(identity):
 def close_without_stale_presentation(driver, state, selected, peer, reap_label):
     pid, expected_birth = selected
     before = {"selected":known_owned_shell(selected), "peer":known_owned_shell(peer)}
-
+    initial = state()
+    def visible_roster():
+        return driver.execute("""
+          const tabs=document.querySelector('#local-tabs');
+          return tabs.hidden ? {tabs:[],current:null} : {
+            tabs:Array.from(document.querySelectorAll('#local-tab-list button[data-epoch]'),tab=>tab.dataset.epoch),
+            current:document.querySelector('#local-tab-list button[aria-current]')?.dataset.epoch ?? null};
+        """)
+    initial_roster = visible_roster()
+    old_tab = initial_roster["current"]
+    remaining = set(initial_roster["tabs"]) - {old_tab}
     wait_for(lambda: driver.execute("return !document.querySelector('#close').disabled;"),
              "Close did not become available")
     optional_close_evidence(driver, CLOSE_EVIDENCE_START)
     try:
-        # Activate the focused button through WebKitGTK. Viewport coordinates
-        # can address a different control after the split changes scroll.
         driver.close_terminal(keyboard=True)
-        wait_for(lambda: state()["status"].startswith("Terminal closed"), "selected shell did not close")
-        closed = state()
-        assert closed["pixel"] == [0, 0, 0, 0], "a closed shell left pixels in the WebKit canvas"
-        assert closed["cursor"] == closed["health"] == closed["dump"] == "", "closed shell status or text remains visible"
         wait_for(lambda: birth(pid) != expected_birth, reap_label)
+        if old_tab is not None:
+            wait_for(lambda: old_tab not in visible_roster()["tabs"], "closed tab remains in the live roster")
+        closed = state()
+        if visible_roster()["current"] is not None:
+            assert len(remaining) == 1 and visible_roster()["current"] in remaining, "Close selected a foreign tab"
+            assert before["peer"] is True and known_owned_shell(peer) is True, "Close lost its original surviving peer"
+            expected_pixel = initial["peer_pixel"]
+            assert expected_pixel[3] != 0 and expected_pixel != initial["pixel"], "fixture lacks distinct retained peer pixels"
+            wait_for(lambda: state()["writable"] and state()["pixel"] == expected_pixel,
+                     "the surviving peer did not replace the closed terminal pixels")
+            presentation = "original-peer-resumed"
+        else:
+            assert closed["pixel"] == [0, 0, 0, 0], "a closed shell left pixels in the WebKit canvas"
+            assert closed["cursor"] == closed["health"] == closed["dump"] == "", "closed shell status or text remains visible"
+            presentation = "closed-view-cleared"
+        if before["peer"] is True:
+            assert known_owned_shell(peer) is True, "Close reaped the retained peer"
+        print(json.dumps({"case":"AETHER.CLOSE.STRUCTURAL", "selected_pid_reaped":True,
+                          "closed_epoch_removed":old_tab is None or old_tab not in visible_roster()["tabs"],
+                          "original_peer_retained":before["peer"] is not True or known_owned_shell(peer) is True,
+                          "presentation":presentation}), flush=True)
     except Exception:
         after = {"selected":known_owned_shell(selected), "peer":known_owned_shell(peer)}
         gesture = optional_close_evidence(driver, CLOSE_EVIDENCE_READ)
         with contextlib.suppress(Exception):
-            print("Native Close failure:", json.dumps({
-                "known_owned_before":before, "known_owned_after":after, "gesture":gesture,
-            }), flush=True)
+            print("Native Close failure:", json.dumps({"known_owned_before":before,
+                  "known_owned_after":after,"gesture":gesture}), flush=True)
         raise
     finally:
-        # A timed-out arm or capture may nevertheless have run in the page.
-        # Idempotent cleanup retrieves no diagnostic data on success.
         optional_close_evidence(driver, CLOSE_EVIDENCE_STOP)
 
 
@@ -4827,6 +4849,10 @@ def exercise_three_partial_restore(driver, owned, backend, binary, survivor, *, 
             const source = JSON.stringify([modern, legacy, storage.getItem('aether.split-axis') === 'vertical']);
             const preview = JSON.stringify({version:1, source,
                 layout:{version:5, tabs, active:2, split:false, panes:[], triple:[0,1,2]}});
+            // This fixture targets the legacy preview restore route. A current
+            // tab-group checkpoint takes precedence over that older record.
+            storage.removeItem('aether.workspace-tab-groups.v2');
+            storage.removeItem('aether.mixed-workspace-layout.v1');
             storage.setItem('aether.local-shell-layout.preview-v1', preview);
             return true;
         """, [pane_id])

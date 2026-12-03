@@ -59,13 +59,17 @@ class Relay:
     def __init__(self, process):
         self.process = process
         self.request = 0
+        self.host = None
+        self.host = self.call("identify")
+        require(isinstance(self.host, str) and self.host, "missing terminal host identity")
 
     def call(self, kind, error=None, **args):
         self.request += 1
         request = self.request
-        payload = json.dumps({"protocol": 1, "request": request,
-                              "command": {"kind": kind, **args}},
-                             separators=(",", ":")).encode("ascii") + b"\n"
+        envelope = {"protocol": 1, "request": request, "command": {"kind": kind, **args}}
+        if self.host is not None:
+            envelope["host"] = self.host
+        payload = json.dumps(envelope, separators=(",", ":")).encode("ascii") + b"\n"
         # This fixture only sends a few hundred bytes per synchronous request.
         require(len(payload) < 4096, "fixture exceeded its request cap")
         require(self.process.stdin.write(payload) == len(payload), "short relay write")
@@ -184,10 +188,22 @@ def exercise(helper, root, cleanup, env):
     run_sessions(root, lambda name: Relay(start("stdio", name)))
 
 
+def close_fixture_session(relay, owner):
+    outcome = relay.call("close_guarded", owner=owner, confirmed=False)
+    require(outcome["work"]["owner"] == owner, "close review changed the fixture attachment")
+    if not outcome["closed"]:
+        require(outcome["work"]["requires_confirmation"], "close stopped without a review reason")
+        relay.call("status", owner=owner)
+        outcome = relay.call("close_guarded", owner=owner, confirmed=True)
+        require(outcome["work"]["owner"] == owner, "confirmed close changed the fixture attachment")
+    require(outcome["closed"], "the host did not close the reviewed fixture terminal")
+
+
 def run_sessions(root, start_relay):
     gate, written = root / "release-a", root / "written-a"
     a_relay = start_relay("relay-a")
     b_relay = start_relay("relay-b")
+    require(a_relay.host == b_relay.host, "both fixture PTYs must share one terminal host")
     a = a_relay.call("open", rows=ROWS, cols=COLS)
     b = b_relay.call("open", rows=ROWS, cols=COLS)
     require(all(re.fullmatch(r"[0-9a-f]{32}", o["session"]) for o in (a, b)) and
@@ -225,6 +241,7 @@ def run_sessions(root, start_relay):
     until(completed, "A child wrote detached output before any new relay")
 
     new = start_relay("relay-a-reattach")
+    require(new.host == a_relay.host, "reattachment changed the terminal host")
     resumed = new.call("attach_read_only", session=a["session"], epoch=a["epoch"])
     a2 = resumed["owner"]
     require(a2["session"] == a["session"] and a2["epoch"] == a["epoch"] and
@@ -239,11 +256,11 @@ def run_sessions(root, start_relay):
     new.call("write", owner=a2, bytes=[120], error="read-only")
     new.call("ack", owner=a, revision=view.frame["revision"], error="stale terminal attachment")
     new.call("close", owner=a, error="stale terminal attachment")
-    new.call("close", owner=a2)
+    close_fixture_session(new, a2)
     new.call("status", owner=a2, error="terminal session unavailable")
     write(b_relay, b, shell_line("B_AFTER_A"))
     require(marker(b_relay, bg, "B_AFTER_A") == (bpid, "bravo"), "closing A killed B")
-    b_relay.call("close", owner=b)
+    close_fixture_session(b_relay, b)
     b_relay.call("status", owner=b, error="terminal session unavailable")
 
 

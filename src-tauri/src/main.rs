@@ -22,6 +22,8 @@ mod eva_task_attention;
 mod local_block_search;
 mod local_sessions;
 mod local_workflows;
+#[cfg(target_os = "linux")]
+mod native_folder_picker;
 mod native_ime;
 mod native_keyboard;
 mod notebook_panel;
@@ -1274,6 +1276,7 @@ fn main() {
                 .clone();
             window.with_webview(move |platform| {
                 use webkit2gtk::{InputMethodContextExt, WebViewExt};
+                native_folder_picker::install(&platform.inner());
                 native_keyboard::install(&platform.inner(), keyboard);
                 native_ime::install(&platform.inner(), ime_requests);
                 if let Some(context) = platform.inner().input_method_context() {
@@ -1297,16 +1300,15 @@ fn main() {
     for window in &mut context.config_mut().app.windows {
         if window.label == "main" {
             window.transparent = true;
+            if cli::launch_options().safe_mode {
+                window.incognito = true;
+            }
         }
     }
     builder
         .build(context)
         .expect("Tauri runtime")
-        .run(|_, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                cli::cleanup_safe_mode();
-            }
-        });
+        .run(|_, _| {});
 }
 
 #[cfg(test)]

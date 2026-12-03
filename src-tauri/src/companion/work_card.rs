@@ -1158,7 +1158,10 @@ impl Card {
             | Action::ContinueOriginalConversation { .. }
             | Action::StartProjectConversation { .. }
             | Action::OriginalConversationUnavailable { .. } => unreachable!(),
-            Action::Plans { scope_revision, action } => {
+            Action::Plans {
+                scope_revision,
+                action,
+            } => {
                 if scope_revision != context.revision {
                     return Err("The project context changed. Load its plans again.".into());
                 }

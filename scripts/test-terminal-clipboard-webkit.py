@@ -2,6 +2,7 @@
 """Native OSC52 consent, exact clipboard bytes, focus and owner boundaries."""
 
 import argparse
+import base64
 import textwrap
 import time
 import contextlib
@@ -218,14 +219,27 @@ def run(args):
                 tty.setraw(0)
                 try:
                     os.write(1, b"\x1b]52;c;?\x1b\\")
-                    response = b""
-                    deadline = time.monotonic() + 8
-                    while time.monotonic() < deadline:
-                        if select.select([0], [], [], 0.1)[0]:
-                            response += os.read(0, 8192)
-                            if response.endswith((b"\x1b\\", b"\x07")):
+                    response = bytearray()
+                    wire_limit = 4 * 1024 * 1024
+                    terminators = (b"\x1b\\", b"\x07")
+                    # The owner streams this bounded response through a PTY with
+                    # backpressure. Keep reading until a complete control frame.
+                    deadline = time.monotonic() + 16
+                    while len(response) <= wire_limit and not response.endswith(terminators):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        if select.select([0], [], [], min(0.1, remaining))[0]:
+                            chunk = os.read(0, min(8192, wire_limit - len(response) + 1))
+                            if not chunk:
                                 break
-                    Path(done).write_text(response.hex())
+                            response.extend(chunk)
+                    if len(response) <= wire_limit and response.endswith(terminators):
+                        Path(done).write_text(response.hex())
+                    else:
+                        Path(done + ".error").write_text(
+                            f"OSC52 response incomplete or oversized after {len(response)} bytes"
+                        )
                 finally:
                     termios.tcsetattr(0, termios.TCSANOW, old)
             else:
@@ -271,6 +285,43 @@ def run(args):
             process.stdin.write(data)
             process.stdin.close()
             wait(lambda: clipboard() == data, "test clipboard owner unavailable")
+
+        def native_aether_focused():
+            if args.backend == "x11":
+                title = subprocess.check_output(
+                    ["xdotool", "getwindowfocus", "getwindowname"],
+                    env=env, text=True, timeout=3,
+                )
+                return title.strip() == "Aether"
+            windows = [json.loads(subprocess.check_output(
+                ["swaymsg", "-t", "get_tree", "-r"], env=env, text=True, timeout=3,
+            ))]
+            while windows:
+                node = windows.pop()
+                if node.get("name") == "Aether" and node.get("focused"):
+                    return True
+                windows.extend(node.get("nodes", []))
+                windows.extend(node.get("floating_nodes", []))
+            return False
+
+        def require_read_response(response, text, case):
+            received = bytes.fromhex(response.read_text())
+            prefix, suffix = b"\x1b]52;c;", b"\x1b\\"
+            expected = prefix + base64.b64encode(text) + suffix
+            if received == expected:
+                return
+            evidence = {
+                "received_bytes": len(received),
+                "expected_bytes": len(expected),
+                "empty_refusal": received == prefix + suffix,
+                "complete_frame": received.startswith(prefix) and received.endswith(suffix),
+                "first_difference": next(
+                    (index for index, (actual, wanted) in enumerate(zip(received, expected)) if actual != wanted),
+                    min(len(received), len(expected)),
+                ),
+            }
+            (output / f"{case}-read-failure.json").write_text(json.dumps(evidence, indent=2) + "\n")
+            raise AssertionError(f"{case} OSC52 read bytes changed: {json.dumps(evidence)}")
 
         def focus_once(title):
             if args.backend == "x11":
@@ -348,7 +399,10 @@ def run(args):
                 + shlex.quote(str(done))
             )
             if operation not in ("wait", "waitquery"):
-                wait(done.exists, "OSC52 emitter not finished")
+                error = Path(str(done) + ".error")
+                wait(lambda: done.exists() or error.exists(), "OSC52 emitter not finished")
+                if error.exists():
+                    raise AssertionError(error.read_text())
                 wait(
                     lambda: ("OSC_RESULT_" + done.name) in snapshot(),
                     "terminal did not parse the OSC52 boundary",
@@ -457,12 +511,6 @@ int main(int argc, char **argv) {
         try:
             wait(lambda: F["opened_page"](driver), "native page not loaded")
             driver.command("POST", "/window/rect", {"width": 1380, "height": 1000})
-            driver.execute("""window.osc52Trace=[];const original=window.__TAURI_INTERNALS__.invoke;
-            window.__TAURI_INTERNALS__.invoke=(command,args,options)=>{
-              const record=command==='tick_terminal_clipboard'?{enabled:args.enabled,refresh:args.refresh,epoch:args.owner?.epoch}:null;
-              if(record){window.osc52Trace.push(record);if(window.osc52Trace.length>24)window.osc52Trace.shift();}
-              return original(command,args,options).then(value=>{if(record)record.result=value;return value;});
-            };""")
             open_shell()
             wait(lambda: state()["writable"] and state()["current_tab"], "clipboard shell unavailable")
             focus("Aether")
@@ -496,7 +544,7 @@ int main(int argc, char **argv) {
             read_text = "clipboard read 中文\r\nsecond line".encode()
             set_clipboard(read_text)
             _, read_query = emit(b"", operation="query")
-            require(bytes.fromhex(read_query.read_text()) == b"\x1b]52;c;" + __import__('base64').b64encode(read_text) + b"\x1b\\", "opted-in OSC52 read bytes changed")
+            require_read_response(read_query, read_text, "short")
             emit(b"WRITE_DENIED_WHILE_READ_ENABLED")
             time.sleep(0.35)
             require(clipboard() == read_text, "read consent implicitly authorized writes")
@@ -505,7 +553,7 @@ int main(int argc, char **argv) {
             require(len(maximum) == maximum_read_bytes, "bad limit fixture")
             set_clipboard(maximum)
             _, maximum_query = emit(b"", operation="query")
-            require(bytes.fromhex(maximum_query.read_text()) == b"\x1b]52;c;" + __import__('base64').b64encode(maximum) + b"\x1b\\", "maximum UTF8 clipboard response changed")
+            require_read_response(maximum_query, maximum, "maximum")
             for invalid in [b"x" * (maximum_read_bytes + 1), b"invalid\xffUTF8"]:
                 set_clipboard(invalid)
                 _, refusal = emit(b"", operation="query")
@@ -628,27 +676,24 @@ int main(int argc, char **argv) {
                 "identities": identities,
             }
         except BaseException:
+            clipboard_evidence = {}
             with contextlib.suppress(Exception):
                 value = clipboard()
-                (output / "failure-clipboard.json").write_text(
-                    json.dumps(
-                        {
-                            "clipboard_hex": None if value is None else value.hex(),
-                            "settings": driver.execute(
-                                "return document.querySelector('#terminal-clipboard-status').textContent;"
-                            ),
-                            "document_focused": driver.execute(
-                                "return document.hasFocus();"
-                            ),
-                            "native_focused": driver.execute(
-                                "return window.__TAURI__?.window?.getCurrentWindow()?.isFocused();"
-                            ),
-                            "trace": driver.execute("return window.osc52Trace;"),
-                        },
-                        indent=2,
-                    )
-                    + "\n"
+                clipboard_evidence.update(
+                    clipboard_bytes=None if value is None else len(value),
+                    clipboard_sha256=None if value is None else hashlib.sha256(value).hexdigest(),
                 )
+            for field, script in [
+                ("settings", "return document.querySelector('#terminal-clipboard-status')?.textContent;"),
+                ("document_focused", "return document.hasFocus();"),
+            ]:
+                with contextlib.suppress(Exception):
+                    clipboard_evidence[field] = driver.execute(script)
+            with contextlib.suppress(Exception):
+                clipboard_evidence["native_focused"] = native_aether_focused()
+            (output / "failure-clipboard.json").write_text(
+                json.dumps(clipboard_evidence, indent=2) + "\n"
+            )
             (output / "failure-state.json").write_text(
                 json.dumps(last_state, indent=2) + "\n"
             )

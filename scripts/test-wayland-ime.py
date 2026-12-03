@@ -152,27 +152,37 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
     wait_for(lambda: label("Eva ready"), "the native Eva slot did not report its presented body")
 
     marker = "AETHER_EVA_PRIVATE_COMMAND_MARKER"
-    driver.type("#ime-input", f"printf '%s\\n' {marker}\ue007")
+    first_pid_file = profile / 'first-owned-shell.pid'
+    first_paint = r"printf '\033[2J\033[H\033[48;2;173;25;63m%20s\033[0m\r\n' ''; "
+    driver.type("#ime-input", f"printf '%s' \"$$\" > {shlex.quote(str(first_pid_file))}; " + first_paint + f"printf '%s\\n' {marker}\ue007")
     wait_for(lambda: label("Command succeeded"), "Eva missed the first PTY's successful command")
     results = wait_for(lambda: received_status("succeeded"), "the shared coordinator missed the successful result")
     assert len(results) == 1 and results[0]["host_id"] == token["host_id"]
+    first_identity = fixtures["shell_identity"](first_pid_file)
 
     driver.click("#new-jsh-tab")
     second = wait_for(lambda: (tab if (tab := current_writable()) and tab != first else None), "the peer shell did not activate")
     driver.click("#split-local")
     wait_for(lambda: state()["split"] and label("Eva ready"), "the split peer inherited the first shell's feedback")
     assert not label("Command succeeded")
-    driver.type("#ime-input", "false\ue007")
+    peer_pid_file = profile / 'peer-owned-shell.pid'
+    peer_paint = r"printf '\033[2J\033[H\033[48;2;31;47;191m%20s\033[0m\r\n' ''; "
+    driver.type("#ime-input", f"printf '%s' \"$$\" > {shlex.quote(str(peer_pid_file))}; " + peer_paint + "false\ue007")
     wait_for(lambda: label("Command failed"), "Eva missed the split peer's failed command")
     failures = wait_for(lambda: received_status("failed"), "the shared coordinator missed the failed result")
     assert len(failures) == 1 and failures[0]["task_id"] != results[0]["task_id"]
     assert failures[0]["host_id"] == token["host_id"]
+    peer_identity = fixtures["shell_identity"](peer_pid_file)
 
     fixtures["click_tab"](driver, first)
     wait_for(lambda: label("Eva ready"), "returning to the first tab replayed previous feedback")
-    driver.close_terminal(keyboard=True)
-    wait_for(lambda: state()["status"].startswith("Terminal closed"), "the original shell did not close")
-    wait_for(lambda: label("Eva follows the focused local shell."), "the closed tab kept its companion feedback")
+    fixtures["close_without_stale_presentation"](driver, state, first_identity, peer_identity,
+                                                "the original owned shell was not reaped")
+    if state()["current_tab"] == second:
+        wait_for(lambda: label("Eva ready"), "the resumed peer did not reset its companion feedback")
+        assert not label("Command failed") and not label("Command succeeded"), "Close replayed completed feedback"
+    else:
+        wait_for(lambda: label("Eva follows the focused local shell."), "the closed tab kept its companion feedback")
     fixtures["click_tab"](driver, second)
     wait_for(lambda: label("Eva ready"), "the surviving tab inherited stale feedback")
     live_token = wait_for(active_body, "the surviving tab did not present its Eva body")

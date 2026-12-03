@@ -61,11 +61,82 @@ def choose(path, *, cancel_only=False, observe_unclosed=None):
         send(window, "key", "--clearmodifiers", "Escape")
         return ("control-dialog-cancelled" if wait(lambda: unique_dialog() != window, 4)
                 else "control-dialog-still-open")
-    send(window, "key", "--clearmodifiers", "ctrl+l")
-    send(window, "type", "--clearmodifiers", "--", str(path))
-    send(window, "key", "--clearmodifiers", "Return")
-    if wait(lambda: unique_dialog() != window, 4):
-        return "dialog-closed-check-filelist"
+    # Visit the owned fixture parent, then select the real folder row.
+    send(window, "key", "--clearmodifiers", "alt+Home")
+    # Select the visible fixture row and activate only the unique owned,
+    # visible and enabled native Select button.
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+    Atspi.init()
+    owner = xdo("getwindowpid", window)
+    if owner.returncode == 0:
+        pid = int(owner.stdout.strip())
+        def folder_row():
+            desktop = Atspi.get_desktop(0)
+            pending = [item for i in range(desktop.get_child_count())
+                       if (item := desktop.get_child_at_index(i)) is not None and item.get_process_id() == pid]
+            matches = []
+            while pending:
+                item = pending.pop()
+                item.clear_cache()
+                states = item.get_state_set()
+                if item.get_name() == path.name and item.get_role() == Atspi.Role.TABLE_CELL and all(
+                    states.contains(state) for state in (Atspi.StateType.SHOWING, Atspi.StateType.VISIBLE, Atspi.StateType.SELECTABLE)):
+                    matches.append(item)
+                pending.extend(child for i in range(item.get_child_count())
+                               if (child := item.get_child_at_index(i)) is not None)
+            if len(matches) > 1:
+                raise RuntimeError("ambiguous owned folder row")
+            return matches[0] if matches else None
+        row = wait(folder_row, 5)
+        if row is None:
+            raise RuntimeError("owned fixture folder row not visible")
+        component = row.get_component_iface()
+        assert component is not None, "native folder row has no geometry"
+        box = component.get_extents(Atspi.CoordType.SCREEN)
+        screen = xdo("getdisplaygeometry")
+        assert screen.returncode == 0
+        width, height = map(int, screen.stdout.split())
+        x, y = box.x + box.width // 2, box.y + box.height // 2
+        assert box.width > 0 and box.height > 0 and 0 <= x < width and 0 <= y < height, "native folder row is offscreen"
+        send(window, "mousemove", "--sync", str(x), str(y), "click", "1")
+        def selected():
+            row.clear_cache()
+            return row.get_state_set().contains(Atspi.StateType.SELECTED)
+        assert wait(selected, 3), "native folder row did not become selected"
+        def select_button():
+            desktop = Atspi.get_desktop(0)
+            roots = [item for i in range(desktop.get_child_count())
+                     if (item := desktop.get_child_at_index(i)) is not None and item.get_process_id() == pid]
+            if len(roots) != 1:
+                return None
+            roots[0].clear_cache()
+            pending = [roots[0]]
+            matches = []
+            while pending:
+                item = pending.pop()
+                states = item.get_state_set()
+                if item.get_name() == "Select" and item.get_role() == Atspi.Role.PUSH_BUTTON and all(
+                    states.contains(state) for state in (Atspi.StateType.SHOWING, Atspi.StateType.VISIBLE,
+                                                         Atspi.StateType.ENABLED, Atspi.StateType.SENSITIVE)):
+                    matches.append(item)
+                pending.extend(child for i in range(item.get_child_count())
+                               if (child := item.get_child_at_index(i)) is not None)
+            if len(matches) > 1:
+                raise RuntimeError("ambiguous native Select control; no input sent")
+            return matches[0] if matches else None
+        button = wait(select_button, 3)
+        if button is not None:
+            if unique_dialog() != window or not focus_is(window):
+                raise RuntimeError("the original GTK dialog no longer owns focus")
+            action = button.get_action_iface()
+            indexes = [i for i in range(action.get_n_actions())
+                       if action.get_action_name(i) in {"activate", "click", "press"}]
+            if len(indexes) != 1 or not action.do_action(indexes[0]):
+                raise RuntimeError("owned native Select action failed")
+            if wait(lambda: unique_dialog() != window, 4):
+                return "dialog-closed-check-filelist"
     # This observation cannot by itself distinguish navigation from rejection.
     # Dismiss only the exact still-focused dialog; never hunt for or accept files.
     try:

@@ -178,7 +178,7 @@ pub(crate) async fn workspace_native<R: tauri::Runtime>(
     #[cfg(target_os = "linux")]
     {
         let report = match &result {
-            Ok(native_tasks::Reply::Task { task }) => Some(task.eva_report.clone()),
+            Ok(native_tasks::Reply::Task { task }) => task.eva_report.clone(),
             _ => None,
         };
         crate::companion::work_card::report_task(&window, operation, report);
