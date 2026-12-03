@@ -34,10 +34,12 @@ impl LocalWorker {
                 if let Some(delivery) = delivery {
                     delivery.send();
                 }
-                if let Some(delay) = wait {
-                    thread::park_timeout(delay);
-                } else {
-                    thread::park();
+                match wait {
+                    // Continuous PTY wakes can skip a park. Give waiting IPC
+                    // commands a chance to take the mutex between drain batches.
+                    Some(delay) if delay.is_zero() => thread::sleep(LOCK_RETRY),
+                    Some(delay) => thread::park_timeout(delay),
+                    None => thread::park(),
                 }
             })
             .map_err(|_| "local terminal worker unavailable".to_owned())?;
