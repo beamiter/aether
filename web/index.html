@@ -991,7 +991,84 @@
 </details>
 </div>
 </details>
-<aside id="file-preview" hidden aria-label="Local source preview"><button id="preview-close" type="button">Close preview</button> <button id="preview-vim9" type="button" hidden>Open verified local file in Vim9…</button><h2 id="preview-title"></h2><div id="preview-confirmation" hidden><p>Confirm this reference belongs to your selected local folder, not a remote session.</p><button id="preview-confirm-local" type="button">Preview selected local file</button></div><div id="preview-raster-tools" hidden><label><input id="preview-raster-original" type="checkbox" aria-controls="preview-raster-viewport"> Original size</label></div><div id="preview-raster-viewport" hidden tabindex="0" role="region" aria-label="Scrollable image preview"><canvas id="preview-raster" hidden role="img" aria-label="Selected local raster image"></canvas></div><button id="preview-markdown-toggle" type="button" aria-pressed="false" aria-controls="preview-markdown" hidden>Format Markdown</button><div id="preview-markdown" hidden aria-label="Formatted Markdown preview"></div><div id="preview-source-tools" hidden><label>Find in source <input id="preview-source-query" type="search" maxlength="4096" aria-keyshortcuts="Control+F"></label> <label><input id="preview-source-case" type="checkbox"> Match case</label> <button id="preview-source-prev" type="button" disabled>Previous</button> <button id="preview-source-next" type="button" disabled>Next</button> <span id="preview-source-find-status" role="status"></span></div><pre id="preview-source" tabindex="0" aria-label="Source text, not executable"></pre></aside>
+<aside id="file-preview" hidden aria-label="Local source preview">
+  <div id="preview-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag to resize preview panel"></div>
+  <header class="preview-header">
+    <div class="preview-title-row">
+      <div class="preview-nav-group">
+        <button id="preview-back" type="button" class="preview-icon-btn" title="Previous previewed file" aria-label="Back" disabled>&#8592;</button>
+        <button id="preview-forward" type="button" class="preview-icon-btn" title="Next previewed file" aria-label="Forward" disabled>&#8594;</button>
+      </div>
+      <div class="preview-heading-block">
+        <div id="preview-filename" class="preview-filename"></div>
+        <h2 id="preview-title" title=""></h2>
+      </div>
+      <div class="preview-header-actions">
+        <button id="preview-dock-toggle" type="button" class="preview-icon-btn" aria-pressed="false" title="Toggle wide / standard drawer width">&#8644;</button>
+        <button id="preview-close" type="button" class="preview-close-btn" title="Close preview (Esc)">Close</button>
+      </div>
+    </div>
+    <div class="preview-meta-row">
+      <div id="preview-meta" class="preview-meta"></div>
+      <select id="preview-quick-switch" class="preview-quick-switch" aria-label="Switch authorized file" hidden></select>
+    </div>
+    <div class="preview-toolbar">
+      <button id="preview-markdown-toggle" type="button" aria-pressed="false" aria-controls="preview-markdown" hidden>Rendered</button>
+      <button id="preview-wrap-toggle" type="button" aria-pressed="true" hidden>Wrap</button>
+      <button id="preview-copy-path" type="button" hidden>Copy path</button>
+      <button id="preview-copy-text" type="button" hidden>Copy text</button>
+      <button id="preview-copy-line" type="button" disabled hidden>Copy line</button>
+      <button id="preview-vim9" type="button" hidden>Open verified local file in Vim9…</button>
+    </div>
+    <div id="preview-source-tools" hidden>
+      <div class="preview-find-row">
+        <label class="preview-find-input-wrap"><span class="sr-only">Find in source</span><input id="preview-source-query" type="search" placeholder="Find in file… (Ctrl+F)" maxlength="4096" aria-keyshortcuts="Control+F"></label>
+        <label class="preview-case-toggle" title="Match case"><input id="preview-source-case" type="checkbox"><span>Aa</span></label>
+        <button id="preview-source-prev" type="button" title="Previous match (Shift+Enter)" disabled>&#9650;</button>
+        <button id="preview-source-next" type="button" title="Next match (Enter)" disabled>&#9660;</button>
+      </div>
+      <div class="preview-nav-meta-row">
+        <div class="preview-goto-wrap">
+          <input id="preview-goto-line" type="text" inputmode="numeric" placeholder="Line #" aria-label="Go to line" maxlength="10">
+          <button id="preview-goto-btn" type="button">Go</button>
+        </div>
+        <span id="preview-source-find-status" role="status"></span>
+      </div>
+    </div>
+    <div id="preview-raster-tools" hidden>
+      <button id="preview-raster-zoom-out" type="button" title="Zoom out (−)">−</button>
+      <select id="preview-raster-zoom" aria-label="Image zoom level">
+        <option value="fit">Fit</option>
+        <option value="25">25%</option>
+        <option value="50">50%</option>
+        <option value="75">75%</option>
+        <option value="100">100%</option>
+        <option value="125">125%</option>
+        <option value="150">150%</option>
+        <option value="200">200%</option>
+        <option value="400">400%</option>
+      </select>
+      <button id="preview-raster-zoom-in" type="button" title="Zoom in (+)">+</button>
+      <label class="preview-raster-check"><input id="preview-raster-original" type="checkbox" aria-controls="preview-raster-viewport"> Original</label>
+      <label class="preview-raster-check"><input id="preview-raster-checker" type="checkbox" checked> Grid</label>
+    </div>
+  </header>
+  <div id="preview-body-scroll" class="preview-body-scroll">
+    <div id="preview-confirmation" hidden>
+      <p>Confirm this reference belongs to your selected local folder, not a remote session.</p>
+      <button id="preview-confirm-local" type="button">Preview selected local file</button>
+    </div>
+    <div id="preview-raster-viewport" data-checker="true" hidden tabindex="0" role="region" aria-label="Scrollable image preview"><canvas id="preview-raster" hidden role="img" aria-label="Selected local raster image"></canvas></div>
+    <div id="preview-markdown" hidden aria-label="Formatted Markdown preview"></div>
+    <div id="preview-code-frame" class="preview-code-frame wrap-on">
+      <div id="preview-gutter" class="preview-gutter" aria-hidden="true"></div>
+      <div class="preview-code-stack">
+        <pre id="preview-source-highlight" class="preview-source-highlight" aria-hidden="true"></pre>
+        <pre id="preview-source" tabindex="0" aria-label="Source text, not executable"></pre>
+      </div>
+    </div>
+  </div>
+</aside>
 </div>
 <section id="remote-panel" hidden aria-labelledby="remote-title">
   <h1 id="remote-title">Remote Desktop</h1>

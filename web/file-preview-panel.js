@@ -2,28 +2,164 @@ import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell
 import {nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
+import {detectLanguage, formatByteSize, renderHighlightedSource} from './file-preview-syntax.js';
+
+const RASTER_ZOOM_STEPS = [25, 50, 75, 100, 125, 150, 200, 400];
+const WIDTH_STORAGE_KEY = 'aether.previewPanelWidth';
+
+function readStoredWidth() {
+ try {
+  const raw = globalThis.localStorage?.getItem(WIDTH_STORAGE_KEY);
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 300 && value <= 1200 ? value : null;
+ } catch {
+  return null;
+ }
+}
+
+function saveStoredWidth(width) {
+ try {
+  globalThis.localStorage?.setItem(WIDTH_STORAGE_KEY, String(Math.round(width)));
+ } catch {}
+}
+
 // Directory selection grants a local snapshot. Terminal output only suggests what to preview.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
  getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false,historySurfaces=[],inactiveSurface=null}={}){
  let paths=[],origin=null,completedOrigin=null,selectionError=false,location=null,snapshot=null,opening=false;
  let pressed=null,released=null,observedIntent=null;
  let escapeFocus=null;
+ let historyStack=[],historyIndex=-1,navigatingHistory=false;
+ let currentItem=null,currentLang=detectLanguage(''),selectedLine=null,wrapEnabled=true,rasterZoom='fit';
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  if(typeof globalThis.__TAURI__?.core?.invoke==='function')picker.accept='application/x-aether-folder-snapshot';
+ const filenameEl=document.querySelector('#preview-filename');
+ const metaEl=document.querySelector('#preview-meta');
+ const quickSwitch=document.querySelector('#preview-quick-switch');
+ const backBtn=document.querySelector('#preview-back');
+ const forwardBtn=document.querySelector('#preview-forward');
+ const dockToggle=document.querySelector('#preview-dock-toggle');
+ const resizeHandle=document.querySelector('#preview-resize-handle');
+ const bodyScroll=document.querySelector('#preview-body-scroll');
+ const codeFrame=document.querySelector('#preview-code-frame');
+ const gutterEl=document.querySelector('#preview-gutter');
+ const highlightEl=document.querySelector('#preview-source-highlight');
+ const wrapToggle=document.querySelector('#preview-wrap-toggle');
+ const copyPathBtn=document.querySelector('#preview-copy-path');
+ const copyTextBtn=document.querySelector('#preview-copy-text');
+ const copyLineBtn=document.querySelector('#preview-copy-line');
+ const gotoInput=document.querySelector('#preview-goto-line');
+ const gotoBtn=document.querySelector('#preview-goto-btn');
  const terminalCanvas=document.querySelector('canvas');
  const histories=new Map(historySurfaces.map(({canvas,hit})=>[canvas,hit]));
  const raster=document.querySelector('#preview-raster');
  const rasterTools=document.querySelector('#preview-raster-tools');
  const rasterViewport=document.querySelector('#preview-raster-viewport');
  const rasterOriginal=document.querySelector('#preview-raster-original');
- function sizeRaster(original){
-  rasterOriginal.checked=original;
-  rasterViewport.className=original?'original-size':'';
-  rasterViewport.scrollLeft=rasterViewport.scrollTop=0;
+ const rasterZoomSelect=document.querySelector('#preview-raster-zoom');
+ const rasterZoomOut=document.querySelector('#preview-raster-zoom-out');
+ const rasterZoomIn=document.querySelector('#preview-raster-zoom-in');
+ const rasterChecker=document.querySelector('#preview-raster-checker');
+
+ const storedWidth=readStoredWidth();
+ if(storedWidth && panel.style?.setProperty){
+  panel.style.setProperty('--preview-width', `${storedWidth}px`);
  }
+
+ function activeScroller(){
+  return bodyScroll?.clientHeight ? bodyScroll : panel;
+ }
+
+ function updateHistoryButtons(){
+  if(backBtn) backBtn.disabled = historyIndex <= 0;
+  if(forwardBtn) forwardBtn.disabled = historyIndex < 0 || historyIndex >= historyStack.length - 1;
+ }
+
+ function pushHistory(path){
+  if(!path || navigatingHistory || !paths.includes(path)) return;
+  if(historyStack[historyIndex] === path){ updateHistoryButtons(); return; }
+  historyStack = historyStack.slice(0, historyIndex + 1);
+  historyStack.push(path);
+  if(historyStack.length > 40) historyStack.shift();
+  historyIndex = historyStack.length - 1;
+  updateHistoryButtons();
+ }
+
+ function clearHistory(){
+  historyStack = [];
+  historyIndex = -1;
+  updateHistoryButtons();
+ }
+
+ function syncRasterDisplay(){
+  const isOriginal = rasterZoom === '100' || rasterOriginal.checked;
+  const checker = rasterChecker ? rasterChecker.checked : true;
+  rasterViewport.setAttribute?.('data-checker', String(checker));
+  rasterViewport.className = (rasterZoom !== 'fit' || isOriginal) ? 'original-size' : '';
+  if(raster.style){
+   if(rasterZoom === 'fit'){
+    raster.style.width = '';
+    raster.style.height = '';
+    raster.style.imageRendering = '';
+   } else {
+    const pct = Number(rasterZoom) || 100;
+    const scale = pct / 100;
+    if(currentItem?.width && currentItem?.height){
+     raster.style.width = `${Math.max(1, Math.round(currentItem.width * scale))}px`;
+     raster.style.height = `${Math.max(1, Math.round(currentItem.height * scale))}px`;
+    }
+    raster.style.imageRendering = pct >= 200 ? 'pixelated' : '';
+   }
+  }
+  if(rasterZoomSelect) rasterZoomSelect.value = rasterZoom;
+  rasterOriginal.checked = rasterZoom === '100';
+ }
+
+ function sizeRaster(original){
+  rasterZoom = original ? '100' : 'fit';
+  rasterOriginal.checked = original;
+  rasterViewport.setAttribute?.('data-checker', String(rasterChecker?.checked !== false));
+  rasterViewport.className = original ? 'original-size' : '';
+  if(raster.style){
+   if(original && currentItem?.width && currentItem?.height){
+    raster.style.width = `${currentItem.width}px`;
+    raster.style.height = `${currentItem.height}px`;
+   } else {
+    raster.style.width = '';
+    raster.style.height = '';
+   }
+   raster.style.imageRendering = '';
+  }
+  if(rasterZoomSelect) rasterZoomSelect.value = rasterZoom;
+  rasterViewport.scrollLeft = rasterViewport.scrollTop = 0;
+ }
+
  rasterOriginal.addEventListener('change',()=>{
-  if(!rasterViewport.hidden)sizeRaster(rasterOriginal.checked);
+  if(!rasterViewport.hidden) sizeRaster(rasterOriginal.checked);
  });
+ rasterZoomSelect?.addEventListener?.('change',()=>{
+  if(rasterViewport.hidden) return;
+  rasterZoom = rasterZoomSelect.value || 'fit';
+  syncRasterDisplay();
+ });
+ rasterZoomOut?.addEventListener?.('click',()=>{
+  if(rasterViewport.hidden) return;
+  const current = rasterZoom === 'fit' ? 100 : (Number(rasterZoom) || 100);
+  const lower = [...RASTER_ZOOM_STEPS].reverse().find(step => step < current);
+  rasterZoom = lower ? String(lower) : 'fit';
+  syncRasterDisplay();
+ });
+ rasterZoomIn?.addEventListener?.('click',()=>{
+  if(rasterViewport.hidden) return;
+  const current = rasterZoom === 'fit' ? 75 : (Number(rasterZoom) || 100);
+  const higher = RASTER_ZOOM_STEPS.find(step => step > current) ?? 400;
+  rasterZoom = String(higher);
+  syncRasterDisplay();
+ });
+ rasterChecker?.addEventListener?.('change',()=>{
+  if(!rasterViewport.hidden) syncRasterDisplay();
+ });
+
  const confirmation=document.querySelector('#preview-confirmation'),confirm=document.querySelector('#preview-confirm-local'),showButton=document.querySelector('#preview-show');
  const edit=document.querySelector('#preview-vim9');
  const tools = document.querySelector('#preview-source-tools');
@@ -35,17 +171,186 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const markdownToggle = document.querySelector('#preview-markdown-toggle');
  const markdownView = document.querySelector('#preview-markdown');
  let markdown = false, formatted = false, sourceScroll = 0;
+
+ function updateSyntaxUnderlay(){
+  if(!highlightEl || !body.classList) return;
+  if(!source || formatted){
+   highlightEl.replaceChildren();
+   body.classList.remove('syntax-underlay');
+   return;
+  }
+  const hasRich = currentLang.id !== 'plain' || hits.length > 0;
+  if(!hasRich){
+   highlightEl.replaceChildren();
+   body.classList.remove('syntax-underlay');
+   return;
+  }
+  renderHighlightedSource(document, highlightEl, source.text, currentLang, hits, activeMatch);
+  body.classList.add('syntax-underlay');
+ }
+
+ function updateGutter(){
+  if(!gutterEl?.replaceChildren || !body.classList) return;
+  if(!source || formatted){
+   gutterEl.replaceChildren();
+   gutterEl.hidden = true;
+   return;
+  }
+  const total = source.lineCount;
+  // Keep gutter snappy for very large files; disable gutter only when wrapped lines mismatch line height.
+  if(wrapEnabled || total > 6000){
+   gutterEl.replaceChildren();
+   gutterEl.hidden = true;
+   return;
+  }
+  const nodes = [];
+  for(let line = 1; line <= total; line++){
+   const btn = document.createElement('button');
+   btn.type = 'button';
+   btn.className = line === selectedLine ? 'preview-gutter-line active' : 'preview-gutter-line';
+   btn.textContent = String(line);
+   btn.dataset.line = String(line);
+   nodes.push(btn);
+  }
+  gutterEl.hidden = false;
+  gutterEl.replaceChildren(...nodes);
+ }
+
+ function updateCopyControls(){
+  const hasItem = !!currentItem;
+  const hasSource = !!source;
+  if(copyPathBtn) copyPathBtn.hidden = !hasItem;
+  if(copyTextBtn) copyTextBtn.hidden = !hasSource;
+  if(copyLineBtn){
+   copyLineBtn.hidden = !hasSource;
+   copyLineBtn.disabled = !hasSource || selectedLine === null || source.line(selectedLine) === null;
+  }
+  if(wrapToggle){
+   wrapToggle.hidden = !hasSource || formatted;
+   wrapToggle.setAttribute?.('aria-pressed', String(wrapEnabled));
+  }
+ }
+
+ function flashCopied(btn, originalText){
+  if(!btn) return;
+  btn.textContent = 'Copied ✓';
+  btn.classList?.add('copied');
+  globalThis.setTimeout?.(()=>{
+   btn.textContent = originalText;
+   btn.classList?.remove('copied');
+  }, 1300);
+ }
+
+ async function copyTextToClipboard(text, btn, label){
+  if(typeof text !== 'string') return;
+  try{
+   if(globalThis.navigator?.clipboard?.writeText){
+    await globalThis.navigator.clipboard.writeText(text);
+    flashCopied(btn, label);
+   }
+  }catch{}
+ }
+
+ copyPathBtn?.addEventListener?.('click',()=>{
+  if(currentItem?.path) copyTextToClipboard(currentItem.path, copyPathBtn, 'Copy path');
+ });
+ copyTextBtn?.addEventListener?.('click',()=>{
+  if(source) copyTextToClipboard(source.text, copyTextBtn, 'Copy text');
+ });
+ copyLineBtn?.addEventListener?.('click',()=>{
+  const lineText = selectedLine !== null ? source?.line(selectedLine) : null;
+  if(lineText !== null && lineText !== undefined){
+   copyTextToClipboard(lineText, copyLineBtn, 'Copy line');
+  }
+ });
+
+ wrapToggle?.addEventListener?.('click',()=>{
+  wrapEnabled = !wrapEnabled;
+  codeFrame?.classList?.toggle('wrap-on', wrapEnabled);
+  wrapToggle.setAttribute?.('aria-pressed', String(wrapEnabled));
+  updateGutter();
+ });
+
+ dockToggle?.addEventListener?.('click',()=>{
+  const wide = panel.classList?.toggle('preview-wide') ?? false;
+  dockToggle.setAttribute?.('aria-pressed', String(wide));
+ });
+
+ // Drag left handle to resize panel width smoothly.
+ if(resizeHandle && document.defaultView){
+  resizeHandle.addEventListener('pointerdown', event => {
+   if(event.button !== 0 || !panel.style?.setProperty) return;
+   event.preventDefault();
+   panel.classList?.add('resizing');
+   panel.classList?.remove('preview-wide');
+   dockToggle?.setAttribute?.('aria-pressed', 'false');
+   const move = moveEvent => {
+    const viewWidth = document.defaultView.innerWidth || 1280;
+    const width = Math.max(300, Math.min(Math.floor(viewWidth * 0.88), viewWidth - moveEvent.clientX));
+    panel.style.setProperty('--preview-width', `${width}px`);
+   };
+   const up = () => {
+    panel.classList?.remove('resizing');
+    const measured = panel.getBoundingClientRect?.().width;
+    if(measured) saveStoredWidth(measured);
+    document.defaultView.removeEventListener('pointermove', move);
+    document.defaultView.removeEventListener('pointerup', up);
+    document.defaultView.removeEventListener('pointercancel', up);
+   };
+   document.defaultView.addEventListener('pointermove', move);
+   document.defaultView.addEventListener('pointerup', up);
+   document.defaultView.addEventListener('pointercancel', up);
+  });
+ }
+
+ function updateMeta(item, admitted){
+  if(!filenameEl && !metaEl) return;
+  if(!item){
+   if(filenameEl) filenameEl.textContent = '';
+   if(metaEl?.replaceChildren) metaEl.replaceChildren();
+   return;
+  }
+  const parts = String(item.path || '').split('/');
+  const base = parts[parts.length - 1] || item.path || '';
+  if(filenameEl) filenameEl.textContent = base;
+  if(title) title.title = item.path || '';
+  if(!metaEl?.replaceChildren || !body.classList) return;
+  const badges = [];
+  const addBadge = (text, accent = false) => {
+   const span = document.createElement('span');
+   span.className = accent ? 'preview-badge preview-badge-accent' : 'preview-badge';
+   span.textContent = text;
+   badges.push(span);
+  };
+  if(item.bitmap){
+   const ext = base.includes('.') ? base.split('.').pop().toUpperCase() : 'IMAGE';
+   addBadge(ext, true);
+   addBadge(`${item.width} × ${item.height} px`);
+   if(admitted?.bytes?.byteLength) addBadge(formatByteSize(admitted.bytes.byteLength));
+  } else if(source){
+   addBadge(currentLang.label, true);
+   if(admitted?.bytes?.byteLength !== undefined) addBadge(formatByteSize(admitted.bytes.byteLength));
+   addBadge(`${source.lineCount} ${source.lineCount === 1 ? 'line' : 'lines'}`);
+  }
+  metaEl.replaceChildren(...badges);
+ }
+
  function setMarkdownFormat(enabled) {
   if (!source || !markdown || !markdownView || formatted === enabled) return;
   formatted = enabled;
+  const scroller = activeScroller();
   if (formatted) {
-   sourceScroll = panel.scrollTop;
+   sourceScroll = scroller.scrollTop;
    renderMarkdownPreview(document, markdownView, source.text);
   } else markdownView.replaceChildren();
   markdownToggle.setAttribute('aria-pressed', String(formatted));
   markdownView.hidden = !formatted;
   tools.hidden = body.hidden = formatted;
-  panel.scrollTop = formatted ? 0 : sourceScroll;
+  if(codeFrame) codeFrame.hidden = formatted;
+  updateGutter();
+  updateSyntaxUnderlay();
+  updateCopyControls();
+  scroller.scrollTop = formatted ? 0 : sourceScroll;
  }
  markdownToggle?.addEventListener('click', () => {
   setMarkdownFormat(!formatted);
@@ -59,25 +364,75 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const mark = document.createElement('mark');
   mark.textContent = source.text.slice(start, end);
   body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
+  updateSyntaxUnderlay();
+  const scroller = activeScroller();
   const bounds = mark.getBoundingClientRect?.();
-  if (!bounds || !panel.clientHeight) return;
-  const top = panel.getBoundingClientRect().top + panel.clientTop;
-  const bottom = top + panel.clientHeight;
+  if (!bounds || !scroller.clientHeight) return;
+  const top = scroller.getBoundingClientRect().top + (scroller.clientTop || 0);
+  const bottom = top + scroller.clientHeight;
   // WebKit's nearest reveal can leave a fractional pixel clipped. Adjust
   // only this sidebar, rounding outward so the whole match fits when possible.
-  if (bounds.height > panel.clientHeight || bounds.top < top) {
-   panel.scrollTop += Math.floor(bounds.top - top);
+  if (bounds.height > scroller.clientHeight || bounds.top < top) {
+   scroller.scrollTop += Math.floor(bounds.top - top);
   } else if (bounds.bottom > bottom) {
-   panel.scrollTop += Math.ceil(bounds.bottom - bottom);
+   scroller.scrollTop += Math.ceil(bounds.bottom - bottom);
   }
  }
+
+ function selectLine(lineNumber, statusText = null) {
+  if (!source) return false;
+  const range = source.lineRange(lineNumber);
+  if (!range) {
+   if (findStatus) findStatus.textContent = `Line 1–${source.lineCount} only.`;
+   return false;
+  }
+  selectedLine = lineNumber;
+  if (gotoInput) gotoInput.value = String(lineNumber);
+  markRange(range.start, range.end);
+  updateGutter();
+  updateCopyControls();
+  if (findStatus && statusText !== null) findStatus.textContent = statusText;
+  return true;
+ }
+
  function showReferenceLine() {
   const range = source?.lineRange(referenceLine);
-  if (range) markRange(range.start, range.end);
+  if (range) {
+   selectedLine = referenceLine;
+   if (gotoInput) gotoInput.value = String(referenceLine);
+   markRange(range.start, range.end);
+   updateGutter();
+   updateCopyControls();
+  }
   if (referenceLine !== null && findStatus) {
    findStatus.textContent = range ? `Referenced line ${referenceLine}` : 'Referenced line is outside this snapshot.';
   }
  }
+
+ function jumpFromInput() {
+  if (!source || !gotoInput) return;
+  const line = Number.parseInt(gotoInput.value.trim(), 10);
+  if (!Number.isSafeInteger(line) || line < 1 || line > source.lineCount) {
+   if (findStatus) findStatus.textContent = `Choose line 1–${source.lineCount}.`;
+   return;
+  }
+  activeMatch = -1;
+  selectLine(line, `Line ${line} of ${source.lineCount}`);
+ }
+
+ gotoBtn?.addEventListener?.('click', jumpFromInput);
+ gotoInput?.addEventListener?.('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  jumpFromInput();
+ });
+ gutterEl?.addEventListener?.('click', event => {
+  const line = Number.parseInt(event.target?.dataset?.line || '', 10);
+  if (Number.isSafeInteger(line)) {
+   activeMatch = -1;
+   selectLine(line, `Line ${line} of ${source.lineCount}`);
+  }
+ });
 
  function findResults() {
   if (!source || !query) return;
@@ -86,13 +441,18 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   previous.disabled = next.disabled = hits.length === 0;
   findStatus.textContent = query.value ? sourceMatchStatus(hits, activeMatch, truncated) : '';
   body.textContent = source.text;
+  updateSyntaxUnderlay();
   if (!query.value) showReferenceLine();
  }
  function revealMatch(backwards) {
   activeMatch = nextSourceMatch(hits, activeMatch, referenceLine, backwards);
   if (activeMatch < 0) return;
-  const {start, end} = hits[activeMatch];
+  const {start, end, line} = hits[activeMatch];
+  selectedLine = line;
+  if (gotoInput) gotoInput.value = String(line);
   markRange(start, end);
+  updateGutter();
+  updateCopyControls();
   findStatus.textContent = sourceMatchStatus(hits, activeMatch, truncated);
  }
  query?.addEventListener('input', findResults);
@@ -100,6 +460,14 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  previous?.addEventListener('click', () => revealMatch(true));
  next?.addEventListener('click', () => revealMatch(false));
  query?.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.isComposing && query.value) {
+   event.preventDefault();
+   event.stopPropagation();
+   query.value = '';
+   findResults();
+   body.focus({preventScroll:true});
+   return;
+  }
   if (event.key !== 'Enter' || event.isComposing || !hits.length) return;
   event.preventDefault();
   revealMatch(event.shiftKey);
@@ -111,7 +479,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  }
  confirmation.hidden=true;
  const preview=createFilePreview({render(item,admitted=null){
-  snapshot=admitted;editControl();
+  snapshot=admitted;currentItem=item;editControl();
   const active=document.activeElement;
   const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&
    (active===body||active===rasterOriginal||active===rasterViewport||active===markdownToggle));
@@ -119,14 +487,19 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   sizeRaster(false);
   rasterTools.hidden=rasterViewport.hidden=true;
   raster.width=1;raster.height=1;raster.hidden=true;
+  panel.classList?.toggle('has-raster', !!item?.bitmap);
   if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);rasterTools.hidden=rasterViewport.hidden=raster.hidden=false;}
   panel.hidden=!item;title.textContent=item?item.path:'';
   const loading = !!item && !item.bitmap && !admitted;
   panel.setAttribute?.('aria-busy', String(loading));
   source = admitted ? sourceDocument(item.text) : null;
+  currentLang = detectLanguage(item?.path || '');
+  selectedLine = null;
+  if(gotoInput) gotoInput.value = '';
   if (formatted) markdownView.replaceChildren();
   markdown = !!source && /\.(?:md|markdown)$/i.test(item.path);
   formatted = body.hidden = false;
+  if (codeFrame) codeFrame.hidden = !!item?.bitmap;
   if (markdownView) markdownView.hidden = true;
   if (markdownToggle) {
    markdownToggle.hidden = !markdown;
@@ -142,16 +515,67 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    hits = [];
    activeMatch = -1;
   }
+  if(item?.path && (admitted || item.bitmap)) {
+   pushHistory(item.path);
+   if(quickSwitch && paths.includes(item.path)) quickSwitch.value = item.path;
+  }
+  updateMeta(item, admitted);
+  updateGutter();
+  updateSyntaxUnderlay();
+  updateCopyControls();
   if(moveFocus)(item?body:showButton).focus({preventScroll:true});
   if (source) showReferenceLine();
  },onError(message){selectionError=true;notice.textContent=message;}});
  const single=document.querySelector('#preview-single');
  function populate(selected){
   pressed=released=observedIntent=null;
-  origin=completedOrigin=null;location=null;choices.replaceChildren();
-  for(const path of selected){const option=document.createElement('option');option.value=path;option.textContent=path;choices.append(option);}
+  origin=completedOrigin=null;location=null;clearHistory();choices.replaceChildren();
+  if(quickSwitch?.replaceChildren){
+   quickSwitch.replaceChildren();
+   quickSwitch.hidden = selected.length < 2;
+  }
+  for(const path of selected){
+   const option=document.createElement('option');option.value=path;option.textContent=path;choices.append(option);
+   if(quickSwitch?.append && selected.length >= 2){
+    const qopt=document.createElement('option');qopt.value=path;qopt.textContent=path;quickSwitch.append(qopt);
+   }
+  }
   choices.disabled=!selected.length;showButton.disabled=!selected.length;
  }
+ quickSwitch?.addEventListener?.('change',async()=>{
+  const nextPath = quickSwitch.value;
+  if(!nextPath || !paths.includes(nextPath)) return;
+  observedIntent=null;origin=completedOrigin=null;location=null;
+  choices.value = nextPath;
+  notice.textContent='';
+  await preview.show(nextPath);
+ });
+ backBtn?.addEventListener?.('click',async()=>{
+  if(historyIndex <= 0) return;
+  const target = historyStack[historyIndex - 1];
+  if(!target || !paths.includes(target)) return;
+  historyIndex--;
+  updateHistoryButtons();
+  navigatingHistory = true;
+  try{
+   observedIntent=null;origin=completedOrigin=null;location=null;
+   choices.value = target;
+   await preview.show(target);
+  } finally { navigatingHistory = false; }
+ });
+ forwardBtn?.addEventListener?.('click',async()=>{
+  if(historyIndex < 0 || historyIndex >= historyStack.length - 1) return;
+  const target = historyStack[historyIndex + 1];
+  if(!target || !paths.includes(target)) return;
+  historyIndex++;
+  updateHistoryButtons();
+  navigatingHistory = true;
+  try{
+   observedIntent=null;origin=completedOrigin=null;location=null;
+   choices.value = target;
+   await preview.show(target);
+  } finally { navigatingHistory = false; }
+ });
  picker.addEventListener('change',()=>{
   selectionError=false;single.value='';paths=preview.select(picker.files);populate(paths);
   if(!selectionError)notice.textContent=paths.length?`${paths.length} local preview files available. Contents are a selected snapshot, not live disk or remote session data.`:'No supported local source or PNG/JPEG files selected.';
@@ -209,13 +633,27 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   finally{opening=false;editControl();}
  });
  panel.addEventListener('keydown',event=>{
-  if(panel.hidden||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.shiftKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+  if(panel.hidden||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+  if(event.key==='F3'&&!event.ctrlKey&&source&&hits.length){
+   event.preventDefault();event.stopPropagation();
+   revealMatch(event.shiftKey);
+   return;
+  }
+  if(event.shiftKey)return;
   if(event.ctrlKey&&event.key?.toLowerCase()==='f'&&source&&query&&(formatted||!tools?.hidden)){
    event.preventDefault();event.stopPropagation();
    if(!event.repeat){
     if(formatted)setMarkdownFormat(false);
-    panel.scrollTop=0;
+    activeScroller().scrollTop=0;
     query.focus({preventScroll:true});query.select();
+   }
+   return;
+  }
+  if(event.ctrlKey&&event.key?.toLowerCase()==='g'&&source&&gotoInput){
+   event.preventDefault();event.stopPropagation();
+   if(!event.repeat){
+    if(formatted)setMarkdownFormat(false);
+    gotoInput.focus({preventScroll:true});gotoInput.select?.();
    }
    return;
   }
@@ -256,7 +694,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  document.addEventListener?.('visibilitychange',()=>{if(document.hidden)cancelObservedPointer();});
  document.querySelector('#preview-clear').addEventListener('click',()=>{
   pressed=released=observedIntent=null;
-  preview.clear();paths=[];origin=completedOrigin=null;picker.value='';single.value='';choices.replaceChildren();choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
+  preview.clear();paths=[];origin=completedOrigin=null;clearHistory();picker.value='';single.value='';choices.replaceChildren();if(quickSwitch?.replaceChildren){quickSwitch.replaceChildren();quickSwitch.hidden=true;}choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
  });
  function terminalPoint(event){
   const epoch=getEpoch(),owner=getOwner();
@@ -300,7 +738,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   preview.dismiss();origin=owner;completedOrigin=completed;location=reference;choices.value=path;
   // Output cannot assert local/remote identity. Require an explicit local
   // confirmation before reading a same-named selected file.
-  panel.hidden=false;title.textContent=path;body.textContent='';
+  panel.hidden=false;title.textContent=path;if(filenameEl)filenameEl.textContent=path.split('/').pop()||path;body.textContent='';
   notice.textContent='Terminal reference selected. Verify it refers to this local folder, not a remote host. Use Preview selected file to confirm the local file; no bytes have been read.';
   confirmation.hidden=false;confirm.focus();
   return true;
@@ -360,4 +798,3 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   return offer(selectedReferenceAtCompletedText(text,at,preview.authorizedPaths()),owner,source);
  }};
 }
-
