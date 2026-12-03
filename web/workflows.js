@@ -29,9 +29,13 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
 
   function updateOwner() {
     if (active && !isCurrent(active)) close();
-    toggle.disabled = !active && !context();
-    if(active?.selected)insertButton.textContent = context()?.owner?.session === active.owner.session
-      ? 'Insert at cursor' : `Insert in shell ${active.owner.epoch}`;
+    const disabled = !active && !context();
+    if (toggle.disabled !== disabled) toggle.disabled = disabled;
+    if (active?.selected) {
+      const label = context()?.owner?.session === active.owner.session
+        ? 'Insert at cursor' : `Insert in shell ${active.owner.epoch}`;
+      if (insertButton.textContent !== label) insertButton.textContent = label;
+    }
   }
 
   function resultsReady(view) {

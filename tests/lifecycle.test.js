@@ -432,6 +432,35 @@ test('terminal Chat sends each displayed prompt at most once while preserving no
  assert.match(h.el('#status').textContent,/shell prompt changed/);
 });
 
+test('unchanged shell status does not rewrite terminal Chat and workflow controls',async()=>{
+ const chat={surface:'prompt',prompt:'1',newest_completed:null};
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='poll_shell')return null;
+  if(name==='local_command_blocks')return {owner:args.owner,enabled:true,blocks:[],bookmarked:[]};
+  throw Error('unexpected IPC '+name);
+ },({epoch})=>({...channelHealth(epoch),chat}));
+ await h.click('#open-integrated');
+ const writes=[];
+ for(const [selector,property] of [
+  ['#terminal-chat-dock','hidden'],['#terminal-chat-send','hidden'],
+  ['#terminal-chat-send','disabled'],['#workflows','disabled'],
+ ]){
+  const control=h.el(selector);
+  let value=control[property];
+  Object.defineProperty(control,property,{get:()=>value,set:next=>{value=next;writes.push(property);}});
+ }
+ const toggle=h.el('#terminal-chat-toggle');
+ const setAttribute=toggle.setAttribute.bind(toggle);
+ toggle.setAttribute=(key,value)=>{writes.push(key);setAttribute(key,value);};
+ await h.timers.values().next().value();
+ assert.deepEqual(writes,[]);
+ h.click('#terminal-chat-toggle');
+ assert.equal(toggle.getAttribute('aria-pressed'),'true');
+ assert.equal(h.el('#terminal-chat-dock').hidden,false);
+ assert.ok(writes.includes('aria-pressed'));
+});
+
 function denseChannelRow(cells){
  const bytes=[],attributes=[];
  for(const [column,cell] of cells.entries()){

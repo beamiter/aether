@@ -55,14 +55,19 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     const previousSurface = pane.dataset.chatSurface;
     if (surface !== previousSurface) pane.dataset.chatSurface = surface;
     if (selected !== Boolean(previousSurface)) (selected ? transcript : blockHome).append(blockControls);
-    toggle.disabled = !owner;
-    toggle.setAttribute('aria-pressed', String(selected));
-    legacyInput.hidden = selected;
-    dock.hidden = !surface || surface === 'fullscreen';
+    const disabled = !owner;
+    if (toggle.disabled !== disabled) toggle.disabled = disabled;
+    const pressed = String(selected);
+    if (toggle.getAttribute('aria-pressed') !== pressed) toggle.setAttribute('aria-pressed', pressed);
+    if (legacyInput.hidden !== selected) legacyInput.hidden = selected;
+    const dockHidden = !surface || surface === 'fullscreen';
+    if (dock.hidden !== dockHidden) dock.hidden = dockHidden;
     const nextLabel = labels[surface] ?? '';
     if (label.textContent !== nextLabel) label.textContent = nextLabel;
-    send.hidden = surface !== 'prompt';
-    send.disabled = send.hidden || !!sending || sent === chat?.prompt || !canSend();
+    const sendHidden = surface !== 'prompt';
+    if (send.hidden !== sendHidden) send.hidden = sendHidden;
+    const sendDisabled = sendHidden || !!sending || sent === chat?.prompt || !canSend();
+    if (send.disabled !== sendDisabled) send.disabled = sendDisabled;
     blocks.setChatPresentation(selected, showTranscript, shellStatus?.chat?.newest_completed ?? null);
     if (surface === 'prompt' && surface !== previousSurface) revealCursor();
   }

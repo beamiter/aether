@@ -148,7 +148,8 @@ export function installCommandHistory(document, {context, invoke, insert, return
   return {
     updateOwner() {
       if (active && !current(active)) close();
-      toggle.disabled = !context();
+      const disabled = !context();
+      if (toggle.disabled !== disabled) toggle.disabled = disabled;
     },
   };
 }
