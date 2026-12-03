@@ -44,3 +44,7 @@ tauri = { version = "2", features = ["test"] }
 
 [patch.crates-io]
 wry = { path = "../vendor/wry" }
+glib-macros = { path = "../vendor/glib-macros" }
+gtk3-macros = { path = "../vendor/gtk3-macros" }
+tauri-utils = { path = "../vendor/tauri-utils" }
+glib = { path = "../vendor/glib" }
