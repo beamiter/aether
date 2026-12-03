@@ -36,6 +36,7 @@ export function installEvaPlans(document, act) {
   let selectedId = '';
   let rowsSignature = null;
   let reviewSignature = null;
+  let repairButtons = [];
   let bindingScope = null;
   let bindingSignature = null;
   let draftTasks = [];
@@ -60,6 +61,16 @@ export function installEvaPlans(document, act) {
     return binding && binding.plan_id === selectedReview()?.plan_id ? binding : null;
   }
 
+  function canProposeRepair(node) {
+    return Boolean(node?.operation_id && node.proof?.task_id &&
+      ['in_flight', 'unknown', 'failed'].includes(node.state));
+  }
+
+  function currentReviewSignature() {
+    return JSON.stringify([activeView?.pane, activeView?.scope_revision,
+      activeView?.plans?.project_id, activeView?.plans?.repair_supported === true, selectedReview()]);
+  }
+
   function controls() {
     const plans = activeView?.plans;
     const pending = blocked || !plans || plans.pending;
@@ -72,6 +83,7 @@ export function installEvaPlans(document, act) {
     target.disabled = suggestions.disabled = !canBind;
     bind.disabled = !canBind || !target.value || !selectedProposal();
     approve.disabled = pending || !binding;
+    for (const button of repairButtons) button.disabled = pending;
     const transfer = selectedReview()?.plan_id === plans?.transfer?.plan_id ? plans?.transfer : null;
     byId('eva-plan-transfer-offer-row').hidden = !transfer;
     if (offer.value !== (transfer?.code ?? '')) offer.value = transfer?.code ?? '';
@@ -150,9 +162,10 @@ export function installEvaPlans(document, act) {
 
   function renderReview() {
     const review = selectedReview();
-    const signature = JSON.stringify(review);
+    const signature = currentReviewSignature();
     if (signature === reviewSignature) return;
     reviewSignature = signature;
+    repairButtons = [];
     confirm.checked = false;
     reviewSection.hidden = !review;
     const children = [];
@@ -175,6 +188,21 @@ export function installEvaPlans(document, act) {
           item.append(evidence);
         }
         if (node.operation_id) item.append(element('p', `Operation ${node.operation_id}`));
+        if (activeView.plans.repair_supported === true && canProposeRepair(node)) {
+          const repair = element('button', 'Prepare repair proposal');
+          repair.type = 'button';
+          const nodeId = node.node_id;
+          repair.addEventListener('click', () => {
+            const current = selectedReview();
+            const currentNode = current?.nodes.find(row => row.node_id === nodeId);
+            if (repair.disabled || blocked || activeView?.plans?.pending ||
+                activeView?.plans?.repair_supported !== true || !repairButtons.includes(repair) ||
+                signature !== currentReviewSignature() || !canProposeRepair(currentNode)) return;
+            request({kind: 'propose_repair', plan_id: current.plan_id, node_id: nodeId});
+          });
+          repairButtons.push(repair);
+          item.append(repair);
+        }
         children.push(item);
       }
     }

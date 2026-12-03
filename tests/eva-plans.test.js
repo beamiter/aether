@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installEvaPlans} from '../web/eva-plans.js';
+
+const boundNode = (state = 'in_flight') => ({
+  node_id: 'verify', state, operation_id: 'operation-a',
+  proof: {task_id: 'task-a', owner_state: 'running', report_revision: 1},
+});
+const view = (repairSupported = true, nodes = [boundNode()]) => ({
+  pane: 'pane-a', scope_revision: 4,
+  plans: {
+    project_id: 'project-a', loaded: true, pending: false, repair_supported: repairSupported,
+    rows: [{plan_id: 'plan-a', label: 'Verify the project', state: 'in_flight'}],
+    review: {
+      plan_id: 'plan-a', nodes,
+      graph: {tasks: nodes.map(node => ({id: node.node_id, description: 'Verify the project',
+        role: 'testing', dependencies: []}))},
+    },
+  },
+});
+
+function fixture(initial = view()) {
+  const elements = new Map(), actions = [];
+  const element = () => ({
+    children: [], value: '', textContent: '', hidden: false, disabled: false,
+    handlers: new Map(),
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    addEventListener(name, handler) { this.handlers.set(name, handler); },
+    fire(name) { return this.handlers.get(name)?.(); },
+  });
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  };
+  const panel = installEvaPlans({getElementById: get, createElement: element}, async action => {
+    actions.push(action);
+  });
+  const buttons = () => get('eva-plan-nodes').children.flatMap(row => row.children)
+    .filter(node => node.textContent === 'Prepare repair proposal');
+  panel.update(initial, false);
+  get('eva-plans-list').value = 'plan-a';
+  get('eva-plans-list').fire('change');
+  return {panel, get, buttons, actions};
+}
+
+test('repair preparation is negotiated and requires a bound owner in an eligible reviewed node', () => {
+  for (const supported of [undefined, false, 'true', 1]) {
+    const state = view(supported);
+    if (supported === undefined) delete state.plans.repair_supported;
+    const {buttons, actions} = fixture(state);
+    assert.equal(buttons().length, 0);
+    assert.deepEqual(actions, []);
+  }
+  const nodes = ['in_flight', 'unknown', 'failed', 'ready', 'blocked', 'completed', 'cancelled']
+    .map(state => ({...boundNode(state), node_id: state}));
+  nodes.push({...boundNode(), node_id: 'no-operation', operation_id: null},
+    {...boundNode(), node_id: 'no-owner', proof: {task_id: null}},
+    {...boundNode(), node_id: 'no-proof', proof: null});
+  const {buttons, actions} = fixture(view(true, nodes));
+  assert.equal(buttons().length, 3);
+  assert.deepEqual(actions, []);
+  buttons().forEach(button => button.fire('click'));
+  assert.deepEqual(actions.map(action => action.action.node_id), ['in_flight', 'unknown', 'failed']);
+});
+
+test('repair preparation sends only the explicit scoped Plans action', () => {
+  const {buttons, actions} = fixture();
+  assert.deepEqual(actions, []);
+  buttons()[0].fire('click');
+  assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4,
+    action: {kind: 'propose_repair', plan_id: 'plan-a', node_id: 'verify'}}]);
+});
+
+test('capability changes refresh an otherwise unchanged review and retire old controls', () => {
+  const initial = view(false);
+  const {panel, buttons, actions} = fixture(initial);
+  assert.equal(buttons().length, 0);
+  panel.update({...initial, plans: {...initial.plans, repair_supported: true}}, false);
+  const old = buttons()[0];
+  panel.update(initial, false);
+  assert.equal(buttons().length, 0);
+  old.fire('click');
+  panel.update({...initial, plans: {...initial.plans, repair_supported: true}}, false);
+  old.fire('click');
+  assert.deepEqual(actions, []);
+});
+
+test('pending or busy Plans views disable repair preparation without changing approval controls', () => {
+  const initial = view();
+  const {panel, get, buttons, actions} = fixture(initial);
+  const repair = buttons()[0];
+  for (const [pending, busy] of [[true, false], [false, true]]) {
+    panel.update({...initial, plans: {...initial.plans, pending}}, busy);
+    assert.equal(repair.disabled, true);
+    repair.fire('click');
+  }
+  assert.deepEqual(actions, []);
+  panel.update(initial, false);
+  assert.equal(repair.disabled, false);
+  assert.equal(get('eva-plan-approve').disabled, true);
+  repair.fire('click');
+  assert.equal(actions.length, 1);
+});
+
+test('stale plan, scope, node state and owner controls cannot propose a repair', () => {
+  for (const change of [
+    state => { state.scope_revision++; },
+    state => { state.pane = 'pane-b'; },
+    state => { state.plans.project_id = 'project-b'; },
+    state => { state.plans.review.nodes[0].state = 'completed'; },
+    state => { state.plans.review.nodes[0].proof.task_id = 'task-b'; },
+    state => { state.plans.review.nodes = []; },
+    state => { state.plans.review = null; },
+  ]) {
+    const initial = view();
+    const {panel, buttons, actions} = fixture(initial);
+    const old = buttons()[0];
+    change(initial);
+    // A retained callback must recheck current facts even before a repaint.
+    old.fire('click');
+    panel.update(initial, false);
+    old.fire('click');
+    assert.deepEqual(actions, []);
+  }
+  const {get, buttons, actions} = fixture();
+  const old = buttons()[0];
+  get('eva-plans-list').value = 'plan-b';
+  old.fire('click');
+  get('eva-plans-list').fire('change');
+  old.fire('click');
+  assert.deepEqual(actions, []);
+});
