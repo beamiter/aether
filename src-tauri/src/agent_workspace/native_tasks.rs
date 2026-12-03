@@ -1136,23 +1136,25 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let mut tasks = Tasks::default();
-        tasks.prepared = Some(Prepared {
-            description: description(VerificationShell::Jsh),
-            mode: Admission::Draft,
-            launch: NativeLaunch {
-                namespace: NAMESPACE.into(),
-                task: manager.get(id).unwrap().clone(),
-                view: Uuid::new_v4().to_string(),
-                policy: NativePromptPolicy {
-                    share_command_context: true,
-                    redact_secrets: true,
+        let mut tasks = Tasks {
+            prepared: Some(Prepared {
+                description: description(VerificationShell::Jsh),
+                mode: Admission::Draft,
+                launch: NativeLaunch {
+                    namespace: NAMESPACE.into(),
+                    task: manager.get(id).unwrap().clone(),
+                    view: Uuid::new_v4().to_string(),
+                    policy: NativePromptPolicy {
+                        share_command_context: true,
+                        redact_secrets: true,
+                    },
+                    context: serde_json::from_value(serde_json::json!({"search_path":null,
+                        "codex_home":"/tmp/codex", "claude_home":"/tmp/claude", "environment":[]}))
+                    .unwrap(),
                 },
-                context: serde_json::from_value(serde_json::json!({"search_path":null,
-                    "codex_home":"/tmp/codex", "claude_home":"/tmp/claude", "environment":[]}))
-                .unwrap(),
-            },
-        });
+            }),
+            ..Tasks::default()
+        };
         assert!(
             tasks.prepared.as_ref().unwrap().description == description(VerificationShell::Jsh)
         );
