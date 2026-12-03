@@ -7,11 +7,37 @@ import signal
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 fixture = runpy.run_path(str(Path(__file__).with_name('test-wayland-ime.py')))
+remote_fixture = runpy.run_path(str(Path(__file__).with_name('test-ssh-terminal-session.py')))
 
 
 class NativeProcessExit(unittest.TestCase):
+    def test_remote_reaping_accepts_a_disappeared_or_reused_process(self):
+        source = remote_fixture['CONFIRM_REAPED']
+        changed_birth = '1 (fixture) ' + ' '.join(['S', *(['0'] * 18), '778'])
+        for result in (FileNotFoundError(2, 'gone'), ProcessLookupError(3, 'gone'), changed_birth):
+            with self.subTest(result=result):
+                with patch('sys.argv', ['confirm', '12345', '777']), \
+                     patch.object(Path, 'read_text', side_effect=[result]):
+                    exec(source, {})
+
+    def test_remote_reaping_rejects_same_birth_and_unreadable_process(self):
+        source = remote_fixture['CONFIRM_REAPED']
+        for state in ('S', 'T', 'Z'):
+            stat = '1 (fixture) ' + ' '.join([state, *(['0'] * 18), '777'])
+            with self.subTest(state=state):
+                with patch('sys.argv', ['confirm', '12345', '777']), \
+                     patch.object(Path, 'read_text', return_value=stat), \
+                     patch('time.monotonic', side_effect=[10, 16]), \
+                     self.assertRaisesRegex(AssertionError, 'owned PTY child did not exit'):
+                    exec(source, {})
+        with patch('sys.argv', ['confirm', '12345', '777']), \
+             patch.object(Path, 'read_text', side_effect=PermissionError(13, 'denied')), \
+             self.assertRaises(PermissionError):
+            exec(source, {})
+
     def test_aborted_runtime_cannot_pass_the_native_exit_receipt(self):
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / 'webdriver.log'

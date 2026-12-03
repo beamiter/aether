@@ -4551,7 +4551,31 @@ def exercise_vim9_overlays(driver, owned):
           return false;
         """)
     driver.type("#vim9-input", f":source {setup}\ue007")
-    wait_for(lambda: has_color(0x96, 0x3c, 0x2d), "authenticated Vim popup pixels did not reach the native Canvas")
+    try:
+        wait_for(lambda: has_color(0x96, 0x3c, 0x2d), "authenticated Vim popup pixels did not reach the native Canvas")
+    except AssertionError:
+        with contextlib.suppress(Exception):
+            receipt = driver.execute("""
+                const canvas=document.querySelector('#vim9-render'), screen=document.querySelector('#vim9-screen');
+                const rect=canvas.getBoundingClientRect(), style=getComputedStyle(canvas);
+                const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+                let matching=0, opaque=0;
+                for(let i=0;i<pixels.length;i+=4){
+                    if(pixels[i+3]===255)opaque++;
+                    if(pixels[i]===150&&pixels[i+1]===60&&pixels[i+2]===45&&pixels[i+3]===255)matching++;
+                }
+                return {source:screen.dataset.source,status:document.querySelector('#vim9-status').textContent,
+                    error:document.querySelector('#vim9-error').textContent,
+                    focused:document.activeElement?.id, input:document.querySelector('#vim9-input').value,
+                    canvas:{width:canvas.width,height:canvas.height,hidden:canvas.hidden,
+                        rect:[rect.x,rect.y,rect.width,rect.height],display:style.display,visibility:style.visibility},
+                    viewportHidden:document.querySelector('#vim9-viewport').hidden,
+                    manualFallback:document.querySelector('#vim9-fallback').checked,
+                    expectedColor:[150,60,45,255],requiredMatchingPixels:151,matchingPixels:matching,opaquePixels:opaque};
+            """)
+            print(json.dumps({"case": "AETHER.VIM9.POPUP.FAILURE", "receipt": receipt}), flush=True)
+        raise
+
     driver.type("#vim9-input", ":call popup_close(g:aether_popup)\ue007")
     wait_for(lambda: not has_color(0x96, 0x3c, 0x2d), "closed Vim popup remained painted")
     driver.type("#vim9-input", "A\ue036")

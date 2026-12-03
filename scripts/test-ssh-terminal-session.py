@@ -99,7 +99,7 @@ deadline = time.monotonic() + 5
 while True:
     try:
         state = stat.read_text().rsplit(')', 1)[1].split()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         break
     if state[19] != sys.argv[2]:
         break
