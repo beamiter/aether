@@ -461,6 +461,30 @@ test('unchanged shell status does not rewrite terminal Chat and workflow control
  assert.ok(writes.includes('aria-pressed'));
 });
 
+test('unchanged terminal geometry does not request another working-directory checkpoint',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let revision=raw.revision,end=0,checkpoints=0;
+ const h=harness(async name=>{
+  if(name==='open_shell')return 1;
+  if(name==='ack_shell')return null;
+  if(name==='poll_shell')return {...raw,epoch:1,revision:++revision,layout:raw.layout+end,
+   cursor_row:0,rows:end?raw.rows.slice(0,-end):raw.rows};
+  throw Error('unexpected IPC '+name);
+ },undefined,undefined,undefined,{},undefined,{
+  installLayoutDirectories:()=>({request(){checkpoints++;}}),
+ });
+ await h.click('#open-integrated');
+ const poll=async()=>{await h.timers.values().next().value();await tick();};
+ await poll();
+ assert.match(h.el('#terminal-size').textContent,new RegExp(`× ${raw.rows.length}$`));
+ const before=checkpoints;
+ for(let frame=0;frame<12;frame++)await poll();
+ assert.equal(checkpoints,before);
+ end=1;await poll();
+ assert.match(h.el('#terminal-size').textContent,new RegExp(`× ${raw.rows.length-1}$`));
+ assert.equal(checkpoints,before+1);
+});
+
 function denseChannelRow(cells){
  const bytes=[],attributes=[];
  for(const [column,cell] of cells.entries()){

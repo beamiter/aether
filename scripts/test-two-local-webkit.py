@@ -1875,6 +1875,7 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
                 current_tab: document.querySelector('#local-tab-list [aria-current]')?.dataset.epoch,
                 cursor: document.querySelector('#cursor-status').textContent,
                 start, end, hits: [hit(start), hit(end)],
+                canvas: [rect.x, rect.y, rect.width, rect.height],
                 first_row_visible: rect.top >= Math.max(0, viewport.top)
                     && rect.top + 24 <= Math.min(innerHeight, viewport.bottom),
                 marker: Array.from(canvas.getContext('2d').getImageData(2,2,1,1).data),
@@ -1904,12 +1905,27 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
             }
         """)
 
+        last_copy_fit = None
+
         def copy_target():
+            nonlocal last_copy_fit
+            requested = requested_size()
             receipt = copy_state()
-            return receipt if (receipt["current_tab"] == first
+            painted = re.match(r"(\d+) × (\d+) cells", receipt["cursor"])
+            painted = f"{painted[2]} {painted[1]}" if painted else None
+            receipt.update(requested_grid=requested, painted_grid=painted)
+            # scrollIntoView can change the fitted grid after the marker paints.
+            # A native drag must start on the fitted, published surface; resizing
+            # that surface correctly cancels a selection in production.
+            fit = (requested, receipt["canvas"], receipt["start"], receipt["end"])
+            ready = (requested and requested == painted
+                and receipt["current_tab"] == first
                 and "cursor row 1, column 12" in receipt["cursor"]
                 and receipt["marker"] == [91, 135, 47, 255]
-                and receipt["first_row_visible"] and all(receipt["hits"])) else None
+                and receipt["first_row_visible"] and all(receipt["hits"]))
+            settled = ready and fit == last_copy_fit
+            last_copy_fit = fit if ready else None
+            return receipt if settled else None
 
         ready = wait_for(copy_target, "the exact copy marker has no owned visible drag target")
         copy_receipts.append(dict(phase="before_drag", state=ready,
@@ -2636,7 +2652,7 @@ def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True, search_
     wait_for(lambda: view()["available"], "workflows did not return with the integrated shell")
     assert not view()["open"] and receipt.read_text() == expected
     if verify_bookmarks:
-        exercise_bookmark_retention(driver, bookmarked)
+        exercise_bookmark_retention(driver, bookmarked, owned / "bookmark-retention.json")
     driver.close_terminal()
     click_tab(driver, peer)
     driver.close_terminal()
@@ -2782,7 +2798,7 @@ def bookmark_selected_command(driver):
     return card
 
 
-def exercise_bookmark_retention(driver, card):
+def exercise_bookmark_retention(driver, card, evidence=None):
     def bookmarked():
         return driver.execute(f"return !!document.querySelector({json.dumps(card)} + '[data-bookmarked=true]');")
 
@@ -2800,6 +2816,11 @@ def exercise_bookmark_retention(driver, card):
             return {
               present: Boolean(card), hidden: card?.hidden ?? null, open: card?.open ?? null,
               filter: filter.getAttribute('aria-pressed'),
+              bookmarked: card?.dataset.bookmarked ?? null,
+              pinDisabled: pin?.disabled ?? null,
+              refreshDisabled: document.querySelector('#command-block-refresh').disabled,
+              status: document.querySelector('#command-block-status').textContent,
+              activation: window.bookmarkRetentionActivation ?? null,
               pinWidth: rect?.width ?? null, pinHeight: rect?.height ?? null,
               pinInViewport: Boolean(rect && centerX >= 0 && centerY >= 0 &&
                   centerX < innerWidth && centerY < innerHeight),
@@ -2810,10 +2831,52 @@ def exercise_bookmark_retention(driver, card):
     wait_for(bookmarked, "switching tabs lost the original command bookmark")
     filter_button = "#command-block-bookmarked"
     pin = card + " .command-block-bookmark"
-    driver.click(filter_button)
-    driver.click(card + " summary")
-    driver.click(pin)
-    wait_for(empty, "removing the bookmark left the record in the filtered list")
+    receipts = []
+    try:
+        if card_state()["filter"] != "true":
+            driver.click(filter_button)
+        wait_for(lambda: card_state()["filter"] == "true", "the bookmarked command filter did not activate")
+        if not card_state()["open"]:
+            driver.click(card + " summary")
+        wait_for(lambda: card_state()["open"], "the original bookmark card did not expand")
+        driver.execute("document.querySelector(arguments[0]).scrollIntoView({block:'center',inline:'nearest'});",
+                       [pin])
+
+        def ready_to_remove():
+            current = card_state()
+            return current if (current["present"] and not current["hidden"] and current["open"]
+                and current["filter"] == "true" and current["bookmarked"] == "true"
+                and not current["pinDisabled"] and not current["refreshDisabled"]
+                and current["pinInViewport"] and current["pinHit"]) else None
+
+        ready = wait_for(ready_to_remove, "the original bookmark has no ready visible removal control")
+        receipts.append(dict(phase="before_remove", state=ready))
+        driver.execute("""
+            const button=document.querySelector(arguments[0]);
+            window.bookmarkRetentionActivation=null;
+            button.addEventListener('click',event=>{
+                window.bookmarkRetentionActivation={trusted:event.isTrusted,control:'command-block-bookmark'};
+            },{once:true});
+        """, [pin])
+        driver.click(pin)
+        activation = driver.execute("return window.bookmarkRetentionActivation;")
+        assert activation == {"trusted": True, "control": "command-block-bookmark"}, card_state()
+        receipts.append(dict(phase="after_remove_click", state=card_state()))
+        wait_for(empty, "removing the bookmark left the record in the filtered list")
+        removed = card_state()
+        assert removed["bookmarked"] == "false" and removed["hidden"] and removed["filter"] == "true", removed
+        receipts.append(dict(phase="removed", state=removed))
+    except (AssertionError, ProtocolError):
+        with contextlib.suppress(Exception):
+            receipts.append(dict(phase="remove_failure", state=card_state()))
+            if evidence is not None:
+                subprocess.run(["import", "-window", "root", str(evidence.with_suffix(".png"))],
+                               check=True, timeout=5)
+        raise
+    finally:
+        if evidence is not None:
+            evidence.write_text(json.dumps(receipts, indent=2) + "\n")
+        print(json.dumps({"bookmark_retention_remove_receipts": receipts}), flush=True)
     driver.click(filter_button)
     try:
         state = wait_for(

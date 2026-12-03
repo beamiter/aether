@@ -485,7 +485,6 @@ function focusTerminal(){
   (emptyTerminal.hidden?(input.disabled?canvas:imeInput):open).focus({preventScroll:true});
 }
 function rememberLocalGeometry(frame){
-  layoutDirectories?.request();
   if(!frame||!localTabEpochs.has(frame.epoch)||localTabOwners.get(frame.epoch)?.session!==frame.session)return;
   const geometry={cols:frame.cols,rows:frame.rows.length};
   if(!validLocalGeometry(geometry))return;

@@ -630,15 +630,21 @@ jobs:
             "$stage/packages" 0.0.2-qa)
           artifacts="$stage/verified-qa-candidate"
           mkdir "$artifacts"
-          python3 -B scripts/test-linux-deb.py "$previous" "$candidate" > "$artifacts/lifecycle.json"
-          cat "$artifacts/lifecycle.json"
+          python3 -B scripts/test-linux-deb.py "$previous" "$candidate" > "$artifacts/lifecycle.jsonl"
+          cat "$artifacts/lifecycle.jsonl"
           python3 -B - "$candidate" "$artifacts" <<'PY_RECEIPT'
           import hashlib, json, os, shutil, subprocess, sys
           from pathlib import Path
 
           candidate, output = map(Path, sys.argv[1:])
-          gate = json.loads((output / 'lifecycle.json').read_text())
-          assert gate['case'] == 'INSTALL.LINUX.DEB.001'
+          records = [json.loads(line) for line in (output / 'lifecycle.jsonl').read_text().splitlines() if line.strip()]
+          assert len(records) == 2
+          by_case = {record['case']: record for record in records}
+          assert set(by_case) == {'INSTALL.LINUX.DEB.001', 'WORKSPACE.ROLLBACK.001'}
+          gate, rollback = by_case['INSTALL.LINUX.DEB.001'], by_case['WORKSPACE.ROLLBACK.001']
+          assert rollback['incompatible_database_unchanged'] is True and rollback['independent_backup_restored'] is True
+          assert rollback['candidate_sha256'] == gate['candidate_binaries_sha256']['tauri-terminal-lab']
+          assert rollback['previous_sha256'] == gate['previous_binaries_sha256']['tauri-terminal-lab']
           assert all(gate[key] is True for key in ('clean_install', 'upgraded', 'rolled_back', 'terminfo_restored'))
           package = subprocess.check_output(['dpkg-deb', '--field', candidate, 'Package'], text=True).strip()
           version = subprocess.check_output(['dpkg-deb', '--field', candidate, 'Version'], text=True).strip()
@@ -666,8 +672,11 @@ jobs:
               'package_sha256': digest,
               'lifecycle_command': 'python3 -B scripts/test-linux-deb.py PREVIOUS CANDIDATE',
               'lifecycle_exit_code': 0, 'lifecycle_receipt': 'lifecycle.json',
+              'workspace_rollback_receipt': 'workspace-rollback.json', 'lifecycle_stdout': 'lifecycle.jsonl',
               'scope': 'QA candidate from the successful private-root install, upgrade, terminfo and Workspace backup rollback rehearsal.',
           }
+          (output / 'lifecycle.json').write_text(json.dumps(gate, indent=2, sort_keys=True) + '\n')
+          (output / 'workspace-rollback.json').write_text(json.dumps(rollback, indent=2, sort_keys=True) + '\n')
           (output / 'provenance.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
           PY_RECEIPT
       - name: Preserve verified Debian QA candidate
