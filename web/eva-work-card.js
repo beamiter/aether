@@ -512,6 +512,8 @@ export function installEvaWorkCard(document, {
       for (const kind of memorySourceKinds) memorySourceInput(kind).checked = view.memory_sources.includes(kind);
     }
     label('eva-memory-status', view.memory_status);
+    show('eva-memory-kind-label', view.memory_typed);
+    control('eva-memory-kind', !view.memory_typed || editId !== null);
     show('eva-memory-review', !!view.memory_review);
     label('eva-memory-review-text', view.memory_review ?? '');
     patchList('eva-memory-items', view.memory_entries, entry => {
@@ -525,6 +527,8 @@ export function installEvaWorkCard(document, {
           editId = entry.id;
           byId('eva-memory-key').value = entry.key;
           byId('eva-memory-key').readOnly = true;
+          byId('eva-memory-kind').value = entry.kind ?? 'note';
+          byId('eva-memory-kind').disabled = true;
           byId('eva-memory-value').value = entry.value;
           byId('eva-memory-value').focus();
           show('eva-memory-reset', true);
@@ -821,6 +825,7 @@ export function installEvaWorkCard(document, {
     editId = null;
     byId('eva-memory-edit').reset();
     byId('eva-memory-key').readOnly = false;
+    byId('eva-memory-kind').disabled = !view?.memory_typed;
     show('eva-memory-reset', false);
   }
 
@@ -960,6 +965,7 @@ export function installEvaWorkCard(document, {
     void act({
       operation: 'edit_memory', scope: scope.value, id: editId,
       key: byId('eva-memory-key').value, value: byId('eva-memory-value').value,
+      kind: view?.memory_typed ? byId('eva-memory-kind').value : null,
     });
   });
 

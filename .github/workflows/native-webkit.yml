@@ -153,6 +153,7 @@ jobs:
                 --jsh "$RUNNER_TEMP/aether-shell-fixture/bin/jsh" \
                 --workspace --api-chat --native-task --notebook --output-review --vim9
       - name: Tab operations, pane drag and eight-pane layout recovery on X11
+        id: x11-layout
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
         run: |
@@ -171,6 +172,16 @@ jobs:
             dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
               scripts/test-pane-drag-webkit.py "$app" --sha256 "$checksum" \
               --output "$RUNNER_TEMP/aether-pane-drag"
+      - name: Upload X11 layout failure state
+        if: ${{ !cancelled() && steps.x11-layout.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aether-x11-layout-failure
+          path: |
+            ${{ runner.temp }}/aether-tab-operations/*.json
+            ${{ runner.temp }}/aether-nested-panes/*.json
+            ${{ runner.temp }}/aether-pane-drag/*.json
+          if-no-files-found: error
       - name: Restore eight mixed shell tabs and their working directories on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 2

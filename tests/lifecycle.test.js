@@ -3837,3 +3837,48 @@ test('an authorized native close receipt retires its exact view even after visib
   assert.equal(readMixedWorkspaceLayout(storage),null);
  }
 });
+
+test('clipboard consent survives a pending line acknowledgment and revokes on writer failure',async()=>{
+ const write=deferred();let transportFailed=false,clipboard;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='write_shell')return write.promise;
+  if(name==='poll_shell'&&transportFailed)throw Error('transport lost');
+  return null;
+ },undefined,undefined,undefined,{},undefined,{
+  installTerminalClipboard(_document,options){clipboard=options;return {updateOwner(){}};},
+ });
+ await h.click('#open');
+ assert.equal(clipboard.canWrite(),true);
+ h.el('#input').value='query clipboard';
+ const submitted=h.submit();await tick();
+ assert.equal(h.el('#input').disabled,true);
+ assert.equal(clipboard.canWrite(),true);
+ transportFailed=true;await [...h.timers.values()][0]();
+ assert.equal(clipboard.canWrite(),false);
+ write.resolve(16);await submitted;
+ assert.equal(clipboard.canWrite(),false);
+});
+
+test('a detached command acknowledgment cannot grant or clear a successor clipboard owner',async()=>{
+ const writes=[deferred(),deferred()];let opened=0,clipboard;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return ++opened;
+  if(name==='write_shell')return writes[args.epoch-1].promise;
+  return null;
+ },undefined,undefined,undefined,{},undefined,{
+  installTerminalClipboard(_document,options){clipboard=options;return {updateOwner(){}};},
+ });
+ await h.click('#open');h.el('#input').value='a';
+ const first=h.submit();await tick();
+ await h.click('#detach');
+ assert.equal(clipboard.canWrite(),false);
+ await h.click('#open');h.el('#input').value='b';
+ const second=h.submit();await tick();
+ assert.equal(clipboard.canWrite(),true);
+ writes[0].resolve(2);await first;
+ assert.equal(h.el('#input').disabled,true);
+ assert.equal(clipboard.canWrite(),true);
+ writes[1].reject(Error('input failed'));await second;
+ assert.equal(clipboard.canWrite(),false);
+});

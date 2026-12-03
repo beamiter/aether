@@ -2629,6 +2629,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
   const bytes=new TextEncoder().encode(input.value+enter);if(bytes.length>4096){status.textContent='Input exceeds 4096-byte bound';return;}
   paneIntent.cancel();
   send.disabled=true;input.disabled=true;const current=epoch,attachment=owner,queue=keyQueue;let at=0;let failed=false;
+  const clipboardSubmission={attachment,queue};clipboardCommand=clipboardSubmission;
   try{await queue.chain;if(!ownsInput(attachment,queue))return;if(queue.locked)throw new Error('input unavailable');for(let attempts=0;at<bytes.length&&attempts<128;attempts++){
     if(!ownsInput(attachment,queue))return;
     if(queue.locked)throw new Error('input became unavailable');
@@ -2640,7 +2641,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
     if(n===0)await new Promise(resolve=>setTimeout(resolve,10));
   }if(at!==bytes.length)throw new Error('write blocked; do not resend automatically');input.value='';if(attachment.session!==sshSession)localDrafts.delete(attachment.session);}
   catch(e){failed=true;if(ownsInput(attachment,queue)){pasteReview.reset();queue.locked=true;status.textContent=`${at} bytes accepted: ${String(e?.message??e)}. Input locked; close/reopen before retrying.`;}}
- finally{if(ownsInput(attachment,queue)){
+ finally{if(clipboardCommand===clipboardSubmission)clipboardCommand=null;if(ownsInput(attachment,queue)){
    if(!failed&&!queue.locked){send.disabled=false;input.disabled=false;if(!commandPalette.isOpen())input.focus();terminalFocus.refresh();}
    commandPalette.refreshAvailability();
  }}
@@ -2825,6 +2826,7 @@ document.querySelector('#reveal-cursor').addEventListener('click',()=>{revealLiv
 
 // Browser supplies logical events only; Rust chooses all terminal wire sequences.
 let keyQueue={chain:Promise.resolve(),pending:0,locked:false};
+let clipboardCommand=null;
 const terminalFocus = installTerminalFocus({
   document, window: globalThis,
   getOwner: focusOwner,
@@ -3907,7 +3909,9 @@ installTerminalNotifications(document, invoke);
 const sshClipboardView=()=>owner&&owner.session===sshSession?activeSshView:null;
 terminalClipboard=installTerminalClipboard(document,{invoke,
   getOwner:()=>localView()??(sshClipboardView()?owner:null),getSshView:sshClipboardView,
-  canWrite:()=>!terminalPanel.hidden&&!changingTab&&!recovery&&!switchingSshView&&!input.disabled,
+  canWrite:()=>!terminalPanel.hidden&&!changingTab&&!recovery&&!switchingSshView&&
+    !keyQueue.locked&&(!input.disabled||
+      (clipboardCommand?.attachment===owner&&clipboardCommand.queue===keyQueue)),
 });
 if(invoke)terminalFiles=installSshFiles(document,invoke,{getTerminal:()=>{
   if(terminalPanel.hidden||switchingSshView||changingTab||recovery||restoringLocalLayout)return null;

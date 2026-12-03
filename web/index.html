@@ -456,6 +456,15 @@
     <label>Confidence half-life in days (optional) <input id="eva-memory-half-life" maxlength="12" inputmode="numeric"></label>
     <div id="eva-memory-items"></div>
     <form id="eva-memory-edit">
+      <label id="eva-memory-kind-label" hidden>Memory kind
+        <select id="eva-memory-kind">
+          <option value="note">Note</option>
+          <option value="preference">Preference</option>
+          <option value="project_knowledge">Project knowledge</option>
+          <option value="experience">Experience</option>
+          <option value="procedure">Procedure</option>
+        </select>
+      </label>
       <label>Memory name <input id="eva-memory-key" maxlength="128" placeholder="quick-test" required></label>
       <label>Memory text <textarea id="eva-memory-value" rows="2" maxlength="8192" required></textarea></label>
       <button type="submit">Review memory change</button>

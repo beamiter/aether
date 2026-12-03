@@ -583,6 +583,27 @@ int main(int argc, char **argv) {
         try:
             wait(lambda: F["opened_page"](driver), "native page not loaded")
             driver.execute(CLIPBOARD_DIAGNOSTICS)
+            if args.input_ack_delay_ms > 0:
+                driver.execute("""
+                    const original = window.fetch.bind(window);
+                    const delay = arguments[0];
+                    window.fetch = async function(url, options) {
+                      let args;
+                      try { args = JSON.parse(options.body); } catch {}
+                      const write = String(url).endsWith('/write_shell')
+                        || (String(url).endsWith('/ssh_terminal')
+                          && args?.action?.operation === 'request'
+                          && args.action.command?.kind === 'write');
+                      const response = await original(url, options);
+                      if (write && window.fixtureDelayNextInputAck) {
+                        window.fixtureDelayNextInputAck = false;
+                        window.fixtureDelayedInputAckCount = (window.fixtureDelayedInputAckCount ?? 0) + 1;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                      }
+                      return response;
+                    };
+                    return true;
+                """, [args.input_ack_delay_ms])
             driver.command("POST", "/window/rect", {"width": 1380, "height": 1000})
             open_shell()
             wait(lambda: state()["writable"] and state()["current_tab"], "clipboard shell unavailable")
@@ -625,7 +646,12 @@ int main(int argc, char **argv) {
             maximum = ("中" * (maximum_read_bytes // 3) + "x" * (maximum_read_bytes % 3)).encode()
             require(len(maximum) == maximum_read_bytes, "bad limit fixture")
             set_clipboard(maximum)
+            if args.input_ack_delay_ms > 0:
+                driver.execute("window.fixtureDelayNextInputAck = true; return true;")
             _, maximum_query = emit(b"", operation="query")
+            if args.input_ack_delay_ms > 0:
+                require(driver.execute("return window.fixtureDelayedInputAckCount;") == 1,
+                        "maximum read did not exercise its delayed input acknowledgment")
             require_read_response(maximum_query, maximum, "maximum")
             for invalid in [b"x" * (maximum_read_bytes + 1), b"invalid\xffUTF8"]:
                 set_clipboard(invalid)
@@ -740,6 +766,7 @@ int main(int argc, char **argv) {
                 "default_and_disabled_reads_empty": True,
                 "independent_opt_in_reads_exact_utf8": True,
                 "maximum_4MiB_wire_response": True,
+                "input_ack_delay_ms": args.input_ack_delay_ms,
                 "oversize_and_invalid_utf8_reads_denied": True,
                 "native_blur_and_parked_reads_denied": True,
                 "deferred_gtk_focus_and_owner_checked": args.backend == "x11",
@@ -809,7 +836,12 @@ if __name__ == "__main__":
     parser.add_argument("--ssh-destination", help="OpenSSH alias for an owned loopback terminal fixture")
     parser.add_argument("--ssh-helper", type=Path)
     parser.add_argument("--ssh-socket", type=Path)
+    parser.add_argument("--input-ack-delay-ms", type=int,
+                        default=750 if os.environ.get("AETHER_FIXTURE_DELAY_INPUT_ACK") == "1" else 0,
+                        help="Delay only the maximum-read command acknowledgment after native input acceptance")
     options = parser.parse_args()
+    if not 0 <= options.input_ack_delay_ms <= 2000:
+        parser.error("input acknowledgment delay must be from 0 to 2000 milliseconds")
     ssh_options = (options.ssh_destination, options.ssh_helper, options.ssh_socket)
     if any(value is not None for value in ssh_options) and not all(value is not None for value in ssh_options):
         parser.error("provide all three SSH fixture arguments together")

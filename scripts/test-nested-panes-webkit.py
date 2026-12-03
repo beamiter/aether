@@ -132,6 +132,11 @@ def run(args):
             for index,(target,arrangement) in enumerate(plan,2):
                 F["click_tab"](driver,epochs[target])
                 wait(lambda: state()["current_tab"]==epochs[target] and state()["writable"], "split target not active")
+                trigger="keyboard" if index==3 else "button"
+                (output/"last-split.json").write_text(json.dumps({
+                    "expected_panes":index,"target":epochs[target],
+                    "arrangement":arrangement,"trigger":trigger,
+                },indent=2)+"\n")
                 if index==3:
                     chord=["\ue009","\ue008","D"]
                     actions=[{"type":"keyDown","value":key} for key in chord]
@@ -139,7 +144,7 @@ def run(args):
                     driver.command("POST","/actions",{"actions":[{"type":"key","id":"nested-split","actions":actions}]})
                 else:
                     driver.click("#split-focused-"+arrangement)
-                wait(lambda: len(state()["tabs"])==index and state()["writable"], "normal split did not create fresh pane")
+                wait(lambda: len(state()["tabs"])==index and state()["writable"], f"{trigger} split did not create pane {index}")
                 epochs.append(state()["current_tab"])
                 identity(index)
                 wait(lambda: nested()["enabled"] and len(nested()["leaves"])==index and all(leaf["painted"] for leaf in nested()["leaves"]), "not all nested panes painted")

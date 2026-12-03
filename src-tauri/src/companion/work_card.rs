@@ -13,8 +13,8 @@ use companion_host::{
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueState, DialogueStatus},
     workspace_review, AgentHandoff, ContextRef, ConversationAction, HistorySource, MemoryChange,
-    MemoryManagementEntry, MemoryReview, MemoryScope, Presence, ProactivityAction, ProactivityView,
-    Reply, Request, SelectionEvidence, SharedHost, TaskStatus,
+    MemoryManagementEntry, MemoryManagementKind, MemoryReview, MemoryScope, Presence,
+    ProactivityAction, ProactivityView, Reply, Request, SelectionEvidence, SharedHost, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -147,6 +147,7 @@ pub enum Action {
         id: Option<i64>,
         key: String,
         value: String,
+        kind: Option<MemoryManagementKind>,
     },
     DeleteMemory {
         id: i64,
@@ -301,6 +302,7 @@ struct MemoryView {
     key: String,
     value: String,
     details: Vec<String>,
+    kind: Option<MemoryManagementKind>,
 }
 
 #[derive(Serialize)]
@@ -365,6 +367,7 @@ pub struct View {
     memory_sources_pending: bool,
     memory_more: bool,
     memory_paused: bool,
+    memory_typed: bool,
     memory_review: Option<String>,
     plans: Option<plans::View>,
     handoff: Option<HandoffView>,
@@ -407,8 +410,8 @@ pub(super) struct Card {
     memory_scope: Option<MemoryScope>,
     memory_entries: Vec<MemoryManagementEntry>,
     memory_next: Option<i64>,
-    memory_review: Option<MemoryReview>,
-    memory_change: Option<MemoryChange>,
+    memory_review: Option<(MemoryReview, Option<MemoryManagementKind>)>,
+    memory_change: Option<(MemoryChange, Option<MemoryManagementKind>)>,
     memory_status: String,
     memory_sources: Option<(Vec<Scope>, Instant)>,
     memory_sources_pending: Option<MemorySourceChange>,
@@ -434,6 +437,26 @@ struct MemorySourceChange {
 }
 
 impl Card {
+    fn accept_memory_review(
+        &mut self,
+        context: ContextRef,
+        review: MemoryReview,
+        kind: Option<MemoryManagementKind>,
+    ) {
+        if self.context.as_ref() == Some(&context)
+            && self
+                .memory_change
+                .as_ref()
+                .is_some_and(|(change, expected_kind)| {
+                    change == &review.change && expected_kind == &kind
+                })
+        {
+            self.memory_change = None;
+            self.memory_review = Some((review, kind));
+            self.memory_status = "Review the exact change before applying it.".into();
+        }
+    }
+
     pub(super) fn activity_status(&self) -> Option<&'static str> {
         self.context.as_ref()?;
         if let Some(status) = self.conversation.reset_status() {
@@ -887,14 +910,14 @@ impl Card {
                         }
                     }
                 }
-                Reply::MemoryReview { context, review }
-                    if self.context.as_ref() == Some(&context)
-                        && self.memory_change.as_ref() == Some(&review.change) =>
-                {
-                    self.memory_change = None;
-                    self.memory_review = Some(review);
-                    self.memory_status = "Review the exact change before applying it.".into();
+                Reply::MemoryReview { context, review } => {
+                    self.accept_memory_review(context, review, None);
                 }
+                Reply::MemoryTypedReview {
+                    context,
+                    kind,
+                    review,
+                } => self.accept_memory_review(context, review, Some(kind)),
                 Reply::MemoryResult { status, .. }
                     if matches!(
                         status.as_str(),
@@ -1107,6 +1130,7 @@ impl Card {
                     key: row.entry.key.clone(),
                     value: row.entry.value.clone(),
                     details: work_card::memory_detail_lines(row),
+                    kind: row.metadata.as_ref().map(|metadata| metadata.kind),
                 })
                 .collect(),
             memory_status: self.memory_status.clone(),
@@ -1118,10 +1142,12 @@ impl Card {
             memory_sources_pending: self.memory_sources_pending.is_some(),
             memory_more: self.memory_next.is_some(),
             memory_paused: self.memory_paused,
-            memory_review: self
-                .memory_review
-                .as_ref()
-                .map(|review| match &review.change {
+            memory_typed: host.gate.memory_typed_supported(),
+            memory_review: self.memory_review.as_ref().map(|(review, kind)| {
+                if let Some(kind) = kind {
+                    return work_card::typed_memory_review_text(*kind, review);
+                }
+                match &review.change {
                     MemoryChange::Put { key, value, .. } => format!("{key}\n{value}"),
                     MemoryChange::Delete { id, .. } => self
                         .memory_entries
@@ -1134,7 +1160,8 @@ impl Card {
                         ),
                     MemoryChange::Clear { .. } => "Clear all memories in this scope?".into(),
                     MemoryChange::SetConfidence { .. } => work_card::memory_review_text(review),
-                }),
+                }
+            }),
             plans: self
                 .context
                 .as_ref()
@@ -1621,6 +1648,7 @@ impl Card {
                 id,
                 key,
                 value,
+                kind,
             } => {
                 let scope = scope.resolve(&context)?;
                 if !companion_host::identifier(&key) {
@@ -1638,15 +1666,24 @@ impl Card {
                     .map(|id| {
                         self.memory_entries
                             .iter()
-                            .map(|row| &row.entry)
-                            .find(|entry| {
-                                entry.id == id && entry.scope == scope && entry.key == key
+                            .find(|row| {
+                                row.entry.id == id
+                                    && row.entry.scope == scope
+                                    && row.entry.key == key
                             })
                             .ok_or("The selected memory changed. Reload its scope.")
                     })
                     .transpose()?;
-                let expected_revision = previous.map(|entry| entry.revision);
-                let expires_at = previous.and_then(|entry| entry.expires_at);
+                let kind = match previous {
+                    Some(row) => row.metadata.as_ref().map(|metadata| metadata.kind),
+                    None => kind,
+                }
+                .filter(|kind| *kind != MemoryManagementKind::Note);
+                if kind.is_some() && !host.gate.memory_typed_supported() {
+                    return Err("Update the Eva coordinator to edit this memory kind.".into());
+                }
+                let expected_revision = previous.map(|row| row.entry.revision);
+                let expires_at = previous.and_then(|row| row.entry.expires_at);
                 if self.memory_scope.as_ref() != Some(&scope) {
                     self.memory_entries.clear();
                 }
@@ -1661,8 +1698,15 @@ impl Card {
                     expires_at,
                 };
                 self.memory_review = None;
-                self.memory_change = Some(change.clone());
-                host.send(Request::MemoryPropose { context, change });
+                self.memory_change = Some((change.clone(), kind));
+                host.send(match kind {
+                    Some(kind) => Request::MemoryProposeTyped {
+                        context,
+                        change,
+                        kind,
+                    },
+                    None => Request::MemoryPropose { context, change },
+                });
             }
             Action::AssessMemory {
                 scope_revision,
@@ -1687,7 +1731,7 @@ impl Card {
                 let change =
                     work_card::memory_confidence_change(entry, &assessment, &half_life_days)?;
                 self.memory_review = None;
-                self.memory_change = Some(change.clone());
+                self.memory_change = Some((change.clone(), None));
                 host.send(Request::MemoryPropose { context, change });
             }
             Action::DeleteMemory { id } => {
@@ -1702,11 +1746,11 @@ impl Card {
                     expected_revision: entry.revision,
                 };
                 self.memory_review = None;
-                self.memory_change = Some(change.clone());
+                self.memory_change = Some((change.clone(), None));
                 host.send(Request::MemoryPropose { context, change });
             }
             Action::ReviewMemory { approve } => {
-                let review = self
+                let (review, _) = self
                     .memory_review
                     .take()
                     .ok_or("Review the memory change first.")?;
