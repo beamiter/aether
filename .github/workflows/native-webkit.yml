@@ -204,7 +204,7 @@ jobs:
           checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
           xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp" \
             dbus-run-session -- timeout --kill-after=5s 65s /usr/bin/python3 -B \
-              scripts/test-safe-mode-webkit.py "$app"
+              scripts/test-safe-mode-webkit.py "$app" --output "$RUNNER_TEMP/aether-safe-mode-diagnostics"
           for backend in x11 wayland; do
             display=()
             if [ "$backend" = x11 ]; then
@@ -217,6 +217,14 @@ jobs:
               scripts/test-close-marked-tabs-webkit.py --binary "$app" --sha256 "$checksum" \
                 --backend "$backend" --output "$RUNNER_TEMP/aether-close-marked-$backend.json"
           done
+      - name: Retain safe-mode failure lifecycle metadata
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aether-safe-mode-failure-diagnostics
+          path: ${{ runner.temp }}/aether-safe-mode-diagnostics/failure.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Observe GTK file choosers without WebDriver on X11 (diagnostic only)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 2

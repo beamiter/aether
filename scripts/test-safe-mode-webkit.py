@@ -16,10 +16,52 @@ native=runpy.run_path(str(Path(__file__).with_name('test-two-local-webkit.py')))
 wait=native['wait_for']
 
 
-def run(binary):
+@contextlib.contextmanager
+def retain_failure(output, state):
+    """Retain bounded lifecycle metadata, never profile or terminal contents."""
+    try:
+        yield
+    except Exception as error:
+        try:
+            if output is not None:
+                report = {"case": "PRODUCT.CLI.SAFE.MODE.NATIVE.001", "result": "failed",
+                          "error_type": type(error).__name__, "phase": state.get("phase", "startup")}
+                safe_root = state.get("safe_root")
+                report["private_root_observed"] = safe_root is not None
+                if safe_root is not None:
+                    report["private_root_exists"] = safe_root.exists()
+                    # Fixed directory labels only; do not retain paths, filenames,
+                    # environment values, WebKit storage, or application log text.
+                    report["private_directories"] = {
+                        leaf: (safe_root / leaf).is_dir() for leaf in
+                        ("home", "config", "cache", "data", "state", "system-config")}
+                identity = state.get("application_identity")
+                if identity:
+                    pid, stamp = identity
+                    report["application"] = {"pid": pid, "start_time": stamp,
+                                             "original_process_alive": native["birth"](pid) == stamp}
+                log = state.get("driver_log")
+                if log is not None and log.exists():
+                    report["driver_log_bytes"] = log.stat().st_size
+                output.mkdir(mode=0o700, parents=True, exist_ok=True)
+                target = output / "failure.json"
+                with target.open("x") as retained:
+                    os.chmod(target, 0o600)
+                    retained.write(json.dumps(report, indent=2) + "\n")
+                print(json.dumps({"case": report["case"], "diagnostics_retained": True}), flush=True)
+        except Exception:
+            # Diagnostics must never replace the original failing assertion.
+            print(json.dumps({"case": "PRODUCT.CLI.SAFE.MODE.NATIVE.001",
+                              "diagnostics_retained": False}), flush=True)
+        raise
+
+
+def run(binary, output=None):
     assert os.environ.get('DISPLAY') and os.environ.get('XAUTHORITY'),'Run under private authenticated Xvfb'
-    with tempfile.TemporaryDirectory(prefix='aether-safe-mode-native-') as temporary,contextlib.ExitStack() as cleanup:
+    state = {}
+    with tempfile.TemporaryDirectory(prefix='aether-safe-mode-native-') as temporary,contextlib.ExitStack() as cleanup,retain_failure(output, state):
         root=Path(temporary)
+        state['driver_log'] = root / 'webdriver.log'
         env=os.environ|{'TAURI_WEBVIEW_AUTOMATION':'true','GDK_BACKEND':'x11','LIBGL_ALWAYS_SOFTWARE':'1'}
         for name,leaf in [('HOME','home'),('XDG_CONFIG_HOME','config'),('XDG_CACHE_HOME','cache'),('XDG_DATA_HOME','data'),('XDG_STATE_HOME','state'),('XDG_RUNTIME_DIR','runtime')]:
             path=root/leaf
@@ -55,9 +97,11 @@ def run(binary):
             result=driver.request('POST','/session',{'capabilities':{'alwaysMatch':{'webkitgtk:browserOptions':{'binary':str(binary),'args':args}},'firstMatch':[{}]}},timeout=30)
             driver.session=result['sessionId']
             wait(lambda:driver.execute("return document.readyState==='complete'&&!!globalThis.__TAURI__?.core?.invoke"),'native page')
+        state["phase"] = "normal-startup"
         launch([])
         driver.execute("localStorage.setItem('safe-original-sentinel','original');localStorage.setItem('aether.local-shell-layout',JSON.stringify({version:1,count:2,active:0}));")
         driver.close()
+        state['phase'] = 'safe-startup'
         launch(['--safe-mode','-d',str(project)])
         cleanup.callback(driver.close)
         wait(lambda:driver.execute("return !document.querySelector('#input').disabled"),'safe-mode plain shell')
@@ -75,15 +119,21 @@ def run(binary):
         wait(lambda:receipt.exists() and receipt.stat().st_size>0,'actual safe PTY environment')
         report=json.loads(receipt.read_text())
         safe_root=Path(report['env']['HOME']).parent
+        state['safe_root'] = safe_root
         assert safe_root.name.startswith('aether-safe-') and report['cwd']==str(project),report
         for name in ['HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME']:
             assert Path(report['env'][name]).parent==safe_root,report
         assert report['env']['ENV'] in [None,'/dev/null'],report
         assert all(report['env'][name] is None for name in ['BASH_ENV','ZDOTDIR','AETHER_CONFIG']),report
         assert config.read_text()=='broken = [' and not forbidden.exists()
+        state['phase'] = 'terminal-close'
         driver.close_terminal(keyboard=True)
         window=subprocess.check_output(['xdotool','search','--onlyvisible','--name','^Aether · Safe mode$'],env=env,text=True).split()
         assert len(window)==1
+        application_pid = int(subprocess.check_output(
+            ['xdotool', 'getwindowpid', window[0]], env=env, text=True).strip())
+        state['application_identity'] = (application_pid, native['birth'](application_pid))
+        assert state['application_identity'][1] is not None
         class Data(ctypes.Union):
             _fields_=[('longs',ctypes.c_long*5)]
         class Client(ctypes.Structure):
@@ -113,9 +163,11 @@ def run(binary):
             xlib.XSync(display,0)
         finally:
             xlib.XCloseDisplay(display)
+        state['phase'] = 'private-state-cleanup'
         wait(lambda:not safe_root.exists(),'private safe-mode state cleanup')
         with contextlib.suppress(Exception):
             driver.close()
+        state['phase'] = 'normal-reopen'
         launch([])
         assert driver.execute("return localStorage.getItem('safe-original-sentinel')")=='original'
         assert config.read_text()=='broken = [' and not forbidden.exists()
@@ -125,4 +177,6 @@ def run(binary):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary',type=Path)
-    run(parser.parse_args().binary.resolve(strict=True))
+    parser.add_argument('--output', type=Path, help='failure-only lifecycle metadata directory')
+    args = parser.parse_args()
+    run(args.binary.resolve(strict=True), args.output)
