@@ -133,17 +133,33 @@ def run(args):
                 F["click_tab"](driver,epochs[target])
                 wait(lambda: state()["current_tab"]==epochs[target] and state()["writable"], "split target not active")
                 trigger="keyboard" if index==3 else "button"
-                (output/"last-split.json").write_text(json.dumps({
+                split_step={
                     "expected_panes":index,"target":epochs[target],
                     "arrangement":arrangement,"trigger":trigger,
-                },indent=2)+"\n")
+                }
+                (output/"last-split.json").write_text(json.dumps(split_step,indent=2)+"\n")
                 if index==3:
                     chord=["\ue009","\ue008","D"]
                     actions=[{"type":"keyDown","value":key} for key in chord]
                     actions.extend({"type":"keyUp","value":key} for key in reversed(chord))
                     driver.command("POST","/actions",{"actions":[{"type":"key","id":"nested-split","actions":actions}]})
                 else:
-                    driver.click("#split-focused-"+arrangement)
+                    selector="#split-focused-"+arrangement
+                    driver.element_path(selector)
+                    wait(lambda: driver.execute("return !document.querySelector(arguments[0]).disabled;", [selector]),
+                         f"split button not enabled for pane {index}")
+                    split_step["button_enabled"]=True
+                    driver.click_hit_receipt(selector, f"nested-split-{index}-before")
+                    driver.execute("""const button=document.querySelector(arguments[0]);
+                    window.nestedSplitActivation=null;
+                    button.addEventListener('click',event=>{
+                        window.nestedSplitActivation={trusted:event.isTrusted,control:button.id};
+                    },{once:true});""", [selector])
+                    driver.click(selector,trace_hit=True)
+                    split_step["activation"]=driver.execute("return window.nestedSplitActivation;")
+                    (output/"last-split.json").write_text(json.dumps(split_step,indent=2)+"\n")
+                    require(split_step["activation"]=={"trusted":True,"control":selector[1:]},
+                            f"split button did not receive a trusted activation for pane {index}")
                 wait(lambda: len(state()["tabs"])==index and state()["writable"], f"{trigger} split did not create pane {index}")
                 epochs.append(state()["current_tab"])
                 identity(index)
