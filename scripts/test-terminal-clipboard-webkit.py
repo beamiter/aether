@@ -33,6 +33,20 @@ def digest(path):
     return result.hexdigest()
 
 
+def confirm_native_focus(title, focused_title, request_focus):
+    try:
+        if focused_title() == title:
+            return True
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # A fresh X11 display may have no focus owner to query yet.
+        pass
+    try:
+        request_focus(title)
+        return focused_title() == title
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, IndexError):
+        return False
+
+
 def run(args):
     binary = args.binary.absolute()
     require(
@@ -286,23 +300,23 @@ def run(args):
             process.stdin.close()
             wait(lambda: clipboard() == data, "test clipboard owner unavailable")
 
-        def native_aether_focused():
+        def native_focused_title():
             if args.backend == "x11":
                 title = subprocess.check_output(
                     ["xdotool", "getwindowfocus", "getwindowname"],
                     env=env, text=True, timeout=3,
                 )
-                return title.strip() == "Aether"
+                return title.strip()
             windows = [json.loads(subprocess.check_output(
                 ["swaymsg", "-t", "get_tree", "-r"], env=env, text=True, timeout=3,
             ))]
             while windows:
                 node = windows.pop()
-                if node.get("name") == "Aether" and node.get("focused"):
-                    return True
+                if node.get("focused"):
+                    return node.get("name")
                 windows.extend(node.get("nodes", []))
                 windows.extend(node.get("floating_nodes", []))
-            return False
+            return None
 
         def require_read_response(response, text, case):
             received = bytes.fromhex(response.read_text())
@@ -329,34 +343,53 @@ def run(args):
                     ["xdotool", "search", "--name", "^" + title + "$"],
                     env=env,
                     text=True,
+                    timeout=3,
                 ).splitlines()[-1]
                 subprocess.run(
-                    ["xdotool", "windowfocus", "--sync", xid], env=env, check=True
+                    ["xdotool", "windowfocus", "--sync", xid], env=env, check=True,
+                    timeout=3,
                 )
             else:
                 subprocess.run(
                     ["swaymsg", f'[title="^{title}$"] focus'],
                     env=env,
                     check=True,
+                    timeout=3,
                     stdout=subprocess.DEVNULL,
                 )
 
         def focus(title):
-            def ready():
-                try:
-                    focus_once(title)
-                    return True
-                except (
-                    subprocess.CalledProcessError,
-                    IndexError,
-                    subprocess.TimeoutExpired,
-                ):
-                    return False
+            if args.backend == "x11":
+                def ready():
+                    try:
+                        focus_once(title)
+                        return True
+                    except (
+                        subprocess.CalledProcessError,
+                        IndexError,
+                        subprocess.TimeoutExpired,
+                    ):
+                        return False
 
-            wait(ready, "native focus window unavailable: " + title)
-            if args.backend == "wayland":
-                subprocess.run(
-                    ["wtype", "-M", "shift", "-m", "shift"], env=env, check=True
+                wait(ready, "native focus window unavailable: " + title)
+                return
+
+            wait(
+                lambda: confirm_native_focus(title, native_focused_title, focus_once),
+                "native focus window unavailable: " + title,
+            )
+            subprocess.run(
+                ["wtype", "-M", "shift", "-m", "shift"], env=env, check=True,
+                timeout=3,
+            )
+            # A successful swaymsg only acknowledges the command. Wait for
+            # the compositor and WebKit to agree before sending an OSC52
+            # request that the application may otherwise correctly refuse.
+            if title == "Aether":
+                wait(
+                    lambda: confirm_native_focus(title, native_focused_title, focus_once)
+                    and driver.execute("return document.hasFocus() && !document.hidden;"),
+                    "Aether document did not acquire Wayland focus",
                 )
 
         def command(text):
@@ -690,7 +723,7 @@ int main(int argc, char **argv) {
                 with contextlib.suppress(Exception):
                     clipboard_evidence[field] = driver.execute(script)
             with contextlib.suppress(Exception):
-                clipboard_evidence["native_focused"] = native_aether_focused()
+                clipboard_evidence["native_focused"] = native_focused_title() == "Aether"
             (output / "failure-clipboard.json").write_text(
                 json.dumps(clipboard_evidence, indent=2) + "\n"
             )

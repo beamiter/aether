@@ -183,6 +183,7 @@ jobs:
               scripts/test-layout-cwd-webkit.py "$app" --sha256 "$checksum" \
               --output "$RUNNER_TEMP/aether-layout-cwd"
       - name: Terminal clipboard read and write consent on X11 and Wayland
+        id: terminal-clipboard
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 3
         run: |
@@ -374,7 +375,7 @@ jobs:
         run: |
           /usr/bin/python3 -B scripts/test-native-process-exit.py
           cargo install --locked --debug --git https://github.com/beamiter/jcompanion.git \
-            --rev 2099481195383737633f0201bf4ce298fc4f3232 \
+            --rev 240fe5ac33f34d86906e40ad5baa64fc2a9d90d9 \
             --root "$RUNNER_TEMP/aether-eva-fixture" jcompaniond
           fixture_dir="${AETHER_WAYLAND_FIXTURES:?}"
           xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24 -nolisten tcp" \
@@ -390,6 +391,13 @@ jobs:
           name: aether-wayland-eva-result
           path: ${{ env.AETHER_WAYLAND_FIXTURES }}/eva-evidence/result.json
           if-no-files-found: error
+      - name: Upload native Eva process failure diagnostics
+        if: ${{ !cancelled() && steps.wayland-eva.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aether-wayland-eva-process-failure
+          path: ${{ env.AETHER_WAYLAND_FIXTURES }}/eva-evidence/native-eva-exit-failure.json
+          if-no-files-found: ignore
       - name: Local and SSH Files and read-only Workspace on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
@@ -424,6 +432,7 @@ jobs:
           dbus-run-session -- timeout --kill-after=5s 80s /usr/bin/python3 -B \
             scripts/test-remote-project-webkit.py "$app" "$helper" --mixed-terminal-tabs --runner-ssh-config --backend wayland
       - name: Mixed splits, workspace restore, close protection, command blocks, and remote Files and clipboard
+        id: mixed-terminal
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 9
         run: |
@@ -458,6 +467,17 @@ jobs:
               scripts/test-remote-project-webkit.py "$app" "$helper" --backend "$backend" \
                 --runner-ssh-config --ssh-clipboard "$RUNNER_TEMP/aether-ssh-clipboard-$backend"
           done
+      - name: Upload clipboard boundary failure metadata
+        if: ${{ !cancelled() && (steps.terminal-clipboard.outcome == 'failure' || steps.mixed-terminal.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aether-clipboard-failure
+          path: |
+            ${{ runner.temp }}/aether-clipboard-*/failure-clipboard.json
+            ${{ runner.temp }}/aether-clipboard-*/*-read-failure.json
+            ${{ runner.temp }}/aether-ssh-clipboard-*/failure-clipboard.json
+            ${{ runner.temp }}/aether-ssh-clipboard-*/*-read-failure.json
+          if-no-files-found: ignore
       - name: Search completed jsh commands and captured output
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4

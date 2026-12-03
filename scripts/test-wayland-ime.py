@@ -18,6 +18,60 @@ import tempfile
 import time
 
 
+def native_process_wait_diagnostics(process, pidfd, same_identity):
+    """Keep bounded process/wait metadata while the failed fixture is alive."""
+    def read(path, limit=4096):
+        try:
+            with path.open("rb") as stream:
+                return stream.read(limit).decode("utf-8", errors="replace")
+        except OSError as error:
+            return {"errno": error.errno}
+
+    def task(path):
+        raw = read(path / "stat")
+        state = None
+        if isinstance(raw, str) and ") " in raw:
+            fields = raw.rsplit(") ", 1)[1].split()
+            state = fields[0] if fields else None
+        wait = read(path / "wchan", 128)
+        if isinstance(wait, str):
+            wait = wait.strip() if re.fullmatch(r"[A-Za-z0-9_\n]+", wait) else None
+        stack = read(path / "stack")
+        if isinstance(stack, str):
+            stack = re.findall(r"\] ([A-Za-z0-9_.]+)(?:\+|\s)", stack)[:32]
+        return {
+            "state": state if state in set("RSDZTWtXxKWPIN") else None,
+            "wait_channel": wait,
+            "kernel_stack": stack,
+        }
+
+    path = Path(f"/proc/{process}")
+    status = read(path / "status")
+    allowed = {
+        "State", "Threads", "CoreDumping", "VmRSS", "VmSwap",
+        "voluntary_ctxt_switches", "nonvoluntary_ctxt_switches",
+    }
+    fields = {}
+    if isinstance(status, str):
+        for line in status.splitlines():
+            key, separator, value = line.partition(":")
+            if separator and key in allowed:
+                fields[key] = value.strip()[:128]
+    try:
+        threads = sorted(path.joinpath("task").iterdir(), key=lambda node: int(node.name))[:16]
+    except OSError:
+        threads = []
+    return {
+        "pid": process,
+        "kernel_exited": native_process_exited(pidfd),
+        "original_birth_matches": same_identity(),
+        "process": task(path),
+        "status": fields,
+        "threads": [{"tid": int(thread.name), **task(thread)} for thread in threads],
+        "thread_limit": 16,
+    }
+
+
 def native_surface_presentations(trace):
     request = re.compile(r"wp_presentation[@#]\d+\.feedback\(wl_surface[@#](\d+),\s*"
                          r"new id wp_presentation_feedback[@#](\d+)\)")
@@ -235,6 +289,10 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
             print(json.dumps({'case': 'AETHER.EVA.PROCESS_EXIT', 'process_state': state,
                               'kernel_exited': native_process_exited(pidfd),
                               'original_birth_matches': fixtures['birth'](process) == process_birth}), flush=True)
+            diagnostics = native_process_wait_diagnostics(
+                process, pidfd, lambda: fixtures["birth"](process) == process_birth)
+            (profile.parent / "native-eva-exit-failure.json").write_text(
+                json.dumps(diagnostics, indent=2) + "\n")
             raise
         if window_closed is not None:
             wait_for(lambda: window_closed(process), "Aether's native window survived process exit")
