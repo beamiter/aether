@@ -2751,7 +2751,9 @@ mod tests {
             OsString::from("/bin/sh"),
             OsString::from("-c"),
             OsString::from(
-                r#"printf '%s\n' "$PWD" "$HOME" "$1" "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" > "$2"; exit 7"#,
+                r#"printf '%s\n' "$PWD" "$HOME" "$1" "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" > "$2"
+IFS= read -r release && [ "$release" = release ] || exit 8
+exit 7"#,
             ),
             OsString::from("aether-explicit"),
             OsString::from(literal),
@@ -2773,8 +2775,10 @@ mod tests {
             .unwrap();
         assert_eq!(epoch, 1);
         let session = bridge.session.as_mut().unwrap();
+        // Keep the child running until its PID has been observed.
         let pid = session.child_pid().unwrap();
         assert!(pid > 0);
+        assert_eq!(session.write(b"release\n").unwrap(), b"release\n".len());
         let deadline = Instant::now() + Duration::from_secs(5);
         while !session.is_drained() {
             assert!(Instant::now() < deadline, "startup command did not finish");
