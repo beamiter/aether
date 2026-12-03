@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import runpy
 import signal
+import tempfile
 import time
 import unittest
 
@@ -11,6 +12,17 @@ fixture = runpy.run_path(str(Path(__file__).with_name('test-wayland-ime.py')))
 
 
 class NativeProcessExit(unittest.TestCase):
+    def test_aborted_runtime_cannot_pass_the_native_exit_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / 'webdriver.log'
+            log.write_text("thread 'main' (123) panicked at tauri-runtime-wry/src/lib.rs:3643:38:\n"
+                           "RefCell already mutably borrowed\n"
+                           "thread caused non-unwinding panic. aborting.\n")
+            with self.assertRaisesRegex(AssertionError, 'panicked while closing'):
+                fixture['require_clean_native_exit'](log)
+            log.write_text('wl_surface@30.destroy()\n')
+            fixture['require_clean_native_exit'](log)
+
     def test_live_stopped_then_unreaped_zombie_and_reaped(self):
         read, write = os.pipe()
         child = os.fork()

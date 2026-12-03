@@ -146,6 +146,13 @@ def native_process_exited(pidfd):
     return any(events & select.POLLIN for _, events in observer.poll(0))
 
 
+def require_clean_native_exit(log):
+    trace = log.read_text(errors="replace")
+    assert not re.search(r"^thread .*panicked at |^panic in a function that cannot unwind|"
+                         r"^thread caused non-unwinding panic", trace, re.M), \
+        "Aether panicked while closing its native window"
+
+
 def exercise_companion(driver, fixtures, profile, close_window, handoff=None, compact_test=None,
                        window_closed=None):
     import gi
@@ -296,6 +303,7 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
             raise
         if window_closed is not None:
             wait_for(lambda: window_closed(process), "Aether's native window survived process exit")
+        require_clean_native_exit(profile.parent / "webdriver.log")
     driver.session = None
     return {"case_id": "PRODUCT.COMPANION.001.NATIVE.001", "result": "passed",
             "native_body_presented_and_retired": True, "split_feedback_isolated": True,

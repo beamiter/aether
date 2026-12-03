@@ -387,6 +387,15 @@ struct Driver {
     work_card_subscriber: RefCell<Option<Channel<()>>>,
 }
 
+impl Drop for Driver {
+    fn drop(&mut self) {
+        let stream = self.work_card_subscriber.get_mut().take();
+        // GTK may release the draw callback while Tauri destroys its window.
+        // The channel's end callback must wait until that borrow has ended.
+        glib::idle_add_local_once(move || drop(stream));
+    }
+}
+
 impl Driver {
     fn update(self: &Rc<Self>) {
         let (Some(native), Some(row), Some(area), Some(toggle), Some(status), Some(cancel)) = (

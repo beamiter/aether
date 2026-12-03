@@ -65,7 +65,10 @@ impl AttentionWake {
         let wake = self.clone();
         window.connect_destroy(move |_| {
             monitor.cancel();
-            wake.clear();
+            let stream = wake.0.lock().ok().and_then(|mut sink| sink.take());
+            // Dropping the last frontend Channel evaluates its end callback.
+            // Tauri still borrows its window store during GTK destruction.
+            glib::idle_add_local_once(move || drop(stream));
         });
     }
 }

@@ -47,6 +47,49 @@ def confirm_native_focus(title, focused_title, request_focus):
         return False
 
 
+CLIPBOARD_DIAGNOSTICS = """
+if (!window.clipboardFixtureDiagnostics) {
+  const original = window.fetch.bind(window);
+  const diagnostic = {started: 0, completed: 0, failed: 0, recent: []};
+  window.clipboardFixtureDiagnostics = diagnostic;
+  window.fetch = function(url, options) {
+    if (!String(url).endsWith('/tick_terminal_clipboard')) return original(url, options);
+    let args;
+    try { args = JSON.parse(options.body); } catch { return original(url, options); }
+    const entry = {
+      sequence: args.sequence,
+      write: args.enabled === true,
+      read: args.readEnabled === true,
+      refresh: args.refresh === true,
+      owner_present: args.owner != null,
+      ssh: typeof args.sshView === 'string',
+      document_focused: document.hasFocus(),
+      document_hidden: document.hidden,
+      outcome: 'pending',
+    };
+    diagnostic.started++;
+    diagnostic.recent.push(entry);
+    if (diagnostic.recent.length > 64) diagnostic.recent.shift();
+    return original(url, options).then(response => {
+      const clone = response.clone();
+      clone.text().then(text => {
+        diagnostic.completed++;
+        entry.outcome = response.headers.get('Tauri-Response') !== 'ok' ? 'error'
+          : text === 'true' ? 'effect_applied' : 'no_effect';
+        if (entry.outcome === 'error') diagnostic.failed++;
+      }, () => { diagnostic.failed++; entry.outcome = 'response_unreadable'; });
+      return response;
+    }, error => {
+      diagnostic.failed++;
+      entry.outcome = 'transport_error';
+      throw error;
+    });
+  };
+}
+return true;
+"""
+
+
 def run(args):
     binary = args.binary.absolute()
     require(
@@ -66,7 +109,6 @@ def run(args):
     }
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
-    last_state = None
     ssh = args.ssh_destination is not None
     with (
         tempfile.TemporaryDirectory(
@@ -177,18 +219,15 @@ def run(args):
         cleanup.callback(driver.close)
 
         def state():
-            nonlocal last_state
             if ssh:
-                last_state = driver.execute("""
+                return driver.execute("""
                     const state = (() => { %s })();
                     const tabs = [...document.querySelectorAll('#ssh-view-tab-list button[data-ssh-view]')];
                     state.tabs = tabs.map(tab => tab.dataset.sshView);
                     state.current_tab = tabs.find(tab => tab.hasAttribute('aria-current'))?.dataset.sshView || null;
                     return state;
                 """ % F["READ"])
-            else:
-                last_state = driver.execute(F["READ"])
-            return last_state
+            return driver.execute(F["READ"])
 
         def open_shell(second=False):
             if not ssh:
@@ -543,6 +582,7 @@ int main(int argc, char **argv) {
 
         try:
             wait(lambda: F["opened_page"](driver), "native page not loaded")
+            driver.execute(CLIPBOARD_DIAGNOSTICS)
             driver.command("POST", "/window/rect", {"width": 1380, "height": 1000})
             open_shell()
             wait(lambda: state()["writable"] and state()["current_tab"], "clipboard shell unavailable")
@@ -708,8 +748,11 @@ int main(int argc, char **argv) {
                 "all_owned_children_reaped": True,
                 "identities": identities,
             }
+            (output / "authorization-ticks.json").write_text(
+                json.dumps(driver.execute("return window.clipboardFixtureDiagnostics;"), indent=2) + "\n"
+            )
         except BaseException:
-            clipboard_evidence = {}
+            clipboard_evidence = {"emitter_count": counter, "ssh": ssh}
             with contextlib.suppress(Exception):
                 value = clipboard()
                 clipboard_evidence.update(
@@ -724,12 +767,25 @@ int main(int argc, char **argv) {
                     clipboard_evidence[field] = driver.execute(script)
             with contextlib.suppress(Exception):
                 clipboard_evidence["native_focused"] = native_focused_title() == "Aether"
+            with contextlib.suppress(Exception):
+                clipboard_evidence["authorization_ticks"] = driver.execute(
+                    "return window.clipboardFixtureDiagnostics;"
+                )
             (output / "failure-clipboard.json").write_text(
                 json.dumps(clipboard_evidence, indent=2) + "\n"
             )
-            (output / "failure-state.json").write_text(
-                json.dumps(last_state, indent=2) + "\n"
-            )
+            with contextlib.suppress(Exception):
+                current_state = state()
+                safe_state = {
+                    field: current_state.get(field)
+                    for field in ["writable", "resize", "chooser", "split"]
+                }
+                safe_state["tab_count"] = len(current_state.get("tabs", []))
+                safe_state["current_tab_present"] = bool(current_state.get("current_tab"))
+                safe_state["draft_bytes"] = len(current_state.get("draft", "").encode())
+                (output / "failure-state.json").write_text(
+                    json.dumps(safe_state, indent=2) + "\n"
+                )
             raise
     require(digest(binary) == args.sha256, "native executable changed")
     require(
