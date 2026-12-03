@@ -596,8 +596,14 @@
       <label>Local Git repository <input id="native-repository" maxlength="4096" placeholder="/absolute/project/path" required></label>
       <label>Task title <input id="native-title" maxlength="160" required></label>
       <label>Task goal <textarea id="native-goal" rows="4" maxlength="16384" required></textarea></label>
-      <label>Verification command (optional, <code>/bin/sh</code> in the worktree)
+      <label>Verification command (optional, run in the worktree)
         <input id="native-verification-recipe" maxlength="65536" spellcheck="false" autocomplete="off">
+      </label>
+      <label>Verification shell
+        <select id="native-verification-shell-choice">
+          <option value="posix" selected>POSIX shell · /bin/sh</option>
+          <option value="jsh">jsh · local application installation</option>
+        </select>
       </label>
       <label class="native-consent"><input id="native-consent" type="checkbox" required> Share the goal, optional verification command and new isolated worktree with Codex</label>
       <button id="native-start" type="submit" disabled>Create and start native task</button>

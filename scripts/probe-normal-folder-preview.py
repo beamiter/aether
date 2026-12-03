@@ -138,7 +138,7 @@ def has_two_file_notice(atspi, root):
             continue
         value = item.get_text_iface()
         if value is not None and value.get_character_count() == len(expected):
-            if value.get_text(0, len(expected)) == expected:
+            if atspi.Text.get_text(value, 0, len(expected)) == expected:
                 return True
     return False
 

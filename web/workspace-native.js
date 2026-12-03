@@ -74,6 +74,7 @@ export function installNativeTasks(document,invoke){
   const followUpConsent=byId('native-followup-consent'),followUpSend=byId('native-followup-send');
   const approvals=byId('native-approvals'),resultPanel=byId('native-result');
   const recipe=byId('native-verification-recipe'),verification=byId('native-verification');
+  const verificationShell=byId('native-verification-shell-choice');
   const verify=byId('native-verify'),accept=byId('native-accept-verified');
   const acceptReviewed=byId('native-accept-reviewed');
   let request=0,active=null,busy=false,cursor=null,catalogLoaded=false,polling=null;
@@ -90,7 +91,7 @@ export function installNativeTasks(document,invoke){
   const context=installWorkspaceContext(document,{
     owner:()=>active?.task.identity,
     sameIdentity:same,call,work,
-    canDraft:()=>!evaDraft&&!consent.checked&&![repository,title,goal,recipe].some(field=>field.value.length),
+    canDraft:()=>!evaDraft&&!consent.checked&&verificationShell.value==='posix'&&![repository,title,goal,recipe].some(field=>field.value.length),
     openDraft(draft){
       clearView(active);
       repository.value=draft.repository;
@@ -119,7 +120,7 @@ export function installNativeTasks(document,invoke){
     saveDraft.disabled=busy||!!active;
     discardEva.hidden=!evaDraft;
     discardEva.disabled=busy;
-    for(const field of [repository,title,goal,recipe,consent])field.disabled=busy||!!active;
+    for(const field of [repository,title,goal,recipe,verificationShell,consent])field.disabled=busy||!!active;
     stop.disabled=busy||!active?.task.can_stop;
     finish.disabled=busy||!active?.task.can_finish;
     const canFollowUp=!busy&&active?.task.follow_up_ready===true;
@@ -323,7 +324,7 @@ export function installNativeTasks(document,invoke){
     byId('native-task-title')?.focus({preventScroll:true});
   };
   prepareEvaDraft=async (draft, opened, closed)=>{
-    const empty=()=>!active&&!busy&&!evaDraft&&!consent.checked&&![repository,title,goal,recipe].some(field=>field.value);
+    const empty=()=>!active&&!busy&&!evaDraft&&!consent.checked&&verificationShell.value==='posix'&&![repository,title,goal,recipe].some(field=>field.value);
     if(!empty())throw new Error('Finish or clear the existing native task composer before opening Eva’s draft.');
     if(!await opened())throw new Error('The Eva task draft is no longer available.');
     if(!empty()){
@@ -348,6 +349,7 @@ export function installNativeTasks(document,invoke){
   open.addEventListener('click',()=>work(()=>choose({operation:'open',task:select.value})));
   detach.addEventListener('click',()=>work(release));
   consent.addEventListener('change',controls);
+  verificationShell.addEventListener('change',controls);
   followUpInput.addEventListener('input',()=>{
     followUpConsent.checked=false;
     const size=new TextEncoder().encode(followUpInput.value).length;
@@ -375,13 +377,15 @@ export function installNativeTasks(document,invoke){
     if(!start.disabled)void work(()=>choose({
       operation:'start',repository:repository.value,title:title.value,goal:goal.value,consent:consent.checked,
       verification:recipe.value.trim()?recipe.value:null,
+      verification_shell:verificationShell.value,
     }));
   });
   saveDraft.addEventListener('click',()=>{
     if(saveDraft.disabled||![repository,title,goal].every(field=>field.reportValidity()))return;
     const handoff=evaDraft?{operation:'save_eva_draft',operation_id:evaDraft.id}:{operation:'save_draft'};
     void work(()=>choose({...handoff,repository:repository.value,title:title.value,
-      goal:goal.value,verification:recipe.value.trim()?recipe.value:null}));
+      goal:goal.value,verification:recipe.value.trim()?recipe.value:null,
+      verification_shell:verificationShell.value}));
   });
   discardEva.addEventListener('click',()=>{
     if(!evaDraft||busy)return;

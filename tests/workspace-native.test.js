@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateNativeTask} from '../web/workspace-native.js';
+import {installNativeTasks,openEvaTaskComposer,validateNativeTask} from '../web/workspace-native.js';
 
 const incarnation='11111111-1111-4111-8111-111111111111';
 const approval={id:'22222222-2222-4222-8222-222222222222',kind:'Command',
@@ -36,4 +36,55 @@ test('verification snapshots must include bounded output and owned recipe admiss
   assert.throws(()=>validateNativeTask({...task,verification:{...ready,recipe:null}}),/Invalid native task/);
   assert.throws(()=>validateNativeTask({...task,verification:{...ready,shell:null}}),/Invalid native task/);
   assert.throws(()=>validateNativeTask({...task,verification:{...ready,output:'x'.repeat(65537)}}),/Invalid native task/);
+});
+
+function authoringHarness(){
+  const fields=new Map(),actions=[];
+  const element=()=>({value:'',checked:false,disabled:false,options:[],dataset:{},events:new Map(),
+    textContent:'',children:[],hidden:false,
+    addEventListener(name,handler){this.events.set(name,handler);},
+    querySelectorAll(){return [];},replaceChildren(...children){this.children=children;},
+    reportValidity(){return true;},setCustomValidity(){},scrollIntoView(){},focus(){},reset(){},
+    fire(name){return this.events.get(name)?.({preventDefault(){}});}});
+  const get=id=>{if(!fields.has(id))fields.set(id,element());return fields.get(id);};
+  const document={getElementById:get,createElement:element};
+  get('native-verification-shell-choice').value='posix';
+  installNativeTasks(document,async(command,args)=>{
+    assert.equal(command,'workspace_native');
+    actions.push(args.action);
+    throw new Error('Stop at the real authoring request boundary');
+  });
+  return {get,actions,async save(){get('native-save-draft').fire('click');await new Promise(setImmediate);}};
+}
+
+test('ordinary native authoring defaults to POSIX and sends an explicitly selected jsh choice',async()=>{
+  const h=authoringHarness();
+  for(const [id,value] of [['native-repository','/tmp/project'],['native-title','Authored task'],
+                          ['native-goal','Review the work'],['native-verification-recipe','printf authored']])h.get(id).value=value;
+  await h.save();
+  assert.equal(h.actions[0].operation,'save_draft');
+  assert.equal(h.actions[0].verification_shell,'posix');
+  h.get('native-verification-shell-choice').value='jsh';
+  await h.save();
+  assert.equal(h.actions[1].verification_shell,'jsh');
+  assert.equal(h.actions[1].verification,'printf authored');
+  h.get('native-consent').checked=true;
+  h.get('native-consent').fire('change');
+  h.get('native-create').fire('submit');
+  await new Promise(setImmediate);
+  assert.equal(h.actions[2].operation,'start');
+  assert.equal(h.actions[2].verification_shell,'jsh');
+});
+
+test('Eva authoring preserves its operation while the user explicitly chooses jsh',async()=>{
+  const h=authoringHarness();
+  await openEvaTaskComposer({id:'op-reviewed',title:'Eva draft',goal:'Review the proposed work'},async()=>true,async()=>{});
+  h.get('native-repository').value='/tmp/project';
+  h.get('native-verification-recipe').value='printf authored';
+  h.get('native-verification-shell-choice').value='jsh';
+  await h.save();
+  assert.equal(h.actions[0].operation,'save_eva_draft');
+  assert.equal(h.actions[0].operation_id,'op-reviewed');
+  assert.equal(h.actions[0].verification_shell,'jsh');
+  assert.equal(h.actions[0].verification,'printf authored');
 });

@@ -21,6 +21,39 @@ const NAMESPACE: &str = "aether:workspace-native";
 const PAGE_ROWS: usize = 24;
 const VERIFICATION_SHELL: &str = "/bin/sh";
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VerificationShell {
+    #[default]
+    Posix,
+    Jsh,
+}
+
+impl VerificationShell {
+    fn recipe(
+        self,
+        command: Option<&str>,
+        application_path: Option<&std::ffi::OsStr>,
+    ) -> Result<Option<TaskValidationRecipe>, String> {
+        let Some(command) = command else {
+            return Ok(None);
+        };
+        let shell = match self {
+            Self::Posix => VERIFICATION_SHELL.to_owned(),
+            Self::Jsh => jterm_core::host::resolve_configured_program("jsh", application_path)
+                .and_then(|path| path.canonicalize().ok())
+                .filter(|path| path.file_name() == Some(std::ffi::OsStr::new("jsh")))
+                .ok_or(
+                    "Install a canonical jsh executable on the local application PATH before choosing jsh verification",
+                )?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "The local jsh executable path cannot be represented exactly")?,
+        };
+        TaskValidationRecipe::new(command, shell).map(Some)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
@@ -41,12 +74,16 @@ pub(crate) enum Action {
         goal: String,
         consent: bool,
         verification: Option<String>,
+        #[serde(default)]
+        verification_shell: VerificationShell,
     },
     SaveDraft {
         title: String,
         repository: String,
         goal: String,
         verification: Option<String>,
+        #[serde(default)]
+        verification_shell: VerificationShell,
     },
     #[cfg(target_os = "linux")]
     SaveEvaDraft {
@@ -55,6 +92,8 @@ pub(crate) enum Action {
         repository: String,
         goal: String,
         verification: Option<String>,
+        #[serde(default)]
+        verification_shell: VerificationShell,
     },
     Open {
         task: ConversationId,
@@ -207,6 +246,7 @@ struct Description {
     repository: String,
     goal: String,
     verification: Option<String>,
+    verification_shell: VerificationShell,
 }
 
 struct Prepared {
@@ -264,6 +304,7 @@ impl Tasks {
                 goal,
                 consent,
                 verification,
+                verification_shell,
             } => {
                 if !consent {
                     return Err(
@@ -279,6 +320,7 @@ impl Tasks {
                         repository,
                         goal,
                         verification,
+                        verification_shell,
                     },
                     Admission::Start,
                 )
@@ -288,6 +330,7 @@ impl Tasks {
                 repository,
                 goal,
                 verification,
+                verification_shell,
             } => self.admit_task(
                 Description {
                     eva_operation: None,
@@ -297,6 +340,7 @@ impl Tasks {
                     repository,
                     goal,
                     verification,
+                    verification_shell,
                 },
                 Admission::Draft,
             ),
@@ -307,6 +351,7 @@ impl Tasks {
                 repository,
                 goal,
                 verification,
+                verification_shell,
             } => {
                 #[cfg(feature = "eva-handoff-recovery")]
                 let eva_binding = {
@@ -327,6 +372,7 @@ impl Tasks {
                         repository,
                         goal,
                         verification,
+                        verification_shell,
                     },
                     Admission::Draft,
                 )
@@ -446,11 +492,10 @@ impl Tasks {
             {
                 return Err("Provide a visible task title of up to 160 bytes".into());
             }
-            let verification = description
-                .verification
-                .as_ref()
-                .map(|command| TaskValidationRecipe::new(command, VERIFICATION_SHELL))
-                .transpose()?;
+            let verification = description.verification_shell.recipe(
+                description.verification.as_deref(),
+                std::env::var_os("PATH").as_deref(),
+            )?;
             let brief = TaskBrief::new(&description.goal, verification)?;
             if mode == Admission::Draft
                 && std::iter::once(description.title.as_str())
@@ -986,6 +1031,146 @@ fn native(reply: WorkspaceReply) -> Result<(NativeSnapshot, Option<NativeControl
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn old_authoring_wire_keeps_posix_verification() {
+        for operation in ["start", "save_draft", "save_eva_draft"] {
+            let mut payload = serde_json::json!({"operation":operation,
+                "title":"Authored task", "repository":"/tmp/project", "goal":"Review the work",
+                "verification":"printf authored"});
+            if operation == "start" {
+                payload["consent"] = true.into();
+            }
+            if operation == "save_eva_draft" {
+                payload["operation_id"] = "op-0123456789abcdef0123456789abcdef".into();
+            }
+            let action: Action = serde_json::from_value(payload).unwrap();
+            let shell = match action {
+                Action::Start {
+                    verification_shell, ..
+                }
+                | Action::SaveDraft {
+                    verification_shell, ..
+                }
+                | Action::SaveEvaDraft {
+                    verification_shell, ..
+                } => verification_shell,
+                _ => panic!("authoring action"),
+            };
+            let recipe = shell
+                .recipe(Some("printf authored"), None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(recipe.shell, "/bin/sh");
+            assert_eq!(recipe.command, "printf authored");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chosen_jsh_uses_the_canonical_local_application_executable() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let directory = tempfile::tempdir().unwrap();
+        let installed = directory.path().join("installed/bin");
+        std::fs::create_dir_all(&installed).unwrap();
+        let binary = installed.join("jsh");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&binary, directory.path().join("jsh")).unwrap();
+        let path = std::env::join_paths([std::path::Path::new("."), directory.path()]).unwrap();
+        let recipe = VerificationShell::Jsh
+            .recipe(Some("printf authored"), Some(&path))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            recipe.shell,
+            binary.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert_eq!(recipe.command, "printf authored");
+        assert!(VerificationShell::Jsh
+            .recipe(Some("printf authored"), Some(std::ffi::OsStr::new(".")))
+            .is_err());
+        assert!(VerificationShell::Jsh
+            .recipe(Some("printf authored"), None)
+            .is_err());
+        assert!(VerificationShell::Jsh.recipe(None, None).unwrap().is_none());
+        let unsupported = installed.join("other-shell");
+        std::fs::copy(&binary, &unsupported).unwrap();
+        std::fs::remove_file(directory.path().join("jsh")).unwrap();
+        symlink(&unsupported, directory.path().join("jsh")).unwrap();
+        assert!(VerificationShell::Jsh
+            .recipe(Some("printf authored"), Some(&path))
+            .is_err());
+    }
+
+    #[test]
+    fn prepared_retry_requires_the_same_verification_shell_choice() {
+        let description = |verification_shell| Description {
+            eva_operation: None,
+            #[cfg(feature = "eva-handoff-recovery")]
+            eva_binding: None,
+            title: "Authored task".into(),
+            repository: "/tmp/project".into(),
+            goal: "Review the work".into(),
+            verification: Some("printf authored".into()),
+            verification_shell,
+        };
+        let mut manager = TaskManager::new();
+        let id = manager
+            .create_with_brief(
+                NewTask {
+                    title: "Authored task".into(),
+                    provider: AgentProvider::Codex,
+                    repo_root: "/tmp/project".into(),
+                    worktree_path: "/tmp/worktree".into(),
+                    branch: "fixture".into(),
+                    base_commit: "a".repeat(40),
+                    source_context: None,
+                },
+                TaskBrief::new(
+                    "Review the work",
+                    Some(
+                        TaskValidationRecipe::new("printf authored", "/opt/approved/jsh").unwrap(),
+                    ),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let mut tasks = Tasks::default();
+        tasks.prepared = Some(Prepared {
+            description: description(VerificationShell::Jsh),
+            mode: Admission::Draft,
+            launch: NativeLaunch {
+                namespace: NAMESPACE.into(),
+                task: manager.get(id).unwrap().clone(),
+                view: Uuid::new_v4().to_string(),
+                policy: NativePromptPolicy {
+                    share_command_context: true,
+                    redact_secrets: true,
+                },
+                context: serde_json::from_value(serde_json::json!({"search_path":null,
+                    "codex_home":"/tmp/codex", "claude_home":"/tmp/claude", "environment":[]}))
+                .unwrap(),
+            },
+        });
+        assert!(
+            tasks.prepared.as_ref().unwrap().description == description(VerificationShell::Jsh)
+        );
+        let result = tasks.admit_task(description(VerificationShell::Posix), Admission::Draft);
+        assert!(matches!(result, Err(error) if error.contains("original fields")));
+        assert!(tasks.client.is_none());
+        assert_eq!(
+            tasks
+                .prepared
+                .as_ref()
+                .unwrap()
+                .launch
+                .task
+                .validation_shell(),
+            Some("/opt/approved/jsh")
+        );
+    }
+
     #[test]
     fn native_history_distinguishes_an_authored_draft_from_an_interrupted_run() {
         let id = ConversationId("jterm:task:cross-surface-fixture".into());
@@ -1117,6 +1302,7 @@ mod tests {
                     repository: "/tmp/eva-recovery-fixture".into(),
                     goal: "Keep the original project association".into(),
                     verification: None,
+                    verification_shell: VerificationShell::Posix,
                 },
                 binding,
             );
@@ -1158,6 +1344,7 @@ mod tests {
             repository: "/tmp/eva-recovery-fixture".into(),
             goal: "Do not require an unrelated Eva operation".into(),
             verification: None,
+            verification_shell: VerificationShell::Posix,
         });
         assert!(matches!(result, Err(error) if error.contains("Detach the selected native task")));
         assert!(tasks.client.is_none() && tasks.prepared.is_none());
@@ -1172,6 +1359,7 @@ mod tests {
                     repository: "/tmp/eva-recovery-fixture".into(),
                     goal: "Keep an exact valid origin".into(),
                     verification: None,
+                    verification_shell: VerificationShell::Posix,
                 },
                 Some(jterm_core::agent_task::EvaTaskBinding {
                     operation_id: operation.into(),
@@ -1196,6 +1384,7 @@ mod tests {
             goal: "Inspect fixture".into(),
             consent: false,
             verification: None,
+            verification_shell: VerificationShell::Posix,
         });
         assert!(matches!(refused, Err(error) if error.contains("Confirm sharing")));
         let id = Identity {
