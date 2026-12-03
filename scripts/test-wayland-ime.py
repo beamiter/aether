@@ -253,6 +253,15 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
 
     fixtures["click_tab"](driver, first)
     wait_for(lambda: label("Eva ready"), "returning to the first tab replayed previous feedback")
+
+    def first_tab_presented():
+        current = state()
+        return (current["current_tab"] == first and current["split"]
+                and current["pixel"] == [173, 25, 63, 255]
+                and current["peer_pixel"] == [31, 47, 191, 255])
+
+    wait_for(first_tab_presented,
+             "the original split tab did not present its own and retained peer pixels")
     fixtures["close_without_stale_presentation"](driver, state, first_identity, peer_identity,
                                                 "the original owned shell was not reaped")
     if state()["current_tab"] == second:

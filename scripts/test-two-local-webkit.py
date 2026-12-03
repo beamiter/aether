@@ -1826,19 +1826,36 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
         last_fit = ready
         return settled
 
-    try:
-        resized = wait_for(presented_fit, "the live grid did not settle at the fitted viewport size")
-    except AssertionError as error:
-        raise AssertionError(str(error), {
-            "initial": initial, "requested": requested_size(), "presented": displayed_size(),
+    resize_observations = []
+    for attempt in range(3):
+        last_fit = None
+        try:
+            resized = wait_for(presented_fit, "the live grid did not settle at the fitted viewport size")
+        except AssertionError as error:
+            raise AssertionError(str(error), {
+                "initial": initial, "requested": requested_size(), "presented": displayed_size(),
+                "geometry": geometry_receipt(driver, "#active-pane canvas"),
+            }) from error
+        reported = report_size(f"resized-size-{attempt}")
+        requested_before = requested_size()
+        painted = displayed_size()
+        requested_after = requested_size()
+        observation = {
+            "initial": initial, "settled": resized, "actual_pty": reported,
+            "requested_before": requested_before, "presented": painted,
+            "requested_after": requested_after,
             "geometry": geometry_receipt(driver, "#active-pane canvas"),
-        }) from error
-    reported = report_size("resized-size")
-    assert reported == resized == displayed_size() == requested_size(), {
-        "initial": initial, "settled": resized, "actual_pty": reported,
-        "at_assertion": displayed_size(), "requested": requested_size(),
-        "geometry": geometry_receipt(driver, "#active-pane canvas"),
-    }
+        }
+        resize_observations.append(observation)
+        # Typing the witness can change the viewport fit. A new fit needs its
+        # own PTY observation; a stable fit must already agree with the PTY.
+        if requested_before == painted == requested_after == resized:
+            assert reported == resized, observation
+            break
+    else:
+        raise AssertionError("the viewport kept changing during the PTY size witness",
+                             resize_observations)
+    print(json.dumps({"native_resize_observations": resize_observations}), flush=True)
 
     driver.type("#ime-input", "stty -echo; printf '\\033[2J\\033[H%s' AETHER_COPY; IFS= read -r clipboard_gate\ue007")
     wait_for(lambda: "cursor row 1, column 12" in state()["cursor"], "copy fixture did not paint")
