@@ -1857,25 +1857,93 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
                              resize_observations)
     print(json.dumps({"native_resize_observations": resize_observations}), flush=True)
 
-    driver.type("#ime-input", "stty -echo; printf '\\033[2J\\033[H%s' AETHER_COPY; IFS= read -r clipboard_gate\ue007")
-    wait_for(lambda: "cursor row 1, column 12" in state()["cursor"], "copy fixture did not paint")
-    x, y = driver.execute("""
-        const { left, top } = document.querySelector('#active-pane canvas').getBoundingClientRect();
-        return [Math.floor(left + 6), Math.floor(top + 12)];
-    """)
-    driver.command("POST", "/actions", {"actions": [{
-        "type": "pointer", "id": "clipboard-pointer", "parameters": {"pointerType": "mouse"},
-        "actions": [
-            {"type": "pointerMove", "duration": 0, "x": x, "y": y},
-            {"type": "pointerDown", "button": 0},
-            {"type": "pointerMove", "duration": 100, "x": x + 10 * 12, "y": y},
-            {"type": "pointerUp", "button": 0},
-        ],
-    }]})
-    wait_for(lambda: driver.execute("return !document.querySelector('#copy-selection').disabled"), "terminal selection did not settle")
-    keys(ctrl, shift, "C")
-    wait_for(lambda: state()["status"] == "Terminal selection copied.", "copy shortcut did not write to the clipboard")
-    assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == b"AETHER_COPY"
+    copy_receipts = []
+    copy_evidence = (family_probe[1].resolve().with_name(family_probe[1].stem + "-copy-drag.json")
+                     if family_probe else owned / "copy-drag.json")
+
+    def copy_state():
+        return driver.execute("""
+            const canvas = document.querySelector('#active-pane canvas');
+            const rect = canvas.getBoundingClientRect();
+            const viewport = canvas.closest('.viewport').getBoundingClientRect();
+            const columns = Number(document.querySelector('#cols').value);
+            const cell = rect.width / columns;
+            const start = [Math.floor(rect.left + cell / 2), Math.floor(rect.top + 12)];
+            const end = [Math.floor(rect.left + cell * 10.5), start[1]];
+            const hit = point => document.elementFromPoint(...point) === canvas;
+            return {
+                current_tab: document.querySelector('#local-tab-list [aria-current]')?.dataset.epoch,
+                cursor: document.querySelector('#cursor-status').textContent,
+                start, end, hits: [hit(start), hit(end)],
+                first_row_visible: rect.top >= Math.max(0, viewport.top)
+                    && rect.top + 24 <= Math.min(innerHeight, viewport.bottom),
+                marker: Array.from(canvas.getContext('2d').getImageData(2,2,1,1).data),
+                copy_enabled: !document.querySelector('#copy-selection').disabled,
+                selection_rectangles: document.querySelector('#terminal-selection').childElementCount,
+                events: window.copyFixturePointerEvents ?? [],
+            };
+        """)
+
+    try:
+        driver.type("#ime-input", "stty -echo; printf '\\033[2J\\033[H\\033[48;2;91;135;47m%s\\033[0m' AETHER_COPY; IFS= read -r clipboard_gate\ue007")
+        wait_for(lambda: "cursor row 1, column 12" in state()["cursor"],
+                 "copy fixture did not paint")
+        driver.execute("""
+            document.querySelector('#active-pane .viewport').scrollIntoView({block:'center'});
+            const canvas = document.querySelector('#active-pane canvas');
+            window.copyFixturePointerEvents = [];
+            for (const name of ['pointerdown', 'pointermove', 'pointerup']) {
+                canvas.addEventListener(name, event => {
+                    if (window.copyFixturePointerEvents.length < 16)
+                        window.copyFixturePointerEvents.push({
+                            type: event.type, trusted: event.isTrusted, button: event.button,
+                            buttons: event.buttons, x: event.clientX, y: event.clientY,
+                            canvas: event.target === canvas,
+                        });
+                }, {capture:true});
+            }
+        """)
+
+        def copy_target():
+            receipt = copy_state()
+            return receipt if (receipt["current_tab"] == first
+                and "cursor row 1, column 12" in receipt["cursor"]
+                and receipt["marker"] == [91, 135, 47, 255]
+                and receipt["first_row_visible"] and all(receipt["hits"])) else None
+
+        ready = wait_for(copy_target, "the exact copy marker has no owned visible drag target")
+        copy_receipts.append(dict(phase="before_drag", state=ready,
+                                  geometry=geometry_receipt(driver, "#active-pane canvas", ready["start"])))
+        (x, y), (end_x, end_y) = ready["start"], ready["end"]
+        driver.command("POST", "/actions", {"actions": [{
+            "type": "pointer", "id": "clipboard-pointer", "parameters": {"pointerType": "mouse"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, "x": x, "y": y},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerMove", "duration": 100, "x": end_x, "y": end_y},
+                {"type": "pointerUp", "button": 0},
+            ],
+        }]})
+        wait_for(lambda: copy_state()["copy_enabled"], "terminal selection did not settle")
+        selected = copy_state()
+        copy_receipts.append(dict(phase="after_drag", state=selected))
+        assert selected["current_tab"] == first, selected
+        assert all(any(event["type"] == kind and event["trusted"] and event["canvas"]
+                       for event in selected["events"]) for kind in ("pointerdown", "pointerup")), selected
+        keys(ctrl, shift, "C")
+        wait_for(lambda: state()["status"] == "Terminal selection copied.",
+                 "copy shortcut did not write to the clipboard")
+        assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == b"AETHER_COPY"
+    except Exception:
+        with contextlib.suppress(Exception):
+            copy_receipts.append(dict(phase="failure", state=copy_state(),
+                geometry=geometry_receipt(driver, "#active-pane canvas")))
+            subprocess.run(["import", "-window", "root", str(copy_evidence.with_suffix(".png"))],
+                           check=True, timeout=5)
+        raise
+    finally:
+        copy_evidence.write_text(json.dumps(copy_receipts, indent=2) + "\n")
+        print(json.dumps({"native_copy_drag_receipts": copy_receipts}), flush=True)
     optional_tab_evidence(driver, SPLIT_SHORTCUT_EVIDENCE)
     try:
         keys("\ue007")

@@ -294,6 +294,15 @@ jobs:
           name: aether-x11-v3-tui-cases
           path: ${{ runner.temp }}/aether-tui-cases.json
           if-no-files-found: ignore
+      - name: Upload native Aether copy drag evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aether-x11-copy-drag
+          path: |
+            ${{ runner.temp }}/aether-tui-cases-copy-drag.json
+            ${{ runner.temp }}/aether-tui-cases-copy-drag.png
+          if-no-files-found: ignore
       - name: Alternate drag and recovery in a dedicated native Channel window
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 2
