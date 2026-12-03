@@ -1469,13 +1469,20 @@ impl LocalSessions {
     pub(crate) fn pane_directories(
         &mut self,
         owner: &Attachment,
+        epochs: Option<&[u32]>,
     ) -> Result<Vec<(u32, std::path::PathBuf)>, String> {
         self.registry
             .reader(&owner.session)?
             .bridge
             .validate_attachment(owner)?;
+        if epochs.is_some_and(|epochs| epochs.len() > MAX_LOCAL_SHELLS) {
+            return Err("Too many visible shell directories.".into());
+        }
         let mut directories = Vec::new();
         for pty in self.registry.sessions.values() {
+            if epochs.is_some_and(|epochs| !epochs.contains(&pty.target.epoch)) {
+                continue;
+            }
             if let Some(path) = pty.bridge.observed_shell_directory(pty.target.epoch)? {
                 directories.push((pty.target.epoch, path));
             }
@@ -1779,6 +1786,55 @@ mod tests {
             initial_directory_grant: false,
         }
     }
+
+    #[test]
+    fn pane_directory_queries_can_skip_parked_shells() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let parked_directory = tempfile::tempdir().unwrap();
+        let visible_directory = tempfile::tempdir().unwrap();
+        let format = SnapshotFormat::Compatibility.into();
+        let mut sessions = local.lock().unwrap();
+        let parked = sessions
+            .open_in_directory(
+                false,
+                format,
+                None,
+                None,
+                Some(parked_directory.path().to_owned()),
+                shared.clone(),
+            )
+            .unwrap()
+            .owner;
+        sessions.detach(&parked, shared.clone()).unwrap();
+        let visible = sessions
+            .open_fresh(
+                false,
+                format,
+                None,
+                None,
+                Some(visible_directory.path().to_owned()),
+                shared,
+            )
+            .unwrap();
+
+        let all = sessions.pane_directories(&visible, None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.contains(&(parked.epoch, parked_directory.path().to_owned())));
+        assert_eq!(
+            sessions
+                .pane_directories(&visible, Some(&[visible.epoch]))
+                .unwrap(),
+            vec![(visible.epoch, visible_directory.path().to_owned())]
+        );
+        assert!(sessions
+            .pane_directories(&parked, Some(&[parked.epoch]))
+            .is_err());
+        assert!(sessions
+            .pane_directories(&visible, Some(&[visible.epoch; MAX_LOCAL_SHELLS + 1]))
+            .is_err());
+    }
+
     #[test]
     fn explicit_fresh_local_preserves_default_files_guards_and_has_one_pending_receipt() {
         let local = Arc::new(Mutex::new(LocalSessions::default()));

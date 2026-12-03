@@ -113,12 +113,13 @@ fn parse_status(output: &str) -> Option<(String, bool)> {
 pub(crate) async fn local_pane_directories<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
+    epochs: Option<Vec<u32>>,
     sessions: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
     git: tauri::State<'_, Arc<Mutex<PaneGit>>>,
 ) -> Result<Vec<PaneDirectory>, String> {
     crate::require_terminal_window(&window)?;
     let directories = crate::run_bridge(sessions.inner().clone(), move |sessions| {
-        sessions.pane_directories(&owner)
+        sessions.pane_directories(&owner, epochs.as_deref())
     })
     .await?;
     crate::run_bridge(git.inner().clone(), move |git| Ok(git.read(directories))).await

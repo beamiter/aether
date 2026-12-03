@@ -1,56 +1,99 @@
 // Slow metadata probes stay outside the terminal frame and input pipelines.
-export function installPaneGit(document, {invoke, getOwner, getPanes}) {
+export function installPaneGit(document, {invoke, getOwner, getPanes,
+  interval = globalThis.setInterval, cancelInterval = globalThis.clearInterval}) {
   const labels = new Map();
-  let busy = false;
-  function clear(label) {
-    label.hidden = true;label.textContent = '';label.title = '';
+  let displayedOwner = null, busy = false, again = false, disposed = false;
+  let viewVersion = 0;
+  function display(entry, row) {
+    const previous = entry.row;
+    if (row?.epoch === previous?.epoch && row?.cwd === previous?.cwd &&
+        row?.branch === previous?.branch && row?.dirty === previous?.dirty) return;
+    const {label} = entry;
+    const text = row ? row.cwd + (row.branch ? `  ·  ${row.branch}${row.dirty ? ' *' : ''}` : '') : '';
+    const title = row ? row.cwd + (row.branch ? `\nGit branch ${row.branch}${row.dirty ? ', uncommitted changes' : ', clean'}` : '') : '';
+    if (label.textContent !== text) label.textContent = text;
+    if (label.title !== title) label.title = title;
+    const hidden = !row;
+    if (label.hidden !== hidden) label.hidden = hidden;
+    entry.row = row;
   }
-  function labelFor(id) {
-    if (!labels.has(id)) {
-      const label = document.createElement('div');
-      label.className = 'pane-directory';
-      label.hidden = true;
-      label.setAttribute('aria-label', 'Terminal working directory and Git status');
-      document.getElementById(id)?.prepend(label);
-      labels.set(id, label);
+  function entryFor(id) {
+    const parent = document.getElementById(id);
+    if (!parent) return null;
+    const entry = labels.get(id);
+    if (entry?.parent === parent) return entry;
+    entry?.label.remove();
+    const label = document.createElement('div');
+    label.className = 'pane-directory';
+    label.setAttribute('aria-label', 'Terminal working directory and Git status');
+    parent.prepend(label);
+    const next = {label, parent, row: null};
+    labels.set(id, next);
+    return next;
+  }
+  function retire(owner, panes) {
+    const ownerChanged = displayedOwner !== owner;
+    if (ownerChanged) viewVersion++;
+    for (const [id, entry] of labels) {
+      if (ownerChanged || !owner || !panes.some(pane => pane.id === id && pane.epoch === entry.row?.epoch)) {
+        display(entry, null);
+      }
     }
-    return labels.get(id);
+    displayedOwner = owner;
+    return ownerChanged;
   }
   async function refresh() {
+    if (disposed) return;
     const owner = getOwner();
     const panes = getPanes();
-    for (const [id, label] of labels) {
-      if (!owner || !panes.some(pane => pane.id === id)) clear(label);
+    const ownerChanged = retire(owner, panes);
+    if (!owner || document.hidden) return;
+    const epochs = [...new Set(panes.map(pane => pane.epoch).filter(epoch => Number.isInteger(epoch) && epoch > 0))];
+    if (!epochs.length) return;
+    if (busy) {
+      again ||= ownerChanged;
+      return;
     }
-    if (!owner || document.hidden || busy) return;
     busy = true;
+    again = false;
+    const requestVersion = viewVersion;
     try {
-      const rows = await invoke('local_pane_directories', {owner});
-      if (owner !== getOwner()) return;
-      for (const pane of getPanes()) {
-        const label = labelFor(pane.id);
-        const row = rows.find(row => row.epoch === pane.epoch);
-        if (row) {
-          label.hidden = false;
-          label.textContent = row.cwd + (row.branch ? `  ·  ${row.branch}${row.dirty ? ' *' : ''}` : '');
-          label.title = row.cwd + (row.branch ? `\nGit branch ${row.branch}${row.dirty ? ', uncommitted changes' : ', clean'}` : '');
-        } else clear(label);
+      const rows = await invoke('local_pane_directories', {owner, epochs});
+      if (disposed || requestVersion !== viewVersion || owner !== getOwner() || document.hidden) return;
+      const visible = getPanes();
+      retire(owner, visible);
+      for (const pane of visible) {
+        if (!epochs.includes(pane.epoch)) continue;
+        const row = rows.find(row => row.epoch === pane.epoch) ?? null;
+        const entry = row ? entryFor(pane.id) : labels.get(pane.id);
+        if (entry) display(entry, row);
       }
     } catch {
       // A tab may disappear while its metadata is being probed.
-      if (owner === getOwner()) for (const label of labels.values()) clear(label);
+      if (!disposed && requestVersion === viewVersion && owner === getOwner()) {
+        for (const entry of labels.values()) display(entry, null);
+      }
     } finally {
       busy = false;
+      if (again) void refresh();
     }
   }
-  const timer = setInterval(refresh, 1500);
-  document.addEventListener('visibilitychange', refresh);
-  document.addEventListener('aether-tab-privacy-changed', refresh);
+  function refreshAfterViewChange() {
+    viewVersion++;
+    if (busy) again = true;
+    void refresh();
+  }
+  const timer = interval(refresh, 1500);
+  document.addEventListener('visibilitychange', refreshAfterViewChange);
+  document.addEventListener('aether-tab-privacy-changed', refreshAfterViewChange);
   void refresh();
   return () => {
-    clearInterval(timer);
-    document.removeEventListener('visibilitychange', refresh);
-    document.removeEventListener('aether-tab-privacy-changed', refresh);
-    for (const label of labels.values()) label.remove();
+    disposed = true;
+    again = false;
+    cancelInterval(timer);
+    document.removeEventListener('visibilitychange', refreshAfterViewChange);
+    document.removeEventListener('aether-tab-privacy-changed', refreshAfterViewChange);
+    for (const entry of labels.values()) entry.label.remove();
+    labels.clear();
   };
 }
