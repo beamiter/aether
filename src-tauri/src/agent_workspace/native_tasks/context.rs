@@ -11,6 +11,56 @@ use uuid::Uuid;
 
 const TARGET: &str = "codex";
 
+#[cfg(target_os = "linux")]
+pub(super) fn eva_packet(
+    project_id: String,
+    context: WorkspaceContext,
+) -> Result<companion_host::WorkspaceContextPacket, String> {
+    use companion_host::{WorkspaceContextPacket, WorkspaceMaterialKind};
+
+    let packet = WorkspaceContextPacket {
+        schema_version: 1,
+        project_id,
+        conversation: context.conversation.0,
+        revision: context.revision,
+        goal: context.goal,
+        completed: context.completed,
+        remaining: context.remaining,
+        constraints: context.constraints,
+        materials: context
+            .materials
+            .into_iter()
+            .map(|material| companion_host::WorkspaceMaterial {
+                id: material.id,
+                label: material.label,
+                kind: match material.kind {
+                    MaterialKind::Note => WorkspaceMaterialKind::Note,
+                    MaterialKind::FileExcerpt => WorkspaceMaterialKind::FileExcerpt,
+                    MaterialKind::Diff => WorkspaceMaterialKind::Diff,
+                    MaterialKind::Log => WorkspaceMaterialKind::Log,
+                    MaterialKind::ConversationExcerpt => WorkspaceMaterialKind::ConversationExcerpt,
+                },
+                text: material.text,
+                source: material
+                    .source
+                    .map(|source| companion_host::WorkspaceMaterialSource {
+                        conversation: source.conversation.0,
+                        event_id: source.event_id,
+                        revision: source.revision,
+                    }),
+                truncated: material.truncated,
+            })
+            .collect(),
+    };
+    if !packet.valid() {
+        return Err(
+            "These saved materials cannot be sent to Eva with their exact source information."
+                .into(),
+        );
+    }
+    Ok(packet)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Choice {

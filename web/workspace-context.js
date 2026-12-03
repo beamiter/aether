@@ -4,12 +4,13 @@ const revision=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(val
 const sameHandoff=(a,b)=>a?.revision===b?.revision&&a?.title===b?.title&&
   a?.repository===b?.repository&&a?.body===b?.body;
 
-export function installWorkspaceContext(document,{owner,sameIdentity,call,work,canDraft,openDraft}){
+export function installWorkspaceContext(document,{owner,sameIdentity,call,work,canDraft,openDraft,reviewWithEva}){
   const byId=id=>document.getElementById('native-context-'+id);
   const root=document.getElementById('native-context'),status=byId('status');
   const inputs=Object.fromEntries(fields.map(field=>[field,byId(field)]));
   const note=byId('note'),materials=byId('materials'),packet=byId('packet'),body=byId('body');
   const reload=byId('reload'),save=byId('save'),preview=byId('preview'),use=byId('use');
+  const eva=byId('eva');
   let saved=null,reviewed=null,busy=false;
 
   function dirty(){
@@ -23,6 +24,7 @@ export function installWorkspaceContext(document,{owner,sameIdentity,call,work,c
     save.disabled=busy||!editing;
     preview.disabled=busy||!saved||editing||!saved.fields.goal.trim();
     use.disabled=busy||!reviewed||editing;
+    eva.disabled=busy||!saved||editing||saved.revision==='0';
     for(const input of Object.values(inputs))input.disabled=busy||!saved;
     note.disabled=busy||!saved||saved.materials.length>=16;
   }
@@ -118,6 +120,11 @@ export function installWorkspaceContext(document,{owner,sameIdentity,call,work,c
   save.addEventListener('click',()=>contextWork(saveContext));
   preview.addEventListener('click',()=>contextWork(prepare));
   use.addEventListener('click',()=>contextWork(usePreview));
+  eva.addEventListener('click',()=>{
+    if(eva.disabled||!saved||dirty())return;
+    const revision=saved.revision;
+    return contextWork(identity=>reviewWithEva({...identity},revision));
+  });
   for(const input of [note,...Object.values(inputs)]){
     input.addEventListener('input',()=>{clearPreview();controls();});
   }

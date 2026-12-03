@@ -37,6 +37,45 @@ const activePlans = {
 };
 const flush = () => new Promise(setImmediate);
 
+test('saved context opens Eva and requests review with only the task identity and saved revision', async () => {
+  const {card, actions, setView} = fixture();
+  setView({...initialView, workspace_context_supported: true});
+  const identity = {task: 'jterm:task:fixture', incarnation: '11111111-1111-4111-8111-111111111111', generation: 4};
+  await card.reviewWorkspaceContext(identity, '7');
+  assert.equal(card.isOpen(), true);
+  assert.deepEqual(actions, [
+    {operation: 'snapshot'},
+    {operation: 'review_workspace_context', scope_revision: 4, identity, revision: '7'},
+  ]);
+});
+
+test('saved context review refuses a coordinator that has not negotiated material access', async () => {
+  const {card, actions} = fixture();
+  await assert.rejects(card.reviewWorkspaceContext({task: 'task'}, '7'), /cannot review project materials/);
+  assert.deepEqual(actions, [{operation: 'snapshot'}]);
+});
+
+test('closing a material review queues cancellation of its original packet without repainting a reopened card', async () => {
+  const packet = {
+    project_id: 'project-a', conversation: 'task-a', revision: 7,
+    goal: 'Original packet', completed: '', remaining: '', constraints: '', materials: [],
+  };
+  const {card, document, actions, setView} = fixture();
+  setView({...initialView, workspace_context_supported: true,
+    workspace_review: {packet_id: 'packet-old', ready: true, packet}});
+  await card.open();
+  card.close();
+  setView({...initialView, scope_revision: 5, workspace_context_supported: true,
+    workspace_review: {packet_id: 'packet-new', ready: true, packet: {...packet, goal: 'Current packet'}}});
+  await card.open();
+  await flush();
+  assert.deepEqual(actions.filter(action => action.operation === 'cancel_workspace_context'), [
+    {operation: 'cancel_workspace_context', scope_revision: 4, packet_id: 'packet-old'},
+  ]);
+  assert.equal(document.getElementById('eva-workspace-context').hidden, false);
+  assert.ok(document.getElementById('eva-workspace-body').textContent.includes('Current packet'));
+});
+
 function fixture({activateConversationPane, onAction} = {}) {
   const elements = new Map(), actions = [];
   let current = initialView, acceptEdit;

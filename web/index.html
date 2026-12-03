@@ -386,6 +386,17 @@
     <div class="eva-buttons"><button id="eva-send" type="submit" class="primary-action">Send to Eva</button><button id="eva-cancel" type="button">Stop reply</button></div>
     <label id="eva-model-role-control" hidden>Model for this message <select id="eva-model-role"></select></label>
   </form>
+  <section id="eva-workspace-context" hidden aria-labelledby="eva-workspace-heading">
+    <h3 id="eva-workspace-heading">Review saved project materials</h3>
+    <p id="eva-workspace-status" role="status"></p>
+    <pre id="eva-workspace-body" tabindex="0"></pre>
+    <label for="eva-workspace-question">Question about these materials</label>
+    <textarea id="eva-workspace-question" rows="3" maxlength="8192" autocomplete="off" spellcheck="false"></textarea>
+    <div class="eva-buttons">
+      <button id="eva-workspace-send" type="button" disabled>Send reviewed materials</button>
+      <button id="eva-workspace-cancel" type="button">Cancel material review</button>
+    </div>
+  </section>
   <details id="eva-attention">
     <summary id="eva-attention-heading">Needs your attention</summary>
     <div id="eva-attention-items"></div>
@@ -651,6 +662,7 @@
           <button id="native-context-save" type="button" disabled>Save context</button>
           <button id="native-context-reload" type="button" disabled>Reload saved context</button>
           <button id="native-context-preview" type="button" disabled>Preview Codex handoff</button>
+          <button id="native-context-eva" type="button" disabled>Review with Eva</button>
         </div>
         <p id="native-context-status" role="status"></p>
         <section id="native-context-packet" aria-label="Handoff preview" hidden>

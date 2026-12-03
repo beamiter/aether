@@ -51,7 +51,10 @@ function operationId(){
   return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
 
-let prepareEvaDraft, openEvaAttention;
+let prepareEvaDraft, openEvaAttention, reviewEvaContext;
+export function setWorkspaceEvaReviewer(review) {
+  reviewEvaContext = review;
+}
 export function openEvaTaskComposer(draft, opened, closed) {
   return prepareEvaDraft?.(draft, opened, closed) ?? Promise.reject(new Error('The native task composer is unavailable.'));
 }
@@ -91,6 +94,10 @@ export function installNativeTasks(document,invoke){
   const context=installWorkspaceContext(document,{
     owner:()=>active?.task.identity,
     sameIdentity:same,call,work,
+    reviewWithEva(identity, revision) {
+      if(!reviewEvaContext)throw new Error('Eva is not available for project material review.');
+      return reviewEvaContext(identity, revision);
+    },
     canDraft:()=>!evaDraft&&!consent.checked&&verificationShell.value==='posix'&&![repository,title,goal,recipe].some(field=>field.value.length),
     openDraft(draft){
       clearView(active);

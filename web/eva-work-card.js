@@ -1,5 +1,6 @@
 import {viewportDimensions} from './viewport.js';
 import {installEvaPlans} from './eva-plans.js';
+import {installEvaWorkspaceContext} from './eva-workspace-context.js';
 
 const utf8 = new TextEncoder();
 const MIN_TERMINAL_COLS = 80;
@@ -60,6 +61,7 @@ export function installEvaWorkCard(document, {
     return !input.disabled && input.checked;
   });
   const plans = installEvaPlans(document, act);
+  const workspaceContext = installEvaWorkspaceContext(document, act);
 
   function dockFits() {
     const view = document.defaultView;
@@ -179,6 +181,7 @@ export function installEvaWorkCard(document, {
     control('eva-memory-use', !view?.connected || busy || view.memory_sources_pending || !chosenMemorySources().length);
     control('eva-memory-stop', !view?.connected || busy || view.memory_sources_pending);
     plans.update(view, busy || projectBusy);
+    workspaceContext.update(view, busy || projectBusy);
     label('eva-send', view?.selection ? 'Send and analyze' : 'Send to Eva');
     const editReady = canEditAndResend();
     for (const row of replyRows.values()) row.edit.disabled = !editReady;
@@ -748,7 +751,18 @@ export function installEvaWorkCard(document, {
 
   function close(restoreFocus = true) {
     plans.close();
+    const cancelWorkspace = workspaceContext.cancelAction();
+    workspaceContext.reset();
     if (!active) return;
+    if (cancelWorkspace) {
+      // Retire the captured packet in the same queue as its upload and send.
+      // A reply to a closing card must not repaint a newly opened card.
+      const retirement = controlQueue.then(async () => {
+        if (inFlight) await inFlight.catch(() => {});
+        await invoke('eva_work_card', {action: cancelWorkspace});
+      });
+      controlQueue = retirement.catch(() => {});
+    }
     active = false;
     openGeneration++;
     saveDraft();
@@ -956,6 +970,19 @@ export function installEvaWorkCard(document, {
     open,
     close,
     act,
+    async reviewWorkspaceContext(identity, revision) {
+      await open();
+      if (!active || !view?.connected || !view.workspace_context_supported ||
+          !Number.isSafeInteger(view.scope_revision)) {
+        throw new Error('The current Eva connection cannot review project materials.');
+      }
+      const generation = openGeneration;
+      if (!await act({operation: 'review_workspace_context', scope_revision: view.scope_revision,
+        identity: {...identity}, revision}) || generation !== openGeneration) {
+        throw new Error('Eva could not prepare these project materials for review.');
+      }
+      workspaceContext.question.focus({preventScroll: true});
+    },
     async pauseCloud() {
       await open();
       await act({operation: 'provider', action: {kind: 'mode', mode: 'local'}});

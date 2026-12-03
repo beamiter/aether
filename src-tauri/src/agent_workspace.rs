@@ -22,6 +22,17 @@ mod remote;
 mod terminal;
 mod tools;
 
+#[cfg(target_os = "linux")]
+pub(crate) use native_tasks::Identity as EvaMaterialIdentity;
+
+#[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq)]
+pub(crate) struct EvaMaterialProof {
+    pub identity: EvaMaterialIdentity,
+    pub mission_revision: u64,
+    pub packet: companion_host::WorkspaceContextPacket,
+}
+
 #[derive(Default)]
 pub(crate) struct Workspace {
     catalog: Arc<Mutex<catalog::Catalog>>,
@@ -38,6 +49,35 @@ pub(crate) struct Workspace {
     tools: Arc<Mutex<tools::Tools>>,
     queue: Arc<Mutex<queue::Queue>>,
     remote: Arc<Mutex<remote::Viewer>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Workspace {
+    pub(crate) async fn reviewed_eva_materials(
+        &self,
+        identity: EvaMaterialIdentity,
+        revision: u64,
+        project: String,
+        mission_revision: Option<u64>,
+    ) -> Result<EvaMaterialProof, String> {
+        super::run_bridge(self.native.clone(), move |tasks| {
+            tasks.reviewed_eva_materials(identity, revision, project, mission_revision)
+        })
+        .await
+    }
+
+    pub(crate) fn with_eva_material_owner<T>(
+        &self,
+        identity: &EvaMaterialIdentity,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let tasks = self
+            .native
+            .try_lock()
+            .map_err(|_| "The native task view is busy.")?;
+        tasks.check_material_selection(identity)?;
+        run()
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]

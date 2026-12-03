@@ -287,6 +287,14 @@ code to continue the conversation. **Connection and usage** shows available
 model roles, the cloud mode, the local budget and the cost limit before a paid
 connection test.
 
+In a saved native task's **Shared context**, choose **Review with Eva** while
+the pane is bound to that task's Workspace project. The coordinator must
+support `WorkspaceContextV1`. Review the saved fields and materials, including
+their sources and excerpt coverage, then enter a question and choose **Send
+reviewed materials**. A change to the saved packet, source, or project
+membership requires a fresh review. The materials are shared for that request
+only.
+
 With a project selected, open **Project plans** to author and save named tasks,
 roles and dependencies. **Review plan** shows dependency readiness and any
 available execution evidence. Select a ready node and a current Eva task

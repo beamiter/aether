@@ -29,7 +29,7 @@ import {installTerminalShell} from './terminal-shell.js';
 import {installTerminalTabPicker} from './terminal-tab-picker.js';
 import {installShortcutSettings} from './shortcut-settings.js';
 import {installEvaWorkCard} from './eva-work-card.js';
-import {openEvaTaskAttention, openEvaTaskComposer} from './workspace-native.js';
+import {openEvaTaskAttention, openEvaTaskComposer, setWorkspaceEvaReviewer} from './workspace-native.js';
 import {acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
 import {installFilePreviewPanel} from './file-preview-panel.js';
 import {openVim9Snapshot} from './vim9-workbench.js';
@@ -3631,6 +3631,7 @@ const eva=installEvaWorkCard(document,{
   fallbackFocus:()=>(input.disabled?canvas:imeInput).focus(),
   onAvailability:()=>commandPalette.refreshAvailability(),
 });
+setWorkspaceEvaReviewer((identity, revision)=>eva.reviewWorkspaceContext(identity, revision));
 if (typeof Channel === 'function') {
   try {
     const workspaceAttention = new Channel();

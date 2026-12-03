@@ -270,6 +270,60 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
+    #[cfg(target_os = "linux")]
+    pub(super) fn check_material_selection(&self, identity: &Identity) -> Result<(), String> {
+        self.selected(identity).map(|_| ())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn reviewed_eva_materials(
+        &mut self,
+        identity: Identity,
+        revision: u64,
+        project: String,
+        mission_revision: Option<u64>,
+    ) -> Result<super::EvaMaterialProof, String> {
+        let snapshot = self.inspect_selected(&identity)?;
+        if snapshot.ownership_locked {
+            return Err(
+                "Open the selected local Workspace task before reviewing its materials.".into(),
+            );
+        }
+        let mission_revision = match mission_revision {
+            Some(revision) => revision,
+            None => match self.request(Command::ReadMission {
+                id: project.clone(),
+            })? {
+                WorkspaceReply::Mission { mission, .. }
+                    if mission.id == project && super::eva_projects::eligible_mission(&mission) =>
+                {
+                    mission.revision
+                }
+                _ => return Err("Workspace did not verify the selected Eva project.".into()),
+            },
+        };
+        let response = self.request(Command::ReadReviewedContext {
+            id: identity.task.clone(),
+            expected_revision: revision,
+            expected_cwd: snapshot.row().cwd,
+            expected_mission: project.clone(),
+            expected_mission_revision: mission_revision,
+            expected_incarnation: identity.incarnation.clone(),
+        })?;
+        let WorkspaceReply::Context { context } = response else {
+            return Err("Workspace did not return the reviewed materials.".into());
+        };
+        if context.conversation != identity.task || context.revision != revision {
+            return Err("The saved Workspace materials changed. Review again.".into());
+        }
+        let packet = context::eva_packet(project, context)?;
+        Ok(super::EvaMaterialProof {
+            identity,
+            mission_revision,
+            packet,
+        })
+    }
+
     pub(super) fn inspect_selected(
         &mut self,
         identity: &Identity,
