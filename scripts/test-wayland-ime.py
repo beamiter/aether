@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import select
 import shlex
 import shutil
 import socket
@@ -84,7 +85,15 @@ def exercise_eva_outputs(driver, fixtures, compositor, root, scale):
             "presentations_before_move": first_presentations}
 
 
-def exercise_companion(driver, fixtures, profile, close_window, handoff=None, compact_test=None):
+def native_process_exited(pidfd):
+    """Kernel execution completion, including an exited but unreaped child."""
+    observer = select.poll()
+    observer.register(pidfd, select.POLLIN)
+    return any(events & select.POLLIN for _, events in observer.poll(0))
+
+
+def exercise_companion(driver, fixtures, profile, close_window, handoff=None, compact_test=None,
+                       window_closed=None):
     import gi
 
     gi.require_version("Atspi", "2.0")
@@ -206,13 +215,29 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
 
         live_token = compact_test(process, live_token, native_entry_visible)
         wait_for(lambda: label("Eva ready"), "Aether did not restore its native slot after expansion")
-    close_window(process)
-    wait_for(lambda: retired(live_token), "closing Aether did not retire its exact presented body")
-    # The accepted withdrawal destroys this application's accessible objects.
-    # Observe its original process identity instead of making a new D-Bus call
-    # through a defunct AT-SPI object (which may itself time out).
-    wait_for(lambda: fixtures["birth"](process) != process_birth,
-             "Aether stayed open after withdrawal was accepted")
+    # Pin the original process before closing. WebKitWebDriver may leave its
+    # exited child as a zombie until it services its own reap; /proc birth then
+    # remains unchanged even though no application code can execute anymore.
+    with contextlib.ExitStack() as exit_observation:
+        pidfd = os.pidfd_open(process)
+        exit_observation.callback(os.close, pidfd)
+        assert fixtures["birth"](process) == process_birth, "native Eva process identity changed before close"
+        close_window(process)
+        wait_for(lambda: retired(live_token), "closing Aether did not retire its exact presented body")
+        try:
+            wait_for(lambda: native_process_exited(pidfd),
+                     "Aether stayed open after withdrawal was accepted")
+        except AssertionError:
+            try:
+                state = Path(f'/proc/{process}/stat').read_text().rsplit(') ', 1)[1].split()[0]
+            except (FileNotFoundError, ProcessLookupError):
+                state = 'absent'
+            print(json.dumps({'case': 'AETHER.EVA.PROCESS_EXIT', 'process_state': state,
+                              'kernel_exited': native_process_exited(pidfd),
+                              'original_birth_matches': fixtures['birth'](process) == process_birth}), flush=True)
+            raise
+        if window_closed is not None:
+            wait_for(lambda: window_closed(process), "Aether's native window survived process exit")
     driver.session = None
     return {"case_id": "PRODUCT.COMPANION.001.NATIVE.001", "result": "passed",
             "native_body_presented_and_retired": True, "split_feedback_isolated": True,
@@ -545,7 +570,16 @@ def run(args):
                 subprocess.run([swaymsg, "-s", str(compositor_ipc), f"[pid={process}] kill"],
                                env=compositor_env, check=True, capture_output=True, timeout=5)
 
-            result = exercise_companion(driver, fixtures, profile, close_window)
+            def window_closed(process):
+                tree = json.loads(subprocess.check_output(
+                    [swaymsg, "-s", str(compositor_ipc), "-t", "get_tree", "-r"],
+                    env=compositor_env, timeout=5))
+                def contains_original(node):
+                    return node.get("pid") == process or any(contains_original(child) for child in
+                        node.get("nodes", []) + node.get("floating_nodes", []))
+                return not contains_original(tree)
+
+            result = exercise_companion(driver, fixtures, profile, close_window, window_closed=window_closed)
             presentations = native_surface_presentations(root / "sway.log")
             assert presentations >= 3, "Sway did not present the probe, body, and clearance on the same surface"
             result.update(backend="wayland", compositor_output="x11", presentation_protocol="wp_presentation",

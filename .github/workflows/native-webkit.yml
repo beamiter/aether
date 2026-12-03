@@ -372,6 +372,7 @@ jobs:
         if: ${{ !cancelled() && steps.wayland-fixtures.outcome == 'success' }}
         timeout-minutes: 7
         run: |
+          /usr/bin/python3 -B scripts/test-native-process-exit.py
           cargo install --locked --debug --git https://github.com/beamiter/jcompanion.git \
             --rev 2099481195383737633f0201bf4ce298fc4f3232 \
             --root "$RUNNER_TEMP/aether-eva-fixture" jcompaniond
