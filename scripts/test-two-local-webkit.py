@@ -4103,7 +4103,8 @@ def exercise_native_task(driver, owned, binary, env, fixture, device_runner=None
         driver.close()
         if device_runner is not None and not device_checked:
             receiver_args = [str(device_runner), str(binary), env["JTERM_WORKSPACE_STATE_DIR"], task]
-            receiver_settings = ("FORGE_NATIVE_RECEIVER_BINARY", "FORGE_NATIVE_RECEIVER_SHA256",
+            receiver_settings = ("FORGE_NATIVE_RECEIVER_APP", "FORGE_NATIVE_RECEIVER_BINARY",
+                                 "FORGE_NATIVE_RECEIVER_SHA256",
                                  "FORGE_NATIVE_RECEIVER_GTK_PROBE", "FORGE_NATIVE_RECEIVER_OUTPUT")
             receiver_env = {**env, **{key: os.environ[key] for key in receiver_settings if key in os.environ}}
             receiver = subprocess.Popen(receiver_args, env=receiver_env, stdin=subprocess.DEVNULL,
