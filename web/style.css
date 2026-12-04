@@ -812,3 +812,8 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 #command-history-results li {display:flex;flex-direction:column;gap:4px;margin-block:10px}
 #command-history-results button {text-align:start;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
 #command-history-results span {color:var(--muted);font-size:12px;overflow-wrap:anywhere;unicode-bidi:plaintext}
+
+#eva-plan-reports {min-width:0; margin-block:12px; border-top:1px solid var(--border); padding-top:8px;}
+#eva-plan-reports label {display:grid; gap:3px; margin-block:6px;}
+#eva-plan-reports select {min-width:0; max-width:100%;}
+#eva-plan-reports #eva-plan-report-text {max-height:20rem; max-width:100%; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext;}

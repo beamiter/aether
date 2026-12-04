@@ -40,6 +40,32 @@ export function installEvaPlans(document, act) {
   let bindingScope = null;
   let bindingSignature = null;
   let draftTasks = [];
+  let reportScope = null;
+  let reportRowsSignature = null;
+  let selectedReportId = '';
+  let requestedReportId = null;
+  const reportsSection = element('section');
+  reportsSection.id = 'eva-plan-reports';
+  reportsSection.hidden = true;
+  const reportRefresh = element('button', 'Load retained reports');
+  reportRefresh.id = 'eva-plan-reports-refresh';
+  reportRefresh.type = 'button';
+  const reportChoices = field('Retained report', 'select', {id: 'eva-plan-reports-list'});
+  const reportList = reportChoices.control;
+  const reportRead = element('button', 'Read report');
+  reportRead.id = 'eva-plan-reports-read';
+  reportRead.type = 'button';
+  const reportStatus = element('p');
+  reportStatus.id = 'eva-plan-reports-status';
+  reportStatus.role = 'status';
+  const reportText = element('pre');
+  reportText.id = 'eva-plan-report-text';
+  reportText.tabIndex = 0;
+  reportText.ariaLabel = 'Sealed plan report';
+  reportText.hidden = true;
+  reportsSection.append(element('h4', 'Retained reports'), reportRefresh,
+    reportChoices.label, reportRead, reportStatus, reportText);
+  root.append(reportsSection);
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -75,6 +101,11 @@ export function installEvaPlans(document, act) {
     const plans = activeView?.plans;
     const pending = blocked || !plans || plans.pending;
     const canRetire = Boolean(selectedReview()?.retirement_digest);
+    const reports = plans?.retained_reports;
+    reportRefresh.disabled = pending || !reports;
+    reportList.disabled = pending || !reports?.loaded || !reports?.rows.length;
+    const selectedReport = reports?.rows.find(row => row.plan_id === reportList.value);
+    reportRead.disabled = reportList.disabled || !selectedReport?.available;
     refresh.disabled = pending;
     list.disabled = pending || !plans?.rows.length;
     reviewButton.disabled = list.disabled || !list.value;
@@ -243,6 +274,50 @@ export function installEvaPlans(document, act) {
     byId('eva-plan-bound-text').textContent = binding?.text ?? '';
   }
 
+  function currentReportScope() {
+    return activeView?.plans?.retained_reports
+      ? JSON.stringify([activeView.pane, activeView.scope_revision, activeView.plans.project_id]) : null;
+  }
+
+  function renderReports() {
+    const reports = activeView?.plans?.retained_reports;
+    const scope = currentReportScope();
+    if (scope !== reportScope) {
+      reportScope = scope;
+      selectedReportId = '';
+      requestedReportId = null;
+      reportRowsSignature = null;
+      reportText.textContent = '';
+    }
+    reportsSection.hidden = !reports;
+    const rows = reports?.rows ?? [];
+    const signature = JSON.stringify(rows);
+    if (signature !== reportRowsSignature) {
+      reportRowsSignature = signature;
+      const placeholder = element('option', 'Choose a report');
+      placeholder.value = '';
+      reportList.replaceChildren(placeholder, ...rows.map(row => {
+        const option = element('option', row.available ? row.label : `Unavailable · ${row.plan_id}`);
+        option.value = row.plan_id;
+        option.disabled = !row.available;
+        return option;
+      }));
+      if (!rows.some(row => row.plan_id === selectedReportId && row.available)) {
+        selectedReportId = '';
+        requestedReportId = null;
+      }
+      reportList.value = selectedReportId;
+    }
+    const report = reports?.report;
+    const text = requestedReportId === selectedReportId && report?.plan_id === selectedReportId
+      ? report.text : '';
+    if (reportText.textContent !== text) reportText.textContent = text;
+    reportText.hidden = !text;
+    const status = reports?.status || (reports?.loaded && !rows.length
+      ? 'No retained reports in this pane.' : '');
+    if (reportStatus.textContent !== status) reportStatus.textContent = status;
+  }
+
   function update(view, busy) {
     const previousStatus = activeView?.plans?.status;
     activeView = view;
@@ -287,8 +362,30 @@ export function installEvaPlans(document, act) {
     if (byId('eva-plans-status').textContent !== status) byId('eva-plans-status').textContent = status;
     renderReview();
     renderBinding();
+    renderReports();
     controls();
   }
+
+  reportRefresh.addEventListener('click', () => {
+    if (reportRefresh.disabled || !reportScope || reportScope !== currentReportScope()) return;
+    requestedReportId = null;
+    renderReports();
+    request({kind: 'list_reports'});
+  });
+  reportList.addEventListener('change', () => {
+    selectedReportId = reportList.value;
+    requestedReportId = null;
+    renderReports();
+    controls();
+  });
+  reportRead.addEventListener('click', () => {
+    const row = activeView?.plans?.retained_reports?.rows.find(report => report.plan_id === reportList.value);
+    if (reportRead.disabled || !row?.available || !reportScope ||
+        reportScope !== currentReportScope()) return;
+    requestedReportId = row.plan_id;
+    renderReports();
+    request({kind: 'read_report', plan_id: row.plan_id});
+  });
 
   root.addEventListener('toggle', () => {
     if (!root.open) {

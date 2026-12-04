@@ -29,7 +29,12 @@ function fixture(initial = view()) {
     addEventListener(name, handler) { this.handlers.set(name, handler); },
     fire(name) { return this.handlers.get(name)?.(); },
   });
+  const find = (node, id) => node.id === id ? node : node.children.map(child => find(child, id)).find(Boolean);
   const get = id => {
+    for (const root of elements.values()) {
+      const nested = find(root, id);
+      if (nested) return nested;
+    }
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   };
@@ -130,4 +135,81 @@ test('stale plan, scope, node state and owner controls cannot propose a repair',
   get('eva-plans-list').fire('change');
   old.fire('click');
   assert.deepEqual(actions, []);
+});
+
+const reportView = (overrides = {}) => {
+  const state = view();
+  state.plans.retained_reports = {loaded: true, rows: [
+    {plan_id: 'plan-archived', label: 'Accepted <script>work</script>', report_digest: 'a'.repeat(64), available: true},
+    {plan_id: 'plan-unavailable', label: null, report_digest: 'b'.repeat(64), available: false},
+  ], report: null, status: '', ...overrides};
+  return state;
+};
+
+test('retained reports load and read only through explicit scoped user actions', () => {
+  const initial = reportView();
+  const {panel, get, actions} = fixture(initial);
+  const list = get('eva-plan-reports-list');
+  assert.equal(get('eva-plan-reports').hidden, false);
+  assert.equal(list.children[1].textContent, 'Accepted <script>work</script>');
+  assert.equal(list.children[2].disabled, true);
+  assert.deepEqual(actions, []);
+  get('eva-plan-reports-refresh').fire('click');
+  assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4, action: {kind: 'list_reports'}}]);
+  list.value = 'plan-archived';
+  list.fire('change');
+  get('eva-plan-reports-read').fire('click');
+  assert.deepEqual(actions[1], {operation: 'plans', scope_revision: 4,
+    action: {kind: 'read_report', plan_id: 'plan-archived'}});
+  const text = '{"html":"<img src=x onerror=bad()>","result":"已验收"}';
+  panel.update(reportView({report: {plan_id: 'plan-archived', text}}), false);
+  assert.equal(get('eva-plan-report-text').textContent, text);
+  assert.equal(get('eva-plan-report-text').hidden, false);
+  assert.equal(get('eva-plan-report-text').children.length, 0);
+  list.value = 'plan-unavailable';
+  list.fire('change');
+  get('eva-plan-reports-read').fire('click');
+  assert.equal(actions.length, 2);
+  assert.equal(get('eva-plan-report-text').textContent, '');
+});
+
+test('report bytes clear on scope changes and unavailable capability without implicit reads', () => {
+  for (const change of [
+    state => { state.pane = 'pane-b'; },
+    state => { state.scope_revision++; },
+    state => { state.plans.project_id = 'project-b'; },
+    state => { state.plans.retained_reports = null; },
+  ]) {
+    const initial = reportView();
+    const {panel, get, actions} = fixture(initial);
+    get('eva-plan-reports-list').value = 'plan-archived';
+    get('eva-plan-reports-list').fire('change');
+    get('eva-plan-reports-read').fire('click');
+    initial.plans.retained_reports.report = {plan_id: 'plan-archived', text: 'private report'};
+    panel.update(initial, false);
+    assert.equal(get('eva-plan-report-text').textContent, 'private report');
+    change(initial);
+    get('eva-plan-reports-read').fire('click');
+    get('eva-plan-reports-refresh').fire('click');
+    assert.equal(actions.length, 1);
+    panel.update(initial, false);
+    assert.equal(get('eva-plan-report-text').textContent, '');
+    assert.equal(get('eva-plan-report-text').hidden, true);
+  }
+});
+
+test('busy and pending report controls preserve loaded data and refuse new reads', () => {
+  const initial = reportView();
+  const {panel, get, actions} = fixture(initial);
+  get('eva-plan-reports-list').value = 'plan-archived';
+  get('eva-plan-reports-list').fire('change');
+  for (const [pending, busy] of [[true, false], [false, true]]) {
+    panel.update({...initial, plans: {...initial.plans, pending}}, busy);
+    get('eva-plan-reports-read').fire('click');
+    get('eva-plan-reports-refresh').fire('click');
+  }
+  assert.deepEqual(actions, []);
+  panel.update(reportView({rows: [], loaded: true}), false);
+  assert.equal(get('eva-plan-reports-status').textContent, 'No retained reports in this pane.');
+  assert.equal(get('eva-plan-reports-read').disabled, true);
 });
