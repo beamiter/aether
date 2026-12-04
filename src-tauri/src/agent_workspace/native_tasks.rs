@@ -1614,7 +1614,7 @@ mod tests {
         let snapshot: NativeSnapshot = serde_json::from_value(serde_json::json!({
             "saved_draft": false,
             "id": id,
-            "namespace": "fixture",
+            "namespace": NAMESPACE,
             "incarnation": incarnation,
             "sequence": 1,
             "task": {
@@ -1678,6 +1678,15 @@ mod tests {
         assert!(task.draft_goal.is_none());
         #[cfg(target_os = "linux")]
         assert!(task.eva_report.is_some());
+        #[cfg(target_os = "linux")]
+        {
+            let mut foreign = consumed.clone();
+            foreign.namespace = "fixture".into();
+            let Reply::Task { task } = tasks.project(foreign).unwrap() else {
+                panic!("foreign namespace native task view");
+            };
+            assert!(task.eva_report.is_none());
+        }
 
         consumed.interrupted = true;
         consumed.task.status = TaskStatus::Failed;
