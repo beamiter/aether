@@ -23,9 +23,10 @@ export function validateWorkspace(value) {
 export function installWorkspace(document, fetcher = globalThis.fetch.bind(globalThis), options = {}) {
   let storage;
   try { storage = options.storage ?? globalThis.sessionStorage; } catch { /* Memory-only when browser storage is unavailable. */ }
-  let grant = null, terminal = null, terminalVersion = 0;
+  let grant = null, terminal = null, terminalVersion = 0, project = null, projectMode = false;
   try { const saved = storage?.getItem(TERMINAL_GRANT_KEY); if (isGrant(saved)) grant = saved; else storage?.removeItem(TERMINAL_GRANT_KEY); } catch {}
   const loadTerminal = options.loadTerminal ?? (() => import('./browser-terminal.js'));
+  const loadProject = options.loadProject ?? (() => import('./browser-project.js'));
   let nativeGrant = null, native = null, nativeVersion = 0;
   try { const saved = storage?.getItem(NATIVE_GRANT_KEY); if (isGrant(saved)) nativeGrant = saved; else storage?.removeItem(NATIVE_GRANT_KEY); } catch {}
   const loadNative = options.loadNative ?? (() => import('./browser-native.js'));
@@ -56,6 +57,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
   function forgetTerminal() {
     grant = null; terminalVersion++;
     try { storage?.removeItem(TERMINAL_GRANT_KEY); } catch {}
+    project?.reset(); project = null;
     terminal?.reset(); terminal = null;
   }
   function rememberTerminal(value) {
@@ -65,17 +67,29 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     try { storage?.setItem(TERMINAL_GRANT_KEY, value); } catch {}
   }
   async function enableTerminal() {
-    if (terminal?.isEnabled?.() === false) terminal = null;
+    if (terminal?.isEnabled?.() === false) { project?.reset(); project = null; terminal = null; }
     if (!grant || terminal) return;
     const token = ++terminalVersion, access = grant;
     try {
-      const module = await loadTerminal();
+      const [module, projectModule] = await Promise.all([loadTerminal(), projectMode ? loadProject() : null]);
       if (token !== terminalVersion || access !== grant || !authenticated) return;
-      terminal = module.installBrowserTerminal(document, {grant: access, request,
+      terminal = module.installBrowserTerminal(document, {grant: access, request, projectMode,
+        changed() { project?.controls(); },
         unauthorized() { if (token === terminalVersion) { showPairing(); message('Session expired. Pair this browser again.'); } },
         discard() { if (token === terminalVersion) forgetTerminal(); },
       });
-    } catch { if (token === terminalVersion) message('Catalog connected. Terminal controls could not load. Refresh this page to try again.', true); }
+      if (projectModule) {
+        project = projectModule.installBrowserProject(document, {grant: access, request, terminal,
+          unauthorized() { if (token === terminalVersion) { showPairing(); message('Session expired. Pair this browser again.'); } },
+          discard() { if (token === terminalVersion) forgetTerminal(); },
+        });
+      }
+    } catch {
+      if (token === terminalVersion) {
+        project?.reset(); project = null; terminal?.reset(); terminal = null;
+        message('Connected to the host. Terminal controls could not load. Refresh this page to try again.', true);
+      }
+    }
   }
   const get = id => document.getElementById(id);
   const pair = get('pair-panel'), catalog = get('catalog-panel'), form = get('pair-form');
@@ -113,9 +127,13 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     return fetcher(path, {credentials: 'same-origin', cache: 'no-store', ...options,
       headers: {Accept: 'application/json', ...options.headers}});
   }
-  function render(snapshot) {
+  function render(snapshot, scoped) {
+    if (projectMode !== scoped) {
+      project?.reset(); project = null; terminal?.reset(); terminal = null; terminalVersion++;
+      projectMode = scoped;
+    }
     clearCatalog();
-    for (const item of snapshot.rows) {
+    for (const item of scoped ? [] : snapshot.rows) {
       const tr = document.createElement('tr');
       const date = new Date(item.updated_at_ms);
       const updated = item.updated_at_ms === 0 || !Number.isFinite(date.getTime())
@@ -128,6 +146,10 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
       rows.append(tr);
     }
     const count = snapshot.rows.length;
+    get('catalog-title').textContent = scoped ? 'Project workspace' : 'Host catalog';
+    get('catalog-table').hidden = scoped;
+    get('catalog-hint').hidden = scoped;
+    summary.hidden = scoped;
     summary.textContent = count === 0 ? 'No workspace items are available.'
       : `${count} workspace ${count === 1 ? 'item' : 'items'}.`;
     if (snapshot.has_more) summary.textContent += ' More items are available on the host.';
@@ -147,9 +169,10 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
       return;
     }
     if (!response.ok) throw new Error('Could not load the workspace. Try again.');
-    render(validateWorkspace(await response.json()));
+    render(validateWorkspace(await response.json()), response.headers?.get('X-Aether-Workspace-Scope') === 'project');
   }
   function failed(error) {
+    project?.reset(); project = null; terminal?.reset(); terminal = null; terminalVersion++;
     clearCatalog();
     // Host response bodies and server error strings never become page content.
     message(error instanceof SyntaxError ? 'The host returned an unreadable response. Try again.'

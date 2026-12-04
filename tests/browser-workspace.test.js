@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {installBrowserProject, validateProject} from '../web/browser-workspace/browser-project.js';
 import {installWorkspace, validateWorkspace, TERMINAL_GRANT_KEY, NATIVE_GRANT_KEY} from '../web/browser-workspace/workspace.js';
 
 const row = {title: 'Build project', kind: 'Native', provider: 'Codex', state: 'Running', updated_at_ms: 1};
@@ -192,4 +193,66 @@ test('native grant pairing and reload enable only the separately authorized nati
   await reload.controller.ready; await turn(); assert.equal(native, 2); assert.equal(terminal, 0);
   await reload.controller.refresh(); assert.equal(storage.saved.size, 0);
   await f.get('logout').emit('click'); assert.equal(storage.saved.size, 0);
+});
+
+
+const projectSnapshot = () => ({project: 'Project', review: 'r'.repeat(43), truncated: false, entries: [
+  {selector: 'a'.repeat(43), title: '<script>literal</script>', kind: 'terminal', state: 'running', directory: 'one'},
+  {selector: 'b'.repeat(43), title: 'Second terminal', kind: 'terminal', state: 'running', directory: 'two'},
+  {selector: null, title: 'Saved task', kind: 'task', state: 'saved', directory: 'task'},
+]});
+
+test('reviewed project rows choose exact opaque selectors and invalidate late observations after hiding', async () => {
+  const nodes = new Map();
+  const document = new Element(); document.defaultView = new Element(); document.hidden = false;
+  document.getElementById = id => {if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id);};
+  document.createElement = () => new Element();
+  const calls = []; let attached = false, resolve;
+  const terminal = {isAttached: () => attached, async continueProject(selection, label) { calls.push({selection, label}); attached = true; }};
+  let defer = false;
+  const controller = installBrowserProject(document, {grant, terminal, unauthorized() {}, discard() {},
+    request: async (path, options) => {
+      assert.equal(path, '/api/terminal/project'); assert.equal(options.body, '{}');
+      assert.equal(options.headers['X-Aether-Terminal-Grant'], grant);
+      if (defer) return new Promise(done => { resolve = done; });
+      return response(200, projectSnapshot());
+    }});
+  const get = id => document.getElementById('browser-project-' + id);
+  assert.equal(get('entries').children.length, 0);
+  await controller.refresh();
+  assert.equal(get('entries').children.length, 3);
+  const first = get('entries').children[0];
+  assert.equal(first.children[0].textContent, '<script>literal</script>');
+  const firstButton = first.children.at(-1), secondButton = get('entries').children[1].children.at(-1);
+  await firstButton.emit('click');
+  assert.deepEqual(calls[0].selection, {review: 'r'.repeat(43), selector: 'a'.repeat(43)});
+  assert.equal(secondButton.disabled, true);
+  await secondButton.emit('click'); assert.equal(calls.length, 1);
+  attached = false; controller.controls();
+  await secondButton.emit('click');
+  assert.deepEqual(calls[1].selection, {review: 'r'.repeat(43), selector: 'b'.repeat(43)});
+  attached = false; defer = true;
+  const pending = controller.refresh(); await turn();
+  document.hidden = true; await document.emit('visibilitychange');
+  resolve(response(200, projectSnapshot())); await pending;
+  assert.equal(get('entries').children.length, 0);
+  assert.throws(() => validateProject({...projectSnapshot(), entries: [projectSnapshot().entries[0], projectSnapshot().entries[0]]}), /invalid project/);
+});
+
+test('project scope enables the project picker and fences it when the session expires', async () => {
+  const scoped = response(200, snapshot([]));
+  scoped.headers = {get: name => name === 'X-Aether-Workspace-Scope' ? 'project' : null};
+  let reset = 0, installed = 0;
+  const f = fixture([scoped, response(401)], {storage: terminalStorage(grant),
+    loadTerminal: async () => ({installBrowserTerminal(_document, options) {
+      assert.equal(options.projectMode, true); return {reset() {reset++;}};
+    }}),
+    loadProject: async () => ({installBrowserProject(_document, options) {
+      assert.equal(options.grant, grant); installed++; return {reset() {reset++;}};
+    }}),
+  });
+  await f.controller.ready; await turn();
+  assert.equal(installed, 1); assert.equal(f.get('catalog-table').hidden, true);
+  await f.controller.refresh();
+  assert.equal(reset, 2); assert.equal(f.get('pair-panel').hidden, false);
 });

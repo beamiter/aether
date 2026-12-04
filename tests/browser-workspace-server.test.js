@@ -149,6 +149,117 @@ function terminalFixture() {
   }};
 }
 
+const projectPath = '/api/terminal/project';
+const projectRoot = '/srv/private/project';
+const projectTerminal = (name, epoch) => ({
+  conversation: 'jterm:cli:v1:private-profile-' + name,
+  kind: 'Cli', title: name, state: 'running', epoch,
+  cwd: projectRoot + '/' + name, worktree: null,
+});
+const projectSnapshot = () => ({
+  host_id: 'private-machine-id', root: projectRoot, revision: 'a'.repeat(64), truncated: false,
+  entries: [
+    projectTerminal('first', '11111111-1111-4111-8111-111111111111'),
+    projectTerminal('second', '22222222-2222-4222-8222-222222222222'),
+    {conversation: 'jterm:task:v1:saved-private-task', kind: 'Task', title: '<Saved task>',
+      state: 'saved', epoch: null, cwd: null, worktree: '/private/managed-worktree'},
+  ],
+});
+
+test('project mode scopes the paired grant to the reviewed rows without exposing the global catalog', async t => {
+  let reads = 0;
+  const terminal = terminalFixture();
+  const app = await startBrowserWorkspace({
+    readWorkspace() { assert.fail('project gateway cannot read the global catalog'); },
+    project: {root: projectRoot, read(signal) {
+      assert.equal(signal.aborted, false);
+      reads++;
+      return projectSnapshot();
+    }, open: terminal.open},
+  });
+  t.after(() => app.close());
+  const unauthenticated = await request(app, projectPath, {method: 'POST', json: {}});
+  assert.equal(unauthenticated.status, 401);
+  const auth = await pairTerminal(app);
+  const post = (path, json, options = {}) => request(app, path, {...auth, method: 'POST', json, ...options});
+  const workspace = await request(app, '/api/workspace', {cookie: auth.cookie});
+  assert.equal(workspace.status, 200);
+  assert.equal(workspace.headers['x-aether-workspace-scope'], 'project');
+  assert.deepEqual(JSON.parse(workspace.body), {schema: SCHEMA, rows: [], has_more: false});
+  assert.equal((await post(projectPath, {}, {headers: {}})).status, 403);
+  assert.equal((await post(projectPath, {}, {origin: 'http://127.0.0.1:9'})).status, 403);
+  assert.equal((await post(projectPath, {root: '/srv/private'})).status, 400);
+  assert.equal(reads, 0);
+  const reviewed = await post(projectPath, {});
+  assert.equal(reviewed.status, 200);
+  assert.equal(reads, 1);
+  for (const privateText of [projectRoot, 'private-machine-id', 'private-profile',
+    'managed-worktree', projectSnapshot().revision, projectSnapshot().entries[0].epoch]) {
+    assert.ok(!reviewed.body.includes(privateText));
+  }
+  const {project, review, truncated, entries} = JSON.parse(reviewed.body);
+  const [first, second, saved] = entries;
+  assert.equal(project, 'project');
+  assert.equal(truncated, false);
+  assert.notEqual(first.selector, second.selector);
+  assert.equal(second.directory, 'second');
+  assert.deepEqual(saved, {title: '<Saved task>', state: 'saved', kind: 'task', directory: null, selector: null});
+  assert.equal((await post(attachPath, {...terminalSize, review, selector: null})).status, 400);
+  assert.equal((await post(attachPath, {...terminalSize, review, selector: second.selector, epoch: 'other'})).status, 400);
+  assert.equal((await post(attachPath, {...terminalSize, review, selector: '0'.repeat(43)})).status, 409);
+  assert.deepEqual(terminal.calls.opens, []);
+  const attached = await post(attachPath, {...terminalSize, review, selector: second.selector});
+  assert.equal(attached.status, 200);
+  assert.deepEqual(terminal.calls.opens, [{...terminalSize, target: {
+    root: projectRoot, revision: 'a'.repeat(64),
+    conversation: projectSnapshot().entries[1].conversation, epoch: projectSnapshot().entries[1].epoch,
+  }}]);
+
+  const updated = JSON.parse((await post(projectPath, {})).body);
+  assert.notEqual(updated.review, review);
+  assert.equal(terminal.calls.closes, 1);
+  assert.equal((await post(operationPath, {view: JSON.parse(attached.body).view, sequence: 1, operation: 'poll'})).status, 409);
+  assert.equal((await post(attachPath, {...terminalSize, review, selector: second.selector})).status, 409);
+  assert.equal((await post(attachPath, {...terminalSize, review: updated.review, selector: second.selector})).status, 409);
+  assert.equal((await post(attachPath,
+    {...terminalSize, review: updated.review, selector: updated.entries[0].selector})).status, 200);
+  assert.equal(terminal.calls.opens[1].target.conversation, projectSnapshot().entries[0].conversation);
+  assert.equal((await request(app, '/browser-project.js')).status, 200);
+  const browse = await fixture(t);
+  assert.equal((await request(browse, '/browser-project.js')).status, 404);
+  assert.equal((await request(browse, projectPath, {method: 'POST', json: {}})).status, 404);
+});
+
+test('a wrong project receipt or logout during a read cannot create reusable project selectors', async t => {
+  let reply;
+  let started;
+  const startedRead = new Promise(resolve => { started = resolve; });
+  let reads = 0;
+  const app = await startBrowserWorkspace({project: {
+    root: projectRoot, open() { assert.fail('invalid review must not open a terminal'); },
+    read() {
+      if (++reads === 1) {
+        const snapshot = projectSnapshot();
+        snapshot.entries[0].cwd = projectRoot + '-sibling';
+        return snapshot;
+      }
+      started();
+      return new Promise(resolve => { reply = resolve; });
+    },
+  }});
+  t.after(() => app.close());
+  const auth = await pairTerminal(app);
+  const post = (path, json) => request(app, path, {...auth, method: 'POST', json});
+  assert.equal((await post(projectPath, {})).status, 503);
+  const pending = post(projectPath, {});
+  await startedRead;
+  assert.equal((await post(projectPath, {})).status, 409);
+  assert.equal((await post('/api/logout', {})).status, 204);
+  reply(projectSnapshot());
+  assert.equal((await pending).status, 401);
+  assert.equal((await post(attachPath, {...terminalSize, review: '0'.repeat(43), selector: '1'.repeat(43)})).status, 401);
+});
+
 test('terminal routes require an opted-in gateway, session, exact origin, and independent grant', async t => {
   const disabled = await fixture(t);
   const readOnly = await request(disabled, '/api/pair', {method: 'POST', json: {code: disabled.pairingCode}});

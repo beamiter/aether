@@ -552,6 +552,20 @@ ssh -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
 Open `http://127.0.0.1:48721/` on the second computer and enter the code from
 the workstation's gateway terminal.
 
+To share one project's working set, use a current `jterm-sessiond` build with
+the project browser modes and set the project's absolute root on the host.
+
+```sh
+node scripts/serve-browser-workspace.mjs \
+  --sessiond "$SESSIOND" --state-dir "$WORKSPACE_STATE_DIR" --port 48721 \
+  --project-root "$PROJECT_ROOT"
+```
+
+Pair the browser and choose **Review project**. The page shows activity from
+that project. Detach the original writer and use **Continue terminal** on an
+existing running terminal to resume its screen and input. Use **Detach** before
+choosing another terminal. Review the project again if its working set changes.
+
 To continue a specific running CLI terminal in the browser, list the current
 runtime epochs on the workstation.
 

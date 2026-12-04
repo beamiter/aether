@@ -1,4 +1,4 @@
-import {browserLease, exactKeys, openBrowserPipe, RelayRequestError, uint} from './browser-workspace-relay.mjs';
+import {browserLease, exactKeys, openBrowserPipe, RelayRequestError, relayToken, uint} from './browser-workspace-relay.mjs';
 
 const SCHEMA = 'jterm-workspace-terminal/v1';
 const MAX_REPLY_BYTES = 12 * 1024 * 1024 + 1024;
@@ -36,12 +36,15 @@ function unavailable() {
   return new RelayRequestError(409, 'The selected terminal is unavailable or the input lease has changed.');
 }
 
-export function browserTerminal(open) {
+export function browserTerminal(open, project = false) {
   return browserLease(open, {
     field: 'frame',
-    invalidAttach: 'Invalid terminal dimensions.',
+    invalidAttach: project ? 'Select a terminal from the reviewed project.' : 'Invalid terminal dimensions.',
     invalidOperation: 'Invalid terminal operation.',
-    acceptsAttach: value => exactKeys(value, ['rows', 'cols']) && dimensions(value),
+    acceptsAttach: value => project
+      ? exactKeys(value, ['rows', 'cols', 'review', 'selector']) && dimensions(value) &&
+        relayToken(value.review) && relayToken(value.selector)
+      : exactKeys(value, ['rows', 'cols']) && dimensions(value),
     acceptsOperation,
     unavailable,
   });
@@ -65,12 +68,14 @@ function checkedReply(result, operation, session, generation) {
   return result;
 }
 
-export function openBrowserTerminal({binary, stateDir, epoch, env}, {rows, cols}) {
-  const args = ['--jterm-browser-terminal', stateDir, epoch, String(rows), String(cols)];
-  const session = epoch.replaceAll('-', '');
+export function openBrowserTerminal({binary, stateDir, epoch, env}, {rows, cols, target}) {
+  const args = target
+    ? ['--jterm-browser-project-terminal', stateDir, String(rows), String(cols)]
+    : ['--jterm-browser-terminal', stateDir, epoch, String(rows), String(cols)];
+  const session = (target?.epoch ?? epoch).replaceAll('-', '');
   let generation;
   return openBrowserPipe({binary, args, env}, {
-    schema: SCHEMA, field: 'frame', maxReplyBytes: MAX_REPLY_BYTES, unavailable,
+    schema: SCHEMA, field: 'frame', maxReplyBytes: MAX_REPLY_BYTES, unavailable, initialRequest: target,
     initial(frame) {
       if (!validFrame(frame, session)) throw unavailable();
       generation = frame.epoch;

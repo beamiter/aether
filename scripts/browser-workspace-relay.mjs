@@ -3,6 +3,7 @@ import {randomBytes} from 'node:crypto';
 
 const IDLE_MS = 8_000;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+export const relayToken = value => typeof value === 'string' && TOKEN.test(value);
 
 export class RelayRequestError extends Error {
   constructor(status, message) {
@@ -60,7 +61,7 @@ export function browserLease(open, {field, invalidAttach, invalidOperation, acce
       }
     },
     async operate(input, signal) {
-      if (typeof input?.view !== 'string' || !TOKEN.test(input.view) || !uint(input.sequence)) {
+      if (!relayToken(input?.view) || !uint(input.sequence)) {
         throw new RelayRequestError(400, invalidOperation);
       }
       const {view: id, sequence, ...operation} = input;
@@ -89,7 +90,7 @@ export function browserLease(open, {field, invalidAttach, invalidOperation, acce
   };
 }
 
-export function openBrowserPipe({binary, args, env}, {schema, field, maxReplyBytes, initial, result, unavailable}) {
+export function openBrowserPipe({binary, args, env}, {schema, field, maxReplyBytes, initialRequest, initial, result, unavailable}) {
   const child = spawn(binary, args, {env, stdio: ['pipe', 'pipe', 'ignore']});
   let closed = false;
   let waiting = null;
@@ -148,7 +149,7 @@ export function openBrowserPipe({binary, args, env}, {schema, field, maxReplyByt
     }
   });
 
-  const ready = exchange(undefined, 8000).then(message => {
+  const ready = exchange(initialRequest, 8000).then(message => {
     if (!exactKeys(message, ['schema', 'kind', field]) || message.schema !== schema || message.kind !== 'attached') throw unavailable();
     return initial(message[field]);
   });

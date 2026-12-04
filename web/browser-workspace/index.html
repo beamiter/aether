@@ -33,18 +33,28 @@
           <button id="logout" class="secondary" type="button">Sign out</button>
         </div>
       </div>
-      <p class="hint">Catalog view. Terminal control is available only when authorized by the host.</p>
+      <p id="catalog-hint" class="hint">Catalog view. Terminal control is available only when authorized by the host.</p>
       <p id="catalog-summary"></p>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Workspace catalog">
+      <div id="catalog-table" class="table-scroll" tabindex="0" role="region" aria-label="Workspace catalog">
         <table>
           <caption class="visually-hidden">Workspace items on the connected host</caption>
           <thead><tr><th scope="col">Title</th><th scope="col">Kind</th><th scope="col">Provider</th><th scope="col">State</th><th scope="col">Updated</th></tr></thead>
           <tbody id="catalog-rows"></tbody>
         </table>
       </div>
+      <section id="browser-project-panel" hidden aria-labelledby="browser-project-title">
+        <div class="toolbar">
+          <h2 id="browser-project-title">Project working set</h2>
+          <button id="browser-project-review" type="button">Review project</button>
+        </div>
+        <p id="browser-project-name"></p>
+        <p id="browser-project-status" role="status" aria-live="polite"></p>
+        <ul id="browser-project-entries"></ul>
+      </section>
       <section id="browser-terminal-panel" hidden aria-labelledby="browser-terminal-title">
         <h2 id="browser-terminal-title">Authorized terminal</h2>
-        <p class="hint">Continue the one running terminal selected by the host. Detach before using another device. Leaving this tab releases control.</p>
+        <p id="browser-terminal-help" class="hint">Continue the one running terminal selected by the host. Detach before using another device. Leaving this tab releases control.</p>
+        <p id="browser-terminal-selection" hidden></p>
         <div class="actions terminal-actions">
           <label>Rows <input id="browser-terminal-rows" type="number" min="1" max="120" value="24"></label>
           <label>Columns <input id="browser-terminal-cols" type="number" min="1" max="256" value="80"></label>

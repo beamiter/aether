@@ -15,7 +15,7 @@ class Element {
   focus() { this.focused = true; }
   getContext() { return {clearRect: () => this.clears++}; }
 }
-function fixture(override) {
+function fixture(override, options = {}) {
   const elements = new Map();
   const document = new Element(); document.hidden = false; document.defaultView = new Element();
   document.getElementById = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
@@ -31,7 +31,7 @@ function fixture(override) {
       : {kind: 'receipt'});
   };
   const controller = installBrowserTerminal(document, {grant: 'g'.repeat(43), request,
-    unauthorized: () => unauthorized++, discard: () => discarded++}, {
+    unauthorized: () => unauthorized++, discard: () => discarded++, ...options}, {
     acceptFull, acceptUpdate, clearPaint() {}, paint(_canvas, frame) { painted.push(frame); },
   });
   return {controller, document, get, calls, painted, get unauthorized() { return unauthorized; }, get discarded() { return discarded; }};
@@ -164,5 +164,71 @@ test('a fresh ACK-backed lease accepts mobile insertText without keydown, includ
   await f.get('attach').emit('click');
   await f.get('input').emit('input', {data: 'phone again', inputType: 'insertText'}); await turn();
   assert.deepEqual(f.calls.filter(c => c.body.operation === 'text').map(c => c.body.text), ['phone first', 'phone again']);
+  f.controller.reset(); await turn();
+});
+
+
+test('project continuation sends only the reviewed selection and waits for detach before changing terminals', async () => {
+  const f = fixture(undefined, {projectMode: true});
+  const first = {review: 'r'.repeat(43), selector: 'a'.repeat(43)};
+  const second = {review: 'r'.repeat(43), selector: 'b'.repeat(43)};
+  assert.equal(f.get('attach').hidden, true);
+  await f.get('attach').emit('click');
+  assert.equal(f.calls.length, 0);
+  assert.equal(await f.controller.continueProject(first, 'First terminal'), true);
+  assert.deepEqual(f.calls[0].body, {rows: 24, cols: 80, ...first});
+  assert.equal(f.get('selection').textContent, 'First terminal');
+  const count = f.calls.length;
+  assert.equal(await f.controller.continueProject(second, 'Second terminal'), false);
+  assert.equal(f.calls.length, count);
+  await f.controller.detach();
+  assert.equal(await f.controller.continueProject(second, 'Second terminal'), true);
+  assert.deepEqual(f.calls.findLast(call => call.url.endsWith('/attach')).body, {rows: 24, cols: 80, ...second});
+  f.controller.reset(); await turn();
+});
+
+test('an in-flight attachment cannot become writable after the tab is hidden and reopened', async () => {
+  let finish;
+  const f = fixture(url => url.endsWith('/attach') ? new Promise(resolve => { finish = resolve; }) : null,
+    {projectMode: true});
+  const pending = f.controller.continueProject({review: 'r'.repeat(43), selector: 'x'.repeat(43)}, 'First terminal');
+  await turn();
+  f.document.hidden = true;
+  await f.document.emit('visibilitychange');
+  f.document.hidden = false;
+  await f.document.emit('visibilitychange');
+  finish(result(200, {view: 'late-view', frame: full()}));
+  assert.equal(await pending, false);
+  await turn();
+  assert.equal(f.get('input').disabled, true);
+  assert.equal(f.get('selection').hidden, true);
+  assert.equal(f.painted.length, 0);
+  assert.deepEqual(f.calls.slice(1).map(call => call.body), [
+    {view: 'late-view', sequence: 1, operation: 'detach'},
+  ]);
+  f.controller.reset();
+});
+
+test('phone typing resumes after resize and refocus while a retired composition stays blocked', async () => {
+  const f = fixture(undefined, {projectMode: true});
+  const input = f.get('input');
+  await f.controller.continueProject({review: 'r'.repeat(43), selector: 'x'.repeat(43)}, 'First terminal');
+  await input.emit('blur');
+  f.get('cols').value = '22';
+  await f.get('resize').emit('click');
+  await input.emit('focus');
+  await input.emit('input', {data: 'phone-after-resize', inputType: 'insertText'});
+  await turn();
+  assert.deepEqual(f.calls.filter(c => c.body.operation === 'text').map(c => c.body.text), ['phone-after-resize']);
+
+  await input.emit('compositionstart');
+  await input.emit('blur');
+  await input.emit('focus');
+  await input.emit('compositionend', {data: 'retired'});
+  await input.emit('input', {data: 'retired', inputType: 'insertText'});
+  await input.emit('compositionstart');
+  await input.emit('compositionend', {data: 'fresh'});
+  await turn();
+  assert.deepEqual(f.calls.filter(c => c.body.operation === 'text').map(c => c.body.text), ['phone-after-resize', 'fresh']);
   f.controller.reset(); await turn();
 });

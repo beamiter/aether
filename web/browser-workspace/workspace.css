@@ -60,3 +60,10 @@ textarea { display: block; width: 100%; margin: 10px 0; padding: 10px; border: 1
 #browser-native-approvals article { border: 1px solid #647792; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
 .native-consent { display: flex; align-items: start; gap: 10px; margin-bottom: 16px; font-weight: normal; }
 .native-consent input { width: 20px; min-height: 20px; flex: 0 0 20px; }
+
+#browser-project-panel { margin-top: 24px; }
+#browser-project-entries { list-style: none; margin: 16px 0 0; padding: 0; }
+#browser-project-entries li { padding: 16px 0; border-top: 1px solid #647792; overflow-wrap: anywhere; }
+#browser-project-entries h3 { margin: 0 0 8px; font-size: 1rem; }
+#browser-project-entries p { margin: 8px 0; }
+#browser-terminal-selection, #browser-project-name { overflow-wrap: anywhere; }

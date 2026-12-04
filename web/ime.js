@@ -8,12 +8,14 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    if(completed&&completed.epoch===getEpoch()&&canCommit())commit(completed.text,completed.epoch);
  };
  const reset=()=>{retiredComposition=retiredComposition||active||pending!==null||duplicate!==null;active=false;owner=null;duplicate=null;discard=true;pending=null;clear();preedit('');};
- // Opt-in for a newly acknowledged browser lease. A blur cannot re-arm the
- // same owner, nor can a lease change admit a retired composition's late edit.
- const beginLease=epoch=>{
-   if(epoch===null||epoch===armedOwner||epoch!==getEpoch()||active||pending!==null||retiredComposition)return false;
+ // A browser may restore focus to the same acknowledged lease after using a
+ // control outside the typing channel. Preserve any retired composition guard.
+ const armLease=epoch=>{
+   if(epoch===null||epoch!==getEpoch()||active||pending!==null||retiredComposition)return false;
    armedOwner=epoch;duplicate=null;discard=false;clear();return true;
  };
+ const beginLease=epoch=>epoch!==armedOwner&&armLease(epoch);
+ const resumeLeaseFocus=epoch=>epoch===armedOwner&&armLease(epoch);
  element.addEventListener('compositionstart',()=>{
    flush();onCompose();active=true;owner=getEpoch();duplicate=null;discard=false;retiredComposition=false;preedit('');
  });
@@ -58,6 +60,6 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    const epoch=getEpoch();if(epoch!==null&&text)typed(text,epoch);
  });
  element.addEventListener('blur',reset);
- return {reset,beginLease,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
+ return {reset,beginLease,resumeLeaseFocus,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
 }
 

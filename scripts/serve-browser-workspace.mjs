@@ -3,13 +3,14 @@
 import {execFile} from 'node:child_process';
 import {randomBytes, timingSafeEqual} from 'node:crypto';
 import {constants} from 'node:fs';
-import {access, readFile, stat} from 'node:fs/promises';
+import {access, readFile, realpath, stat} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseArgs, promisify} from 'node:util';
 import {browserTerminal, openBrowserTerminal} from './browser-workspace-terminal.mjs';
 import {browserNative, openBrowserNative} from './browser-workspace-native.mjs';
+import {browserProject} from './browser-workspace-project.mjs';
 import {exactKeys, RelayRequestError} from './browser-workspace-relay.mjs';
 
 const COOKIE = 'aether_workspace';
@@ -102,21 +103,27 @@ async function jsonInput(request, limit, subject) {
   return {status: 400, message: `Invalid ${subject.toLowerCase()} request.`};
 }
 
-export async function startBrowserWorkspace({readWorkspace, openTerminal, openNative, port = 0, now = () => performance.now()}) {
-  if (typeof readWorkspace !== 'function') throw new TypeError('A Workspace reader is required.');
+export async function startBrowserWorkspace({readWorkspace, openTerminal, openNative, project, port = 0, now = () => performance.now()}) {
+  if (!project && typeof readWorkspace !== 'function') throw new TypeError('A Workspace reader is required.');
   if (openTerminal !== undefined && typeof openTerminal !== 'function') throw new TypeError('Invalid terminal opener.');
   if (openNative !== undefined && typeof openNative !== 'function') throw new TypeError('Invalid native task opener.');
-  if (openTerminal && openNative) throw new TypeError('Select one browser control mode.');
+  if (project && (typeof project.root !== 'string' || !isAbsolute(project.root) || project.root === '/' ||
+      typeof project.read !== 'function' || typeof project.open !== 'function')) {
+    throw new TypeError('Invalid browser project configuration.');
+  }
+  if ([project, openTerminal, openNative].filter(Boolean).length > 1) throw new TypeError('Select one browser control mode.');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid loopback port.');
 
-  const access = openTerminal ? {
-    service: browserTerminal(openTerminal), prefix: '/api/terminal', grant: 'X-Aether-Terminal-Grant',
+  const access = project || openTerminal ? {
+    service: project ? browserProject(project) : browserTerminal(openTerminal),
+    prefix: '/api/terminal', grant: 'X-Aether-Terminal-Grant',
     assets: TERMINAL_ASSETS, cap: TERMINAL_BODY_LIMIT, subject: 'Terminal',
   } : openNative ? {
     service: browserNative(openNative), prefix: '/api/native', grant: 'X-Aether-Native-Grant',
     assets: NATIVE_ASSETS, cap: NATIVE_BODY_LIMIT, subject: 'Native task',
   } : null;
   const files = access ? [...ASSETS, ...access.assets] : ASSETS;
+  if (project) files.push(['/browser-project.js', 'browser-workspace/browser-project.js', JS]);
   const assets = new Map(await Promise.all(files.map(async ([route, name, type]) => [route, {
     type, content: await readFile(new URL(`../web/${name}`, import.meta.url)),
   }])));
@@ -178,6 +185,10 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
     const asset = assets.get(route);
     if (method === 'GET' && asset) return reply(response, 200, {'Content-Type': asset.type}, asset.content);
 
+    if (project && route === '/api/terminal/project') {
+      if (method !== 'POST') return error(response, 405, 'Unsupported request method.', true);
+      return controlRequest(request, response, 'review');
+    }
     if (access && [`${access.prefix}/attach`, `${access.prefix}/operation`].includes(route)) {
       if (method !== 'POST') return error(response, 405, 'Unsupported request method.', true);
       return controlRequest(request, response, route.endsWith('/attach') ? 'attach' : 'operate');
@@ -208,6 +219,10 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
 
     if (method === 'GET' && route === '/api/workspace') {
       if (!authenticated(request)) return error(response, 401, 'Pair this browser to view Workspace.');
+      if (project) {
+        return reply(response, 200, {'Content-Type': 'application/json; charset=utf-8', 'X-Aether-Workspace-Scope': 'project'},
+          JSON.stringify({schema: SCHEMA, rows: [], has_more: false}));
+      }
       if (reading) return error(response, 503, 'A Workspace refresh is already running.');
       reading = true;
       try {
@@ -259,16 +274,18 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
 async function main() {
   const {values} = parseArgs({options: {
     sessiond: {type: 'string'}, 'state-dir': {type: 'string'}, port: {type: 'string', default: '0'},
-    'terminal-epoch': {type: 'string'}, 'native-epoch': {type: 'string'},
+    'terminal-epoch': {type: 'string'}, 'native-epoch': {type: 'string'}, 'project-root': {type: 'string'},
   }});
   const sessiond = values.sessiond;
   const stateDir = values['state-dir'];
   const terminalEpoch = values['terminal-epoch']?.toLowerCase();
   const nativeEpoch = values['native-epoch']?.toLowerCase();
+  const projectRoot = values['project-root'];
   if (!sessiond || !stateDir || !isAbsolute(sessiond) || !isAbsolute(stateDir) ||
       !/^[0-9]{1,5}$/.test(values.port) || [terminalEpoch, nativeEpoch].some(epoch => epoch !== undefined && !EPOCH.test(epoch)) ||
-      (terminalEpoch !== undefined && nativeEpoch !== undefined)) {
-    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID]');
+      (projectRoot !== undefined && (!isAbsolute(projectRoot) || Buffer.byteLength(projectRoot) > 4096)) ||
+      [terminalEpoch, nativeEpoch, projectRoot].filter(value => value !== undefined).length > 1) {
+    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID | --project-root ABSOLUTE_ROOT]');
   }
   await access(sessiond, constants.X_OK);
   if (!(await stat(sessiond)).isFile() || !(await stat(stateDir)).isDirectory()) {
@@ -278,10 +295,24 @@ async function main() {
   // Workspace may place its socket under TMPDIR when the state path is long.
   if (process.env.TMPDIR !== undefined) env.TMPDIR = process.env.TMPDIR;
   const run = promisify(execFile);
+  const root = projectRoot === undefined ? undefined : await realpath(projectRoot);
+  if (root !== undefined && (root === '/' || !(await stat(root)).isDirectory())) {
+    throw new Error('Choose a shared project directory below the filesystem root.');
+  }
   const app = await startBrowserWorkspace({
     port: Number(values.port),
     openTerminal: terminalEpoch === undefined ? undefined : size => openBrowserTerminal({binary: sessiond, stateDir, epoch: terminalEpoch, env}, size),
     openNative: nativeEpoch === undefined ? undefined : () => openBrowserNative({binary: sessiond, stateDir, epoch: nativeEpoch, env}),
+    project: root === undefined ? undefined : {
+      root,
+      async read(signal) {
+        const {stdout} = await run(sessiond, ['--jterm-browser-project', stateDir, root], {
+          encoding: 'utf8', timeout: 8000, maxBuffer: 2 * 1024 * 1024, env, signal,
+        });
+        return JSON.parse(stdout);
+      },
+      open: selection => openBrowserTerminal({binary: sessiond, stateDir, env}, selection),
+    },
     async readWorkspace() {
       const {stdout} = await run(sessiond, ['--jterm-browser-catalog', stateDir], {
         encoding: 'utf8', timeout: 8000, maxBuffer: 128 * 1024, env,

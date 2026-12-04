@@ -11,11 +11,12 @@ export function terminalOwner(frame) {
 }
 export function validTerminalText(text) { return typeof text === 'string' && text.length > 0 && bytes.encode(text).length <= 4096; }
 
-export function installBrowserTerminal(document, {grant, request, unauthorized, discard}, renderer = {acceptFull, acceptUpdate, clearPaint, paint}) {
+export function installBrowserTerminal(document, {grant, request, unauthorized, discard, projectMode = false, changed = () => {}}, renderer = {acceptFull, acceptUpdate, clearPaint, paint}) {
   const get = id => document.getElementById(`browser-terminal-${id}`);
   const panel = get('panel'), attach = get('attach'), detach = get('detach'), canvas = get('canvas');
   const input = get('input'), status = get('status'), rows = get('rows'), cols = get('cols');
   const review = get('paste-review'), preview = get('paste-preview'), confirm = get('paste-confirm'), cancel = get('paste-cancel');
+  let selection = null;
   let active = null, opening = false, closing = false, enabled = true, version = 0, timer = null, paste = null;
   const listeners = [];
   function listen(target, type, callback) {
@@ -26,12 +27,13 @@ export function installBrowserTerminal(document, {grant, request, unauthorized, 
   function say(text) { status.textContent = text; }
   function controls(force = false) {
     if (!enabled && !force) return;
-    attach.disabled = !enabled || opening || closing || !!active;
+    attach.disabled = !enabled || opening || closing || !!active || projectMode && !selection;
     detach.disabled = !active;
     rows.disabled = cols.disabled = !enabled || opening || closing;
     get('resize').disabled = !active?.writable;
     input.disabled = !active?.writable;
     confirm.disabled = !active?.writable;
+    changed();
   }
   function clear() {
     clearTimeout(timer); timer = null;
@@ -41,6 +43,10 @@ export function installBrowserTerminal(document, {grant, request, unauthorized, 
     const context = canvas.getContext('2d');
     context?.clearRect(0, 0, canvas.width, canvas.height);
     canvas.hidden = true;
+    if (projectMode) {
+      selection = null;
+      get('selection').textContent = ''; get('selection').hidden = true;
+    }
   }
   async function post(path, body) {
     const response = await request(path, {method: 'POST', headers: {
@@ -123,7 +129,7 @@ export function installBrowserTerminal(document, {grant, request, unauthorized, 
     } catch { retire(view, 'Terminal connection ended. Attach again to recover its current screen.'); }
   }
   async function open() {
-    if (!enabled || opening || closing || active || document.hidden) return;
+    if (!enabled || opening || closing || active || document.hidden || projectMode && !selection) return;
     const dimensions = {rows: Number(rows.value), cols: Number(cols.value)};
     if (!Number.isInteger(dimensions.rows) || dimensions.rows < 1 || dimensions.rows > 120 ||
         !Number.isInteger(dimensions.cols) || dimensions.cols < 1 || dimensions.cols > 256) {
@@ -132,10 +138,10 @@ export function installBrowserTerminal(document, {grant, request, unauthorized, 
     opening = true; const attempt = ++version; controls(); say('Requesting the host terminal lease…');
     let view = null;
     try {
-      const result = await post('/api/terminal/attach', dimensions);
+      const result = await post('/api/terminal/attach', {...dimensions, ...(selection ?? {})});
       if (typeof result?.view !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.view)) throw Error('Invalid terminal lease.');
       view = {id: result.view, owner: null, frame: null, writable: false, chain: Promise.resolve(), pending: 0, sequence: 0};
-      if (attempt !== version || !enabled || document.hidden) { releaseView(view); return; }
+      if (attempt !== version || !enabled || document.hidden) { releaseView(view); clear(); return; }
       view.owner = terminalOwner(result.frame);
       view.frame = renderer.acceptFull(null, result.frame, view.owner);
       renderer.paint(canvas, view.frame); canvas.hidden = false; active = view;
@@ -144,7 +150,7 @@ export function installBrowserTerminal(document, {grant, request, unauthorized, 
       await poll(view);
       if (active === view && view.writable) { ime.beginLease(view); input.focus(); }
     } catch (error) {
-      if (!enabled) return;
+      if (!enabled || attempt !== version) return;
       if (active && active === view) retire(view, 'Terminal attachment could not be confirmed.');
       else if (view) releaseView(view);
       clear(); say(error?.message?.startsWith('Terminal unavailable') ? error.message : 'Could not attach the configured terminal. Release control on the host and try again.');
@@ -174,6 +180,7 @@ export function installBrowserTerminal(document, {grant, request, unauthorized, 
   });
   listen(get('discard'), 'click', () => { reset(); discard(); });
   listen(canvas, 'click', () => { if (active?.writable) input.focus(); });
+  listen(input, 'focus', () => { if (active?.writable) ime.resumeLeaseFocus(active); });
   listen(input, 'keydown', event => {
     if (input.disabled || event.defaultPrevented || event.metaKey || ime.isComposing() || event.isComposing || event.keyCode === 229) return;
     if (specialKeys.test(event.key) || ((event.ctrlKey || event.altKey) && bytes.encode(event.key).length <= 64 && !/[\x00-\x1f\x7f]/.test(event.key))) {
@@ -193,9 +200,33 @@ export function installBrowserTerminal(document, {grant, request, unauthorized, 
   });
   listen(cancel, 'click', () => { paste = null; review.hidden = true; preview.value = ''; });
   listen(document, 'visibilitychange', () => {
-    if (document.hidden && active) retire(active, 'Terminal detached when this tab became inactive. Attach again to continue.');
+    if (!document.hidden) return;
+    if (active) retire(active, 'Terminal detached when this tab became inactive. Attach again to continue.');
+    else if (opening) {
+      version++;
+      clear(); controls();
+      say('Terminal attachment cancelled when this tab became inactive.');
+    }
   });
   listen(document.defaultView, 'pagehide', reset);
-  clear(); controls(); say('Attach to the one running terminal authorized by the host.');
-  return {reset, isEnabled: () => enabled};
+  clear(); controls();
+  attach.hidden = projectMode;
+  get('title').textContent = projectMode ? 'Selected terminal' : 'Authorized terminal';
+  get('help').textContent = projectMode
+    ? 'Select a running terminal from the reviewed project.'
+    : 'Continue the one running terminal selected by the host. Detach before using another device. Leaving this tab releases control.';
+  say(projectMode ? 'Review the project and choose a running terminal.' : 'Attach to the one running terminal authorized by the host.');
+  return {
+    reset, isEnabled: () => enabled,
+    detach: close,
+    async continueProject(target, label) {
+      if (!projectMode || !enabled || opening || closing || active || document.hidden) return false;
+      selection = target;
+      get('selection').textContent = label;
+      get('selection').hidden = false;
+      await open();
+      return active !== null;
+    },
+    isAttached: () => active !== null || opening || closing,
+  };
 }
