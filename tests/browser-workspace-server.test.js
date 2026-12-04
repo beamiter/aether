@@ -260,6 +260,92 @@ test('a wrong project receipt or logout during a read cannot create reusable pro
   assert.equal((await post(attachPath, {...terminalSize, review: '0'.repeat(43), selector: '1'.repeat(43)})).status, 401);
 });
 
+test('Mission review exposes only configured repository names and binds attachments to the saved revision', async t => {
+  const terminal = terminalFixture();
+  const native = terminalFixture();
+  const id = 'mission:12345678-1234-4567-8567-123456789abc';
+  const snapshot = projectSnapshot();
+  const task = {...snapshot.entries[2], state: 'running', epoch: '33333333-3333-4333-8333-333333333333'};
+  snapshot.entries = [snapshot.entries[0], task];
+  let revision = '9007199254740993';
+  const app = await startBrowserWorkspace({
+    readWorkspace() { assert.fail('Mission mode must not read the global catalog'); },
+    project: {missionId: id, open: terminal.open, openNative: native.open,
+      read: () => ({id, revision, title: 'Release <review>', repositories: [
+        {name: 'team/first', working_set: snapshot},
+        {name: 'team/offline', working_set: null},
+      ]})},
+  });
+  t.after(() => app.close());
+  const pair = await request(app, '/api/pair', {method: 'POST', json: {code: app.pairingCode}});
+  assert.equal(pair.status, 204);
+  const cookie = pair.headers['set-cookie'][0].split(';', 1)[0];
+  const terminalGrant = {'X-Aether-Terminal-Grant': pair.headers['x-aether-terminal-grant']};
+  const nativeGrant = {'X-Aether-Native-Grant': pair.headers['x-aether-native-grant']};
+  const both = {...terminalGrant, ...nativeGrant};
+  const post = (path, json, headers = both) => request(app, path, {method: 'POST', cookie, headers, json});
+  const workspace = await request(app, '/api/workspace', {cookie});
+  assert.equal(workspace.headers['x-aether-workspace-scope'], 'mission');
+  assert.deepEqual(JSON.parse(workspace.body).rows, []);
+  assert.equal((await post(projectPath, {}, {})).status, 403);
+  assert.equal((await post(projectPath, {mission: 'mission:unrelated'})).status, 400);
+  const terminalOnly = JSON.parse((await post(projectPath, {}, terminalGrant)).body);
+  assert.equal(terminalOnly.entries[1].selector, null);
+  const response = await post(projectPath, {});
+  assert.equal(response.status, 200);
+  for (const value of [projectRoot, snapshot.host_id, task.conversation, task.epoch, task.worktree, snapshot.revision]) {
+    assert.ok(!response.body.includes(value));
+  }
+  const reviewed = JSON.parse(response.body);
+  assert.deepEqual(reviewed.mission, {id, revision, repositories: [
+    {name: 'team/first', available: true}, {name: 'team/offline', available: false},
+  ]});
+  assert.equal(reviewed.project, 'Release <review>');
+  assert.ok(reviewed.entries.every(entry => entry.repository === 'team/first'));
+  const attach = {review: reviewed.review, selector: reviewed.entries[0].selector};
+  assert.equal((await post(attachPath, {...terminalSize, ...attach}, nativeGrant)).status, 403);
+  assert.equal((await post(attachPath, {...terminalSize, ...attach})).status, 200);
+  assert.deepEqual(terminal.calls.opens[0].target.mission, {id, revision});
+  revision = '9007199254740994';
+  const refreshed = JSON.parse((await post(projectPath, {})).body);
+  assert.equal(refreshed.mission.revision, revision);
+  assert.equal((await post(attachPath, {...terminalSize, ...attach})).status, 409);
+  const agent = {review: refreshed.review, selector: refreshed.entries[1].selector};
+  assert.equal((await post('/api/native/attach', agent, terminalGrant)).status, 403);
+  assert.equal((await post('/api/native/attach', agent)).status, 200);
+  assert.deepEqual(native.calls.opens[0].target, {
+    root: projectRoot, revision: snapshot.revision, conversation: task.conversation, epoch: task.epoch,
+    mission: {id, revision},
+  });
+});
+
+test('Mission review refuses wrong IDs, noncanonical revisions and malformed repository observations', async t => {
+  const id = 'mission:12345678-1234-4567-8567-123456789abc';
+  const fixture = () => ({id, revision: '1', title: 'Release', repositories: [
+    {name: 'team/first', working_set: projectSnapshot()},
+  ]});
+  let response;
+  const app = await startBrowserWorkspace({project: {
+    missionId: id, open() { assert.fail('invalid review must never attach'); }, read: () => response,
+  }});
+  t.after(() => app.close());
+  const auth = await pairTerminal(app);
+  for (const corrupt of [
+    value => { value.id = 'mission:00000000-0000-0000-0000-000000000000'; },
+    value => { value.revision = '01'; },
+    value => { value.revision = '18446744073709551616'; },
+    value => { value.repositories[0].name = 'team/..'; },
+    value => { value.repositories.push({...value.repositories[0], name: 'TEAM/FIRST'}); },
+    value => { value.repositories[0].working_set.entries[0].cwd = '/foreign'; },
+  ]) {
+    response = fixture();
+    corrupt(response);
+    const reviewed = await request(app, projectPath, {...auth, method: 'POST', json: {}});
+    assert.equal(reviewed.status, 503);
+    assert.ok(!reviewed.body.includes(projectRoot));
+  }
+});
+
 test('opt-in project Agents use an independent grant and exact native row selector', async t => {
   const terminal = terminalFixture();
   const native = terminalFixture();

@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {parseArgs, promisify} from 'node:util';
 import {browserTerminal, openBrowserTerminal} from './browser-workspace-terminal.mjs';
 import {browserNative, openBrowserNative} from './browser-workspace-native.mjs';
-import {browserProject} from './browser-workspace-project.mjs';
+import {browserProject, isMissionId} from './browser-workspace-project.mjs';
 import {exactKeys, RelayRequestError} from './browser-workspace-relay.mjs';
 
 const COOKIE = 'aether_workspace';
@@ -107,7 +107,10 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
   if (!project && typeof readWorkspace !== 'function') throw new TypeError('A Workspace reader is required.');
   if (openTerminal !== undefined && typeof openTerminal !== 'function') throw new TypeError('Invalid terminal opener.');
   if (openNative !== undefined && typeof openNative !== 'function') throw new TypeError('Invalid native task opener.');
-  if (project && (typeof project.root !== 'string' || !isAbsolute(project.root) || project.root === '/' ||
+  const missionMode = project?.missionId !== undefined;
+  if (project && ((missionMode
+      ? !isMissionId(project.missionId) || project.root !== undefined
+      : typeof project.root !== 'string' || !isAbsolute(project.root) || project.root === '/') ||
       typeof project.read !== 'function' || typeof project.open !== 'function' ||
       (project.openNative !== undefined && typeof project.openNative !== 'function'))) {
     throw new TypeError('Invalid browser project configuration.');
@@ -234,7 +237,8 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
     if (method === 'GET' && route === '/api/workspace') {
       if (!authenticated(request)) return error(response, 401, 'Pair this browser to view Workspace.');
       if (project) {
-        return reply(response, 200, {'Content-Type': 'application/json; charset=utf-8', 'X-Aether-Workspace-Scope': 'project'},
+        return reply(response, 200, {'Content-Type': 'application/json; charset=utf-8',
+          'X-Aether-Workspace-Scope': missionMode ? 'mission' : 'project'},
           JSON.stringify({schema: SCHEMA, rows: [], has_more: false}));
       }
       if (reading) return error(response, 503, 'A Workspace refresh is already running.');
@@ -289,19 +293,21 @@ async function main() {
   const {values} = parseArgs({options: {
     sessiond: {type: 'string'}, 'state-dir': {type: 'string'}, port: {type: 'string', default: '0'},
     'terminal-epoch': {type: 'string'}, 'native-epoch': {type: 'string'}, 'project-root': {type: 'string'},
-    'project-native': {type: 'boolean'},
+    'mission-id': {type: 'string'}, 'project-native': {type: 'boolean'},
   }});
   const sessiond = values.sessiond;
   const stateDir = values['state-dir'];
   const terminalEpoch = values['terminal-epoch']?.toLowerCase();
   const nativeEpoch = values['native-epoch']?.toLowerCase();
   const projectRoot = values['project-root'];
+  const missionId = values['mission-id'];
   if (!sessiond || !stateDir || !isAbsolute(sessiond) || !isAbsolute(stateDir) ||
       !/^[0-9]{1,5}$/.test(values.port) || [terminalEpoch, nativeEpoch].some(epoch => epoch !== undefined && !EPOCH.test(epoch)) ||
       (projectRoot !== undefined && (!isAbsolute(projectRoot) || Buffer.byteLength(projectRoot) > 4096)) ||
-      (values['project-native'] && projectRoot === undefined) ||
-      [terminalEpoch, nativeEpoch, projectRoot].filter(value => value !== undefined).length > 1) {
-    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID | --project-root ABSOLUTE_ROOT [--project-native]]');
+      (missionId !== undefined && !isMissionId(missionId)) ||
+      (values['project-native'] && projectRoot === undefined && missionId === undefined) ||
+      [terminalEpoch, nativeEpoch, projectRoot, missionId].filter(value => value !== undefined).length > 1) {
+    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID | --project-root ABSOLUTE_ROOT [--project-native] | --mission-id mission:UUID [--project-native]]');
   }
   await access(sessiond, constants.X_OK);
   if (!(await stat(sessiond)).isFile() || !(await stat(stateDir)).isDirectory()) {
@@ -319,11 +325,12 @@ async function main() {
     port: Number(values.port),
     openTerminal: terminalEpoch === undefined ? undefined : size => openBrowserTerminal({binary: sessiond, stateDir, epoch: terminalEpoch, env}, size),
     openNative: nativeEpoch === undefined ? undefined : () => openBrowserNative({binary: sessiond, stateDir, epoch: nativeEpoch, env}),
-    project: root === undefined ? undefined : {
-      root,
+    project: root === undefined && missionId === undefined ? undefined : {
+      ...(missionId === undefined ? {root} : {missionId}),
       async read(signal) {
-        const {stdout} = await run(sessiond, ['--jterm-browser-project', stateDir, root], {
-          encoding: 'utf8', timeout: 8000, maxBuffer: 2 * 1024 * 1024, env, signal,
+        const {stdout} = await run(sessiond, [missionId === undefined
+          ? '--jterm-browser-project' : '--jterm-browser-mission', stateDir, missionId ?? root], {
+          encoding: 'utf8', timeout: 8000, maxBuffer: (missionId === undefined ? 2 : 8) * 1024 * 1024, env, signal,
         });
         return JSON.parse(stdout);
       },

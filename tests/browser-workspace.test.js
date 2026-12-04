@@ -339,3 +339,162 @@ test('project mode restores independent controls and forgetting Agent access pre
   assert.equal(nativeReset, 1); assert.equal(terminalReset, 1); assert.equal(projectReset, 1);
   assert.equal(f.get('pair-panel').hidden, false);
 });
+
+const missionSnapshot = () => ({...projectSnapshot(), project: '<Mission title>',
+  mission: {id: 'mission:12345678-1234-4234-8234-123456789abc', revision: '9', repositories: [
+    {name: 'beamiter/aether', available: true}, {name: 'beamiter/forge', available: false},
+  ]}, entries: projectSnapshot().entries.map((entry, index) => ({...entry,
+    repository: index === 2 ? 'beamiter/forge' : 'beamiter/aether'})),
+});
+
+function missionFixture(replies, options = {}) {
+  const nodes = new Map(), calls = [], attachments = [];
+  const document = new Element(); document.defaultView = new Element(); document.hidden = false;
+  document.getElementById = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
+  document.createElement = () => new Element();
+  const terminal = {isAttached: () => false, async continueProject(target, label) { attachments.push({target, label}); }};
+  const controller = installBrowserProject(document, {grant, terminal, missionMode: true,
+    unauthorized() {}, discard() {}, ...options, async request(path, value) {
+      calls.push({path, value});
+      const next = replies.shift();
+      return typeof next === 'function' ? next() : next;
+    }});
+  return {document, controller, calls, attachments, get: id => document.getElementById('browser-project-' + id)};
+}
+
+test('Mission metadata validates canonical identity revision repositories and activity scope', () => {
+  assert.equal(validateProject(missionSnapshot(), false, true).mission.revision, '9');
+  const maximum = missionSnapshot(); maximum.mission.revision = '18446744073709551615';
+  assert.equal(validateProject(maximum, false, true), maximum);
+  assert.throws(() => validateProject(missionSnapshot()), /Mission scope/);
+  assert.throws(() => validateProject(projectSnapshot(), false, true), /Mission metadata/);
+  for (const change of [
+    value => { value.mission.id = 'mission:12345678-1234-4234-8234-123456789ABC'; },
+    value => { value.mission.id = 'another-mission'; },
+    value => { value.mission.revision = '0'; },
+    value => { value.mission.revision = '09'; },
+    value => { value.mission.revision = 9; },
+    value => { value.mission.revision = '18446744073709551616'; },
+    value => { value.mission.repositories[0].available = 'true'; },
+    value => { value.mission.repositories[0].name = 'missing-owner'; },
+    value => { value.mission.repositories.push(value.mission.repositories[0]); },
+    value => { value.mission.repositories = Array.from({length: 17}, (_, n) => ({name: `owner/repo${n}`, available: true})); },
+    value => { value.entries[0].repository = 'outside/repository'; },
+    value => { value.entries[0].repository = 'beamiter/forge'; },
+    value => { delete value.entries[0].repository; },
+  ]) {
+    const value = missionSnapshot(); change(value);
+    assert.throws(() => validateProject(value, false, true), /invalid Mission/);
+  }
+});
+
+test('reviewed Mission metadata uses text and exact selectors before explicit attachment', async () => {
+  const value = missionSnapshot();
+  const f = missionFixture([response(200, value)]);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.get('mission').hidden, true);
+  assert.equal(f.get('review').textContent, 'Review Mission');
+  await f.controller.refresh();
+  assert.equal(f.get('name').textContent, '<Mission title>');
+  assert.equal(f.get('mission-id').textContent, value.mission.id);
+  assert.equal(f.get('mission-revision').textContent, '9');
+  assert.deepEqual(f.get('repositories').children.map(row => row.textContent),
+    ['beamiter/aether · Available', 'beamiter/forge · Unavailable']);
+  assert.equal(f.attachments.length, 0);
+  const first = f.get('entries').children[0];
+  assert.equal(first.children[0].textContent, '<script>literal</script>');
+  assert.match(first.children[1].textContent, /^beamiter\/aether · Terminal/);
+  await first.children.at(-1).emit('click');
+  assert.deepEqual(f.attachments, [{target: {review: value.review, selector: value.entries[0].selector},
+    label: 'beamiter/aether · <script>literal</script> · one'}]);
+  assert.equal(f.calls[0].path, '/api/terminal/project');
+  assert.equal(f.calls[0].value.body, '{}');
+  f.controller.reset();
+  assert.equal(f.get('mission-id').textContent, '');
+  assert.equal(f.get('mission-revision').textContent, '');
+  assert.equal(f.get('repositories').children.length, 0);
+});
+
+test('Mission metadata and selectors clear together after hiding and late responses or expiry', async () => {
+  let finish;
+  const f = missionFixture([response(200, missionSnapshot()), () => new Promise(resolve => { finish = resolve; }), response(401)]);
+  await f.controller.refresh();
+  const old = f.get('entries').children[0].children.at(-1);
+  const pending = f.controller.refresh(); await turn();
+  f.document.hidden = true; await f.document.emit('visibilitychange');
+  finish(response(200, missionSnapshot())); await pending;
+  assert.equal(f.get('mission-id').textContent, '');
+  assert.equal(f.get('repositories').children.length, 0);
+  await old.emit('click'); assert.equal(f.attachments.length, 0);
+  f.document.hidden = false;
+  await f.controller.refresh();
+  assert.equal(f.get('panel').hidden, true);
+  assert.equal(f.get('mission-id').textContent, '');
+  assert.equal(f.get('repositories').children.length, 0);
+});
+
+test('a restored Mission browser reuses only independent grants and waits for activity selection', async () => {
+  const nativeGrant = 'n'.repeat(43), stored = new Map([[TERMINAL_GRANT_KEY, grant], [NATIVE_GRANT_KEY, nativeGrant]]);
+  const storage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key)};
+  const scoped = response(200, snapshot([]));
+  scoped.headers = {get: key => key === 'X-Aether-Workspace-Scope' ? 'mission' : null};
+  let projectOptions, attachments = 0;
+  const f = fixture([scoped], {storage,
+    loadTerminal: async () => ({installBrowserTerminal(_document, options) {
+      assert.equal(options.projectMode, true);
+      return {reset() {}, isAttached: () => false, async continueProject() { attachments++; }};
+    }}),
+    loadNative: async () => ({installBrowserNative(_document, options) {
+      assert.equal(options.projectMode, true);
+      return {reset() {}, isAttached: () => false, async continueProject() { attachments++; }};
+    }}),
+    loadProject: async () => ({installBrowserProject(_document, options) {
+      projectOptions = options; return {reset() {}, controls() {}};
+    }}),
+  });
+  await f.controller.ready; await turn();
+  assert.equal(f.get('catalog-title').textContent, 'Mission workspace');
+  assert.equal(f.get('catalog-table').hidden, true);
+  assert.equal(projectOptions.missionMode, true);
+  assert.equal(projectOptions.getNativeGrant(), nativeGrant);
+  assert.equal(attachments, 0);
+  assert.deepEqual([...stored.keys()], [TERMINAL_GRANT_KEY, NATIVE_GRANT_KEY]);
+  assert.deepEqual(f.calls.map(row => row.url), ['/api/workspace']);
+});
+
+test('Mission Agent continuation uses only its reviewed selector and the independent native grant', async () => {
+  const value = missionSnapshot();
+  value.entries.push({repository: 'beamiter/aether', selector: 'c'.repeat(43), title: 'Existing Agent',
+    kind: 'task', state: 'running', directory: null});
+  assert.throws(() => validateProject(value, false, true), /invalid project activity/);
+  let attached = false;
+  const nativeCalls = [];
+  const native = {isAttached: () => attached, async continueProject(target, label) {
+    nativeCalls.push({target, label}); attached = true;
+  }};
+  const f = missionFixture([response(200, value)], {nativeGrant: 'n'.repeat(43), getNative: () => native});
+  await f.controller.refresh();
+  assert.equal(nativeCalls.length, 0);
+  const rows = f.get('entries').children;
+  await rows.at(-1).children.at(-1).emit('click');
+  assert.deepEqual(nativeCalls, [{target: {review: value.review, selector: 'c'.repeat(43)},
+    label: 'beamiter/aether · Existing Agent'}]);
+  assert.equal(rows[0].children.at(-1).disabled, true);
+  assert.equal(f.calls[0].value.headers['X-Aether-Native-Grant'], 'n'.repeat(43));
+});
+
+test('changing root scope to Mission resets old scoped controls before installing new ones', async () => {
+  const scoped = kind => ({...response(200, snapshot([])), headers: {get: key => key === 'X-Aether-Workspace-Scope' ? kind : null}});
+  const modes = []; let resets = 0;
+  const f = fixture([scoped('project'), scoped('mission')], {storage: terminalStorage(grant),
+    loadTerminal: async () => ({installBrowserTerminal() { return {reset() {resets++;}}; }}),
+    loadProject: async () => ({installBrowserProject(_document, options) {
+      modes.push(options.missionMode); return {reset() {resets++;}};
+    }}),
+  });
+  await f.controller.ready; await turn();
+  await f.controller.refresh(); await turn();
+  assert.deepEqual(modes, [false, true]);
+  assert.equal(resets, 2);
+  assert.equal(f.get('catalog-title').textContent, 'Mission workspace');
+});

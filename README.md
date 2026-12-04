@@ -579,6 +579,23 @@ own browser grant. Review the current task before declining a pending request
 or confirming a follow-up. **Detach Agent** releases the controller while the
 task continues on the host.
 
+To recover a saved Mission in the browser, use a Workspace host and
+`jterm-sessiond` build with Mission browser support. Configure the gateway
+with the Mission's saved `mission:…` ID.
+
+```sh
+node scripts/serve-browser-workspace.mjs \
+  --sessiond "$SESSIOND" --state-dir "$WORKSPACE_STATE_DIR" --port 48721 \
+  --mission-id "$MISSION_ID"
+```
+
+Pair the browser and choose **Review Mission** to see its current revision,
+registered repositories and activity. Continue a running terminal after
+its previous writer has detached. Add `--project-native` to share the
+running Agent tasks explicitly linked to that Mission. Use the same Mission
+ID after a gateway restart, pair with the new code and review again.
+Changing the Mission requires a new review before continuing an activity.
+
 To continue a specific running CLI terminal in the browser, list the current
 runtime epochs on the workstation.
 

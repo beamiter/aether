@@ -67,3 +67,8 @@ textarea { display: block; width: 100%; margin: 10px 0; padding: 10px; border: 1
 #browser-project-entries h3 { margin: 0 0 8px; font-size: 1rem; }
 #browser-project-entries p { margin: 8px 0; }
 #browser-terminal-selection, #browser-project-name { overflow-wrap: anywhere; }
+
+.mission-details {display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 16px;}
+.mission-details dd {margin:0; overflow-wrap:anywhere; unicode-bidi:plaintext;}
+#browser-project-repositories {padding-left:20px; overflow-wrap:anywhere;}
+#browser-project-repositories li {margin-block:6px;}
