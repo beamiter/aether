@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installBrowserNative, validateBrowserNative} from '../web/browser-workspace/browser-native.js';
+import {installBrowserNative, validateBrowserNative, validateBrowserApprovalReview} from '../web/browser-workspace/browser-native.js';
 
 const epoch = '11111111-1111-4111-8111-111111111111';
 const approval = {id: '22222222-2222-4222-8222-222222222222', kind: 'Command', summary: '<command request>'};
@@ -16,7 +16,7 @@ class Element {
   removeEventListener(type, callback) { this.events.set(type, (this.events.get(type) ?? []).filter(x => x !== callback)); }
   async emit(type) { for (const fn of [...(this.events.get(type) ?? [])]) await fn({}); }
   append(...children) { this.children.push(...children); }
-  replaceChildren() { this.children = []; }
+  replaceChildren(...children) { this.children = children; }
 }
 function fixture(override, initial = snapshot(), options = {}) {
   const document = new Element(); document.hidden = false; document.defaultView = new Element();
@@ -176,5 +176,122 @@ test('a pending project Agent attach is retired when the page hides even if it b
   assert.equal(f.get('selection').hidden, true);
   assert.equal(f.get('send').disabled, true);
   assert.deepEqual(f.calls.slice(1).map(call => call.body), [{view: 'late-native', sequence: 1, operation: 'detach'}]);
+  f.controller.reset();
+});
+
+const approvalReview = extra => ({id: approval.id, revision: '7', kind: 'Command',
+  command: 'printf <literal-command>', cwd: '/task/worktree', reason: null, files: [],
+  complete: true, digest: 'a'.repeat(64), ...extra});
+const reviewRequest = {operation: 'review_approval', revision: '7', approval_id: approval.id};
+
+test('approval review verifies current identity revision complete digest and bounded detail fields', () => {
+  const current = snapshot({approvals: [approval]});
+  assert.equal(validateBrowserApprovalReview(approvalReview(), current, reviewRequest).digest, 'a'.repeat(64));
+  const file = {path: 'p'.repeat(2048), kind: 'k'.repeat(64), diff: 'd'.repeat(8192), move_path: 'm'.repeat(2048)};
+  assert.doesNotThrow(() => validateBrowserApprovalReview(approvalReview({command: 'c'.repeat(8192),
+    cwd: 'w'.repeat(4096), reason: 'r'.repeat(4096), files: Array.from({length: 16}, () => ({...file}))}), current, reviewRequest));
+  for (const change of [
+    value => { value.id = epoch; }, value => { value.revision = '8'; },
+    value => { value.kind = 'Unknown'; }, value => { value.command = '界'.repeat(2731); },
+    value => { value.cwd = 'x'.repeat(4097); }, value => { value.reason = 'x'.repeat(4097); },
+    value => { value.files = Array(17).fill(file); }, value => { value.files = [{...file, path: 'x'.repeat(2049)}]; },
+    value => { value.files = [{...file, kind: 'x'.repeat(65)}]; },
+    value => { value.files = [{...file, diff: 'x'.repeat(8193)}]; },
+    value => { value.files = [{...file, move_path: 'x'.repeat(2049)}]; },
+    value => { value.files = [{...file, decision: 'accept'}]; },
+    value => { value.complete = false; }, value => { value.complete = 'true'; },
+    value => { value.digest = null; }, value => { value.digest = 'A'.repeat(64); },
+    value => { value.decision = 'accept'; },
+  ]) {
+    const value = approvalReview(); change(value);
+    assert.throws(() => validateBrowserApprovalReview(value, current, reviewRequest), /approval/);
+  }
+  assert.throws(() => validateBrowserApprovalReview(approvalReview(), snapshot({approvals: []}), reviewRequest));
+  assert.throws(() => validateBrowserApprovalReview(approvalReview(), current, {...reviewRequest, operation: 'approve'}));
+});
+
+test('Review request sends only the exact observed identity and renders file changes as literal data', async t => {
+  const pending = {...approval, kind: 'File change'};
+  const details = approvalReview({kind: 'File change', command: null, reason: '<script>literal reason</script>',
+    files: [{path: '<source-path>', kind: 'Update', diff: '+ <img src=x onerror=bad()>', move_path: '<rename-target>'}]});
+  const f = fixture((_url, body) => body.operation === 'review_approval'
+    ? result(200, {kind: 'approval_review', approval: details}) : null,
+    snapshot({can_prompt: false, approvals: [pending]}));
+  t.after(() => f.controller.reset());
+  await f.get('attach').emit('click');
+  const card = f.get('approvals').children[0], review = card.children[3], body = card.children[4];
+  assert.equal(review.textContent, 'Review request');
+  assert.equal(review.dataset.reviewApprovalId, approval.id);
+  assert.equal(body.hidden, true); assert.equal(f.calls.length, 1);
+  await review.emit('click'); await turn(); await turn();
+  assert.deepEqual(f.calls[1].body, {view: 'native-view', sequence: 1, ...reviewRequest});
+  assert.equal(body.hidden, false);
+  const text = body.children.map(node => node.textContent);
+  for (const literal of ['/task/worktree', '<script>literal reason</script>', '<source-path>',
+    '+ <img src=x onerror=bad()>', 'Rename target <rename-target>', `Review SHA-256 ${'a'.repeat(64)}`]) {
+    assert.ok(text.includes(literal), literal);
+  }
+  assert.equal(f.calls.some(call => call.body.operation === 'approve'), false);
+  assert.equal(f.calls[1].body.command, undefined);
+  assert.equal(f.calls[1].body.cwd, undefined);
+  assert.equal(card.children[2].textContent, 'Decline request');
+});
+
+test('sanitized approval review is marked incomplete and carries no displayed digest', async t => {
+  const details = approvalReview({command: 'sanitized command details', complete: false, digest: null});
+  const f = fixture((_url, body) => body.operation === 'review_approval'
+    ? result(200, {kind: 'approval_review', approval: details}) : null, snapshot({approvals: [approval]}));
+  t.after(() => f.controller.reset());
+  await f.get('attach').emit('click');
+  await f.get('approvals').children[0].children[3].emit('click'); await turn(); await turn();
+  const text = f.get('approvals').children[0].children[4].children.map(node => node.textContent);
+  assert.ok(text.includes('Request details are incomplete or sanitized.'));
+  assert.equal(text.some(value => value.startsWith('Review SHA-256')), false);
+});
+
+test('a stale review snapshot refreshes current state and retires the old review callback', async t => {
+  const f = fixture((_url, body) => body.operation === 'review_approval'
+    ? result(200, {kind: 'snapshot', task: snapshot({revision: '8', approvals: []})}) : null,
+    snapshot({approvals: [approval]}));
+  t.after(() => f.controller.reset());
+  await f.get('attach').emit('click');
+  const old = f.get('approvals').children[0].children[3];
+  await old.emit('click'); await turn(); await turn();
+  assert.equal(f.controller.isAttached(), true);
+  assert.equal(f.get('approvals').children.length, 0);
+  await old.emit('click'); await turn();
+  assert.equal(f.calls.filter(call => call.body.operation === 'review_approval').length, 1);
+});
+
+test('malformed or foreign review replies retire the lease and are never automatically replayed', async () => {
+  const f = fixture((_url, body) => body.operation === 'review_approval'
+    ? result(200, {kind: 'approval_review', approval: approvalReview({revision: '8'})}) : null,
+    snapshot({approvals: [approval]}));
+  await f.get('attach').emit('click');
+  await f.get('approvals').children[0].children[3].emit('click'); await turn(); await turn();
+  assert.equal(f.controller.isAttached(), false);
+  assert.equal(f.get('approvals').children.length, 0);
+  assert.equal(f.calls.filter(call => call.body.operation === 'review_approval').length, 1);
+  assert.equal(f.calls.filter(call => call.body.operation === 'detach').length, 1);
+  f.controller.reset();
+});
+
+test('pending review suppresses duplicate requests and a hidden page cannot render its late details', async () => {
+  let finish;
+  const f = fixture((_url, body) => body.operation === 'review_approval'
+    ? new Promise(resolve => { finish = resolve; }) : null, snapshot({approvals: [approval]}));
+  await f.get('attach').emit('click');
+  const review = f.get('approvals').children[0].children[3];
+  await review.emit('click'); await turn();
+  assert.equal(review.disabled, true);
+  await review.emit('click'); assert.equal(f.calls.filter(call => call.body.operation === 'review_approval').length, 1);
+  f.document.hidden = true; await f.document.emit('visibilitychange');
+  f.document.hidden = false; await f.document.emit('visibilitychange');
+  finish(result(200, {kind: 'approval_review', approval: approvalReview()}));
+  await turn(); await turn();
+  assert.equal(f.get('approvals').children.length, 0);
+  assert.equal(f.get('output').textContent, '');
+  assert.equal(f.controller.isAttached(), false);
+  assert.equal(f.calls.filter(call => call.body.operation === 'detach').length, 1);
   f.controller.reset();
 });

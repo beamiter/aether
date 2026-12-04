@@ -6,6 +6,7 @@ const U64 = 18446744073709551615n;
 const FOLLOW_UP_BYTES = 16 * 1024;
 const MAX_REPLY_BYTES = 512 * 1024;
 const LABEL_BYTES = {title: 256, provider: 64, status: 64, project: 256, branch: 256, output: 32768};
+const REVIEW_DIGEST = /^[0-9a-f]{64}$/;
 
 function revision(value) {
   return typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= U64;
@@ -22,6 +23,7 @@ function acceptsOperation(value) {
     case 'detach':
       return exactKeys(value, fields);
     case 'decline':
+    case 'review_approval':
       return exactKeys(value, [...fields, 'revision', 'approval_id']) && revision(value.revision) &&
         typeof value.approval_id === 'string' && UUID.test(value.approval_id);
     case 'follow_up':
@@ -66,6 +68,28 @@ function checkedTask(task, epoch) {
   return task;
 }
 
+function checkedApprovalReview(result, request, lastRevision) {
+  const review = result.approval;
+  const optional = (value, size) => value === null || bounded(value, size);
+  if (!exactKeys(result, ['kind', 'approval']) ||
+      !exactKeys(review, ['id', 'revision', 'kind', 'command', 'cwd', 'reason', 'files', 'complete', 'digest']) ||
+      review.id !== request.approval_id || review.revision !== request.revision ||
+      !revision(review.revision) || BigInt(review.revision) !== lastRevision ||
+      !['Command', 'File change'].includes(review.kind) ||
+      !optional(review.command, 8192) || !optional(review.cwd, 4096) || !optional(review.reason, 4096) ||
+      !Array.isArray(review.files) || review.files.length > 16 ||
+      review.files.some(file => !exactKeys(file, ['path', 'kind', 'diff', 'move_path']) ||
+        !bounded(file.path, 2048) || !bounded(file.kind, 64) || !bounded(file.diff, 8192) ||
+        !optional(file.move_path, 2048)) ||
+      typeof review.complete !== 'boolean' ||
+      (review.complete ? typeof review.digest !== 'string' || !REVIEW_DIGEST.test(review.digest) : review.digest !== null) ||
+      (review.kind === 'Command' ? review.files.length !== 0 : review.command !== null || review.cwd !== null) ||
+      (review.complete && (review.kind === 'Command' ? !review.command || !review.cwd : review.files.length === 0))) {
+    throw unavailable();
+  }
+  return result;
+}
+
 export function openBrowserNative({binary, stateDir, epoch, env}, {target} = {}) {
   const args = target
     ? ['--jterm-browser-project-native', stateDir]
@@ -82,7 +106,10 @@ export function openBrowserNative({binary, stateDir, epoch, env}, {target} = {})
   return openBrowserPipe({binary, args, env}, {
     schema: SCHEMA, field: 'task', maxReplyBytes: MAX_REPLY_BYTES, unavailable, initialRequest: target,
     initial: taskAtRevision,
-    result(result, operation) {
+    result(result, operation, request) {
+      if (operation === 'review_approval' && result?.kind === 'approval_review') {
+        return checkedApprovalReview(result, request, lastRevision);
+      }
       if (operation === 'detach') {
         if (!exactKeys(result, ['kind']) || result.kind !== 'receipt') throw unavailable();
       } else {

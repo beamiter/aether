@@ -514,6 +514,12 @@ function nativeTask() {
     approvals_truncated: false};
 }
 
+function approvalReview() {
+  return {id: approvalId, revision: nativeTask().revision, kind: 'Command',
+    command: 'printf fixture-only', cwd: '/private/worktree', reason: 'Review the request',
+    files: [], complete: true, digest: 'a'.repeat(64)};
+}
+
 test('native control has an independently paired mode, exact routes and no caller-selected task', async t => {
   await assert.rejects(startBrowserWorkspace({readWorkspace: catalog, openTerminal() {}, openNative() {}}),
     /Select one browser control mode/);
@@ -588,6 +594,38 @@ test('native requests preserve exact review revisions and consent and fence dupl
   assert.deepEqual(sent, [first, {...followUp, revision: first.revision}, followUp]);
 });
 
+test('approval detail is read through the current native grant and view without authorizing a decision', async t => {
+  const sent = [];
+  const task = nativeTask();
+  const app = await startBrowserWorkspace({readWorkspace: catalog, openNative() {
+    return {ready: Promise.resolve(task), async operate(op) {
+      sent.push(op);
+      if (op.revision !== task.revision || op.approval_id !== approvalId) return {kind: 'snapshot', task};
+      return {kind: 'approval_review', approval: approvalReview()};
+    }, close() {}};
+  }});
+  t.after(() => app.close());
+  const auth = await pairTerminal(app, 'X-Aether-Native-Grant');
+  const attached = await request(app, nativeAttach, {method: 'POST', json: {}, ...auth});
+  assert.equal(attached.status, 200);
+  const {view} = JSON.parse(attached.body);
+  const review = {operation: 'review_approval', revision: task.revision, approval_id: approvalId};
+  const post = (sequence, op, options = {}) =>
+    request(app, nativeOperation, {method: 'POST', json: {view, sequence, ...op}, ...auth, ...options});
+  assert.equal((await post(1, review, {headers: {}})).status, 403);
+  assert.equal((await post(1, {...review, consent: true})).status, 400);
+  assert.deepEqual(sent, []);
+  const result = await post(1, review);
+  assert.equal(result.status, 200);
+  assert.deepEqual(JSON.parse(result.body), {kind: 'approval_review', approval: approvalReview()});
+  assert.equal((await post(1, review)).status, 409);
+  assert.equal((await post(2, {...review, operation: 'approve'})).status, 400);
+  const stale = await post(2, {...review, revision: '9'});
+  assert.equal(stale.status, 200);
+  assert.deepEqual(JSON.parse(stale.body), {kind: 'snapshot', task});
+  assert.deepEqual(sent, [review, {...review, revision: '9'}]);
+});
+
 test('native pipe admits only the configured epoch and exact projection and rejects backward revisions', async t => {
   const stateDir = await mkdtemp(join(tmpdir(), 'browser-native-contract-'));
   t.after(() => rm(stateDir, {recursive: true, force: true}));
@@ -619,6 +657,41 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
       }
       assert.deepEqual(await relay.ready, entry.first);
       await assert.rejects(relay.operate({operation: 'poll'}), {status: 409});
+    });
+  }
+});
+
+test('native pipe fences approval review receipts by the exact ID, revision and display bounds', async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'browser-approval-review-contract-'));
+  t.after(() => rm(stateDir, {recursive: true, force: true}));
+  const schema = 'jterm-workspace-native/v1';
+  const review = {operation: 'review_approval', revision: nativeTask().revision, approval_id: approvalId};
+  const cases = [
+    {name: 'valid review', approval: approvalReview(), valid: true},
+    {name: 'foreign approval', approval: {...approvalReview(), id: nativeEpoch}},
+    {name: 'stale revision', approval: {...approvalReview(), revision: '9'}},
+    {name: 'oversized command', approval: {...approvalReview(), command: 'x'.repeat(8193)}},
+    {name: 'digest on partial details', approval: {...approvalReview(), complete: false}},
+    {name: 'private provider authority field', approval: {...approvalReview(), rpc_id: 'fixture'}},
+  ];
+  for (const [index, item] of cases.entries()) {
+    await t.test(item.name, async st => {
+      const binary = join(stateDir, `fixture-${index}`);
+      await writeFile(binary, `#!${process.execPath}\nconst assert = require('node:assert/strict');
+console.log(${JSON.stringify(JSON.stringify({schema, kind: 'attached', task: nativeTask()}))});
+require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+  assert.deepEqual(JSON.parse(line), ${JSON.stringify({request_id: 1, ...review})});
+  console.log(${JSON.stringify(JSON.stringify({schema, request_id: 1,
+    result: {kind: 'approval_review', approval: item.approval}}))});
+});\n`, {mode: 0o700});
+      const relay = openBrowserNative({binary, stateDir, epoch: nativeEpoch, env: {LANG: 'C.UTF-8'}});
+      st.after(() => relay.close());
+      await relay.ready;
+      if (item.valid) {
+        assert.deepEqual(await relay.operate(review), {kind: 'approval_review', approval: item.approval});
+      } else {
+        await assert.rejects(relay.operate(review), {status: 409});
+      }
     });
   }
 });

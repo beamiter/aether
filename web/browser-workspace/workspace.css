@@ -72,3 +72,8 @@ textarea { display: block; width: 100%; margin: 10px 0; padding: 10px; border: 1
 .mission-details dd {margin:0; overflow-wrap:anywhere; unicode-bidi:plaintext;}
 #browser-project-repositories {padding-left:20px; overflow-wrap:anywhere;}
 #browser-project-repositories li {margin-block:6px;}
+
+.native-approval-details {max-height:65vh; overflow:auto; margin-top:16px; overflow-wrap:anywhere; unicode-bidi:plaintext;}
+.native-approval-details h4 {margin-bottom:8px;}
+.native-approval-details pre {max-height:22rem; overflow:auto;}
+.browser-native-review-approval {margin-left:8px;}

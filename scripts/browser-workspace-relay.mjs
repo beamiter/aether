@@ -163,7 +163,7 @@ export function openBrowserPipe({binary, args, env}, {schema, field, maxReplyByt
       if (!exactKeys(message, ['schema', 'request_id', 'result']) || message.schema !== schema || message.request_id !== requestId) {
         throw unavailable();
       }
-      return result(message.result, operation.operation);
+      return result(message.result, operation.operation, operation);
     },
   };
 }

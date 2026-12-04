@@ -579,6 +579,12 @@ own browser grant. Review the current task before declining a pending request
 or confirming a follow-up. **Detach Agent** releases the controller while the
 task continues on the host.
 
+Use **Review request** to inspect a pending command's working directory or a
+file change's recorded patch and rename destination. Review details are scoped
+to the current native attachment and task revision. The review shows when
+redaction or display limits remove details. Complete recorded details include
+a receipt digest.
+
 To recover a saved Mission in the browser, use a Workspace host and
 `jterm-sessiond` build with Mission browser support. Configure the gateway
 with the Mission's saved `mission:…` ID.

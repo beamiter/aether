@@ -21,6 +21,30 @@ export function validateBrowserNative(task, previous = null) {
   return task;
 }
 
+const exactKeys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
+const optionalText = (value, limit) => value === null || bounded(value, limit);
+
+export function validateBrowserApprovalReview(value, task, request) {
+  if (!exactKeys(value, ['id', 'revision', 'kind', 'command', 'cwd', 'reason', 'files', 'complete', 'digest']) ||
+      !uuid(value.id) || !revision(value.revision) || !['Command', 'File change'].includes(value.kind) ||
+      request?.operation !== 'review_approval' || request.approval_id !== value.id ||
+      request.revision !== value.revision || task?.revision !== value.revision ||
+      !Array.isArray(task.approvals) || !task.approvals.some(item => item.id === value.id && item.kind === value.kind) ||
+      !optionalText(value.command, 8192) || !optionalText(value.cwd, 4096) || !optionalText(value.reason, 4096) ||
+      !Array.isArray(value.files) || value.files.length > 16 || typeof value.complete !== 'boolean' ||
+      (value.complete ? typeof value.digest !== 'string' || !/^[0-9a-f]{64}$/.test(value.digest) : value.digest !== null)) {
+    throw Error('Invalid or stale native approval review.');
+  }
+  for (const file of value.files) {
+    if (!exactKeys(file, ['path', 'kind', 'diff', 'move_path']) || !bounded(file.path, 2048) ||
+        !bounded(file.kind, 64) || !bounded(file.diff, 8192) || !optionalText(file.move_path, 2048)) {
+      throw Error('Invalid native approval file review.');
+    }
+  }
+  return value;
+}
+
 export function installBrowserNative(document, {grant, request, unauthorized, discard, projectMode = false, changed = () => {}}) {
   const get = id => document.getElementById(`browser-native-${id}`);
   const panel = get('panel'), attach = get('attach'), detach = get('detach'), status = get('status');
@@ -28,6 +52,7 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
   let active = null, opening = false, closing = false, enabled = true, timer = null, generation = 0;
   let selection = null;
   let approvalButtons = [];
+  const approvalDetails = new Map();
   const listeners = [];
   function listen(target, type, callback) {
     if (!target?.addEventListener) return;
@@ -47,6 +72,7 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
   function clear() {
     clearTimeout(timer); timer = null;
     text.value = ''; consent.checked = false; approvals.replaceChildren(); approvalButtons = [];
+    approvalDetails.clear();
     for (const id of ['title', 'provider', 'project', 'branch', 'output', 'revision', 'truncation']) get(id).textContent = '';
     selection = null;
     get('selection').textContent = ''; get('selection').hidden = true;
@@ -81,7 +107,7 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
     get('truncation').textContent = [task.truncated ? 'Output is truncated.' : '',
       task.approvals_truncated ? 'Some pending approval information is truncated.' : ''].filter(Boolean).join(' ');
     if (changed) {
-      approvals.replaceChildren(); approvalButtons = [];
+      approvals.replaceChildren(); approvalButtons = []; approvalDetails.clear();
       for (const item of task.approvals) {
         const card = document.createElement('article');
         const title = document.createElement('h3'); title.textContent = item.kind;
@@ -89,12 +115,42 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
         const decline = document.createElement('button'); decline.type = 'button'; decline.textContent = 'Decline request';
         decline.dataset.approvalId = item.id;
         decline.addEventListener('click', () => void action(view, {operation: 'decline', revision: task.revision, approval_id: item.id}));
-        approvalButtons.push(decline);
-        card.append(title, summary, decline); approvals.append(card);
+        const review = document.createElement('button'); review.type = 'button'; review.textContent = 'Review request';
+        review.className = 'browser-native-review-approval'; review.dataset.reviewApprovalId = item.id;
+        const details = document.createElement('div'); details.className = 'native-approval-details'; details.hidden = true;
+        approvalDetails.set(item.id, details);
+        review.addEventListener('click', () => {
+          if (review.disabled || active !== view || view.task.revision !== task.revision ||
+              !view.task.approvals.some(current => current.id === item.id)) return;
+          details.replaceChildren(); details.hidden = true;
+          void action(view, {operation: 'review_approval', revision: task.revision, approval_id: item.id});
+        });
+        approvalButtons.push(decline, review);
+        card.append(title, summary, decline, review, details); approvals.append(card);
       }
     }
     controls(); say(task.status);
   }
+  function renderApprovalReview(approval) {
+    const details = approvalDetails.get(approval.id);
+    if (!details) throw Error('The native approval card changed.');
+    const content = [];
+    function line(tag, text) {
+      const node = document.createElement(tag); node.textContent = text; content.push(node);
+    }
+    line('p', approval.complete ? 'Complete request details' : 'Request details are incomplete or sanitized.');
+    if (approval.complete) line('p', `Review SHA-256 ${approval.digest}`);
+    for (const [label, value] of [['Command', approval.command], ['Directory', approval.cwd], ['Reason', approval.reason]]) {
+      if (value !== null) { line('h4', label); line('pre', value); }
+    }
+    for (const file of approval.files) {
+      line('h4', file.path); line('p', file.kind);
+      if (file.move_path !== null) line('p', `Rename target ${file.move_path}`);
+      line('pre', file.diff);
+    }
+    details.replaceChildren(...content); details.hidden = false;
+  }
+
   function enqueue(view, operation) {
     if (active !== view) return Promise.resolve();
     if (view.pending >= 8) { retire(view, 'Native request queue is full. Attach again to inspect the task.'); return Promise.resolve(); }
@@ -103,8 +159,13 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
       if (active !== view) return;
       const result = await operate(view, operation);
       if (active !== view) return;
-      if (result?.kind !== 'snapshot') throw Error('Invalid native task reply.');
-      render(view, result.task);
+      if (operation.operation === 'review_approval' && result?.kind === 'approval_review') {
+        if (!exactKeys(result, ['kind', 'approval'])) throw Error('Invalid native approval review reply.');
+        renderApprovalReview(validateBrowserApprovalReview(result.approval, view.task, operation));
+      } else {
+        if (result?.kind !== 'snapshot') throw Error('Invalid native task reply.');
+        render(view, result.task);
+      }
     });
     view.chain = next.catch(() => retire(view, 'Request was not confirmed and will not be repeated. Attach again to inspect the task.'));
     return next.finally(() => { view.pending--; });
