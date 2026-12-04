@@ -43,6 +43,15 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm test
+      - name: Install the pinned real jsh fixture for Rust PTY contracts
+        run: |
+          cargo install --locked --debug --git https://github.com/beamiter/jsh.git \
+            --rev d9e18fe636d2041fc23dabd7e3d6aa1159cad2e9 \
+            --root "$RUNNER_TEMP/aether-shell-fixture" jsh
+          test -x "$RUNNER_TEMP/aether-shell-fixture/bin/jsh"
+          test ! -L "$RUNNER_TEMP/aether-shell-fixture/bin/jsh"
+          sha256sum "$RUNNER_TEMP/aether-shell-fixture/bin/jsh"
+          printf '%s\n' "$RUNNER_TEMP/aether-shell-fixture/bin" >> "$GITHUB_PATH"
       - name: Rust contracts and strict lint
         run: |
           for crate in session bridge src-tauri; do
