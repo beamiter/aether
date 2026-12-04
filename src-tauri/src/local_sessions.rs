@@ -476,8 +476,13 @@ impl LocalSessions {
         &self,
         pane: &str,
         sequence: u64,
-    ) -> Result<(tauri_terminal_frame_bridge::live::FailedCommandCapture, std::path::PathBuf), String>
-    {
+    ) -> Result<
+        (
+            tauri_terminal_frame_bridge::live::FailedCommandCapture,
+            std::path::PathBuf,
+        ),
+        String,
+    > {
         let pty = self
             .registry
             .reader
