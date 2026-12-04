@@ -543,6 +543,22 @@
 <button class="return-to-terminal" type="button">Back to terminal</button>
 <details id="agent-workspace" hidden>
   <summary>Agent Workspace</summary>
+  <details id="project-working-set">
+    <summary>Project working set (read-only)</summary>
+    <form id="pws-query" class="workspace-controls">
+      <label>Owning Workspace host <select id="pws-source">
+        <option value="local">Local Workspace host</option>
+        <option id="pws-remote-option" value="remote" disabled>Connect a verified Remote Workspace first</option>
+      </select></label>
+      <label>Host-side absolute project root <input id="pws-root" maxlength="4096" placeholder="/path/on/owning/host" required></label>
+      <button id="pws-review" type="submit" disabled>Review project working set</button>
+    </form>
+    <p id="pws-status" role="status"></p>
+    <section id="pws-snapshot" aria-label="Read-only project working set" hidden>
+      <p id="pws-host"></p><p id="pws-project"></p><p id="pws-revision"></p><p id="pws-bounds"></p>
+      <ul id="pws-entries"></ul>
+    </section>
+  </details>
   <div class="workspace-controls">
     <button id="workspace-refresh" type="button">Refresh CLI sessions</button>
     <button id="workspace-previous" type="button" disabled>Previous page</button>

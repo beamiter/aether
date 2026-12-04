@@ -18,6 +18,8 @@ struct Source {
     view: Uuid,
     alias: String,
     host_id: String,
+    #[serde(skip)]
+    executable: String,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +121,7 @@ impl Viewer {
                     view: Uuid::new_v4(),
                     alias: alias.trim().into(),
                     host_id: host_id.trim().into(),
+                    executable: executable.trim().into(),
                 });
                 self.revision = 0;
             }
@@ -195,6 +198,23 @@ impl Viewer {
             .filter(|s| s.view == view)
             .map(|_| ())
             .ok_or_else(|| "Remote Workspace source changed.".into())
+    }
+
+    pub(super) fn working_set_host(
+        &self,
+        view: Uuid,
+        host_id: &str,
+    ) -> Result<jterm_core::agent_workspace::WorkspaceSshHost, String> {
+        self.require(view)?;
+        let source = self.source.as_ref().expect("selected remote source");
+        if !self.reader.connected || source.host_id != host_id {
+            return Err("Choose the currently verified remote Workspace host.".into());
+        }
+        jterm_core::agent_workspace::WorkspaceSshHost::new(
+            &source.alias,
+            &source.executable,
+            &source.host_id,
+        )
     }
 
     fn command(&mut self, command: Command) -> Result<(), String> {

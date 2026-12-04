@@ -21,6 +21,7 @@ mod queue;
 mod remote;
 mod terminal;
 mod tools;
+mod working_set;
 
 #[cfg(target_os = "linux")]
 pub(crate) use native_tasks::Identity as EvaMaterialIdentity;
@@ -135,6 +136,44 @@ pub(crate) async fn workspace_remote<R: tauri::Runtime>(
         viewer.execute(action)
     })
     .await?;
+    Ok(Receipt { request, value })
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_project_working_set<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: u32,
+    source: working_set::Source,
+    root: String,
+    workspace: tauri::State<'_, Workspace>,
+) -> Result<Receipt<working_set::View>, String> {
+    super::require_terminal_window(&window)?;
+    admit(request)?;
+    let remote = match &source {
+        working_set::Source::Local => None,
+        working_set::Source::Remote { view, host_id } => {
+            let (view, host_id) = (*view, host_id.clone());
+            Some(
+                super::run_bridge(workspace.remote.clone(), move |viewer| {
+                    viewer.working_set_host(view, &host_id)
+                })
+                .await?,
+            )
+        }
+    };
+    let selected = source.clone();
+    let value =
+        tauri::async_runtime::spawn_blocking(move || working_set::read(source, root, remote))
+            .await
+            .map_err(|error| error.to_string())??;
+    // A disconnected or replaced host cannot publish a late snapshot into the
+    // current selection. The query never holds the remote viewer's lock.
+    if let working_set::Source::Remote { view, host_id } = selected {
+        super::run_bridge(workspace.remote.clone(), move |viewer| {
+            viewer.working_set_host(view, &host_id).map(|_| ())
+        })
+        .await?;
+    }
     Ok(Receipt { request, value })
 }
 

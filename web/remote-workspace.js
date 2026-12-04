@@ -1,9 +1,11 @@
 // The remote catalog has its own reader. Remote identities never enter the local
 // Workspace activation, submission, or task controls.
+import {installProjectWorkingSet} from './project-working-set.js';
 export function installRemoteWorkspace(document, invoke) {
   const el = name => document.getElementById('rws-' + name);
   const select = el('conversation'), query = el('query'), status = el('status');
   let state = null, sequence = 0, intent = 0, pending = false, timer = null, closing = false;
+  const workingSet=installProjectWorkingSet(document,invoke,()=>state?.connected&&!closing?state.source:null);
   const sameSource = (a, b) => a && b && a.view === b.view && a.alias === b.alias && a.host_id === b.host_id;
   const matchesSearch = () => state && (select.value || null) === state.conversation && query.value.trim() === state.query;
 
@@ -24,6 +26,7 @@ export function installRemoteWorkspace(document, invoke) {
     el('more').disabled = locked || !matchesSearch();
     el('disconnect').disabled = !state || closing;
     for (const b of el('hits').querySelectorAll('button')) b.disabled = locked;
+    workingSet.controls();
   }
   function showResults() {
     const row = state?.rows.find(item => item.id === select.value);
