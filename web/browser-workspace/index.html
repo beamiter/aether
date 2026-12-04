@@ -42,6 +42,41 @@
           <tbody id="catalog-rows"></tbody>
         </table>
       </div>
+      <section id="browser-eva-panel" hidden aria-labelledby="browser-eva-title">
+        <h2 id="browser-eva-title">Eva</h2>
+        <p class="hint">Connect to the saved Mission selected on your host.</p>
+        <div class="actions">
+          <button id="browser-eva-attach" type="button">Connect Eva</button>
+          <button id="browser-eva-detach" type="button" disabled>Disconnect Eva</button>
+        </div>
+        <p id="browser-eva-status" role="status" aria-live="polite"></p>
+        <dl class="mission-details">
+          <dt>Mission ID</dt><dd id="browser-eva-mission"></dd>
+          <dt>Reviewed revision</dt><dd id="browser-eva-revision"></dd>
+        </dl>
+        <p id="browser-eva-context" class="hint"></p>
+        <div class="eva-import">
+          <label for="browser-eva-import-code">Desktop conversation code</label>
+          <input id="browser-eva-import-code" type="password" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" disabled>
+          <button id="browser-eva-import" type="button" disabled>Import desktop conversation</button>
+        </div>
+        <form id="browser-eva-form">
+          <label for="browser-eva-question">Ask Eva</label>
+          <textarea id="browser-eva-question" rows="3" maxlength="8192" autocomplete="off" disabled></textarea>
+          <div class="actions">
+            <button id="browser-eva-ask" type="submit" disabled>Ask Eva</button>
+            <button id="browser-eva-cancel" type="button" disabled>Cancel turn</button>
+          </div>
+        </form>
+        <div id="browser-eva-exchanges" class="eva-exchanges" aria-live="polite"></div>
+        <h3>Conversation history</h3>
+        <div class="actions">
+          <button id="browser-eva-history" type="button" disabled>Load history</button>
+          <button id="browser-eva-more" type="button" disabled>Earlier exchanges</button>
+        </div>
+        <div id="browser-eva-history-rows" class="eva-history"></div>
+        <button id="browser-eva-discard" class="secondary" type="button">Forget Eva access</button>
+      </section>
       <section id="browser-project-panel" hidden aria-labelledby="browser-project-title">
         <div class="toolbar">
           <h2 id="browser-project-title">Project working set</h2>

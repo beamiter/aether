@@ -1,5 +1,6 @@
 export const NATIVE_GRANT_KEY = 'aether.browser.native-grant.v1';
 export const TERMINAL_GRANT_KEY = 'aether.browser.terminal-grant.v1';
+export const EVA_GRANT_KEY = 'aether.browser.eva-grant.v1';
 const isGrant = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 
 const SCHEMA = 'jterm-workspace-browser/v1';
@@ -30,6 +31,33 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
   let nativeGrant = null, native = null, nativeVersion = 0;
   try { const saved = storage?.getItem(NATIVE_GRANT_KEY); if (isGrant(saved)) nativeGrant = saved; else storage?.removeItem(NATIVE_GRANT_KEY); } catch {}
   const loadNative = options.loadNative ?? (() => import('./browser-native.js'));
+  let evaGrant = null, eva = null, evaVersion = 0;
+  try { const saved = storage?.getItem(EVA_GRANT_KEY); if (isGrant(saved)) evaGrant = saved; else storage?.removeItem(EVA_GRANT_KEY); } catch {}
+  const loadEva = options.loadEva ?? (() => import('./browser-eva.js'));
+  function forgetEva() {
+    evaGrant = null; evaVersion++;
+    try { storage?.removeItem(EVA_GRANT_KEY); } catch {}
+    eva?.reset(); eva = null;
+  }
+  function rememberEva(value) {
+    forgetEva();
+    if (!isGrant(value)) return;
+    evaGrant = value;
+    try { storage?.setItem(EVA_GRANT_KEY, value); } catch {}
+  }
+  async function enableEva() {
+    if (eva?.isEnabled?.() === false) eva = null;
+    if (!evaGrant || eva) return;
+    const token = ++evaVersion, access = evaGrant;
+    try {
+      const module = await loadEva();
+      if (token !== evaVersion || access !== evaGrant || !authenticated) return;
+      eva = module.installBrowserEva(document, {grant: access, request,
+        unauthorized() { if (token === evaVersion) { showPairing(); message('Session expired. Pair this browser again.'); } },
+        discard() { if (token === evaVersion) forgetEva(); },
+      });
+    } catch { if (token === evaVersion) message('Connected to the host. Eva controls could not load. Refresh this page to try again.', true); }
+  }
   function forgetNative() {
     nativeGrant = null; nativeVersion++;
     try { storage?.removeItem(NATIVE_GRANT_KEY); } catch {}
@@ -118,6 +146,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     catalog.setAttribute('aria-busy', String(value));
   }
   function showPairing() {
+    forgetEva();
     forgetTerminal();
     forgetNative();
     authenticated = false;
@@ -137,6 +166,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     if (projectMode !== scoped || missionMode !== mission) {
       project?.reset(); project = null; terminal?.reset(); terminal = null; terminalVersion++;
       native?.reset(); native = null; nativeVersion++;
+      eva?.reset(); eva = null; evaVersion++;
       projectMode = scoped;
       missionMode = mission;
     }
@@ -168,6 +198,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     message('Connected to the host.');
     void enableTerminal();
     void enableNative();
+    void enableEva();
   }
   async function load() {
     const response = await request('/api/workspace');
@@ -180,6 +211,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     render(validateWorkspace(await response.json()), response.headers?.get('X-Aether-Workspace-Scope'));
   }
   function failed(error) {
+    eva?.reset(); eva = null; evaVersion++;
     project?.reset(); project = null; terminal?.reset(); terminal = null; terminalVersion++;
     native?.reset(); native = null; nativeVersion++;
     clearCatalog();
@@ -216,6 +248,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
       }
       rememberTerminal(response.headers?.get('X-Aether-Terminal-Grant'));
       rememberNative(response.headers?.get('X-Aether-Native-Grant'));
+      rememberEva(response.headers?.get('X-Aether-Eva-Grant'));
       await load();
     } catch (error) { failed(error); }
     finally { setBusy(false); }
@@ -223,6 +256,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
   async function logout() {
     if (busy || !authenticated) return;
     setBusy(true);
+    forgetEva();
     forgetTerminal();
     forgetNative();
     clearCatalog();

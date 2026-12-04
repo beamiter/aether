@@ -3449,6 +3449,7 @@ dependencies = [
 name = "tauri-terminal-lab"
 version = "0.0.1"
 dependencies = [
+ "companion-client",
  "companion-host",
  "gdkwayland-sys",
  "gdkx11",

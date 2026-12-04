@@ -77,3 +77,13 @@ textarea { display: block; width: 100%; margin: 10px 0; padding: 10px; border: 1
 .native-approval-details h4 {margin-bottom:8px;}
 .native-approval-details pre {max-height:22rem; overflow:auto;}
 .browser-native-review-approval {margin-left:8px;}
+
+#browser-eva-panel {margin-top:24px;}
+#browser-eva-status {min-height:1.6em;}
+.eva-import {display:grid; gap:10px; margin-block:20px;}
+.eva-import button {justify-self:start;}
+.eva-exchanges, .eva-history {max-height:65vh; overflow:auto; margin-block:16px;}
+.eva-exchanges article, .eva-history article {padding-block:12px; border-bottom:1px solid #647792;}
+.eva-exchanges h4, .eva-history h4 {margin:8px 0;}
+.eva-exchanges pre, .eva-history pre {white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext; font:inherit;}
+#browser-eva-discard {margin-top:16px;}

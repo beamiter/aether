@@ -25,6 +25,7 @@ uuid = { version = "~1.26.0", features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 companion-host = { version = "0.1.0", path = "../vendor/companion-host" }
+companion-client = { path = "../vendor/companion-client" }
 gdkwayland-sys = "0.18"
 gdkx11 = "0.18"
 gtk = "0.18"

@@ -37,7 +37,7 @@
     "vendor/companion-protocol/Cargo.toml": "3c577f5143a2f8cc3ccb514bba17440c2bdcf37dcc4668d16cd788990767f01b",
     "vendor/companion-protocol/LICENSE": "df864a86870c22b4a37004850372cd147b82495362f64676fecbe28f27f58d42",
     "vendor/companion-protocol/src/history.rs": "24ca55278873aa35e1c57125da4eb166dc33fb25913985f00ee8c7c4d1a4b746",
-    "vendor/companion-protocol/src/lib.rs": "59545ee3c84edef6476d6d46370245518212b8cf23395109559623c3a95a1fed",
+    "vendor/companion-protocol/src/lib.rs": "8065118166fb723a8370e44f04f47c50c28bd56b9b70d51a4973686d9bac1fd5",
     "vendor/companion-protocol/src/proactivity.rs": "26c157edee95a4f1afb23ce0f61ae8dbb51ff528a83afacde14aefc2dcdf99d9",
     "vendor/companion-protocol/src/provider.rs": "c7f974a0f437a59fe982450ca458754029187902f18a55de6a6b237878810f78",
     "vendor/companion-protocol/src/strict_json.rs": "164ee7f85ea1922492afb845f2ec56311511a8950985546ed2785be8f98504a1",

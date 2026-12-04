@@ -108,6 +108,8 @@ pub enum HostFeature {
     PlanRecoveryV1,
     /// Durable recovery tickets for exact retained report grants. Requires retained reads.
     PlanReportRecoveryV1,
+    /// Exact consumed-transfer working history in Context pages. Requires transfer.
+    TransferredDialogueHistoryV1,
 }
 /// The only accepted feature sets; order is fixed so a list cannot smuggle duplicates.
 pub fn valid_host_features(features: &[HostFeature]) -> bool {
@@ -136,6 +138,11 @@ pub fn valid_host_features(features: &[HostFeature]) -> bool {
     }
     if (features.contains(&ConversationTransferV1) || features.contains(&ConversationSourcesV1))
         && !features.contains(&ConversationContextV1)
+    {
+        return false;
+    }
+    if features.contains(&TransferredDialogueHistoryV1)
+        && !features.contains(&ConversationTransferV1)
     {
         return false;
     }
@@ -200,6 +207,7 @@ pub fn valid_host_features(features: &[HostFeature]) -> bool {
         PlanReportReleaseV1,
         PlanRecoveryV1,
         PlanReportRecoveryV1,
+        TransferredDialogueHistoryV1,
     ] {
         if remaining.first() == Some(&optional) {
             remaining = &remaining[1..];

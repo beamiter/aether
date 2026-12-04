@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod browser_eva;
 use local_sessions::{HistoryRequest, LocalSessions, LocalShellStatus, TabActivation};
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::Channel, webview::PageLoadEvent, Manager};
@@ -1222,6 +1224,10 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = browser_eva::run_if_requested() {
+        std::process::exit(code);
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--jterm-files-rpc"))
         && args.next().is_none()

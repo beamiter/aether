@@ -602,6 +602,24 @@ running Agent tasks explicitly linked to that Mission. Use the same Mission
 ID after a gateway restart, pair with the new code and review again.
 Changing the Mission requires a new review before continuing an activity.
 
+To continue an Eva conversation in the paired browser, run the gateway from
+the desktop session that runs Eva, with the saved Mission ID and the absolute
+path to the Aether executable. Both Aether and the running Eva coordinator
+must support browser conversation continuation.
+
+```sh
+node scripts/serve-browser-workspace.mjs \
+  --sessiond "$SESSIOND" --state-dir "$WORKSPACE_STATE_DIR" --port 48721 \
+  --mission-id "$MISSION_ID" --eva "$AETHER"
+```
+
+Pair the browser and connect Eva. On the desktop, use the same saved Mission
+with no active task and choose **Continue in another window**. Import the code
+into an empty browser conversation. The code expires after five minutes and
+can be used once. After import, the browser can show the transferred dialogue
+and ask the next question through the workstation's existing Eva provider.
+Changing the saved Mission invalidates the current browser attachment.
+
 To continue a specific running CLI terminal in the browser, list the current
 runtime epochs on the workstation.
 

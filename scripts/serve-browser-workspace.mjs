@@ -10,6 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {parseArgs, promisify} from 'node:util';
 import {browserTerminal, openBrowserTerminal} from './browser-workspace-terminal.mjs';
 import {browserNative, openBrowserNative} from './browser-workspace-native.mjs';
+import {browserEva, openBrowserEva} from './browser-workspace-eva.mjs';
 import {browserProject, isMissionId} from './browser-workspace-project.mjs';
 import {exactKeys, RelayRequestError} from './browser-workspace-relay.mjs';
 
@@ -103,17 +104,21 @@ async function jsonInput(request, limit, subject) {
   return {status: 400, message: `Invalid ${subject.toLowerCase()} request.`};
 }
 
-export async function startBrowserWorkspace({readWorkspace, openTerminal, openNative, project, port = 0, now = () => performance.now()}) {
+export async function startBrowserWorkspace({readWorkspace, openTerminal, openNative, openEva, project, port = 0, now = () => performance.now()}) {
   if (!project && typeof readWorkspace !== 'function') throw new TypeError('A Workspace reader is required.');
   if (openTerminal !== undefined && typeof openTerminal !== 'function') throw new TypeError('Invalid terminal opener.');
   if (openNative !== undefined && typeof openNative !== 'function') throw new TypeError('Invalid native task opener.');
-  const missionMode = project?.missionId !== undefined;
+  const configuredMissionId = project?.missionId;
+  const missionMode = configuredMissionId !== undefined;
   if (project && ((missionMode
       ? !isMissionId(project.missionId) || project.root !== undefined
       : typeof project.root !== 'string' || !isAbsolute(project.root) || project.root === '/') ||
       typeof project.read !== 'function' || typeof project.open !== 'function' ||
       (project.openNative !== undefined && typeof project.openNative !== 'function'))) {
     throw new TypeError('Invalid browser project configuration.');
+  }
+  if (openEva !== undefined && (typeof openEva !== 'function' || !missionMode)) {
+    throw new TypeError('Eva requires a configured saved Mission and an opener.');
   }
   if ([project, openTerminal, openNative].filter(Boolean).length > 1) throw new TypeError('Select one browser control mode.');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid loopback port.');
@@ -129,7 +134,12 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
     prefix: '/api/native', grant: 'X-Aether-Native-Grant',
     assets: NATIVE_ASSETS, cap: NATIVE_BODY_LIMIT, subject: 'Native task',
   } : null;
-  const accessModes = [terminalAccess, nativeAccess].filter(Boolean);
+  const evaAccess = openEva ? {
+    service: browserEva(() => openEva({missionId: configuredMissionId})),
+    prefix: '/api/eva', grant: 'X-Aether-Eva-Grant',
+    assets: [['/browser-eva.js', 'browser-workspace/browser-eva.js', JS]], cap: 16 * 1024, subject: 'Eva',
+  } : null;
+  const accessModes = [terminalAccess, nativeAccess, evaAccess].filter(Boolean);
   const files = [...ASSETS, ...accessModes.flatMap(access => access.assets)];
   if (project) files.push(['/browser-project.js', 'browser-workspace/browser-project.js', JS]);
   const assets = new Map(await Promise.all(files.map(async ([route, name, type]) => [route, {
@@ -147,8 +157,10 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
   function revokeSession() {
     clearTimeout(sessionTimer);
     session = null;
-    if (projectService) projectService.revoke();
-    else for (const access of accessModes) access.service.revoke();
+    if (projectService) {
+      projectService.revoke();
+      evaAccess?.service.revoke();
+    } else for (const access of accessModes) access.service.revoke();
   }
 
   function authenticated(request) {
@@ -293,7 +305,7 @@ async function main() {
   const {values} = parseArgs({options: {
     sessiond: {type: 'string'}, 'state-dir': {type: 'string'}, port: {type: 'string', default: '0'},
     'terminal-epoch': {type: 'string'}, 'native-epoch': {type: 'string'}, 'project-root': {type: 'string'},
-    'mission-id': {type: 'string'}, 'project-native': {type: 'boolean'},
+    'mission-id': {type: 'string'}, 'project-native': {type: 'boolean'}, 'eva': {type: 'string'},
   }});
   const sessiond = values.sessiond;
   const stateDir = values['state-dir'];
@@ -301,13 +313,15 @@ async function main() {
   const nativeEpoch = values['native-epoch']?.toLowerCase();
   const projectRoot = values['project-root'];
   const missionId = values['mission-id'];
+  const evaBinary = values.eva;
   if (!sessiond || !stateDir || !isAbsolute(sessiond) || !isAbsolute(stateDir) ||
       !/^[0-9]{1,5}$/.test(values.port) || [terminalEpoch, nativeEpoch].some(epoch => epoch !== undefined && !EPOCH.test(epoch)) ||
       (projectRoot !== undefined && (!isAbsolute(projectRoot) || Buffer.byteLength(projectRoot) > 4096)) ||
       (missionId !== undefined && !isMissionId(missionId)) ||
+      (evaBinary !== undefined && (missionId === undefined || !isAbsolute(evaBinary))) ||
       (values['project-native'] && projectRoot === undefined && missionId === undefined) ||
       [terminalEpoch, nativeEpoch, projectRoot, missionId].filter(value => value !== undefined).length > 1) {
-    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID | --project-root ABSOLUTE_ROOT [--project-native] | --mission-id mission:UUID [--project-native]]');
+    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID | --project-root ABSOLUTE_ROOT [--project-native] | --mission-id mission:UUID [--project-native] [--eva ABSOLUTE_AETHER_BINARY]]');
   }
   await access(sessiond, constants.X_OK);
   if (!(await stat(sessiond)).isFile() || !(await stat(stateDir)).isDirectory()) {
@@ -321,8 +335,20 @@ async function main() {
   if (root !== undefined && (root === '/' || !(await stat(root)).isDirectory())) {
     throw new Error('Choose a shared project directory below the filesystem root.');
   }
+  let openEva;
+  if (evaBinary !== undefined) {
+    await access(evaBinary, constants.X_OK);
+    if (!(await stat(evaBinary)).isFile()) throw new Error('Supply the executable Aether binary.');
+    const evaState = await realpath(stateDir);
+    const evaEnv = {...env};
+    for (const key of ['EVA_COMPANION_SOCKET', 'XDG_RUNTIME_DIR', 'XDG_SESSION_ID']) {
+      if (process.env[key] !== undefined) evaEnv[key] = process.env[key];
+    }
+    openEva = ({missionId}) => openBrowserEva({binary: evaBinary, stateDir: evaState, missionId, env: evaEnv});
+  }
   const app = await startBrowserWorkspace({
     port: Number(values.port),
+    openEva,
     openTerminal: terminalEpoch === undefined ? undefined : size => openBrowserTerminal({binary: sessiond, stateDir, epoch: terminalEpoch, env}, size),
     openNative: nativeEpoch === undefined ? undefined : () => openBrowserNative({binary: sessiond, stateDir, epoch: nativeEpoch, env}),
     project: root === undefined && missionId === undefined ? undefined : {

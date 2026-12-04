@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {installBrowserProject, validateProject} from '../web/browser-workspace/browser-project.js';
-import {installWorkspace, validateWorkspace, TERMINAL_GRANT_KEY, NATIVE_GRANT_KEY} from '../web/browser-workspace/workspace.js';
+import {installWorkspace, validateWorkspace, TERMINAL_GRANT_KEY, NATIVE_GRANT_KEY, EVA_GRANT_KEY} from '../web/browser-workspace/workspace.js';
 
 const row = {title: 'Build project', kind: 'Native', provider: 'Codex', state: 'Running', updated_at_ms: 1};
 const snapshot = (rows = [row], has_more = false) => ({schema: 'jterm-workspace-browser/v1', rows, has_more});
@@ -497,4 +497,49 @@ test('changing root scope to Mission resets old scoped controls before installin
   assert.deepEqual(modes, [false, true]);
   assert.equal(resets, 2);
   assert.equal(f.get('catalog-title').textContent, 'Mission workspace');
+});
+
+
+test('Eva pairing persists only its purpose grant and never loads terminal or Agent controls', async () => {
+  const storage = terminalStorage(); let config; let installs = 0;
+  const paired = response(204); paired.headers = {get: name => name === 'X-Aether-Eva-Grant' ? grant : null};
+  const f = fixture([response(401), paired, response(200, snapshot())], {
+    storage, loadTerminal: async () => { throw Error('unrequested terminal'); },
+    loadNative: async () => { throw Error('unrequested Agent'); },
+    loadEva: async () => ({installBrowserEva(_document, options) { config = options; installs++; return {reset() {}}; }}),
+  });
+  await f.controller.ready;
+  f.get('pair-code').value = 'private'; await f.get('pair-form').emit('submit'); await turn();
+  assert.equal(installs, 1); assert.equal(config.grant, grant);
+  assert.deepEqual([...storage.saved], [[EVA_GRANT_KEY, grant]]);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/workspace', '/api/pair', '/api/workspace']);
+  config.discard(); assert.equal(storage.saved.size, 0);
+});
+
+test('restored Eva access remains independent and late module load cannot survive session expiry', async () => {
+  const storage = terminalStorage(grant); storage.setItem(EVA_GRANT_KEY, grant); storage.setItem(NATIVE_GRANT_KEY, grant);
+  let finish; let installed = 0;
+  const f = fixture([response(200, snapshot()), response(401)], {
+    storage, loadTerminal: async () => ({installBrowserTerminal() { return {reset() {}}; }}),
+    loadNative: async () => ({installBrowserNative() { return {reset() {}}; }}),
+    loadEva: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await f.controller.ready; await f.controller.refresh();
+  finish({installBrowserEva() { installed++; return {reset() {}}; }}); await turn();
+  assert.equal(installed, 0); assert.equal(storage.saved.size, 0);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/workspace', '/api/workspace']);
+});
+
+test('forgetting restored Eva access preserves independently granted terminal and Agent access', async () => {
+  const storage = terminalStorage(grant); storage.setItem(EVA_GRANT_KEY, grant); storage.setItem(NATIVE_GRANT_KEY, grant);
+  let config; let loads = 0;
+  const f = fixture([response(200, snapshot())], {
+    storage, loadTerminal: async () => ({installBrowserTerminal() { return {reset() {}}; }}),
+    loadNative: async () => ({installBrowserNative() { return {reset() {}}; }}),
+    loadEva: async () => ({installBrowserEva(_document, options) { config = options; loads++; return {reset() {}}; }}),
+  });
+  await f.controller.ready; await turn(); config.discard();
+  assert.equal(loads, 1); assert.equal(storage.getItem(EVA_GRANT_KEY), undefined);
+  assert.equal(storage.getItem(TERMINAL_GRANT_KEY), grant); assert.equal(storage.getItem(NATIVE_GRANT_KEY), grant);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/workspace']);
 });
