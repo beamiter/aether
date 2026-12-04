@@ -21,6 +21,14 @@ def digest(path):
         for chunk in iter(lambda:stream.read(1024*1024),b''):result.update(chunk)
     return result.hexdigest()
 
+def restored_groups_ready(snapshot,marked_group):
+    # Counts appear while restoreWorkspace is still populating temporary groups.
+    # The saved metadata is committed only after the remote receipts/refocus.
+    return (len(snapshot['groups'])==3 and len(snapshot['locals'])==4 and len(snapshot['remotes'])==1
+            and any(group['id']==marked_group and 'Release panes' in group['text'] and '★' in group['text']
+                    for group in snapshot['groups']))
+
+
 def exercise(driver,owned,args):
     evidence={'case':'PRODUCT.PANE.GROUPS.NATIVE.001','backend':args.backend,'binary_sha256':args.sha256}
     identities={}
@@ -193,7 +201,7 @@ def exercise(driver,owned,args):
                 assert not state()['groups'] and not state()['locals'] and not state()['remotes'] and not state()['writable']
                 assert saved()['groups']==expected_groups
                 driver.type('#restore-local-layout','\ue007')
-                wait(lambda:len(state()['groups'])==3 and len(state()['locals'])==4 and len(state()['remotes'])==1,'explicit complete group restore')
+                wait(lambda:restored_groups_ready(state(),group_b),'explicit complete group restore with saved title and mark')
                 assert any(group['id']==group_b and 'Release panes' in group['text'] and '★' in group['text'] for group in state()['groups'])
                 wait(lambda:group()['id']==group_a and len(state()['panes'])==2,'remembered mixed group restored')
                 assert not state()['writable'] and state()['draft']==''
