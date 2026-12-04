@@ -2826,6 +2826,31 @@ def bookmark_selected_command(driver):
     return card
 
 
+def click_bookmark_and_wait_for_activation(driver, pin):
+    driver.execute("""
+        const selector = arguments[0];
+        window.bookmarkRetentionActivation = null;
+        window.bookmarkRetentionWitness = event => {
+            if (window.bookmarkRetentionActivation != null ||
+                !(event.target instanceof Element) || !event.target.closest(selector)) return;
+            window.bookmarkRetentionActivation = {trusted: event.isTrusted, control: 'command-block-bookmark'};
+        };
+        document.addEventListener('click', window.bookmarkRetentionWitness, true);
+    """, [pin])
+    try:
+        driver.click(pin)
+        return wait_for(
+            lambda: driver.execute("return window.bookmarkRetentionActivation;"),
+            "no native click was observed on the bookmarked command control",
+        )
+    finally:
+        with contextlib.suppress(OSError, ProtocolError):
+            driver.execute("""
+                document.removeEventListener('click', window.bookmarkRetentionWitness, true);
+                delete window.bookmarkRetentionWitness;
+            """)
+
+
 def exercise_bookmark_retention(driver, card, evidence=None):
     def bookmarked():
         return driver.execute(f"return !!document.querySelector({json.dumps(card)} + '[data-bookmarked=true]');")
@@ -2843,6 +2868,7 @@ def exercise_bookmark_retention(driver, card, evidence=None):
             const centerY = rect && rect.top + rect.height / 2;
             return {
               present: Boolean(card), hidden: card?.hidden ?? null, open: card?.open ?? null,
+              revision: card?.dataset.revision ?? null,
               filter: filter.getAttribute('aria-pressed'),
               bookmarked: card?.dataset.bookmarked ?? null,
               pinDisabled: pin?.disabled ?? null,
@@ -2879,15 +2905,7 @@ def exercise_bookmark_retention(driver, card, evidence=None):
 
         ready = wait_for(ready_to_remove, "the original bookmark has no ready visible removal control")
         receipts.append(dict(phase="before_remove", state=ready))
-        driver.execute("""
-            const button=document.querySelector(arguments[0]);
-            window.bookmarkRetentionActivation=null;
-            button.addEventListener('click',event=>{
-                window.bookmarkRetentionActivation={trusted:event.isTrusted,control:'command-block-bookmark'};
-            },{once:true});
-        """, [pin])
-        driver.click(pin)
-        activation = driver.execute("return window.bookmarkRetentionActivation;")
+        activation = click_bookmark_and_wait_for_activation(driver, pin)
         assert activation == {"trusted": True, "control": "command-block-bookmark"}, card_state()
         receipts.append(dict(phase="after_remove_click", state=card_state()))
         wait_for(empty, "removing the bookmark left the record in the filtered list")
@@ -5232,9 +5250,21 @@ def exercise_three_shells(driver, owned, backend, binary, *, data_home):
         wait_for(lambda: state()["draft"] == "", "initial size receipt still pending")
     assert len({pid for pid, _ in identities}) == 3
     assert all(stamp is not None for _, stamp in identities)
-    driver.click("#split-three-local")
-    wait_for(lambda: pane_pixels() == colors,
-             "three visible native panes did not show their separate PTY pixels")
+    driver.click("#split-three-local", trace_hit=True)
+    try:
+        wait_for(lambda: pane_pixels() == colors,
+                 "three visible native panes did not show their separate PTY pixels")
+    except AssertionError:
+        with contextlib.suppress(OSError, ProtocolError):
+            layout = driver.execute("""
+              const panes = document.querySelector('#terminal-panes');
+              const split = document.querySelector('#split-three-local');
+              return {triple: panes?.dataset.triple, disabled: split?.disabled, hidden: split?.hidden,
+                slots: Array.from(panes.querySelectorAll('[data-slot]:not([hidden])'), pane => pane.dataset.slot)};
+            """)
+            print(json.dumps({"case": "AETHER.THREE_PANES.PIXEL_FAILURE", "layout": layout,
+                              "expected": colors, "observed": pane_pixels()}), flush=True)
+        raise
     boxes = driver.execute("""
       return Array.from(document.querySelectorAll('#terminal-panes > [data-slot]:not([hidden])'))
         .sort((a,b)=>Number(a.dataset.slot)-Number(b.dataset.slot))

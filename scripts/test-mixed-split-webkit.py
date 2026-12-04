@@ -109,7 +109,17 @@ def exercise(driver, owned, backend):
     wait(lambda:len(state()['peers'])==1,'remote pane promotion to tab')
     first_tab=driver.execute("return '#ssh-view-tab-list [data-ssh-view=\"'+Array.from(document.querySelectorAll('#ssh-view-tab-list button')).find(b=>b.textContent==='aether-qa').dataset.sshView+'\"]'")
     driver.type(first_tab,'\ue007')
-    wait(lambda:state()['writable'] and state().get('remote')=='aether-qa','select parked remote')
+    try:
+        wait(lambda:state()['writable'] and state().get('remote')=='aether-qa','select parked remote')
+    except AssertionError as error:
+        observed = state()
+        tab = driver.execute("""
+            const tab = document.querySelector(arguments[0]);
+            return {present: !!tab, disabled: tab?.disabled,
+                    current: tab?.getAttribute('aria-current') === 'true'};
+        """, [first_tab])
+        diagnostic = {"tab": tab, "writable": observed["writable"], "remote": observed.get("remote")}
+        raise AssertionError(f"{error}: {json.dumps(diagnostic)}") from error
     def leaves(node):
         return [node['viewId']] if 'viewId' in node else leaves(node['first'])+leaves(node['second'])
     def dormant_checkpoint():
