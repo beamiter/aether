@@ -459,18 +459,25 @@ export function installEvaWorkCard(document, {
     label('eva-sources', [
       view.project_title ? `Project · ${view.project_title}` : '',
       view.history_sources && !view.history_turns?.length ? `${view.history_sources} earlier exchanges used for this reply` : '',
+      view.history_compacted_turn_ids?.length ? `${view.history_compacted_turn_ids.length} earlier exchanges compacted` : '',
       view.selection_pending ? 'Preparing the exact selection for review…' : '',
       view.selection_granted ? 'Selected text may be reused in this conversation' : '',
       !view.memory_paused && view.memory_sources.length ? `Memory · ${view.memory_sources.map(kind => memorySourceLabels[kind]).join(', ')}` : '',
     ].filter(Boolean).join(' · '));
     const sourceTurns = view.history_turns ?? [];
-    show('eva-history-sources', sourceTurns.length > 0);
-    if (!sourceTurns.length) byId('eva-history-sources').open = false;
+    const compactedTurns = view.history_compacted_turn_ids ?? [];
+    show('eva-history-sources', sourceTurns.length > 0 || compactedTurns.length > 0);
+    if (!sourceTurns.length && !compactedTurns.length) byId('eva-history-sources').open = false;
     patchList('eva-history-source-items', sourceTurns, source => {
       const exchange = node('article');
       exchange.append(node('strong', 'You'), node('pre', source.user),
         node('strong', 'Eva'), node('pre', source.assistant));
       return exchange;
+    });
+    patchList('eva-compacted-source-items', compactedTurns, id => {
+      const source = node('article');
+      source.append(node('strong', 'Compacted exchange'), node('code', id));
+      return source;
     });
     show('eva-project-clear', !!view.project_title);
     show('eva-review-failed-command', view.failed_command_available);
@@ -774,7 +781,7 @@ export function installEvaWorkCard(document, {
     root.hidden = true;
     setTerminalCovered(false, restoreFocus);
     toggle.setAttribute('aria-expanded', 'false');
-    for (const id of ['eva-replies', 'eva-attention-items', 'eva-memory-items', 'eva-history-source-items']) {
+    for (const id of ['eva-replies', 'eva-attention-items', 'eva-memory-items', 'eva-history-source-items', 'eva-compacted-source-items']) {
       const target = byId(id);
       signatures.delete(id);
       target.replaceChildren();

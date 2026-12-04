@@ -345,6 +345,7 @@ pub struct View {
     selection_granted: bool,
     history_sources: usize,
     history_turns: Vec<HistorySource>,
+    history_compacted_turn_ids: Vec<String>,
     transfer_available: bool,
     transfer_status: &'static str,
     transfer_code: Option<String>,
@@ -406,6 +407,7 @@ pub(super) struct Card {
     selection_granted: bool,
     history_sources: usize,
     history_turns: Vec<HistorySource>,
+    history_compacted_turn_ids: Vec<String>,
     transfer: ConversationTransferView,
     memory_scope: Option<MemoryScope>,
     memory_entries: Vec<MemoryManagementEntry>,
@@ -638,6 +640,7 @@ impl Card {
     fn clear_history_sources(&mut self) {
         self.history_sources = 0;
         self.history_turns.clear();
+        self.history_compacted_turn_ids.clear();
     }
 
     fn discard_workspace_review(&mut self, host: &mut SharedHost) {
@@ -854,6 +857,7 @@ impl Card {
             turn_id,
             used_turn_ids,
             used_turns,
+            used_compacted_turn_ids,
         }) = host.take_conversation()
         {
             if self.context.as_ref() == Some(&context) {
@@ -882,6 +886,7 @@ impl Card {
                     {
                         self.history_sources = used_turn_ids.len();
                         self.history_turns = used_turns;
+                        self.history_compacted_turn_ids = used_compacted_turn_ids;
                     }
                 }
             }
@@ -1034,6 +1039,7 @@ impl Card {
             selection_granted: self.selection_granted,
             history_sources: self.history_sources,
             history_turns: self.history_turns.clone(),
+            history_compacted_turn_ids: self.history_compacted_turn_ids.clone(),
             transfer_available: host.gate.conversation_transfer_supported(),
             transfer_status: self.transfer.status(),
             transfer_code: self.transfer.code().map(str::to_owned),

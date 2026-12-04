@@ -83,6 +83,9 @@ pub enum HostFeature {
     MemoryTypedV1,
     /// Explicit plan repair proposals from authenticated failed verification. Requires delegation.
     PlanRepairV1,
+    /// Bounded excerpts from older exchanges with explicit source IDs.
+    /// Requires conversation sources and context.
+    ConversationCompactionV1,
 }
 /// The only accepted feature sets; order is fixed so a list cannot smuggle duplicates.
 pub fn valid_host_features(features: &[HostFeature]) -> bool {
@@ -106,6 +109,9 @@ pub fn valid_host_features(features: &[HostFeature]) -> bool {
     if (features.contains(&ConversationTransferV1) || features.contains(&ConversationSourcesV1))
         && !features.contains(&ConversationContextV1)
     {
+        return false;
+    }
+    if features.contains(&ConversationCompactionV1) && !features.contains(&ConversationSourcesV1) {
         return false;
     }
     if features.contains(&WaylandOwnerLocationV1) && !features.contains(&OwnerDiagnosticsV1) {
@@ -133,6 +139,7 @@ pub fn valid_host_features(features: &[HostFeature]) -> bool {
         WorkspaceContextV1,
         MemoryTypedV1,
         PlanRepairV1,
+        ConversationCompactionV1,
     ] {
         if remaining.first() == Some(&optional) {
             remaining = &remaining[1..];
@@ -1388,6 +1395,8 @@ pub enum Reply {
         used_turn_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         used_turns: Vec<HistorySource>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        used_compacted_turn_ids: Vec<String>,
     },
     ConversationTransfer {
         context: ContextRef,

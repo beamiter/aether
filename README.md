@@ -287,6 +287,12 @@ code to continue the conversation. **Connection and usage** shows available
 model roles, the cloud mode, the local budget and the cost limit before a paid
 connection test.
 
+When the coordinator supports conversation compaction, Eva can carry bounded
+excerpts from older exchanges alongside recent complete exchanges. The card
+shows the compacted count and the original turn IDs under **Earlier exchanges
+used for this reply**. Conversation controls and selection revocation also
+clear the corresponding displayed sources.
+
 In a saved native task's **Shared context**, choose **Review with Eva** while
 the pane is bound to that task's Workspace project. The coordinator must
 support `WorkspaceContextV1`. Review the saved fields and materials, including

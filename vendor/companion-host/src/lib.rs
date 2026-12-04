@@ -150,6 +150,7 @@ pub struct HostGate {
     delegation_supported: bool,
     conversation_supported: bool,
     conversation_sources_supported: bool,
+    conversation_compaction_supported: bool,
     provider_controls_supported: bool,
     proactivity_supported: bool,
     conversation_transfer_supported: bool,
@@ -201,6 +202,7 @@ impl HostGate {
             delegation_supported: false,
             conversation_supported: false,
             conversation_sources_supported: false,
+            conversation_compaction_supported: false,
             provider_controls_supported: false,
             proactivity_supported: false,
             conversation_transfer_supported: false,
@@ -461,6 +463,7 @@ impl HostGate {
         self.delegation_supported = false;
         self.conversation_supported = false;
         self.conversation_sources_supported = false;
+        self.conversation_compaction_supported = false;
         self.provider_controls_supported = false;
         self.conversation_transfer_supported = false;
         self.dialogue_progress_supported = false;
@@ -517,6 +520,8 @@ impl HostGate {
                     features.contains(&HostFeature::ConversationContextV1);
                 self.conversation_sources_supported =
                     features.contains(&HostFeature::ConversationSourcesV1);
+                self.conversation_compaction_supported =
+                    features.contains(&HostFeature::ConversationCompactionV1);
                 self.conversation_transfer_supported =
                     features.contains(&HostFeature::ConversationTransferV1);
                 self.dialogue_progress_supported =
@@ -874,7 +879,8 @@ impl<W: Fn()> HostWorker<W> {
         let mut disconnected_notice = false;
         let mut level = FEATURES.len() + COMMON_EXTENSIONS.len() - usize::from(!self.delegates)
             + usize::from(self.native_x11_window.is_some())
-            + usize::from(self.delegates);
+            + usize::from(self.delegates)
+            + 1;
         while !self.stopped() {
             if self
                 .connected(&path, &session, &mut level, &mut disconnected_notice)
@@ -1070,6 +1076,7 @@ fn worker_features(level: usize, delegates: bool, native_x11: bool) -> Vec<HostF
         .chain(native_x11.then_some(HostFeature::X11LossV1))
         .chain(COMMON_EXTENSIONS.iter().copied())
         .chain(delegates.then_some(HostFeature::PlanRepairV1))
+        .chain(std::iter::once(HostFeature::ConversationCompactionV1))
         .take(level.max(1))
         .collect()
 }
@@ -1442,6 +1449,7 @@ impl SharedHost {
                         turn_id,
                         used_turn_ids,
                         used_turns,
+                        used_compacted_turn_ids,
                         ..
                     } = &mut r
                     {
@@ -1455,6 +1463,20 @@ impl SharedHost {
                                     .all(|(id, source)| id == &source.turn_id)
                             {
                                 used_turns.clear();
+                            }
+                            if !self.gate.conversation_compaction_supported
+                                || turn_id.is_none()
+                                || used_compacted_turn_ids.len() > 16
+                                || used_compacted_turn_ids
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(index, id)| {
+                                        !identifier(id)
+                                            || used_compacted_turn_ids[..index].contains(id)
+                                            || used_turn_ids.contains(id)
+                                    })
+                            {
+                                used_compacted_turn_ids.clear();
                             }
                             self.conversation = Some(r);
                         }
@@ -2854,7 +2876,8 @@ mod modern_admission_tests {
 
     #[test]
     fn plan_repair_old_coordinator_fallback_preserves_all_previous_features() {
-        let all = worker_features(usize::MAX, true, true);
+        let latest = worker_features(usize::MAX, true, true);
+        let all = worker_features(latest.len() - 1, true, true);
         assert_eq!(all.last(), Some(&HostFeature::PlanRepairV1));
         for reason in ["invalid_schema", "invalid_host_features"] {
             assert!(predates_features(
@@ -2894,7 +2917,7 @@ mod modern_admission_tests {
         let mut extended = accepted("typed", "boot");
         if let Reply::HostAccepted { features, .. } = &mut extended {
             *features = worker_features(usize::MAX, false, false);
-            let legacy = &features[..features.len() - 1];
+            let legacy = &features[..features.len() - 2];
             assert!(valid_host_features(legacy));
             assert!(!legacy.contains(&HostFeature::MemoryTypedV1));
         }
@@ -2947,14 +2970,12 @@ mod modern_admission_tests {
             for native_x11 in [true, false] {
                 let all = worker_features(usize::MAX, delegates, native_x11);
                 assert_eq!(all.contains(&HostFeature::CognitionDelegationV1), delegates);
-                let old = if delegates {
-                    &all[..all.len() - 1]
-                } else {
-                    &all[..]
-                };
+                let old = &all[..all.len() - 1 - usize::from(delegates)];
                 assert!(old.ends_with(COMMON_EXTENSIONS));
                 assert_eq!(all.contains(&HostFeature::PlanRepairV1), delegates);
+                assert_eq!(all.last(), Some(&HostFeature::ConversationCompactionV1));
                 let fallback = worker_features(all.len() - 1, delegates, native_x11);
+                assert_eq!(fallback.contains(&HostFeature::PlanRepairV1), delegates);
                 assert_eq!(fallback.contains(&HostFeature::X11LossV1), native_x11);
                 assert_eq!(fallback.last(), all.get(all.len() - 2));
                 assert_eq!(fallback, all[..all.len() - 1]);

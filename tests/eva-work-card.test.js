@@ -138,6 +138,27 @@ function fixture({activateConversationPane, onAction} = {}) {
   };
 }
 
+test('compacted context shows its exact source IDs and clears with the next source receipt', async () => {
+  const {card, document, setView} = fixture();
+  const get = id => document.getElementById(id);
+  setView({...initialView, history_sources: 1,
+    history_turns: [{turn_id: 'recent', user: 'Current constraint', assistant: 'Recent answer'}],
+    history_compacted_turn_ids: ['older-1', 'older-2']});
+  await card.open();
+  assert.match(get('eva-sources').textContent, /2 earlier exchanges compacted/);
+  assert.equal(get('eva-history-sources').hidden, false);
+  assert.deepEqual(get('eva-compacted-source-items').children.map(row => row.children[1].textContent),
+    ['older-1', 'older-2']);
+  assert.equal(get('eva-history-source-items').children.length, 1);
+  card.close();
+  setView({...initialView, history_sources: 0, history_turns: [], history_compacted_turn_ids: []});
+  await card.open();
+  assert.equal(get('eva-history-sources').hidden, true);
+  assert.equal(get('eva-history-source-items').children.length, 0);
+  assert.equal(get('eva-compacted-source-items').children.length, 0);
+  assert.doesNotMatch(get('eva-sources').textContent, /compacted/);
+});
+
 test('the plan author sends task dependencies with the current scope and leaves execution to the daemon', async () => {
   const {card, document, actions, setView} = fixture();
   const get = id => document.getElementById(id);
