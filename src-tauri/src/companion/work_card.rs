@@ -6,6 +6,7 @@ use crate::{
         eva_projects::{FailedOutputMission, VerifiedProject},
         EvaMaterialIdentity, EvaMaterialProof, Workspace,
     },
+    local_sessions::FailedCaptureRequest,
     require_terminal_window, LocalSessions,
 };
 use companion_host::{
@@ -25,7 +26,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, WebviewWindow};
-use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
+use tauri_terminal_frame_bridge::{
+    live::BlockSelection, protocol_v4::Counter, semantic::Attachment,
+};
 
 #[path = "work_card_conversation.rs"]
 mod conversation;
@@ -47,6 +50,18 @@ pub struct Selection {
     revision: Counter,
     anchor: usize,
     active: usize,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FailureReviewTarget {
+    CommandBlock {
+        owner: Attachment,
+        selection: BlockSelection,
+    },
+    Execution {
+        id: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -82,6 +97,7 @@ pub enum Action {
     ReviewFailedCommand {},
     ReviewFailedOutput {
         scope_revision: u64,
+        target: Option<FailureReviewTarget>,
     },
     DiscardSelection {},
     ReviewWorkspaceContext {
@@ -259,12 +275,16 @@ enum WorkspaceReviewOrigin {
     },
     FailedOutput {
         mission_revision: u64,
+        target: Option<FailureReviewTarget>,
     },
 }
 
 enum VerifiedMaterials {
     Saved(EvaMaterialProof),
-    FailedOutput(FailedOutputMission),
+    FailedOutput {
+        mission: FailedOutputMission,
+        target: Option<FailureReviewTarget>,
+    },
 }
 
 struct WorkspaceReview {
@@ -1382,19 +1402,29 @@ impl Card {
                 },
                 proof.packet,
             )),
-            VerifiedMaterials::FailedOutput(mission) => {
+            VerifiedMaterials::FailedOutput { mission, target } => {
                 let conversation = self
                     .conversation
                     .id()
                     .ok_or("Wait for Eva to identify this conversation.")?;
-                let sequence = self
-                    .failed_command_sequence()
-                    .ok_or("No failed command is available in this terminal.")?;
-                let packet =
-                    failed_output::packet(sessions, context, conversation, sequence, &mission)?;
+                let request = match &target {
+                    None => FailedCaptureRequest::Latest(
+                        self.failed_command_sequence()
+                            .ok_or("No failed command is available in this terminal.")?,
+                    ),
+                    Some(FailureReviewTarget::CommandBlock { owner, selection }) => {
+                        FailedCaptureRequest::CommandBlock { owner, selection }
+                    }
+                    Some(FailureReviewTarget::Execution { id }) => {
+                        FailedCaptureRequest::Execution(id)
+                    }
+                };
+                let (packet, selected) =
+                    failed_output::packet(sessions, context, conversation, request, &mission)?;
                 Ok((
                     WorkspaceReviewOrigin::FailedOutput {
                         mission_revision: mission.revision,
+                        target: target.map(|_| selected),
                     },
                     packet,
                 ))
@@ -1483,7 +1513,7 @@ impl Card {
             | Action::StartProjectConversation { .. }
             | Action::OriginalConversationUnavailable { .. } => unreachable!(),
             Action::ReviewWorkspaceContext { scope_revision, .. }
-            | Action::ReviewFailedOutput { scope_revision } => {
+            | Action::ReviewFailedOutput { scope_revision, .. } => {
                 if scope_revision != context.revision || !host.gate.workspace_context_supported() {
                     return Err("The selected Eva project or materials capability changed.".into());
                 }
@@ -2461,7 +2491,10 @@ async fn prepare_workspace_materials<R: tauri::Runtime>(
     action: &Action,
 ) -> Result<Option<VerifiedMaterials>, String> {
     let (context, origin, revision) = match action {
-        Action::ReviewFailedOutput { scope_revision } => {
+        Action::ReviewFailedOutput {
+            scope_revision,
+            target,
+        } => {
             let context = project_scope(window).await?;
             if context.revision != *scope_revision {
                 return Err("The selected Eva project changed. Review again.".into());
@@ -2470,7 +2503,10 @@ async fn prepare_workspace_materials<R: tauri::Runtime>(
                 .project_id
                 .ok_or("Choose the failed command's Mission in Eva first.")?;
             let mission = workspace.eva_failed_output_mission(project).await?;
-            return Ok(Some(VerifiedMaterials::FailedOutput(mission)));
+            return Ok(Some(VerifiedMaterials::FailedOutput {
+                mission,
+                target: target.clone(),
+            }));
         }
         Action::ReviewWorkspaceContext {
             scope_revision,
@@ -2531,12 +2567,15 @@ async fn prepare_workspace_materials<R: tauri::Runtime>(
             .reviewed_eva_materials(identity, revision, project, Some(mission_revision))
             .await
             .map(|proof| Some(VerifiedMaterials::Saved(proof))),
-        WorkspaceReviewOrigin::FailedOutput { mission_revision } => {
+        WorkspaceReviewOrigin::FailedOutput {
+            mission_revision,
+            target,
+        } => {
             let mission = workspace.eva_failed_output_mission(project).await?;
             if mission.revision != mission_revision {
                 return Err("The saved Mission changed. Review the failed output again.".into());
             }
-            Ok(Some(VerifiedMaterials::FailedOutput(mission)))
+            Ok(Some(VerifiedMaterials::FailedOutput { mission, target }))
         }
     }
 }

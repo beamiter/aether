@@ -23,6 +23,8 @@ pub(crate) use stream::{
 };
 use stream::{Delivery, LocalStream, Receipt, MAX_OBSERVERS};
 use tauri::ipc::Channel;
+#[cfg(target_os = "linux")]
+use tauri_terminal_frame_bridge::live::{BlockSelection, FailedCommandCapture};
 use tauri_terminal_frame_bridge::{
     live::{CloseStatus, LiveBridge, ViewportPixels},
     semantic::{Attachment, Resume, SessionSelector, Update},
@@ -31,6 +33,16 @@ use tauri_terminal_frame_bridge::{
 use worker::{LocalWorker, TICK};
 
 const MAX_LOCAL_SHELLS: usize = 8;
+
+#[cfg(target_os = "linux")]
+pub(crate) enum FailedCaptureRequest<'a> {
+    Latest(u64),
+    CommandBlock {
+        owner: &'a Attachment,
+        selection: &'a BlockSelection,
+    },
+    Execution(&'a str),
+}
 
 #[derive(serde::Serialize)]
 pub(crate) struct WorkingDirectory {
@@ -475,14 +487,8 @@ impl LocalSessions {
     pub(crate) fn companion_failed_capture(
         &self,
         pane: &str,
-        sequence: u64,
-    ) -> Result<
-        (
-            tauri_terminal_frame_bridge::live::FailedCommandCapture,
-            std::path::PathBuf,
-        ),
-        String,
-    > {
+        request: FailedCaptureRequest<'_>,
+    ) -> Result<(FailedCommandCapture, std::path::PathBuf), String> {
         let pty = self
             .registry
             .reader
@@ -493,15 +499,38 @@ impl LocalSessions {
             .ok_or("Use a failed command from the current local terminal.")?;
         let epoch = pty.target.epoch;
         let owner = pty.bridge.attachment(epoch)?;
-        let captured = pty.bridge.capture_failed_command(
-            &owner,
-            sequence,
-            jterm_core::execution_journal::output_capture_enabled(),
-            |text| {
-                let redacted = jterm_core::redact::redact_secrets(text);
-                jterm_core::review_input::safe_multiline_display(&redacted, usize::MAX)
-            },
-        )?;
+        let capture_enabled = jterm_core::execution_journal::output_capture_enabled();
+        let redact = |text: &str| {
+            let redacted = jterm_core::redact::redact_secrets(text);
+            jterm_core::review_input::safe_multiline_display(&redacted, usize::MAX)
+        };
+        let captured = match request {
+            FailedCaptureRequest::Latest(sequence) => {
+                pty.bridge
+                    .capture_failed_command(&owner, sequence, capture_enabled, redact)
+            }
+            FailedCaptureRequest::CommandBlock {
+                owner: requested,
+                selection,
+            } => {
+                if requested != &owner {
+                    return Err("The failed command belongs to another terminal attachment.".into());
+                }
+                pty.bridge.capture_selected_failed_command(
+                    &owner,
+                    selection,
+                    capture_enabled,
+                    redact,
+                )
+            }
+            FailedCaptureRequest::Execution(id) => {
+                if !jterm_core::execution_journal::is_valid_jsh_execution_id(id) {
+                    return Err("Enter a valid jsh execution ID.".into());
+                }
+                pty.bridge
+                    .capture_failed_execution(&owner, id, capture_enabled, redact)
+            }
+        }?;
         let cwd = pty
             .bridge
             .observed_shell_directory(epoch)?

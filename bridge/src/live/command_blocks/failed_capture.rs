@@ -1,4 +1,4 @@
-//! Read-only evidence from the current failed local command, never permission
+//! Read-only evidence from exact retained failed local commands, never permission
 //! to execute it or to read another pane's journal.
 use super::*;
 
@@ -8,7 +8,7 @@ pub const MAX_FAILED_COMMAND_REVIEW_BYTES: usize = 8192;
 pub struct FailedCommandCapture {
     pub owner: Attachment,
     pub selection: BlockSelection,
-    /// Raw live sequence used by the trusted host's current failure observation.
+    /// Raw live sequence of the captured completed command.
     pub sequence: u64,
     pub execution_id: String,
     /// Shell-reported correlation only, never an authorization identity.
@@ -60,6 +60,110 @@ impl LiveBridge {
             .find(|record| record.sequence == projected)
             .ok_or("The failed command is no longer retained.")?;
         capture_record(owner, sequence, record, stream, redact)
+    }
+
+    /// Capture one explicitly selected live failure, including an older retained one.
+    pub fn capture_selected_failed_command(
+        &self,
+        owner: &Attachment,
+        selection: &BlockSelection,
+        capture_enabled: bool,
+        redact: impl FnOnce(&str) -> String,
+    ) -> Result<FailedCommandCapture, String> {
+        let snapshot = self.selected_failure_snapshot(owner, capture_enabled)?;
+        self.capture_selected_failure_snapshot(owner, selection, snapshot, redact)
+    }
+
+    /// Resolve a typed journal execution ID only inside the current live pane.
+    pub fn capture_failed_execution(
+        &self,
+        owner: &Attachment,
+        execution_id: &str,
+        capture_enabled: bool,
+        redact: impl FnOnce(&str) -> String,
+    ) -> Result<FailedCommandCapture, String> {
+        if execution_id.is_empty()
+            || execution_id.len() > shell_markers::MAX_OSC133_ID_BYTES
+            || execution_id.trim() != execution_id
+            || execution_id.chars().any(char::is_control)
+        {
+            return Err("The selected execution identity is invalid.".into());
+        }
+        let snapshot = self.selected_failure_snapshot(owner, capture_enabled)?;
+        let mut matches = snapshot
+            .blocks
+            .iter()
+            .filter(|record| record.execution_id == execution_id);
+        let record = matches
+            .next()
+            .ok_or("The selected execution is no longer retained in this pane.")?;
+        if matches.next().is_some() {
+            return Err("The selected execution identity is ambiguous in this pane.".into());
+        }
+        let selection = BlockSelection {
+            sequence: record.sequence.clone(),
+            revision: record.revision.clone(),
+        };
+        self.capture_selected_failure_snapshot(owner, &selection, snapshot, redact)
+    }
+
+    fn selected_failure_snapshot(
+        &self,
+        owner: &Attachment,
+        capture_enabled: bool,
+    ) -> Result<CommandBlockSnapshot, String> {
+        if !capture_enabled {
+            return Err("Sharing captured command output is disabled.".into());
+        }
+        let epoch = self.validate_attachment(owner)?;
+        let activity = self.command_activity(epoch)?;
+        if activity.running || activity.alternate_screen || activity.prompt.is_none() {
+            return Err("Review a completed failure from an idle normal terminal.".into());
+        }
+        if !self.local_desktop || self.command_source_stream.is_none() {
+            return Err("The failed command has no local capture identity.".into());
+        }
+        self.command_blocks(epoch)
+    }
+
+    fn capture_selected_failure_snapshot(
+        &self,
+        owner: &Attachment,
+        selection: &BlockSelection,
+        snapshot: CommandBlockSnapshot,
+        redact: impl FnOnce(&str) -> String,
+    ) -> Result<FailedCommandCapture, String> {
+        let mut matches = snapshot
+            .blocks
+            .iter()
+            .filter(|record| record.sequence == selection.sequence);
+        let record = matches
+            .next()
+            .ok_or("The selected command is no longer retained.")?;
+        if matches.next().is_some() || !selection.matches(record) {
+            return Err("The selected command revision changed. Review it again.".into());
+        }
+        if snapshot.restored.contains(&record.sequence) {
+            return Err("Restored command history is not a live failure source.".into());
+        }
+        if snapshot
+            .blocks
+            .iter()
+            .filter(|other| other.execution_id == record.execution_id)
+            .count()
+            != 1
+        {
+            return Err("The selected execution identity is ambiguous in this pane.".into());
+        }
+        let sequence = canonical_number(&record.sequence)
+            .and_then(|sequence| sequence.checked_sub(self.restored_commands.offset))
+            .filter(|sequence| *sequence > 0)
+            .ok_or("Restored command history is not a live failure source.")?;
+        let stream = self
+            .command_source_stream
+            .as_deref()
+            .ok_or("The failed command has no local capture identity.")?;
+        capture_record(owner, sequence, record.clone(), stream, redact)
     }
 }
 
@@ -314,5 +418,158 @@ mod tests {
             .unwrap();
         assert_ne!(first.review_digest, second.review_digest);
         assert_eq!(second.exit_code, 9);
+
+        let selected = bridge
+            .capture_failed_execution(&owner, &first.execution_id, true, |text| {
+                text.replace("fixture-secret", "[redacted]")
+            })
+            .unwrap();
+        assert_eq!(selected.execution_id, first.execution_id);
+        assert_eq!(selected.exit_code, 7);
+        assert_eq!(selected.output_digest, first.output_digest);
+        assert!(!selected.text.contains("new-failure"));
+        assert!(selected.text.contains("[redacted]"));
+        let exact = bridge
+            .capture_selected_failed_command(&owner, &selected.selection, true, |text| {
+                text.replace("fixture-secret", "[redacted]")
+            })
+            .unwrap();
+        assert_eq!(exact.review_digest, selected.review_digest);
+        assert_eq!(exact.selection.sequence, first.selection.sequence);
+        let wrong = BlockSelection {
+            revision: "0".repeat(64),
+            ..selected.selection.clone()
+        };
+        assert!(bridge
+            .capture_selected_failed_command(&owner, &wrong, true, |_| panic!(
+                "wrong revision read"
+            ))
+            .is_err());
+        assert!(bridge
+            .capture_selected_failed_command(&stale, &selected.selection, true, |_| panic!(
+                "stale owner read"
+            ))
+            .is_err());
+        assert!(bridge.capture_selected_failed_command(&serde_json::from_value::<Attachment>(serde_json::json!({"session":"11111111111111111111111111111111","epoch":1,"generation":1})).unwrap(), &selected.selection, true,
+            |_| panic!("foreign owner read")).is_err());
+        assert!(bridge
+            .capture_selected_failed_command(&owner, &selected.selection, false, |_| panic!(
+                "private selected read"
+            ))
+            .is_err());
+        assert!(bridge
+            .capture_failed_execution(&owner, &first.execution_id, false, |_| panic!(
+                "private ID read"
+            ))
+            .is_err());
+        assert!(bridge
+            .capture_failed_execution(&owner, "missing-execution", true, |_| panic!(
+                "ID lookup must not fall back"
+            ))
+            .is_err());
+        for invalid in [
+            "",
+            "bad\nid",
+            "x".repeat(shell_markers::MAX_OSC133_ID_BYTES + 1).as_str(),
+        ] {
+            assert!(bridge
+                .capture_failed_execution(&owner, invalid, true, |_| panic!(
+                    "invalid generic identity read"
+                ))
+                .is_err());
+        }
+        let mut ambiguous = bridge.command_blocks(epoch).unwrap();
+        let mut duplicate = ambiguous
+            .blocks
+            .iter()
+            .find(|record| record.execution_id == first.execution_id)
+            .unwrap()
+            .clone();
+        duplicate.sequence = "999".into();
+        duplicate.revision.clear();
+        duplicate.revision = duplicate.digest_without_revision();
+        ambiguous.blocks.push(duplicate);
+        assert!(bridge
+            .capture_selected_failure_snapshot(&owner, &selected.selection, ambiguous, |_| panic!(
+                "ambiguous ID read"
+            ))
+            .is_err());
+
+        bridge
+            .text(
+                epoch,
+                "/bin/sh -c 'echo waiting; read answer; echo successful-command'",
+            )
+            .unwrap();
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !bridge.command_activity(epoch).unwrap().running {
+            bridge.pump_attached_io(epoch).unwrap();
+            assert!(Instant::now() < deadline, "third command never became live");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(bridge
+            .capture_selected_failed_command(&owner, &selected.selection, true, |_| panic!(
+                "running pane source read"
+            ))
+            .is_err());
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        wait(&mut bridge, 3);
+        let success = bridge
+            .command_blocks(epoch)
+            .unwrap()
+            .blocks
+            .into_iter()
+            .find(|record| record.sequence == "3")
+            .unwrap();
+        assert!(bridge
+            .capture_failed_execution(&owner, &success.execution_id, true, |_| panic!(
+                "successful command is not a failure"
+            ))
+            .is_err());
+        assert!(bridge
+            .capture_failed_execution(&owner, &first.execution_id, true, str::to_owned)
+            .is_ok());
+        let history = bridge.completed_pane_history(epoch).unwrap();
+        bridge.close_guarded(&owner, true).unwrap();
+        let mut restored = LiveBridge::local_desktop();
+        let restored_epoch = restored
+            .open_desktop_shell(24, 80, true, None, "test")
+            .unwrap();
+        restored
+            .restore_completed_pane(
+                restored_epoch,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                Some(history),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while restored
+            .command_activity(restored_epoch)
+            .unwrap()
+            .prompt
+            .is_none()
+        {
+            restored.pump_attached_io(restored_epoch).unwrap();
+            assert!(
+                Instant::now() < deadline,
+                "restored shell prompt unavailable"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let restored_owner = restored.attachment(restored_epoch).unwrap();
+        let rejected = restored
+            .capture_selected_failed_command(&restored_owner, &selected.selection, true, |_| {
+                panic!("restored source read")
+            })
+            .err()
+            .unwrap();
+        assert!(rejected.contains("Restored"), "{rejected}");
+        assert!(restored
+            .capture_failed_execution(&restored_owner, &first.execution_id, true, |_| panic!(
+                "restored ID source read"
+            ))
+            .is_err());
+        restored.close_guarded(&restored_owner, true).unwrap();
     }
 }

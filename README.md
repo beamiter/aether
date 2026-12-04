@@ -307,6 +307,14 @@ shows the redacted log excerpt and its source. Enter a question and choose
 **Send reviewed materials** to ask Eva about the failure without copying the
 log. A changed command, directory or Mission requires a fresh review.
 
+For an earlier failure still retained in the current local terminal, open its
+command card and choose **Analyze failure with Eva**. You can also enter an
+execution ID from `jsh context search` in Eva and choose **Review failed execution**.
+Both actions open the redacted log in the same Workspace review. The command
+must belong to the current terminal attachment and its verified Mission
+directory. **Send reviewed materials** checks the same record again before
+sharing it for one question.
+
 With a project selected, open **Project plans** to author and save named tasks,
 roles and dependencies. Enter a goal and choose **Draft with Eva** to preview
 a proposed dependency graph. **Load draft** adds the reviewed tasks to the

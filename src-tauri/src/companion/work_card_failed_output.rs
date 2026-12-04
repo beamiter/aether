@@ -1,5 +1,6 @@
+use super::FailureReviewTarget;
 use crate::agent_workspace::eva_projects::FailedOutputMission;
-use crate::LocalSessions;
+use crate::local_sessions::{FailedCaptureRequest, LocalSessions};
 use companion_host::{
     ContextRef, WorkspaceContextPacket, WorkspaceMaterial, WorkspaceMaterialKind,
     WorkspaceMaterialSource,
@@ -18,13 +19,13 @@ pub(super) fn packet(
     sessions: &LocalSessions,
     context: &ContextRef,
     conversation: &str,
-    sequence: u64,
+    request: FailedCaptureRequest<'_>,
     mission: &FailedOutputMission,
-) -> Result<WorkspaceContextPacket, String> {
+) -> Result<(WorkspaceContextPacket, FailureReviewTarget), String> {
     if context.project_id.as_deref() != Some(mission.id.as_str()) || context.task_id.is_none() {
         return Err("The failed command is outside the current Eva Mission.".into());
     }
-    let (captured, observed) = sessions.companion_failed_capture(&context.pane_id, sequence)?;
+    let (captured, observed) = sessions.companion_failed_capture(&context.pane_id, request)?;
     if !captured
         .cwd
         .as_deref()
@@ -62,7 +63,13 @@ pub(super) fn packet(
     if !packet.valid() {
         return Err("The captured output cannot be reviewed with its exact source.".into());
     }
-    Ok(packet)
+    Ok((
+        packet,
+        FailureReviewTarget::CommandBlock {
+            owner: captured.owner,
+            selection: captured.selection,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -158,7 +165,14 @@ mod tests {
             project_id: Some(mission.id.clone()),
             revision: 3,
         };
-        let packet = packet(&sessions, &context, "existing-dialogue", sequence, &mission).unwrap();
+        let (packet, _) = packet(
+            &sessions,
+            &context,
+            "existing-dialogue",
+            FailedCaptureRequest::Latest(sequence),
+            &mission,
+        )
+        .unwrap();
         let material = &packet.materials[0];
         assert_eq!(material.kind, WorkspaceMaterialKind::Log);
         assert!(material.text.contains("Exit status: 17"));

@@ -315,3 +315,37 @@ test('a selected batch opens with verified chronological records and copy checks
   retained=[newer];copy.click();await tick();assert.equal(copies.length,1);
   assert.match(get('#command-block-batch-review-status').textContent,/records changed/);
 });
+
+test('Eva failure controls bind the exact retained shell-reported failure and retire with its card or capability',async()=>{
+  const {get,document}=commandBlockDom();
+  let active=owner,capable=true;
+  const calls=[];
+  const failed={...block,exit:7};
+  let retained=[failed,{...block,sequence:'3',revision:'b'.repeat(64),exit:0},
+    {...block,sequence:'2',revision:'c'.repeat(64),exit:2,output:{kind:'screen_operation'}},
+    {...block,sequence:'1',revision:'e'.repeat(64),exit:5}];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async attachment=>({owner:attachment,enabled:true,blocks:retained,bookmarked:[],
+      restored:retained.some(record=>record.sequence==='1')?['1']:[]}),
+    canAnalyzeFailure:()=>capable,analyzeFailure:(target,current)=>calls.push({target,current}),returnToTerminal(){},
+  });
+  const tick=()=>new Promise(setImmediate);
+  blocks.updateOwner();get('#command-block-toggle').click();await tick();
+  const cards=get('#command-block-list').children;
+  const button=cards[0].querySelector('.command-block-eva-failure');
+  assert.ok(button);assert.equal(button.disabled,false);
+  assert.equal(cards[1].querySelector('.command-block-eva-failure'),null);
+  assert.equal(cards[2].querySelector('.command-block-eva-failure'),null);
+  assert.equal(cards[3].querySelector('.command-block-eva-failure'),null);
+  await button.click();
+  assert.deepEqual(calls[0].target,{kind:'command_block',owner,selection:{sequence:'4',revision:'a'.repeat(64)}});
+  assert.equal(calls[0].current(),true);
+  capable=false;blocks.refreshFailureControls();assert.equal(button.disabled,true);
+  await button.events.click();assert.equal(calls.length,1);
+  capable=true;
+  retained=[{...failed,revision:'d'.repeat(64)}];get('#command-block-refresh').click();await tick();
+  await button.events.click();assert.equal(calls.length,1);
+  assert.equal(calls[0].current(),false);
+  active={...owner,generation:3};blocks.updateOwner();
+  assert.equal(calls[0].current(),false);
+});

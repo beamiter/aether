@@ -22,7 +22,7 @@ export function shouldSendEva(event, sendMode = 'enter') {
 
 export function installEvaWorkCard(document, {
   invoke, Channel, getSelection, openTaskDraft, openTaskAttention, fallbackFocus, onAvailability,
-  activateConversationPane,
+  activateConversationPane, onReviewAvailability = () => {},
   readSendMode = () => null, writeSendMode = () => {},
 }) {
   const byId = id => document.getElementById(id);
@@ -46,6 +46,7 @@ export function installEvaWorkCard(document, {
   let coveredScroll = null;
   let view = null, busy = false, active = false, opener = null, composing = false;
   let key = null, editId = null, openGeneration = 0;
+  let reviewAvailability = null;
   let draftEditScope = null;
   let inFlight = null, localError = '', projectBusy = false;
   let queuedActions = 0, controlQueue = Promise.resolve();
@@ -147,6 +148,14 @@ export function installEvaWorkCard(document, {
       !view.project_conversation_pending && !view.lines.some(line => line.pending);
   }
 
+  const validExecutionId = id => typeof id === 'string' && /^[A-Za-z0-9_.-]{1,192}$/.test(id);
+  function canReviewFailedTarget(ignoreBusy = false) {
+    return !!view?.available && !!view.connected && !!view.workspace_context_supported &&
+      !!view.project_scope && !!view.task_scope && Number.isSafeInteger(view.scope_revision) &&
+      (ignoreBusy || !busy) && !projectBusy && !view.selection_pending && !view.conversation_reset_pending &&
+      !view.project_conversation_pending && !view.lines.some(line => line.pending);
+  }
+
   function updateControls() {
     const pending = view?.lines.some(line => line.pending);
     const resetting = view?.conversation_reset_pending;
@@ -168,6 +177,10 @@ export function installEvaWorkCard(document, {
     control('eva-review-failed-command', !view?.connected || busy || projectBusy || view.selection_pending ||
       view.conversation_reset_pending || view.project_conversation_pending || pending ||
       !(view.failed_command_available || (view.failed_output_available && view.workspace_context_supported)));
+    control('eva-failed-execution-id', !canReviewFailedTarget());
+    control('eva-review-failed-execution', !canReviewFailedTarget() || !validExecutionId(byId('eva-failed-execution-id').value));
+    const availability = `${canReviewFailedTarget()}:${view?.scope_revision}`;
+    if (availability !== reviewAvailability) { reviewAvailability = availability; onReviewAvailability(); }
     control('eva-watch', !view?.watching_available || busy);
     const suggestions = view?.proactivity;
     const canChangeSuggestions = !!suggestions && !['desktop_unusable', 'stale_context'].includes(suggestions.status);
@@ -420,6 +433,7 @@ export function installEvaWorkCard(document, {
   function render(viewFromHost) {
     const previous = view;
     view = viewFromHost;
+    if (previous?.scope_revision !== view.scope_revision || !view.connected || !view.workspace_context_supported || !view.project_scope || !view.task_scope) byId('eva-failed-execution-id').value = '';
     toggle.hidden = !view.available;
     if (previous?.available !== view.available) onAvailability();
     if (previous?.scope_revision !== view.scope_revision || !view.connected) {
@@ -484,6 +498,7 @@ export function installEvaWorkCard(document, {
     show('eva-project-clear', !!view.project_title);
     show('eva-review-failed-command', view.failed_command_available ||
       (view.failed_output_available && view.workspace_context_supported));
+    show('eva-failed-execution-controls', view.workspace_context_supported && view.project_scope && view.task_scope);
     const selection = view.selection;
     show('eva-selection', !!selection);
     show('eva-selection-grant', view.conversation_controls);
@@ -584,13 +599,14 @@ export function installEvaWorkCard(document, {
     schedulePresentation();
   }
 
-  async function call(action, onReceipt) {
+  async function call(action, onReceipt, admissible = () => true) {
     if (!invoke || inFlight) return false;
     busy = !['snapshot', 'displayed', 'notice_displayed'].includes(action.operation);
     updateControls();
     try {
       inFlight = invoke('eva_work_card', {action});
       const result = await inFlight;
+      if (!admissible(result)) return false;
       if (action.operation !== 'snapshot') localError = '';
       render(result);
       onReceipt?.(result);
@@ -608,7 +624,7 @@ export function installEvaWorkCard(document, {
     }
   }
 
-  function act(action, onReceipt) {
+  function act(action, onReceipt, admissible = () => true) {
     if (queuedActions >= 8) {
       if (active) label('eva-status', 'Eva is still processing recent actions. Try again in a moment.');
       return Promise.resolve(false);
@@ -617,7 +633,7 @@ export function installEvaWorkCard(document, {
     queuedActions++;
     const receipt = controlQueue.then(async () => {
       if (inFlight) await inFlight.catch(() => {});
-      return generation === openGeneration && call(action, onReceipt);
+      return generation === openGeneration && admissible() && call(action, onReceipt, admissible);
     }).finally(() => {
       queuedActions--;
       void flushSnapshots();
@@ -780,6 +796,7 @@ export function installEvaWorkCard(document, {
   }
 
   function close(restoreFocus = true) {
+    byId('eva-failed-execution-id').value = '';
     plans.close();
     const cancelWorkspace = workspaceContext.cancelAction();
     workspaceContext.reset();
@@ -875,23 +892,44 @@ export function installEvaWorkCard(document, {
     updateControls();
     if (byId('eva-review-failed-command').disabled) return;
     if (view.failed_output_available && view.workspace_context_supported && Number.isSafeInteger(view.scope_revision)) {
-      const revision = view.scope_revision, generation = openGeneration;
-      const previousPacket = view.workspace_review?.packet_id;
-      let reviewedPacket = null;
-      const accepted = await act({operation: 'review_failed_output', scope_revision: revision}, receipt => {
-        if (receipt?.scope_revision === revision) reviewedPacket = receipt.workspace_review?.packet_id;
-      });
-      if (accepted && active && generation === openGeneration && view?.connected &&
-          view.workspace_context_supported && view.scope_revision === revision && reviewedPacket &&
-          reviewedPacket !== previousPacket && view.workspace_review?.packet_id === reviewedPacket) {
-        if (!workspaceContext.question.value) workspaceContext.question.value = 'Explain why this command failed.';
-        updateControls();
-        workspaceContext.question.focus({preventScroll: true});
-      }
+      await reviewFailedOutput();
     } else if (view.failed_command_available && await act({operation: 'review_failed_command'}) && !input.value) {
       input.value = 'Explain why this command failed.';
       updateControls();
     }
+  });
+  async function reviewFailedOutput(target, current = () => true) {
+    const revision = view?.scope_revision, generation = openGeneration, pane = view?.pane;
+    const previousPacket = view?.workspace_review?.packet_id;
+    let reviewedPacket = null;
+    const admitted = receipt => active && generation === openGeneration && view?.connected &&
+      view.workspace_context_supported && view.scope_revision === revision && view.pane === pane && current() &&
+      (!receipt || receipt.scope_revision === revision && receipt.pane === pane) &&
+      (target === undefined || canReviewFailedTarget(true));
+    if (!admitted()) return false;
+    const action = {operation: 'review_failed_output', scope_revision: revision};
+    if (target !== undefined) action.target = target;
+    const accepted = await act(action, receipt => {
+      if (receipt?.scope_revision === revision) reviewedPacket = receipt.workspace_review?.packet_id;
+    }, admitted);
+    if (accepted && admitted() && reviewedPacket && reviewedPacket !== previousPacket &&
+        view.workspace_review?.packet_id === reviewedPacket) {
+      if (!workspaceContext.question.value) workspaceContext.question.value = 'Explain why this command failed.';
+      updateControls();
+      workspaceContext.question.focus({preventScroll: true});
+      return true;
+    }
+    return false;
+  }
+  byId('eva-failed-execution-id').addEventListener('input', updateControls);
+  byId('eva-review-failed-execution').addEventListener('click', () => {
+    updateControls();
+    if (byId('eva-review-failed-execution').disabled) return;
+    const id = byId('eva-failed-execution-id').value;
+    void reviewFailedOutput({kind: 'execution', id}, () => byId('eva-failed-execution-id').value === id);
+  });
+  byId('eva-failed-execution-id').addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat && !event.isComposing) byId('eva-review-failed-execution').click(); }
   });
   root.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing) return;
@@ -1018,6 +1056,18 @@ export function installEvaWorkCard(document, {
     open,
     close,
     act,
+    canReviewFailedTarget,
+    async reviewFailedTarget(target, current = () => true) {
+      const revision = view?.scope_revision, generation = openGeneration + (active ? 0 : 1);
+      if (!canReviewFailedTarget() || !current()) return false;
+      if (target?.kind !== 'command_block' || !target.owner ||
+          !/^[1-9][0-9]{0,19}$/.test(target.selection?.sequence ?? '') ||
+          !/^[0-9a-f]{64}$/.test(target.selection?.revision ?? '')) return false;
+      const captured = {kind: 'command_block', owner: {...target.owner}, selection: {...target.selection}};
+      await open();
+      if (openGeneration !== generation || view?.scope_revision !== revision || !current()) return false;
+      return reviewFailedOutput(captured, current);
+    },
     async reviewWorkspaceContext(identity, revision) {
       await open();
       if (!active || !view?.connected || !view.workspace_context_supported ||

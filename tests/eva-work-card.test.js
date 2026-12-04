@@ -631,3 +631,95 @@ test('stale failed-output receipt cannot populate a new scope and legacy consent
   assert.equal(input.value, 'Explain why this command failed.');
   assert.equal(actions.some(action => ['send', 'submit_workspace_context'].includes(action.operation)), false);
 });
+
+const failureReviewScope = {...initialView, workspace_context_supported: true, project_scope: true, task_scope: true};
+const selectedFailureTarget = {kind: 'command_block', owner: {session: 'a'.repeat(32), epoch: 3, generation: 2},
+  selection: {sequence: '4', revision: 'b'.repeat(64)}};
+function failureReviewReceipt(base = failureReviewScope) {
+  return {...base, workspace_review: {packet_id: 'exact-old-failure', ready: true, packet: {
+    project_id: 'mission:a', conversation: 'task-a', revision: 1, goal: 'Inspect selected failed command',
+    completed: '', remaining: '', constraints: '', materials: [{id: 'old-output', kind: 'Log', label: 'Earlier failure',
+      text: '<literal old failure>', truncated: false, source: {conversation: 'task-a', event_id: 'old-output', revision: '1'}}],
+  }}};
+}
+
+test('an execution ID prepares only its scoped reviewed packet without latest failure or automatic send', async () => {
+  const {card, document, actions, setView} = fixture({onAction: action =>
+    action.operation === 'review_failed_output' ? failureReviewReceipt() : null});
+  setView(failureReviewScope); await card.open();
+  const id = document.getElementById('eva-failed-execution-id');
+  const button = document.getElementById('eva-review-failed-execution');
+  assert.equal(document.getElementById('eva-failed-execution-controls').hidden, false);
+  for (const invalid of ['', 'jsh:wrong', '../other', 'x'.repeat(193), 'jsh-a\n']) {
+    id.value = invalid; id.fire('input'); assert.equal(button.disabled, true);
+    button.fire('click'); await flush();
+  }
+  assert.deepEqual(actions, [{operation: 'snapshot'}]);
+  id.value = 'jsh-abc-1-2-3'; id.fire('input'); assert.equal(button.disabled, false);
+  button.fire('click'); await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'review_failed_output', scope_revision: 4,
+    target: {kind: 'execution', id: 'jsh-abc-1-2-3'}});
+  assert.equal(document.getElementById('eva-workspace-question').value, 'Explain why this command failed.');
+  assert.equal(document.activeElement, document.getElementById('eva-workspace-question'));
+  assert.match(document.getElementById('eva-workspace-body').textContent, /<literal old failure>/);
+  assert.equal(actions.some(action => action.operation === 'send' || action.operation === 'send_workspace_context'), false);
+});
+
+test('explicit failure target gates project task capability and clears entry on scope loss', async () => {
+  const {card, document, actions, setView} = fixture();
+  setView(failureReviewScope); await card.open();
+  for (const change of [{project_scope: false}, {task_scope: false}, {workspace_context_supported: false}, {connected: false}]) {
+    setView({...failureReviewScope, ...change}); await card.act({operation: 'snapshot'});
+    assert.equal(card.canReviewFailedTarget(), false);
+    assert.equal(await card.reviewFailedTarget(selectedFailureTarget), false);
+  }
+  setView(failureReviewScope); await card.act({operation: 'snapshot'});
+  document.getElementById('eva-failed-execution-id').value = 'jsh-old';
+  setView({...failureReviewScope, scope_revision: 5}); await card.act({operation: 'snapshot'});
+  assert.equal(document.getElementById('eva-failed-execution-id').value, '');
+  assert.equal(actions.some(action => action.operation === 'review_failed_output'), false);
+});
+
+test('selected-card review preserves exact owner selection and requires separate Workspace Send', async () => {
+  const {card, document, actions, setView} = fixture({onAction: action =>
+    action.operation === 'review_failed_output' ? failureReviewReceipt() : null});
+  setView(failureReviewScope);
+  await card.act({operation: 'snapshot'}); // Background availability before opening the card.
+  assert.equal(await card.reviewFailedTarget(selectedFailureTarget), true);
+  assert.deepEqual(actions, [{operation: 'snapshot'}, {operation: 'snapshot'}, {operation: 'review_failed_output', scope_revision: 4,
+    target: selectedFailureTarget}]);
+  assert.equal(document.activeElement, document.getElementById('eva-workspace-question'));
+});
+
+test('retired card or changed pane revision cannot repaint an asynchronous failure receipt', async () => {
+  for (const changedScope of [false, true]) {
+    let resolve, current = true;
+    const pending = new Promise(done => { resolve = done; });
+    const {card, document, actions, setView} = fixture({onAction: action =>
+      action.operation === 'review_failed_output' ? pending : null});
+    setView(failureReviewScope); await card.open();
+    const review = card.reviewFailedTarget(selectedFailureTarget, () => current);
+    await flush();
+    assert.equal(actions.at(-1).operation, 'review_failed_output');
+    if (!changedScope) current = false;
+    resolve(failureReviewReceipt(changedScope ? {...failureReviewScope, scope_revision: 5, pane: 'other-pane'} : failureReviewScope));
+    assert.equal(await review, false);
+    assert.equal(document.getElementById('eva-workspace-body').textContent, '');
+    assert.notEqual(document.activeElement, document.getElementById('eva-workspace-question'));
+  }
+});
+
+test('a retained failure retired while another native read is pending is never dispatched', async () => {
+  let held = false, resolve, current = true;
+  const pending = new Promise(done => { resolve = done; });
+  const {card, actions, setView} = fixture({onAction: action =>
+    held && action.operation === 'snapshot' ? pending : null});
+  setView(failureReviewScope); await card.open();
+  held = true;
+  const snapshot = card.act({operation: 'snapshot'}); await flush();
+  const review = card.reviewFailedTarget(selectedFailureTarget, () => current); await flush();
+  current = false; resolve(failureReviewScope);
+  await snapshot;
+  assert.equal(await review, false);
+  assert.equal(actions.some(action => action.operation === 'review_failed_output'), false);
+});

@@ -107,7 +107,7 @@ impl From<&CommandOutputSource> for RetainedOutputSource {
     }
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockSelection {
     pub sequence: String,

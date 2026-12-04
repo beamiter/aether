@@ -1257,6 +1257,7 @@ function insertReviewedBatch({owner:attachment,ticket}){
   commandPalette.refreshAvailability();
   return result;
 }
+let failedOutputReviewer=null;
 const blocks=installCommandBlocks(document,{
   correct:(block,attachment)=>corrections.offer(block,attachment),
   copyText:text=>invoke('copy_terminal_text',{text}),
@@ -1272,6 +1273,13 @@ const blocks=installCommandBlocks(document,{
   compare:(attachment,before,after)=>invokeAttached('compare_local_output',{epoch:attachment.epoch,before,after},attachment),
   exportReview:(reviewId,format)=>invoke('export_local_output',{reviewId,format}),
   exportRecords:(attachment,selected,format)=>invoke('export_selected_local_commands',{owner:attachment,selected,format}),
+  canAnalyzeFailure:()=>!!failedOutputReviewer?.canReviewFailedTarget(),
+  analyzeFailure:(target,current)=>{
+    const attachment=localView();
+    if(!failedOutputReviewer||!attachment||target.owner.session!==attachment.session||
+        target.owner.epoch!==attachment.epoch||target.owner.generation!==attachment.generation)return false;
+    return failedOutputReviewer.reviewFailedTarget(target,()=>localView()===attachment&&current());
+  },
   prepareBatch:invoke?prepareReviewedBatch:undefined,
   insertBatch:invoke?insertReviewedBatch:undefined,
   recall:(block,attachment,origin,report)=>{
@@ -3627,11 +3635,14 @@ async function activateEvaConversationPane({session,epoch}) {
 const eva=installEvaWorkCard(document,{
   invoke,Channel,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
   activateConversationPane:activateEvaConversationPane,
+  onReviewAvailability:()=>blocks.refreshFailureControls(),
   readSendMode:()=>readPreference('aether.eva-send-mode'),
   writeSendMode:mode=>writePreference('aether.eva-send-mode',mode),
   fallbackFocus:()=>(input.disabled?canvas:imeInput).focus(),
   onAvailability:()=>commandPalette.refreshAvailability(),
 });
+failedOutputReviewer=eva;
+blocks.refreshFailureControls();
 setWorkspaceEvaReviewer((identity, revision)=>eva.reviewWorkspaceContext(identity, revision));
 if (typeof Channel === 'function') {
   try {

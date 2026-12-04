@@ -151,7 +151,7 @@ export function setSelectedOutputOpen(owner,currentOwner,selected,cards,open){
   return targets.length;
 }
 
-export function installCommandBlocks(document,{getOwner,read,changeVisibility,bookmark,find,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,previewOutput,prepareBatch,insertBatch}){
+export function installCommandBlocks(document,{getOwner,read,changeVisibility,bookmark,find,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,previewOutput,prepareBatch,insertBatch,analyzeFailure,canAnalyzeFailure=()=>true}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
   const panel=document.querySelector('#command-block-panel');
@@ -185,6 +185,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   const navigationButtons=Object.fromEntries([...Object.keys(moves),'top','bottom','select-all'].map(
     action=>[action,document.querySelector(`#command-block-${action}`)]));
   const cards=new Map();
+  const failureControls=new WeakMap();
   const searchCard=record=>{
     const card=cards.get(record.sequence);
     return card?.dataset.revision===record.revision?card:null;
@@ -514,6 +515,13 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     return block?{sequence:block.sequence,revision:block.revision}:null;
   }
 
+  function refreshFailureControls(){
+    for(const card of cards.values()){
+      const control=failureControls.get(card);
+      if(control)control.button.disabled=!control.current();
+    }
+  }
+
   function updateRecordControls(){
     const retired=recordOptions.some(({record,available})=>!available&&selectedRecords.has(record.revision));
     for(const {checkbox} of recordOptions){
@@ -525,6 +533,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     batchButton.hidden=!batch;
     batchButton.disabled=!canReviewBatch();
     updateVisibilityControls();
+    refreshFailureControls();
   }
 
   function showRecordOptions(blocks){
@@ -851,6 +860,27 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       });
       actions.append(insert);
     }
+    if(analyzeFailure&&!restored&&block.provenance==='shell_reported'&&Number.isInteger(block.exit)&&block.exit!==0&&
+        block.output.kind==='text'&&block.output.text.trim()){
+      const button=element('button','Analyze failure with Eva','command-block-eva-failure');
+      button.type='button';
+      const current=()=>!controls.hidden&&!panel.hidden&&getOwner()===attachment&&owner===attachment&&
+        cards.get(block.sequence)===card&&card.isConnected!==false&&
+        card.dataset.sequence===block.sequence&&card.dataset.revision===block.revision;
+      const available=()=>current()&&canBrowseBlocks()&&canAnalyzeFailure();
+      failureControls.set(card,{button,current:available});
+      button.disabled=true;
+      button.addEventListener('click',async()=>{
+        if(!available())return;
+        button.disabled=true;
+        try{
+          await analyzeFailure({kind:'command_block',owner:{...attachment},
+            selection:{sequence:block.sequence,revision:block.revision}},current);
+        }catch(error){if(current())status.textContent=String(error?.message??error);}
+        finally{refreshFailureControls();}
+      });
+      actions.append(button);
+    }
     const pin=element('button','Bookmark','command-block-bookmark');
     pin.type='button';
     pin.addEventListener('click',()=>void changeBookmark(card,pin,attachment));
@@ -978,7 +1008,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     returnToTerminal();
   });
   return {updateOwner,setChatPresentation,openFromCommand,toggleSearch,navigateCommandBlocks,
-    canReviewBatch,reviewCommandBatch,
+    canReviewBatch,reviewCommandBatch,refreshFailureControls,
     hasCurrentCommandBlock:()=>canBrowseBlocks()&&!!currentCommandBlock(),
     searchOwnsBookmark:target=>search.ownsBookmarkShortcut(target),
   };
