@@ -1254,13 +1254,7 @@ impl Tasks {
         // Recovery records interruption with an unknown outcome. Publishing
         // the stored Failed sentinel would present it as observed evidence.
         #[cfg(target_os = "linux")]
-        let eva_report = (!snapshot.interrupted).then(|| {
-            crate::companion::work_card::TaskReport::new(
-                snapshot.task.id.to_string(),
-                snapshot.task.status,
-                snapshot.task.validation.status,
-            )
-        });
+        let eva_report = crate::companion::work_card::TaskReport::from_snapshot(&snapshot);
         let mut output = String::new();
         let mut approvals = Vec::new();
         let mut truncated = false;

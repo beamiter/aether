@@ -144,6 +144,7 @@ struct Companion {
     closing: bool,
     close_ready: bool,
     card: work_card::Card,
+    progress: work_card::progress::Monitor,
 }
 
 impl Companion {
@@ -439,6 +440,17 @@ impl Driver {
             } = &mut *state;
             presentation.register_wayland_owner(client.as_mut(), toplevel.as_ref())
         };
+        let progress_deadline = {
+            let Companion {
+                client,
+                progress,
+                closing,
+                ..
+            } = &mut *state;
+            client
+                .as_mut()
+                .and_then(|host| progress.update(host, *closing))
+        };
         // Narrowing parks eligibility without withdrawing the work card. If
         // the lease is revoked, remap the original slot so the compositor can
         // confirm a full blank paint on the same native surface.
@@ -493,6 +505,7 @@ impl Driver {
         let deadline = retry
             .into_iter()
             .chain(owner_retry)
+            .chain(progress_deadline)
             .chain(outcome)
             .chain(state.scene.as_ref().and_then(Paint::deadline))
             .chain(state.card.work_card_deadline())

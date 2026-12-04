@@ -148,6 +148,7 @@ pub struct HostGate {
     notices_supported: bool,
     proposals_supported: bool,
     delegation_supported: bool,
+    agent_task_progress_supported: bool,
     conversation_supported: bool,
     conversation_sources_supported: bool,
     conversation_compaction_supported: bool,
@@ -200,6 +201,7 @@ impl HostGate {
             notices_supported: false,
             proposals_supported: false,
             delegation_supported: false,
+            agent_task_progress_supported: false,
             conversation_supported: false,
             conversation_sources_supported: false,
             conversation_compaction_supported: false,
@@ -236,6 +238,9 @@ impl HostGate {
     }
     pub fn proactivity_supported(&self) -> bool {
         self.proactivity_supported
+    }
+    pub fn agent_task_progress_supported(&self) -> bool {
+        self.agent_task_progress_supported
     }
     /// The current connection negotiated `CognitionNoticeV1`.
     pub fn notices_supported(&self) -> bool {
@@ -461,6 +466,7 @@ impl HostGate {
         self.proposals_supported = false;
         self.proactivity_supported = false;
         self.delegation_supported = false;
+        self.agent_task_progress_supported = false;
         self.conversation_supported = false;
         self.conversation_sources_supported = false;
         self.conversation_compaction_supported = false;
@@ -514,6 +520,8 @@ impl HostGate {
                 self.proposals_supported = features.contains(&HostFeature::CognitionProposalV1);
                 self.proactivity_supported = features.contains(&HostFeature::ProactivityControlsV1);
                 self.delegation_supported = features.contains(&HostFeature::CognitionDelegationV1);
+                self.agent_task_progress_supported =
+                    features.contains(&HostFeature::AgentTaskProgressV1);
                 self.provider_controls_supported =
                     features.contains(&HostFeature::ProviderControlsV1);
                 self.conversation_supported =
@@ -877,10 +885,8 @@ impl<W: Fn()> HostWorker<W> {
                     .join("jcompanion/eva.sock")
             });
         let mut disconnected_notice = false;
-        let mut level = FEATURES.len() + COMMON_EXTENSIONS.len() - usize::from(!self.delegates)
-            + usize::from(self.native_x11_window.is_some())
-            + usize::from(self.delegates)
-            + 1;
+        let mut level =
+            worker_features(usize::MAX, self.delegates, self.native_x11_window.is_some()).len();
         while !self.stopped() {
             if self
                 .connected(&path, &session, &mut level, &mut disconnected_notice)
@@ -1077,6 +1083,7 @@ fn worker_features(level: usize, delegates: bool, native_x11: bool) -> Vec<HostF
         .chain(COMMON_EXTENSIONS.iter().copied())
         .chain(delegates.then_some(HostFeature::PlanRepairV1))
         .chain(std::iter::once(HostFeature::ConversationCompactionV1))
+        .chain(delegates.then_some(HostFeature::AgentTaskProgressV1))
         .take(level.max(1))
         .collect()
 }
@@ -1283,6 +1290,26 @@ impl SharedHost {
     ) {
         let r = self.handoffs.status(agent_task_id, state, validation);
         self.send_handoff(r);
+    }
+    /// Report the live host cursor for a task created from an approved handoff.
+    pub fn agent_task_progress(
+        &mut self,
+        agent_task_id: &str,
+        runtime_id: &str,
+        epoch: u64,
+        sequence: u64,
+    ) {
+        if !self.gate.agent_task_progress_supported || !self.gate.admits_work_card() {
+            return;
+        }
+        let request = self.handoffs.progress(
+            agent_task_id,
+            runtime_id,
+            epoch,
+            sequence,
+            std::time::Instant::now(),
+        );
+        self.send_handoff(request);
     }
     /// The user approved the exact proposal shown.
     pub fn approve_proposal(&mut self, proposal_id: &str) {
@@ -1881,6 +1908,8 @@ impl SharedHost {
     }
     pub fn send(&mut self, request: Request) {
         if self.failed
+            || (matches!(request, Request::AgentTaskProgress { .. })
+                && !self.gate.agent_task_progress_supported())
             || (matches!(request, Request::MemoryProposeTyped { .. })
                 && !self.gate.memory_typed_supported())
             || (matches!(request, Request::PlanRepairPropose { .. })
@@ -2877,7 +2906,7 @@ mod modern_admission_tests {
     #[test]
     fn plan_repair_old_coordinator_fallback_preserves_all_previous_features() {
         let latest = worker_features(usize::MAX, true, true);
-        let all = worker_features(latest.len() - 1, true, true);
+        let all = worker_features(latest.len() - 2, true, true);
         assert_eq!(all.last(), Some(&HostFeature::PlanRepairV1));
         for reason in ["invalid_schema", "invalid_host_features"] {
             assert!(predates_features(
@@ -2970,10 +2999,15 @@ mod modern_admission_tests {
             for native_x11 in [true, false] {
                 let all = worker_features(usize::MAX, delegates, native_x11);
                 assert_eq!(all.contains(&HostFeature::CognitionDelegationV1), delegates);
-                let old = &all[..all.len() - 1 - usize::from(delegates)];
+                let old = &all[..all.len() - 1 - 2 * usize::from(delegates)];
                 assert!(old.ends_with(COMMON_EXTENSIONS));
                 assert_eq!(all.contains(&HostFeature::PlanRepairV1), delegates);
-                assert_eq!(all.last(), Some(&HostFeature::ConversationCompactionV1));
+                assert_eq!(all.contains(&HostFeature::AgentTaskProgressV1), delegates);
+                let without_progress = &all[..all.len() - usize::from(delegates)];
+                assert_eq!(
+                    without_progress.last(),
+                    Some(&HostFeature::ConversationCompactionV1)
+                );
                 let fallback = worker_features(all.len() - 1, delegates, native_x11);
                 assert_eq!(fallback.contains(&HostFeature::PlanRepairV1), delegates);
                 assert_eq!(fallback.contains(&HostFeature::X11LossV1), native_x11);

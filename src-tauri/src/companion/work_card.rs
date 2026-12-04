@@ -27,6 +27,8 @@ use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
 
 #[path = "work_card_conversation.rs"]
 mod conversation;
+#[path = "work_card_progress.rs"]
+pub(super) mod progress;
 
 const MAX_LINES: usize = 8;
 const MAX_SELECTION_BYTES: usize = 4096;
@@ -2051,10 +2053,13 @@ pub(crate) struct TaskReport {
     id: String,
     state: companion_host::AgentTaskState,
     validation: companion_host::AgentValidation,
+    binding: Option<jterm_core::agent_task::EvaTaskBinding>,
+    progress: Option<(String, u64, u64)>,
+    received_at: Instant,
 }
 
 impl TaskReport {
-    pub(crate) fn new(
+    fn new(
         id: String,
         state: jterm_core::agent_task::TaskStatus,
         validation: jterm_core::agent_task::TaskValidationStatus,
@@ -2063,6 +2068,9 @@ impl TaskReport {
         use jterm_core::agent_task::{TaskStatus, TaskValidationStatus};
         Self {
             id,
+            binding: None,
+            progress: None,
+            received_at: Instant::now(),
             state: match state {
                 TaskStatus::Created => S::Created,
                 TaskStatus::Starting => S::Starting,
@@ -2083,6 +2091,57 @@ impl TaskReport {
                 TaskValidationStatus::Inconclusive => V::Inconclusive,
                 TaskValidationStatus::Cancelled => V::Cancelled,
             },
+        }
+    }
+
+    pub(crate) fn from_snapshot(
+        snapshot: &jterm_core::agent_workspace::NativeSnapshot,
+    ) -> Option<Self> {
+        if snapshot.interrupted || snapshot.namespace != "aether:workspace-native" {
+            return None;
+        }
+        let mut report = Self::new(
+            snapshot.task.id.to_string(),
+            snapshot.task.status,
+            snapshot.task.validation.status,
+        );
+        report.binding = snapshot.task.eva_handoff.clone();
+        if snapshot.is_running_native()
+            && snapshot.task.status == jterm_core::agent_task::TaskStatus::Working
+            && snapshot.task.validation.status
+                != jterm_core::agent_task::TaskValidationStatus::Running
+        {
+            report.progress = snapshot
+                .runtime_epoch
+                .zip(snapshot.native_progress)
+                .filter(|(_, cursor)| cursor.task_id == snapshot.task.id)
+                .map(|(runtime, cursor)| {
+                    (runtime.to_string(), cursor.epoch.get(), cursor.sequence)
+                });
+        }
+        Some(report)
+    }
+
+    fn publish(&self, host: &mut SharedHost) {
+        if !progress::receipt_current(self.received_at, Instant::now()) {
+            return;
+        }
+        if let Some(binding) = &self.binding {
+            let Some(operation) = host.handoffs.operation_for_task(&self.id) else {
+                return;
+            };
+            let Some(origin) = host.handoffs.origin(operation) else {
+                return;
+            };
+            if !progress::matches_binding(binding, operation, origin, host.gate.host_id()) {
+                return;
+            }
+        }
+        host.agent_task_status(&self.id, self.state, self.validation);
+        if self.binding.is_some() {
+            if let Some((runtime, epoch, sequence)) = &self.progress {
+                host.agent_task_progress(&self.id, runtime, *epoch, *sequence);
+            }
         }
     }
 }
@@ -2166,7 +2225,12 @@ pub(crate) fn report_task<R: tauri::Runtime>(
             }
         }
         if let Some(report) = report {
-            host.agent_task_status(&report.id, report.state, report.validation);
+            report.publish(host);
+        }
+        // A new task can be the only reason to schedule the background
+        // observer after its native view has been closed.
+        if let Some(driver) = super::MAIN_DRIVER.with_borrow(|slot| slot.upgrade()) {
+            driver.wake.notify();
         }
     });
 }
