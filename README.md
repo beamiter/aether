@@ -566,6 +566,13 @@ that project. Detach the original writer and use **Continue terminal** on an
 existing running terminal to resume its screen and input. Use **Detach** before
 choosing another terminal. Review the project again if its working set changes.
 
+Add `--project-native` to that command to let the paired browser continue a
+running Agent from the same project. In the reviewed working set, choose
+**Continue Agent** after the current controller releases it. The Agent has its
+own browser grant. Review the current task before declining a pending request
+or confirming a follow-up. **Detach Agent** releases the controller while the
+task continues on the host.
+
 To continue a specific running CLI terminal in the browser, list the current
 runtime epochs on the workstation.
 

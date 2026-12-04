@@ -34,6 +34,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     nativeGrant = null; nativeVersion++;
     try { storage?.removeItem(NATIVE_GRANT_KEY); } catch {}
     native?.reset(); native = null;
+    project?.controls();
   }
   function rememberNative(value) {
     forgetNative();
@@ -48,10 +49,12 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     try {
       const module = await loadNative();
       if (token !== nativeVersion || access !== nativeGrant || !authenticated) return;
-      native = module.installBrowserNative(document, {grant: access, request,
+      native = module.installBrowserNative(document, {grant: access, request, projectMode,
+        changed() { project?.controls(); },
         unauthorized() { if (token === nativeVersion) { showPairing(); message('Session expired. Pair this browser again.'); } },
         discard() { if (token === nativeVersion) forgetNative(); },
       });
+      project?.controls();
     } catch { if (token === nativeVersion) message('Catalog connected. Agent controls could not load. Refresh this page to try again.', true); }
   }
   function forgetTerminal() {
@@ -80,6 +83,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
       });
       if (projectModule) {
         project = projectModule.installBrowserProject(document, {grant: access, request, terminal,
+          getNativeGrant: () => nativeGrant, getNative: () => native,
           unauthorized() { if (token === terminalVersion) { showPairing(); message('Session expired. Pair this browser again.'); } },
           discard() { if (token === terminalVersion) forgetTerminal(); },
         });
@@ -130,6 +134,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
   function render(snapshot, scoped) {
     if (projectMode !== scoped) {
       project?.reset(); project = null; terminal?.reset(); terminal = null; terminalVersion++;
+      native?.reset(); native = null; nativeVersion++;
       projectMode = scoped;
     }
     clearCatalog();
@@ -173,6 +178,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
   }
   function failed(error) {
     project?.reset(); project = null; terminal?.reset(); terminal = null; terminalVersion++;
+    native?.reset(); native = null; nativeVersion++;
     clearCatalog();
     // Host response bodies and server error strings never become page content.
     message(error instanceof SyntaxError ? 'The host returned an unreadable response. Try again.'

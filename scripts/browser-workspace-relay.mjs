@@ -39,6 +39,7 @@ export function browserLease(open, {field, invalidAttach, invalidOperation, acce
 
   return {
     revoke,
+    isActive: () => active !== null,
     async attach(input, signal) {
       if (!acceptsAttach(input)) throw new RelayRequestError(400, invalidAttach);
       if (active || signal.aborted) throw unavailable();

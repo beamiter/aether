@@ -1,4 +1,4 @@
-import {browserLease, exactKeys, openBrowserPipe, RelayRequestError} from './browser-workspace-relay.mjs';
+import {browserLease, exactKeys, openBrowserPipe, RelayRequestError, relayToken} from './browser-workspace-relay.mjs';
 
 const SCHEMA = 'jterm-workspace-native/v1';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -36,12 +36,14 @@ function unavailable() {
   return new RelayRequestError(409, 'The selected native task is unavailable or its review changed. Attach again to review the current task.');
 }
 
-export function browserNative(open) {
+export function browserNative(open, project = false) {
   return browserLease(open, {
     field: 'task',
     invalidAttach: 'Invalid native task attachment.',
     invalidOperation: 'Invalid native task operation.',
-    acceptsAttach: value => exactKeys(value, []),
+    acceptsAttach: value => project
+      ? exactKeys(value, ['review', 'selector']) && relayToken(value.review) && relayToken(value.selector)
+      : exactKeys(value, []),
     acceptsOperation,
     unavailable,
   });
@@ -64,18 +66,21 @@ function checkedTask(task, epoch) {
   return task;
 }
 
-export function openBrowserNative({binary, stateDir, epoch, env}) {
-  const args = ['--jterm-browser-native', stateDir, epoch];
+export function openBrowserNative({binary, stateDir, epoch, env}, {target} = {}) {
+  const args = target
+    ? ['--jterm-browser-project-native', stateDir]
+    : ['--jterm-browser-native', stateDir, epoch];
+  const selectedEpoch = target?.epoch ?? epoch;
   let lastRevision = 0n;
   function taskAtRevision(task) {
-    checkedTask(task, epoch);
+    checkedTask(task, selectedEpoch);
     const received = BigInt(task.revision);
     if (received < lastRevision) throw unavailable();
     lastRevision = received;
     return task;
   }
   return openBrowserPipe({binary, args, env}, {
-    schema: SCHEMA, field: 'task', maxReplyBytes: MAX_REPLY_BYTES, unavailable,
+    schema: SCHEMA, field: 'task', maxReplyBytes: MAX_REPLY_BYTES, unavailable, initialRequest: target,
     initial: taskAtRevision,
     result(result, operation) {
       if (operation === 'detach') {

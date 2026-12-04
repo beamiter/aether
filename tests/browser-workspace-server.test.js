@@ -260,6 +260,82 @@ test('a wrong project receipt or logout during a read cannot create reusable pro
   assert.equal((await post(attachPath, {...terminalSize, review: '0'.repeat(43), selector: '1'.repeat(43)})).status, 401);
 });
 
+test('opt-in project Agents use an independent grant and exact native row selector', async t => {
+  const terminal = terminalFixture();
+  const native = terminalFixture();
+  const snapshot = projectSnapshot();
+  const task = {...snapshot.entries[2], state: 'running', epoch: '33333333-3333-4333-8333-333333333333'};
+  snapshot.entries[2] = task;
+  const app = await startBrowserWorkspace({project: {
+    root: projectRoot, read: () => snapshot, open: terminal.open, openNative: native.open,
+  }});
+  t.after(() => app.close());
+  const pair = await request(app, '/api/pair', {method: 'POST', json: {code: app.pairingCode}});
+  assert.equal(pair.status, 204);
+  const cookie = pair.headers['set-cookie'][0].split(';', 1)[0];
+  const terminalGrant = pair.headers['x-aether-terminal-grant'];
+  const nativeGrant = pair.headers['x-aether-native-grant'];
+  assert.match(terminalGrant, /^[A-Za-z0-9_-]{43}$/);
+  assert.match(nativeGrant, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(terminalGrant, nativeGrant);
+  const terminalHeaders = {'X-Aether-Terminal-Grant': terminalGrant};
+  const nativeHeaders = {'X-Aether-Native-Grant': nativeGrant};
+  const both = {...terminalHeaders, ...nativeHeaders};
+  const post = (path, json, headers) => request(app, path, {method: 'POST', cookie, headers, json});
+  const nativeAttach = '/api/native/attach';
+  const nativeOperation = '/api/native/operation';
+
+  const withoutGrant = JSON.parse((await post(projectPath, {}, terminalHeaders)).body);
+  assert.equal(withoutGrant.entries[2].selector, null);
+  const reviewed = JSON.parse((await post(projectPath, {}, both)).body);
+  const target = {review: reviewed.review, selector: reviewed.entries[2].selector};
+  const terminalTarget = {...terminalSize, review: reviewed.review, selector: reviewed.entries[0].selector};
+  assert.match(target.selector, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal((await post(nativeAttach, target, terminalHeaders)).status, 403);
+  assert.equal((await post(nativeAttach, {...target, root: '/another'}, nativeHeaders)).status, 400);
+  assert.equal((await post(nativeAttach, {review: withoutGrant.review, selector: target.selector}, nativeHeaders)).status, 409);
+  assert.equal((await post(nativeAttach, {review: reviewed.review, selector: terminalTarget.selector}, nativeHeaders)).status, 409);
+  assert.equal((await post(attachPath, {...terminalSize, ...target}, terminalHeaders)).status, 409);
+  assert.deepEqual(native.calls.opens, []);
+  assert.deepEqual(terminal.calls.opens, []);
+
+  const attached = await post(nativeAttach, target, nativeHeaders);
+  assert.equal(attached.status, 200);
+  assert.deepEqual(native.calls.opens, [{target: {root: projectRoot, revision: snapshot.revision,
+    conversation: task.conversation, epoch: task.epoch}}]);
+  const view = JSON.parse(attached.body).view;
+  assert.equal((await post(attachPath, terminalTarget, terminalHeaders)).status, 409);
+  assert.equal((await post(projectPath, {}, terminalHeaders)).status, 409);
+  assert.equal(native.calls.closes, 0);
+  assert.equal((await post(nativeOperation, {view, sequence: 1, operation: 'approve'}, nativeHeaders)).status, 400);
+  assert.equal((await post(nativeOperation, {view, sequence: 1, operation: 'detach'}, terminalHeaders)).status, 403);
+  assert.equal((await post(nativeOperation, {view, sequence: 1, operation: 'detach'}, nativeHeaders)).status, 200);
+  assert.equal((await post(attachPath, terminalTarget, terminalHeaders)).status, 200);
+  assert.equal((await post(nativeAttach, target, nativeHeaders)).status, 409);
+  assert.equal((await post('/api/logout', {}, both)).status, 204);
+  assert.equal((await post(nativeAttach, target, nativeHeaders)).status, 401);
+});
+
+test('the terminal-only project mode leaves running Agents informational', async t => {
+  const snapshot = projectSnapshot();
+  snapshot.entries[2] = {...snapshot.entries[2], state: 'running', epoch: '33333333-3333-4333-8333-333333333333'};
+  const app = await startBrowserWorkspace({project: {
+    root: projectRoot, read: () => snapshot, open: terminalFixture().open,
+  }});
+  t.after(() => app.close());
+  const paired = await request(app, '/api/pair', {method: 'POST', json: {code: app.pairingCode}});
+  const cookie = paired.headers['set-cookie'][0].split(';', 1)[0];
+  const headers = {'X-Aether-Terminal-Grant': paired.headers['x-aether-terminal-grant']};
+  assert.equal(paired.headers['x-aether-native-grant'], undefined);
+  const reviewed = await request(app, projectPath, {method: 'POST', cookie, headers, json: {}});
+  assert.equal(reviewed.status, 200);
+  assert.deepEqual(JSON.parse(reviewed.body).entries[2], {
+    kind: 'task', state: 'running', title: '<Saved task>', directory: null, selector: null,
+  });
+  assert.equal((await request(app, '/api/native/attach', {method: 'POST', cookie, headers, json: {}})).status, 404);
+  assert.equal((await request(app, '/browser-native.js')).status, 404);
+});
+
 test('terminal routes require an opted-in gateway, session, exact origin, and independent grant', async t => {
   const disabled = await fixture(t);
   const readOnly = await request(disabled, '/api/pair', {method: 'POST', json: {code: disabled.pairingCode}});

@@ -14,6 +14,7 @@ class Element {
   replaceChildren() { this.children = []; }
   setAttribute() {}
   addEventListener(kind, listener) { this.listeners[kind] = listener; }
+  removeEventListener(kind, listener) { if (this.listeners[kind] === listener) delete this.listeners[kind]; }
   async emit(kind) { return this.listeners[kind]?.({preventDefault() {}}); }
 }
 function fixture(replies, options = {}) {
@@ -255,4 +256,86 @@ test('project scope enables the project picker and fences it when the session ex
   assert.equal(installed, 1); assert.equal(f.get('catalog-table').hidden, true);
   await f.controller.refresh();
   assert.equal(reset, 2); assert.equal(f.get('pair-panel').hidden, false);
+});
+
+test('project Agent rows need their native grant and share the active-view lock with terminal rows', async () => {
+  const nodes = new Map();
+  const document = new Element(); document.defaultView = new Element(); document.hidden = false;
+  document.getElementById = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
+  document.createElement = () => new Element();
+  const nativeGrant = 'n'.repeat(43);
+  const value = projectSnapshot();
+  value.entries.push({selector: 'c'.repeat(43), title: '<Agent>', kind: 'task', state: 'running', directory: null});
+  assert.throws(() => validateProject(value), /invalid project/);
+  assert.equal(validateProject(value, true), value);
+  const invalid = structuredClone(value); invalid.entries[3].state = 'saved';
+  assert.throws(() => validateProject(invalid, true), /invalid project/);
+  let nativeAttached = false, terminalAttached = false;
+  const nativeCalls = [], terminalCalls = [], requests = [];
+  const native = {isAttached: () => nativeAttached, async continueProject(target, label) { nativeCalls.push({target,label}); nativeAttached = true; }};
+  const terminal = {isAttached: () => terminalAttached, async continueProject(target) { terminalCalls.push(target); terminalAttached = true; }};
+  const controller = installBrowserProject(document, {grant, nativeGrant, terminal, getNative: () => native,
+    unauthorized() {}, discard() {}, async request(path, options) {
+      requests.push({path,options}); return response(200, value);
+    }});
+  const get = id => document.getElementById('browser-project-' + id);
+  await controller.refresh();
+  assert.equal(requests[0].options.headers['X-Aether-Terminal-Grant'], grant);
+  assert.equal(requests[0].options.headers['X-Aether-Native-Grant'], nativeGrant);
+  const rows = get('entries').children;
+  const cli = rows[0].children.at(-1), agent = rows[3].children.at(-1);
+  assert.equal(agent.textContent, 'Continue Agent');
+  assert.equal(rows[3].children[0].textContent, '<Agent>');
+  await agent.emit('click');
+  assert.deepEqual(nativeCalls, [{target:{review: value.review, selector:'c'.repeat(43)},label:'<Agent>'}]);
+  assert.equal(get('review').disabled, true);
+  assert.equal(cli.disabled, true);
+  await cli.emit('click'); await controller.refresh();
+  assert.equal(terminalCalls.length, 0);
+  assert.equal(requests.length, 1);
+  nativeAttached = false; controller.controls();
+  await cli.emit('click');
+  assert.equal(agent.disabled, true);
+  await agent.emit('click');
+  assert.equal(nativeCalls.length, 1);
+  controller.reset();
+});
+
+test('project mode restores independent controls and forgetting Agent access preserves the terminal', async () => {
+  const nativeGrant = 'n'.repeat(43), stored = new Map([
+    [TERMINAL_GRANT_KEY, grant], [NATIVE_GRANT_KEY, nativeGrant],
+  ]);
+  const storage = {getItem: key => stored.get(key), setItem: (key,value) => stored.set(key,value), removeItem: key => stored.delete(key)};
+  const scoped = response(200, snapshot([]));
+  scoped.headers = {get: name => name === 'X-Aether-Workspace-Scope' ? 'project' : null};
+  let nativeOptions, projectOptions, terminalReset = 0, nativeReset = 0, projectReset = 0;
+  const nativeController = {reset() { nativeReset++; }, isAttached: () => false};
+  const f = fixture([scoped, response(401)], {storage,
+    loadTerminal: async () => ({installBrowserTerminal(_document, options) {
+      assert.equal(options.projectMode, true);
+      assert.equal(options.grant, grant);
+      return {reset() { terminalReset++; }, isAttached: () => false};
+    }}),
+    loadNative: async () => ({installBrowserNative(_document, options) {
+      nativeOptions = options; return nativeController;
+    }}),
+    loadProject: async () => ({installBrowserProject(_document, options) {
+      projectOptions = options; return {reset() { projectReset++; }, controls() {}};
+    }}),
+  });
+  await f.controller.ready; await turn();
+  assert.equal(nativeOptions.projectMode, true);
+  assert.equal(nativeOptions.grant, nativeGrant);
+  assert.equal(projectOptions.getNativeGrant(), nativeGrant);
+  assert.equal(projectOptions.getNative(), nativeController);
+  assert.equal(projectOptions.grant, grant);
+  nativeOptions.discard();
+  assert.equal(projectOptions.getNativeGrant(), null);
+  assert.equal(projectOptions.getNative(), null);
+  assert.equal(stored.get(TERMINAL_GRANT_KEY), grant);
+  assert.equal(terminalReset, 0); assert.equal(projectReset, 0);
+  await f.controller.refresh();
+  assert.equal(stored.size, 0);
+  assert.equal(nativeReset, 1); assert.equal(terminalReset, 1); assert.equal(projectReset, 1);
+  assert.equal(f.get('pair-panel').hidden, false);
 });

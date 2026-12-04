@@ -18,7 +18,7 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren() { this.children = []; }
 }
-function fixture(override, initial = snapshot()) {
+function fixture(override, initial = snapshot(), options = {}) {
   const document = new Element(); document.hidden = false; document.defaultView = new Element();
   const nodes = new Map(); document.getElementById = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
   document.createElement = () => new Element();
@@ -32,7 +32,7 @@ function fixture(override, initial = snapshot()) {
       : body.operation === 'detach' ? {kind: 'receipt'} : {kind: 'snapshot', task: initial});
   };
   const controller = installBrowserNative(document, {grant: 'n'.repeat(43), request,
-    unauthorized: () => expired++, discard: () => discarded++});
+    unauthorized: () => expired++, discard: () => discarded++, ...options});
   return {controller, document, calls, get, get expired() { return expired; }, get discarded() { return discarded; }};
 }
 
@@ -134,4 +134,47 @@ test('unchanged revision polling preserves approval card and button DOM identity
   assert.equal(f.get('approvals').children[0], card);
   assert.equal(f.get('approvals').children[0].children[2], button);
   f.controller.reset(); await turn();
+});
+
+test('project Agent continuation requires its reviewed selector and only sends the independent native grant', async () => {
+  const f = fixture(null, snapshot({approvals: [approval]}), {projectMode: true});
+  const target = {review: 'r'.repeat(43), selector: 's'.repeat(43)};
+  assert.equal(f.get('attach').hidden, true);
+  await f.get('attach').emit('click');
+  assert.equal(f.calls.length, 0);
+  assert.equal(await f.controller.continueProject({...target, selector: 'bad'}, 'Selected Agent'), false);
+  assert.equal(await f.controller.continueProject(target, 'Selected Agent'), true);
+  assert.deepEqual(f.calls[0].body, target);
+  assert.equal(f.calls[0].options.headers['X-Aether-Native-Grant'], 'n'.repeat(43));
+  assert.equal(f.calls[0].options.headers['X-Aether-Terminal-Grant'], undefined);
+  assert.equal(f.get('selection').textContent, 'Selected Agent');
+  assert.equal(f.controller.isAttached(), true);
+  assert.equal(await f.controller.continueProject({review: target.review, selector: 'x'.repeat(43)}, 'Other'), false);
+  await f.get('approvals').children[0].children[2].emit('click');
+  await turn();
+  assert.deepEqual(f.calls[1].body, {view: 'native-view', sequence: 1, operation: 'decline', revision: '7', approval_id: approval.id});
+  await f.controller.detach();
+  assert.equal(f.controller.isAttached(), false);
+  assert.equal(f.get('selection').hidden, true);
+  f.controller.reset();
+});
+
+test('a pending project Agent attach is retired when the page hides even if it becomes visible before the response', async () => {
+  let finish;
+  const f = fixture(url => url.endsWith('/attach') ? new Promise(resolve => { finish = resolve; }) : null,
+    snapshot(), {projectMode: true});
+  const opening = f.controller.continueProject({review: 'r'.repeat(43), selector: 's'.repeat(43)}, 'Selected');
+  await turn();
+  f.document.hidden = true;
+  await f.document.emit('visibilitychange');
+  f.document.hidden = false;
+  await f.document.emit('visibilitychange');
+  finish(result(200, {view: 'late-native', task: snapshot()}));
+  assert.equal(await opening, false);
+  await turn();
+  assert.equal(f.get('output').textContent, '');
+  assert.equal(f.get('selection').hidden, true);
+  assert.equal(f.get('send').disabled, true);
+  assert.deepEqual(f.calls.slice(1).map(call => call.body), [{view: 'late-native', sequence: 1, operation: 'detach'}]);
+  f.controller.reset();
 });

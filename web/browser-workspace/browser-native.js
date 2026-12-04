@@ -3,6 +3,7 @@ const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4})
 const uint = value => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 const revision = value => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= 18446744073709551615n;
 const bounded = (value, size) => typeof value === 'string' && encoder.encode(value).length <= size;
+const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 export function validateBrowserNative(task, previous = null) {
   const caps = {title: 256, provider: 64, status: 64, project: 256, branch: 256, output: 32768};
   if (!task || !uuid(task.runtime_epoch) || !revision(task.revision) ||
@@ -20,11 +21,12 @@ export function validateBrowserNative(task, previous = null) {
   return task;
 }
 
-export function installBrowserNative(document, {grant, request, unauthorized, discard}) {
+export function installBrowserNative(document, {grant, request, unauthorized, discard, projectMode = false, changed = () => {}}) {
   const get = id => document.getElementById(`browser-native-${id}`);
   const panel = get('panel'), attach = get('attach'), detach = get('detach'), status = get('status');
   const text = get('follow-up'), consent = get('consent'), send = get('send'), approvals = get('approvals');
   let active = null, opening = false, closing = false, enabled = true, timer = null, generation = 0;
+  let selection = null;
   let approvalButtons = [];
   const listeners = [];
   function listen(target, type, callback) {
@@ -34,17 +36,20 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
   function say(message) { status.textContent = message; }
   function controls(force = false) {
     if (!enabled && !force) return;
-    attach.disabled = !enabled || opening || closing || !!active;
+    attach.disabled = !enabled || opening || closing || !!active || projectMode;
     detach.disabled = !active;
     text.disabled = !active?.task.can_prompt || !!active?.mutating;
     consent.disabled = text.disabled || !text.value.trim() || encoder.encode(text.value).length > 16384;
     send.disabled = consent.disabled || !consent.checked;
     for (const button of approvalButtons) button.disabled = !active || !!active.mutating;
+    changed();
   }
   function clear() {
     clearTimeout(timer); timer = null;
     text.value = ''; consent.checked = false; approvals.replaceChildren(); approvalButtons = [];
     for (const id of ['title', 'provider', 'project', 'branch', 'output', 'revision', 'truncation']) get(id).textContent = '';
+    selection = null;
+    get('selection').textContent = ''; get('selection').hidden = true;
   }
   async function post(path, body) {
     const response = await request(path, {method: 'POST', headers: {'Content-Type': 'application/json',
@@ -119,11 +124,11 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
     if (active === view) timer = setTimeout(() => void poll(view), 750);
   }
   async function open() {
-    if (!enabled || opening || closing || active || document.hidden) return;
+    if (!enabled || opening || closing || active || document.hidden || projectMode && !selection) return;
     opening = true; const attempt = ++generation; controls(); say('Requesting the running Agent control lease…');
     let view;
     try {
-      const result = await post('/api/native/attach', {});
+      const result = await post('/api/native/attach', selection ?? {});
       if (typeof result?.view !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.view)) throw Error('Invalid native lease.');
       view = {id: result.view, sequence: 0, task: null, chain: Promise.resolve(), pending: 0};
       if (!enabled || attempt !== generation || document.hidden) { release(view); return; }
@@ -131,7 +136,9 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
     } catch {
       if (active === view && view) retire(view, 'Could not attach the selected Agent. Release control on the host and try again.');
       else if (view) release(view);
-      if (enabled) say('Could not attach the selected Agent. Release control on the host and try again.');
+      if (enabled && attempt === generation) {
+        clear(); say('Could not attach the selected Agent. Release control on the host and try again.');
+      }
     } finally { opening = false; controls(); }
   }
   async function close() {
@@ -161,8 +168,27 @@ export function installBrowserNative(document, {grant, request, unauthorized, di
     text.value = ''; consent.checked = false;
     void action(view, {operation: 'follow_up', revision: reviewed, text: message, consent: true});
   });
-  listen(document, 'visibilitychange', () => { if (document.hidden && active) retire(active, 'Agent control released when this tab became inactive. Attach again to continue.'); });
+  listen(document, 'visibilitychange', () => {
+    if (!document.hidden) return;
+    if (active) retire(active, 'Agent control released when this tab became inactive. Attach again to continue.');
+    else if (opening) { generation++; clear(); controls(); say('Agent attachment cancelled when this tab became inactive.'); }
+  });
   listen(document.defaultView, 'pagehide', reset);
   panel.hidden = false; clear(); controls(); say('Attach to the one running Agent authorized by the host.');
-  return {reset, isEnabled: () => enabled};
+  attach.hidden = projectMode;
+  get('help').textContent = projectMode ? 'Choose a running Agent from the reviewed project.'
+    : 'Continue the running Agent selected by the host. Review or decline pending requests and send a follow-up when the Agent is ready.';
+  if (projectMode) say('Review the project and choose a running Agent.');
+  return {
+    reset, isEnabled: () => enabled, isAttached: () => active !== null || opening || closing,
+    detach: close,
+    async continueProject(target, label) {
+      if (!projectMode || !enabled || opening || closing || active || document.hidden ||
+          !token(target?.review) || !token(target?.selector)) return false;
+      selection = {review: target.review, selector: target.selector};
+      get('selection').textContent = label; get('selection').hidden = false;
+      await open();
+      return active !== null;
+    },
+  };
 }

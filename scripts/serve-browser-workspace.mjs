@@ -108,21 +108,26 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
   if (openTerminal !== undefined && typeof openTerminal !== 'function') throw new TypeError('Invalid terminal opener.');
   if (openNative !== undefined && typeof openNative !== 'function') throw new TypeError('Invalid native task opener.');
   if (project && (typeof project.root !== 'string' || !isAbsolute(project.root) || project.root === '/' ||
-      typeof project.read !== 'function' || typeof project.open !== 'function')) {
+      typeof project.read !== 'function' || typeof project.open !== 'function' ||
+      (project.openNative !== undefined && typeof project.openNative !== 'function'))) {
     throw new TypeError('Invalid browser project configuration.');
   }
   if ([project, openTerminal, openNative].filter(Boolean).length > 1) throw new TypeError('Select one browser control mode.');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid loopback port.');
 
-  const access = project || openTerminal ? {
-    service: project ? browserProject(project) : browserTerminal(openTerminal),
+  const projectService = project ? browserProject(project) : null;
+  const terminalAccess = project || openTerminal ? {
+    service: projectService?.terminal ?? browserTerminal(openTerminal),
     prefix: '/api/terminal', grant: 'X-Aether-Terminal-Grant',
     assets: TERMINAL_ASSETS, cap: TERMINAL_BODY_LIMIT, subject: 'Terminal',
-  } : openNative ? {
-    service: browserNative(openNative), prefix: '/api/native', grant: 'X-Aether-Native-Grant',
+  } : null;
+  const nativeAccess = projectService?.native || openNative ? {
+    service: projectService?.native ?? browserNative(openNative),
+    prefix: '/api/native', grant: 'X-Aether-Native-Grant',
     assets: NATIVE_ASSETS, cap: NATIVE_BODY_LIMIT, subject: 'Native task',
   } : null;
-  const files = access ? [...ASSETS, ...access.assets] : ASSETS;
+  const accessModes = [terminalAccess, nativeAccess].filter(Boolean);
+  const files = [...ASSETS, ...accessModes.flatMap(access => access.assets)];
   if (project) files.push(['/browser-project.js', 'browser-workspace/browser-project.js', JS]);
   const assets = new Map(await Promise.all(files.map(async ([route, name, type]) => [route, {
     type, content: await readFile(new URL(`../web/${name}`, import.meta.url)),
@@ -139,7 +144,8 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
   function revokeSession() {
     clearTimeout(sessionTimer);
     session = null;
-    access?.service.revoke();
+    if (projectService) projectService.revoke();
+    else for (const access of accessModes) access.service.revoke();
   }
 
   function authenticated(request) {
@@ -147,9 +153,14 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
     return session !== null && equalToken(sessionCookie(request), session.token);
   }
 
-  async function controlRequest(request, response, action) {
+  function hasGrant(request, access) {
+    const expected = session?.grants[access.grant];
+    return typeof expected === 'string' && equalToken(request.headers[access.grant.toLowerCase()], expected);
+  }
+
+  async function controlRequest(request, response, access, action) {
     if (!authenticated(request)) return error(response, 401, 'Pair this browser to view Workspace.', true);
-    if (!equalToken(request.headers[access.grant.toLowerCase()], session.controlGrant)) {
+    if (!hasGrant(request, access)) {
       return error(response, 403, `This page is missing the paired ${access.subject.toLowerCase()} grant.`, true);
     }
     const controller = new AbortController();
@@ -160,7 +171,9 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
       if (input.status) return error(response, input.status, input.message, true);
       if (!authenticated(request)) return error(response, 401, 'Pair this browser to view Workspace.', true);
       if (response.destroyed) return;
-      const result = await access.service[action](input.value, controller.signal);
+      const result = action === 'review'
+        ? await projectService.review(input.value, controller.signal, !!nativeAccess && hasGrant(request, nativeAccess))
+        : await access.service[action](input.value, controller.signal);
       if (!authenticated(request)) return error(response, 401, 'Pair this browser to view Workspace.');
       if (!response.destroyed) reply(response, 200, {'Content-Type': 'application/json; charset=utf-8'}, JSON.stringify(result));
     } catch (failure) {
@@ -187,11 +200,12 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
 
     if (project && route === '/api/terminal/project') {
       if (method !== 'POST') return error(response, 405, 'Unsupported request method.', true);
-      return controlRequest(request, response, 'review');
+      return controlRequest(request, response, terminalAccess, 'review');
     }
-    if (access && [`${access.prefix}/attach`, `${access.prefix}/operation`].includes(route)) {
+    const access = accessModes.find(mode => [`${mode.prefix}/attach`, `${mode.prefix}/operation`].includes(route));
+    if (access) {
       if (method !== 'POST') return error(response, 405, 'Unsupported request method.', true);
-      return controlRequest(request, response, route.endsWith('/attach') ? 'attach' : 'operate');
+      return controlRequest(request, response, access, route.endsWith('/attach') ? 'attach' : 'operate');
     }
 
     if (method === 'POST' && route === '/api/pair') {
@@ -203,11 +217,11 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
       if (pairingUsed || now() >= pairingExpires) return error(response, 409, 'Start the gateway again for a fresh pairing code.');
       if (!equalToken(input.value.code, pairingCode)) return error(response, 401, 'Incorrect pairing code.');
       pairingUsed = true;
-      session = {token: randomBytes(32).toString('base64url'), expires: now() + SESSION_MS};
+      session = {token: randomBytes(32).toString('base64url'), expires: now() + SESSION_MS, grants: {}};
       sessionTimer = setTimeout(revokeSession, SESSION_MS);
       sessionTimer.unref();
       const headers = {'Set-Cookie': cookie(session.token, SESSION_MS / 1000)};
-      if (access) headers[access.grant] = session.controlGrant = randomBytes(32).toString('base64url');
+      for (const mode of accessModes) headers[mode.grant] = session.grants[mode.grant] = randomBytes(32).toString('base64url');
       return reply(response, 204, headers);
     }
 
@@ -275,6 +289,7 @@ async function main() {
   const {values} = parseArgs({options: {
     sessiond: {type: 'string'}, 'state-dir': {type: 'string'}, port: {type: 'string', default: '0'},
     'terminal-epoch': {type: 'string'}, 'native-epoch': {type: 'string'}, 'project-root': {type: 'string'},
+    'project-native': {type: 'boolean'},
   }});
   const sessiond = values.sessiond;
   const stateDir = values['state-dir'];
@@ -284,8 +299,9 @@ async function main() {
   if (!sessiond || !stateDir || !isAbsolute(sessiond) || !isAbsolute(stateDir) ||
       !/^[0-9]{1,5}$/.test(values.port) || [terminalEpoch, nativeEpoch].some(epoch => epoch !== undefined && !EPOCH.test(epoch)) ||
       (projectRoot !== undefined && (!isAbsolute(projectRoot) || Buffer.byteLength(projectRoot) > 4096)) ||
+      (values['project-native'] && projectRoot === undefined) ||
       [terminalEpoch, nativeEpoch, projectRoot].filter(value => value !== undefined).length > 1) {
-    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID | --project-root ABSOLUTE_ROOT]');
+    throw new Error('Usage: node scripts/serve-browser-workspace.mjs --sessiond ABSOLUTE_BINARY --state-dir ABSOLUTE_WORKSPACE_DIR [--port PORT] [--terminal-epoch UUID | --native-epoch UUID | --project-root ABSOLUTE_ROOT [--project-native]]');
   }
   await access(sessiond, constants.X_OK);
   if (!(await stat(sessiond)).isFile() || !(await stat(stateDir)).isDirectory()) {
@@ -312,6 +328,9 @@ async function main() {
         return JSON.parse(stdout);
       },
       open: selection => openBrowserTerminal({binary: sessiond, stateDir, env}, selection),
+      openNative: values['project-native']
+        ? selection => openBrowserNative({binary: sessiond, stateDir, env}, selection)
+        : undefined,
     },
     async readWorkspace() {
       const {stdout} = await run(sessiond, ['--jterm-browser-catalog', stateDir], {
