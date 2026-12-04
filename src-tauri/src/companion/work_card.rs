@@ -10,6 +10,7 @@ use crate::{
 };
 use companion_host::{
     conversation_switch::ProjectConversationSwitch,
+    plan_draft::{self, PlanDraft, PlanDraftView},
     plan_work_card as plans,
     provider::{CloudMode, ConnectionPhase, ModelRole},
     work_card::{self, ConversationTransferView, DialogueState, DialogueStatus},
@@ -30,8 +31,6 @@ use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
 mod conversation;
 #[path = "work_card_failed_output.rs"]
 mod failed_output;
-#[path = "work_card_plan_draft.rs"]
-mod plan_draft;
 #[path = "work_card_progress.rs"]
 pub(super) mod progress;
 
@@ -266,56 +265,6 @@ enum VerifiedMaterials {
 struct WorkspaceReview {
     origin: WorkspaceReviewOrigin,
     review: workspace_review::Review,
-}
-
-#[derive(Clone, Serialize)]
-struct PlanDraftView {
-    pending: bool,
-    status: &'static str,
-    tasks: Vec<plans::DraftTask>,
-}
-
-struct PlanDraft {
-    context: ContextRef,
-    turn_id: String,
-    view: PlanDraftView,
-}
-
-impl PlanDraft {
-    fn pending(context: ContextRef, turn_id: String) -> Self {
-        Self {
-            context,
-            turn_id,
-            view: PlanDraftView {
-                pending: true,
-                status: "Eva is drafting a dependency plan.",
-                tasks: Vec::new(),
-            },
-        }
-    }
-
-    fn matches(&self, context: &ContextRef, turn_id: &str) -> bool {
-        self.context == *context && self.turn_id == turn_id
-    }
-
-    fn finish(
-        &mut self,
-        context: &ContextRef,
-        turn_id: &str,
-        reply: Option<&str>,
-    ) -> Option<&'static str> {
-        if !self.view.pending || !self.matches(context, turn_id) {
-            return None;
-        }
-        self.view.pending = false;
-        if let Some(tasks) = reply.and_then(|reply| plan_draft::parse(reply).ok()) {
-            self.view.tasks = tasks;
-            self.view.status = "Dependency draft ready for review.";
-        } else {
-            self.view.status = "Eva did not return a valid dependency draft.";
-        }
-        Some(self.view.status)
-    }
 }
 
 #[derive(Clone, Serialize)]
@@ -928,6 +877,7 @@ impl Card {
                                     &context,
                                     &turn_id,
                                     proposal.as_deref().filter(|_| generated),
+                                    jterm_core::review_input::contains_noncontrol_visual_spoofing,
                                 )
                                 .map(str::to_owned);
                         }
@@ -1130,7 +1080,10 @@ impl Card {
                 .map(|pending| pending.review.view()),
             workspace_status: self.workspace_status.clone(),
             plan_draft: self.plan_draft.as_ref().and_then(|draft| {
-                (self.context.as_ref() == Some(&draft.context)).then(|| draft.view.clone())
+                self.context
+                    .as_ref()
+                    .and_then(|context| draft.view(context))
+                    .cloned()
             }),
             conversation_controls: host.gate.conversation_supported(),
             conversation_reset_available: host.gate.conversation_supported()
@@ -1574,7 +1527,10 @@ impl Card {
                         "Wait for Eva to finish the current request before drafting a plan.".into(),
                     );
                 }
-                let prompt = plan_draft::prompt(&goal)?;
+                let prompt = plan_draft::prompt(
+                    &goal,
+                    jterm_core::review_input::contains_noncontrol_visual_spoofing,
+                )?;
                 let turn_id = uuid::Uuid::new_v4().to_string();
                 let request = host.provider_card.dialogue(
                     ModelRole::default(),
@@ -1701,13 +1657,8 @@ impl Card {
             Action::Cancel {} => {
                 if let Some(line) = self.lines.back_mut().filter(|line| line.pending) {
                     line.set_status(DialogueStatus::from_wire("cancelled"));
-                    if let Some(draft) = self
-                        .plan_draft
-                        .as_mut()
-                        .filter(|draft| draft.matches(&context, &line.id) && draft.view.pending)
-                    {
-                        draft.view.pending = false;
-                        draft.view.status = "Plan draft cancelled.";
+                    if let Some(draft) = self.plan_draft.as_mut() {
+                        draft.cancel(&context, &line.id);
                     }
                     host.send(Request::DialogueCancel {
                         turn_id: line.id.clone(),
@@ -2607,7 +2558,11 @@ mod tests {
             revision: 2,
         };
         let goal = "Check the build and repair verified regressions";
-        let prompt = plan_draft::prompt(goal).unwrap();
+        let prompt = plan_draft::prompt(
+            goal,
+            jterm_core::review_input::contains_noncontrol_visual_spoofing,
+        )
+        .unwrap();
         let reply = r#"{"tasks":[{"id":"inspect","role":"testing","description":"Record the failing build evidence","dependencies":[]},{"id":"repair","role":"coding","description":"Repair the verified failure","dependencies":["inspect"]}]}"#;
         let rendered =
             format!("{reply}\n\n理由：Untrusted plan draft for explicit human review only.");
@@ -2617,17 +2572,44 @@ mod tests {
         };
         let mut draft = PlanDraft::pending(context.clone(), "fixture-draft-turn".into());
         assert!(draft
-            .finish(&stale, "fixture-draft-turn", Some(reply))
+            .finish(
+                &stale,
+                "fixture-draft-turn",
+                Some(reply),
+                jterm_core::review_input::contains_noncontrol_visual_spoofing
+            )
             .is_none());
-        assert!(draft.finish(&context, "other-turn", Some(reply)).is_none());
-        assert!(draft.view.pending);
-        assert!(draft.view.tasks.is_empty());
         assert!(draft
-            .finish(&context, "fixture-draft-turn", Some(&rendered))
+            .finish(
+                &context,
+                "other-turn",
+                Some(reply),
+                jterm_core::review_input::contains_noncontrol_visual_spoofing
+            )
+            .is_none());
+        assert!(draft.view(&context).unwrap().pending);
+        assert!(draft.view(&context).unwrap().tasks.is_empty());
+        assert!(draft
+            .finish(
+                &context,
+                "fixture-draft-turn",
+                Some(&rendered),
+                jterm_core::review_input::contains_noncontrol_visual_spoofing
+            )
             .is_some());
-        assert_eq!(draft.view.tasks.len(), 2);
-        assert_eq!(draft.view.tasks[1].dependencies, ["inspect"]);
-        assert!(draft.finish(&context, "fixture-draft-turn", None).is_none());
+        assert_eq!(draft.view(&context).unwrap().tasks.len(), 2);
+        assert_eq!(
+            draft.view(&context).unwrap().tasks[1].dependencies,
+            ["inspect"]
+        );
+        assert!(draft
+            .finish(
+                &context,
+                "fixture-draft-turn",
+                None,
+                jterm_core::review_input::contains_noncontrol_visual_spoofing
+            )
+            .is_none());
         if let Some(path) = std::env::var_os("AETHER_TEST_PLAN_DRAFT_RECEIPT") {
             use std::io::Write;
             let receipt = serde_json::json!({
@@ -2635,7 +2617,7 @@ mod tests {
                 "prompt": prompt,
                 "provider_reply": reply,
                 "rendered_reply": rendered,
-                "tasks": draft.view.tasks
+                "tasks": draft.view(&context).unwrap().tasks
             });
             std::fs::OpenOptions::new()
                 .write(true)
@@ -2647,10 +2629,15 @@ mod tests {
         }
         let mut failed = PlanDraft::pending(context.clone(), "failed".into());
         assert!(failed
-            .finish(&context, "failed", Some("Unstructured text"))
+            .finish(
+                &context,
+                "failed",
+                Some("Unstructured text"),
+                jterm_core::review_input::contains_noncontrol_visual_spoofing
+            )
             .is_some());
-        assert!(!failed.view.pending);
-        assert!(failed.view.tasks.is_empty());
+        assert!(!failed.view(&context).unwrap().pending);
+        assert!(failed.view(&context).unwrap().tasks.is_empty());
     }
 
     #[test]

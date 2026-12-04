@@ -1,7 +1,7 @@
 //! Model-authored task rows are untrusted review data. Parsing never saves a
 //! plan, grants authority, dispatches a task, or interprets text as a receipt.
-use companion_host::plan_work_card::DraftTask;
-use serde::Deserialize;
+use crate::{plan_work_card::DraftTask, ContextRef};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_TASKS: usize = 32;
@@ -19,17 +19,17 @@ const ROLES: [&str; 6] = [
     "optimization",
 ];
 
-fn safe_text(value: &str, limit: usize, multiline: bool) -> bool {
+fn safe_text(value: &str, limit: usize, multiline: bool, unsafe_visual: fn(&str) -> bool) -> bool {
     !value.trim().is_empty()
         && value.len() <= limit
         && !value
             .chars()
             .any(|ch| ch.is_control() && !(multiline && matches!(ch, '\n' | '\t')))
-        && !jterm_core::review_input::contains_noncontrol_visual_spoofing(value)
+        && !unsafe_visual(value)
 }
 
-pub(super) fn prompt(goal: &str) -> Result<String, String> {
-    if !safe_text(goal, MAX_GOAL_BYTES, true) {
+pub fn prompt(goal: &str, unsafe_visual: fn(&str) -> bool) -> Result<String, String> {
+    if !safe_text(goal, MAX_GOAL_BYTES, true, unsafe_visual) {
         return Err(
             "Enter a nonempty goal of at most 4096 UTF-8 bytes without unsafe formatting.".into(),
         );
@@ -51,7 +51,7 @@ struct Draft {
     tasks: Vec<DraftTask>,
 }
 
-pub(super) fn parse(reply: &str) -> Result<Vec<DraftTask>, String> {
+pub fn parse(reply: &str, unsafe_visual: fn(&str) -> bool) -> Result<Vec<DraftTask>, String> {
     if reply.len() > MAX_GRAPH_BYTES + MAX_REASON_BYTES + 32 {
         return Err("Eva's plan draft exceeds the review byte limit.".into());
     }
@@ -60,7 +60,7 @@ pub(super) fn parse(reply: &str) -> Result<Vec<DraftTask>, String> {
     // It is metadata only: never turn a footer into a task or accept general
     // prose, proposal/memory trailers, or tool traces as part of a plan draft.
     let reply = if let Some((body, reason)) = reply.rsplit_once("\n\n理由：") {
-        if !safe_text(reason, MAX_REASON_BYTES, false) {
+        if !safe_text(reason, MAX_REASON_BYTES, false, unsafe_visual) {
             return Err("Eva's plan reason must be one bounded nonempty safe line.".into());
         }
         body
@@ -93,8 +93,13 @@ pub(super) fn parse(reply: &str) -> Result<Vec<DraftTask>, String> {
     }
     let mut ids = BTreeMap::new();
     for (index, task) in draft.tasks.iter().enumerate() {
-        if !safe_text(&task.id, MAX_ID_BYTES, false)
-            || !safe_text(&task.description, MAX_DESCRIPTION_BYTES, true)
+        if !safe_text(&task.id, MAX_ID_BYTES, false, unsafe_visual)
+            || !safe_text(
+                &task.description,
+                MAX_DESCRIPTION_BYTES,
+                true,
+                unsafe_visual,
+            )
             || !ROLES.contains(&task.role.as_str())
             || task.dependencies.len() > MAX_TASKS
         {
@@ -142,10 +147,86 @@ pub(super) fn parse(reply: &str) -> Result<Vec<DraftTask>, String> {
     Ok(draft.tasks)
 }
 
+/// Review-only projection. Tasks remain untrusted model-authored input to the
+/// existing explicit authoring Save action, never execution evidence.
+#[derive(Clone, Serialize)]
+pub struct PlanDraftView {
+    pub pending: bool,
+    pub status: &'static str,
+    pub tasks: Vec<DraftTask>,
+}
+
+/// One exact dialogue attempt. Scope and turn identity are deliberately private;
+/// readers must supply their current full context even to obtain the view.
+#[derive(Clone)]
+pub struct PlanDraft {
+    context: ContextRef,
+    turn_id: String,
+    view: PlanDraftView,
+}
+impl PlanDraft {
+    pub fn pending(context: ContextRef, turn_id: String) -> Self {
+        Self {
+            context,
+            turn_id,
+            view: PlanDraftView {
+                pending: true,
+                status: "Eva is drafting a dependency plan.",
+                tasks: Vec::new(),
+            },
+        }
+    }
+    pub fn matches(&self, context: &ContextRef, turn_id: &str) -> bool {
+        self.context == *context && self.turn_id == turn_id
+    }
+    pub fn finish(
+        &mut self,
+        context: &ContextRef,
+        turn_id: &str,
+        reply: Option<&str>,
+        unsafe_visual: fn(&str) -> bool,
+    ) -> Option<&'static str> {
+        if !self.view.pending || !self.matches(context, turn_id) {
+            return None;
+        }
+        self.view.pending = false;
+        if let Some(tasks) = reply.and_then(|reply| parse(reply, unsafe_visual).ok()) {
+            self.view.tasks = tasks;
+            self.view.status = "Dependency draft ready for review.";
+        } else {
+            self.view.tasks.clear();
+            self.view.status = "Eva did not return a valid dependency draft.";
+        }
+        Some(self.view.status)
+    }
+    pub fn cancel(&mut self, context: &ContextRef, turn_id: &str) {
+        if self.view.pending && self.matches(context, turn_id) {
+            self.view.pending = false;
+            self.view.tasks.clear();
+            self.view.status = "Plan draft cancelled.";
+        }
+    }
+    pub fn view(&self, context: &ContextRef) -> Option<&PlanDraftView> {
+        (self.context == *context).then_some(&self.view)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+    // The transport crate does not own the renderer's Unicode policy. Exercise
+    // representative caller refusals without duplicating Core's full table.
+    fn unsafe_visual(value: &str) -> bool {
+        value.contains('\u{202e}') || value.contains('\u{200b}')
+    }
+    fn prompt(goal: &str) -> Result<String, String> {
+        super::prompt(goal, unsafe_visual)
+    }
+    fn parse(reply: &str) -> Result<Vec<DraftTask>, String> {
+        super::parse(reply, unsafe_visual)
+    }
+
     fn task(id: &str, dependencies: &[&str]) -> Value {
         json!({"id":id,"role":"testing","description":"Verify reviewed evidence","dependencies":dependencies})
     }
@@ -291,5 +372,108 @@ mod tests {
         assert!(parse(&plan(tasks)).is_err());
         let raw = " ".repeat(MAX_GRAPH_BYTES + 33);
         assert!(parse(&raw).is_err());
+    }
+    fn context() -> ContextRef {
+        ContextRef {
+            host_id: "host".into(),
+            pane_id: "pane".into(),
+            task_id: None,
+            project_id: Some("mission:project".into()),
+            revision: 1,
+        }
+    }
+    #[test]
+    fn scoped_state_consumes_only_the_exact_turn_once_and_keeps_the_original_draft() {
+        let context = context();
+        let other_revision = ContextRef {
+            revision: 3,
+            ..context.clone()
+        };
+        let other_project = ContextRef {
+            project_id: Some("mission:other".into()),
+            ..context.clone()
+        };
+        let reply = plan(vec![task("inspect", &[])]);
+        let mut draft = PlanDraft::pending(context.clone(), "turn".into());
+        assert!(draft.view(&other_project).is_none());
+        assert!(
+            draft.view(&other_revision).is_none(),
+            "context ABA advances revision"
+        );
+        assert!(draft
+            .finish(&other_revision, "turn", Some(&reply), unsafe_visual)
+            .is_none());
+        assert!(draft
+            .finish(&context, "other-turn", Some(&reply), unsafe_visual)
+            .is_none());
+        assert!(draft.view(&context).unwrap().pending);
+        assert_eq!(
+            draft.finish(&context, "turn", Some(&reply), unsafe_visual),
+            Some("Dependency draft ready for review.")
+        );
+        let second = plan(vec![task("different", &[])]);
+        assert!(draft
+            .finish(&context, "turn", Some(&second), unsafe_visual)
+            .is_none());
+        draft.cancel(&context, "turn");
+        let view = draft.view(&context).unwrap();
+        assert!(!view.pending);
+        assert_eq!(view.tasks[0].id, "inspect");
+        let projected = serde_json::to_value(view).unwrap();
+        assert_eq!(projected.as_object().unwrap().len(), 3);
+        assert!(projected.get("context").is_none());
+        assert!(projected.get("turn_id").is_none());
+    }
+    #[test]
+    fn cancellation_failure_and_duplicate_replies_never_restore_a_pending_draft() {
+        let context = context();
+        let reply = plan(vec![task("inspect", &[])]);
+        let mut draft = PlanDraft::pending(context.clone(), "turn".into());
+        draft.cancel(&context, "other-turn");
+        assert!(draft.view(&context).unwrap().pending);
+        let stale = ContextRef {
+            revision: 2,
+            ..context.clone()
+        };
+        draft.cancel(&stale, "turn");
+        assert!(draft.view(&context).unwrap().pending);
+        draft.cancel(&context, "turn");
+        assert!(!draft.view(&context).unwrap().pending);
+        assert_eq!(
+            draft.view(&context).unwrap().status,
+            "Plan draft cancelled."
+        );
+        assert!(draft
+            .finish(&context, "turn", Some(&reply), unsafe_visual)
+            .is_none());
+        assert!(draft.view(&context).unwrap().tasks.is_empty());
+        for bad in [None, Some("arbitrary model prose")] {
+            let mut failed = PlanDraft::pending(context.clone(), "turn".into());
+            assert_eq!(
+                failed.finish(&context, "turn", bad, unsafe_visual),
+                Some("Eva did not return a valid dependency draft.")
+            );
+            assert!(failed
+                .finish(&context, "turn", Some(&reply), unsafe_visual)
+                .is_none());
+            assert!(failed.view(&context).unwrap().tasks.is_empty());
+        }
+    }
+    #[test]
+    fn the_same_external_visual_policy_applies_to_goal_id_description_and_footer() {
+        fn refused(value: &str) -> bool {
+            value.contains("caller-refused")
+        }
+        assert!(super::prompt("caller-refused", refused).is_err());
+        for field in ["id", "description"] {
+            let mut row = task("inspect", &[]);
+            row[field] = "caller-refused".into();
+            assert!(super::parse(&plan(vec![row]), refused).is_err());
+        }
+        assert!(super::parse(
+            &format!("{}\n\n理由：caller-refused", plan(vec![task("a", &[])])),
+            refused
+        )
+        .is_err());
     }
 }
