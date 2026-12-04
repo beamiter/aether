@@ -308,7 +308,11 @@ shows the redacted log excerpt and its source. Enter a question and choose
 log. A changed command, directory or Mission requires a fresh review.
 
 With a project selected, open **Project plans** to author and save named tasks,
-roles and dependencies. **Review plan** shows dependency readiness and any
+roles and dependencies. Enter a goal and choose **Draft with Eva** to preview
+a proposed dependency graph. **Load draft** adds the reviewed tasks to the
+authoring form for editing. Choose **Save** to store the graph.
+
+**Review plan** shows dependency readiness and any
 available execution evidence. Select a ready node and a current Eva task
 suggestion, review the proposed work, then choose **Bind suggestion**. After
 the coordinator confirms the binding, choose **Approve task for this node**

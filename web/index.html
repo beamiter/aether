@@ -515,6 +515,14 @@
     </details>
     <details id="eva-plan-author">
       <summary>Author a plan</summary>
+      <section id="eva-plan-eva-draft" hidden>
+        <label>Plan goal <textarea id="eva-plan-eva-goal" rows="3" maxlength="4096"></textarea></label>
+        <button id="eva-plan-eva-request" type="button" disabled>Draft with Eva</button>
+        <p id="eva-plan-eva-status" role="status"></p>
+        <div id="eva-plan-eva-preview"></div>
+        <button id="eva-plan-eva-load" type="button" disabled>Load draft</button>
+        <p>Review and load suggested tasks, then save explicitly. Nothing starts automatically.</p>
+      </section>
       <form id="eva-plan-form">
         <div id="eva-plan-draft"></div>
         <p id="eva-plan-author-status" role="status"></p>

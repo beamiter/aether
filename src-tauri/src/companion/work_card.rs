@@ -30,6 +30,8 @@ use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
 mod conversation;
 #[path = "work_card_failed_output.rs"]
 mod failed_output;
+#[path = "work_card_plan_draft.rs"]
+mod plan_draft;
 #[path = "work_card_progress.rs"]
 pub(super) mod progress;
 
@@ -100,6 +102,10 @@ pub enum Action {
     Plans {
         scope_revision: u64,
         action: plans::Action,
+    },
+    DraftPlan {
+        scope_revision: u64,
+        goal: String,
     },
     EditAndResend {
         id: String,
@@ -263,6 +269,56 @@ struct WorkspaceReview {
 }
 
 #[derive(Clone, Serialize)]
+struct PlanDraftView {
+    pending: bool,
+    status: &'static str,
+    tasks: Vec<plans::DraftTask>,
+}
+
+struct PlanDraft {
+    context: ContextRef,
+    turn_id: String,
+    view: PlanDraftView,
+}
+
+impl PlanDraft {
+    fn pending(context: ContextRef, turn_id: String) -> Self {
+        Self {
+            context,
+            turn_id,
+            view: PlanDraftView {
+                pending: true,
+                status: "Eva is drafting a dependency plan.",
+                tasks: Vec::new(),
+            },
+        }
+    }
+
+    fn matches(&self, context: &ContextRef, turn_id: &str) -> bool {
+        self.context == *context && self.turn_id == turn_id
+    }
+
+    fn finish(
+        &mut self,
+        context: &ContextRef,
+        turn_id: &str,
+        reply: Option<&str>,
+    ) -> Option<&'static str> {
+        if !self.view.pending || !self.matches(context, turn_id) {
+            return None;
+        }
+        self.view.pending = false;
+        if let Some(tasks) = reply.and_then(|reply| plan_draft::parse(reply).ok()) {
+            self.view.tasks = tasks;
+            self.view.status = "Dependency draft ready for review.";
+        } else {
+            self.view.status = "Eva did not return a valid dependency draft.";
+        }
+        Some(self.view.status)
+    }
+}
+
+#[derive(Clone, Serialize)]
 struct Line {
     id: String,
     user: String,
@@ -356,6 +412,8 @@ pub struct View {
     workspace_context_supported: bool,
     workspace_review: Option<workspace_review::View>,
     workspace_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_draft: Option<PlanDraftView>,
     conversation_controls: bool,
     conversation_reset_available: bool,
     conversation_reset_pending: bool,
@@ -443,6 +501,7 @@ pub(super) struct Card {
     memory_sources_pending: Option<MemorySourceChange>,
     memory_paused: bool,
     plans: plans::PlanWorkCard,
+    plan_draft: Option<PlanDraft>,
     handoff: Option<AgentHandoff>,
     handoff_opened: bool,
     handoff_saving: Option<String>,
@@ -705,6 +764,7 @@ impl Card {
         self.memory_status.clear();
         self.memory_sources = None;
         self.plans = plans::PlanWorkCard::default();
+        self.plan_draft = None;
     }
 
     fn request_memory_sources(
@@ -832,7 +892,7 @@ impl Card {
             turn_id,
             context,
             status,
-            reply,
+            mut reply,
         }) = host.take_dialogue()
         {
             if self.context.as_ref() == Some(&context) {
@@ -842,7 +902,12 @@ impl Card {
                     .find(|line| line.id == turn_id && line.pending)
                 {
                     let workspace_turn = self.workspace_turn.as_ref() == Some(&turn_id);
+                    let plan_turn = self
+                        .plan_draft
+                        .as_mut()
+                        .filter(|draft| draft.matches(&context, &turn_id));
                     line.editable_failure = !workspace_turn
+                        && plan_turn.is_none()
                         && reply.is_none()
                         && work_card::editable_dialogue_failure(&status);
                     if workspace_turn
@@ -852,9 +917,20 @@ impl Card {
                         self.workspace_status =
                             Some("Review the saved materials again before retrying.".into());
                     }
+                    let generated = status == "generated";
                     let status = DialogueStatus::from_wire(&status);
                     line.set_status(status);
                     if !line.pending {
+                        if let Some(draft) = plan_turn {
+                            let proposal = reply.take();
+                            reply = draft
+                                .finish(
+                                    &context,
+                                    &turn_id,
+                                    proposal.as_deref().filter(|_| generated),
+                                )
+                                .map(str::to_owned);
+                        }
                         line.reply_parts = reply.as_deref().map_or_else(Vec::new, |text| {
                             work_card::reply_parts(text)
                                 .into_iter()
@@ -889,6 +965,7 @@ impl Card {
                     .conversation
                     .observe(conversation_id, turn_id.is_some());
                 if adoption == conversation::Status::Replaced {
+                    self.plan_draft = None;
                     self.lines.clear();
                     self.clear_history_sources();
                     self.clear_conversation_memory_sources(host);
@@ -1052,6 +1129,9 @@ impl Card {
                 .as_ref()
                 .map(|pending| pending.review.view()),
             workspace_status: self.workspace_status.clone(),
+            plan_draft: self.plan_draft.as_ref().and_then(|draft| {
+                (self.context.as_ref() == Some(&draft.context)).then(|| draft.view.clone())
+            }),
             conversation_controls: host.gate.conversation_supported(),
             conversation_reset_available: host.gate.conversation_supported()
                 && self.conversation.can_reset(),
@@ -1337,6 +1417,7 @@ impl Card {
             && matches!(
                 action,
                 Action::Send { .. }
+                    | Action::DraftPlan { .. }
                     | Action::ReviewFailedOutput { .. }
                     | Action::ReviewWorkspaceContext { .. }
                     | Action::SubmitWorkspaceContext { .. }
@@ -1349,6 +1430,7 @@ impl Card {
             && matches!(
                 action,
                 Action::Send { .. }
+                    | Action::DraftPlan { .. }
                     | Action::ReviewFailedOutput { .. }
                     | Action::ReviewWorkspaceContext { .. }
                     | Action::SubmitWorkspaceContext { .. }
@@ -1478,6 +1560,35 @@ impl Card {
                 }
                 self.plans.begin(host, context, action)?;
             }
+            Action::DraftPlan {
+                scope_revision,
+                goal,
+            } => {
+                if scope_revision != context.revision || self.plans.view(host, &context).is_none() {
+                    return Err("Choose the current Mission before drafting a plan.".into());
+                }
+                if self.memory_sources_pending.is_some()
+                    || self.lines.back().is_some_and(|line| line.pending)
+                {
+                    return Err(
+                        "Wait for Eva to finish the current request before drafting a plan.".into(),
+                    );
+                }
+                let prompt = plan_draft::prompt(&goal)?;
+                let turn_id = uuid::Uuid::new_v4().to_string();
+                let request = host.provider_card.dialogue(
+                    ModelRole::default(),
+                    turn_id.clone(),
+                    context.clone(),
+                    prompt,
+                    None,
+                )?;
+                self.discard_workspace_review(host);
+                self.workspace_turn = None;
+                self.plan_draft = Some(PlanDraft::pending(context, turn_id.clone()));
+                self.remember_send(turn_id, goal);
+                host.send(request);
+            }
             Action::Presence { mode } => host.send(Request::Presence {
                 mode: match mode {
                     PresenceMode::FollowMe => Presence::FollowMe,
@@ -1590,6 +1701,14 @@ impl Card {
             Action::Cancel {} => {
                 if let Some(line) = self.lines.back_mut().filter(|line| line.pending) {
                     line.set_status(DialogueStatus::from_wire("cancelled"));
+                    if let Some(draft) = self
+                        .plan_draft
+                        .as_mut()
+                        .filter(|draft| draft.matches(&context, &line.id) && draft.view.pending)
+                    {
+                        draft.view.pending = false;
+                        draft.view.status = "Plan draft cancelled.";
+                    }
                     host.send(Request::DialogueCancel {
                         turn_id: line.id.clone(),
                     });
@@ -1614,6 +1733,7 @@ impl Card {
                     matches!(action, ConversationAction::New | ConversationAction::Clear);
                 if resetting {
                     self.conversation.begin_reset(Instant::now())?;
+                    self.plan_draft = None;
                 }
                 if matches!(
                     action,
@@ -2476,6 +2596,62 @@ async fn project_change<R: tauri::Runtime, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_draft_review_accepts_only_its_own_completed_turn_and_scope() {
+        let context = ContextRef {
+            host_id: "fixture-host".into(),
+            pane_id: "fixture-pane".into(),
+            task_id: None,
+            project_id: Some("mission:fixture".into()),
+            revision: 2,
+        };
+        let goal = "Check the build and repair verified regressions";
+        let prompt = plan_draft::prompt(goal).unwrap();
+        let reply = r#"{"tasks":[{"id":"inspect","role":"testing","description":"Record the failing build evidence","dependencies":[]},{"id":"repair","role":"coding","description":"Repair the verified failure","dependencies":["inspect"]}]}"#;
+        let rendered =
+            format!("{reply}\n\n理由：Untrusted plan draft for explicit human review only.");
+        let stale = ContextRef {
+            revision: 3,
+            ..context.clone()
+        };
+        let mut draft = PlanDraft::pending(context.clone(), "fixture-draft-turn".into());
+        assert!(draft
+            .finish(&stale, "fixture-draft-turn", Some(reply))
+            .is_none());
+        assert!(draft.finish(&context, "other-turn", Some(reply)).is_none());
+        assert!(draft.view.pending);
+        assert!(draft.view.tasks.is_empty());
+        assert!(draft
+            .finish(&context, "fixture-draft-turn", Some(&rendered))
+            .is_some());
+        assert_eq!(draft.view.tasks.len(), 2);
+        assert_eq!(draft.view.tasks[1].dependencies, ["inspect"]);
+        assert!(draft.finish(&context, "fixture-draft-turn", None).is_none());
+        if let Some(path) = std::env::var_os("AETHER_TEST_PLAN_DRAFT_RECEIPT") {
+            use std::io::Write;
+            let receipt = serde_json::json!({
+                "goal": goal,
+                "prompt": prompt,
+                "provider_reply": reply,
+                "rendered_reply": rendered,
+                "tasks": draft.view.tasks
+            });
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap()
+                .write_all(&serde_json::to_vec(&receipt).unwrap())
+                .unwrap();
+        }
+        let mut failed = PlanDraft::pending(context.clone(), "failed".into());
+        assert!(failed
+            .finish(&context, "failed", Some("Unstructured text"))
+            .is_some());
+        assert!(!failed.view.pending);
+        assert!(failed.view.tasks.is_empty());
+    }
 
     #[test]
     fn native_activity_uses_current_scope_status_and_retires_displayed_replies() {

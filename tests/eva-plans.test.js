@@ -24,10 +24,12 @@ function fixture(initial = view()) {
   const element = () => ({
     children: [], value: '', textContent: '', hidden: false, disabled: false,
     handlers: new Map(),
-    append(...children) { this.children.push(...children); },
-    replaceChildren(...children) { this.children = children; },
+    append(...children) { for (const child of children) child.parent = this; this.children.push(...children); },
+    replaceChildren(...children) { this.children = []; this.append(...children); },
+    remove() { this.parent.children = this.parent.children.filter(child => child !== this); },
+    focus() {},
     addEventListener(name, handler) { this.handlers.set(name, handler); },
-    fire(name) { return this.handlers.get(name)?.(); },
+    fire(name) { return this.handlers.get(name)?.({preventDefault() {}}); },
   });
   const find = (node, id) => node.id === id ? node : node.children.map(child => find(child, id)).find(Boolean);
   const get = id => {
@@ -586,4 +588,67 @@ test('report recovery clears stale codes and refuses changed scope capability di
   panel.update(reportView(), false);
   assert.equal(get('eva-plan-report-recovery-code').value, '');
   assert.equal(get('eva-plan-report-recovery').hidden, true);
+});
+
+const generated = () => ({pending: false, status: 'Review the draft.', tasks: [
+  {id: 'design', role: 'architect', description: '<script>literal task goal</script>', dependencies: []},
+  {id: 'verify', role: 'testing', description: 'Verify the result', dependencies: ['design']},
+]});
+const draftView = plan_draft => ({...view(), plan_draft});
+const formTask = (f, index = 0) => {
+  const fields = f.get('eva-plan-draft').children[index];
+  return {id: fields.children[1].children[0], role: fields.children[2].children[0],
+    description: fields.children[3].children[0], dependencies: fields.children[4].children[0]};
+};
+
+test('Eva drafts require a bounded explicit goal and throttle duplicate requests without creating a plan', () => {
+  const state = draftView({pending: false, status: '', tasks: []});
+  const f = fixture(state), goal = f.get('eva-plan-eva-goal'), request = f.get('eva-plan-eva-request');
+  assert.deepEqual(f.actions, []); assert.equal(request.disabled, true);
+  goal.value = '界'.repeat(1366); goal.fire('input'); assert.equal(request.disabled, true);
+  goal.value = '  Implement then verify the feature  '; goal.fire('input'); request.fire('click'); request.fire('click');
+  assert.deepEqual(f.actions, [{operation: 'draft_plan', scope_revision: 4, goal: 'Implement then verify the feature'}]);
+  f.panel.update(state, false); request.fire('click'); assert.equal(f.actions.length, 1);
+  f.panel.update(draftView({pending: true, status: 'Drafting', tasks: []}), false);
+  assert.equal(request.disabled, true); assert.equal(f.get('eva-plan-eva-load').disabled, true);
+});
+
+test('typed graph preview is literal and only explicit Load then Save authors the plan', () => {
+  const f = fixture(draftView(generated()));
+  assert.equal(f.get('eva-plan-eva-preview').children[0].children[1].textContent, '<script>literal task goal</script>');
+  assert.equal(formTask(f).id.value, ''); assert.deepEqual(f.actions, []);
+  f.get('eva-plan-eva-load').fire('click');
+  assert.equal(formTask(f).id.value, 'design'); assert.equal(formTask(f, 1).dependencies.value, 'design');
+  assert.deepEqual(f.actions, []);
+  f.get('eva-plan-form').fire('submit');
+  assert.deepEqual(f.actions, [{operation: 'plans', scope_revision: 4, action: {kind: 'create', tasks: generated().tasks}}]);
+});
+
+test('loading preserves unsaved tasks and refuses colliding task IDs without mutating the form', () => {
+  const f = fixture(draftView(generated()));
+  formTask(f).id.value = 'local'; formTask(f).description.value = 'Keep my unsaved task';
+  f.get('eva-plan-eva-load').fire('click');
+  assert.equal(formTask(f).id.value, 'local'); assert.equal(formTask(f).description.value, 'Keep my unsaved task');
+  assert.equal(f.get('eva-plan-draft').children.length, 3);
+  f.get('eva-plan-eva-load').fire('click');
+  assert.equal(f.get('eva-plan-draft').children.length, 3); assert.deepEqual(f.actions, []);
+});
+
+test('scope loss and invalid dependency graphs disable draft loading and stale request callbacks', () => {
+  const f = fixture(draftView(generated()));
+  const state = draftView(generated()); f.panel.update(state, false);
+  state.scope_revision = 5;
+  f.get('eva-plan-eva-load').fire('click'); assert.equal(formTask(f).id.value, '');
+  f.get('eva-plan-eva-goal').value = 'Stale request'; f.get('eva-plan-eva-goal').fire('input');
+  f.get('eva-plan-eva-request').fire('click'); assert.deepEqual(f.actions, []);
+  f.panel.update(view(), false);
+  assert.equal(f.get('eva-plan-eva-preview').children.length, 0); assert.equal(f.get('eva-plan-eva-draft').hidden, true);
+  for (const tasks of [
+    [{id: 'loop', role: 'coding', description: 'Cycle', dependencies: ['loop']}],
+    [{id: 'missing', role: 'testing', description: 'Missing dependency', dependencies: ['foreign']}],
+    [{...generated().tasks[0], raw_provider: 'unreviewed'}],
+  ]) {
+    f.panel.update(draftView({pending: false, status: 'Invalid', tasks}), false);
+    assert.equal(f.get('eva-plan-eva-load').disabled, true); assert.equal(f.get('eva-plan-eva-preview').children.length, 0);
+  }
 });

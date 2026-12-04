@@ -28,6 +28,62 @@ export function installEvaPlans(document, act) {
   const add = byId('eva-plan-add');
   const save = byId('eva-plan-save');
   const form = byId('eva-plan-form');
+  const evaDraft = byId('eva-plan-eva-draft'), evaGoal = byId('eva-plan-eva-goal');
+  const evaRequest = byId('eva-plan-eva-request'), evaLoad = byId('eva-plan-eva-load');
+  const evaStatus = byId('eva-plan-eva-status'), evaPreview = byId('eva-plan-eva-preview');
+  let evaScope = null, evaSignature = null, evaRequested = false, evaSubmitted = null, evaTasks = null;
+  const bytes = value => new TextEncoder().encode(value).length;
+  const goalValid = () => evaGoal.value.trim().length > 0 && bytes(evaGoal.value) <= 4096;
+  const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  function checkedTasks(tasks) {
+    const id = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+    if (!Array.isArray(tasks) || !tasks.length || tasks.length > TASK_LIMIT || !tasks.every(task =>
+      exact(task, ['id', 'role', 'description', 'dependencies']) && id(task.id) && TASK_ROLES.includes(task.role) &&
+      typeof task.description === 'string' && task.description.trim() && bytes(task.description) <= 4096 &&
+      Array.isArray(task.dependencies) && task.dependencies.length <= TASK_LIMIT && task.dependencies.every(id) &&
+      new Set(task.dependencies).size === task.dependencies.length)) return null;
+    const graph = new Map(tasks.map(task => [task.id, task.dependencies])), seen = new Set(), visiting = new Set();
+    function visit(id) {
+      if (!graph.has(id) || visiting.has(id)) return false;
+      if (seen.has(id)) return true;
+      visiting.add(id);
+      if (!graph.get(id).every(visit)) return false;
+      visiting.delete(id); seen.add(id); return true;
+    }
+    return graph.size === tasks.length && tasks.every(task => visit(task.id))
+      ? tasks.map(task => ({...task, dependencies: [...task.dependencies]})) : null;
+  }
+  function draftScope() {
+    return activeView?.plans && activeView.plan_draft && Number.isSafeInteger(activeView.scope_revision)
+      ? JSON.stringify([activeView.pane, activeView.scope_revision, activeView.plans.project_id]) : null;
+  }
+  function renderEvaDraft() {
+    const scope = draftScope(), value = activeView?.plan_draft;
+    if (scope !== evaScope) {
+      evaScope = scope; evaSignature = null; evaRequested = false; evaGoal.value = ''; evaSubmitted = null;
+      evaTasks = null; evaPreview.replaceChildren(); evaStatus.textContent = '';
+    }
+    evaDraft.hidden = scope === null;
+    if (scope === null) return;
+    const signature = JSON.stringify(value);
+    if (evaRequested && signature !== evaSubmitted) evaRequested = false;
+    if (signature === evaSignature) return;
+    evaSignature = signature; evaTasks = null; evaPreview.replaceChildren();
+    if (!exact(value, ['pending', 'status', 'tasks']) || typeof value.pending !== 'boolean' ||
+        typeof value.status !== 'string' || bytes(value.status) > 4096) {
+      evaStatus.textContent = 'Eva draft is unavailable.'; return;
+    }
+    evaStatus.textContent = value.status;
+    if (value.pending) return;
+    evaTasks = checkedTasks(value.tasks);
+    for (const task of evaTasks ?? []) {
+      const item = element('article');
+      item.append(element('h4', `${task.id} · ${titleCase(task.role)}`), element('p', task.description),
+        element('p', task.dependencies.length ? `Depends on ${task.dependencies.join(', ')}` : 'No dependencies'));
+      evaPreview.append(item);
+    }
+  }
   let activeView = null;
   let lastPlansStatus = null;
   let blocked = false;
@@ -249,6 +305,8 @@ export function installEvaPlans(document, act) {
     confirm.disabled = pending || !canRetire || !!binding;
     retire.hidden = byId('eva-plan-retire-consent-row').hidden = !canRetire;
     retire.disabled = confirm.disabled || !confirm.checked;
+    const drafting = evaScope === null || pending || evaRequested || activeView?.plan_draft?.pending !== false;
+    evaGoal.disabled = drafting; evaRequest.disabled = drafting || !goalValid(); evaLoad.disabled = drafting || !evaTasks;
     add.disabled = pending || draftTasks.length >= TASK_LIMIT;
     save.disabled = pending || !plans?.loaded || !draftTasks.length;
     for (const task of draftTasks) {
@@ -625,6 +683,7 @@ export function installEvaPlans(document, act) {
     }
     const status = plans?.status || (plans?.loaded && !rows.length ? 'No saved plans in this project.' : '');
     if (byId('eva-plans-status').textContent !== status) byId('eva-plans-status').textContent = status;
+    renderEvaDraft();
     renderReview();
     renderBinding();
     renderReportRetention();
@@ -808,6 +867,29 @@ export function installEvaPlans(document, act) {
     confirm.checked = false;
     controls();
     request({kind: 'retire', plan_id: review.plan_id, digest: review.retirement_digest});
+  });
+  evaGoal.addEventListener('input', controls);
+  evaRequest.addEventListener('click', () => {
+    if (evaRequest.disabled || !goalValid() || evaScope !== draftScope()) return;
+    const scope = evaScope;
+    evaRequested = true; evaSubmitted = evaSignature; controls();
+    Promise.resolve(act({operation: 'draft_plan', scope_revision: activeView.scope_revision, goal: evaGoal.value.trim()}))
+      .catch(() => { if (evaScope === scope) { evaRequested = false; controls(); evaStatus.textContent = 'Eva did not confirm the draft request.'; } });
+  });
+  evaLoad.addEventListener('click', () => {
+    if (evaLoad.disabled || !evaTasks || evaScope !== draftScope() || evaSignature !== JSON.stringify(activeView?.plan_draft)) return;
+    const existing = draftTasks.filter(task => task.id.value.trim() || task.description.value.trim() || task.dependencies.value.trim() || task.role.value !== 'coding');
+    const ids = new Set(existing.map(task => task.id.value.trim()));
+    if (existing.length + evaTasks.length > TASK_LIMIT || evaTasks.some(task => ids.has(task.id))) {
+      byId('eva-plan-author-status').textContent = 'Keep or edit existing tasks first: IDs must be unique and the plan can contain at most 32 tasks.'; return;
+    }
+    for (const task of draftTasks.filter(task => !existing.includes(task))) task.fields.remove();
+    draftTasks = existing;
+    for (const value of evaTasks) {
+      const row = addTask(); row.id.value = value.id; row.role.value = value.role;
+      row.description.value = value.description; row.dependencies.value = value.dependencies.join(', ');
+    }
+    byId('eva-plan-author-status').textContent = 'Draft loaded. Review all tasks and save explicitly.'; controls();
   });
   add.addEventListener('click', () => {
     if (add.disabled) return;
