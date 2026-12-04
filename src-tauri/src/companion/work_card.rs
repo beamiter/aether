@@ -1240,12 +1240,16 @@ impl Card {
                     report_source_revision: self
                         .context
                         .as_ref()
-                        .filter(|context| self.plans.can_open_memory_report_source(host, context, row))
+                        .filter(|context| {
+                            self.plans.can_open_memory_report_source(host, context, row)
+                        })
                         .map(|_| row.entry.revision.to_string()),
                     report_source: self
                         .context
                         .as_ref()
-                        .and_then(|context| self.plans.memory_report_source_view(host, context, row))
+                        .and_then(|context| {
+                            self.plans.memory_report_source_view(host, context, row)
+                        })
                         .cloned(),
                 })
                 .collect(),
