@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installProjectWorkingSet,validateProjectWorkingSet} from '../web/project-working-set.js';
+import {installProjectWorkingSet,validateProjectWorkingSet,validateProjectTerminal} from '../web/project-working-set.js';
 
 const view='11111111-1111-4111-8111-111111111111',epoch='22222222-2222-4222-8222-222222222222';
 const local={kind:'local'};
@@ -12,7 +12,7 @@ const value=(source=local,queryRoot='/project')=>({source,query_root:queryRoot,
     host_id:source.kind==='remote'?source.host_id:'host-local',root:queryRoot,revision:'a'.repeat(64),
     truncated:false,entries:[entry()]}});
 const settle=()=>new Promise(setImmediate);
-function fixture(respond=async args=>({request:args.request,value:value(args.source,args.root)})){
+function fixture(respond=async args=>({request:args.request,value:value(args.source,args.root)}),terminalRespond=async args=>({request:args.request,value:terminalValue(args)})){
   const nodes=new Map(),calls=[];
   const element=(tag='')=>({tag,value:'',textContent:'',disabled:false,hidden:false,children:[],events:new Map(),
     addEventListener(name,handler){this.events.set(name,handler);},fire(name){this.events.get(name)?.({preventDefault(){}});},
@@ -20,8 +20,9 @@ function fixture(respond=async args=>({request:args.request,value:value(args.sou
   const get=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
   let remote=null;
   const panel=installProjectWorkingSet({getElementById:get,createElement:element},async(command,args)=>{
-    assert.equal(command,'workspace_project_working_set');calls.push(args);return respond(args);
-  },()=>remote);
+    calls.push({...args,...(command==='workspace_project_terminal'?{command}:{})});
+    return command==='workspace_project_terminal'?terminalRespond(args):respond(args);
+  },()=>remote,{clearPaint(){},acceptFull(_previous,frame,owner){assert.equal(frame.session,owner.session);return frame;},paint(_canvas,frame){get('painted').value=frame;}});
   const setRoot=root=>{get('pws-root').value=root;get('pws-root').fire('input');};setRoot('/project');
   return {get,panel,calls,setRoot,setRemote:next=>{remote=next;panel.controls();},
     async query(){get('pws-query').fire('submit');await settle();}};
@@ -36,7 +37,8 @@ test('local review is explicit and renders host activity without activation cont
   assert.match(strings(h.get('pws-entries')),new RegExp(`Live epoch: ${epoch}`));
   assert.match(strings(h.get('pws-entries')),/CWD: \/project/);
   assert.equal(h.get('pws-bounds').hidden,true);
-  assert.equal(h.get('pws-entries').children[0].children.some(node=>node.tag==='button'),false);
+  assert.equal(h.get('pws-entries').children[0].children.filter(node=>node.tag==='button').length,1);
+  assert.equal(h.get('pws-terminal').hidden,true);
 });
 
 test('remote review uses only the existing verified host identity and host-side root',async()=>{
@@ -104,4 +106,54 @@ test('project path component bytes including trailing spaces are preserved exact
   assert.equal(h.calls[0].root,'/project ');
   assert.equal(h.get('pws-project').textContent,'Host-side project root: /project ');
   assert.throws(()=>validateProjectWorkingSet({...value(),source:null},local,'/project'),/Invalid project/);
+});
+
+function terminalValue(args){return {source:args.source,expected_host_id:'host-local',snapshot:{
+  host_id:'host-local',root:args.root,revision:args.revision,conversation:args.conversation,epoch:args.epoch,
+  frame:{session:args.epoch.replaceAll('-',''),epoch:1}}};}
+const previewButton=h=>h.get('pws-entries').children[0].children.find(node=>node.className==='pws-terminal-view');
+test('terminal preview is explicit, scoped and painted once without polling or input',async()=>{
+  const h=fixture();await h.query();assert.equal(h.calls.length,1);
+  previewButton(h).fire('click');await settle();
+  assert.deepEqual(h.calls[1],{command:'workspace_project_terminal',request:2,source:local,root:'/project',
+    revision:'a'.repeat(64),conversation:entry().conversation,epoch});
+  assert.equal(h.get('pws-terminal-canvas').hidden,false);assert.match(h.get('pws-terminal-status').textContent,/read only/);
+  await settle();assert.equal(h.calls.length,2);
+  assert.deepEqual([...h.get('pws-terminal-canvas').events.keys()],[]);
+});
+test('only running CLI entries offer terminal screen observation',async()=>{
+  const h=fixture(async args=>{const v=value();v.snapshot.entries=[entry('Cli','saved'),entry('Task','running')];return {request:args.request,value:v};});
+  await h.query();assert.equal(h.get('pws-entries').children.flatMap(n=>n.children).some(n=>n.tag==='button'),false);
+});
+test('terminal evidence rejects every changed binding',()=>{
+  const working=value().snapshot,args={source:local,root:'/project',revision:working.revision,conversation:entry().conversation,epoch};
+  for(const change of [v=>v.source=null,v=>v.expected_host_id='other',v=>v.snapshot.host_id='other',
+    v=>v.snapshot.root='/other',v=>v.snapshot.revision='b'.repeat(64),v=>v.snapshot.conversation='other',
+    v=>v.snapshot.epoch=view,v=>v.snapshot.frame.session='other',v=>v.snapshot.frame.epoch=2]){
+    const v=terminalValue(args);change(v);assert.throws(()=>validateProjectTerminal(v,local,working,entry()),/Invalid terminal/);
+  }
+});
+test('late terminal replies cannot repaint after scope or refreshed working set changes',async()=>{
+  for(const invalidate of [h=>h.setRoot('/other'),h=>h.get('pws-query').fire('submit')]){
+    let finish;const h=fixture(undefined,args=>new Promise(resolve=>{finish=()=>resolve({request:args.request,value:terminalValue(args)});}));
+    await h.query();previewButton(h).fire('click');await settle();invalidate(h);finish();await settle();
+    assert.equal(h.get('pws-terminal').hidden,true);assert.equal(h.get('pws-terminal-canvas').hidden,true);
+    assert.equal(h.get('painted').value,'');
+  }
+});
+test('terminal transport failures do not retry or retain a prior frame',async()=>{
+  const h=fixture(undefined,async()=>{throw new Error('Epoch is no longer live');});await h.query();previewButton(h).fire('click');await settle();
+  assert.equal(h.get('pws-terminal-canvas').hidden,true);assert.match(h.get('pws-terminal-status').textContent,/no longer live/);
+  assert.equal(h.calls.length,2);
+});
+
+test('choosing another row retires an earlier terminal reply',async()=>{
+  const finishes=[];
+  const h=fixture(async args=>{const v=value();v.snapshot.entries.push({...entry(),conversation:'jterm:cli:second'});return {request:args.request,value:v};},
+    args=>new Promise(resolve=>finishes.push(()=>resolve({request:args.request,value:terminalValue(args)}))));
+  await h.query();
+  const buttons=h.get('pws-entries').children.map(n=>n.children.find(n=>n.className==='pws-terminal-view'));
+  buttons[0].fire('click');buttons[1].fire('click');await settle();
+  finishes[0]();await settle();assert.equal(h.get('pws-terminal-canvas').hidden,true);
+  finishes[1]();await settle();assert.equal(h.get('pws-terminal-canvas').hidden,false);
 });

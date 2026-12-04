@@ -45,7 +45,7 @@
     "vendor/companion-protocol/src/x11_loss.rs": "2dce7f184a9b8439d188b50d4e76972dcabadfa1fb175fce7a523d99f2e6b1cf",
     "vendor/companion-protocol/upstream-Cargo.toml": "89c06787e200d75685facc835f0bb000186549b1b35eb62768d876e10eea6428"
   },
-  "frontend_core_revision": "d0b7ef07a4938a1e397e02d0f2fed5025f4faa2b",
+  "frontend_core_revision": "3ed3ddd6fd1b375de9747d3d0a439ccd6f62b1af",
   "public_companion_base": "240fe5ac33f34d86906e40ad5baa64fc2a9d90d9",
   "public_core_base": "dca1d659be4a919c91cd857cf7372fc0d2bded90",
   "schema": 1,

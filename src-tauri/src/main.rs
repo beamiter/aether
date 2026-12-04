@@ -1208,6 +1208,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             agent_workspace::workspace_queue,
             agent_workspace::workspace_remote,
             agent_workspace::workspace_project_working_set,
+            agent_workspace::workspace_project_terminal,
             notebook_panel::local_notebook,
             output_review::compare_local_output,
             output_review::export_local_output,
