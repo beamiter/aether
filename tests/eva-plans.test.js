@@ -51,6 +51,35 @@ function fixture(initial = view()) {
   return {panel, get, buttons, actions};
 }
 
+test('saved goal checks follow the exact node operation and refresh separately from its state', () => {
+  const state = view(false, [boundNode('unknown')]);
+  const {panel, get, actions} = fixture(state);
+  const text = () => get('eva-plan-nodes').children[0].children.map(child => child.textContent);
+  assert.equal(text().some(label => label.startsWith('Saved goal')), false);
+
+  for (const [verdict, label] of [
+    ['awaiting', 'Saved goal check pending'],
+    ['matched', 'Saved goal matches'],
+    ['mismatch', 'Saved goal differs'],
+  ]) {
+    state.plans.review.prepared_goal_checks = [{node_id: 'verify', operation_id: 'operation-a', verdict}];
+    panel.update(state, false);
+    assert.equal(text()[0], 'verify · Unknown');
+    assert.deepEqual(text().filter(value => value.startsWith('Saved goal')), [label]);
+  }
+
+  for (const check of [
+    {node_id: 'verify', operation_id: 'stale-operation', verdict: 'matched'},
+    {node_id: 'another-node', operation_id: 'operation-a', verdict: 'matched'},
+    {node_id: 'verify', operation_id: 'operation-a', verdict: 'constructor'},
+  ]) {
+    state.plans.review.prepared_goal_checks = [check];
+    panel.update(state, false);
+    assert.equal(text().some(label => label.startsWith('Saved goal')), false);
+  }
+  assert.deepEqual(actions, []);
+});
+
 test('repair preparation is negotiated and requires a bound owner in an eligible reviewed node', () => {
   for (const supported of [undefined, false, 'true', 1]) {
     const state = view(supported);

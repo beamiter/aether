@@ -1,6 +1,11 @@
 const TASK_ROLES = ['architect', 'research', 'coding', 'testing', 'review', 'optimization'];
 const TASK_LIMIT = 32;
 const titleCase = value => value ? value[0].toUpperCase() + value.slice(1).replaceAll('_', ' ') : '';
+const savedGoalLabels = new Map([
+  ['awaiting', 'Saved goal check pending'],
+  ['matched', 'Saved goal matches'],
+  ['mismatch', 'Saved goal differs'],
+]);
 
 export function installEvaPlans(document, act) {
   const byId = id => document.getElementById(id);
@@ -396,6 +401,7 @@ export function installEvaPlans(document, act) {
     const children = [];
     if (review) {
       const tasks = new Map(review.graph.tasks.map(task => [task.id, task]));
+      const checks = Array.isArray(review.prepared_goal_checks) ? review.prepared_goal_checks : [];
       for (const node of review.nodes) {
         const task = tasks.get(node.node_id);
         const item = element('article');
@@ -407,6 +413,10 @@ export function installEvaPlans(document, act) {
           }
         }
         if (node.proof) {
+          const check = checks.find(check => check?.node_id === node.node_id &&
+            node.operation_id && check.operation_id === node.operation_id);
+          const label = savedGoalLabels.get(check?.verdict);
+          if (label) item.append(element('p', label));
           const evidence = element('details');
           evidence.append(element('summary', 'Execution evidence'),
             element('pre', JSON.stringify(node.proof, null, 2)));
