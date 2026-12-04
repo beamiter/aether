@@ -652,3 +652,41 @@ test('scope loss and invalid dependency graphs disable draft loading and stale r
     assert.equal(f.get('eva-plan-eva-load').disabled, true); assert.equal(f.get('eva-plan-eva-preview').children.length, 0);
   }
 });
+
+
+test('ready node preparation is explicit, negotiated, and independent of ordinary suggestions', () => {
+  const state = view(false, [{node_id: 'ready', state: 'ready'}, {node_id: 'blocked', state: 'blocked'}]);
+  state.plans.preparation_supported = true;
+  const {panel, get, actions} = fixture(state);
+  const prepare = get('eva-plan-prepare-node');
+  assert.equal(prepare.hidden, false);
+  assert.equal(get('eva-plan-task-binding').hidden, false);
+  assert.deepEqual(actions, []);
+  get('eva-plan-node').value = 'ready'; get('eva-plan-node').fire('change');
+  prepare.fire('click');
+  assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4,
+    action: {kind: 'prepare_node', plan_id: 'plan-a', node_id: 'ready'}}]);
+  assert.equal(actions.some(a => a.action.kind === 'approve'), false);
+  get('eva-plan-node').value = 'blocked'; get('eva-plan-node').fire('change');
+  prepare.fire('click'); assert.equal(actions.length, 1);
+  panel.update({...state, plans: {...state.plans, pending: true}}, false);
+  prepare.fire('click'); assert.equal(actions.length, 1);
+});
+
+test('prepared goal needs separate approval and allows explicit replacement but loses capability safely', () => {
+  const state = view(false, [{node_id: 'ready', state: 'ready'}, {node_id: 'other', state: 'ready'}]);
+  state.plans.preparation_supported = true;
+  state.plans.binding = {plan_id: 'plan-a', node_id: 'ready', selection_id: 'selected', prepared: true, text: '<untrusted exact task goal>'};
+  const {panel, get, actions} = fixture(state);
+  assert.equal(get('eva-plan-bound-text').textContent, '<untrusted exact task goal>');
+  assert.equal(get('eva-plan-approve').disabled, false);
+  get('eva-plan-node').value = 'other'; get('eva-plan-node').fire('change');
+  get('eva-plan-prepare-node').fire('click');
+  assert.equal(actions.at(-1).action.kind, 'prepare_node');
+  get('eva-plan-approve').fire('click');
+  assert.deepEqual(actions.at(-1).action, {kind: 'approve', selection_id: 'selected'});
+  panel.update({...state, plans: {...state.plans, preparation_supported: false}}, false);
+  assert.equal(get('eva-plan-prepare-node').hidden, true);
+  assert.equal(get('eva-plan-approve').disabled, true);
+  assert.equal(get('eva-plan-bound-text').textContent, '');
+});

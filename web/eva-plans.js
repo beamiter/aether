@@ -14,6 +14,12 @@ export function installEvaPlans(document, act) {
   const suggestions = byId('eva-plan-proposal');
   const preview = byId('eva-plan-proposal-preview');
   const bind = byId('eva-plan-bind');
+  const prepareNode = document.createElement('button');
+  prepareNode.id = 'eva-plan-prepare-node';
+  prepareNode.type = 'button';
+  prepareNode.textContent = 'Prepare task draft';
+  prepareNode.hidden = true;
+  bindingSection.append(prepareNode);
   const boundPanel = byId('eva-plan-bound');
   const approve = byId('eva-plan-approve');
   const address = byId('eva-plan-transfer-address');
@@ -243,7 +249,8 @@ export function installEvaPlans(document, act) {
 
   function selectedBinding() {
     const binding = activeView?.plans?.binding;
-    return binding && binding.plan_id === selectedReview()?.plan_id ? binding : null;
+    return binding && binding.plan_id === selectedReview()?.plan_id &&
+      (binding.prepared !== true || activeView?.plans?.preparation_supported === true) ? binding : null;
   }
 
   function canProposeRepair(node) {
@@ -253,7 +260,7 @@ export function installEvaPlans(document, act) {
 
   function currentReviewSignature() {
     return JSON.stringify([activeView?.pane, activeView?.scope_revision,
-      activeView?.plans?.project_id, activeView?.plans?.repair_supported === true, selectedReview()]);
+      activeView?.plans?.project_id, activeView?.plans?.repair_supported === true, activeView?.plans?.preparation_supported === true, selectedReview()]);
   }
 
   function controls() {
@@ -292,7 +299,11 @@ export function installEvaPlans(document, act) {
     reviewButton.disabled = list.disabled || !list.value;
     const binding = selectedBinding();
     const canBind = !pending && !plans?.binding && !bindingSection.hidden;
-    target.disabled = suggestions.disabled = !canBind;
+    const canPrepare = !pending && plans?.preparation_supported === true && selectedReview() &&
+      (!plans?.binding || binding?.prepared === true);
+    target.disabled = !canBind && !canPrepare;
+    suggestions.disabled = !canBind;
+    prepareNode.disabled = !canPrepare || !selectedReview()?.nodes.some(node => node.node_id === target.value && node.state === 'ready');
     bind.disabled = !canBind || !target.value || !selectedProposal();
     approve.disabled = pending || !binding;
     for (const button of repairButtons) button.disabled = pending;
@@ -428,7 +439,9 @@ export function installEvaPlans(document, act) {
     const binding = selectedBinding();
     const nodes = review?.nodes.filter(node => node.state === 'ready') ?? [];
     const proposals = activeView?.plans?.proposals ?? [];
-    bindingSection.hidden = !review || (!binding && (!nodes.length || !proposals.length));
+    const preparation = activeView?.plans?.preparation_supported === true;
+    prepareNode.hidden = !preparation;
+    bindingSection.hidden = !review || (!binding && (!nodes.length || (!proposals.length && !preparation)));
     const scope = JSON.stringify([activeView?.scope_revision, review?.plan_id]);
     const signature = JSON.stringify([scope, nodes, proposals]);
     if (signature !== bindingSignature) {
@@ -836,6 +849,13 @@ export function installEvaPlans(document, act) {
   suggestions.addEventListener('change', () => {
     renderBinding();
     controls();
+  });
+  prepareNode.addEventListener('click', () => {
+    controls();
+    const review = selectedReview();
+    if (prepareNode.disabled || prepareNode.hidden || !review ||
+        !review.nodes.some(node => node.node_id === target.value && node.state === 'ready')) return;
+    request({kind: 'prepare_node', plan_id: review.plan_id, node_id: target.value});
   });
   bind.addEventListener('click', () => {
     const proposal = selectedProposal();
