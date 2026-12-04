@@ -20,7 +20,7 @@
     "vendor/companion-host/src/dialogue_save.rs": "a2dc9a3deffa52667f0d28bc323a1f889b031ce28cb093a39c69d4fc62c8dd37",
     "vendor/companion-host/src/handoff.rs": "6798cbba3db519f81ade7dbb04ce47032a533113996f28c40bb3e55305a45eee",
     "vendor/companion-host/src/history.rs": "f55aaf31ed9edbc5f90a093fdee902e4b721d43061e03f31db336dcfa70fd49b",
-    "vendor/companion-host/src/lib.rs": "3c0cc9c597451e7f3df6f026c9ddee492f2f3a8e05a861f024fa64a90fde2c6b",
+    "vendor/companion-host/src/lib.rs": "77371432e8967f8c9d8fc8fdacf4a93a35bb89708a8138df428b9bec0a5a221c",
     "vendor/companion-host/src/notice.rs": "b4cd883f02e73711a185bfc97f5f047876e97d4b2fa792dde606c4f9b6c3ce7a",
     "vendor/companion-host/src/owner_diagnostics.rs": "6ff6c68bbdcd5692829c8343f293ff16fc6ef732c0368a72e65baae6497a3ac8",
     "vendor/companion-host/src/plan_messages.rs": "25afc036f7105f5adcf9340e5e922094f56608b236f26040b59fde5caa06e4ae",

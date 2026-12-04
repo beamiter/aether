@@ -290,10 +290,13 @@ function snapshot() {
   const list = document.querySelector('#local-tab-list');
   const target = list?.querySelector(`button[data-epoch="${epoch}"]`);
   const focus = document.activeElement;
+  const rect = target?.getBoundingClientRect();
   const status = document.querySelector('#status')?.textContent ?? '';
   return {
     active: safeEpoch(list?.querySelector('button[aria-current]')?.dataset.epoch),
     target_present: !!target, target_disabled: target?.disabled ?? null,
+    target_rect: rect ? [rect.left, rect.top, rect.width, rect.height].map(Math.round) : null,
+    viewport: [innerWidth, innerHeight],
     writable: document.querySelector('#input')?.disabled === false,
     focus: target && focus === target ? 'target' : list?.contains(focus) ? 'other-tab'
       : focus?.id === 'ime-input' ? 'terminal-input' : focus === document.body ? 'body' : 'other',
@@ -307,12 +310,13 @@ function record(event) {
   if (event.type !== 'click' && event.key !== 'Enter') return;
   if (events.length === 12) { clipped = true; return; }
   const hit = event.target?.closest?.('#local-tab-list button[data-epoch]');
-  events.push({type: event.type, trusted: event.isTrusted, hit_epoch: safeEpoch(hit?.dataset.epoch)});
+  events.push({type: event.type, trusted: event.isTrusted, hit_epoch: safeEpoch(hit?.dataset.epoch),
+               point: event.type === 'click' ? [Math.round(event.clientX), Math.round(event.clientY)] : null});
 }
 const kinds = ['click', 'keydown', 'keyup'];
 for (const kind of kinds) document.addEventListener(kind, record, true);
-window.__aetherTabEvidence = () => {
-  for (const kind of kinds) document.removeEventListener(kind, record, true);
+window.__aetherTabEvidence = (stop = true) => {
+  if (stop) for (const kind of kinds) document.removeEventListener(kind, record, true);
   return {initial, final: snapshot(), events, clipped};
 };
 """
@@ -323,6 +327,7 @@ delete window.__aetherTabEvidence;
 if (finish) finish();
 """
 TAB_EVIDENCE_READ = TAB_EVIDENCE_STOP.replace("if (finish) finish();", "return finish?.() ?? null;")
+TAB_EVIDENCE_PEEK = "return window.__aetherTabEvidence?.(false) ?? null;"
 
 
 def optional_tab_evidence(driver, script, args=()):
@@ -333,9 +338,23 @@ def optional_tab_evidence(driver, script, args=()):
     return None
 
 
+def tab_pointer_missed(evidence, number):
+    if not isinstance(evidence, dict) or evidence.get("clipped") is not False:
+        return False
+    clicks = [event for event in evidence.get("events", []) if event.get("type") == "click"]
+    return (any(event.get("trusted") is True for event in clicks)
+            and all(event.get("hit_epoch") != number for event in clicks))
+
+
+def tab_enter_delivered(evidence, number):
+    return (isinstance(evidence, dict) and evidence.get("clipped") is False
+            and any(event.get("type") == "keydown" and event.get("trusted") is True
+                    and event.get("hit_epoch") == number for event in evidence.get("events", [])))
+
+
 def click_tab(driver, number, *, three_pane=False, phase=None):
     assert re.fullmatch(r"[1-9][0-9]{0,9}", number)
-    if phase is None:
+    if phase is None and not three_pane:
         return _click_tab(driver, number, three_pane=three_pane)
 
     attempts = []
@@ -346,7 +365,8 @@ def click_tab(driver, number, *, three_pane=False, phase=None):
             attempts.append({"gesture": gesture, "outcome": outcome})
 
     try:
-        return _click_tab(driver, number, three_pane=three_pane, note=note)
+        return _click_tab(driver, number, three_pane=three_pane, note=note,
+                          pointer_evidence=lambda: optional_tab_evidence(driver, TAB_EVIDENCE_PEEK))
     except Exception:
         evidence = optional_tab_evidence(driver, TAB_EVIDENCE_READ)
         with contextlib.suppress(Exception):
@@ -359,7 +379,7 @@ def click_tab(driver, number, *, three_pane=False, phase=None):
         optional_tab_evidence(driver, TAB_EVIDENCE_STOP)
 
 
-def _click_tab(driver, number, *, three_pane, note=lambda *_: None):
+def _click_tab(driver, number, *, three_pane, note=lambda *_: None, pointer_evidence=lambda: None):
     selector = f'#local-tab-list [data-epoch="{number}"]'
     wait_messages = {
         "Wait for the current input request to finish before switching shells.",
@@ -392,18 +412,26 @@ def _click_tab(driver, number, *, three_pane, note=lambda *_: None):
                     raise
         elif (number in state["available_tabs"] and state["current_tab"] != number
               and not used_keyboard and last_click is not None
-              and state["status"] == attempted_status and time.monotonic() - last_click >= .5):
-            # A native click can be lost while the notebook is remapped by
-            # WebKit. Exercise the same button by keyboard when its click
-            # produced no transition or refusal in the page.
-            try:
-                driver.type(selector, "\ue007")
-                used_keyboard = True
-                note("enter", "returned")
-            except ProtocolError as error:
-                note("enter", "stale" if error.error == "stale element reference" else "webdriver_error")
-                if error.error != "stale element reference":
-                    raise
+              and time.monotonic() - last_click >= .5):
+            # The restored Wayland view can deliver WebDriver's pointer to a
+            # different control. A captured target hit leaves handler failures
+            # visible; only an observed miss permits this keyboard alternate.
+            pointer = pointer_evidence() if three_pane else None
+            alternate = tab_pointer_missed(pointer, number) if three_pane else state["status"] == attempted_status
+            if alternate:
+                try:
+                    driver.type(selector, "\ue007")
+                    used_keyboard = True
+                    note("enter", "returned")
+                    if three_pane:
+                        keyboard = pointer_evidence()
+                        assert tab_enter_delivered(keyboard, number), "trusted Enter did not reach the requested tab"
+                        print(json.dumps({"case": "AETHER.THREE_PANES.TAB_KEYBOARD_AFTER_POINTER_MISS",
+                                          "target": number, "pointer": pointer, "keyboard": keyboard}), flush=True)
+                except ProtocolError as error:
+                    note("enter", "stale" if error.error == "stale element reference" else "webdriver_error")
+                    if error.error != "stale element reference":
+                        raise
         time.sleep(.08)
     raise AssertionError(f"Shell {number} did not regain input: active={state['current_tab']}, "
                          f"writable={state['writable']}, status={state['status']!r}")
