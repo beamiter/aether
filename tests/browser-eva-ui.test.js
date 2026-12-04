@@ -163,7 +163,7 @@ test('page reload keeps only a recovery key and resumes the same pending turn wi
   assert.equal(first.calls.filter(c => c.body.operation === 'detach').length, 0);
   assert.deepEqual([...first.saved], [[EVA_RESUME_KEY, resume]]);
   const restored = fixture(url => url.endsWith('/resume') ? response(200, {
-    view: 'x'.repeat(43), resume, conversation: scope, next_sequence: 9, working: true, importing: false,
+    view: 'x'.repeat(43), resume, conversation: scope, next_sequence: 9, working: true, importing: false, exporting: false,
   }) : null, first.saved);
   assert.equal(restored.calls.length, 0);
   await restored.get('attach').emit('click'); await turn(); await turn();
@@ -178,7 +178,7 @@ test('page reload keeps only a recovery key and resumes the same pending turn wi
 
 test('recovered import polls until confirmed before loading transcript and never reuses its code', async () => {
   const f = fixture(url => url.endsWith('/resume') ? response(200, {
-    view, resume, conversation: scope, next_sequence: 4, working: false, importing: true,
+    view, resume, conversation: scope, next_sequence: 4, working: false, importing: true, exporting: false,
   }) : null, new Map([[EVA_RESUME_KEY, resume]]));
   await f.get('attach').emit('click'); await turn();
   assert.equal(f.calls.length, 1);
@@ -201,7 +201,7 @@ test('busy or expired recovery retries only resume and leaves the conversation b
 });
 
 test('invalid recovered scope is never rendered and session expiry clears its opaque key', async () => {
-  for (const invalid of [response(200, {view, resume, conversation: {...scope, revision: '0'}, next_sequence: 1, working: false, importing: false}), response(401)]) {
+  for (const invalid of [response(200, {view, resume, conversation: {...scope, revision: '0'}, next_sequence: 1, working: false, importing: false, exporting: false}), response(401)]) {
     const f = fixture(url => url.endsWith('/resume') ? invalid : null, new Map([[EVA_RESUME_KEY, resume]]));
     await f.get('attach').emit('click');
     assert.equal(f.controller.isAttached(), false); assert.equal(f.get('mission').textContent, '');
@@ -213,7 +213,7 @@ test('invalid recovered scope is never rendered and session expiry clears its op
 
 test('explicit disconnect after a transport loss resumes then detaches with the server sequence', async () => {
   const f = fixture(url => url.endsWith('/resume') ? response(200, {
-    view, resume, conversation: scope, next_sequence: 17, working: false, importing: false,
+    view, resume, conversation: scope, next_sequence: 17, working: false, importing: false, exporting: false,
   }) : null, new Map([[EVA_RESUME_KEY, resume]]));
   await f.get('detach').emit('click');
   assert.equal(f.saved.has(EVA_RESUME_KEY), false);
@@ -231,10 +231,132 @@ test('lost import acknowledgement survives reload without storing or replaying i
   assert.equal(first.calls.filter(c => c.body.operation === 'import').length, 1);
   assert.equal(first.calls.some(c => c.body.operation === 'detach'), false);
   const next = fixture(url => url.endsWith('/resume') ? response(200, {
-    view, resume, conversation: scope, next_sequence: 2, working: false, importing: true,
+    view, resume, conversation: scope, next_sequence: 2, working: false, importing: true, exporting: false,
   }) : null, first.saved);
   await next.get('attach').emit('click');
   assert.equal(next.calls.length, 1); assert.equal(next.calls[0].url, '/api/eva/resume');
   assert.equal(next.get('import-code').value, ''); assert.equal(next.get('ask').disabled, true);
   next.controller.reset(); first.controller.reset();
+});
+
+test('export has an exact code-only success shape and rejects authority or malformed codes', () => {
+  const exported = {type:'conversation_transfer', status:'exported', code:'a'.repeat(32)};
+  assert.doesNotThrow(() => validateEvaSnapshot(reply([exported])));
+  for (const event of [{...exported, code:'A'.repeat(32)}, {...exported, code:'a'.repeat(31)},
+    {...exported, context:{}}, {type:'conversation_transfer',status:'exported'},
+    {type:'conversation_transfer',status:'revoked',code:'a'.repeat(32)}]) {
+    assert.throws(() => validateEvaSnapshot(reply([event])));
+  }
+  for (const status of ['revoked','transfer_no_conversation']) {
+    assert.doesNotThrow(() => validateEvaSnapshot(reply([{type:'conversation_transfer',status}])));
+  }
+});
+
+test('desktop export and clipboard copying require separate explicit clicks and never store the code', async t => {
+  const code='a'.repeat(32), copied=[];
+  const f=fixture((_url,body) => body.operation==='export' ? response(200,reply([
+    {type:'conversation_transfer',status:'exported',code},
+  ])) : body.operation==='revoke_transfer' ? response(200,reply([
+    {type:'conversation_transfer',status:'revoked'},
+  ])) : null);
+  t.after(() => f.controller.reset());
+  f.document.defaultView.navigator={clipboard:{async writeText(value) {copied.push(value);}}};
+  await f.get('attach').emit('click');
+  assert.equal(f.calls.some(call => call.body.operation==='export'),false);
+  assert.equal(f.get('export-code').textContent,''); assert.equal(f.get('copy-export').disabled,true);
+  await f.get('export').emit('click'); await turn(); await turn();
+  assert.deepEqual(f.calls[1].body,{view,sequence:1,operation:'export'});
+  assert.equal(f.get('export-code').textContent,code);
+  assert.equal(f.get('export-result').hidden,false);
+  assert.deepEqual(copied,[],'rendering an export is not clipboard consent');
+  assert.deepEqual([...f.saved],[[EVA_RESUME_KEY,resume]]);
+  await f.get('copy-export').emit('click'); assert.deepEqual(copied,[code]);
+  await f.get('revoke-transfer').emit('click'); await turn(); await turn();
+  assert.deepEqual(f.calls[2].body,{view,sequence:2,operation:'revoke_transfer'});
+  assert.equal(f.get('export-code').textContent,''); assert.equal(f.get('export-result').hidden,true);
+  assert.equal(f.get('revoke-transfer').disabled,true);
+  assert.equal(f.calls.some(call => ['ask','import'].includes(call.body.operation)),false);
+});
+
+test('pending export blocks other actions and suppresses duplicate export requests', async t => {
+  let finish;
+  const f=fixture((_url,body) => body.operation==='export' ? new Promise(resolve => {finish=resolve;}) : null);
+  t.after(() => f.controller.reset());
+  await f.get('attach').emit('click');
+  f.get('question').value='Continue'; await f.get('question').emit('input');
+  await f.get('export').emit('click'); await turn();
+  assert.equal(f.get('export').disabled,true); assert.equal(f.get('ask').disabled,true);
+  assert.equal(f.get('history').disabled,true); assert.equal(f.get('import-code').disabled,true);
+  await f.get('export').emit('click');
+  assert.equal(f.calls.filter(call => call.body.operation==='export').length,1);
+  finish(response(200,reply([{type:'conversation_transfer',status:'transfer_no_conversation'}])));
+  await turn(); await turn();
+  assert.equal(f.get('export').disabled,false); assert.equal(f.get('ask').disabled,false);
+  assert.equal(f.get('export-code').textContent,'');
+});
+
+test('lost export acknowledgement resumes and polls without exporting or copying again', async t => {
+  const first=fixture((_url,body) => {if(body.operation==='export') throw Error('lost export response');});
+  t.after(() => first.controller.reset());
+  await first.get('attach').emit('click'); await first.get('export').emit('click'); await turn(); await turn();
+  assert.equal(first.calls.filter(call => call.body.operation==='export').length,1);
+  assert.equal(first.get('export-code').textContent,'');
+  assert.deepEqual([...first.saved],[[EVA_RESUME_KEY,resume]]);
+  const recovered=fixture((url,body) => url.endsWith('/resume') ? response(200,{
+    view,resume,conversation:scope,next_sequence:5,working:false,importing:false,exporting:true,
+  }) : body.operation==='poll' ? response(200,reply([
+    {type:'conversation_transfer',status:'exported',code:'b'.repeat(32)},
+  ])) : null, first.saved);
+  t.after(() => recovered.controller.reset());
+  await recovered.get('attach').emit('click');
+  assert.equal(recovered.calls.length,1); assert.equal(recovered.get('export-code').textContent,'');
+  assert.equal(recovered.get('history').disabled,true); assert.equal(recovered.get('export').disabled,true);
+  await new Promise(resolve => setTimeout(resolve,800)); await turn(); await turn();
+  assert.equal(recovered.calls.some(call => ['export','revoke_transfer','ask','import'].includes(call.body.operation)),false);
+  assert.equal(recovered.get('export-code').textContent,'b'.repeat(32));
+  assert.deepEqual([...recovered.saved],[[EVA_RESUME_KEY,resume]]);
+});
+
+test('move, suspend and reset clear transient export secrets and recovery flags are strict', async t => {
+  const f=fixture((_url,body) => body.operation==='export' ? response(200,reply([
+    {type:'conversation_transfer',status:'exported',code:'c'.repeat(32)},
+  ])) : body.operation==='history' ? response(200,reply([{type:'conversation_transfer',status:'moved'}])) : null);
+  t.after(() => f.controller.reset());
+  await f.get('attach').emit('click'); await f.get('export').emit('click'); await turn(); await turn();
+  await f.get('history').emit('click'); await turn(); await turn();
+  assert.equal(f.get('export-code').textContent,'');
+  await f.get('export').emit('click'); await turn(); await turn();
+  f.controller.suspend(); assert.equal(f.get('export-code').textContent,'');
+  assert.equal(f.get('export-result').hidden,true);
+  for (const exporting of [undefined,'false',1]) {
+    const bad=fixture(url => url.endsWith('/resume') ? response(200,{
+      view,resume,conversation:scope,next_sequence:1,working:false,importing:false,
+      ...(exporting===undefined?{}:{exporting}),
+    }) : null,new Map([[EVA_RESUME_KEY,resume]]));
+    await bad.get('attach').emit('click'); assert.equal(bad.controller.isAttached(),false);
+    assert.equal(bad.get('export-code').textContent,''); bad.controller.reset();
+  }
+});
+
+test('lost revoke acknowledgement clears the code and resumes its result without revoking again', async t => {
+  const first=fixture((_url,body) => body.operation==='export' ? response(200,reply([
+    {type:'conversation_transfer',status:'exported',code:'d'.repeat(32)},
+  ])) : body.operation==='revoke_transfer' ? Promise.reject(Error('lost revoke response')) : null);
+  t.after(() => first.controller.reset());
+  await first.get('attach').emit('click'); await first.get('export').emit('click'); await turn(); await turn();
+  await first.get('copy-export').emit('click');
+  assert.match(first.get('status').textContent,/copy it manually/,'manual copy fallback needs no network request');
+  await first.get('revoke-transfer').emit('click'); await turn(); await turn();
+  assert.equal(first.get('export-code').textContent,'');
+  assert.equal(first.calls.filter(call => call.body.operation==='revoke_transfer').length,1);
+  const next=fixture((url,body) => url.endsWith('/resume') ? response(200,{
+    view,resume,conversation:scope,next_sequence:7,working:false,importing:false,exporting:true,
+  }) : body.operation==='poll' ? response(200,reply([{type:'conversation_transfer',status:'revoked'}])) : null,first.saved);
+  t.after(() => next.controller.reset());
+  await next.get('attach').emit('click');
+  assert.equal(next.get('export').disabled,true); assert.equal(next.get('export-code').textContent,'');
+  await new Promise(resolve => setTimeout(resolve,800)); await turn(); await turn();
+  assert.equal(next.calls.some(call => ['export','revoke_transfer'].includes(call.body.operation)),false);
+  assert.equal(next.get('export-code').textContent,''); assert.equal(next.get('export-result').hidden,true);
+  assert.deepEqual([...next.saved],[[EVA_RESUME_KEY,resume]]);
 });

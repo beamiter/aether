@@ -626,6 +626,11 @@ can be used once. After import, the browser can show the transferred dialogue
 and ask the next question through the workstation's existing Eva provider.
 Changing the saved Mission invalidates the current browser attachment.
 
+To move the working conversation back to your desktop, choose **Create
+desktop transfer code** in the browser. Keep the browser connected and import
+the one-use code into an empty Eva conversation for the same saved Mission,
+with no active task. **Revoke transfer code** invalidates an unused code.
+
 After a reload or short connection loss, use **Connect Eva** in the same tab
 within two minutes of the last request. Recovery resumes the existing
 conversation on the running gateway and keeps prior imports and questions

@@ -30,8 +30,14 @@ readline.createInterface({input: process.stdin, crlfDelay: Infinity}).on('line',
     entries: [{turn_id: 'turn.1', input: 'First question', reply: 'First reply',
       text: 'shown', interrupted: false, finished: true}]};
   if (mode === 'raw-context') history.context = {task_id: 'fixture'};
+  const transfer = {type: 'conversation_transfer', status: operation === 'revoke_transfer' ? 'revoked' : 'exported', code: 'a'.repeat(32)};
+  if (operation === 'revoke_transfer') delete transfer.code;
+  if (mode === 'missing-export-code') delete transfer.code;
+  if (mode === 'uppercase-export-code') transfer.code = 'A'.repeat(32);
+  if (mode === 'extra-export-field') transfer.context = {};
+  if (mode === 'code-on-revoked') transfer.status = 'revoked';
   write({schema, request_id: mode === 'replay' ? request_id - 1 : request_id,
-    result: operation === 'detach' ? {kind: 'receipt'} : {kind: 'snapshot', events: [history]}});
+    result: operation === 'detach' ? {kind: 'receipt'} : {kind: 'snapshot', events: [['export', 'revoke_transfer'].includes(operation) ? transfer : history]}});
 });
 `, {mode: 0o700});
   return {binary, stateDir, missionId, env: {EVA_FIXTURE_MODE: mode}};
@@ -59,5 +65,23 @@ test('Eva pipe rejects a different Mission, replayed replies and raw context', a
     t.after(() => relay.close());
     await relay.ready;
     await assert.rejects(relay.operate({operation: 'poll'}), /unavailable/);
+  }
+});
+
+test('Eva opener accepts only explicit one-use exports and status-only revocations', async t => {
+  const relay = openBrowserEva(await helper(t));
+  t.after(() => relay.close());
+  await relay.ready;
+  assert.deepEqual(await relay.operate({operation: 'export'}), {kind: 'snapshot', events: [
+    {type: 'conversation_transfer', status: 'exported', code: 'a'.repeat(32)},
+  ]});
+  assert.deepEqual(await relay.operate({operation: 'revoke_transfer'}), {kind: 'snapshot', events: [
+    {type: 'conversation_transfer', status: 'revoked'},
+  ]});
+  for (const mode of ['missing-export-code', 'uppercase-export-code', 'extra-export-field', 'code-on-revoked']) {
+    const invalid = openBrowserEva(await helper(t, mode));
+    t.after(() => invalid.close());
+    await invalid.ready;
+    await assert.rejects(invalid.operate({operation: 'export'}), /unavailable/);
   }
 });

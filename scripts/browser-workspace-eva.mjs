@@ -28,7 +28,7 @@ export function browserEva(open, {idleMs = 120_000} = {}) {
   function update(view, result) {
     for (const item of result?.events ?? []) {
       if (item.type === 'dialogue' && ['complete', 'cancelled', 'unavailable'].includes(item.status)) view.working = false;
-      if (item.type === 'conversation_transfer') view.importing = false;
+      if (item.type === 'conversation_transfer') { view.importing = false; view.exporting = false; }
       if (item.type === 'operation_error') throw unavailable();
     }
   }
@@ -39,6 +39,7 @@ export function browserEva(open, {idleMs = 120_000} = {}) {
       if (active !== view) throw unavailable();
       if (operation.operation === 'ask') view.working = true;
       if (operation.operation === 'import') view.importing = true;
+      if (['export', 'revoke_transfer'].includes(operation.operation)) view.exporting = true;
       update(view, result); keepAlive(view); return result;
     } catch { revoke(view); throw unavailable(); }
     finally { view.busy = false; }
@@ -48,7 +49,7 @@ export function browserEva(open, {idleMs = 120_000} = {}) {
     async attach(input, signal) {
       if (!exactKeys(input, [])) throw new RelayRequestError(400, 'Invalid Eva attachment.');
       if (active || signal.aborted) throw unavailable();
-      const view = {id: opaque(), resume: opaque(), nextSequence: 1, busy: true, working: false, importing: false};
+      const view = {id: opaque(), resume: opaque(), nextSequence: 1, busy: true, working: false, importing: false, exporting: false};
       active = view;
       const abort = () => revoke(view);
       signal.addEventListener('abort', abort, {once: true});
@@ -69,7 +70,7 @@ export function browserEva(open, {idleMs = 120_000} = {}) {
       if (active !== view) throw unavailable();
       view.id = opaque();
       return {view: view.id, resume: view.resume, conversation: view.conversation,
-        next_sequence: view.nextSequence, working: view.working, importing: view.importing};
+        next_sequence: view.nextSequence, working: view.working, importing: view.importing, exporting: view.exporting};
     },
     async operate(input, signal) {
       if (!input || !relayToken(input.view) || !uint(input.sequence)) throw new RelayRequestError(400, 'Invalid Eva operation.');
@@ -77,6 +78,11 @@ export function browserEva(open, {idleMs = 120_000} = {}) {
       if (!acceptsOperation(operation)) throw new RelayRequestError(400, 'Invalid Eva operation.');
       const view = active;
       if (!view || id !== view.id || sequence !== view.nextSequence || view.busy || signal.aborted) throw unavailable();
+      // A transfer is one explicit coordinator transaction. Do not admit a
+      // second transfer or question while its outcome remains pending.
+      const transfer = ['import', 'export', 'revoke_transfer'].includes(operation.operation);
+      if (((view.importing || view.exporting) && (transfer || operation.operation === 'ask')) ||
+          (view.working && transfer)) throw unavailable();
       // Receipt acceptance consumes sequence exactly once, regardless of HTTP delivery.
       view.nextSequence++;
       const result = await run(view, operation);
@@ -91,6 +97,8 @@ function acceptsOperation(value) {
     case 'poll':
     case 'cancel':
     case 'detach':
+    case 'export':
+    case 'revoke_transfer':
       return exactKeys(value, ['operation']);
     case 'history':
       return exactKeys(value, ['operation', 'before']) &&
@@ -129,8 +137,13 @@ function event(value) {
     case 'conversation_context':
       return exactKeys(value, ['type', 'paused']) && typeof value.paused === 'boolean';
     case 'conversation_transfer':
+      if (value.status === 'exported') {
+        return exactKeys(value, ['type', 'status', 'code']) &&
+          typeof value.code === 'string' && /^[0-9a-f]{32}$/.test(value.code);
+      }
       return exactKeys(value, ['type', 'status']) &&
-        ['imported', 'moved', 'transfer_busy', 'transfer_destination_has_history', 'transfer_unavailable'].includes(value.status);
+        ['imported', 'moved', 'revoked', 'transfer_no_conversation', 'transfer_busy',
+          'transfer_destination_has_history', 'transfer_unavailable'].includes(value.status);
     case 'dialogue':
       return exactKeys(value, ['type', 'turn_id', 'status', 'reply']) && identifier(value.turn_id) &&
         ['pending', 'complete', 'cancelled', 'unavailable'].includes(value.status) &&

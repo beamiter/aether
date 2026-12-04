@@ -84,6 +84,13 @@ test('Eva HTTP requires its own purpose grant and pins the configured Mission', 
 
 test('Eva parser admits bounded dialogue operations and rejects raw authority fields', async () => {
   const source = backend();
+  source.relay.operate = async value => {
+    source.calls.operations.push(value);
+    return {kind: 'snapshot', events: value.operation === 'ask'
+      ? [{type: 'dialogue', turn_id: 'parser-turn', status: 'complete', reply: null}]
+      : ['import', 'export', 'revoke_transfer'].includes(value.operation)
+        ? [{type: 'conversation_transfer', status: 'transfer_no_conversation'}] : []};
+  };
   const service = browserEva(source.open);
   const {view} = await service.attach({}, signal());
   try {
@@ -105,7 +112,7 @@ test('Eva parser admits bounded dialogue operations and rejects raw authority fi
     assert.equal(source.calls.operations.length, 0);
     const allowed = [{operation: 'history', before: null}, {operation: 'history', before: 'b'.repeat(64)},
       {operation: 'ask', text: 'Continue\nwith this Mission.'}, {operation: 'cancel'}, {operation: 'poll'},
-      {operation: 'import', code: 'b'.repeat(32)}, {operation: 'detach'}];
+      {operation: 'import', code: 'b'.repeat(32)}, {operation: 'export'}, {operation: 'revoke_transfer'}, {operation: 'detach'}];
     for (const [index, value] of allowed.entries()) {
       await service.operate({view, sequence: index + 1, ...value}, signal());
     }
@@ -257,4 +264,47 @@ test('recovery consumes terminal events to expose authoritative idle flags', asy
     terminal = true;
     assert.equal((await service.resume({resume: attached.resume}, signal())).working, false);
   } finally { service.revoke(); }
+});
+
+test('export and revoke are explicit scoped operations and recovery retains only pending state', async () => {
+  const source = backend(); let next = [], finish;
+  source.relay.operate = async operation => {
+    source.calls.operations.push(operation);
+    if (operation.operation === 'export') return new Promise(resolve => {finish = resolve;});
+    const events = next; next = [];
+    return {kind: 'snapshot', events};
+  };
+  const service = browserEva(source.open);
+  try {
+    const attached = await service.attach({}, signal());
+    for (const operation of [{operation: 'export', context: {}}, {operation: 'export', code: 'a'.repeat(32)},
+      {operation: 'revoke_transfer', code: 'a'.repeat(32)}]) {
+      await assert.rejects(service.operate({view: attached.view, sequence: 1, ...operation}, signal()), error => error.status === 400);
+    }
+    const aborted = new AbortController();
+    const pending = service.operate({view: attached.view, sequence: 1, operation: 'export'}, aborted.signal);
+    aborted.abort();
+    await assert.rejects(service.resume({resume: attached.resume}, signal()), error => error.status === 409);
+    finish({kind: 'snapshot', events: []}); await pending;
+    let recovered = await service.resume({resume: attached.resume}, signal());
+    assert.equal(recovered.exporting, true);
+    for (const operation of [{operation: 'ask', text: 'must wait'}, {operation: 'import', code: 'c'.repeat(32)},
+      {operation: 'export'}, {operation: 'revoke_transfer'}]) {
+      await assert.rejects(service.operate({view: recovered.view, sequence: recovered.next_sequence, ...operation}, signal()), error => error.status === 409);
+    }
+    assert.equal((await service.resume({resume: attached.resume}, signal())).next_sequence, recovered.next_sequence);
+    assert.equal(source.calls.operations.filter(o => o.operation === 'export').length, 1);
+    next = [{type: 'conversation_transfer', status: 'exported', code: 'b'.repeat(32)}];
+    recovered = await service.resume({resume: attached.resume}, signal());
+    assert.equal(recovered.exporting, false);
+    assert.equal(JSON.stringify(recovered).includes('b'.repeat(32)), false, 'recovery never caches the code');
+    await service.operate({view: recovered.view, sequence: recovered.next_sequence, operation: 'revoke_transfer'}, signal());
+    recovered = await service.resume({resume: attached.resume}, signal());
+    assert.equal(recovered.exporting, true);
+    next = [{type: 'conversation_transfer', status: 'revoked'}];
+    recovered = await service.resume({resume: attached.resume}, signal());
+    assert.equal(recovered.exporting, false);
+    assert.equal(source.calls.operations.filter(o => o.operation === 'revoke_transfer').length, 1);
+    assert.equal(source.calls.opens.length, 1);
+  } finally {service.revoke();}
 });

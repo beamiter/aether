@@ -55,6 +55,15 @@
           <dt>Reviewed revision</dt><dd id="browser-eva-revision"></dd>
         </dl>
         <p id="browser-eva-context" class="hint"></p>
+        <div class="eva-transfer">
+          <button id="browser-eva-export" type="button" disabled>Create desktop transfer code</button>
+          <button id="browser-eva-revoke-transfer" type="button" disabled>Revoke transfer code</button>
+          <div id="browser-eva-export-result" hidden>
+            <p>Use this one-use code in Eva on a desktop with the same Mission. The code expires; it does not authorize task execution.</p>
+            <code id="browser-eva-export-code" class="eva-transfer-code" tabindex="0" aria-label="One-use conversation transfer code"></code>
+            <button id="browser-eva-copy-export" type="button" disabled>Copy transfer code</button>
+          </div>
+        </div>
         <div class="eva-import">
           <label for="browser-eva-import-code">Desktop conversation code</label>
           <input id="browser-eva-import-code" type="password" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" disabled>

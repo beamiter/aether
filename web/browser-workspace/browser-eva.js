@@ -32,8 +32,13 @@ function validateEvent(event) {
       if (!exact(event, ['type', 'paused']) || typeof event.paused !== 'boolean') break;
       return;
     case 'conversation_transfer':
-      if (!exact(event, ['type', 'status']) || !['imported', 'moved', 'transfer_busy',
-        'transfer_destination_has_history', 'transfer_unavailable'].includes(event.status)) break;
+      if (event.status === 'exported') {
+        if (!exact(event, ['type', 'status', 'code']) || typeof event.code !== 'string' ||
+            !/^[0-9a-f]{32}$/.test(event.code)) break;
+        return;
+      }
+      if (!exact(event, ['type', 'status']) || !['imported', 'moved', 'revoked', 'transfer_busy',
+        'transfer_destination_has_history', 'transfer_unavailable', 'transfer_no_conversation'].includes(event.status)) break;
       return;
     case 'dialogue_history':
       if (!exact(event, ['type', 'status', 'entries', 'next_before']) || !['ok', 'unavailable'].includes(event.status) ||
@@ -79,6 +84,8 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
   const form = get('form'), input = get('question'), ask = get('ask'), cancel = get('cancel');
   const history = get('history'), more = get('more'), historyRows = get('history-rows'), exchanges = get('exchanges');
   const importCode = get('import-code'), importButton = get('import');
+  const exportButton = get('export'), revokeTransfer = get('revoke-transfer');
+  const exportCode = get('export-code'), exportResult = get('export-result'), copyExport = get('copy-export');
   let enabled = true, active = null, opening = false, closing = false, generation = 0, timer = null;
   const listeners = [];
   function listen(target, type, handler) {
@@ -89,7 +96,10 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
   function node(tag, value) {
     const item = document.createElement(tag); if (value !== undefined) item.textContent = value; return item;
   }
+  function clearExport() { exportCode.textContent = ''; exportResult.hidden = true; }
+  function hasExport() { return /^[0-9a-f]{32}$/.test(exportCode.textContent); }
   function clear() {
+    clearExport();
     clearTimeout(timer); timer = null;
     input.value = ''; importCode.value = '';
     exchanges.replaceChildren(); historyRows.replaceChildren();
@@ -100,12 +110,15 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
     detach.disabled = (!active && !recovery) || opening || closing;
     const pending = !active || active.commandPending;
     input.disabled = !active;
-    ask.disabled = pending || active.working || active.importing || !question(input.value);
+    ask.disabled = pending || active.working || active.importing || active.exporting || !question(input.value);
     cancel.disabled = pending || !active.working || active.cancelRequested;
-    history.disabled = pending || active.historyPending || active.importing;
+    history.disabled = pending || active.historyPending || active.importing || active.exporting;
     more.disabled = history.disabled || !active.nextBefore || active.historyEntries >= 32;
-    importCode.disabled = pending || active.working || active.importing || active.historyPending;
+    importCode.disabled = pending || active.working || active.importing || active.exporting || active.historyPending;
     importButton.disabled = importCode.disabled || !/^[0-9a-f]{32}$/.test(importCode.value);
+    exportButton.disabled = pending || active.working || active.importing || active.exporting || active.historyPending;
+    revokeTransfer.disabled = exportButton.disabled || !hasExport();
+    copyExport.disabled = pending || !hasExport();
   }
   async function post(path, body) {
     const response = await request(path, {method: 'POST', headers: {'Content-Type': 'application/json',
@@ -167,20 +180,26 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
       else if (event.type === 'dialogue_history') renderHistory(view, event);
       else if (event.type === 'conversation_context') get('context').textContent = event.paused ? 'Conversation context paused.' : 'Conversation context ready.';
       else if (event.type === 'conversation_transfer') {
-        view.importing = false;
+        view.importing = false; view.exporting = false;
+        if (event.status === 'exported') {
+          clearExport(); exportCode.textContent = event.code; exportResult.hidden = false;
+        } else if (['imported', 'moved', 'revoked'].includes(event.status)) clearExport();
         if (event.status === 'imported' || event.status === 'moved') {
           historyRows.replaceChildren(); exchanges.replaceChildren();
           view.historyEntries = 0; view.historyIds.clear(); view.nextBefore = null;
         }
         const messages = {imported: 'Desktop conversation imported.', moved: 'Conversation moved to another view.',
-          transfer_busy: 'Finish the current Eva turn before importing.',
+          exported: 'One-use code ready. Import it in the same Mission on your desktop.',
+          revoked: 'Conversation transfer code revoked.',
+          transfer_no_conversation: 'Ask Eva a question before exporting this conversation.',
+          transfer_busy: 'Finish the current Eva turn before moving the conversation.',
           transfer_destination_has_history: 'This conversation already contains exchanges.',
           transfer_unavailable: 'The conversation code is unavailable for this Mission.'};
         say(messages[event.status]);
       } else if (event.type === 'operation_error') throw Error('Eva operation is unavailable.');
     }
     controls();
-    if (view.recoveryHistory && !view.importing) {
+    if (view.recoveryHistory && !view.importing && !view.exporting) {
       view.recoveryHistory = false;
       setTimeout(() => { if (active === view) loadHistory(null); }, 0);
     }
@@ -220,17 +239,17 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
     }
   }
   function recoveredView(result, resuming) {
-    const keys = resuming ? ['view', 'resume', 'conversation', 'next_sequence', 'working', 'importing'] : ['view', 'resume', 'conversation'];
+    const keys = resuming ? ['view', 'resume', 'conversation', 'next_sequence', 'working', 'importing', 'exporting'] : ['view', 'resume', 'conversation'];
     if (!exact(result, keys) || !token(result.view) || !token(result.resume) ||
-        resuming && (!Number.isInteger(result.next_sequence) || result.next_sequence < 1 || result.next_sequence > 0xffffffff || typeof result.working !== 'boolean' || typeof result.importing !== 'boolean')) throw Error('Invalid Eva recovery.');
+        resuming && (!Number.isInteger(result.next_sequence) || result.next_sequence < 1 || result.next_sequence > 0xffffffff || typeof result.working !== 'boolean' || typeof result.importing !== 'boolean' || typeof result.exporting !== 'boolean')) throw Error('Invalid Eva recovery.');
     validateEvaConversation(result.conversation);
     return {id: result.view, sequence: resuming ? result.next_sequence - 1 : 0, chain: Promise.resolve(), pending: 0,
       commandPending: false, working: resuming && result.working, turnId: null, cancelRequested: false,
-      importing: resuming && result.importing, recoveryHistory: resuming, replyNode: null, historyPending: false, historyEntries: 0, historyIds: new Set(), nextBefore: null};
+      importing: resuming && result.importing, exporting: resuming && result.exporting, recoveryHistory: resuming, replyNode: null, historyPending: false, historyEntries: 0, historyIds: new Set(), nextBefore: null};
   }
   async function open() {
     if (!enabled || opening || closing || active || document.hidden) return;
-    opening = true; const attempt = ++generation, resuming = recovery !== null; controls();
+    clearExport(); opening = true; const attempt = ++generation, resuming = recovery !== null; controls();
     say(resuming ? 'Recovering the existing Eva conversation…' : 'Connecting Eva to the host-selected Mission…');
     try {
       const result = await connectResult(resuming);
@@ -242,8 +261,8 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
         article.append(node('h4', 'Eva — recovered turn'), view.replyNode); exchanges.append(article);
       }
       get('mission').textContent = result.conversation.mission_id; get('revision').textContent = result.conversation.revision;
-      say(view.working ? 'Eva is still working on the previous request.' : view.importing ? 'Eva is finishing the previous import.' : 'Eva is connected. Ask or import a desktop conversation.');
-      if (resuming && !view.importing) {
+      say(view.working ? 'Eva is still working on the previous request.' : view.importing ? 'Eva is finishing the previous import.' : view.exporting ? 'Eva is finishing the previous transfer request.' : 'Eva is connected. Ask or move a desktop conversation.');
+      if (resuming && !view.importing && !view.exporting) {
         // Only inspect history after the server restored this exact scoped lease.
         view.recoveryHistory = false; loadHistory(null);
       }
@@ -282,6 +301,7 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
   listen(form, 'submit', event => {
     event.preventDefault();
     if (ask.disabled || !active || !question(input.value)) return;
+    clearExport();
     const view = active, value = input.value;
     input.value = ''; view.working = true; view.turnId = null; view.cancelRequested = false;
     const article = node('article'), reply = node('pre');
@@ -306,11 +326,33 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
   listen(more, 'click', () => { if (!more.disabled) loadHistory(active.nextBefore); });
   listen(importButton, 'click', () => {
     if (importButton.disabled || !active || !/^[0-9a-f]{32}$/.test(importCode.value)) return;
+    clearExport();
     const code = importCode.value; importCode.value = ''; active.importing = true;
     void command({operation: 'import', code});
   });
+  listen(exportButton, 'click', () => {
+    if (exportButton.disabled || !active) return;
+    clearExport(); active.exporting = true;
+    void command({operation: 'export'});
+  });
+  listen(revokeTransfer, 'click', () => {
+    if (revokeTransfer.disabled || !active || !hasExport()) return;
+    clearExport(); active.exporting = true;
+    void command({operation: 'revoke_transfer'});
+  });
+  listen(copyExport, 'click', async () => {
+    if (copyExport.disabled || !active || !hasExport()) return;
+    const view = active;
+    try {
+      const clipboard = document.defaultView?.navigator?.clipboard;
+      if (!clipboard?.writeText) throw Error('Clipboard unavailable');
+      await clipboard.writeText(exportCode.textContent);
+      if (active === view) say('Transfer code copied.');
+    } catch { if (active === view) say('Select the transfer code and copy it manually.'); }
+  });
   listen(document, 'visibilitychange', () => {
     clearTimeout(timer); timer = null;
+    if (document.hidden) { clearExport(); controls(); }
     // Tab switching preserves the entitled conversation; polling resumes on return.
     if (!document.hidden && active) timer = setTimeout(() => void poll(active), 750);
   });

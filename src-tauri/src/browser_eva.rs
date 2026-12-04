@@ -1,7 +1,8 @@
 //! Private same-user coordinator pipe. HTTP authority lives outside this process.
 use companion_client::Client;
 use companion_host::{
-    history, ContextRef, Host, HostFeature, HostMetadata, Reply, Request, RetirementCapability,
+    history, valid_conversation_transfer_code, ContextRef, Host, HostFeature, HostMetadata, Reply,
+    Request, RetirementCapability,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -29,6 +30,8 @@ enum Operation {
     Poll,
     History { before: Option<String> },
     Import { code: String },
+    Export,
+    RevokeTransfer,
     Ask { text: String },
     Cancel,
     Detach,
@@ -40,7 +43,7 @@ fn parse(bytes: &[u8]) -> Result<Operation, &'static str> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| "invalid_request")?;
     let object = value.as_object().ok_or("invalid_request")?;
     let fields: &[&str] = match object.get("operation").and_then(Value::as_str) {
-        Some("poll" | "cancel" | "detach") => &["operation"],
+        Some("poll" | "cancel" | "detach" | "export" | "revoke_transfer") => &["operation"],
         Some("history") => &["operation", "before"],
         Some("import") => &["operation", "code"],
         Some("ask") => &["operation", "text"],
@@ -60,12 +63,7 @@ fn parse(bytes: &[u8]) -> Result<Operation, &'static str> {
         {
             Err("invalid_text")
         }
-        Operation::Import { code }
-            if code.len() != 32
-                || !code
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
-        {
+        Operation::Import { code } if !valid_conversation_transfer_code(code) => {
             Err("invalid_code")
         }
         Operation::History {
@@ -92,10 +90,48 @@ fn mission(state: &Path, id: &str) -> io::Result<jterm_core::agent_workspace::Wo
     jterm_core::agent_workspace::WorkspaceClient::read_existing_mission(state, id)
         .map_err(|_| failure("saved_mission_unavailable"))
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingTransfer {
+    Import,
+    Export,
+    Revoke,
+}
+
+fn transfer_event(
+    pending: &mut Option<PendingTransfer>,
+    status: &str,
+    code: Option<String>,
+) -> Option<Value> {
+    let status = match status {
+        "exported" if *pending == Some(PendingTransfer::Export) => {
+            *pending = None;
+            if let Some(code) = code.filter(|value| valid_conversation_transfer_code(value)) {
+                return Some(
+                    json!({"type":"conversation_transfer","status":"exported","code":code}),
+                );
+            }
+            "transfer_unavailable"
+        }
+        "imported" if *pending == Some(PendingTransfer::Import) => "imported",
+        "revoked" if *pending == Some(PendingTransfer::Revoke) => "revoked",
+        "moved" => "moved",
+        "exported" | "imported" | "revoked" => return None,
+        _ if pending.is_none() => return None,
+        "transfer_busy" => "transfer_busy",
+        "transfer_destination_has_history" => "transfer_destination_has_history",
+        "transfer_no_conversation" => "transfer_no_conversation",
+        _ => "transfer_unavailable",
+    };
+    *pending = None;
+    Some(json!({"type":"conversation_transfer","status":status}))
+}
+
 fn drain(
     client: &mut Client,
     context: &ContextRef,
     active: &mut Option<String>,
+    transfer: &mut Option<PendingTransfer>,
 ) -> io::Result<Vec<Value>> {
     let mut events = Vec::new();
     for reply in client.poll()? {
@@ -135,17 +171,10 @@ fn drain(
                 context: c, paused, ..
             } if c == *context => Some(json!({"type":"conversation_context","paused":paused})),
             Reply::ConversationTransfer {
-                context: c, status, ..
-            } if c == *context => {
-                let status = match status.as_str() {
-                    "imported" => "imported",
-                    "moved" => "moved",
-                    "transfer_busy" => "transfer_busy",
-                    "transfer_destination_has_history" => "transfer_destination_has_history",
-                    _ => "transfer_unavailable",
-                };
-                Some(json!({"type":"conversation_transfer","status":status}))
-            }
+                context: c,
+                status,
+                code,
+            } if c == *context => transfer_event(transfer, &status, code),
             Reply::DialogueHistory {
                 context: c,
                 status,
@@ -270,6 +299,7 @@ fn serve(state: PathBuf, id: String) -> io::Result<()> {
     )?;
     let mut input = io::stdin().lock();
     let mut active = None;
+    let mut transfer = None;
     let mut request_id = 0u64;
     let mut pipe_request_id = 0u64;
     loop {
@@ -295,12 +325,12 @@ fn serve(state: PathBuf, id: String) -> io::Result<()> {
         if mission(&state, &id)? != saved {
             return Err(failure("mission_changed"));
         }
-        let mut events = drain(&mut client, &context, &mut active)?;
+        let mut events = drain(&mut client, &context, &mut active, &mut transfer)?;
         let detach = matches!(operation, Operation::Detach);
         match operation {
             Operation::Ask { text } => {
-                if active.is_some() {
-                    return Err(failure("turn_already_active"));
+                if active.is_some() || transfer.is_some() {
+                    return Err(failure("conversation_already_busy"));
                 }
                 let turn_id = format!("browser-{}", uuid::Uuid::new_v4());
                 client.send(Request::DialogueStart {
@@ -330,18 +360,37 @@ fn serve(state: PathBuf, id: String) -> io::Result<()> {
                 })?;
             }
             Operation::Import { code } => {
-                if active.is_some() {
-                    return Err(failure("turn_already_active"));
+                if active.is_some() || transfer.is_some() {
+                    return Err(failure("conversation_already_busy"));
                 }
                 client.send(Request::ConversationTransferImport {
                     context: context.clone(),
                     code,
                 })?;
+                transfer = Some(PendingTransfer::Import);
+            }
+            Operation::Export => {
+                if active.is_some() || transfer.is_some() {
+                    return Err(failure("conversation_already_busy"));
+                }
+                client.send(Request::ConversationTransferExport {
+                    context: context.clone(),
+                })?;
+                transfer = Some(PendingTransfer::Export);
+            }
+            Operation::RevokeTransfer => {
+                if transfer.is_some() {
+                    return Err(failure("conversation_already_busy"));
+                }
+                client.send(Request::ConversationTransferRevoke {
+                    context: context.clone(),
+                })?;
+                transfer = Some(PendingTransfer::Revoke);
             }
             Operation::Poll => {}
         }
         std::thread::sleep(Duration::from_millis(20));
-        events.extend(drain(&mut client, &context, &mut active)?);
+        events.extend(drain(&mut client, &context, &mut active, &mut transfer)?);
         if mission(&state, &id)? != saved {
             return Err(failure("mission_changed"));
         }
@@ -404,6 +453,46 @@ mod tests {
         assert!(parse(br#"{"operation":"history","before":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#).is_ok());
         assert!(
             parse(br#"{"operation":"import","code":"0123456789abcdef0123456789abcdef"}"#).is_ok()
+        );
+        assert!(parse(br#"{"operation":"export","project_id":"mission:other"}"#).is_err());
+        assert!(parse(
+            br#"{"operation":"revoke_transfer","code":"0123456789abcdef0123456789abcdef"}"#
+        )
+        .is_err());
+        assert!(matches!(
+            parse(br#"{"operation":"export"}"#),
+            Ok(Operation::Export)
+        ));
+        assert!(matches!(
+            parse(br#"{"operation":"revoke_transfer"}"#),
+            Ok(Operation::RevokeTransfer)
+        ));
+    }
+
+    #[test]
+    fn transfer_codes_are_exposed_only_for_the_matching_explicit_export() {
+        const CODE: &str = "0123456789abcdef0123456789abcdef";
+        let mut transfer = Some(PendingTransfer::Import);
+        assert!(transfer_event(&mut transfer, "exported", Some(CODE.into())).is_none());
+        assert_eq!(
+            transfer_event(&mut transfer, "imported", Some(CODE.into())).unwrap(),
+            json!({"type":"conversation_transfer","status":"imported"})
+        );
+        transfer = Some(PendingTransfer::Export);
+        assert_eq!(
+            transfer_event(&mut transfer, "exported", Some(CODE.into())).unwrap(),
+            json!({"type":"conversation_transfer","status":"exported","code":CODE})
+        );
+        assert!(transfer_event(&mut transfer, "exported", Some(CODE.into())).is_none());
+        transfer = Some(PendingTransfer::Export);
+        assert_eq!(
+            transfer_event(&mut transfer, "exported", Some(CODE.to_uppercase())).unwrap(),
+            json!({"type":"conversation_transfer","status":"transfer_unavailable"})
+        );
+        transfer = Some(PendingTransfer::Revoke);
+        assert_eq!(
+            transfer_event(&mut transfer, "revoked", Some(CODE.into())).unwrap(),
+            json!({"type":"conversation_transfer","status":"revoked"})
         );
     }
 }
