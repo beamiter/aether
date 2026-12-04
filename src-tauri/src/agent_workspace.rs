@@ -132,10 +132,21 @@ pub(crate) async fn workspace_remote<R: tauri::Runtime>(
 ) -> Result<Receipt<remote::Response>, String> {
     super::require_terminal_window(&window)?;
     admit(request)?;
+    let disconnected = match &action {
+        remote::Action::Disconnect { view } => Some(*view),
+        _ => None,
+    };
     let value = super::run_bridge(workspace.remote.clone(), move |viewer| {
         viewer.execute(action)
     })
     .await?;
+    if let Some(view) = disconnected {
+        super::run_bridge(workspace.terminal.clone(), move |views| {
+            views.close_remote(view);
+            Ok(())
+        })
+        .await?;
+    }
     Ok(Receipt { request, value })
 }
 
@@ -466,6 +477,64 @@ pub(crate) async fn workspace_attach<R: tauri::Runtime>(
     .await?;
     let value = super::run_bridge(workspace.terminal.clone(), move |views| {
         views.attach(request, conversation, &source)
+    })
+    .await?;
+    Ok(Receipt { request, value })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectTerminalSelection {
+    source: working_set::Source,
+    root: String,
+    revision: String,
+    conversation: ConversationId,
+    epoch: String,
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_project_attach<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: u32,
+    selection: ProjectTerminalSelection,
+    workspace: tauri::State<'_, Workspace>,
+) -> Result<Receipt<terminal::Attached>, String> {
+    super::require_terminal_window(&window)?;
+    admit(request)?;
+    let target = jterm_core::agent_workspace::ProjectTerminalTarget::new(
+        &selection.root,
+        &selection.revision,
+        &selection.conversation,
+        &selection.epoch,
+    )?;
+    let viewer = workspace.remote.clone();
+    let value = super::run_bridge(workspace.terminal.clone(), move |views| {
+        let remote = match &selection.source {
+            working_set::Source::Local => None,
+            working_set::Source::Remote { view, host_id } => {
+                let host = viewer
+                    .lock()
+                    .map_err(|_| "Remote Workspace unavailable")?
+                    .working_set_host(*view, host_id)?;
+                Some((*view, host))
+            }
+        };
+        let attached = views.attach(
+            request,
+            selection.conversation,
+            &terminal::Source::Project { target, remote },
+        )?;
+        if let working_set::Source::Remote { view, host_id } = selection.source {
+            let selected = viewer
+                .lock()
+                .map_err(|_| "Remote Workspace unavailable".to_string())
+                .and_then(|viewer| viewer.working_set_host(view, &host_id));
+            if let Err(error) = selected {
+                views.close_remote(view);
+                return Err(error);
+            }
+        }
+        Ok(attached)
     })
     .await?;
     Ok(Receipt { request, value })

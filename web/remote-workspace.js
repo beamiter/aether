@@ -1,11 +1,12 @@
-// The remote catalog has its own reader. Remote identities never enter the local
-// Workspace activation, submission, or task controls.
+// The remote catalog uses the observation transport. Continued terminals use
+// the scoped attachment selected from a reviewed project.
+import {installWorkspace} from './agent-workspace.js';
 import {installProjectWorkingSet} from './project-working-set.js';
-export function installRemoteWorkspace(document, invoke) {
+export function installRemoteWorkspace(document, invoke, handoff) {
   const el = name => document.getElementById('rws-' + name);
   const select = el('conversation'), query = el('query'), status = el('status');
   let state = null, sequence = 0, intent = 0, pending = false, timer = null, closing = false;
-  const workingSet=installProjectWorkingSet(document,invoke,()=>state?.connected&&!closing?state.source:null);
+  const workingSet=installProjectWorkingSet(document,invoke,()=>state?.connected&&!closing?state.source:null,undefined,handoff);
   const sameSource = (a, b) => a && b && a.view === b.view && a.alias === b.alias && a.host_id === b.host_id;
   const matchesSearch = () => state && (select.value || null) === state.conversation && query.value.trim() === state.query;
 
@@ -135,4 +136,4 @@ export function installRemoteWorkspace(document, invoke) {
 }
 
 const invoke = globalThis.__TAURI__?.core?.invoke;
-if (invoke) installRemoteWorkspace(document, invoke);
+if (invoke) installRemoteWorkspace(document, invoke, installWorkspace(document, invoke));

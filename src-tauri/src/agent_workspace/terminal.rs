@@ -3,16 +3,24 @@ pub(crate) use jterm_core::agent_workspace::{
 };
 use jterm_core::{
     agent_sessions::AgentSession,
-    agent_workspace::{ConversationId, WorkspaceViewportAttachment, WorkspaceViewportPoll},
+    agent_workspace::{
+        ConversationId, ProjectTerminalTarget, RemoteWorkspaceViewportAttachment, WorkspaceSshHost,
+        WorkspaceViewportAttachment, WorkspaceViewportPoll,
+    },
 };
 use tauri_terminal_frame_bridge::{semantic::Attachment, WireFrame};
+use uuid::Uuid;
 
 const ROWS: u16 = 24;
 const COLS: u16 = 80;
 
 pub(super) enum Source {
     Recorded(AgentSession),
-    Running(uuid::Uuid),
+    Running(Uuid),
+    Project {
+        target: ProjectTerminalTarget,
+        remote: Option<(Uuid, WorkspaceSshHost)>,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -37,11 +45,27 @@ pub(super) struct Views {
 
 struct View {
     opening_request: u32,
+    project: bool,
+    remote_view: Option<Uuid>,
     receipt: Attached,
-    connection: Option<WorkspaceViewportAttachment>,
+    connection: Option<Connection>,
     accepted: Option<u32>,
     flight: Option<u32>,
     last_input_request: u32,
+}
+
+enum Connection {
+    Local(WorkspaceViewportAttachment),
+    Remote(Box<RemoteWorkspaceViewportAttachment>),
+}
+
+impl Connection {
+    fn execute(&mut self, operation: Operation) -> Result<Reply, String> {
+        match self {
+            Self::Local(connection) => connection.execute(operation),
+            Self::Remote(connection) => connection.execute(operation),
+        }
+    }
 }
 
 impl Views {
@@ -51,10 +75,13 @@ impl Views {
         conversation: ConversationId,
         source: &Source,
     ) -> Result<Attached, String> {
+        let project = matches!(source, Source::Project { .. });
         if let Some(view) = &self.active {
             if view.opening_request == request
                 && view.receipt.identity.conversation == conversation
                 && view.accepted.is_none()
+                && !project
+                && !view.project
             {
                 return Ok(view.receipt.clone());
             }
@@ -64,12 +91,33 @@ impl Views {
             .generation
             .checked_add(1)
             .ok_or("Workspace view exhausted")?;
+        let mut remote_view = None;
         let (connection, snapshot, frame) = match source {
-            Source::Recorded(session) => {
-                WorkspaceViewportAttachment::attach(session, ROWS, COLS, generation)
-            }
+            Source::Recorded(session) => WorkspaceViewportAttachment::attach(
+                session, ROWS, COLS, generation,
+            )
+            .map(|(connection, snapshot, frame)| (Connection::Local(connection), snapshot, frame)),
             Source::Running(epoch) => {
                 WorkspaceViewportAttachment::reattach(&conversation, *epoch, ROWS, COLS, generation)
+                    .map(|(connection, snapshot, frame)| {
+                        (Connection::Local(connection), snapshot, frame)
+                    })
+            }
+            Source::Project {
+                target,
+                remote: None,
+            } => WorkspaceViewportAttachment::reattach_project(target, ROWS, COLS, generation).map(
+                |(connection, snapshot, frame)| (Connection::Local(connection), snapshot, frame),
+            ),
+            Source::Project {
+                target,
+                remote: Some((view, host)),
+            } => {
+                remote_view = Some(*view);
+                host.attach_project_terminal(target, ROWS, COLS, generation)
+                    .map(|(connection, snapshot, frame)| {
+                        (Connection::Remote(Box::new(connection)), snapshot, frame)
+                    })
             }
         }?;
         if snapshot.id != conversation {
@@ -91,6 +139,8 @@ impl Views {
         self.generation = generation;
         self.active = Some(View {
             opening_request: request,
+            project,
+            remote_view,
             receipt: receipt.clone(),
             connection: Some(connection),
             accepted: None,
@@ -98,6 +148,16 @@ impl Views {
             last_input_request: 0,
         });
         Ok(receipt)
+    }
+
+    pub(super) fn close_remote(&mut self, view_id: Uuid) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|view| view.remote_view == Some(view_id))
+        {
+            self.last_detached = self.active.take().map(|view| view.receipt.identity);
+        }
     }
 
     pub(super) fn execute(
@@ -150,7 +210,7 @@ impl View {
         Ok(Reply::Receipt)
     }
 
-    fn input_for(&mut self, request: u32) -> Result<&mut WorkspaceViewportAttachment, String> {
+    fn input_for(&mut self, request: u32) -> Result<&mut Connection, String> {
         if self.accepted.is_none() || request <= self.last_input_request {
             return Err("Stale Workspace input or initial frame unacknowledged".into());
         }
@@ -209,6 +269,8 @@ mod tests {
         let mut views = Views {
             active: Some(View {
                 opening_request: 1,
+                project: false,
+                remote_view: None,
                 receipt: Attached {
                     identity: identity.clone(),
                     frame: tauri_terminal_frame_bridge::from_engine(

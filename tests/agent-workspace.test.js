@@ -63,14 +63,14 @@ function catalogHarness(handle){
     ...eventTarget(listeners)};
   get('agent-workspace').open=true;
   const calls=[];
-  installWorkspace(document,async(command,args)=>{
+  const controller=installWorkspace(document,async(command,args)=>{
     calls.push([command,args]);
     return {request:args.request,value:await handle(command,args)};
   });
   const button=id=>get('workspace-'+id);
   const pick=id=>{button('conversation').value=id;button('conversation').fire('change');};
   const act=async id=>{button(id).fire('click');await new Promise(setImmediate);};
-  return {button,calls,pick,act,document,get,focusLog,listeners,windowListeners,selection:()=>button('conversation').value};
+  return {button,calls,pick,act,controller,document,get,focusLog,listeners,windowListeners,selection:()=>button('conversation').value};
 }
 
 test('Workspace removal requires confirmation for the selected profile and reloads after its exact receipt',async()=>{
@@ -314,6 +314,50 @@ test('Workspace multiline paste needs confirmation and expires on detach',async(
     assert.equal(sent().length,1);
   }finally{
     await h.act('detach');
+  }
+});
+
+test('a Project terminal paints and accepts input only for the selected runtime, and closes on scope invalidation',async()=>{
+  const selection={source:{kind:'remote',view:'fixture-view',host_id:'host'},root:'/project',
+    revision:'a'.repeat(64),conversation:second,epoch:'01234567-0123-4123-8123-012345678901'};
+  const owner={session:selection.epoch.replaceAll('-',''),epoch:3,generation:3};
+  const identity={conversation:second,owner};
+  const frame={version:3,session:owner.session,epoch:owner.epoch,revision:1,layout:1,cols:1,
+    rows:[[{text:'a',foreground:'#ffffff',background:'#000000',width:1,style:0}]],
+    cursor_row:0,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+  for(const mode of ['active','cancelled','wrong-epoch']){
+    let complete;
+    const receipt=new Promise(resolve=>{complete=resolve;});
+    const h=catalogHarness((command,args)=>{
+      if(command==='workspace_project_attach'){
+        assert.deepEqual(args.selection,selection);
+        return receipt;
+      }
+      assert.equal(command,'workspace_terminal');
+      assert.equal(args.identity.conversation,selection.conversation);
+      if(args.operation.operation==='poll')return {kind:'polled',
+        update:{frame:null,writable:true,status:'Fixture ready.',finished:false}};
+      return {kind:'receipt'};
+    });
+    const button=h.get('selected-project-conversation');
+    button.focus();
+    const opening=h.controller.openProject(selection,'Selected project terminal · host',button);
+    assert.equal(h.button('input').disabled,true);
+    if(mode==='cancelled')h.controller.closeProject();
+    const selectedIdentity=mode==='wrong-epoch'?{...identity,owner:{...owner,session:'1'.repeat(32)}}:identity;
+    complete({identity:selectedIdentity,frame});
+    await opening;
+    if(mode==='active'){
+      assert.equal(h.button('input').disabled,false);
+      assert.equal(h.document.activeElement,h.button('input'));
+      assert.equal(h.button('project-context').textContent,'Selected project terminal · host');
+      h.controller.closeProject();
+      assert.equal(h.button('view').hidden,true);
+      await new Promise(setImmediate);
+    }
+    assert.equal(h.button('input').disabled,true);
+    assert.deepEqual(h.calls.map(([command,args])=>args.operation?.operation??command),
+      mode==='active'?['workspace_project_attach','ack','poll','detach']:['workspace_project_attach','detach']);
   }
 });
 

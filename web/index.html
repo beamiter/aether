@@ -544,7 +544,7 @@
 <details id="agent-workspace" hidden>
   <summary>Agent Workspace</summary>
   <details id="project-working-set">
-    <summary>Project working set (read-only)</summary>
+    <summary>Project working set</summary>
     <form id="pws-query" class="workspace-controls">
       <label>Owning Workspace host <select id="pws-source">
         <option value="local">Local Workspace host</option>
@@ -554,7 +554,7 @@
       <button id="pws-review" type="submit" disabled>Review project working set</button>
     </form>
     <p id="pws-status" role="status"></p>
-    <section id="pws-snapshot" aria-label="Read-only project working set" hidden>
+    <section id="pws-snapshot" aria-label="Project working set" hidden>
       <p id="pws-host"></p><p id="pws-project"></p><p id="pws-revision"></p><p id="pws-bounds"></p>
       <ul id="pws-entries"></ul>
       <section id="pws-terminal" aria-label="Read-only terminal screen" hidden>
@@ -581,6 +581,7 @@
     <button id="workspace-remove-cancel" type="button">Cancel removal</button>
   </section>
   <section id="workspace-view" aria-label="Workspace CLI terminal" hidden>
+    <p id="workspace-project-context" hidden></p>
     <div class="viewport"><canvas id="workspace-canvas" aria-label="Workspace CLI terminal output"></canvas></div>
     <label>Workspace terminal input <textarea id="workspace-input" rows="2" spellcheck="false" autocomplete="off" disabled></textarea></label>
     <section id="workspace-paste-review" hidden aria-label="Review multiline Workspace paste">
@@ -1174,7 +1175,6 @@
   <form method="dialog"><button type="submit" autofocus>Close</button></form>
 </dialog>
 <script type="module" src="app.js"></script>
-<script type="module" src="agent-workspace.js"></script>
 <script type="module" src="workspace-chat.js"></script>
 <script type="module" src="workspace-native.js"></script>
 <script type="module" src="notebook-panel.js"></script>

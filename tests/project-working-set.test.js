@@ -12,7 +12,7 @@ const value=(source=local,queryRoot='/project')=>({source,query_root:queryRoot,
     host_id:source.kind==='remote'?source.host_id:'host-local',root:queryRoot,revision:'a'.repeat(64),
     truncated:false,entries:[entry()]}});
 const settle=()=>new Promise(setImmediate);
-function fixture(respond=async args=>({request:args.request,value:value(args.source,args.root)}),terminalRespond=async args=>({request:args.request,value:terminalValue(args)})){
+function fixture(respond=async args=>({request:args.request,value:value(args.source,args.root)}),terminalRespond=async args=>({request:args.request,value:terminalValue(args)}),handoff){
   const nodes=new Map(),calls=[];
   const element=(tag='')=>({tag,value:'',textContent:'',disabled:false,hidden:false,children:[],events:new Map(),
     addEventListener(name,handler){this.events.set(name,handler);},fire(name){this.events.get(name)?.({preventDefault(){}});},
@@ -22,7 +22,7 @@ function fixture(respond=async args=>({request:args.request,value:value(args.sou
   const panel=installProjectWorkingSet({getElementById:get,createElement:element},async(command,args)=>{
     calls.push({...args,...(command==='workspace_project_terminal'?{command}:{})});
     return command==='workspace_project_terminal'?terminalRespond(args):respond(args);
-  },()=>remote,{clearPaint(){},acceptFull(_previous,frame,owner){assert.equal(frame.session,owner.session);return frame;},paint(_canvas,frame){get('painted').value=frame;}});
+  },()=>remote,{clearPaint(){},acceptFull(_previous,frame,owner){assert.equal(frame.session,owner.session);return frame;},paint(_canvas,frame){get('painted').value=frame;}},handoff);
   const setRoot=root=>{get('pws-root').value=root;get('pws-root').fire('input');};setRoot('/project');
   return {get,panel,calls,setRoot,setRemote:next=>{remote=next;panel.controls();},
     async query(){get('pws-query').fire('submit');await settle();}};
@@ -48,6 +48,26 @@ test('remote review uses only the existing verified host identity and host-side 
   assert.deepEqual(h.calls,[{request:1,source:{kind:'remote',view,host_id:'host-remote'},root:'/remote/project'}]);
   assert.equal(h.get('pws-host').textContent,'Owning host: host-remote');
   assert.match(h.get('pws-remote-option').textContent,/workstation/);
+});
+
+test('a continued terminal uses the reviewed host and row and is retired when the host is replaced',async()=>{
+  const actions=[];
+  const h=fixture(undefined,undefined,{openProject:selection=>actions.push(selection),closeProject:()=>actions.push('close')});
+  const remote={view,host_id:'host-remote',alias:'workstation'};
+  h.setRemote(remote);
+  h.get('pws-source').value='remote';
+  h.get('pws-source').fire('change');
+  await h.query();
+  assert.equal(actions.every(action=>action==='close'),true);
+  const button=h.get('pws-entries').children[0].children.find(node=>node.className==='pws-terminal-continue');
+  button.fire('click');
+  assert.deepEqual(actions.at(-1),{source:{kind:'remote',view,host_id:'host-remote'},root:'/project',
+    revision:'a'.repeat(64),conversation:entry().conversation,epoch});
+  h.setRemote({...remote,view:epoch});
+  assert.equal(actions.at(-1),'close');
+  const count=actions.length;
+  button.fire('click');
+  assert.equal(actions.length,count);
 });
 
 test('snapshot identity, kind, bounds and epoch constraints reject malformed evidence',()=>{

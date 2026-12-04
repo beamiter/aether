@@ -41,7 +41,7 @@ export function validateProjectTerminal(value,source,workingSet,entry){
   return snapshot;
 }
 
-export function installProjectWorkingSet(document,invoke,remote,renderer={acceptFull,clearPaint,paint}){
+export function installProjectWorkingSet(document,invoke,remote,renderer={acceptFull,clearPaint,paint},handoff){
   const get=id=>document.getElementById('pws-'+id);
   const source=get('source'),project=get('root'),review=get('review'),status=get('status');
   const snapshotPanel=get('snapshot'),entries=get('entries');
@@ -55,7 +55,7 @@ export function installProjectWorkingSet(document,invoke,remote,renderer={accept
     return value?{kind:'remote',view:value.view,host_id:value.host_id}:null;
   }
   const key=()=>JSON.stringify([selected(),project.value]);
-  function clear(){observed=null;clearTerminal();snapshotPanel.hidden=true;entries.replaceChildren();}
+  function clear(){observed=null;handoff?.closeProject();clearTerminal();snapshotPanel.hidden=true;entries.replaceChildren();}
   function controls(){
     const selectedRemote=remote();
     const option=get('remote-option');option.disabled=!selectedRemote;
@@ -103,6 +103,18 @@ export function installProjectWorkingSet(document,invoke,remote,renderer={accept
       if(entry.kind==='Cli'&&entry.state==='running'){
         const button=element('button','View terminal screen');button.type='button';button.className='pws-terminal-view';
         button.addEventListener('click',()=>{void preview(snapshot,entry,button);});item.append(button);
+        if(handoff){
+          const resume=element('button','Continue terminal here');resume.type='button';resume.className='pws-terminal-continue';
+          resume.addEventListener('click',()=>{
+            const source=selected();
+            if(observed!==snapshot||!source)return;
+            const selection={source,root:snapshot.root,revision:snapshot.revision,
+              conversation:entry.conversation,epoch:entry.epoch};
+            clearTerminal();
+            void handoff.openProject(selection,[entry.title||'Terminal',entry.cwd,snapshot.host_id].filter(Boolean).join(' · '),resume);
+          });
+          item.append(resume);
+        }
       }
       return item;
     }));

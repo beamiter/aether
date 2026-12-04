@@ -440,6 +440,15 @@ to resume it or take over its running terminal after the other view detaches.
 running. Reopening Aether can attach to that same provider later.
 For a running terminal, **Attach terminal** uses the exact runtime observed
 in the catalog. Refresh the catalog if that instance has exited or changed.
+
+In **Project working set**, select the local host or a verified Remote Workspace
+host, enter its absolute project root and choose **Review project working set**.
+Each running terminal offers **View terminal screen** and **Continue terminal
+here**. Detach the original writer before continuing the same terminal. The
+host verifies the selected runtime and project again on attachment. Use
+**Detach terminal** to release the lease. Changing the reviewed root or host
+also releases a terminal continued from that project.
+
 In an Aether SSH shell, run `jterm-sessiond --jterm-live-sessions` on the host,
 then `jterm-sessiond --jterm-reattach RUNTIME_EPOCH` to continue the listed live
 provider terminal there. Close the shell view or press **Ctrl+]** to release

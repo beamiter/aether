@@ -59,9 +59,10 @@ export function installWorkspace(document,invoke){
   const removeConfirm=byId('workspace-remove-confirm'),removeCancel=byId('workspace-remove-cancel');
   const selection=byId('workspace-selection'),status=byId('workspace-status'),panel=byId('workspace-view');
   const canvas=byId('workspace-canvas'),input=byId('workspace-input'),output=byId('workspace-output');
+  const projectContext=byId('workspace-project-context');
   const encoder=new TextEncoder();
   let request=0,loading=false,attempt=null,opening=false,active=null,detaching=false;
-  let removal=null,removing=false;
+  let removal=null,removing=false,openingProject=null;
   let pages=[],pageIndex=-1,evictedOlderPages=false,sourceLabels=new Map();
   const page=()=>pages[pageIndex];
 
@@ -225,12 +226,30 @@ export function installWorkspace(document,invoke){
     if(result?.kind!=='receipt')throw new Error('Invalid Workspace frame acknowledgement.');
   }
 
-  async function start(){
+  function start(){
     const row=selected();
     if(attach.disabled||!row)return;
     const launch=attempt??{id:row.id,generation:page().receipt.generation,request:++request};
+    attempt=launch;
+    return startView(launch.id,attach,()=>call('workspace_attach',{
+      conversation:launch.id,catalogGeneration:launch.generation,
+    },launch.request));
+  }
+
+  function openProject(selection,label,button){
+    if(active||loading||opening||detaching||removing||removal){
+      status.textContent='Detach the current Workspace terminal or finish the current action first.';
+      status.scrollIntoView?.({block:'nearest'});
+      return;
+    }
+    attempt=null;
+    const project={selection,label,cancelled:false};
+    return startView(selection.conversation,button,()=>call('workspace_project_attach',{selection}),project);
+  }
+
+  async function startView(conversation,button,connect,project=null){
     // Async attach may complete after the user has started working elsewhere.
-    const attachFocus=element=>element===attach||element===document.body;
+    const attachFocus=element=>element===button||element===document.body;
     const pageWindow=document.defaultView;
     let focusRequested=attachFocus(document.activeElement)&&document.hasFocus()&&!document.hidden;
     const retireFocus=()=>{focusRequested=false;};
@@ -241,35 +260,46 @@ export function installWorkspace(document,invoke){
       document.addEventListener('visibilitychange',observeVisibility);
       pageWindow?.addEventListener('blur',retireFocus);
     }
-    attempt=launch;opening=true;controls();status.textContent='Requesting the Workspace terminal lease…';
+    openingProject=project;opening=true;controls();status.textContent='Requesting the Workspace terminal lease…';
     let view=null;
     try{
-      const receipt=await call('workspace_attach',{
-        conversation:launch.id,catalogGeneration:launch.generation,
-      },launch.request);
-      const identity=validateWorkspaceAttachment(receipt,launch.id);
-      view={identity,frame:null,chain:Promise.resolve(),pending:0,writable:false,locked:false,polling:false,timer:null};
+      const receipt=await connect();
+      const identity=validateWorkspaceAttachment(receipt,conversation);
+      view={identity,project,frame:null,chain:Promise.resolve(),pending:0,writable:false,locked:false,polling:false,timer:null};
+      if(project?.cancelled){
+        await operate(view,{operation:'detach'});
+        return;
+      }
+      if(project&&identity.owner.session!==project.selection.epoch.replaceAll('-','')){
+        throw new Error('Workspace terminal runtime changed.');
+      }
       view.frame=acceptFull(null,receipt.frame,identity.owner);
       paint(canvas,view.frame);
       active=view;panel.hidden=false;
+      projectContext.textContent=project?.label??'';
+      projectContext.hidden=!project;
       output.value='';output.hidden=true;
       await acknowledge(view,view.frame.revision);
-      if(active!==view)return;
+      if(active!==view||detaching||project?.cancelled)return;
       attempt=null;
       view.timer=setInterval(()=>void poll(view),50);
       await poll(view);
     }catch(error){
       if(view){
-        active=null;panel.hidden=true;clearPaint(canvas);attempt=null;
+        if(active===view){active=null;clearView();}
+        attempt=null;
         try{await operate(view,{operation:'detach'});}catch{/* The host closes lost leases. */}
       }
-      status.textContent=String(error?.message??error);
+      if(!project?.cancelled){
+        status.textContent=String(error?.message??error);
+        if(project&&focusRequested)status.scrollIntoView?.({block:'nearest'});
+      }
     }finally{
       document.removeEventListener('focusin',observeFocus,true);
       document.removeEventListener('visibilitychange',observeVisibility);
       pageWindow?.removeEventListener('blur',retireFocus);
-      opening=false;controls();
-      if(!input.disabled&&focusRequested&&root.open&&document.hasFocus()&&!document.hidden&&
+      openingProject=null;opening=false;controls();
+      if(!project?.cancelled&&!input.disabled&&focusRequested&&root.open&&document.hasFocus()&&!document.hidden&&
           attachFocus(document.activeElement))input.focus();
     }
   }
@@ -329,15 +359,27 @@ export function installWorkspace(document,invoke){
     }).finally(()=>{view.pending--;});
   }
 
-  async function release(){
-    const view=active;
-    if(!view||detach.disabled)return;
+  function clearView(){
+    output.value='';output.hidden=true;panel.hidden=true;clearPaint(canvas);
+    projectContext.hidden=true;projectContext.textContent='';
+  }
+
+  function closeProject(){
+    if(openingProject)openingProject.cancelled=true;
+    if(active?.project){
+      clearView();
+      void release(active);
+    }
+  }
+
+  async function release(view){
+    if(!view||active!==view||detaching)return;
     detaching=true;controls();ime.reset();paste.reset();
     clearInterval(view.timer);
     try{
       const response=await operate(view,{operation:'detach'});
       if(response?.kind!=='receipt')throw new Error('Invalid Workspace detach receipt.');
-      active=null;output.value='';output.hidden=true;panel.hidden=true;clearPaint(canvas);
+      active=null;clearView();
       status.textContent='Terminal detached. The Workspace host retains the provider session.';
     }catch(error){
       view.writable=false;view.locked=true;
@@ -355,7 +397,7 @@ export function installWorkspace(document,invoke){
   more.addEventListener('click',()=>turnPage(1));
   select.addEventListener('change',()=>{status.textContent='';showSelection();});
   attach.addEventListener('click',start);
-  detach.addEventListener('click',release);
+  detach.addEventListener('click',()=>{if(!detach.disabled)void release(active);});
   remove.addEventListener('click',reviewRemoval);
   removeConfirm.addEventListener('click',confirmRemoval);
   removeCancel.addEventListener('click',()=>{dismissRemoval();controls();remove.focus();});
@@ -382,6 +424,5 @@ export function installWorkspace(document,invoke){
     output.hidden=false;
   });
   controls();
+  return {openProject,closeProject};
 }
-
-if(typeof document!=='undefined')installWorkspace(document,globalThis.__TAURI__?.core?.invoke);
