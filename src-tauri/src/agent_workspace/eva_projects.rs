@@ -8,6 +8,7 @@ use jterm_core::agent_workspace::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 use tauri::WebviewWindow;
@@ -43,6 +44,12 @@ pub(crate) struct VerifiedProject {
     pub title: String,
 }
 
+pub(crate) struct FailedOutputMission {
+    pub id: String,
+    pub revision: u64,
+    pub roots: Vec<PathBuf>,
+}
+
 struct Review {
     scope: ContextRef,
     deadline: Instant,
@@ -56,6 +63,33 @@ pub(super) struct Projects {
 }
 
 impl Projects {
+    fn failed_output_mission(&mut self, id: String) -> Result<FailedOutputMission, String> {
+        let WorkspaceReply::Mission { mission, .. } = request_host(
+            &mut self.client,
+            WorkspaceCommand::ReadMission { id: id.clone() },
+        )?
+        else {
+            return Err("Workspace did not return that saved Mission.".into());
+        };
+        if mission.id != id || !eligible_mission(&mission) {
+            return Err("The saved Mission changed. Choose it again in Eva.".into());
+        }
+        let roots: Vec<_> = mission
+            .repositories
+            .iter()
+            .filter_map(|repository| repository.path.canonicalize().ok())
+            .filter(|path| path.is_dir() && path.parent().is_some())
+            .collect();
+        if roots.is_empty() {
+            return Err("The saved Mission has no available local repository.".into());
+        }
+        Ok(FailedOutputMission {
+            id,
+            revision: mission.revision,
+            roots,
+        })
+    }
+
     fn list(&mut self, scope: ContextRef) -> Result<Vec<Choice>, String> {
         self.review = None;
         let WorkspaceReply::Missions { missions } =
@@ -138,6 +172,18 @@ impl Projects {
             }
         }
         Err("Workspace could not verify a current local task run linked to this project.".into())
+    }
+}
+
+impl Workspace {
+    pub(crate) async fn eva_failed_output_mission(
+        &self,
+        id: String,
+    ) -> Result<FailedOutputMission, String> {
+        crate::run_bridge(self.eva_projects.clone(), move |catalog| {
+            catalog.failed_output_mission(id)
+        })
+        .await
     }
 }
 

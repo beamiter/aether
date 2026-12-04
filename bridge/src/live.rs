@@ -29,7 +29,7 @@ pub mod close_work;
 pub use close_work::{CloseOutcome, CloseWork};
 pub use command_blocks::{
     BlockSelection, CommandActivity, CommandBatch, CommandBlockSnapshot, CommandHistoryMetadata,
-    CompletedPaneHistory, RetainedBlock,
+    CompletedPaneHistory, FailedCommandCapture, RetainedBlock, MAX_FAILED_COMMAND_REVIEW_BYTES,
 };
 pub use keyboard::{KeyEvent, KeyPhase, NativeKeyState};
 pub use mouse::{AlternateScrollView, MouseReport, MouseView};

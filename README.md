@@ -301,6 +301,12 @@ reviewed materials**. A change to the saved packet, source, or project
 membership requires a fresh review. The materials are shared for that request
 only.
 
+For the latest failed command in the current local terminal, choose **Review
+failed command output** while the pane is bound to its Mission. Eva's review
+shows the redacted log excerpt and its source. Enter a question and choose
+**Send reviewed materials** to ask Eva about the failure without copying the
+log. A changed command, directory or Mission requires a fresh review.
+
 With a project selected, open **Project plans** to author and save named tasks,
 roles and dependencies. **Review plan** shows dependency readiness and any
 available execution evidence. Select a ready node and a current Eva task

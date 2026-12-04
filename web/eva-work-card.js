@@ -165,7 +165,9 @@ export function installEvaWorkCard(document, {
     control('eva-transfer-export', busy || resetting || returning || !view?.transfer_available);
     control('eva-transfer-revoke', busy || resetting || returning || !view?.transfer_code);
     control('eva-review-selection', !view?.connected || busy || view.selection_pending || !getSelection());
-    control('eva-review-failed-command', !view?.connected || busy || view.selection_pending);
+    control('eva-review-failed-command', !view?.connected || busy || projectBusy || view.selection_pending ||
+      view.conversation_reset_pending || view.project_conversation_pending || pending ||
+      !(view.failed_command_available || (view.failed_output_available && view.workspace_context_supported)));
     control('eva-watch', !view?.watching_available || busy);
     const suggestions = view?.proactivity;
     const canChangeSuggestions = !!suggestions && !['desktop_unusable', 'stale_context'].includes(suggestions.status);
@@ -480,7 +482,8 @@ export function installEvaWorkCard(document, {
       return source;
     });
     show('eva-project-clear', !!view.project_title);
-    show('eva-review-failed-command', view.failed_command_available);
+    show('eva-review-failed-command', view.failed_command_available ||
+      (view.failed_output_available && view.workspace_context_supported));
     const selection = view.selection;
     show('eva-selection', !!selection);
     show('eva-selection-grant', view.conversation_controls);
@@ -853,7 +856,23 @@ export function installEvaWorkCard(document, {
   for (const event of ['pointerup', 'keyup']) terminal.addEventListener(event, updateControls);
   byId('eva-review-selection').addEventListener('click', () => void reviewSelection());
   byId('eva-review-failed-command').addEventListener('click', async () => {
-    if (await act({operation: 'review_failed_command'}) && !input.value) {
+    updateControls();
+    if (byId('eva-review-failed-command').disabled) return;
+    if (view.failed_output_available && view.workspace_context_supported && Number.isSafeInteger(view.scope_revision)) {
+      const revision = view.scope_revision, generation = openGeneration;
+      const previousPacket = view.workspace_review?.packet_id;
+      let reviewedPacket = null;
+      const accepted = await act({operation: 'review_failed_output', scope_revision: revision}, receipt => {
+        if (receipt?.scope_revision === revision) reviewedPacket = receipt.workspace_review?.packet_id;
+      });
+      if (accepted && active && generation === openGeneration && view?.connected &&
+          view.workspace_context_supported && view.scope_revision === revision && reviewedPacket &&
+          reviewedPacket !== previousPacket && view.workspace_review?.packet_id === reviewedPacket) {
+        if (!workspaceContext.question.value) workspaceContext.question.value = 'Explain why this command failed.';
+        updateControls();
+        workspaceContext.question.focus({preventScroll: true});
+      }
+    } else if (view.failed_command_available && await act({operation: 'review_failed_command'}) && !input.value) {
       input.value = 'Explain why this command failed.';
       updateControls();
     }

@@ -1,3 +1,6 @@
+mod failed_capture;
+pub use failed_capture::{FailedCommandCapture, MAX_FAILED_COMMAND_REVIEW_BYTES};
+
 use super::LiveBridge;
 use crate::{protocol_v4::Counter, semantic::Attachment};
 use jterm_engine::{

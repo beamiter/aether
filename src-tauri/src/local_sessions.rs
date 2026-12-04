@@ -471,6 +471,39 @@ impl LocalSessions {
         pty.bridge.failed_command_output(pty.target.epoch, sequence)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn companion_failed_capture(
+        &self,
+        pane: &str,
+        sequence: u64,
+    ) -> Result<(tauri_terminal_frame_bridge::live::FailedCommandCapture, std::path::PathBuf), String>
+    {
+        let pty = self
+            .registry
+            .reader
+            .as_ref()
+            .filter(|id| id.as_str() == pane)
+            .and_then(|id| self.registry.sessions.get(id))
+            .filter(|pty| pty.bridge.has_acknowledged_frame())
+            .ok_or("Use a failed command from the current local terminal.")?;
+        let epoch = pty.target.epoch;
+        let owner = pty.bridge.attachment(epoch)?;
+        let captured = pty.bridge.capture_failed_command(
+            &owner,
+            sequence,
+            jterm_core::execution_journal::output_capture_enabled(),
+            |text| {
+                let redacted = jterm_core::redact::redact_secrets(text);
+                jterm_core::review_input::safe_multiline_display(&redacted, usize::MAX)
+            },
+        )?;
+        let cwd = pty
+            .bridge
+            .observed_shell_directory(epoch)?
+            .ok_or("The current local terminal directory could not be verified.")?;
+        Ok((captured, cwd))
+    }
+
     pub(crate) fn open(
         &mut self,
         integrated: bool,

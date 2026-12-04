@@ -558,3 +558,43 @@ test('an old memory control retains the context revision it displayed', async ()
   assert.equal(actions.at(-1).operation, 'assess_memory');
   assert.equal(actions.at(-1).scope_revision, 4);
 });
+
+
+test('failed output review uses the scoped retained packet and still requires explicit workspace Send', async () => {
+  const packet = {project_id: 'mission:a', conversation: 'task-a', revision: 1,
+    goal: 'Inspect failed command', completed: '', remaining: '', constraints: '',
+    materials: [{id: 'output-a', kind: 'Log', label: 'Failed output', text: '<script>failed</script>', truncated: true,
+      source: {conversation: 'task-a', event_id: 'output-a', revision: '1'}}]};
+  const base = {...initialView, failed_output_available: true, workspace_context_supported: true};
+  const reviewed = {...base, workspace_review: {packet_id: 'packet-failure', ready: true, packet}};
+  const {card, document, actions, setView, input} = fixture({onAction: action => action.operation === 'review_failed_output' ? reviewed : null});
+  setView(base); await card.open();
+  const get = id => document.getElementById(id);
+  assert.equal(get('eva-review-failed-command').hidden, false);
+  get('eva-review-failed-command').fire('click'); await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'review_failed_output', scope_revision: 4});
+  assert.match(get('eva-workspace-body').textContent, /<script>failed<\/script>/);
+  assert.equal(get('eva-workspace-question').value, 'Explain why this command failed.');
+  assert.equal(document.activeElement, get('eva-workspace-question'));
+  assert.equal(input.value, '');
+  assert.equal(actions.some(action => ['send', 'submit_workspace_context'].includes(action.operation)), false);
+  get('eva-workspace-send').fire('click'); await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'submit_workspace_context', scope_revision: 4,
+    packet_id: 'packet-failure', text: 'Explain why this command failed.'});
+});
+
+test('stale failed-output receipt cannot populate a new scope and legacy consent stays explicit', async () => {
+  const {card, document, actions, setView, input} = fixture({onAction: action => action.operation === 'review_failed_output'
+    ? {...initialView, scope_revision: 5, workspace_context_supported: true,
+      workspace_review: {packet_id: 'other', ready: true, packet: {project_id: 'other', conversation: 'other', revision: 1,
+        goal: '', completed: '', remaining: '', constraints: '', materials: []}}} : null});
+  setView({...initialView, failed_output_available: true, workspace_context_supported: true}); await card.open();
+  const get = id => document.getElementById(id);
+  get('eva-review-failed-command').fire('click'); await flush();
+  assert.equal(get('eva-workspace-question').value, '');
+  setView({...initialView, failed_command_available: true}); await card.act({operation: 'snapshot'});
+  get('eva-review-failed-command').fire('click'); await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'review_failed_command'});
+  assert.equal(input.value, 'Explain why this command failed.');
+  assert.equal(actions.some(action => ['send', 'submit_workspace_context'].includes(action.operation)), false);
+});
