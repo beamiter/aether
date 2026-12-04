@@ -489,3 +489,101 @@ test('recovery respects pending and review changes while live transfer controls 
   assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4,
     action: {kind: 'export', plan_id: 'plan-a', receiver_address: 'receiver-address'}}]);
 });
+
+const reportRecoveryView = (offer = null, overrides = {}) => reportView({
+  recovery_supported: true, recovery_offer: offer, ...overrides,
+});
+const reportRecoveryOffer = () => ({
+  plan_id: 'plan-unavailable', report_digest: 'b'.repeat(64), code: 'c'.repeat(32),
+});
+
+test('report recovery acts on the selected grant while unavailable report reads stay disabled', () => {
+  const {panel, get, actions} = fixture(reportRecoveryView());
+  assert.equal(get('eva-plan-report-recovery').hidden, false);
+  const list = get('eva-plan-reports-list');
+  assert.equal(list.children[2].disabled, false);
+  assert.deepEqual(actions, []);
+  list.value = 'plan-unavailable';
+  list.fire('change');
+  assert.equal(get('eva-plan-reports-read').disabled, true);
+  assert.equal(get('eva-plan-report-recovery-export').disabled, false);
+  get('eva-plan-report-recovery-export').fire('click');
+  panel.update(reportRecoveryView(reportRecoveryOffer()), false);
+  const saved = get('eva-plan-report-recovery-offer');
+  assert.equal(saved.value, 'c'.repeat(32));
+  assert.equal(saved.readOnly, true);
+  assert.equal(get('eva-plan-report-recovery-digest').textContent, `Report SHA-256 ${'b'.repeat(64)}`);
+  get('eva-plan-report-recovery-cancel').fire('click');
+  assert.deepEqual(actions.map(action => action.action), [
+    {kind: 'export_report_recovery', plan_id: 'plan-unavailable'},
+    {kind: 'cancel_report_recovery', plan_id: 'plan-unavailable'},
+  ]);
+  list.value = 'plan-archived';
+  list.fire('change');
+  assert.equal(saved.value, '');
+  assert.equal(get('eva-plan-report-recovery-digest').textContent, '');
+  assert.equal(get('eva-plan-reports-read').disabled, false);
+});
+
+test('report recovery claims are explicit and available before the new pane loads any grants', () => {
+  const state = reportRecoveryView(null, {loaded: false, rows: []});
+  const {panel, get, actions} = fixture(state);
+  assert.deepEqual(actions, []);
+  assert.equal(get('eva-plan-report-recovery-export').disabled, true);
+  assert.equal(get('eva-plan-report-recovery-cancel').disabled, true);
+  const code = get('eva-plan-report-recovery-code');
+  for (const value of ['', 'A'.repeat(32), 'a'.repeat(31), 'a'.repeat(33), ` ${'a'.repeat(32)}`]) {
+    code.value = value;
+    code.fire('input');
+    assert.equal(get('eva-plan-report-recovery-claim').disabled, true);
+    get('eva-plan-report-recovery-claim').fire('click');
+  }
+  code.value = 'd'.repeat(32);
+  code.fire('input');
+  get('eva-plan-report-recovery-claim').fire('click');
+  assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4,
+    action: {kind: 'claim_report_recovery', code: 'd'.repeat(32)}}]);
+  assert.equal(code.value, 'd'.repeat(32));
+  state.plans.retained_reports.status = 'Report access recovered in this pane.';
+  panel.update(state, false);
+  assert.equal(code.value, '');
+});
+
+test('report recovery clears stale codes and refuses changed scope capability digest or busy actions', () => {
+  for (const change of [
+    state => { state.pane = 'other-pane'; },
+    state => { state.scope_revision++; },
+    state => { state.plans.project_id = 'other-project'; },
+    state => { state.plans.retained_reports.recovery_supported = false; },
+    state => { state.plans.retained_reports.rows[1].report_digest = 'e'.repeat(64); },
+  ]) {
+    const state = reportRecoveryView(reportRecoveryOffer());
+    const {panel, get, actions} = fixture(state);
+    get('eva-plan-reports-list').value = 'plan-unavailable';
+    get('eva-plan-reports-list').fire('change');
+    assert.equal(get('eva-plan-report-recovery-offer').value, 'c'.repeat(32));
+    change(state);
+    get('eva-plan-report-recovery-export').fire('click');
+    get('eva-plan-report-recovery-cancel').fire('click');
+    assert.deepEqual(actions, []);
+    panel.update(state, false);
+    assert.equal(get('eva-plan-report-recovery-offer').value, '');
+    assert.equal(get('eva-plan-report-recovery-digest').textContent, '');
+  }
+  const initial = reportRecoveryView();
+  const {panel, get, actions} = fixture(initial);
+  get('eva-plan-reports-list').value = 'plan-unavailable';
+  get('eva-plan-reports-list').fire('change');
+  get('eva-plan-report-recovery-code').value = 'd'.repeat(32);
+  get('eva-plan-report-recovery-code').fire('input');
+  for (const [pending, busy] of [[true, false], [false, true]]) {
+    panel.update({...initial, plans: {...initial.plans, pending}}, busy);
+    get('eva-plan-report-recovery-export').fire('click');
+    get('eva-plan-report-recovery-cancel').fire('click');
+    get('eva-plan-report-recovery-claim').fire('click');
+  }
+  assert.deepEqual(actions, []);
+  panel.update(reportView(), false);
+  assert.equal(get('eva-plan-report-recovery-code').value, '');
+  assert.equal(get('eva-plan-report-recovery').hidden, true);
+});

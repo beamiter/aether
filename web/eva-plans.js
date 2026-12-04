@@ -85,6 +85,38 @@ export function installEvaPlans(document, act) {
   releaseReport.type = 'button';
   releaseSection.append(previewRelease, releaseDigest, releaseConsent.label, releaseReport);
   reportsSection.append(releaseSection);
+  let reportRecoveryScope = null;
+  let reportRecoverySignature = null;
+  let reportRecoveryOfferKey = null;
+  let reportRecoveryOfferScope = null;
+  let lastReportRecoveryStatus = null;
+  const reportRecoverySection = element('section');
+  reportRecoverySection.id = 'eva-plan-report-recovery';
+  reportRecoverySection.hidden = true;
+  const exportReportRecovery = element('button', 'Create report recovery code');
+  exportReportRecovery.id = 'eva-plan-report-recovery-export';
+  exportReportRecovery.type = 'button';
+  const cancelReportRecovery = element('button', 'Cancel report recovery code');
+  cancelReportRecovery.id = 'eva-plan-report-recovery-cancel';
+  cancelReportRecovery.type = 'button';
+  const reportRecoveryDigest = element('p');
+  reportRecoveryDigest.id = 'eva-plan-report-recovery-digest';
+  const reportRecoveryOffer = field('Save this report recovery code', 'input', {
+    id: 'eva-plan-report-recovery-offer', type: 'text', readOnly: true, maxLength: 32,
+  });
+  const reportRecoveryInput = field('Saved report recovery code', 'input', {
+    id: 'eva-plan-report-recovery-code', type: 'text', maxLength: 32, spellcheck: false,
+    autocomplete: 'off',
+  });
+  const reportRecoveryCode = reportRecoveryInput.control;
+  const claimReportRecovery = element('button', 'Recover report access');
+  claimReportRecovery.id = 'eva-plan-report-recovery-claim';
+  claimReportRecovery.type = 'button';
+  reportRecoverySection.append(element('h4', 'Report access recovery'),
+    element('p', 'Save a report recovery code before this pane closes. Use it in another pane for this project after the owning pane disconnects.'),
+    exportReportRecovery, cancelReportRecovery, reportRecoveryDigest,
+    reportRecoveryOffer.label, reportRecoveryInput.label, claimReportRecovery);
+  reportsSection.append(reportRecoverySection);
   root.append(reportsSection);
   let retentionSignature = null;
   const retentionSection = element('section');
@@ -189,6 +221,12 @@ export function installEvaPlans(document, act) {
     reportList.disabled = pending || !reports?.loaded || !reports?.rows.length;
     const selectedReport = selectedRetainedReport();
     reportRead.disabled = reportList.disabled || !selectedReport?.available;
+    const reportRecoveryCurrent = reportRecoveryScope !== null &&
+      reportRecoveryScope === currentReportRecoveryScope();
+    exportReportRecovery.disabled = cancelReportRecovery.disabled = pending || !reportRecoveryCurrent ||
+      reportRecoverySignature !== currentReportRecoverySignature() || !reports?.loaded || !selectedReport;
+    reportRecoveryCode.disabled = pending || !reportRecoveryCurrent;
+    claimReportRecovery.disabled = reportRecoveryCode.disabled || !/^[0-9a-f]{32}$/.test(reportRecoveryCode.value);
     const releaseCurrent = releaseSignature === currentReleaseSignature();
     previewRelease.disabled = pending || !releaseCurrent || reports?.release_supported !== true || !selectedReport;
     releaseConfirm.disabled = pending || !releaseCurrent || !releaseApproval();
@@ -458,6 +496,46 @@ export function installEvaPlans(document, act) {
     releaseConsent.label.hidden = releaseReport.hidden = !approval;
   }
 
+  function currentReportRecoveryScope() {
+    return activeView?.plans?.retained_reports?.recovery_supported === true ? currentReportScope() : null;
+  }
+
+  function currentReportRecoverySignature() {
+    return JSON.stringify([currentReportRecoveryScope(),
+      activeView?.plans?.retained_reports?.loaded === true, selectedRetainedReport()]);
+  }
+
+  function renderReportRecovery() {
+    const reports = activeView?.plans?.retained_reports;
+    const scope = currentReportRecoveryScope();
+    if (scope !== reportRecoveryScope) {
+      reportRecoveryScope = scope;
+      reportRecoveryCode.value = '';
+      reportRecoveryOffer.control.value = '';
+    }
+    reportRecoverySignature = currentReportRecoverySignature();
+    reportRecoverySection.hidden = !scope;
+    const offer = reports?.recovery_offer;
+    const offerKey = JSON.stringify([offer?.plan_id, offer?.report_digest, offer?.code]);
+    if (offerKey !== reportRecoveryOfferKey) {
+      reportRecoveryOfferKey = offerKey;
+      reportRecoveryOfferScope = scope;
+    }
+    const row = selectedRetainedReport();
+    const code = scope && reportRecoveryOfferScope === scope && offer?.plan_id === row?.plan_id &&
+      offer?.report_digest === row?.report_digest && /^[0-9a-f]{64}$/.test(offer?.report_digest) &&
+      /^[0-9a-f]{32}$/.test(offer?.code) ? offer.code : '';
+    if (reportRecoveryOffer.control.value !== code) reportRecoveryOffer.control.value = code;
+    reportRecoveryOffer.label.hidden = !code;
+    reportRecoveryDigest.hidden = !code;
+    const digestText = code ? `Report SHA-256 ${offer.report_digest}` : '';
+    if (reportRecoveryDigest.textContent !== digestText) reportRecoveryDigest.textContent = digestText;
+    if (reports?.status !== lastReportRecoveryStatus && reports?.status === 'Report access recovered in this pane.') {
+      reportRecoveryCode.value = '';
+    }
+    lastReportRecoveryStatus = reports?.status;
+  }
+
   function renderReports() {
     const reports = activeView?.plans?.retained_reports;
     const scope = currentReportScope();
@@ -471,7 +549,8 @@ export function installEvaPlans(document, act) {
     reportsSection.hidden = !reports;
     const rows = reports?.rows ?? [];
     const releaseSupported = reports?.release_supported === true;
-    const signature = JSON.stringify([rows, releaseSupported]);
+    const recoverySupported = reports?.recovery_supported === true;
+    const signature = JSON.stringify([rows, releaseSupported, recoverySupported]);
     if (signature !== reportRowsSignature) {
       reportRowsSignature = signature;
       const placeholder = element('option', 'Choose a report');
@@ -479,10 +558,10 @@ export function installEvaPlans(document, act) {
       reportList.replaceChildren(placeholder, ...rows.map(row => {
         const option = element('option', row.available ? row.label : `Unavailable · ${row.plan_id}`);
         option.value = row.plan_id;
-        option.disabled = !row.available && !releaseSupported;
+        option.disabled = !row.available && !releaseSupported && !recoverySupported;
         return option;
       }));
-      if (!rows.some(row => row.plan_id === selectedReportId && (row.available || releaseSupported))) {
+      if (!rows.some(row => row.plan_id === selectedReportId && (row.available || releaseSupported || recoverySupported))) {
         selectedReportId = '';
         requestedReportId = null;
       }
@@ -497,6 +576,7 @@ export function installEvaPlans(document, act) {
       ? 'No retained reports in this pane.' : '');
     if (reportStatus.textContent !== status) reportStatus.textContent = status;
     renderReportRelease();
+    renderReportRecovery();
   }
 
   function update(view, busy) {
@@ -604,6 +684,27 @@ export function installEvaPlans(document, act) {
     controls();
     request({kind: 'retire_retaining_report', plan_id: retention.plan_id,
       retention_digest: approval.retention_digest});
+  });
+
+  exportReportRecovery.addEventListener('click', () => {
+    const row = selectedRetainedReport();
+    if (exportReportRecovery.disabled || blocked || activeView?.plans?.pending || !row ||
+        !reportRecoveryScope || reportRecoveryScope !== currentReportRecoveryScope() ||
+        reportRecoverySignature !== currentReportRecoverySignature()) return;
+    request({kind: 'export_report_recovery', plan_id: row.plan_id});
+  });
+  cancelReportRecovery.addEventListener('click', () => {
+    const row = selectedRetainedReport();
+    if (cancelReportRecovery.disabled || blocked || activeView?.plans?.pending || !row ||
+        !reportRecoveryScope || reportRecoveryScope !== currentReportRecoveryScope() ||
+        reportRecoverySignature !== currentReportRecoverySignature()) return;
+    request({kind: 'cancel_report_recovery', plan_id: row.plan_id});
+  });
+  reportRecoveryCode.addEventListener('input', controls);
+  claimReportRecovery.addEventListener('click', () => {
+    if (claimReportRecovery.disabled || blocked || activeView?.plans?.pending || !reportRecoveryScope ||
+        reportRecoveryScope !== currentReportRecoveryScope() || !/^[0-9a-f]{32}$/.test(reportRecoveryCode.value)) return;
+    request({kind: 'claim_report_recovery', code: reportRecoveryCode.value});
   });
 
   previewRelease.addEventListener('click', () => {
