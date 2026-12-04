@@ -70,8 +70,16 @@ def exercise(driver,owned,args):
             assert str(Path(f"/proc/{value['pid']}/fd/0").readlink())==value['tty']
             assert str(Path(f"/proc/{value['pid']}/cwd").readlink())==value['cwd']
     def refresh():
-        if driver.execute("return document.querySelector('#command-block-panel').hidden"):driver.type('#command-block-toggle','\ue007')
-        driver.type('#command-block-refresh','\ue007');wait(lambda:bool(state()['cards']),'completed source cards')
+        def refresh_ready():
+            return driver.execute("""
+                const button = document.querySelector('#command-block-refresh');
+                return !button.disabled && button.getClientRects().length > 0;
+            """)
+        if driver.execute("return document.querySelector('#command-block-panel').hidden"):
+            driver.type('#command-block-toggle','\ue007')
+        wait(refresh_ready,'completed command refresh enabled')
+        driver.type('#command-block-refresh','\ue007')
+        wait(lambda:refresh_ready() and bool(state()['cards']),'completed source cards')
     def choose(command):
         sequence=next(c['sequence'] for c in state()['cards'] if c['command']==command)
         index=driver.execute("return Array.from(document.querySelectorAll('#command-record-export-options label')).findIndex(l=>l.textContent.startsWith('#'+arguments[0]+' ·'))",[sequence]);assert index>=0

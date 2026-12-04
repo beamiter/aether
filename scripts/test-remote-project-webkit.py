@@ -1078,21 +1078,25 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
             const panel = document.querySelector('#file-preview');
             const body = document.querySelector('#preview-source');
             const query = document.querySelector('#preview-source-query');
+            const scrollport = document.querySelector('#preview-body-scroll');
             const mark = body.querySelector('mark');
-            const bounds = panel.getBoundingClientRect();
+            const top = scrollport.getBoundingClientRect().top + scrollport.clientTop;
+            const bottom = top + scrollport.clientHeight;
             const box = mark?.getBoundingClientRect();
             return {open: !panel.hidden, source: body.textContent,
-                    mark: mark?.textContent ?? null, scroll: panel.scrollTop,
+                    mark: mark?.textContent ?? null, scroll: scrollport.scrollTop,
                     panel_height: [panel.clientHeight, panel.scrollHeight],
-                    panel_bounds: [bounds.top, bounds.bottom],
+                    viewport_height: [scrollport.clientHeight, scrollport.scrollHeight],
+                    viewport_bounds: [top, bottom],
                     mark_bounds: box ? [box.top, box.bottom] : null,
                     outer: [document.scrollingElement.scrollLeft, document.scrollingElement.scrollTop],
                     focused: document.activeElement?.id,
                     query_exact: query.value === arguments[0],
+                    query_empty: query.value === '',
                     next_enabled: !document.querySelector('#preview-source-next').disabled,
                     status: document.querySelector('#preview-source-find-status').textContent,
                     keys: window.aetherSourceFindKeys ?? [],
-                    visible: !!box && box.top >= bounds.top && box.bottom <= bounds.bottom};
+                    visible: !!box && box.top >= top && box.bottom <= bottom};
         """, [target])
 
     def receipt(phase):
@@ -1105,6 +1109,7 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
     wait(lambda: target in view()["source"], "long local source snapshot not displayed")
     before = view()
     assert before["open"] and before["scroll"] == 0 and before["mark"] is None
+    assert before["viewport_height"][1] > before["viewport_height"][0] > 0
     driver.type("#preview-source-query", target)
 
     def query_registered():
@@ -1154,11 +1159,20 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
     assert matched["scroll"] > 0 and matched["outer"] == before["outer"]
     assert matched["focused"] == "preview-source-query"
     driver.type("#preview-source-query", "\ue00c")
+
+    def cleared_find():
+        current = view()
+        return (current["open"] and current["query_empty"] and current["mark"] is None
+                and current["focused"] == "preview-source")
+
+    wait(cleared_find, "Escape did not clear Find and return focus to the source")
+    driver.type("#preview-source", "\ue00c")
     wait(lambda: not view()["open"], "Escape did not close the focused source preview")
     assert view()["focused"] == "preview-show"
     print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND",
                       "offscreen_line": 142, "visible_mark": True,
-                      "outer_scroll_unchanged": True, "escape_closed": True}), flush=True)
+                      "outer_scroll_unchanged": True, "escape_cleared_find": True,
+                      "escape_closed": True}), flush=True)
 
     driver.click("#preview-show")
     wait(lambda: view()["open"] and target in view()["source"],
