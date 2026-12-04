@@ -258,9 +258,18 @@ export function installEvaPlans(document, act) {
       (binding.prepared !== true || activeView?.plans?.preparation_supported === true) ? binding : null;
   }
 
-  function canProposeRepair(node) {
+  function repairFailure(review, node) {
+    if (!node?.operation_id || !Array.isArray(review?.repair_failures)) return null;
+    return review.repair_failures.find(failure => failure?.node_id === node.node_id &&
+      failure.operation_id === node.operation_id && Number.isSafeInteger(failure.validation_attempt) &&
+      failure.validation_attempt > 0 && Number.isInteger(failure.exit_code) &&
+      failure.exit_code !== 0 && /^[0-9a-f]{64}$/.test(failure.repair_digest ?? '')) ?? null;
+  }
+
+  function canProposeRepair(node, review) {
     return Boolean(node?.operation_id && node.proof?.task_id &&
-      ['in_flight', 'unknown', 'failed'].includes(node.state));
+      ['in_flight', 'unknown', 'failed'].includes(node.state) &&
+      (review?.repair_failures === undefined || repairFailure(review, node)));
   }
 
   function currentReviewSignature() {
@@ -423,7 +432,11 @@ export function installEvaPlans(document, act) {
           item.append(evidence);
         }
         if (node.operation_id) item.append(element('p', `Operation ${node.operation_id}`));
-        if (activeView.plans.repair_supported === true && canProposeRepair(node)) {
+        const failed = repairFailure(review, node);
+        if (failed) {
+          item.append(element('p', `Validation attempt ${failed.validation_attempt} failed (exit ${failed.exit_code})`));
+        }
+        if (activeView.plans.repair_supported === true && canProposeRepair(node, review)) {
           const repair = element('button', 'Prepare repair proposal');
           repair.type = 'button';
           const nodeId = node.node_id;
@@ -432,7 +445,7 @@ export function installEvaPlans(document, act) {
             const currentNode = current?.nodes.find(row => row.node_id === nodeId);
             if (repair.disabled || blocked || activeView?.plans?.pending ||
                 activeView?.plans?.repair_supported !== true || !repairButtons.includes(repair) ||
-                signature !== currentReviewSignature() || !canProposeRepair(currentNode)) return;
+                signature !== currentReviewSignature() || !canProposeRepair(currentNode, current)) return;
             request({kind: 'propose_repair', plan_id: current.plan_id, node_id: nodeId});
           });
           repairButtons.push(repair);

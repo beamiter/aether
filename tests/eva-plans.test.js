@@ -108,6 +108,39 @@ test('repair preparation sends only the explicit scoped Plans action', () => {
     action: {kind: 'propose_repair', plan_id: 'plan-a', node_id: 'verify'}}]);
 });
 
+test('authenticated repair evidence shows its attempt and fences a detached same-state control', () => {
+  const state = view(true);
+  const review = state.plans.review;
+  review.repair_failures = [];
+  const {panel, get, buttons, actions} = fixture(state);
+  const failure = {
+    node_id: 'verify', operation_id: 'operation-a', repair_digest: 'a'.repeat(64),
+    validation_attempt: 1, exit_code: 2,
+  };
+  assert.equal(buttons().length, 0);
+
+  review.repair_failures = [{...failure, operation_id: 'unrelated-operation'}];
+  panel.update(state, false);
+  assert.equal(buttons().length, 0);
+
+  review.repair_failures = [failure];
+  panel.update(state, false);
+  assert.equal(buttons().length, 1);
+  const old = buttons()[0];
+  assert.ok(get('eva-plan-nodes').children[0].children.some(
+    node => node.textContent === 'Validation attempt 1 failed (exit 2)'));
+
+  review.repair_failures = [{...failure, validation_attempt: 2, repair_digest: 'b'.repeat(64)}];
+  panel.update(state, false);
+  old.fire('click');
+  assert.deepEqual(actions, []);
+  assert.ok(get('eva-plan-nodes').children[0].children.some(
+    node => node.textContent === 'Validation attempt 2 failed (exit 2)'));
+  buttons()[0].fire('click');
+  assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4,
+    action: {kind: 'propose_repair', plan_id: 'plan-a', node_id: 'verify'}}]);
+});
+
 test('capability changes refresh an otherwise unchanged review and retire old controls', () => {
   const initial = view(false);
   const {panel, buttons, actions} = fixture(initial);

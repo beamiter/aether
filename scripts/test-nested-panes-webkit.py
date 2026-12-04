@@ -130,7 +130,7 @@ def run(args):
             identity(1)
             plan=[(0,"columns"),(0,"rows"),(1,"rows"),(0,"columns"),(2,"columns"),(1,"columns"),(3,"columns")]
             for index,(target,arrangement) in enumerate(plan,2):
-                F["click_tab"](driver,epochs[target])
+                F["click_tab"](driver,epochs[target],three_pane=True,phase=f"nested-split-{index}-target")
                 wait(lambda: state()["current_tab"]==epochs[target] and state()["writable"], "split target not active")
                 trigger="keyboard" if index==3 else "button"
                 split_step={
@@ -195,13 +195,13 @@ def run(args):
             epochs=state()["tabs"]
             identities=[]
             for index,number in enumerate(epochs,1):
-                F["click_tab"](driver,number)
+                F["click_tab"](driver,number,three_pane=True,phase=f"nested-restored-{index}")
                 wait(lambda: state()["current_tab"]==number and state()["writable"], "restored pane unavailable")
                 identity(index+8)
             require(not {item["pid"] for item in before_restore}&{item["pid"] for item in identities}, "restore reused an old child")
             for number,item in reversed(list(zip(epochs,identities))):
                 if state()["current_tab"]!=number:
-                    F["click_tab"](driver,number)
+                    F["click_tab"](driver,number,three_pane=True,phase=f"nested-close-{number}")
                     wait(lambda: state()["current_tab"]==number and state()["writable"], "pane could not activate for close")
                 driver.close_terminal()
                 wait(lambda: F["birth"](item["pid"])!=item["birth"], "closed nested child not reaped")
