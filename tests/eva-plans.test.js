@@ -307,3 +307,94 @@ test('retention controls reject busy pending malformed approval and close withou
   assert.equal(get('eva-plan-report-retention-consent').checked, false);
   assert.deepEqual(actions, []);
 });
+
+const releaseView = (approval = null) => reportView({release_supported: true, release_approval: approval});
+const releaseApproval = (plan = 'plan-unavailable', report = 'b'.repeat(64)) => ({
+  plan_id: plan, report_digest: report, release_digest: 'd'.repeat(64),
+});
+
+test('an unavailable retained report can be explicitly reviewed and released with separate consent', () => {
+  const {panel, get, actions} = fixture(releaseView());
+  const list = get('eva-plan-reports-list');
+  assert.equal(list.children[2].disabled, false);
+  assert.deepEqual(actions, []);
+  list.value = 'plan-unavailable';
+  list.fire('change');
+  assert.equal(get('eva-plan-reports-read').disabled, true);
+  assert.equal(get('eva-plan-report-release-preview').disabled, false);
+  get('eva-plan-report-release-preview').fire('click');
+  assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4,
+    action: {kind: 'preview_report_release', plan_id: 'plan-unavailable'}}]);
+  panel.update(releaseView(releaseApproval()), false);
+  const consent = get('eva-plan-report-release-consent');
+  const release = get('eva-plan-report-release-confirm');
+  assert.equal(consent.checked, false);
+  assert.equal(release.disabled, true);
+  assert.equal(get('eva-plan-report-release-digest').textContent, `Report SHA-256 ${'b'.repeat(64)}`);
+  release.fire('click');
+  assert.equal(actions.length, 1);
+  consent.checked = true;
+  consent.fire('change');
+  release.fire('click');
+  assert.deepEqual(actions[1], {operation: 'plans', scope_revision: 4,
+    action: {kind: 'release_report', plan_id: 'plan-unavailable', release_digest: 'd'.repeat(64)}});
+  assert.equal(consent.checked, false);
+  assert.equal(release.disabled, true);
+});
+
+test('report release consent cannot survive changed scope selection digests or capability', () => {
+  for (const change of [
+    (state) => { state.pane = 'other-pane'; },
+    (state) => { state.scope_revision++; },
+    (state) => { state.plans.project_id = 'other-project'; },
+    (state, get) => { get('eva-plan-reports-list').value = 'plan-archived'; },
+    (state) => { state.plans.retained_reports.rows[1].report_digest = 'e'.repeat(64); },
+    (state) => { state.plans.retained_reports.release_approval.release_digest = 'e'.repeat(64); },
+    (state) => { state.plans.retained_reports.release_approval.plan_id = 'plan-archived'; },
+    (state) => { state.plans.retained_reports.release_supported = false; },
+    (state) => { state.plans.retained_reports = null; },
+  ]) {
+    const state = releaseView(releaseApproval());
+    const {panel, get, actions} = fixture(state);
+    get('eva-plan-reports-list').value = 'plan-unavailable';
+    get('eva-plan-reports-list').fire('change');
+    const consent = get('eva-plan-report-release-consent');
+    consent.checked = true;
+    consent.fire('change');
+    assert.equal(get('eva-plan-report-release-confirm').disabled, false);
+    change(state, get);
+    get('eva-plan-report-release-confirm').fire('click');
+    get('eva-plan-report-release-preview').fire('click');
+    assert.deepEqual(actions, []);
+    panel.update(state, false);
+    assert.equal(consent.checked, false);
+    assert.equal(get('eva-plan-report-release-confirm').disabled, true);
+  }
+});
+
+test('released view clears displayed bytes and busy release controls refuse actions', () => {
+  const state = releaseView();
+  const {panel, get, actions} = fixture(state);
+  get('eva-plan-reports-list').value = 'plan-archived';
+  get('eva-plan-reports-list').fire('change');
+  get('eva-plan-reports-read').fire('click');
+  state.plans.retained_reports.report = {plan_id: 'plan-archived', text: 'verified report bytes'};
+  state.plans.retained_reports.release_approval = releaseApproval('plan-archived', 'a'.repeat(64));
+  panel.update(state, false);
+  assert.equal(get('eva-plan-report-text').textContent, 'verified report bytes');
+  for (const [pending, busy] of [[true, false], [false, true]]) {
+    panel.update({...state, plans: {...state.plans, pending}}, busy);
+    get('eva-plan-report-release-consent').checked = true;
+    get('eva-plan-report-release-consent').fire('change');
+    get('eva-plan-report-release-confirm').fire('click');
+    get('eva-plan-report-release-preview').fire('click');
+  }
+  assert.equal(actions.length, 1);
+  panel.update(reportView({release_supported: true, release_approval: null,
+    rows: [], report: null, status: 'Retained report access released.'}), false);
+  assert.equal(get('eva-plan-report-text').textContent, '');
+  assert.equal(get('eva-plan-report-text').hidden, true);
+  assert.equal(get('eva-plan-report-release-consent').checked, false);
+  assert.equal(get('eva-plan-report-release-confirm').disabled, true);
+  assert.equal(get('eva-plan-report-release-digest').textContent, '');
+});

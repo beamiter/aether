@@ -65,6 +65,25 @@ export function installEvaPlans(document, act) {
   reportText.hidden = true;
   reportsSection.append(element('h4', 'Retained reports'), reportRefresh,
     reportChoices.label, reportRead, reportStatus, reportText);
+  let releaseSignature = null;
+  const releaseSection = element('section');
+  releaseSection.id = 'eva-plan-report-release';
+  releaseSection.hidden = true;
+  const previewRelease = element('button', 'Review release of report access');
+  previewRelease.id = 'eva-plan-report-release-preview';
+  previewRelease.type = 'button';
+  const releaseDigest = element('p');
+  releaseDigest.id = 'eva-plan-report-release-digest';
+  const releaseConsent = field('I reviewed this report identity and want to release retained access',
+    'input', {id: 'eva-plan-report-release-consent', type: 'checkbox', checked: false});
+  const releaseConfirm = releaseConsent.control;
+  releaseConsent.label.replaceChildren(releaseConfirm,
+    element('span', 'I reviewed this report identity and want to release retained access'));
+  const releaseReport = element('button', 'Release report access');
+  releaseReport.id = 'eva-plan-report-release-confirm';
+  releaseReport.type = 'button';
+  releaseSection.append(previewRelease, releaseDigest, releaseConsent.label, releaseReport);
+  reportsSection.append(releaseSection);
   root.append(reportsSection);
   let retentionSignature = null;
   const retentionSection = element('section');
@@ -133,8 +152,12 @@ export function installEvaPlans(document, act) {
     const reports = plans?.retained_reports;
     reportRefresh.disabled = pending || !reports;
     reportList.disabled = pending || !reports?.loaded || !reports?.rows.length;
-    const selectedReport = reports?.rows.find(row => row.plan_id === reportList.value);
+    const selectedReport = selectedRetainedReport();
     reportRead.disabled = reportList.disabled || !selectedReport?.available;
+    const releaseCurrent = releaseSignature === currentReleaseSignature();
+    previewRelease.disabled = pending || !releaseCurrent || reports?.release_supported !== true || !selectedReport;
+    releaseConfirm.disabled = pending || !releaseCurrent || !releaseApproval();
+    releaseReport.disabled = releaseConfirm.disabled || !releaseConfirm.checked;
     refresh.disabled = pending;
     list.disabled = pending || !plans?.rows.length;
     reviewButton.disabled = list.disabled || !list.value;
@@ -337,6 +360,39 @@ export function installEvaPlans(document, act) {
       ? JSON.stringify([activeView.pane, activeView.scope_revision, activeView.plans.project_id]) : null;
   }
 
+  function selectedRetainedReport() {
+    return activeView?.plans?.retained_reports?.rows.find(row => row.plan_id === reportList.value);
+  }
+
+  function releaseApproval() {
+    const reports = activeView?.plans?.retained_reports;
+    const row = selectedRetainedReport();
+    const approval = reports?.release_approval;
+    return reports?.release_supported === true && row && approval?.plan_id === row.plan_id &&
+      approval.report_digest === row.report_digest && /^[0-9a-f]{64}$/.test(approval.report_digest) &&
+      /^[0-9a-f]{64}$/.test(approval.release_digest) ? approval : null;
+  }
+
+  function currentReleaseSignature() {
+    const reports = activeView?.plans?.retained_reports;
+    return JSON.stringify([currentReportScope(), reports?.release_supported === true,
+      selectedRetainedReport(), reports?.release_approval]);
+  }
+
+  function renderReportRelease() {
+    const signature = currentReleaseSignature();
+    if (signature !== releaseSignature) {
+      releaseSignature = signature;
+      releaseConfirm.checked = false;
+    }
+    releaseSection.hidden = activeView?.plans?.retained_reports?.release_supported !== true;
+    const approval = releaseApproval();
+    releaseDigest.hidden = !approval;
+    const text = approval ? `Report SHA-256 ${approval.report_digest}` : '';
+    if (releaseDigest.textContent !== text) releaseDigest.textContent = text;
+    releaseConsent.label.hidden = releaseReport.hidden = !approval;
+  }
+
   function renderReports() {
     const reports = activeView?.plans?.retained_reports;
     const scope = currentReportScope();
@@ -349,7 +405,8 @@ export function installEvaPlans(document, act) {
     }
     reportsSection.hidden = !reports;
     const rows = reports?.rows ?? [];
-    const signature = JSON.stringify(rows);
+    const releaseSupported = reports?.release_supported === true;
+    const signature = JSON.stringify([rows, releaseSupported]);
     if (signature !== reportRowsSignature) {
       reportRowsSignature = signature;
       const placeholder = element('option', 'Choose a report');
@@ -357,23 +414,24 @@ export function installEvaPlans(document, act) {
       reportList.replaceChildren(placeholder, ...rows.map(row => {
         const option = element('option', row.available ? row.label : `Unavailable · ${row.plan_id}`);
         option.value = row.plan_id;
-        option.disabled = !row.available;
+        option.disabled = !row.available && !releaseSupported;
         return option;
       }));
-      if (!rows.some(row => row.plan_id === selectedReportId && row.available)) {
+      if (!rows.some(row => row.plan_id === selectedReportId && (row.available || releaseSupported))) {
         selectedReportId = '';
         requestedReportId = null;
       }
       reportList.value = selectedReportId;
     }
     const report = reports?.report;
-    const text = requestedReportId === selectedReportId && report?.plan_id === selectedReportId
+    const text = selectedRetainedReport()?.available && requestedReportId === selectedReportId && report?.plan_id === selectedReportId
       ? report.text : '';
     if (reportText.textContent !== text) reportText.textContent = text;
     reportText.hidden = !text;
     const status = reports?.status || (reports?.loaded && !rows.length
       ? 'No retained reports in this pane.' : '');
     if (reportStatus.textContent !== status) reportStatus.textContent = status;
+    renderReportRelease();
   }
 
   function update(view, busy) {
@@ -457,6 +515,28 @@ export function installEvaPlans(document, act) {
       retention_digest: approval.retention_digest});
   });
 
+  previewRelease.addEventListener('click', () => {
+    const reports = activeView?.plans?.retained_reports;
+    const row = selectedRetainedReport();
+    if (previewRelease.disabled || blocked || activeView?.plans?.pending || !row ||
+        reports?.release_supported !== true || releaseSignature !== currentReleaseSignature()) return;
+    releaseConfirm.checked = false;
+    controls();
+    request({kind: 'preview_report_release', plan_id: row.plan_id});
+  });
+  releaseConfirm.addEventListener('change', () => {
+    renderReportRelease();
+    controls();
+  });
+  releaseReport.addEventListener('click', () => {
+    const approval = releaseApproval();
+    if (releaseReport.disabled || blocked || activeView?.plans?.pending || !releaseConfirm.checked ||
+        !approval || releaseSignature !== currentReleaseSignature()) return;
+    releaseConfirm.checked = false;
+    controls();
+    request({kind: 'release_report', plan_id: approval.plan_id, release_digest: approval.release_digest});
+  });
+
   reportRefresh.addEventListener('click', () => {
     if (reportRefresh.disabled || !reportScope || reportScope !== currentReportScope()) return;
     requestedReportId = null;
@@ -480,7 +560,7 @@ export function installEvaPlans(document, act) {
 
   root.addEventListener('toggle', () => {
     if (!root.open) {
-      confirm.checked = retentionConfirm.checked = false;
+      confirm.checked = retentionConfirm.checked = releaseConfirm.checked = false;
       controls();
     } else if (!refresh.disabled && !activeView.plans.loaded) {
       request({kind: 'catalog'});
@@ -559,7 +639,7 @@ export function installEvaPlans(document, act) {
 
   return {update, close() {
     root.open = false;
-    confirm.checked = retentionConfirm.checked = false;
+    confirm.checked = retentionConfirm.checked = releaseConfirm.checked = false;
     controls();
   }};
 }
