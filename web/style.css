@@ -817,3 +817,7 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 #eva-plan-reports label {display:grid; gap:3px; margin-block:6px;}
 #eva-plan-reports select {min-width:0; max-width:100%;}
 #eva-plan-reports #eva-plan-report-text {max-height:20rem; max-width:100%; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext;}
+
+#eva-plan-report-retention {min-width:0; margin-block:10px; border-top:1px solid var(--border); padding-top:8px;}
+#eva-plan-report-retention label {display:flex; align-items:flex-start; gap:6px; margin-block:8px;}
+#eva-plan-report-retention-digest {overflow-wrap:anywhere; user-select:text;}

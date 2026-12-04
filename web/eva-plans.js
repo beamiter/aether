@@ -66,6 +66,29 @@ export function installEvaPlans(document, act) {
   reportsSection.append(element('h4', 'Retained reports'), reportRefresh,
     reportChoices.label, reportRead, reportStatus, reportText);
   root.append(reportsSection);
+  let retentionSignature = null;
+  const retentionSection = element('section');
+  retentionSection.id = 'eva-plan-report-retention';
+  retentionSection.hidden = true;
+  const sealReport = element('button', 'Seal verified report');
+  sealReport.id = 'eva-plan-report-seal';
+  sealReport.type = 'button';
+  const previewRetention = element('button', 'Review report retention');
+  previewRetention.id = 'eva-plan-report-retention-preview';
+  previewRetention.type = 'button';
+  const retainedDigest = element('p');
+  retainedDigest.id = 'eva-plan-report-retention-digest';
+  const retentionConsent = field('I reviewed this report and want to keep access after retiring the plan',
+    'input', {id: 'eva-plan-report-retention-consent', type: 'checkbox', checked: false});
+  const retentionConfirm = retentionConsent.control;
+  retentionConsent.label.replaceChildren(retentionConfirm,
+    element('span', 'I reviewed this report and want to keep access after retiring the plan'));
+  const retireRetaining = element('button', 'Retire and keep report access');
+  retireRetaining.id = 'eva-plan-report-retention-retire';
+  retireRetaining.type = 'button';
+  retentionSection.append(sealReport, previewRetention, retainedDigest,
+    retentionConsent.label, retireRetaining);
+  reviewSection.append(retentionSection);
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -101,6 +124,12 @@ export function installEvaPlans(document, act) {
     const plans = activeView?.plans;
     const pending = blocked || !plans || plans.pending;
     const canRetire = Boolean(selectedReview()?.retirement_digest);
+    const retention = selectedRetention();
+    const retentionCurrent = retentionSignature === currentRetentionSignature();
+    sealReport.disabled = pending || !retentionCurrent || retention?.can_seal !== true;
+    previewRetention.disabled = pending || !retentionCurrent || retention?.can_preview !== true;
+    retentionConfirm.disabled = pending || !retentionCurrent || !retentionApproval();
+    retireRetaining.disabled = retentionConfirm.disabled || !retentionConfirm.checked;
     const reports = plans?.retained_reports;
     reportRefresh.disabled = pending || !reports;
     reportList.disabled = pending || !reports?.loaded || !reports?.rows.length;
@@ -274,6 +303,35 @@ export function installEvaPlans(document, act) {
     byId('eva-plan-bound-text').textContent = binding?.text ?? '';
   }
 
+  function selectedRetention() {
+    const retention = activeView?.plans?.report_retention;
+    return retention?.plan_id === selectedReview()?.plan_id ? retention : null;
+  }
+
+  function retentionApproval() {
+    const approval = selectedRetention()?.approval;
+    return approval && /^[0-9a-f]{64}$/.test(approval.report_digest) &&
+      /^[0-9a-f]{64}$/.test(approval.retention_digest) ? approval : null;
+  }
+
+  function currentRetentionSignature() {
+    return JSON.stringify([currentReviewSignature(), selectedRetention()]);
+  }
+
+  function renderReportRetention() {
+    const signature = currentRetentionSignature();
+    if (signature !== retentionSignature) {
+      retentionSignature = signature;
+      retentionConfirm.checked = false;
+    }
+    retentionSection.hidden = !selectedRetention();
+    const approval = retentionApproval();
+    retainedDigest.hidden = !approval;
+    const digestText = approval ? `Report SHA-256 ${approval.report_digest}` : '';
+    if (retainedDigest.textContent !== digestText) retainedDigest.textContent = digestText;
+    retentionConsent.label.hidden = retireRetaining.hidden = !approval;
+  }
+
   function currentReportScope() {
     return activeView?.plans?.retained_reports
       ? JSON.stringify([activeView.pane, activeView.scope_revision, activeView.plans.project_id]) : null;
@@ -362,9 +420,42 @@ export function installEvaPlans(document, act) {
     if (byId('eva-plans-status').textContent !== status) byId('eva-plans-status').textContent = status;
     renderReview();
     renderBinding();
+    renderReportRetention();
     renderReports();
     controls();
   }
+
+  sealReport.addEventListener('click', () => {
+    const retention = selectedRetention();
+    if (sealReport.disabled || blocked || activeView?.plans?.pending || retention?.can_seal !== true ||
+        retentionSignature !== currentRetentionSignature()) return;
+    retentionConfirm.checked = false;
+    controls();
+    request({kind: 'seal_report', plan_id: retention.plan_id});
+  });
+  previewRetention.addEventListener('click', () => {
+    const retention = selectedRetention();
+    if (previewRetention.disabled || blocked || activeView?.plans?.pending || retention?.can_preview !== true ||
+        retentionSignature !== currentRetentionSignature()) return;
+    retentionConfirm.checked = false;
+    controls();
+    request({kind: 'preview_report_retention', plan_id: retention.plan_id});
+  });
+  retentionConfirm.addEventListener('change', () => {
+    renderReportRetention();
+    controls();
+  });
+  retireRetaining.addEventListener('click', () => {
+    const retention = selectedRetention();
+    const approval = retentionApproval();
+    if (retireRetaining.disabled || blocked || activeView?.plans?.pending ||
+        !retentionConfirm.checked || !retention || !approval ||
+        retentionSignature !== currentRetentionSignature()) return;
+    retentionConfirm.checked = false;
+    controls();
+    request({kind: 'retire_retaining_report', plan_id: retention.plan_id,
+      retention_digest: approval.retention_digest});
+  });
 
   reportRefresh.addEventListener('click', () => {
     if (reportRefresh.disabled || !reportScope || reportScope !== currentReportScope()) return;
@@ -389,7 +480,7 @@ export function installEvaPlans(document, act) {
 
   root.addEventListener('toggle', () => {
     if (!root.open) {
-      confirm.checked = false;
+      confirm.checked = retentionConfirm.checked = false;
       controls();
     } else if (!refresh.disabled && !activeView.plans.loaded) {
       request({kind: 'catalog'});
@@ -403,6 +494,7 @@ export function installEvaPlans(document, act) {
     confirm.checked = false;
     renderReview();
     renderBinding();
+    renderReportRetention();
     controls();
   });
   reviewButton.addEventListener('click', () => {
@@ -465,5 +557,9 @@ export function installEvaPlans(document, act) {
     request({kind: 'create', tasks});
   });
 
-  return {update, close() { root.open = false; confirm.checked = false; controls(); }};
+  return {update, close() {
+    root.open = false;
+    confirm.checked = retentionConfirm.checked = false;
+    controls();
+  }};
 }

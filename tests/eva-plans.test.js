@@ -213,3 +213,97 @@ test('busy and pending report controls preserve loaded data and refuse new reads
   assert.equal(get('eva-plan-reports-status').textContent, 'No retained reports in this pane.');
   assert.equal(get('eva-plan-reports-read').disabled, true);
 });
+
+const retentionView = (approval = null) => {
+  const state = view(true, [boundNode('completed')]);
+  state.plans.review.retirement_digest = 'c'.repeat(64);
+  state.plans.report_retention = {plan_id: 'plan-a', can_seal: true, can_preview: true, approval};
+  return state;
+};
+const retentionApproval = () => ({report_digest: 'a'.repeat(64), retention_digest: 'b'.repeat(64)});
+
+test('report sealing and retention preview require explicit actions and a separate unchecked approval', () => {
+  const {panel, get, actions} = fixture(retentionView());
+  assert.equal(get('eva-plan-report-retention').hidden, false);
+  assert.deepEqual(actions, []);
+  get('eva-plan-report-seal').fire('click');
+  get('eva-plan-report-retention-preview').fire('click');
+  assert.deepEqual(actions.map(action => action.action), [
+    {kind: 'seal_report', plan_id: 'plan-a'},
+    {kind: 'preview_report_retention', plan_id: 'plan-a'},
+  ]);
+  panel.update(retentionView(retentionApproval()), false);
+  const consent = get('eva-plan-report-retention-consent');
+  const retire = get('eva-plan-report-retention-retire');
+  assert.equal(consent.checked, false);
+  assert.equal(retire.disabled, true);
+  assert.equal(get('eva-plan-report-retention-digest').textContent, `Report SHA-256 ${'a'.repeat(64)}`);
+  retire.fire('click');
+  assert.equal(actions.length, 2);
+  // Ordinary retirement approval authorizes its own action only.
+  get('eva-plan-retire-consent').checked = true;
+  get('eva-plan-retire-consent').fire('change');
+  assert.equal(retire.disabled, true);
+  consent.checked = true;
+  consent.fire('change');
+  retire.fire('click');
+  assert.deepEqual(actions[2], {operation: 'plans', scope_revision: 4,
+    action: {kind: 'retire_retaining_report', plan_id: 'plan-a', retention_digest: 'b'.repeat(64)}});
+  assert.equal(consent.checked, false);
+  assert.equal(retire.disabled, true);
+  retire.fire('click');
+  assert.equal(actions.length, 3);
+});
+
+test('retention approval clears when scope review digest or negotiated availability changes', () => {
+  for (const change of [
+    state => { state.pane = 'pane-b'; },
+    state => { state.scope_revision++; },
+    state => { state.plans.project_id = 'project-b'; },
+    state => { state.plans.review.nodes[0].proof.report_revision++; },
+    state => { state.plans.review.retirement_digest = 'd'.repeat(64); },
+    state => { state.plans.report_retention.approval.report_digest = 'd'.repeat(64); },
+    state => { state.plans.report_retention.approval.retention_digest = 'e'.repeat(64); },
+    state => { state.plans.report_retention = null; },
+    state => { state.plans.review = null; },
+  ]) {
+    const state = retentionView(retentionApproval());
+    const {panel, get, actions} = fixture(state);
+    const consent = get('eva-plan-report-retention-consent');
+    consent.checked = true;
+    consent.fire('change');
+    assert.equal(get('eva-plan-report-retention-retire').disabled, false);
+    change(state);
+    // Previously rendered buttons cannot dispatch a changed approval before the next repaint.
+    get('eva-plan-report-retention-retire').fire('click');
+    get('eva-plan-report-seal').fire('click');
+    get('eva-plan-report-retention-preview').fire('click');
+    assert.deepEqual(actions, []);
+    panel.update(state, false);
+    assert.equal(consent.checked, false);
+    assert.equal(get('eva-plan-report-retention-retire').disabled, true);
+  }
+});
+
+test('retention controls reject busy pending malformed approval and close without mutating plans', () => {
+  const state = retentionView(retentionApproval());
+  const {panel, get, actions} = fixture(state);
+  for (const [pending, busy] of [[true, false], [false, true]]) {
+    panel.update({...state, plans: {...state.plans, pending}}, busy);
+    get('eva-plan-report-retention-consent').checked = true;
+    get('eva-plan-report-retention-consent').fire('change');
+    get('eva-plan-report-retention-retire').fire('click');
+    get('eva-plan-report-seal').fire('click');
+    get('eva-plan-report-retention-preview').fire('click');
+  }
+  assert.deepEqual(actions, []);
+  panel.update(retentionView({report_digest: '<script>bad</script>', retention_digest: 'b'.repeat(64)}), false);
+  assert.equal(get('eva-plan-report-retention-digest').textContent, '');
+  assert.equal(get('eva-plan-report-retention-consent').disabled, true);
+  panel.update(state, false);
+  get('eva-plan-report-retention-consent').checked = true;
+  get('eva-plan-report-retention-consent').fire('change');
+  panel.close();
+  assert.equal(get('eva-plan-report-retention-consent').checked, false);
+  assert.deepEqual(actions, []);
+});
