@@ -680,6 +680,28 @@ test('explicit failure target gates project task capability and clears entry on 
   assert.equal(actions.some(action => action.operation === 'review_failed_output'), false);
 });
 
+test('a durable failure reference can be reviewed from another pane in the Mission', async () => {
+  const scope = {...failureReviewScope, pane: 'replacement-pane', task_scope: false};
+  const {card, document, actions, setView} = fixture({onAction: action =>
+    action.operation === 'review_failed_output' ? failureReviewReceipt(scope) : null});
+  setView(scope); await card.open();
+  const input = document.getElementById('eva-failed-execution-id');
+  const button = document.getElementById('eva-review-failed-execution');
+  assert.equal(input.disabled, false);
+  for (const value of ['jsh-a', 'jsh-exec-v1/tab/jsh-a/01/20', 'jsh-exec-v1/tab/jsh-a/1/']) {
+    input.value = value; input.fire('input');
+    assert.equal(button.disabled, true);
+  }
+  const reference = 'jsh-exec-v1/tab/jsh-a/1/20';
+  input.value = reference; input.fire('input');
+  assert.equal(button.disabled, false);
+  button.fire('click'); await flush();
+  assert.deepEqual(actions.at(-1), {operation: 'review_failed_output', scope_revision: 4,
+    target: {kind: 'archived', reference}});
+  assert.match(document.getElementById('eva-workspace-body').textContent, /<literal old failure>/);
+  assert.equal(actions.some(action => action.operation === 'submit_workspace_context'), false);
+});
+
 test('selected-card review preserves exact owner selection and requires separate Workspace Send', async () => {
   const {card, document, actions, setView} = fixture({onAction: action =>
     action.operation === 'review_failed_output' ? failureReviewReceipt() : null});

@@ -26,7 +26,11 @@ for name in (
     p.add_argument("--" + name, type=Path, required=True)
 p.add_argument("--selected-old-failure", action="store_true",
                help="Review an older real jsh failure through its native card after a newer failure in the same Mission")
+p.add_argument("--archived-after-close", action="store_true",
+               help="Close the source PTY and review its exact durable execution generation from a fresh Mission-bound jsh pane")
 a = p.parse_args()
+if a.archived_after_close and a.selected_old_failure:
+    p.error("choose either --archived-after-close or --selected-old-failure")
 a.output.mkdir(mode=0o700, parents=True, exist_ok=False)
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(a.coordinator_source / "tests"))
@@ -153,7 +157,7 @@ def exercise_selected_old_failure(ui, request_log):
         receipt = ui.directory / (name + ".json")
         program = ["#!/usr/bin/python3", "import json, os", "from pathlib import Path",
                    "parent = os.getppid()",
-                   "Path(" + repr(str(receipt)) + ").write_text(json.dumps(dict(pid=os.getpid(),parent=parent,parent_executable=os.readlink(f'/proc/{parent}/exe'),pgid=os.getpgrp(),foreground_pgid=os.tcgetpgrp(0),tty=os.ttyname(0),cwd=os.getcwd())))",
+                   "Path(" + repr(str(receipt)) + ").write_text(json.dumps(dict(pid=os.getpid(),parent=parent,parent_executable=os.readlink(f'/proc/{parent}/exe'),pgid=os.getpgrp(),foreground_pgid=os.tcgetpgrp(0),tty=os.ttyname(0),cwd=os.getcwd(),session_id=os.environ.get('JSH_SESSION_ID'))))",
                    "print(" + repr(marker) + ", flush=True)"]
         if redact:
             program.append("print(" + repr("Authorization: Bearer " + secret) + ", flush=True)")
@@ -183,31 +187,121 @@ def exercise_selected_old_failure(ui, request_log):
         wait("source process reaped", lambda: not Path(f"/proc/{native['pid']}").exists())
         return dict(start=start, finish=end, foreground=native)
 
+    def recorded_output(source):
+        raw = journal.read_text()
+        if not raw.endswith("\n"):
+            return None
+        rows = [json.loads(line) for line in raw.splitlines()]
+        starts = [row for row in rows if row.get("event") == "start" and row.get("id") == source["start"]["id"]]
+        if len(starts) != 1:
+            return None
+        assert all(starts[0].get(key) == source["start"].get(key)
+                   for key in ("session_id", "id", "seq", "started_at_ms"))
+        outputs = [row for row in rows if row.get("event") == "output" and row.get("id") == starts[0]["id"]]
+        return outputs[0] if len(outputs) == 1 else None
+
+    def search_build():
+        search_env = dict(session.env, JSH_EXECUTION_JOURNAL_PATH=str(journal))
+        before_search = hashlib.sha256(journal.read_bytes()).hexdigest()
+        searched = subprocess.run([str(session.binaries["jsh"]), "context", "search", "最近一次构建失败", "-n", "1", "--json"],
+                                  cwd=repository, env=search_env, capture_output=True, text=True, check=True, timeout=10)
+        result = json.loads(searched.stdout)
+        assert result["ok"] is True and result["kind"] == "search"
+        assert len(result["executions"]) == 1
+        assert result["executions"][0]["id"] == old["start"]["id"] and result["executions"][0]["exit_code"] == 17
+        assert hashlib.sha256(journal.read_bytes()).hexdigest() == before_search
+        return result
+
     old = failure("eva-selected-old-failure", old_marker, 17, redact=True, build=True)
+    archived_source = None
+    if a.archived_after_close:
+        original_output = wait("original generation durable Output", lambda: recorded_output(old))
+        assert old_marker in original_output["text"]
+        assert old["start"].get("session_id") and old["foreground"]["session_id"] == old["start"]["session_id"]
+        initial_search = search_build()
+        review_ref = initial_search["executions"][0]["review_ref"]
+        expected_ref = "jsh-exec-v1/{session_id}/{id}/{seq}/{started_at_ms}".format(**old["start"])
+        assert review_ref == expected_ref
+        def birth(pid):
+            try:
+                return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+            except (FileNotFoundError, ProcessLookupError):
+                return None
+        source_identity = (old["foreground"]["parent"], birth(old["foreground"]["parent"]))
+        assert source_identity[1]
+        driver.close_terminal()
+        wait("original source Jsh reaped", lambda: birth(source_identity[0]) != source_identity[1])
+        wait("new integrated shell control", lambda: driver.execute(
+            "const b=document.querySelector('#open-integrated');return b&&!b.disabled&&b.getClientRects().length>0"))
+        driver.click("#open-integrated")
+        wait("fresh writable Jsh pane", lambda: driver.execute(
+            "return !document.querySelector('#input').disabled && document.querySelector('#status').textContent.includes('jsh')"))
+        ids_before = {row["id"] for row in [json.loads(line) for line in journal.read_text().splitlines()] if row.get("event") == "start"}
+        driver.type("#input", change_directory)
+        wait("exact directory command in the new pane", lambda: driver.execute(
+            "return document.querySelector('#input').value === arguments[0] && !document.querySelector('#send').disabled",
+            [change_directory]))
+        driver.type("#send", "\ue007")
+        def new_cwd_ready():
+            rows = [json.loads(line) for line in journal.read_text().splitlines()]
+            starts = [row for row in rows if row.get("event") == "start" and row.get("id") not in ids_before and row.get("command") == change_directory]
+            return any(end.get("event") == "finish" and end.get("id") == start["id"] and end.get("exit_code") == 0 and end.get("cwd_after") == str(repository)
+                       for start in starts for end in rows)
+        wait("new Jsh verified physical worktree", new_cwd_ready)
+        ui.open_work_card()
+        section("#eva-details")
+        if "Project · Selected failure GUI fixture" not in text("#eva-sources"):
+            driver.click("#eva-project-list")
+            wait("same saved Mission available", lambda: driver.execute("return document.querySelector('#eva-project-choices').options.length === 2"))
+            driver.type("#eva-project-choices", "\ue010")
+            driver.click("#eva-project-bind")
+            wait("same Mission rebound", lambda: "Project · Selected failure GUI fixture" in text("#eva-sources"))
+        driver.click("#eva-close")
+        archived_source = dict(review_ref=review_ref, original_parent=source_identity[0], original_birth=source_identity[1],
+                               original_session=old["start"]["session_id"], source_reaped=True,
+                               output_sha256=hashlib.sha256(original_output["text"].encode()).hexdigest())
+
     newer = failure("eva-selected-newer-failure", new_marker, 23)
-    assert old["start"]["seq"] < newer["start"]["seq"]
     assert old["start"]["id"] != newer["start"]["id"]
-    assert old["foreground"]["parent"] == newer["foreground"]["parent"]
-    assert old["foreground"]["tty"] == newer["foreground"]["tty"]
     assert old["finish"]["ended_at_ms"] <= newer["start"]["started_at_ms"]
+    if a.archived_after_close:
+        wait("newer unrelated durable Output", lambda: recorded_output(newer))
+        assert newer["start"]["session_id"] != old["start"]["session_id"]
+        assert newer["foreground"]["session_id"] == newer["start"]["session_id"]
+        current_identity = (newer["foreground"]["parent"], birth(newer["foreground"]["parent"]))
+        assert current_identity != source_identity and current_identity[1]
+        assert birth(source_identity[0]) != source_identity[1]
+        assert recorded_output(old) == original_output
+        archived_source.update(new_parent=current_identity[0], new_birth=current_identity[1],
+                               new_session=newer["start"]["session_id"], distinct_shell_sessions=True)
+    else:
+        assert old["start"]["seq"] < newer["start"]["seq"]
+        assert old["foreground"]["parent"] == newer["foreground"]["parent"]
+        assert old["foreground"]["tty"] == newer["foreground"]["tty"]
     assert not provider_requests(), "Shell failures called the Provider"
     shutil.copyfile(journal, a.output / "jsh-executions.jsonl")
-    search_env = dict(session.env, JSH_EXECUTION_JOURNAL_PATH=str(journal))
-    before_search = hashlib.sha256(journal.read_bytes()).hexdigest()
-    searched = subprocess.run([str(session.binaries["jsh"]), "context", "search", "最近一次构建失败", "-n", "1", "--json"],
-                              cwd=repository, env=search_env, capture_output=True, text=True, check=True, timeout=10)
-    search_result = json.loads(searched.stdout)
-    assert search_result["ok"] is True and search_result["kind"] == "search"
-    assert len(search_result["executions"]) == 1
+    search_result = search_build()
     selected_search = search_result["executions"][0]
-    assert selected_search["id"] == old["start"]["id"] and selected_search["exit_code"] == 17
-    assert hashlib.sha256(journal.read_bytes()).hexdigest() == before_search
+    old_id, newer_id = old["start"]["id"], newer["start"]["id"]
+    if a.archived_after_close:
+        assert selected_search["review_ref"] == review_ref
     (a.output / "context-search.json").write_text(json.dumps(search_result, indent=2, ensure_ascii=False) + "\n")
     assert not provider_requests(), "Execution search called the Provider"
 
     ui.open_work_card()
     wait("execution ID review control available", lambda: not driver.execute("return document.querySelector('#eva-failed-execution-id').disabled"))
-    driver.type("#eva-failed-execution-id", selected_search["id"])
+    if a.archived_after_close:
+        for target, error_text in [(selected_search["id"], "no longer retained"),
+                                   (review_ref.rsplit("/", 1)[0] + "/" + str(old["start"]["started_at_ms"] + 1), "matching that review reference")]:
+            driver.clear("#eva-failed-execution-id")
+            driver.type("#eva-failed-execution-id", target)
+            wait("negative source review enabled", lambda: not driver.execute("return document.querySelector('#eva-review-failed-execution').disabled"))
+            driver.click("#eva-review-failed-execution")
+            wait("unavailable exact source refused", lambda: error_text in text("#eva-status"))
+            assert driver.execute("return document.querySelector('#eva-workspace-context').hidden")
+            assert not provider_requests(), "Rejected source lookup called the Provider"
+        driver.clear("#eva-failed-execution-id")
+    driver.type("#eva-failed-execution-id", review_ref if a.archived_after_close else selected_search["id"])
     wait("searched execution review enabled", lambda: not driver.execute("return document.querySelector('#eva-review-failed-execution').disabled"))
     driver.click("#eva-review-failed-execution")
     wait("searched old execution Workspace preview", lambda: driver.execute(
@@ -217,42 +311,47 @@ def exercise_selected_old_failure(ui, request_log):
     assert new_marker not in searched_preview and newer["start"]["id"] not in searched_preview and secret not in searched_preview
     assert not provider_requests(), "Reviewing the searched execution called the Provider"
     (a.output / "execution-id-preview.txt").write_text(searched_preview)
-    driver.click("#eva-workspace-cancel")
-    wait("execution ID review cancelled", lambda: driver.execute("return document.querySelector('#eva-workspace-context').hidden"))
-    assert not provider_requests(), "Cancelling the execution review called the Provider"
-    driver.execute("document.querySelector('#eva-close').scrollIntoView({block:'center'})")
-    driver.type("#eva-close", "\ue007")
-    wait("Eva closed before command-card review", lambda: driver.execute("return document.querySelector('#eva-card').hidden"))
+    if a.archived_after_close:
+        preview = searched_preview
+        selected = latest = None
+        assert old["start"]["id"] in preview and "Log" in preview and "Source ·" in preview
+        (a.output / "archived-source.json").write_text(json.dumps(archived_source, indent=2) + "\n")
+    else:
+        driver.click("#eva-workspace-cancel")
+        wait("execution ID review cancelled", lambda: driver.execute("return document.querySelector('#eva-workspace-context').hidden"))
+        assert not provider_requests(), "Cancelling the execution review called the Provider"
+        driver.execute("document.querySelector('#eva-close').scrollIntoView({block:'center'})")
+        driver.type("#eva-close", "\ue007")
+        wait("Eva closed before command-card review", lambda: driver.execute("return document.querySelector('#eva-card').hidden"))
 
-    if driver.execute("return document.querySelector('#command-block-panel').hidden"):
-        driver.click("#command-block-toggle")
-    wait("command history refresh enabled", lambda: not driver.execute("return document.querySelector('#command-block-refresh').disabled"))
-    driver.click("#command-block-refresh")
-    old_id, newer_id = old["start"]["id"], newer["start"]["id"]
+        if driver.execute("return document.querySelector('#command-block-panel').hidden"):
+            driver.click("#command-block-toggle")
+        wait("command history refresh enabled", lambda: not driver.execute("return document.querySelector('#command-block-refresh').disabled"))
+        driver.click("#command-block-refresh")
 
-    def card_for(execution_id):
-        return driver.execute("""
-            const card=Array.from(document.querySelectorAll('#command-block-list details.command-block'))
-              .find(card=>card.querySelector('.command-block-meta')?.textContent === 'PTY-reported OSC 133 · '+arguments[0]);
-            return card ? {sequence:card.dataset.sequence,revision:card.dataset.revision,open:card.open} : null;
-        """, [execution_id])
+        def card_for(execution_id):
+            return driver.execute("""
+                const card=Array.from(document.querySelectorAll('#command-block-list details.command-block'))
+                  .find(card=>card.querySelector('.command-block-meta')?.textContent === 'PTY-reported OSC 133 · '+arguments[0]);
+                return card ? {sequence:card.dataset.sequence,revision:card.dataset.revision,open:card.open} : null;
+            """, [execution_id])
 
-    selected = wait("older authentic command card", lambda: card_for(old_id))
-    latest = wait("newer authentic command card", lambda: card_for(newer_id))
-    assert selected["sequence"] != latest["sequence"]
-    card = '#command-block-list details.command-block[data-sequence=' + json.dumps(selected["sequence"]) + '][data-revision=' + json.dumps(selected["revision"]) + ']'
-    if not selected["open"]:
-        driver.click(card + " > summary")
-    button = card + " .command-block-eva-failure"
-    wait("older failure review available", lambda: driver.execute("const b=document.querySelector(arguments[0]);return !!b&&!b.disabled", [button]))
-    driver.click(button)
-    wait("selected old failure Workspace preview", lambda: driver.execute(
-        "return !document.querySelector('#eva-workspace-context').hidden && document.querySelector('#eva-workspace-body').textContent.includes(arguments[0])", [old_marker]))
-    preview = text("#eva-workspace-body")
-    assert new_marker not in preview and newer_id not in preview and secret not in preview
-    assert old_id in preview and "Log" in preview and "Source ·" in preview
-    assert preview == searched_preview, "The two explicit routes reviewed different source material"
-    assert not provider_requests(), "Opening the old failure preview called the Provider"
+        selected = wait("older authentic command card", lambda: card_for(old_id))
+        latest = wait("newer authentic command card", lambda: card_for(newer_id))
+        assert selected["sequence"] != latest["sequence"]
+        card = '#command-block-list details.command-block[data-sequence=' + json.dumps(selected["sequence"]) + '][data-revision=' + json.dumps(selected["revision"]) + ']'
+        if not selected["open"]:
+            driver.click(card + " > summary")
+        button = card + " .command-block-eva-failure"
+        wait("older failure review available", lambda: driver.execute("const b=document.querySelector(arguments[0]);return !!b&&!b.disabled", [button]))
+        driver.click(button)
+        wait("selected old failure Workspace preview", lambda: driver.execute(
+            "return !document.querySelector('#eva-workspace-context').hidden && document.querySelector('#eva-workspace-body').textContent.includes(arguments[0])", [old_marker]))
+        preview = text("#eva-workspace-body")
+        assert new_marker not in preview and newer_id not in preview and secret not in preview
+        assert old_id in preview and "Log" in preview and "Source ·" in preview
+        assert preview == searched_preview, "The two explicit routes reviewed different source material"
+        assert not provider_requests(), "Opening the old failure preview called the Provider"
     (a.output / "preview.txt").write_text(preview)
     driver.clear("#eva-workspace-question")
     driver.type("#eva-workspace-question", "Explain why this selected older command failed.")
@@ -291,7 +390,8 @@ def exercise_selected_old_failure(ui, request_log):
     assert len(provider_requests()) == 1
     (a.output / "provider-request.json").write_text(json.dumps(request, indent=2) + "\n")
     session.command("import", "-window", "root", str(a.output / "after-send.png"))
-    report.update(passed=True, selected_old_failure=True, older_execution=old,
+    report.update(passed=True, selected_old_failure=a.selected_old_failure, archived_after_close=a.archived_after_close,
+                  archived_source=archived_source, older_execution=old,
                   newer_execution=newer, selected_native_card=selected,
                   newer_native_card=latest, verified_project_id=packet["project_id"],
                   verified_mission_source=mission_source,
@@ -299,7 +399,9 @@ def exercise_selected_old_failure(ui, request_log):
                   explicit_workspace_send=True, zero_provider_before_send=True,
                   old_diagnostic_only=True, old_secret_redacted=True,
                   context_search=search_result, search_journal_unchanged=True,
-                  execution_id_review_cancelled=True, both_explicit_routes_same_preview=True,
+                  execution_id_review_cancelled=a.selected_old_failure,
+                  both_explicit_routes_same_preview=a.selected_old_failure,
+                  stale_archive_sources_rejected=a.archived_after_close,
                   shell_failure_executions=2,
                   preview_sha256=hashlib.sha256(preview.encode()).hexdigest())
 
@@ -315,7 +417,7 @@ try:
     wait("coordinator socket", (session.root / "eva.sock").is_socket)
     session.launch_host(0, instance="original")
     ui = AetherCreationUI(session, "aether", instance="original")
-    if a.selected_old_failure:
+    if a.selected_old_failure or a.archived_after_close:
         exercise_selected_old_failure(ui, request_log)
     else:
         repository = session.root / "review-repository"
@@ -404,7 +506,7 @@ try:
         )
 except Exception as error:
     report["error"] = repr(error)
-    if a.selected_old_failure and session.aether_driver is not None:
+    if (a.selected_old_failure or a.archived_after_close) and session.aether_driver is not None:
         try:
             report["review_diagnostic"] = session.aether_driver.execute("""
                 const state=id=>{

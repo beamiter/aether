@@ -315,6 +315,12 @@ must belong to the current terminal attachment and its verified Mission
 directory. **Send reviewed materials** checks the same record again before
 sharing it for one question.
 
+For a failure whose original terminal has closed, use the review reference
+printed by `jsh context search` when the shared journal has captured its
+output. Open a local terminal in the same Mission, paste the reference into
+Eva, and choose **Review failed execution**. The coordinator receives the
+archived excerpt after you review it and choose **Send reviewed materials**.
+
 With a project selected, open **Project plans** to author and save named tasks,
 roles and dependencies. Enter a goal and choose **Draft with Eva** to preview
 a proposed dependency graph. **Load draft** adds the reviewed tasks to the

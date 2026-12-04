@@ -148,10 +148,15 @@ export function installEvaWorkCard(document, {
       !view.project_conversation_pending && !view.lines.some(line => line.pending);
   }
 
-  const validExecutionId = id => typeof id === 'string' && /^[A-Za-z0-9_.-]{1,192}$/.test(id);
-  function canReviewFailedTarget(ignoreBusy = false) {
+  function failedExecutionTarget(value) {
+    if (/^jsh-exec-v1\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_.-]{1,192}\/[1-9][0-9]{0,19}\/[1-9][0-9]{0,19}$/.test(value)) {
+      return {kind: 'archived', reference: value};
+    }
+    return /^[A-Za-z0-9_.-]{1,192}$/.test(value) ? {kind: 'execution', id: value} : null;
+  }
+  function canReviewFailedTarget(ignoreBusy = false, requireTask = true) {
     return !!view?.available && !!view.connected && !!view.workspace_context_supported &&
-      !!view.project_scope && !!view.task_scope && Number.isSafeInteger(view.scope_revision) &&
+      !!view.project_scope && (!requireTask || !!view.task_scope) && Number.isSafeInteger(view.scope_revision) &&
       (ignoreBusy || !busy) && !projectBusy && !view.selection_pending && !view.conversation_reset_pending &&
       !view.project_conversation_pending && !view.lines.some(line => line.pending);
   }
@@ -177,8 +182,9 @@ export function installEvaWorkCard(document, {
     control('eva-review-failed-command', !view?.connected || busy || projectBusy || view.selection_pending ||
       view.conversation_reset_pending || view.project_conversation_pending || pending ||
       !(view.failed_command_available || (view.failed_output_available && view.workspace_context_supported)));
-    control('eva-failed-execution-id', !canReviewFailedTarget());
-    control('eva-review-failed-execution', !canReviewFailedTarget() || !validExecutionId(byId('eva-failed-execution-id').value));
+    const failedTarget = failedExecutionTarget(byId('eva-failed-execution-id').value);
+    control('eva-failed-execution-id', !canReviewFailedTarget(false, false));
+    control('eva-review-failed-execution', !failedTarget || !canReviewFailedTarget(false, failedTarget.kind !== 'archived'));
     const availability = `${canReviewFailedTarget()}:${view?.scope_revision}`;
     if (availability !== reviewAvailability) { reviewAvailability = availability; onReviewAvailability(); }
     control('eva-watch', !view?.watching_available || busy);
@@ -433,7 +439,7 @@ export function installEvaWorkCard(document, {
   function render(viewFromHost) {
     const previous = view;
     view = viewFromHost;
-    if (previous?.scope_revision !== view.scope_revision || !view.connected || !view.workspace_context_supported || !view.project_scope || !view.task_scope) byId('eva-failed-execution-id').value = '';
+    if (previous?.scope_revision !== view.scope_revision || !view.connected || !view.workspace_context_supported || !view.project_scope) byId('eva-failed-execution-id').value = '';
     toggle.hidden = !view.available;
     if (previous?.available !== view.available) onAvailability();
     if (previous?.scope_revision !== view.scope_revision || !view.connected) {
@@ -498,7 +504,7 @@ export function installEvaWorkCard(document, {
     show('eva-project-clear', !!view.project_title);
     show('eva-review-failed-command', view.failed_command_available ||
       (view.failed_output_available && view.workspace_context_supported));
-    show('eva-failed-execution-controls', view.workspace_context_supported && view.project_scope && view.task_scope);
+    show('eva-failed-execution-controls', view.workspace_context_supported && view.project_scope);
     const selection = view.selection;
     show('eva-selection', !!selection);
     show('eva-selection-grant', view.conversation_controls);
@@ -905,7 +911,7 @@ export function installEvaWorkCard(document, {
     const admitted = receipt => active && generation === openGeneration && view?.connected &&
       view.workspace_context_supported && view.scope_revision === revision && view.pane === pane && current() &&
       (!receipt || receipt.scope_revision === revision && receipt.pane === pane) &&
-      (target === undefined || canReviewFailedTarget(true));
+      (target === undefined || canReviewFailedTarget(true, target.kind !== 'archived'));
     if (!admitted()) return false;
     const action = {operation: 'review_failed_output', scope_revision: revision};
     if (target !== undefined) action.target = target;
@@ -925,8 +931,9 @@ export function installEvaWorkCard(document, {
   byId('eva-review-failed-execution').addEventListener('click', () => {
     updateControls();
     if (byId('eva-review-failed-execution').disabled) return;
-    const id = byId('eva-failed-execution-id').value;
-    void reviewFailedOutput({kind: 'execution', id}, () => byId('eva-failed-execution-id').value === id);
+    const value = byId('eva-failed-execution-id').value;
+    const target = failedExecutionTarget(value);
+    if (target) void reviewFailedOutput(target, () => byId('eva-failed-execution-id').value === value);
   });
   byId('eva-failed-execution-id').addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat && !event.isComposing) byId('eva-review-failed-execution').click(); }

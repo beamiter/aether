@@ -1072,6 +1072,7 @@ mod tests {
             execution_id: format!("run-{sequence}"),
             shell_session: None,
             shell_sequence: None,
+            shell_started_at_ms: None,
             command: "printf fixture".into(),
             cwd: None,
             outcome: CompletedBlockOutcome::Success,

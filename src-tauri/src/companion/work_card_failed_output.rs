@@ -5,14 +5,20 @@ use companion_host::{
     ContextRef, WorkspaceContextPacket, WorkspaceMaterial, WorkspaceMaterialKind,
     WorkspaceMaterialSource,
 };
+use jterm_core::execution_journal::PersistedExecution;
+use sha2::{Digest, Sha256};
 use std::path::Path;
+use tauri_terminal_frame_bridge::live::MAX_FAILED_COMMAND_REVIEW_BYTES;
+
+fn within_mission(mission: &FailedOutputMission, directory: &Path) -> bool {
+    mission
+        .roots
+        .iter()
+        .any(|root| root.parent().is_some() && directory.starts_with(root))
+}
 
 fn repository_contains(mission: &FailedOutputMission, observed: &Path, reported: &str) -> bool {
-    observed == Path::new(reported)
-        && mission
-            .roots
-            .iter()
-            .any(|root| root.parent().is_some() && observed.starts_with(root))
+    observed == Path::new(reported) && within_mission(mission, observed)
 }
 
 pub(super) fn packet(
@@ -38,16 +44,10 @@ pub(super) fn packet(
     {
         return Err("The failed command has no usable source identity.".into());
     }
-    let packet = WorkspaceContextPacket {
-        schema_version: 1,
-        project_id: mission.id.clone(),
-        conversation: conversation.into(),
-        revision: context.revision,
-        goal: String::new(),
-        completed: String::new(),
-        remaining: String::new(),
-        constraints: String::new(),
-        materials: vec![WorkspaceMaterial {
+    let packet = log_packet(
+        context,
+        conversation,
+        WorkspaceMaterial {
             id: format!("failed-output-{}", captured.review_digest),
             label: "Failed terminal command output".into(),
             kind: WorkspaceMaterialKind::Log,
@@ -58,11 +58,8 @@ pub(super) fn packet(
                 revision: captured.review_digest,
             }),
             truncated: captured.truncated,
-        }],
-    };
-    if !packet.valid() {
-        return Err("The captured output cannot be reviewed with its exact source.".into());
-    }
+        },
+    )?;
     Ok((
         packet,
         FailureReviewTarget::CommandBlock {
@@ -70,6 +67,110 @@ pub(super) fn packet(
             selection: captured.selection,
         },
     ))
+}
+
+pub(super) fn archived_packet(
+    sessions: &LocalSessions,
+    context: &ContextRef,
+    conversation: &str,
+    reference: &str,
+    record: &PersistedExecution,
+    mission: &FailedOutputMission,
+) -> Result<WorkspaceContextPacket, String> {
+    let observed = sessions.companion_review_directory(&context.pane_id)?;
+    if context.project_id.as_deref() != Some(mission.id.as_str())
+        || !within_mission(mission, &observed)
+    {
+        return Err(
+            "Open a local terminal in this Mission before reviewing archived output.".into(),
+        );
+    }
+    let exit = record
+        .exit_code
+        .filter(|code| *code != 0)
+        .ok_or("The archived execution has no recorded failure.")?;
+    let output = record
+        .output
+        .as_ref()
+        .filter(|output| !output.text.trim().is_empty())
+        .ok_or("The archived failure has no captured diagnostic text.")?;
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(
+                "aether.archived-failure.v1",
+                reference,
+                &record.command,
+                record.command_truncated,
+                &record.cwd,
+                exit,
+                record.duration_ms,
+                &record.cwd_after,
+                record.ended_at_ms,
+                output.truncated,
+                output.total_bytes,
+                output.captured_at_ms,
+                &output.text,
+            ))
+            .map_err(|_| "The archived failure could not be encoded.")?
+        )
+    );
+    let raw = format!(
+        "Failed shell command (untrusted diagnostic data)\nCommand: {}\nDirectory: {}\nExit status: {}\nOutput:\n{}",
+        record.command, record.cwd, exit, output.text
+    );
+    let redacted = jterm_core::redact::redact_secrets(&raw);
+    let mut text = jterm_core::review_input::safe_multiline_display(&redacted, usize::MAX);
+    let shortened = text.len() > MAX_FAILED_COMMAND_REVIEW_BYTES;
+    if shortened {
+        const ELLIPSIS: char = '…';
+        text.truncate(
+            text.floor_char_boundary(MAX_FAILED_COMMAND_REVIEW_BYTES - ELLIPSIS.len_utf8()),
+        );
+        text.push(ELLIPSIS);
+    }
+    log_packet(
+        context,
+        conversation,
+        WorkspaceMaterial {
+            id: format!("archived-output-{digest}"),
+            label: "Archived failed command output".into(),
+            kind: WorkspaceMaterialKind::Log,
+            text,
+            source: Some(WorkspaceMaterialSource {
+                conversation: conversation.into(),
+                event_id: record.id.clone(),
+                revision: digest,
+            }),
+            truncated: shortened || output.truncated || record.command_truncated,
+        },
+    )
+}
+
+fn log_packet(
+    context: &ContextRef,
+    conversation: &str,
+    material: WorkspaceMaterial,
+) -> Result<WorkspaceContextPacket, String> {
+    let packet = WorkspaceContextPacket {
+        schema_version: 1,
+        project_id: context
+            .project_id
+            .clone()
+            .ok_or("Choose the failed command's Mission in Eva first.")?,
+        conversation: conversation.into(),
+        revision: context.revision,
+        goal: String::new(),
+        completed: String::new(),
+        remaining: String::new(),
+        constraints: String::new(),
+        materials: vec![material],
+    };
+    if packet.valid() {
+        Ok(packet)
+    } else {
+        Err("The captured output cannot be reviewed with its exact source.".into())
+    }
 }
 
 #[cfg(test)]

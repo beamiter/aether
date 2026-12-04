@@ -3,7 +3,7 @@ name = "jterm-headless-session-spike"
 version = "0.0.1"
 edition = "2021"
 [dependencies]
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "aeecbb58f3a06b6686af983256e443bb0e6c200a" }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "f054282d4dcb315684af693ca00382a15cc15aec" }
 [target.'cfg(target_os = "linux")'.dependencies]
-jterm_runtime = { git = "https://github.com/beamiter/jterm_core", rev = "aeecbb58f3a06b6686af983256e443bb0e6c200a", features = ["linux-pty"] }
+jterm_runtime = { git = "https://github.com/beamiter/jterm_core", rev = "f054282d4dcb315684af693ca00382a15cc15aec", features = ["linux-pty"] }
 [workspace]

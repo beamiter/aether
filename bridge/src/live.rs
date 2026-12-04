@@ -176,6 +176,7 @@ pub struct LiveBridge {
     command_batch_dirty_prompt: Option<u64>,
     command_bookmarks: BTreeMap<String, String>,
     command_source_stream: Option<String>,
+    journal_session_id: Option<String>,
     restored_commands: command_blocks::RestoredCommands,
     completed_visibility: command_blocks::CompletedVisibility,
     raw: RawSuffix<Attachment>,
@@ -448,17 +449,26 @@ impl LiveBridge {
         } else {
             "aether"
         };
-        self.open_session(close_work::Profile::interactive(integrated), |epoch| {
-            Session::spawn_family_with_environment_in_directory(
-                rows,
-                cols,
-                epoch,
-                integrated,
-                pixels.map(ViewportPixels::native),
-                &[("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)],
-                directory,
-            )
-        })
+        let journal_bound = integrated && self.local_desktop;
+        let epoch =
+            self.open_session(close_work::Profile::interactive(integrated), |epoch, id| {
+                let mut environment =
+                    vec![("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)];
+                if journal_bound {
+                    environment.push(("JSH_SESSION_ID", id));
+                }
+                Session::spawn_family_with_environment_in_directory(
+                    rows,
+                    cols,
+                    epoch,
+                    integrated,
+                    pixels.map(ViewportPixels::native),
+                    &environment,
+                    directory,
+                )
+            })?;
+        self.journal_session_id = journal_bound.then(|| self.id.clone());
+        Ok(epoch)
     }
 
     fn open_shell(
@@ -470,9 +480,30 @@ impl LiveBridge {
         env: &[(&str, &str)],
     ) -> Result<u32, String> {
         let pixels = pixels.map(ViewportPixels::native);
-        self.open_session(close_work::Profile::interactive(integrated), move |epoch| {
-            Session::spawn_family_with_environment(rows, cols, epoch, integrated, pixels, env)
-        })
+        let journal_bound = integrated && self.local_desktop;
+        let epoch = self.open_session(
+            close_work::Profile::interactive(integrated),
+            move |epoch, id| {
+                let mut environment = env
+                    .iter()
+                    .copied()
+                    .filter(|(key, _)| !journal_bound || *key != "JSH_SESSION_ID")
+                    .collect::<Vec<_>>();
+                if journal_bound {
+                    environment.push(("JSH_SESSION_ID", id));
+                }
+                Session::spawn_family_with_environment(
+                    rows,
+                    cols,
+                    epoch,
+                    integrated,
+                    pixels,
+                    &environment,
+                )
+            },
+        )?;
+        self.journal_session_id = journal_bound.then(|| self.id.clone());
+        Ok(epoch)
     }
 
     /// Launch a dedicated local editor from a host-authorized argv and cwd.
@@ -488,7 +519,7 @@ impl LiveBridge {
         if self.epoch != 0 {
             return Err("A prepared editor requires a fresh terminal owner.".into());
         }
-        self.open_session(close_work::Profile::Explicit, |_| {
+        self.open_session(close_work::Profile::Explicit, |_, _| {
             Session::spawn_command(rows, cols, argv, Some(cwd), env)
         })
     }
@@ -525,7 +556,7 @@ impl LiveBridge {
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
         let environment: Vec<_> = environment.into_iter().collect();
-        self.open_session(close_work::Profile::Explicit, |_| {
+        self.open_session(close_work::Profile::Explicit, |_, _| {
             let mut session = Session::spawn_command(rows, cols, argv, Some(cwd), &environment)?;
             if let Some(pixels) = pixels {
                 session.set_window_pixels(rows, cols, pixels.native())?;
@@ -578,7 +609,7 @@ impl LiveBridge {
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
         environment.insert("SHELL".into(), shell.as_os_str().to_owned());
         let environment: Vec<_> = environment.into_iter().collect();
-        self.open_session(close_work::Profile::custom_interactive(shell), |_| {
+        self.open_session(close_work::Profile::custom_interactive(shell), |_, _| {
             let mut session =
                 Session::spawn_pinned_command(rows, cols, &argv, directory, &environment)?;
             if let Some(pixels) = pixels {
@@ -615,7 +646,7 @@ impl LiveBridge {
     fn open_session(
         &mut self,
         profile: close_work::Profile,
-        spawn: impl FnOnce(std::num::NonZeroU64) -> Result<Session, String>,
+        spawn: impl FnOnce(std::num::NonZeroU64, &str) -> Result<Session, String>,
     ) -> Result<u32, String> {
         if self.session.is_some() {
             return Err("close the existing session first".into());
@@ -624,7 +655,7 @@ impl LiveBridge {
         let id = semantic::session_id()?;
         let command_source_stream = self.local_desktop.then(semantic::session_id).transpose()?;
         let frame_epoch = std::num::NonZeroU64::new(u64::from(epoch)).ok_or("invalid epoch")?;
-        let mut session = spawn(frame_epoch)?;
+        let mut session = spawn(frame_epoch, &id)?;
         session.enable_ordered_input();
         if self.local_desktop {
             session.set_color_defaults(jterm_protocol::engine_projection::WIRE_COLOR_DEFAULTS);
@@ -644,6 +675,7 @@ impl LiveBridge {
         self.unpublished_background = false;
         self.epoch = epoch;
         self.id = id;
+        self.journal_session_id = None;
         self.generation = 1;
         self.input_attached = true;
         self.input_waits_for_snapshot = false;
@@ -681,6 +713,30 @@ impl LiveBridge {
     pub fn pin_shell_directory(&self, owner: &Attachment) -> Result<std::fs::File, String> {
         self.validate_attachment(owner)?;
         self.session.as_ref().unwrap().pin_working_directory()
+    }
+
+    /// Local journal producer input only. Restored presentation records never
+    /// enter this queue; shell marker data alone does not authorize execution.
+    pub fn journal_completed_commands(
+        &self,
+        epoch: u32,
+        after: u64,
+    ) -> Result<Vec<jterm_engine::command_blocks::CommandBlock>, String> {
+        self.check(epoch)?;
+        if !self.local_desktop || self.journal_session_id.as_deref() != Some(self.id.as_str()) {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .session
+            .as_ref()
+            .expect("checked PTY")
+            .terminal()
+            .completed_command_blocks()
+            .into_iter()
+            .flatten()
+            .filter(|block| block.sequence > after)
+            .cloned()
+            .collect())
     }
 
     /// Independently observe the local shell's directory, never OSC metadata.
@@ -4055,5 +4111,91 @@ mod terminal_preferences_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         bridge.close(epoch).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod journal_launch_tests {
+    use super::*;
+    #[test]
+    fn integrated_jsh_start_is_bound_to_the_actual_local_attachment() {
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_shell(
+                24,
+                80,
+                true,
+                None,
+                &[("JSH_SESSION_ID", "foreign-inherited-id")],
+            )
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            bridge.pump_attached_io(epoch).unwrap();
+            if bridge.command_activity(epoch).unwrap().prompt.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "jsh prompt unavailable");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let command = "printf AETHER_BOUND_JOURNAL_OUTPUT; false";
+        bridge.text(epoch, command).unwrap();
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let record = loop {
+            bridge.pump_attached_io(epoch).unwrap();
+            if let Some(record) = bridge
+                .journal_completed_commands(epoch, 0)
+                .unwrap()
+                .into_iter()
+                .find(|record| record.command == command)
+            {
+                break record;
+            }
+            assert!(Instant::now() < deadline, "observed completion unavailable");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(
+            record.shell_session.as_deref(),
+            Some(owner.session.as_str())
+        );
+        assert_ne!(
+            record.shell_session.as_deref(),
+            Some("foreign-inherited-id")
+        );
+        let start = record.start_metadata();
+        assert_eq!(start.id.as_deref(), Some(record.execution_id.as_str()));
+        assert!(start.started_at_ms.is_some() && start.seq.is_some());
+        assert!(record
+            .output
+            .as_ref()
+            .unwrap()
+            .contains("AETHER_BOUND_JOURNAL_OUTPUT"));
+        assert!(bridge
+            .journal_completed_commands(epoch, record.sequence)
+            .unwrap()
+            .is_empty());
+        let checkpoint = bridge.completed_pane_history(epoch).unwrap();
+        bridge.close(epoch).unwrap();
+        let mut restored = LiveBridge::local_desktop();
+        let epoch = restored
+            .open_desktop_shell(24, 80, true, None, "test")
+            .unwrap();
+        restored
+            .restore_completed_pane(
+                epoch,
+                "11111111111111111111111111111111".into(),
+                Some(checkpoint),
+            )
+            .unwrap();
+        assert!(
+            restored
+                .journal_completed_commands(epoch, 0)
+                .unwrap()
+                .is_empty(),
+            "restored paint is not journal producer input"
+        );
+        restored.close(epoch).unwrap();
     }
 }

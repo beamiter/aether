@@ -2,6 +2,7 @@
 mod chat;
 pub(crate) mod close_batch;
 mod command_history;
+mod execution_journal;
 mod history;
 mod notifications;
 mod stream;
@@ -214,6 +215,7 @@ struct OwnedLocalPty {
     passive_resize_allowed: bool,
     passive_resize: Option<(Attachment, u32, u32)>,
     history_recorded: u64,
+    journal_recorded: u64,
 }
 
 pub(crate) struct TabActivation {
@@ -481,6 +483,28 @@ impl LocalSessions {
             .filter(|pty| pty.bridge.has_acknowledged_frame())
             .ok_or("Use a failed command from the current local terminal.")?;
         pty.bridge.failed_command_output(pty.target.epoch, sequence)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn companion_review_directory(
+        &self,
+        pane: &str,
+    ) -> Result<std::path::PathBuf, String> {
+        let pty = self
+            .registry
+            .reader
+            .as_ref()
+            .filter(|id| id.as_str() == pane)
+            .and_then(|id| self.registry.sessions.get(id))
+            .filter(|pty| pty.bridge.has_acknowledged_frame())
+            .ok_or("Use the acknowledged current local terminal to review archived output.")?;
+        let activity = pty.bridge.command_activity(pty.target.epoch)?;
+        if activity.running || activity.alternate_screen || activity.prompt.is_none() {
+            return Err("Review archived output from an idle normal local terminal.".into());
+        }
+        pty.bridge
+            .observed_shell_directory(pty.target.epoch)?
+            .ok_or_else(|| "The current local terminal directory could not be verified.".into())
     }
 
     #[cfg(target_os = "linux")]
@@ -775,6 +799,7 @@ impl LocalSessions {
             passive_resize_allowed: false,
             passive_resize: None,
             history_recorded: 0,
+            journal_recorded: 0,
         };
         Ok((owned, owner))
     }
@@ -1222,6 +1247,7 @@ impl LocalSessions {
 
     fn pump(&mut self) -> (Option<Duration>, Option<Delivery>) {
         let (terminal_wait, delivery) = self.pump_terminals();
+        let retry_journal = self.record_execution_outputs();
         self.notify_completed_commands();
         let retry_metadata = self.record_command_metadata();
         #[cfg(target_os = "linux")]
@@ -1236,7 +1262,7 @@ impl LocalSessions {
         }
         let wait = terminal_wait
             .into_iter()
-            .chain((retry_history || retry_metadata).then_some(TICK))
+            .chain((retry_history || retry_metadata || retry_journal).then_some(TICK))
             .min();
         (wait, delivery)
     }
@@ -2062,6 +2088,7 @@ mod tests {
                     passive_resize_allowed: false,
                     passive_resize: None,
                     history_recorded: 0,
+                    journal_recorded: 0,
                 },
             );
         }

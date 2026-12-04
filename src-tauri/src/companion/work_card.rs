@@ -19,6 +19,7 @@ use companion_host::{
     MemoryManagementEntry, MemoryManagementKind, MemoryReview, MemoryScope, Presence,
     ProactivityAction, ProactivityView, Reply, Request, SelectionEvidence, SharedHost, TaskStatus,
 };
+use jterm_core::execution_journal::{ExecutionReviewRef, PersistedExecution};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -61,6 +62,9 @@ pub enum FailureReviewTarget {
     },
     Execution {
         id: String,
+    },
+    Archived {
+        reference: String,
     },
 }
 
@@ -277,6 +281,10 @@ enum WorkspaceReviewOrigin {
         mission_revision: u64,
         target: Option<FailureReviewTarget>,
     },
+    ArchivedFailure {
+        mission_revision: u64,
+        reference: String,
+    },
 }
 
 enum VerifiedMaterials {
@@ -284,6 +292,11 @@ enum VerifiedMaterials {
     FailedOutput {
         mission: FailedOutputMission,
         target: Option<FailureReviewTarget>,
+    },
+    ArchivedFailure {
+        mission: FailedOutputMission,
+        reference: String,
+        record: PersistedExecution,
     },
 }
 
@@ -1418,6 +1431,9 @@ impl Card {
                     Some(FailureReviewTarget::Execution { id }) => {
                         FailedCaptureRequest::Execution(id)
                     }
+                    Some(FailureReviewTarget::Archived { .. }) => {
+                        return Err("Review the archived execution again.".into());
+                    }
                 };
                 let (packet, selected) =
                     failed_output::packet(sessions, context, conversation, request, &mission)?;
@@ -1425,6 +1441,31 @@ impl Card {
                     WorkspaceReviewOrigin::FailedOutput {
                         mission_revision: mission.revision,
                         target: target.map(|_| selected),
+                    },
+                    packet,
+                ))
+            }
+            VerifiedMaterials::ArchivedFailure {
+                mission,
+                reference,
+                record,
+            } => {
+                let conversation = self
+                    .conversation
+                    .id()
+                    .ok_or("Wait for Eva to identify this conversation.")?;
+                let packet = failed_output::archived_packet(
+                    sessions,
+                    context,
+                    conversation,
+                    &reference,
+                    &record,
+                    &mission,
+                )?;
+                Ok((
+                    WorkspaceReviewOrigin::ArchivedFailure {
+                        mission_revision: mission.revision,
+                        reference,
                     },
                     packet,
                 ))
@@ -2485,6 +2526,26 @@ pub(crate) async fn project_scope<R: tauri::Runtime>(
     project_change(window, true, None, |scope, _| Ok(scope.clone())).await
 }
 
+async fn archived_failure(
+    mission: FailedOutputMission,
+    reference: String,
+) -> Result<VerifiedMaterials, String> {
+    let key = ExecutionReviewRef::parse(&reference).ok_or("Enter a valid jsh review reference.")?;
+    let roots = mission.roots.clone();
+    let record = tauri::async_runtime::spawn_blocking(move || {
+        jterm_core::execution_journal::read_project_execution(&key, &roots)
+    })
+    .await
+    .map_err(|_| "The execution journal reader stopped.")?
+    .map_err(|_| "The execution journal could not be read.")?
+    .ok_or("This Mission has no available captured failure matching that review reference.")?;
+    Ok(VerifiedMaterials::ArchivedFailure {
+        mission,
+        reference,
+        record,
+    })
+}
+
 async fn prepare_workspace_materials<R: tauri::Runtime>(
     window: &WebviewWindow<R>,
     workspace: &Workspace,
@@ -2503,6 +2564,9 @@ async fn prepare_workspace_materials<R: tauri::Runtime>(
                 .project_id
                 .ok_or("Choose the failed command's Mission in Eva first.")?;
             let mission = workspace.eva_failed_output_mission(project).await?;
+            if let Some(FailureReviewTarget::Archived { reference }) = target {
+                return archived_failure(mission, reference.clone()).await.map(Some);
+            }
             return Ok(Some(VerifiedMaterials::FailedOutput {
                 mission,
                 target: target.clone(),
@@ -2576,6 +2640,16 @@ async fn prepare_workspace_materials<R: tauri::Runtime>(
                 return Err("The saved Mission changed. Review the failed output again.".into());
             }
             Ok(Some(VerifiedMaterials::FailedOutput { mission, target }))
+        }
+        WorkspaceReviewOrigin::ArchivedFailure {
+            mission_revision,
+            reference,
+        } => {
+            let mission = workspace.eva_failed_output_mission(project).await?;
+            if mission.revision != mission_revision {
+                return Err("The saved Mission changed. Review the archived failure again.".into());
+            }
+            archived_failure(mission, reference).await.map(Some)
         }
     }
 }
