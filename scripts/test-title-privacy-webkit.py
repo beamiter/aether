@@ -107,6 +107,7 @@ def exercise(driver,owned,args):
             outcome=wait(lambda:named('Close Aether') or (named('Aether') is None and 'closed'),'native cleanup result')
             if outcome!='closed':respond(outcome,True)
             wait(lambda:named('Aether') is None,'cleanup complete')
+            evidence['webdriver_cleanup']=driver.close_after_native_window_closed(lambda:named('Aether') is None)
         evidence['result']='passed'
     except Exception:
         try:evidence.update(state=state(),checkpoint=checkpoint())

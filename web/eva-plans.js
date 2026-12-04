@@ -123,6 +123,10 @@ export function installEvaPlans(document, act) {
   const reportRead = element('button', 'Read report');
   reportRead.id = 'eva-plan-reports-read';
   reportRead.type = 'button';
+  const reviewReportProcedure = element('button', 'Review procedure from report');
+  reviewReportProcedure.id = 'eva-plan-report-procedure-review';
+  reviewReportProcedure.type = 'button';
+  reviewReportProcedure.hidden = true;
   const reportStatus = element('p');
   reportStatus.id = 'eva-plan-reports-status';
   reportStatus.role = 'status';
@@ -132,7 +136,7 @@ export function installEvaPlans(document, act) {
   reportText.ariaLabel = 'Sealed plan report';
   reportText.hidden = true;
   reportsSection.append(element('h4', 'Retained reports'), reportRefresh,
-    reportChoices.label, reportRead, reportStatus, reportText);
+    reportChoices.label, reportRead, reportStatus, reportText, reviewReportProcedure);
   let releaseSignature = null;
   const releaseSection = element('section');
   releaseSection.id = 'eva-plan-report-release';
@@ -298,6 +302,7 @@ export function installEvaPlans(document, act) {
     reportList.disabled = pending || !reports?.loaded || !reports?.rows.length;
     const selectedReport = selectedRetainedReport();
     reportRead.disabled = reportList.disabled || !selectedReport?.available;
+    reviewReportProcedure.disabled = reportList.disabled || !currentReportProcedure();
     const reportRecoveryCurrent = reportRecoveryScope !== null &&
       reportRecoveryScope === currentReportRecoveryScope();
     exportReportRecovery.disabled = cancelReportRecovery.disabled = pending || !reportRecoveryCurrent ||
@@ -561,6 +566,15 @@ export function installEvaPlans(document, act) {
     return activeView?.plans?.retained_reports?.rows.find(row => row.plan_id === reportList.value);
   }
 
+  function currentReportProcedure() {
+    const row = selectedRetainedReport();
+    const report = activeView?.plans?.retained_reports?.report;
+    return reportScope && reportScope === currentReportScope() && row?.available &&
+      requestedReportId === selectedReportId && selectedReportId === row.plan_id &&
+      report?.plan_id === row.plan_id && report.text && report.procedure_digest === row.report_digest &&
+      /^[0-9a-f]{64}$/.test(report.procedure_digest) ? report : null;
+  }
+
   function releaseApproval() {
     const reports = activeView?.plans?.retained_reports;
     const row = selectedRetainedReport();
@@ -666,6 +680,7 @@ export function installEvaPlans(document, act) {
       ? report.text : '';
     if (reportText.textContent !== text) reportText.textContent = text;
     reportText.hidden = !text;
+    reviewReportProcedure.hidden = !currentReportProcedure();
     const status = reports?.status || (reports?.loaded && !rows.length
       ? 'No retained reports in this pane.' : '');
     if (reportStatus.textContent !== status) reportStatus.textContent = status;
@@ -843,6 +858,11 @@ export function installEvaPlans(document, act) {
     requestedReportId = row.plan_id;
     renderReports();
     request({kind: 'read_report', plan_id: row.plan_id});
+  });
+  reviewReportProcedure.addEventListener('click', () => {
+    const report = currentReportProcedure();
+    if (reviewReportProcedure.disabled || blocked || activeView?.plans?.pending || !report) return;
+    request({kind: 'review_report_procedure', plan_id: report.plan_id, report_digest: report.procedure_digest});
   });
 
   root.addEventListener('toggle', () => {

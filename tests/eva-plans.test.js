@@ -262,6 +262,44 @@ test('report bytes clear on scope changes and unavailable capability without imp
   }
 });
 
+test('only an explicitly opened verified report offers a separate procedure review', () => {
+  const digest = 'a'.repeat(64);
+  const report = {plan_id: 'plan-archived', text: 'sealed work', procedure_digest: digest};
+  const initial = reportView({report});
+  const {panel, get, actions} = fixture(initial);
+  const list = get('eva-plan-reports-list');
+  const review = get('eva-plan-report-procedure-review');
+  list.value = 'plan-archived';
+  list.fire('change');
+  assert.equal(review.hidden, true);
+  review.fire('click');
+  assert.deepEqual(actions, []);
+  get('eva-plan-reports-read').fire('click');
+
+  for (const procedureDigest of ['', 'b'.repeat(64), undefined]) {
+    panel.update(reportView({report: {...report, procedure_digest: procedureDigest}}), false);
+    assert.equal(review.hidden, true);
+    review.fire('click');
+    assert.equal(actions.length, 1);
+  }
+  panel.update(initial, true);
+  assert.equal(review.disabled, true);
+  review.fire('click');
+  assert.equal(actions.length, 1);
+  panel.update(initial, false);
+  assert.equal(review.hidden, false);
+  assert.equal(review.disabled, false);
+  assert.equal(actions.length, 1);
+  review.fire('click');
+  assert.deepEqual(actions[1], {operation: 'plans', scope_revision: 4,
+    action: {kind: 'review_report_procedure', plan_id: 'plan-archived', report_digest: digest}});
+
+  panel.update({...initial, scope_revision: 5}, false);
+  assert.equal(review.hidden, true);
+  review.fire('click');
+  assert.equal(actions.length, 2);
+});
+
 test('busy and pending report controls preserve loaded data and refuse new reads', () => {
   const initial = reportView();
   const {panel, get, actions} = fixture(initial);

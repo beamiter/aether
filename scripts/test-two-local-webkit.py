@@ -234,6 +234,24 @@ class Driver:
             self.command("DELETE", "")
             self.session = None
 
+    def close_after_native_window_closed(self, window_closed):
+        """Retire protocol bookkeeping only after independently verified native close.
+
+        The owning ExitStack still terminates and reaps its private driver group.
+        Explicit close/restart calls retain the strict close() path.
+        """
+        if not window_closed():
+            raise AssertionError("Native window closure was not verified")
+        try:
+            self.close()
+        except (TimeoutError, ConnectionError, http.client.RemoteDisconnected) as error:
+            if not window_closed():
+                raise
+            self.session = None
+            return {"native_window_closed": True,
+                    "delete_session_transport_error": type(error).__name__}
+        return {"native_window_closed": True}
+
 
 def wait_for(predicate, label, timeout=10):
     stop_at = time.monotonic() + timeout
