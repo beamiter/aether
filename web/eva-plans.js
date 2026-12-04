@@ -29,6 +29,7 @@ export function installEvaPlans(document, act) {
   const save = byId('eva-plan-save');
   const form = byId('eva-plan-form');
   let activeView = null;
+  let lastPlansStatus = null;
   let blocked = false;
   let projectKey = null;
   let revision = null;
@@ -108,6 +109,34 @@ export function installEvaPlans(document, act) {
   retentionSection.append(sealReport, previewRetention, retainedDigest,
     retentionConsent.label, retireRetaining);
   reviewSection.append(retentionSection);
+  let recoveryScope = null;
+  let recoveryReviewSignature = null;
+  let recoveryOfferKey = null;
+  let recoveryOfferScope = null;
+  const recoverySection = element('section');
+  recoverySection.id = 'eva-plan-recovery';
+  recoverySection.hidden = true;
+  const createRecovery = element('button', 'Create recovery code');
+  createRecovery.id = 'eva-plan-recovery-export';
+  createRecovery.type = 'button';
+  const cancelRecovery = element('button', 'Cancel recovery code');
+  cancelRecovery.id = 'eva-plan-recovery-cancel';
+  cancelRecovery.type = 'button';
+  const recoveryOffer = field('Save this recovery code', 'input', {
+    id: 'eva-plan-recovery-offer', type: 'text', readOnly: true, maxLength: 32,
+  });
+  const recoveryInput = field('Saved recovery code', 'input', {
+    id: 'eva-plan-recovery-code', type: 'text', maxLength: 32, spellcheck: false,
+    autocomplete: 'off',
+  });
+  const recoveryCode = recoveryInput.control;
+  const claimRecovery = element('button', 'Recover plan');
+  claimRecovery.id = 'eva-plan-recovery-claim';
+  claimRecovery.type = 'button';
+  recoverySection.append(element('h4', 'Plan recovery'),
+    element('p', 'Save a recovery code before leaving this pane. Use it in another pane after the owning pane disconnects.'),
+    createRecovery, cancelRecovery, recoveryOffer.label, recoveryInput.label, claimRecovery);
+  root.append(recoverySection);
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -143,6 +172,12 @@ export function installEvaPlans(document, act) {
     const plans = activeView?.plans;
     const pending = blocked || !plans || plans.pending;
     const canRetire = Boolean(selectedReview()?.retirement_digest);
+    const recoveryCurrent = recoveryScope !== null && recoveryScope === currentRecoveryScope();
+    const recoveryReviewCurrent = recoveryReviewSignature === currentRecoveryReviewSignature();
+    createRecovery.disabled = cancelRecovery.disabled = pending || !recoveryCurrent ||
+      !recoveryReviewCurrent || !selectedReview();
+    recoveryCode.disabled = pending || !recoveryCurrent;
+    claimRecovery.disabled = recoveryCode.disabled || !/^[0-9a-f]{32}$/.test(recoveryCode.value);
     const retention = selectedRetention();
     const retentionCurrent = retentionSignature === currentRetentionSignature();
     sealReport.disabled = pending || !retentionCurrent || retention?.can_seal !== true;
@@ -355,6 +390,36 @@ export function installEvaPlans(document, act) {
     retentionConsent.label.hidden = retireRetaining.hidden = !approval;
   }
 
+  function currentRecoveryScope() {
+    return activeView?.plans?.plan_recovery
+      ? JSON.stringify([activeView.pane, activeView.scope_revision, activeView.plans.project_id]) : null;
+  }
+
+  function currentRecoveryReviewSignature() {
+    return JSON.stringify([currentRecoveryScope(), selectedReview()]);
+  }
+
+  function renderRecovery() {
+    const scope = currentRecoveryScope();
+    if (scope !== recoveryScope) {
+      recoveryScope = scope;
+      recoveryCode.value = '';
+      recoveryOffer.control.value = '';
+    }
+    recoveryReviewSignature = currentRecoveryReviewSignature();
+    recoverySection.hidden = !scope;
+    const offer = activeView?.plans?.plan_recovery?.offer;
+    const offerKey = JSON.stringify([offer?.plan_id, offer?.code]);
+    if (offerKey !== recoveryOfferKey) {
+      recoveryOfferKey = offerKey;
+      recoveryOfferScope = scope;
+    }
+    const code = scope && recoveryOfferScope === scope && offer?.plan_id === selectedReview()?.plan_id &&
+      /^[0-9a-f]{32}$/.test(offer?.code) ? offer.code : '';
+    if (recoveryOffer.control.value !== code) recoveryOffer.control.value = code;
+    recoveryOffer.label.hidden = !code;
+  }
+
   function currentReportScope() {
     return activeView?.plans?.retained_reports
       ? JSON.stringify([activeView.pane, activeView.scope_revision, activeView.plans.project_id]) : null;
@@ -435,7 +500,8 @@ export function installEvaPlans(document, act) {
   }
 
   function update(view, busy) {
-    const previousStatus = activeView?.plans?.status;
+    const previousStatus = lastPlansStatus;
+    lastPlansStatus = view?.plans?.status;
     activeView = view;
     blocked = busy;
     const plans = view?.plans;
@@ -456,6 +522,9 @@ export function installEvaPlans(document, act) {
     if (address.value !== (plans?.receiver_address ?? '')) address.value = plans?.receiver_address ?? '';
     if (plans?.status !== previousStatus && plans?.status === 'Plan claimed. Review it in this pane.') {
       transferCode.value = '';
+    }
+    if (plans?.status !== previousStatus && plans?.status === 'Plan control recovered in this pane.') {
+      recoveryCode.value = '';
     }
     const rows = plans?.rows ?? [];
     const signature = JSON.stringify(rows);
@@ -480,8 +549,30 @@ export function installEvaPlans(document, act) {
     renderBinding();
     renderReportRetention();
     renderReports();
+    renderRecovery();
     controls();
   }
+
+  createRecovery.addEventListener('click', () => {
+    const review = selectedReview();
+    if (createRecovery.disabled || blocked || activeView?.plans?.pending || !review ||
+        !recoveryScope || recoveryScope !== currentRecoveryScope() ||
+        recoveryReviewSignature !== currentRecoveryReviewSignature()) return;
+    request({kind: 'export_recovery', plan_id: review.plan_id});
+  });
+  cancelRecovery.addEventListener('click', () => {
+    const review = selectedReview();
+    if (cancelRecovery.disabled || blocked || activeView?.plans?.pending || !review ||
+        !recoveryScope || recoveryScope !== currentRecoveryScope() ||
+        recoveryReviewSignature !== currentRecoveryReviewSignature()) return;
+    request({kind: 'cancel_recovery', plan_id: review.plan_id});
+  });
+  recoveryCode.addEventListener('input', controls);
+  claimRecovery.addEventListener('click', () => {
+    if (claimRecovery.disabled || blocked || activeView?.plans?.pending || !recoveryScope ||
+        recoveryScope !== currentRecoveryScope() || !/^[0-9a-f]{32}$/.test(recoveryCode.value)) return;
+    request({kind: 'claim_recovery', code: recoveryCode.value});
+  });
 
   sealReport.addEventListener('click', () => {
     const retention = selectedRetention();
@@ -575,6 +666,7 @@ export function installEvaPlans(document, act) {
     renderReview();
     renderBinding();
     renderReportRetention();
+    renderRecovery();
     controls();
   });
   reviewButton.addEventListener('click', () => {

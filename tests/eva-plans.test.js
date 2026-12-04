@@ -398,3 +398,94 @@ test('released view clears displayed bytes and busy release controls refuse acti
   assert.equal(get('eva-plan-report-release-confirm').disabled, true);
   assert.equal(get('eva-plan-report-release-digest').textContent, '');
 });
+
+const recoveryView = (offer = null) => {
+  const state = view();
+  state.plans.plan_recovery = {offer};
+  return state;
+};
+
+test('durable plan recovery codes require explicit create cancel and claim actions', () => {
+  const initial = recoveryView();
+  const {panel, get, actions} = fixture(initial);
+  assert.equal(get('eva-plan-recovery').hidden, false);
+  assert.deepEqual(actions, []);
+  get('eva-plan-recovery-export').fire('click');
+  panel.update(recoveryView({plan_id: 'plan-a', code: 'a'.repeat(32)}), false);
+  const saved = get('eva-plan-recovery-offer');
+  assert.equal(saved.value, 'a'.repeat(32));
+  assert.equal(saved.readOnly, true);
+  get('eva-plan-recovery-cancel').fire('click');
+  assert.deepEqual(actions.map(action => action.action), [
+    {kind: 'export_recovery', plan_id: 'plan-a'}, {kind: 'cancel_recovery', plan_id: 'plan-a'},
+  ]);
+  const receiver = recoveryView();
+  receiver.plans.review = null;
+  panel.update(receiver, false);
+  assert.equal(get('eva-plan-recovery-export').disabled, true);
+  const input = get('eva-plan-recovery-code');
+  for (const code of ['', 'A'.repeat(32), 'a'.repeat(31), 'a'.repeat(33), ` ${'a'.repeat(32)}`]) {
+    input.value = code;
+    input.fire('input');
+    assert.equal(get('eva-plan-recovery-claim').disabled, true);
+    get('eva-plan-recovery-claim').fire('click');
+  }
+  input.value = 'b'.repeat(32);
+  input.fire('input');
+  get('eva-plan-recovery-claim').fire('click');
+  assert.deepEqual(actions[2], {operation: 'plans', scope_revision: 4,
+    action: {kind: 'claim_recovery', code: 'b'.repeat(32)}});
+  // Keep a rejected claim available for retry after its owning pane disconnects.
+  assert.equal(input.value, 'b'.repeat(32));
+  receiver.plans.status = 'Plan control recovered in this pane.';
+  panel.update(receiver, false);
+  assert.equal(input.value, '');
+});
+
+test('recovery drafts and offers clear on changed scope or capability and old callbacks stop', () => {
+  for (const change of [
+    state => { state.pane = 'other-pane'; },
+    state => { state.scope_revision++; },
+    state => { state.plans.project_id = 'other-project'; },
+    state => { state.plans.plan_recovery = null; },
+  ]) {
+    const state = recoveryView({plan_id: 'plan-a', code: 'a'.repeat(32)});
+    const {panel, get, actions} = fixture(state);
+    assert.equal(get('eva-plan-recovery-offer').value, 'a'.repeat(32));
+    get('eva-plan-recovery-code').value = 'b'.repeat(32);
+    get('eva-plan-recovery-code').fire('input');
+    change(state);
+    get('eva-plan-recovery-export').fire('click');
+    get('eva-plan-recovery-cancel').fire('click');
+    get('eva-plan-recovery-claim').fire('click');
+    assert.deepEqual(actions, []);
+    panel.update(state, false);
+    assert.equal(get('eva-plan-recovery-code').value, '');
+    assert.equal(get('eva-plan-recovery-offer').value, '');
+  }
+});
+
+test('recovery respects pending and review changes while live transfer controls retain their action', () => {
+  const initial = recoveryView();
+  const {panel, get, actions} = fixture(initial);
+  get('eva-plan-recovery-code').value = 'b'.repeat(32);
+  get('eva-plan-recovery-code').fire('input');
+  for (const [pending, busy] of [[true, false], [false, true]]) {
+    panel.update({...initial, plans: {...initial.plans, pending}}, busy);
+    get('eva-plan-recovery-export').fire('click');
+    get('eva-plan-recovery-cancel').fire('click');
+    get('eva-plan-recovery-claim').fire('click');
+  }
+  assert.deepEqual(actions, []);
+  panel.update(initial, false);
+  initial.plans.review.nodes[0].proof.report_revision++;
+  get('eva-plan-recovery-export').fire('click');
+  get('eva-plan-recovery-cancel').fire('click');
+  assert.deepEqual(actions, []);
+  panel.update(initial, false);
+  get('eva-plan-transfer-destination').value = 'receiver-address';
+  get('eva-plan-transfer-destination').fire('input');
+  get('eva-plan-transfer-export').fire('click');
+  assert.deepEqual(actions, [{operation: 'plans', scope_revision: 4,
+    action: {kind: 'export', plan_id: 'plan-a', receiver_address: 'receiver-address'}}]);
+});
