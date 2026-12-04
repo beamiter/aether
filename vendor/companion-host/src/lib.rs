@@ -151,6 +151,7 @@ pub struct HostGate {
     agent_task_progress_supported: bool,
     project_notices_supported: bool,
     terminal_host_notices_supported: bool,
+    plan_validation_notices_supported: bool,
     conversation_supported: bool,
     conversation_sources_supported: bool,
     conversation_compaction_supported: bool,
@@ -206,6 +207,7 @@ impl HostGate {
             agent_task_progress_supported: false,
             project_notices_supported: false,
             terminal_host_notices_supported: false,
+            plan_validation_notices_supported: false,
             conversation_supported: false,
             conversation_sources_supported: false,
             conversation_compaction_supported: false,
@@ -473,6 +475,7 @@ impl HostGate {
         self.agent_task_progress_supported = false;
         self.project_notices_supported = false;
         self.terminal_host_notices_supported = false;
+        self.plan_validation_notices_supported = false;
         self.conversation_supported = false;
         self.conversation_sources_supported = false;
         self.conversation_compaction_supported = false;
@@ -531,6 +534,8 @@ impl HostGate {
                 self.project_notices_supported = features.contains(&HostFeature::ProjectNoticesV1);
                 self.terminal_host_notices_supported =
                     features.contains(&HostFeature::TerminalHostNoticesV1);
+                self.plan_validation_notices_supported =
+                    features.contains(&HostFeature::PlanValidationNoticesV1);
                 self.provider_controls_supported =
                     features.contains(&HostFeature::ProviderControlsV1);
                 self.conversation_supported =
@@ -1095,6 +1100,7 @@ fn worker_features(level: usize, delegates: bool, native_x11: bool) -> Vec<HostF
         .chain(delegates.then_some(HostFeature::AgentTaskProgressV1))
         .chain(std::iter::once(HostFeature::ProjectNoticesV1))
         .chain(std::iter::once(HostFeature::TerminalHostNoticesV1))
+        .chain(delegates.then_some(HostFeature::PlanValidationNoticesV1))
         .take(level.max(1))
         .collect()
 }
@@ -1583,6 +1589,8 @@ impl SharedHost {
                                 || self.gate.project_notices_supported)
                             && (!matches!(&r, Reply::CognitionNotice { notice } if notice.task_ref.starts_with("host:"))
                                 || self.gate.terminal_host_notices_supported)
+                            && (!matches!(&r, Reply::CognitionNotice { notice } if is_plan_validation_notice(notice))
+                                || self.gate.plan_validation_notices_supported)
                         {
                             self.notices.observe(&r);
                         }
@@ -2906,7 +2914,8 @@ mod modern_admission_tests {
         let mut gate = HostGate::new_modern(host());
         gate.receive(accepted("old", "boot"));
         assert!(!gate.terminal_host_notices_supported);
-        let all = worker_features(usize::MAX, true, true);
+        let latest = worker_features(usize::MAX, true, true);
+        let all = worker_features(latest.len() - 1, true, true);
         assert_eq!(all.last(), Some(&HostFeature::TerminalHostNoticesV1));
         let fallback = worker_features(all.len() - 1, true, true);
         assert_eq!(fallback.last(), Some(&HostFeature::ProjectNoticesV1));
@@ -2930,7 +2939,7 @@ mod modern_admission_tests {
         gate.receive(accepted("legacy", "boot"));
         assert!(!gate.project_notices_supported);
         let latest = worker_features(usize::MAX, true, true);
-        let all = worker_features(latest.len() - 1, true, true);
+        let all = worker_features(latest.len() - 2, true, true);
         assert_eq!(all.last(), Some(&HostFeature::ProjectNoticesV1));
         let fallback = worker_features(all.len() - 1, true, true);
         assert_eq!(fallback.last(), Some(&HostFeature::AgentTaskProgressV1));
@@ -2945,6 +2954,32 @@ mod modern_admission_tests {
         assert!(!gate.project_notices_supported);
         gate.receive(accepted("reconnected-legacy", "boot"));
         assert!(!gate.project_notices_supported);
+    }
+
+    #[test]
+    fn plan_validation_capability_falls_back_without_losing_existing_features() {
+        let latest = worker_features(usize::MAX, true, false);
+        assert_eq!(latest.last(), Some(&HostFeature::PlanValidationNoticesV1));
+        let fallback = worker_features(latest.len() - 1, true, false);
+        assert!(fallback.contains(&HostFeature::TerminalHostNoticesV1));
+        assert!(fallback.contains(&HostFeature::ProjectNoticesV1));
+        assert!(fallback.contains(&HostFeature::CognitionDelegationV1));
+        let mut gate = HostGate::new_modern(host());
+        let mut reply = accepted("n1", "boot");
+        if let Reply::HostAccepted { features, .. } = &mut reply {
+            *features = latest;
+        }
+        gate.receive(reply);
+        assert!(gate.plan_validation_notices_supported);
+        gate.disconnect();
+        assert!(!gate.plan_validation_notices_supported);
+        let mut reply = accepted("n2", "boot");
+        if let Reply::HostAccepted { features, .. } = &mut reply {
+            *features = fallback;
+        }
+        gate.receive(reply);
+        assert!(!gate.plan_validation_notices_supported);
+        assert!(gate.terminal_host_notices_supported);
     }
 
     #[test]
@@ -2967,7 +3002,7 @@ mod modern_admission_tests {
     #[test]
     fn plan_repair_old_coordinator_fallback_preserves_all_previous_features() {
         let latest = worker_features(usize::MAX, true, true);
-        let all = worker_features(latest.len() - 4, true, true);
+        let all = worker_features(latest.len() - 5, true, true);
         assert_eq!(all.last(), Some(&HostFeature::PlanRepairV1));
         for reason in ["invalid_schema", "invalid_host_features"] {
             assert!(predates_features(
@@ -3060,11 +3095,11 @@ mod modern_admission_tests {
             for native_x11 in [true, false] {
                 let all = worker_features(usize::MAX, delegates, native_x11);
                 assert_eq!(all.contains(&HostFeature::CognitionDelegationV1), delegates);
-                let old = &all[..all.len() - 3 - 2 * usize::from(delegates)];
+                let old = &all[..all.len() - 3 - 3 * usize::from(delegates)];
                 assert!(old.ends_with(COMMON_EXTENSIONS));
                 assert_eq!(all.contains(&HostFeature::PlanRepairV1), delegates);
                 assert_eq!(all.contains(&HostFeature::AgentTaskProgressV1), delegates);
-                let without_progress = &all[..all.len() - 2 - usize::from(delegates)];
+                let without_progress = &all[..all.len() - 2 - 2 * usize::from(delegates)];
                 assert_eq!(
                     without_progress.last(),
                     Some(&HostFeature::ConversationCompactionV1)
