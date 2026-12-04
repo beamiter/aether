@@ -436,6 +436,7 @@ pub(super) struct Card {
     project_return_revision: Option<u64>,
     history_paused: bool,
     selection_granted: bool,
+    selection_grant_pending: Option<String>,
     history_sources: usize,
     history_turns: Vec<HistorySource>,
     history_compacted_turn_ids: Vec<String>,
@@ -686,6 +687,32 @@ impl Card {
         self.workspace_status = None;
     }
 
+    fn clear_selection_grant(&mut self) {
+        self.selection_granted = false;
+        self.selection_grant_pending = None;
+    }
+
+    fn observe_selection_grant(&mut self, expires_in_ms: Option<u64>, turn_id: Option<&str>) {
+        let active = expires_in_ms.is_some_and(|ms| ms > 0);
+        if active {
+            self.selection_granted = true;
+            // A status for an older turn or a standalone grant acknowledgement
+            // cannot settle the grant sent immediately before this Send.
+            if self.selection_grant_pending.as_deref() == turn_id {
+                self.selection_grant_pending = None;
+            }
+        } else if self.selection_grant_pending.is_none() {
+            self.selection_granted = false;
+        }
+    }
+
+    fn plan_draft_consent(&self) -> Result<(), String> {
+        if self.selection_granted || self.selection_grant_pending.is_some() {
+            return Err("Revoke the conversation's selected-text sharing before drafting a plan with Eva. Ordinary Send can still use your reviewed selection.".into());
+        }
+        Ok(())
+    }
+
     fn clear_context(&mut self, host: &mut SharedHost) {
         if let Some(handoff) = self
             .handoff
@@ -701,7 +728,7 @@ impl Card {
         self.workspace_turn = None;
         self.conversation = conversation::Conversation::default();
         self.history_paused = false;
-        self.selection_granted = false;
+        self.clear_selection_grant();
         self.clear_history_sources();
         self.transfer.clear();
         host.history.clear();
@@ -915,6 +942,7 @@ impl Card {
                     .conversation
                     .observe(conversation_id, turn_id.is_some());
                 if adoption == conversation::Status::Replaced {
+                    self.clear_selection_grant();
                     self.plan_draft = None;
                     self.lines.clear();
                     self.clear_history_sources();
@@ -925,7 +953,7 @@ impl Card {
                         self.project_conversation.acknowledge(&context, id);
                     }
                     self.history_paused = paused;
-                    self.selection_granted = selection_expires_in_ms.is_some_and(|ms| ms > 0);
+                    self.observe_selection_grant(selection_expires_in_ms, turn_id.as_deref());
                     if turn_id.is_none() {
                         self.clear_history_sources();
                     } else if turn_id
@@ -946,7 +974,7 @@ impl Card {
             if self.transfer.observe(reply, self.context.as_ref()) {
                 self.lines.clear();
                 self.selection = None;
-                self.selection_granted = false;
+                self.clear_selection_grant();
                 self.clear_history_sources();
                 host.history.clear();
                 self.clear_conversation_memory_sources(host);
@@ -1099,7 +1127,7 @@ impl Card {
             project_conversation_status: self.project_conversation.status(),
             project_conversation_target: None,
             history_paused: self.history_paused,
-            selection_granted: self.selection_granted,
+            selection_granted: self.selection_granted || self.selection_grant_pending.is_some(),
             history_sources: self.history_sources,
             history_turns: self.history_turns.clone(),
             history_compacted_turn_ids: self.history_compacted_turn_ids.clone(),
@@ -1527,6 +1555,7 @@ impl Card {
                         "Wait for Eva to finish the current request before drafting a plan.".into(),
                     );
                 }
+                self.plan_draft_consent()?;
                 let prompt = plan_draft::prompt(
                     &goal,
                     jterm_core::review_input::contains_noncontrol_visual_spoofing,
@@ -1647,6 +1676,9 @@ impl Card {
                         .map(|(_, evidence)| evidence.clone()),
                 )?;
                 if let Some((grant, _)) = reviewed_selection {
+                    if matches!(grant, Request::ConversationSelectionGrant { .. }) {
+                        self.selection_grant_pending = Some(turn_id.clone());
+                    }
                     host.send(grant);
                 }
                 self.discard_workspace_review(host);
@@ -1706,13 +1738,13 @@ impl Card {
                     self.lines.clear();
                     self.workspace_turn = None;
                     self.selection = None;
-                    self.selection_granted = false;
+                    self.clear_selection_grant();
                     host.history.clear();
                     self.clear_conversation_memory_sources(host);
                 }
                 if matches!(action, ConversationAction::RevokeSelection) {
                     self.selection = None;
-                    self.selection_granted = false;
+                    self.clear_selection_grant();
                 }
                 host.send(Request::ConversationControl { context, action });
             }
@@ -2547,6 +2579,32 @@ async fn project_change<R: tauri::Runtime, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_draft_never_inherits_active_or_unconfirmed_conversation_selection() {
+        let mut card = Card::default();
+        assert!(card.plan_draft_consent().is_ok());
+        card.selection_grant_pending = Some("grant-turn".into());
+        assert!(card.plan_draft_consent().is_err());
+        // Status queued before the 30-minute grant cannot make the following
+        // goal-only action inherit that material, even after an older grant.
+        card.observe_selection_grant(None, None);
+        assert!(card.selection_grant_pending.is_some());
+        card.observe_selection_grant(Some(30 * 60 * 1000), Some("older-turn"));
+        card.observe_selection_grant(None, None);
+        assert!(card.selection_grant_pending.is_some());
+        assert!(card.plan_draft_consent().is_err());
+        card.observe_selection_grant(Some(30 * 60 * 1000), Some("grant-turn"));
+        assert!(card.selection_grant_pending.is_none() && card.selection_granted);
+        assert!(card.plan_draft_consent().is_err());
+        // The check itself neither revokes nor consumes ordinary Send consent.
+        assert!(card.selection_granted);
+        card.clear_selection_grant();
+        assert!(card.plan_draft_consent().is_ok());
+        card.observe_selection_grant(Some(1), None);
+        card.observe_selection_grant(None, None);
+        assert!(card.plan_draft_consent().is_ok());
+    }
 
     #[test]
     fn plan_draft_review_accepts_only_its_own_completed_turn_and_scope() {
