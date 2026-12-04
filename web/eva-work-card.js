@@ -532,8 +532,24 @@ export function installEvaWorkCard(document, {
       const details = node('details');
       details.append(node('summary', 'Source and validity'));
       for (const line of entry.details) details.append(node('p', line));
-      article.append(node('strong', entry.key), node('pre', entry.value), details,
-        button('Correct', () => {
+      article.append(node('strong', entry.key), node('pre', entry.value), details);
+      if (typeof entry.report_source_revision === 'string') {
+        const openSource = button('Open report source', () => {
+          if (busy || projectBusy || !view?.connected || view.scope_revision !== scopeRevision ||
+              !view.memory_entries.some(row => row.id === entry.id &&
+                row.report_source_revision === entry.report_source_revision)) return;
+          void act({operation: 'open_memory_report_source', scope_revision: scopeRevision,
+            id: entry.id, entry_revision: entry.report_source_revision});
+        });
+        article.append(openSource);
+        if (entry.report_source?.status) {
+          const status = node('p', entry.report_source.status);
+          status.role = 'status';
+          article.append(status);
+        }
+        if (entry.report_source?.text) article.append(node('pre', entry.report_source.text));
+      }
+      article.append(button('Correct', () => {
           editId = entry.id;
           byId('eva-memory-key').value = entry.key;
           byId('eva-memory-key').readOnly = true;

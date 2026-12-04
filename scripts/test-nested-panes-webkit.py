@@ -145,6 +145,9 @@ def run(args):
                     driver.command("POST","/actions",{"actions":[{"type":"key","id":"nested-split","actions":actions}]})
                 else:
                     selector="#split-focused-"+arrangement
+                    # Reveal the toolbar before WebDriver scrolls a control
+                    # to the viewport edge underneath the sticky app header.
+                    driver.execute("document.body.scrollTop = 0;")
                     driver.element_path(selector)
                     wait(lambda: driver.execute("return !document.querySelector(arguments[0]).disabled;", [selector]),
                          f"split button not enabled for pane {index}")

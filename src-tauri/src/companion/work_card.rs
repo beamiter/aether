@@ -149,6 +149,11 @@ pub enum Action {
         scope: Scope,
         older: bool,
     },
+    OpenMemoryReportSource {
+        scope_revision: u64,
+        id: i64,
+        entry_revision: String,
+    },
     UseMemory {
         scopes: Vec<Scope>,
     },
@@ -331,6 +336,10 @@ struct MemoryView {
     value: String,
     details: Vec<String>,
     kind: Option<MemoryManagementKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report_source_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report_source: Option<plans::MemoryReportSourceView>,
 }
 
 #[derive(Serialize)]
@@ -1228,6 +1237,16 @@ impl Card {
                     value: row.entry.value.clone(),
                     details: work_card::memory_detail_lines(row),
                     kind: row.metadata.as_ref().map(|metadata| metadata.kind),
+                    report_source_revision: self
+                        .context
+                        .as_ref()
+                        .filter(|context| self.plans.can_open_memory_report_source(host, context, row))
+                        .map(|_| row.entry.revision.to_string()),
+                    report_source: self
+                        .context
+                        .as_ref()
+                        .and_then(|context| self.plans.memory_report_source_view(host, context, row))
+                        .cloned(),
                 })
                 .collect(),
             memory_status: self.memory_status.clone(),
@@ -1794,6 +1813,23 @@ impl Card {
                     query: String::new(),
                     before_id,
                 });
+            }
+            Action::OpenMemoryReportSource {
+                scope_revision,
+                id,
+                entry_revision,
+            } => {
+                let row = self
+                    .memory_entries
+                    .iter()
+                    .find(|row| {
+                        scope_revision == context.revision
+                            && row.entry.id == id
+                            && row.entry.revision.to_string() == entry_revision
+                    })
+                    .ok_or("The selected memory changed. Reload its scope.")?;
+                self.plans
+                    .open_memory_report_source(host, &context, row, Instant::now())?;
             }
             Action::UseMemory { scopes } => {
                 if self.memory_sources_pending.is_some() {

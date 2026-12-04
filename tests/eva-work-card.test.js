@@ -559,6 +559,39 @@ test('an old memory control retains the context revision it displayed', async ()
   assert.equal(actions.at(-1).scope_revision, 4);
 });
 
+test('report provenance opens explicitly from the exact saved memory revision', async () => {
+  const memory = {id: 12, key: 'Build workflow', value: 'Run checks', details: ['Source · verified']};
+  const reportMemory = {...memory, report_source_revision: '7'};
+  const report = '<b>verified archived report</b>';
+  const {card, document, actions, setView} = fixture({onAction: action =>
+    action.operation === 'open_memory_report_source'
+      ? {...initialView, memory_entries: [{...reportMemory, report_source: {status: '', text: report}}]}
+      : null});
+  const children = () => document.getElementById('eva-memory-items').children[0].children;
+  const sourceButton = () => children().find(child => child.textContent === 'Open report source');
+  setView({...initialView, memory_entries: [memory]});
+  await card.open();
+  assert.equal(sourceButton(), undefined);
+  setView({...initialView, memory_entries: [reportMemory]});
+  await card.act({operation: 'snapshot'});
+  const stale = sourceButton();
+  assert.ok(stale);
+  assert.equal(actions.some(action => action.operation === 'open_memory_report_source'), false);
+  stale.fire('click');
+  await flush();
+  assert.deepEqual(actions.at(-1), {
+    operation: 'open_memory_report_source', scope_revision: 4, id: 12, entry_revision: '7',
+  });
+  assert.ok(children().some(child => child.textContent === report));
+  setView({...initialView, scope_revision: 5, memory_entries: [{...reportMemory, report_source_revision: '8'}]});
+  await card.act({operation: 'snapshot'});
+  const before = actions.length;
+  stale.fire('click');
+  await flush();
+  assert.equal(actions.length, before);
+  assert.equal(children().some(child => child.textContent === report), false);
+});
+
 
 test('failed output review uses the scoped retained packet and still requires explicit workspace Send', async () => {
   const packet = {project_id: 'mission:a', conversation: 'task-a', revision: 1,
