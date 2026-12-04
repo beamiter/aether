@@ -66,8 +66,14 @@ export function validateEvaSnapshot(value) {
   return value;
 }
 
-export function installBrowserEva(document, {grant, request, unauthorized, discard}) {
+export const EVA_RESUME_KEY = 'aether.browser.eva-resume.v1';
+
+export function installBrowserEva(document, {grant, request, unauthorized, discard, storage}) {
   if (!token(grant)) throw Error('Eva access is unavailable.');
+  try { storage ??= document.defaultView?.sessionStorage; } catch {}
+  let recovery = null;
+  try { const saved = storage?.getItem(EVA_RESUME_KEY); if (token(saved)) recovery = saved; else storage?.removeItem(EVA_RESUME_KEY); } catch {}
+  function remember(value) { recovery = value; try { if (value) storage?.setItem(EVA_RESUME_KEY, value); else storage?.removeItem(EVA_RESUME_KEY); } catch {} }
   const get = id => document.getElementById('browser-eva-' + id);
   const panel = get('panel'), attach = get('attach'), detach = get('detach'), status = get('status');
   const form = get('form'), input = get('question'), ask = get('ask'), cancel = get('cancel');
@@ -91,7 +97,7 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
   }
   function controls() {
     attach.disabled = !enabled || opening || closing || !!active;
-    detach.disabled = !active || closing;
+    detach.disabled = (!active && !recovery) || opening || closing;
     const pending = !active || active.commandPending;
     input.disabled = !active;
     ask.disabled = pending || active.working || active.importing || !question(input.value);
@@ -106,7 +112,7 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
       'X-Aether-Eva-Grant': grant}, body: JSON.stringify(body)});
     if (response.status === 401) { reset(); unauthorized(); throw Error('Session expired.'); }
     if (response.status === 403) { reset(); discard(); throw Error('Eva access expired.'); }
-    if (!response.ok) throw Error('Eva did not confirm the request.');
+    if (!response.ok) { const error = Error('Eva did not confirm the request.'); error.status = response.status; throw error; }
     return response.json();
   }
   function operate(view, operation) {
@@ -120,7 +126,7 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
   }
   function retire(view, message) {
     if (active !== view) return;
-    active = null; generation++; clear(); controls(); say(message); release(view);
+    active = null; generation++; clear(); controls(); say(message);
   }
   function dialogue(view, event) {
     if (!view.working) return;
@@ -129,7 +135,7 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
     if (event.status === 'pending') { say('Eva is working…'); return; }
     view.working = false; view.cancelRequested = false;
     if (event.status === 'complete') {
-      if (event.reply !== null) view.replyNode.textContent = event.reply;
+      if (event.reply !== null && view.replyNode) view.replyNode.textContent = event.reply;
       say('Eva completed this turn.');
     } else {
       say(event.status === 'cancelled' ? 'Eva turn cancelled.' : 'Eva could not complete this turn.');
@@ -174,6 +180,10 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
       } else if (event.type === 'operation_error') throw Error('Eva operation is unavailable.');
     }
     controls();
+    if (view.recoveryHistory && !view.importing) {
+      view.recoveryHistory = false;
+      setTimeout(() => { if (active === view) loadHistory(null); }, 0);
+    }
   }
   function enqueue(view, operation) {
     if (active !== view) return Promise.resolve();
@@ -200,31 +210,58 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
     try { await enqueue(view, {operation: 'poll'}); } catch { /* The view is retired by its chain. */ }
     if (active === view) timer = setTimeout(() => void poll(view), 750);
   }
+  async function connectResult(resuming) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await post(resuming ? '/api/eva/resume' : '/api/eva/attach', resuming ? {resume: recovery} : {}); }
+      catch (error) {
+        if (!resuming || error.status !== 409 || attempt >= 2 || !enabled) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
+  }
+  function recoveredView(result, resuming) {
+    const keys = resuming ? ['view', 'resume', 'conversation', 'next_sequence', 'working', 'importing'] : ['view', 'resume', 'conversation'];
+    if (!exact(result, keys) || !token(result.view) || !token(result.resume) ||
+        resuming && (!Number.isInteger(result.next_sequence) || result.next_sequence < 1 || result.next_sequence > 0xffffffff || typeof result.working !== 'boolean' || typeof result.importing !== 'boolean')) throw Error('Invalid Eva recovery.');
+    validateEvaConversation(result.conversation);
+    return {id: result.view, sequence: resuming ? result.next_sequence - 1 : 0, chain: Promise.resolve(), pending: 0,
+      commandPending: false, working: resuming && result.working, turnId: null, cancelRequested: false,
+      importing: resuming && result.importing, recoveryHistory: resuming, replyNode: null, historyPending: false, historyEntries: 0, historyIds: new Set(), nextBefore: null};
+  }
   async function open() {
     if (!enabled || opening || closing || active || document.hidden) return;
-    opening = true; const attempt = ++generation; controls(); say('Connecting Eva to the host-selected Mission…');
-    let view;
+    opening = true; const attempt = ++generation, resuming = recovery !== null; controls();
+    say(resuming ? 'Recovering the existing Eva conversation…' : 'Connecting Eva to the host-selected Mission…');
     try {
-      const result = await post('/api/eva/attach', {});
-      if (!token(result?.view)) throw Error('Invalid Eva view.');
-      view = {id: result.view, sequence: 0, chain: Promise.resolve(), pending: 0,
-        commandPending: false, working: false, turnId: null, cancelRequested: false,
-        importing: false, historyPending: false, historyEntries: 0, historyIds: new Set(), nextBefore: null};
-      const conversation = validateEvaConversation(result.conversation);
-      if (!enabled || attempt !== generation) { release(view); return; }
-      active = view;
-      get('mission').textContent = conversation.mission_id; get('revision').textContent = conversation.revision;
-      say('Eva is connected. Ask or import a desktop conversation.');
+      const result = await connectResult(resuming);
+      const view = recoveredView(result, resuming);
+      if (!enabled || attempt !== generation) return;
+      remember(result.resume); active = view;
+      if (view.working) {
+        const article = node('article'); view.replyNode = node('pre');
+        article.append(node('h4', 'Eva — recovered turn'), view.replyNode); exchanges.append(article);
+      }
+      get('mission').textContent = result.conversation.mission_id; get('revision').textContent = result.conversation.revision;
+      say(view.working ? 'Eva is still working on the previous request.' : view.importing ? 'Eva is finishing the previous import.' : 'Eva is connected. Ask or import a desktop conversation.');
+      if (resuming && !view.importing) {
+        // Only inspect history after the server restored this exact scoped lease.
+        view.recoveryHistory = false; loadHistory(null);
+      }
       timer = setTimeout(() => void poll(view), 750);
     } catch {
-      if (view) release(view);
-      if (enabled && attempt === generation) { clear(); say('Could not connect Eva. Try connecting again.'); }
+      if (enabled && attempt === generation) { clear(); say(resuming ? 'The existing conversation is unavailable or busy. Connect again to retry recovery.' : 'Could not connect Eva. Try connecting again.'); }
     } finally { opening = false; controls(); }
   }
   async function close() {
-    const view = active;
-    if (!view || closing) return;
-    active = null; generation++; closing = true; clear(); controls();
+    if (closing || opening || (!active && !recovery)) return;
+    let view = active;
+    if (!view && recovery) {
+      opening = true; controls();
+      try { view = recoveredView(await connectResult(true), true); }
+      catch { remember(null); clear(); say('Eva recovery discarded. Host access will expire.'); return; }
+      finally { opening = false; controls(); }
+    }
+    remember(null); active = null; generation++; closing = true; clear(); controls();
     try {
       await view.chain; const result = await operate(view, {operation: 'detach'});
       if (result?.kind !== 'receipt') throw Error('Invalid Eva disconnect receipt.');
@@ -235,7 +272,7 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
   }
   function reset() {
     if (!enabled) return;
-    enabled = false; generation++; const view = active; active = null; clear(); panel.hidden = true;
+    remember(null); enabled = false; generation++; const view = active; active = null; clear(); panel.hidden = true;
     for (const remove of listeners.splice(0)) remove();
     controls(); if (view) release(view);
   }
@@ -277,7 +314,11 @@ export function installBrowserEva(document, {grant, request, unauthorized, disca
     // Tab switching preserves the entitled conversation; polling resumes on return.
     if (!document.hidden && active) timer = setTimeout(() => void poll(active), 750);
   });
-  listen(document.defaultView, 'pagehide', reset);
+  function suspend() {
+    generation++; active = null; clear(); controls();
+    say('Connect to recover the existing Eva conversation.');
+  }
+  listen(document.defaultView, 'pagehide', suspend);
   clear(); panel.hidden = false; controls(); say('Connect Eva to the Mission selected by the host.');
-  return {reset, isEnabled: () => enabled, isAttached: () => active !== null || opening || closing};
+  return {reset, suspend, isEnabled: () => enabled, isAttached: () => active !== null || opening || closing};
 }

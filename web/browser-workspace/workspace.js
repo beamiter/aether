@@ -1,6 +1,7 @@
 export const NATIVE_GRANT_KEY = 'aether.browser.native-grant.v1';
 export const TERMINAL_GRANT_KEY = 'aether.browser.terminal-grant.v1';
 export const EVA_GRANT_KEY = 'aether.browser.eva-grant.v1';
+const EVA_RESUME_KEY = 'aether.browser.eva-resume.v1';
 const isGrant = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 
 const SCHEMA = 'jterm-workspace-browser/v1';
@@ -32,11 +33,18 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
   try { const saved = storage?.getItem(NATIVE_GRANT_KEY); if (isGrant(saved)) nativeGrant = saved; else storage?.removeItem(NATIVE_GRANT_KEY); } catch {}
   const loadNative = options.loadNative ?? (() => import('./browser-native.js'));
   let evaGrant = null, eva = null, evaVersion = 0;
-  try { const saved = storage?.getItem(EVA_GRANT_KEY); if (isGrant(saved)) evaGrant = saved; else storage?.removeItem(EVA_GRANT_KEY); } catch {}
+  try {
+    const saved = storage?.getItem(EVA_GRANT_KEY);
+    if (isGrant(saved)) evaGrant = saved;
+    else {
+      storage?.removeItem(EVA_GRANT_KEY);
+      storage?.removeItem(EVA_RESUME_KEY);
+    }
+  } catch {}
   const loadEva = options.loadEva ?? (() => import('./browser-eva.js'));
   function forgetEva() {
     evaGrant = null; evaVersion++;
-    try { storage?.removeItem(EVA_GRANT_KEY); } catch {}
+    try { storage?.removeItem(EVA_GRANT_KEY); storage?.removeItem(EVA_RESUME_KEY); } catch {}
     eva?.reset(); eva = null;
   }
   function rememberEva(value) {
@@ -52,7 +60,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     try {
       const module = await loadEva();
       if (token !== evaVersion || access !== evaGrant || !authenticated) return;
-      eva = module.installBrowserEva(document, {grant: access, request,
+      eva = module.installBrowserEva(document, {grant: access, request, storage,
         unauthorized() { if (token === evaVersion) { showPairing(); message('Session expired. Pair this browser again.'); } },
         discard() { if (token === evaVersion) forgetEva(); },
       });
@@ -211,7 +219,7 @@ export function installWorkspace(document, fetcher = globalThis.fetch.bind(globa
     render(validateWorkspace(await response.json()), response.headers?.get('X-Aether-Workspace-Scope'));
   }
   function failed(error) {
-    eva?.reset(); eva = null; evaVersion++;
+    eva?.suspend?.();
     project?.reset(); project = null; terminal?.reset(); terminal = null; terminalVersion++;
     native?.reset(); native = null; nativeVersion++;
     clearCatalog();

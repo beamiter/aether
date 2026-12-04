@@ -173,3 +173,88 @@ test('Eva snapshots its configured Mission before caller-side mutation', async t
   assert.equal((await request(app, '/api/eva/attach', paired)).status, 200);
   assert.deepEqual(source.calls.opens, [{missionId}]);
 });
+
+
+test('accepted import and ask survive response loss; recovery rotates only view and never replays', async () => {
+  const source = backend(); let finish;
+  source.relay.operate = operation => {
+    source.calls.operations.push(operation);
+    if (operation.operation === 'import') return new Promise(resolve => { finish = resolve; });
+    return Promise.resolve({kind: 'snapshot', events: []});
+  };
+  const service = browserEva(source.open);
+  try {
+    const attached = await service.attach({}, signal());
+    const aborted = new AbortController();
+    const pending = service.operate({view: attached.view, sequence: 1, operation: 'import', code: 'a'.repeat(32)}, aborted.signal);
+    aborted.abort();
+    await assert.rejects(service.resume({resume: attached.resume}, signal()), error => error.status === 409);
+    assert.equal(source.calls.closes, 0);
+    finish({kind: 'snapshot', events: [{type: 'conversation_transfer', status: 'imported'}]});
+    await pending;
+    const recovered = await service.resume({resume: attached.resume}, signal());
+    assert.equal(recovered.next_sequence, 2); assert.equal(recovered.importing, false);
+    assert.equal(recovered.resume, attached.resume); assert.notEqual(recovered.view, attached.view);
+    await assert.rejects(service.operate({view: attached.view, sequence: 2, operation: 'poll'}, signal()));
+    await service.operate({view: recovered.view, sequence: 2, operation: 'ask', text: 'once'}, signal());
+    const lost = await service.resume({resume: attached.resume}, signal());
+    const retry = await service.resume({resume: attached.resume}, signal());
+    assert.notEqual(retry.view, lost.view); assert.equal(retry.working, true); assert.equal(retry.next_sequence, 3);
+    assert.equal(source.calls.operations.filter(op => op.operation === 'ask').length, 1);
+    assert.equal(source.calls.operations.filter(op => op.operation === 'import').length, 1);
+    assert.equal(source.calls.opens.length, 1);
+    await assert.rejects(service.resume({resume: 'z'.repeat(43)}, signal()));
+    source.relay.operate = async () => {throw Error('Mission changed');};
+    await assert.rejects(service.resume({resume: attached.resume}, signal()));
+    assert.equal(source.calls.closes, 1);
+  } finally { service.revoke(); }
+});
+
+test('resume HTTP requires the same authenticated cookie and independent Eva grant', async t => {
+  const {app, source} = await appFixture(t);
+  const paired = await pair(app);
+  const attached = JSON.parse((await request(app, '/api/eva/attach', paired)).body);
+  const json = {resume: attached.resume};
+  assert.equal((await request(app, '/api/eva/resume', {json, headers: paired.headers})).status, 401);
+  assert.equal((await request(app, '/api/eva/resume', {json, cookie: paired.cookie, headers: {'X-Aether-Eva-Grant': 'z'.repeat(43)}})).status, 403);
+  assert.equal((await request(app, '/api/eva/resume', {...paired, json: {...json, context: {}}})).status, 400);
+  assert.equal((await request(app, '/api/eva/resume', {...paired, json})).status, 200);
+  assert.equal(source.calls.opens.length, 1);
+});
+
+test('Eva recovery expiry is bounded and explicit detach closes immediately', async () => {
+  const source = backend(); const service = browserEva(source.open, {idleMs: 15});
+  const attached = await service.attach({}, signal());
+  await new Promise(resolve => setTimeout(resolve, 30));
+  await assert.rejects(service.resume({resume: attached.resume}, signal()));
+  assert.equal(source.calls.closes, 1);
+});
+
+
+test('bounded in-flight helper work survives idle ticks, but revoke fences late completion', async () => {
+  const source = backend(); let finish;
+  source.relay.operate = () => new Promise(resolve => {finish = resolve;});
+  const service = browserEva(source.open, {idleMs: 10});
+  const attached = await service.attach({}, signal());
+  const pending = service.operate({view: attached.view, sequence: 1, operation: 'ask', text: 'once'}, signal());
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(source.calls.closes, 0);
+  service.revoke(); finish({kind: 'snapshot', events: []});
+  await assert.rejects(pending); assert.equal(service.isActive(), false);
+  await assert.rejects(service.resume({resume: attached.resume}, signal()));
+  assert.equal(source.calls.closes, 1);
+});
+
+test('recovery consumes terminal events to expose authoritative idle flags', async () => {
+  const source = backend(); let terminal = false;
+  source.relay.operate = async operation => ({kind: 'snapshot', events: operation.operation === 'poll' && terminal
+    ? [{type: 'dialogue', turn_id: 'turn', status: 'complete', reply: 'done'}] : []});
+  const service = browserEva(source.open);
+  try {
+    const attached = await service.attach({}, signal());
+    await service.operate({view: attached.view, sequence: 1, operation: 'ask', text: 'once'}, signal());
+    assert.equal((await service.resume({resume: attached.resume}, signal())).working, true);
+    terminal = true;
+    assert.equal((await service.resume({resume: attached.resume}, signal())).working, false);
+  } finally { service.revoke(); }
+});

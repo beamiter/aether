@@ -217,10 +217,10 @@ export async function startBrowserWorkspace({readWorkspace, openTerminal, openNa
       if (method !== 'POST') return error(response, 405, 'Unsupported request method.', true);
       return controlRequest(request, response, terminalAccess, 'review');
     }
-    const access = accessModes.find(mode => [`${mode.prefix}/attach`, `${mode.prefix}/operation`].includes(route));
+    const access = accessModes.find(mode => [`${mode.prefix}/attach`, `${mode.prefix}/operation`, ...(mode === evaAccess ? [`${mode.prefix}/resume`] : [])].includes(route));
     if (access) {
       if (method !== 'POST') return error(response, 405, 'Unsupported request method.', true);
-      return controlRequest(request, response, access, route.endsWith('/attach') ? 'attach' : 'operate');
+      return controlRequest(request, response, access, route.endsWith('/attach') ? 'attach' : route.endsWith('/resume') ? 'resume' : 'operate');
     }
 
     if (method === 'POST' && route === '/api/pair') {

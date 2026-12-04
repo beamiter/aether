@@ -620,6 +620,12 @@ can be used once. After import, the browser can show the transferred dialogue
 and ask the next question through the workstation's existing Eva provider.
 Changing the saved Mission invalidates the current browser attachment.
 
+After a reload or short connection loss, use **Connect Eva** in the same tab
+within two minutes of the last request. Recovery resumes the existing
+conversation on the running gateway and keeps prior imports and questions
+from being sent again. **Disconnect Eva** and signing out release the
+attachment. Restarting the gateway ends its recoverable conversations.
+
 To continue a specific running CLI terminal in the browser, list the current
 runtime epochs on the workstation.
 

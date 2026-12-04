@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installBrowserEva, validateEvaConversation, validateEvaSnapshot} from '../web/browser-workspace/browser-eva.js';
+import {EVA_RESUME_KEY, installBrowserEva, validateEvaConversation, validateEvaSnapshot} from '../web/browser-workspace/browser-eva.js';
 
-const grant = 'e'.repeat(43), view = 'v'.repeat(43);
+const grant = 'e'.repeat(43), view = 'v'.repeat(43), resume = 'r'.repeat(43);
 const scope = {mission_id: 'mission:11111111-1111-4111-8111-111111111111', revision: '7'};
 const reply = events => ({kind: 'snapshot', events});
 const response = (status, value) => ({status, ok: status >= 200 && status < 300, json: async () => value});
@@ -17,20 +17,21 @@ class Element {
   removeEventListener(type, handler) { this.events.set(type, (this.events.get(type) ?? []).filter(value => value !== handler)); }
   async emit(type) { for (const handler of [...(this.events.get(type) ?? [])]) await handler({preventDefault() {}}); }
 }
-function fixture(override) {
+function fixture(override, saved = new Map()) {
   const nodes = new Map(), calls = [];
+  const storage = {getItem:key => saved.get(key) ?? null, setItem:(key,value) => saved.set(key,value), removeItem:key => saved.delete(key)};
   const document = new Element(); document.defaultView = new Element(); document.hidden = false;
   document.getElementById = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
   document.createElement = () => new Element();
   let expired = 0, discarded = 0;
-  const controller = installBrowserEva(document, {grant, unauthorized() {expired++;}, discard() {discarded++;},
+  const controller = installBrowserEva(document, {grant, storage, unauthorized() {expired++;}, discard() {discarded++;},
     async request(url, options) {
       const body = JSON.parse(options.body); calls.push({url, options, body});
       const overridden = await override?.(url, body);
-      return overridden ?? response(200, url.endsWith('/attach') ? {view, conversation: scope}
+      return overridden ?? response(200, url.endsWith('/attach') ? {view, resume, conversation: scope}
         : body.operation === 'detach' ? {kind: 'receipt'} : reply([]));
     }});
-  return {document, calls, controller, get: id => document.getElementById('browser-eva-' + id),
+  return {document, calls, controller, saved, get: id => document.getElementById('browser-eva-' + id),
     get expired() {return expired;}, get discarded() {return discarded;}};
 }
 
@@ -132,14 +133,15 @@ test('switching tabs preserves the same conversation and never replays an in-fli
   f.controller.reset();
 });
 
-test('uncertain ask outcome releases the view and never retries the model call', async () => {
+test('uncertain ask outcome preserves recovery without detaching or retrying the model call', async () => {
   const f = fixture((_url, body) => {if (body.operation === 'ask') throw Error('lost acknowledgement');});
   await f.get('attach').emit('click');
   f.get('question').value = 'Only one attempt'; await f.get('question').emit('input');
   await f.get('form').emit('submit'); await turn(); await turn();
   assert.equal(f.controller.isAttached(), false);
   assert.equal(f.calls.filter(call => call.body.operation === 'ask').length, 1);
-  assert.equal(f.calls.filter(call => call.body.operation === 'detach').length, 1);
+  assert.equal(f.calls.filter(call => call.body.operation === 'detach').length, 0);
+  assert.equal(f.saved.get(EVA_RESUME_KEY), resume);
   assert.equal(f.get('question').value, ''); f.controller.reset();
 });
 
@@ -151,4 +153,88 @@ test('session expiry and purpose revocation clear Eva data using their separate 
     assert.equal(f.expired, Number(status === 401)); assert.equal(f.discarded, Number(status === 403));
     f.controller.reset();
   }
+});
+
+test('page reload keeps only a recovery key and resumes the same pending turn without replay', async () => {
+  const first = fixture();
+  await first.get('attach').emit('click');
+  await first.document.defaultView.emit('pagehide');
+  assert.equal(first.controller.isAttached(), false);
+  assert.equal(first.calls.filter(c => c.body.operation === 'detach').length, 0);
+  assert.deepEqual([...first.saved], [[EVA_RESUME_KEY, resume]]);
+  const restored = fixture(url => url.endsWith('/resume') ? response(200, {
+    view: 'x'.repeat(43), resume, conversation: scope, next_sequence: 9, working: true, importing: false,
+  }) : null, first.saved);
+  assert.equal(restored.calls.length, 0);
+  await restored.get('attach').emit('click'); await turn(); await turn();
+  assert.deepEqual(restored.calls[0].body, {resume});
+  assert.deepEqual(restored.calls[1].body, {view: 'x'.repeat(43), sequence: 9, operation: 'history', before: null});
+  assert.equal(restored.get('ask').disabled, true);
+  assert.equal(restored.get('import').disabled, true);
+  assert.equal(restored.get('cancel').disabled, false);
+  assert.equal(restored.calls.some(c => ['ask', 'import'].includes(c.body.operation)), false);
+  restored.controller.reset(); first.controller.reset();
+});
+
+test('recovered import polls until confirmed before loading transcript and never reuses its code', async () => {
+  const f = fixture(url => url.endsWith('/resume') ? response(200, {
+    view, resume, conversation: scope, next_sequence: 4, working: false, importing: true,
+  }) : null, new Map([[EVA_RESUME_KEY, resume]]));
+  await f.get('attach').emit('click'); await turn();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.get('history').disabled, true); assert.equal(f.get('import').disabled, true);
+  assert.equal(f.get('ask').disabled, true);
+  assert.equal(f.get('import-code').value, '');
+  assert.equal(f.calls.some(c => c.body.operation === 'import'), false);
+  f.controller.reset();
+});
+
+test('busy or expired recovery retries only resume and leaves the conversation blank', async () => {
+  const f = fixture(url => url.endsWith('/resume') ? response(409) : null, new Map([[EVA_RESUME_KEY, resume]]));
+  await f.get('attach').emit('click');
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls.every(c => c.url === '/api/eva/resume'), true);
+  assert.equal(f.saved.get(EVA_RESUME_KEY), resume);
+  assert.equal(f.get('mission').textContent, ''); assert.equal(f.get('exchanges').children.length, 0);
+  assert.equal(f.get('question').disabled, true);
+  f.controller.reset();
+});
+
+test('invalid recovered scope is never rendered and session expiry clears its opaque key', async () => {
+  for (const invalid of [response(200, {view, resume, conversation: {...scope, revision: '0'}, next_sequence: 1, working: false, importing: false}), response(401)]) {
+    const f = fixture(url => url.endsWith('/resume') ? invalid : null, new Map([[EVA_RESUME_KEY, resume]]));
+    await f.get('attach').emit('click');
+    assert.equal(f.controller.isAttached(), false); assert.equal(f.get('mission').textContent, '');
+    assert.equal(f.calls.some(c => c.body.operation === 'history'), false);
+    if (invalid.status === 401) assert.equal(f.saved.has(EVA_RESUME_KEY), false);
+    f.controller.reset();
+  }
+});
+
+test('explicit disconnect after a transport loss resumes then detaches with the server sequence', async () => {
+  const f = fixture(url => url.endsWith('/resume') ? response(200, {
+    view, resume, conversation: scope, next_sequence: 17, working: false, importing: false,
+  }) : null, new Map([[EVA_RESUME_KEY, resume]]));
+  await f.get('detach').emit('click');
+  assert.equal(f.saved.has(EVA_RESUME_KEY), false);
+  assert.deepEqual(f.calls.map(c => c.body), [{resume}, {view, sequence: 17, operation: 'detach'}]);
+  f.controller.reset();
+});
+
+test('lost import acknowledgement survives reload without storing or replaying its one-use code', async () => {
+  const first = fixture((_url, body) => { if (body.operation === 'import') throw Error('lost import response'); });
+  await first.get('attach').emit('click');
+  first.get('import-code').value = 'b'.repeat(32); await first.get('import-code').emit('input');
+  await first.get('import').emit('click'); await turn(); await turn();
+  assert.equal(first.controller.isAttached(), false);
+  assert.deepEqual([...first.saved], [[EVA_RESUME_KEY, resume]]);
+  assert.equal(first.calls.filter(c => c.body.operation === 'import').length, 1);
+  assert.equal(first.calls.some(c => c.body.operation === 'detach'), false);
+  const next = fixture(url => url.endsWith('/resume') ? response(200, {
+    view, resume, conversation: scope, next_sequence: 2, working: false, importing: true,
+  }) : null, first.saved);
+  await next.get('attach').emit('click');
+  assert.equal(next.calls.length, 1); assert.equal(next.calls[0].url, '/api/eva/resume');
+  assert.equal(next.get('import-code').value, ''); assert.equal(next.get('ask').disabled, true);
+  next.controller.reset(); first.controller.reset();
 });

@@ -530,6 +530,29 @@ test('restored Eva access remains independent and late module load cannot surviv
   assert.deepEqual(f.calls.map(call => call.url), ['/api/workspace', '/api/workspace']);
 });
 
+test('a Mission reload preserves the Eva recovery key until the session expires', async () => {
+  const resumeKey = 'aether.browser.eva-resume.v1';
+  const resume = 'r'.repeat(43);
+  const storage = terminalStorage();
+  storage.setItem(EVA_GRANT_KEY, grant);
+  storage.setItem(resumeKey, resume);
+  const scoped = response(200, snapshot([]));
+  scoped.headers = {get: key => key === 'X-Aether-Workspace-Scope' ? 'mission' : null};
+  let observed;
+  const browser = fixture([scoped, response(401)], {
+    storage,
+    loadEva: async () => ({installBrowserEva(_document, config) {
+      observed = config.storage.getItem(resumeKey);
+      return {reset() {}};
+    }}),
+  });
+  await browser.controller.ready;
+  await turn();
+  assert.equal(observed, resume);
+  await browser.controller.refresh();
+  assert.equal(storage.getItem(resumeKey), undefined);
+});
+
 test('forgetting restored Eva access preserves independently granted terminal and Agent access', async () => {
   const storage = terminalStorage(grant); storage.setItem(EVA_GRANT_KEY, grant); storage.setItem(NATIVE_GRANT_KEY, grant);
   let config; let loads = 0;

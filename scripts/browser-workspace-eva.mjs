@@ -1,4 +1,5 @@
-import {browserLease, exactKeys, openBrowserPipe, RelayRequestError} from './browser-workspace-relay.mjs';
+import {randomBytes} from 'node:crypto';
+import {relayToken, uint, exactKeys, openBrowserPipe, RelayRequestError} from './browser-workspace-relay.mjs';
 
 const SCHEMA = 'jterm-workspace-eva/v1';
 const MAX_REPLY_BYTES = 512 * 1024;
@@ -13,15 +14,76 @@ function unavailable() {
 // This is a purpose-specific HTTP lease, not a coordinator protocol proxy.
 // The injected opener must admit a taskless host for the configured saved
 // Mission and validate authoritative Mission state before provider operations.
-export function browserEva(open) {
-  return browserLease(open, {
-    field: 'conversation',
-    invalidAttach: 'Invalid Eva attachment.',
-    invalidOperation: 'Invalid Eva operation.',
-    acceptsAttach: value => exactKeys(value, []),
-    acceptsOperation,
-    unavailable,
-  });
+export function browserEva(open, {idleMs = 120_000} = {}) {
+  let active = null;
+  const opaque = () => randomBytes(32).toString('base64url');
+  function revoke(view = active) {
+    if (!view || view !== active) return;
+    active = null; clearTimeout(view.timer); view.relay?.close();
+  }
+  function keepAlive(view) {
+    clearTimeout(view.timer);
+    view.timer = setTimeout(() => { if (view.busy) keepAlive(view); else revoke(view); }, idleMs); view.timer.unref();
+  }
+  function update(view, result) {
+    for (const item of result?.events ?? []) {
+      if (item.type === 'dialogue' && ['complete', 'cancelled', 'unavailable'].includes(item.status)) view.working = false;
+      if (item.type === 'conversation_transfer') view.importing = false;
+      if (item.type === 'operation_error') throw unavailable();
+    }
+  }
+  async function run(view, operation) {
+    view.busy = true; keepAlive(view);
+    try {
+      const result = await view.relay.operate(operation);
+      if (active !== view) throw unavailable();
+      if (operation.operation === 'ask') view.working = true;
+      if (operation.operation === 'import') view.importing = true;
+      update(view, result); keepAlive(view); return result;
+    } catch { revoke(view); throw unavailable(); }
+    finally { view.busy = false; }
+  }
+  return {
+    revoke, isActive: () => active !== null,
+    async attach(input, signal) {
+      if (!exactKeys(input, [])) throw new RelayRequestError(400, 'Invalid Eva attachment.');
+      if (active || signal.aborted) throw unavailable();
+      const view = {id: opaque(), resume: opaque(), nextSequence: 1, busy: true, working: false, importing: false};
+      active = view;
+      const abort = () => revoke(view);
+      signal.addEventListener('abort', abort, {once: true});
+      try {
+        view.relay = open(input); view.conversation = await view.relay.ready;
+        if (active !== view || signal.aborted) throw unavailable();
+        view.busy = false; keepAlive(view);
+        return {view: view.id, resume: view.resume, conversation: view.conversation};
+      } catch { revoke(view); throw unavailable(); }
+      finally { signal.removeEventListener('abort', abort); }
+    },
+    async resume(input, signal) {
+      if (!exactKeys(input, ['resume']) || !relayToken(input.resume)) throw new RelayRequestError(400, 'Invalid Eva recovery.');
+      const view = active;
+      if (!view || input.resume !== view.resume || view.busy || signal.aborted) throw unavailable();
+      if (!uint(view.nextSequence)) { revoke(view); throw unavailable(); }
+      await run(view, {operation: 'poll'});
+      if (active !== view) throw unavailable();
+      view.id = opaque();
+      return {view: view.id, resume: view.resume, conversation: view.conversation,
+        next_sequence: view.nextSequence, working: view.working, importing: view.importing};
+    },
+    async operate(input, signal) {
+      if (!input || !relayToken(input.view) || !uint(input.sequence)) throw new RelayRequestError(400, 'Invalid Eva operation.');
+      const {view: id, sequence, ...operation} = input;
+      if (!acceptsOperation(operation)) throw new RelayRequestError(400, 'Invalid Eva operation.');
+      const view = active;
+      if (!view || id !== view.id || sequence !== view.nextSequence || view.busy || signal.aborted) throw unavailable();
+      // Receipt acceptance consumes sequence exactly once, regardless of HTTP delivery.
+      view.nextSequence++;
+      const result = await run(view, operation);
+      if (operation.operation === 'detach') revoke(view);
+      return result;
+    },
+  };
 }
 
 function acceptsOperation(value) {
