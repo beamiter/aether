@@ -66,11 +66,11 @@ export function installEvaPlans(document, act) {
       ? tasks.map(task => ({...task, dependencies: [...task.dependencies]})) : null;
   }
   function draftScope() {
-    return activeView?.plans && activeView.plan_draft && Number.isSafeInteger(activeView.scope_revision)
+    return activeView?.plans && Number.isSafeInteger(activeView.scope_revision)
       ? JSON.stringify([activeView.pane, activeView.scope_revision, activeView.plans.project_id]) : null;
   }
   function renderEvaDraft() {
-    const scope = draftScope(), value = activeView?.plan_draft;
+    const scope = draftScope(), value = activeView?.plan_draft ?? {pending: false, status: '', tasks: []};
     if (scope !== evaScope) {
       evaScope = scope; evaSignature = null; evaRequested = false; evaGoal.value = ''; evaSubmitted = null;
       evaTasks = null; evaPreview.replaceChildren(); evaStatus.textContent = '';
@@ -335,7 +335,7 @@ export function installEvaPlans(document, act) {
     confirm.disabled = pending || !canRetire || !!binding;
     retire.hidden = byId('eva-plan-retire-consent-row').hidden = !canRetire;
     retire.disabled = confirm.disabled || !confirm.checked;
-    const drafting = evaScope === null || pending || evaRequested || activeView?.plan_draft?.pending !== false;
+    const drafting = evaScope === null || pending || evaRequested || (activeView?.plan_draft && activeView.plan_draft.pending !== false);
     evaGoal.disabled = drafting; evaRequest.disabled = drafting || !goalValid(); evaLoad.disabled = drafting || !evaTasks;
     add.disabled = pending || draftTasks.length >= TASK_LIMIT;
     save.disabled = pending || !plans?.loaded || !draftTasks.length;

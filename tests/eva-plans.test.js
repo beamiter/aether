@@ -701,6 +701,17 @@ const formTask = (f, index = 0) => {
     description: fields.children[3].children[0], dependencies: fields.children[4].children[0]};
 };
 
+test('the first Mission draft can be requested before a generated draft exists', () => {
+  const f = fixture(view());
+  assert.equal(f.get('eva-plan-eva-draft').hidden, false);
+  const goal = f.get('eva-plan-eva-goal');
+  goal.value = 'Inspect and verify this Mission'; goal.fire('input');
+  assert.equal(f.get('eva-plan-eva-request').disabled, false);
+  f.get('eva-plan-eva-request').fire('click');
+  assert.deepEqual(f.actions, [{operation:'draft_plan', scope_revision:4, goal:'Inspect and verify this Mission'}]);
+  assert.equal(f.get('eva-plan-eva-load').disabled, true);
+});
+
 test('Eva drafts require a bounded explicit goal and throttle duplicate requests without creating a plan', () => {
   const state = draftView({pending: false, status: '', tasks: []});
   const f = fixture(state), goal = f.get('eva-plan-eva-goal'), request = f.get('eva-plan-eva-request');
@@ -742,7 +753,8 @@ test('scope loss and invalid dependency graphs disable draft loading and stale r
   f.get('eva-plan-eva-goal').value = 'Stale request'; f.get('eva-plan-eva-goal').fire('input');
   f.get('eva-plan-eva-request').fire('click'); assert.deepEqual(f.actions, []);
   f.panel.update(view(), false);
-  assert.equal(f.get('eva-plan-eva-preview').children.length, 0); assert.equal(f.get('eva-plan-eva-draft').hidden, true);
+  assert.equal(f.get('eva-plan-eva-preview').children.length, 0); assert.equal(f.get('eva-plan-eva-draft').hidden, false);
+  f.panel.update({...view(), plans:null}, false); assert.equal(f.get('eva-plan-eva-draft').hidden, true);
   for (const tasks of [
     [{id: 'loop', role: 'coding', description: 'Cycle', dependencies: ['loop']}],
     [{id: 'missing', role: 'testing', description: 'Missing dependency', dependencies: ['foreign']}],
