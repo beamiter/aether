@@ -136,6 +136,7 @@ def exercise_selected_old_failure(ui, request_log):
 
     journal = Path(session.env["XDG_STATE_HOME"]) / "jsh/executions.jsonl"
     old_marker = "EVA_SELECTED_OLDER_AUTHENTIC_DIAGNOSTIC"
+    old_tail = "EVA_ARCHIVED_FINAL_ERROR"
     new_marker = "EVA_NEWER_UNRELATED_DIAGNOSTIC"
     secret = "fixture-selected-old-sensitive-token-123456"
 
@@ -161,6 +162,11 @@ def exercise_selected_old_failure(ui, request_log):
                    "print(" + repr(marker) + ", flush=True)"]
         if redact:
             program.append("print(" + repr("Authorization: Bearer " + secret) + ", flush=True)")
+            if a.archived_after_close:
+                program.extend([
+                    "for line in range(160): print('diagnostic %03d ' % line + 'x' * 50)",
+                    "print(" + repr(old_tail) + ", flush=True)",
+                ])
         program.append("raise SystemExit(" + str(code) + ")")
         script.write_text("\n".join(program) + "\n")
         script.chmod(0o700)
@@ -216,7 +222,7 @@ def exercise_selected_old_failure(ui, request_log):
     archived_source = None
     if a.archived_after_close:
         original_output = wait("original generation durable Output", lambda: recorded_output(old))
-        assert old_marker in original_output["text"]
+        assert old_marker in original_output["text"] and old_tail in original_output["text"]
         assert old["start"].get("session_id") and old["foreground"]["session_id"] == old["start"]["session_id"]
         initial_search = search_build()
         review_ref = initial_search["executions"][0]["review_ref"]
@@ -300,6 +306,20 @@ def exercise_selected_old_failure(ui, request_log):
             wait("unavailable exact source refused", lambda: error_text in text("#eva-status"))
             assert driver.execute("return document.querySelector('#eva-workspace-context').hidden")
             assert not provider_requests(), "Rejected source lookup called the Provider"
+        # Rebinding after the latest shell command leaves a Mission project
+        # with no current Eva task. It is still an eligible archive reader.
+        section("#eva-details")
+        driver.click("#eva-project-clear")
+        wait("Mission cleared", lambda: "Project ·" not in text("#eva-sources"))
+        driver.click("#eva-project-list")
+        wait("same Mission can be rebound", lambda: driver.execute(
+            "return document.querySelector('#eva-project-choices').options.length === 2"))
+        driver.type("#eva-project-choices", "\ue010")
+        driver.click("#eva-project-bind")
+        wait("same Mission bound without an active task", lambda: (
+            "Project · Selected failure GUI fixture" in text("#eva-sources")
+            and driver.execute("return document.querySelector('#eva-memory-source-task-label').hidden")
+        ))
         driver.clear("#eva-failed-execution-id")
     driver.type("#eva-failed-execution-id", review_ref if a.archived_after_close else selected_search["id"])
     wait("searched execution review enabled", lambda: not driver.execute("return document.querySelector('#eva-review-failed-execution').disabled"))
@@ -315,6 +335,7 @@ def exercise_selected_old_failure(ui, request_log):
         preview = searched_preview
         selected = latest = None
         assert old["start"]["id"] in preview and "Log" in preview and "Source ·" in preview
+        assert old_tail in preview and "[review excerpt truncated]" in preview
         (a.output / "archived-source.json").write_text(json.dumps(archived_source, indent=2) + "\n")
     else:
         driver.click("#eva-workspace-cancel")
@@ -381,6 +402,9 @@ def exercise_selected_old_failure(ui, request_log):
     assert len(packet["materials"]) == 1
     material = packet["materials"][0]
     assert material["kind"] == "Log" and old_marker in material["text"]
+    if a.archived_after_close:
+        assert material["truncated"] and material["text"].rstrip().endswith(old_tail)
+        assert len(material["text"].encode()) <= 8192
     assert new_marker not in material["text"] and secret not in material["text"]
     assert material["source"]["conversation"] == reviewed_conversation
     assert material["source"]["event_id"] == old_id
@@ -402,6 +426,7 @@ def exercise_selected_old_failure(ui, request_log):
                   execution_id_review_cancelled=a.selected_old_failure,
                   both_explicit_routes_same_preview=a.selected_old_failure,
                   stale_archive_sources_rejected=a.archived_after_close,
+                  archived_tail_visible_in_taskless_mission=a.archived_after_close,
                   shell_failure_executions=2,
                   preview_sha256=hashlib.sha256(preview.encode()).hexdigest())
 

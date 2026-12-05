@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 mod context;
+#[cfg(target_os = "linux")]
+pub(crate) use context::eva_packet;
 
 const NAMESPACE: &str = "aether:workspace-native";
 const PAGE_ROWS: usize = 24;
@@ -359,7 +361,7 @@ impl Tasks {
         if context.conversation != identity.task || context.revision != revision {
             return Err("The saved Workspace materials changed. Review again.".into());
         }
-        let packet = context::eva_packet(project, context)?;
+        let packet = eva_packet(project, context)?;
         Ok(super::EvaMaterialProof {
             identity,
             mission_revision,

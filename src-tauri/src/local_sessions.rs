@@ -486,10 +486,10 @@ impl LocalSessions {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn companion_review_directory(
+    pub(crate) fn companion_review_terminal(
         &self,
         pane: &str,
-    ) -> Result<std::path::PathBuf, String> {
+    ) -> Result<(Attachment, std::path::PathBuf), String> {
         let pty = self
             .registry
             .reader
@@ -502,9 +502,11 @@ impl LocalSessions {
         if activity.running || activity.alternate_screen || activity.prompt.is_none() {
             return Err("Review archived output from an idle normal local terminal.".into());
         }
-        pty.bridge
+        let directory = pty
+            .bridge
             .observed_shell_directory(pty.target.epoch)?
-            .ok_or_else(|| "The current local terminal directory could not be verified.".into())
+            .ok_or("The current local terminal directory could not be verified.")?;
+        Ok((pty.bridge.attachment(pty.target.epoch)?, directory))
     }
 
     #[cfg(target_os = "linux")]

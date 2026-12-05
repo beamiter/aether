@@ -24,7 +24,7 @@ mod tools;
 mod working_set;
 
 #[cfg(target_os = "linux")]
-pub(crate) use native_tasks::Identity as EvaMaterialIdentity;
+pub(crate) use native_tasks::{eva_packet, Identity as EvaMaterialIdentity};
 
 #[cfg(target_os = "linux")]
 #[derive(PartialEq, Eq)]

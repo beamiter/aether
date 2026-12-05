@@ -12,7 +12,7 @@ use uuid::Uuid;
 const TARGET: &str = "codex";
 
 #[cfg(target_os = "linux")]
-pub(super) fn eva_packet(
+pub(crate) fn eva_packet(
     project_id: String,
     context: WorkspaceContext,
 ) -> Result<companion_host::WorkspaceContextPacket, String> {
