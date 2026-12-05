@@ -55,19 +55,21 @@ jobs:
           bash scripts/install-native-ci-dependencies.sh \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev libssl-dev \
             webkit2gtk-driver xvfb xauth x11-utils dbus-daemon fonts-dejavu-core xdotool imagemagick \
-            python3-pil ripgrep libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxfixes-dev \
+            python3-pil ripgrep libx11-dev libx11-xcb-dev libxext-dev libxrender-dev libxxf86vm-dev libxrandr-dev libxinerama-dev libxcursor-dev libxfixes-dev \
             libxi-dev libxkbcommon-dev libxkbcommon-x11-dev libudev-dev libinput-dev libgl1-mesa-dev libegl1-mesa-dev libcairo2-dev libpango1.0-dev
-      - name: Build the desktop and frozen fixture programs
+      - name: Build the frozen native presentation compositor
         run: |
           rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 build --locked --manifest-path src-tauri/Cargo.toml --bin tauri-terminal-lab
-          CARGO_TARGET_DIR="$RUNNER_TEMP/coordinator-target" cargo +1.100.0 build --locked \
-            --manifest-path fixture-coordinator/Cargo.toml -p jcompaniond
           # Eva admission requires compositor presentation feedback on this X11 seat.
           # Build the same frozen minimal JWM profile used by native family acceptance.
           cargo +1.100.0 install --locked --debug --no-default-features --features backend-x11rb \
             --git https://github.com/beamiter/jwm.git --rev cedff1e3b84187fa44ad74d17369dd554e61d6b7 \
             --root "$RUNNER_TEMP/wm-fixture" --bin jwm jwm
+      - name: Build the desktop and frozen fixture programs
+        run: |
+          cargo +1.100.0 build --locked --manifest-path src-tauri/Cargo.toml --bin tauri-terminal-lab
+          CARGO_TARGET_DIR="$RUNNER_TEMP/coordinator-target" cargo +1.100.0 build --locked \
+            --manifest-path fixture-coordinator/Cargo.toml -p jcompaniond
           cargo +1.100.0 install --locked --debug --git https://github.com/beamiter/jsh.git \
             --rev 45e8792d4ffd227981e79893d56c5acd506db9dd --root "$RUNNER_TEMP/jsh-fixture" jsh
       - name: Draft, review and explicitly save a plan in WebKit
