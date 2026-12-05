@@ -14,7 +14,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('binary', 'daemon', 'jsh', 'core-source', 'coordinator-source', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--wm', type=Path, help='Optional JWM binary; otherwise use the installed Metacity fixture')
+    parser.add_argument('--wm', type=Path, required=True,
+        help='JWM X11 compositor with native presentation feedback')
     args = parser.parse_args()
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     sys.dont_write_bytecode = True
@@ -30,7 +31,7 @@ def main():
 
     session = support['private_session_type'](NativeSession, __import__('native_windows').edit_setting)(SimpleNamespace(host=[('aether', args.binary)], daemon=args.daemon,
         wm=args.wm, shell=args.jsh, renderer='cairo', compositor='xrender', screen='1600x1200',
-        frame_sync=bool(args.wm), task_canvas=False, performance_run=True,
+        frame_sync=True, task_canvas=False, performance_run=True,
         aether_fixtures=Path(__file__).with_name('test-two-local-webkit.py')))
     report = dict(passed=False, scope=__doc__, binaries=session.binary_hashes)
     try:
@@ -50,10 +51,10 @@ def main():
             delay_ms=0, body=envelope(decision(mode='reply', utterance=response, gesture=None,
                 attention_ref=None, evidence_refs=[], proposal=None, explanation='Draft for explicit review.')))]))
         session.env.update(EVA_COMPANION_FIXTURE_TRANSPORT='1', GTK_IM_MODULE='simple')
-        if args.wm:
-            session.env['EVA_COMPANION_DESKTOP_EXE'] = str(session.binaries['jwm'])
+        session.env['EVA_COMPANION_DESKTOP_EXE'] = str(session.binaries['jwm'])
         request_log = profile / 'provider-fixture-requests.jsonl'
         session.start_display()
+        report['display'] = support['wm_environment_receipt'](session, args.output)
         session.daemon = session.launch('daemon', [str(session.binaries['jcompaniond']), str(profile)])
         wait_for('coordinator socket', (session.root / 'eva.sock').is_socket)
         session.launch_host(0, instance='original')
