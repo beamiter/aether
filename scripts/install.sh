@@ -11,6 +11,7 @@ destdir="${DESTDIR:-}"
 binary=""
 host_binary=""
 desktop=1
+shared_eva=""
 dry_run=0
 local_sources=0
 
@@ -24,6 +25,8 @@ Usage: ./scripts/install.sh [options]
   --binary PATH         Prebuilt desktop executable (tauri-terminal-lab)
   --host-binary PATH    Prebuilt SSH host executable (aether-terminal-host)
   --local-sources       Build with sibling sources through jterm_core's family runner
+  --shared-eva          Enable Shared Eva in the desktop launcher
+  --no-shared-eva       Launch from the desktop without Shared Eva
   --no-desktop          Skip the desktop entry and icon
   --dry-run             Print the build and install commands
   -h, --help            Show this help
@@ -56,7 +59,19 @@ validate_staged_directory() {
 
 write_desktop_entry() {
     local destination="$1" program="$bin_dir/aether" exec_value=""
-    local index character
+    local previous="${destination%/*}/previous" shared="$shared_eva" exec_prefix=""
+    local line index character
+    if [[ -z "$shared" && -f "$previous" && ! -L "$previous" ]]; then
+        while IFS= read -r line; do
+            case "$line" in
+                'Exec=env EVA_COMPANION_MODE=shared '*) shared=1; break ;;
+                Exec=*) break ;;
+            esac
+        done < "$previous"
+    fi
+    if [[ "$shared" == 1 ]]; then
+        exec_prefix="env EVA_COMPANION_MODE=shared "
+    fi
     # Desktop entries decode the string before splitting Exec into arguments.
     for ((index=0; index<${#program}; index++)); do
         character="${program:index:1}"
@@ -73,7 +88,7 @@ write_desktop_entry() {
 Type=Application
 Name=Aether Terminal
 Comment=Open a local or SSH terminal
-Exec="$exec_value"
+Exec=${exec_prefix}"$exec_value"
 Icon=$app_id
 Terminal=false
 Categories=System;TerminalEmulator;
@@ -135,6 +150,8 @@ while (($# > 0)); do
         --prefix=*|--bin-dir=*|--data-dir=*|--binary=*|--host-binary=*)
             option="${1%%=*}"; value="${1#*=}"; shift ;;
         --no-desktop) desktop=0; shift; continue ;;
+        --shared-eva) shared_eva=1; shift; continue ;;
+        --no-shared-eva) shared_eva=0; shift; continue ;;
         --dry-run) dry_run=1; shift; continue ;;
         --local-sources) local_sources=1; shift; continue ;;
         -h|--help) usage; exit 0 ;;

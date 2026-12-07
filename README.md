@@ -255,7 +255,9 @@ there and press Enter to run it.
 ### Eva Companion
 
 Launch Aether with `EVA_COMPANION_MODE=shared` in the graphical session that
-runs `jcompaniond` with host feature negotiation. The **Eva** control shows
+runs `jcompaniond` with host feature negotiation. Use `scripts/install.sh --shared-eva`
+to enable Shared Eva in the desktop launcher. Reinstalling preserves this
+choice, and `--no-shared-eva` clears it. The **Eva** control shows
 or hides its native slot in this window. Eva follows the selected local shell.
 When jsh reports a finished
 command, the slot shows its success or failure and the daemon receives the
