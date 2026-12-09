@@ -1988,6 +1988,53 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Node for the production JavaScript consumer"]
+    fn dense_hard_break_copy_crosses_rust_and_javascript() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let format = crate::LiveFrameFormat::negotiate(Some(DENSE_FRAME_VERSION)).unwrap();
+        assert_eq!(format, crate::LiveFrameFormat::Dense);
+        let version = format.channel_version().unwrap();
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let mut records = Vec::new();
+        for (case, input) in [
+            ("el0", &b"ABCDEFGHI\x1b[1;2H\x1b[K"[..]),
+            ("ech", &b"ABCDEFGHI\x1b[1;2H\x1b[X"[..]),
+            ("authored", &b"A  \r\nI"[..]),
+            ("colored", &b"ABCDEFGHI\x1b[1;2H\x1b[41m\x1b[K"[..]),
+        ] {
+            let mut terminal = jterm_engine::terminal::Terminal::new(4, 8).unwrap();
+            terminal.track_printed_spaces();
+            terminal.feed(b"\x1b[?25l").unwrap();
+            terminal.feed(input).unwrap();
+            let before = terminal.frame().unwrap();
+            let (_, full) = scratch.encode(None, &before, "copy-wire", version).unwrap();
+            terminal.feed(b"\x1b[4;3H").unwrap();
+            let after = terminal.frame().unwrap();
+            let (_, delta) = scratch
+                .encode(Some(&before), &after, "copy-wire", version)
+                .unwrap();
+            records.push(serde_json::json!({"case": case, "full": full, "delta": delta}));
+        }
+        let mut node = Command::new("node")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../tests/dense-hard-break-wire.mjs"
+            ))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = node.stdin.take().unwrap();
+        input
+            .write_all(&serde_json::to_vec(&records).unwrap())
+            .unwrap();
+        drop(input);
+        assert!(node.wait().unwrap().success(), "production JS wire receiver");
+    }
+
+    #[test]
     fn hard_copy_ends_distinguish_written_spaces_from_structural_padding() {
         let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
         let scratch = FrameScratch::reserve_from(&budget).unwrap();

@@ -64,6 +64,13 @@ jobs:
             cargo test --locked --manifest-path "$crate/Cargo.toml" "${test_options[@]}"
             cargo clippy --locked --manifest-path "$crate/Cargo.toml" --all-targets -- -D warnings
           done
+      - name: Verify Rust dense frame through production JavaScript selection
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path bridge/Cargo.toml --lib \
+            semantic_v4::tests::dense_hard_break_copy_crosses_rust_and_javascript \
+            -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/dense-hard-break.log"
+          grep -F 'test semantic_v4::tests::dense_hard_break_copy_crosses_rust_and_javascript ... ok' "$RUNNER_TEMP/dense-hard-break.log"
       - name: Two local PTYs through the built host (not SSH or GUI)
         timeout-minutes: 3
         run: |
