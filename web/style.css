@@ -678,15 +678,15 @@ kbd {color: var(--muted); font: 11px monospace; white-space: nowrap;}
 }
 #terminal-tab-picker-results button[data-selected="true"] {outline: 1px solid var(--accent); outline-offset: -1px;}
 #terminal-tab-picker-status:empty {display: none;}
-#terminal-tab-picker-close {margin-top: 10px;}
+#command-palette-close, #terminal-tab-picker-close {margin-top: 10px;}
 #command-block-batch-review{width:min(48rem,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:8px;padding:18px}
 #command-block-batch-review::backdrop{background:#080b10a8}
 #command-block-batch-review h2{font-size:1rem;margin:0 0 10px}
 #command-block-batch-review-commands{display:block;width:100%;box-sizing:border-box;max-height:50vh;margin-block:8px;font-family:monospace;unicode-bidi:plaintext;tab-size:8}
 #command-block-batch-review .buttons{display:flex;flex-wrap:wrap;gap:8px}
 #command-block-batch-review-status:empty{display:none}
-#command-palette-results[data-query-focus] li:first-child button,
-#command-palette-results button:hover {background: #2b3b48; border-color: #52687c;}
+#command-palette-results button:hover:not([aria-disabled="true"]) {border-color: #52687c;}
+#command-palette-results[data-query-focus] button[data-default-action] {background: #2b3b48; border-color: #52687c;}
 #command-palette-results button[aria-disabled="true"] {color: #a8b6c4; cursor: default;}
 #command-palette-results small {display: block; margin-top: 3px; color: #a8b6c4;}
 #command-palette-empty {margin: 8px 0 0;}

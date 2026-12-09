@@ -5,11 +5,12 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const query = document.querySelector('#command-palette-query');
   const list = document.querySelector('#command-palette-results');
   const empty = document.querySelector('#command-palette-empty');
+  const dismiss = document.querySelector('#command-palette-close');
   const paletteButton = document.querySelector('#command-palette-open');
   const paletteAction = {id: 'ui:command_palette', label: 'Command palette',
     shortcuts: [['ctrl+shift+p', 'Ctrl+Shift+P']], run: toggle};
   const bindable = [...actions, paletteAction];
-  let paletteEnter = false, rows = [];
+  let paletteEnter = false, rows = [], defaultButton = null;
   let {bindings} = shortcutBindings(bindable);
   const heldKeys = new Set();
   const physicalKey = event => event.code && event.code !== 'Unidentified' ? event.code : event.key?.toLowerCase();
@@ -65,11 +66,23 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (reason.textContent !== message) reason.textContent = message;
     } else if (button.getAttribute('aria-disabled') !== null) button.removeAttribute('aria-disabled');
     if (reason.hidden !== !unavailable) reason.hidden = !unavailable;
+    return !unavailable;
+  }
+
+  function updateResults() {
+    let nextDefault = null;
+    for (const row of rows) {
+      if (updateAvailability(row)) nextDefault ??= row.button;
+    }
+    if (defaultButton === nextDefault) return;
+    defaultButton?.removeAttribute('data-default-action');
+    nextDefault?.setAttribute('data-default-action', '');
+    defaultButton = nextDefault;
   }
 
   // Keep the current query, selected result and DOM focus on state changes.
   function refreshAvailability() {
-    if (dialog.open) rows.forEach(updateAvailability);
+    if (dialog.open) updateResults();
   }
 
   function matchingActions() {
@@ -98,10 +111,9 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         if (button.getAttribute('aria-disabled') !== 'true') run(action);
       });
       item.append(button);
-      const row = {item, action, button, reason, hint};
-      updateAvailability(row);
-      return row;
+      return {item, action, button, reason, hint};
     });
+    updateResults();
     list.replaceChildren(...rows.map(row => row.item));
     empty.hidden = matches.length > 0;
     if (focusedAction) (rows.find(({action}) => action === focusedAction)?.button ?? query).focus();
@@ -121,28 +133,30 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }
 
   paletteButton.addEventListener('click', toggle);
+  dismiss.addEventListener('click', () => dialog.close());
   query.addEventListener('input', () => render());
   query.addEventListener('focus', () => list.setAttribute('data-query-focus', ''));
   query.addEventListener('blur', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229 || event.key === 'Process' || isComposing()) return;
-    const buttons = [...list.querySelectorAll('button')];
-    if (!buttons.length) return;
+    if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const index = rows.findIndex(({button}) => button === event.target);
+    const fromQuery = event.target === query;
     if (event.key === 'Enter') {
+      const close = event.target === dismiss;
+      if (!close && !fromQuery && index < 0) return;
       event.preventDefault();
       if (!event.repeat) {
         paletteEnter = true;
-        const target = buttons.find(button => button === event.target) ??
-          buttons.find(button => button.getAttribute('aria-disabled') !== 'true');
-        target?.click();
+        if (close) dialog.close();
+        else (fromQuery ? defaultButton : rows[index].button)?.click();
       }
+      return;
     }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      const index = buttons.indexOf(document.activeElement);
-      if (event.key === 'ArrowUp' && index <= 0) query.focus();
-      else buttons[Math.min(index + (event.key === 'ArrowDown' ? 1 : -1), buttons.length - 1)].focus();
-    }
+    if (!rows.length || (!fromQuery && index < 0)) return;
+    event.preventDefault();
+    if (event.key === 'ArrowUp' && index <= 0) query.focus();
+    else rows[Math.min(index + (event.key === 'ArrowDown' ? 1 : -1), rows.length - 1)].button.focus();
   });
 
   document.addEventListener('keydown', event => {

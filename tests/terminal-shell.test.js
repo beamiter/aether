@@ -41,9 +41,10 @@ function palette(actions, scopes = {}) {
   const dialog = doc.querySelector('#command-palette');
   const query = doc.querySelector('#command-palette-query');
   const results = doc.querySelector('#command-palette-results');
+  const close = doc.querySelector('#command-palette-close');
   doc.querySelector('#command-palette-open').click();
   return {
-    dialog, query, shell, setComposing(value) { composing = value; },
+    dialog, query, close, shell, setComposing(value) { composing = value; },
     press(key, flags = {}) { return doc.send('keydown', {key, target: query, ...flags}); },
     release(key, flags = {}) { return doc.send('keyup', {key, target: query, ...flags}); },
     search(value) { query.value = value; query.send('input'); },
@@ -167,6 +168,51 @@ test('query Enter picks the first available action, focused disabled Enter does 
   ui.setComposing(false);
   ui.enter();
   assert.equal(called, 1);
+});
+
+test('the highlighted default follows availability without replacing results or moving focus', () => {
+  let firstAvailable = false, secondAvailable = true;
+  const calls = [];
+  const ui = palette([
+    {label: 'First', enabled: () => firstAvailable, run: () => calls.push('first')},
+    {label: 'Second', enabled: () => secondAvailable, run: () => calls.push('second')},
+  ]);
+  const [first, second] = ui.buttons;
+  const highlighted = () => ui.buttons.filter(button => button.getAttribute('data-default-action') !== null);
+  assert.deepEqual(highlighted(), [second]);
+
+  first.focus();
+  secondAvailable = false;
+  ui.shell.refreshAvailability();
+  assert.deepEqual(highlighted(), []);
+  assert.equal(ui.focused, first);
+  ui.query.focus();
+  ui.enter();
+  assert.deepEqual(calls, []);
+
+  firstAvailable = secondAvailable = true;
+  ui.shell.refreshAvailability();
+  assert.equal(ui.buttons[0], first);
+  assert.equal(ui.buttons[1], second);
+  assert.deepEqual(highlighted(), [first]);
+  ui.enter();
+  assert.deepEqual(calls, ['first']);
+});
+
+test('palette Close dismisses without running results and consumes held Enter', () => {
+  const ui = palette([{label: 'New shell', run: () => assert.fail('Close ran a result')}]);
+  ui.close.focus();
+  assert.equal(ui.enter(ui.close).defaultPrevented, true);
+  assert.equal(ui.dialog.open, false);
+  assert.equal(ui.press('Enter', {repeat: true}).defaultPrevented, true);
+  ui.release('Enter');
+  assert.equal(ui.press('Enter', {repeat: true}).defaultPrevented, undefined);
+
+  ui.press('P', {ctrlKey: true, shiftKey: true});
+  ui.search('no matching result');
+  assert.equal(ui.buttons.length, 0);
+  ui.close.click();
+  assert.equal(ui.dialog.open, false);
 });
 
 test('block search shortcut leaves unsupported terminals alone and consumes repeats after modifier release', () => {
