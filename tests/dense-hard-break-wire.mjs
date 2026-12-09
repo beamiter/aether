@@ -54,7 +54,17 @@ for (const {case: name, full, delta} of records) {
   const next = acceptChannelFrame(first, delta, owner);
   assert.equal(first.cols, 8);
   assert.equal(first.rows.length, 4);
-  assert.ok(first.rows[0] instanceof DenseChannelRow);
+  const rowEncodings = fullWire.rows.map((wire, index) => {
+    const decoded = first.rows[index];
+    assert.equal(decoded.length, 8);
+    if (typeof wire.cell_bytes === 'string') {
+      assert.ok(decoded instanceof DenseChannelRow);
+      return 'dense-base64';
+    }
+    assert.ok(Array.isArray(wire.styles) && Array.isArray(wire.runs));
+    assert.ok(Array.isArray(decoded));
+    return 'packed-runs';
+  });
   assert.equal(next.rows, first.rows);
   const copyHex = selectionHex(first);
   assert.equal(selectionHex(next), copyHex);
@@ -62,5 +72,5 @@ for (const {case: name, full, delta} of records) {
   if (expected.has(name)) assert.equal(copyHex, expected.get(name), name);
   else assert.ok(copyHex === '410a49' || copyHex === '41202020202020200a49', name);
   console.log(JSON.stringify({case: name, version: fullWire.stamp.version,
-    hard_copy_ends: fullWire.hard_copy_ends, copy_hex: copyHex, cursor_delta: [3, 2]}));
+    hard_copy_ends: fullWire.hard_copy_ends, copy_hex: copyHex, cursor_delta: [3, 2], row_encodings: rowEncodings}));
 }
