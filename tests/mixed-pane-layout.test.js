@@ -25,3 +25,42 @@ test('polling is bounded and coalesces overlapping ticks',async()=>{
  const first=frames.poll();await frames.poll();assert.equal(calls,1);resolve(null);await first;
  assert.throws(()=>frames.reconcile(Array.from({length:8},(_,key)=>({key}))));
 });
+test('mixed previews request changes from the last painted revision for each exact binding',async()=>{
+ const requested=[],painted=[],failures=[];
+ const next=new Map([[1,{revision:14}],[2,{revision:60}]]);
+ let failPaint=true;
+ const frames=passiveMixedFrames({
+  request(binding,revision){requested.push([binding.key,revision]);return next.get(binding.key);},
+  accept:reply=>reply,
+  paint(canvas,frame){
+   if(frame.revision===61&&failPaint){failPaint=false;throw Error('preview paint failed');}
+   painted.push([canvas,frame.revision]);
+  },
+  clear(){}, onError:error=>failures.push(error.message),
+ });
+ const local={key:1,canvas:{},owner:{session:'local',epoch:1,generation:1}};
+ const ssh={key:2,canvas:{},owner:{session:'ssh',epoch:1,generation:1}};
+ frames.reconcile([local,ssh]);
+ await frames.poll();
+ assert.deepEqual(requested.splice(0),[[1,undefined],[2,undefined]]);
+ next.clear();
+ await frames.poll();
+ assert.deepEqual(requested.splice(0),[[1,14],[2,60]]);
+ assert.deepEqual(painted,[[local.canvas,14],[ssh.canvas,60]]);
+
+ next.set(2,{revision:61});
+ await frames.poll();
+ assert.deepEqual(requested.splice(0),[[1,14],[2,60]]);
+ assert.deepEqual(failures,['preview paint failed']);
+ await frames.poll();
+ assert.deepEqual(requested.splice(0),[[1,14],[2,60]]);
+ assert.deepEqual(painted.at(-1),[ssh.canvas,61]);
+ next.clear();
+ frames.reconcile([{...local,owner:{...local.owner,generation:2}},ssh]);
+ await frames.poll();
+ assert.deepEqual(requested.splice(0),[[1,undefined],[2,61]]);
+ frames.clear();
+ frames.reconcile([ssh]);
+ await frames.poll();
+ assert.deepEqual(requested,[[2,undefined]]);
+});

@@ -1,6 +1,7 @@
 import {acceptFull,acceptUpdate,clearPaint,paint} from './frames.js';
 import {installIme} from './ime.js';
 import {installPasteReview} from './paste.js';
+import {terminalKeyName} from './terminal-keys.js';
 
 const uint=value=>Number.isInteger(value)&&value>0&&value<=0xffffffff;
 const CLI_ID_PREFIX='jterm:cli:v1:';
@@ -409,13 +410,14 @@ export function installWorkspace(document,invoke){
   input.addEventListener('keydown',event=>{
     if(event.defaultPrevented||input.disabled||ime.isComposing()||event.isComposing||
         event.keyCode===229||event.metaKey||event.getModifierState?.('AltGraph')||
-        event.key==='Dead'||event.key==='Process'||paste.dismissFromOrigin(event))return;
+        event.key==='Dead'||event.key==='Process'||paste.handleOriginKey(event))return;
     const desktopPaste=event.shiftKey&&!event.altKey&&(
       (event.ctrlKey&&event.key.toLowerCase()==='v')||(!event.ctrlKey&&event.key==='Insert'));
     if(desktopPaste)return;
-    if(!keys.test(event.key)&&(!(event.ctrlKey||event.altKey)||[...event.key].length!==1))return;
+    const name=terminalKeyName(event);
+    if(!keys.test(name)&&(!(event.ctrlKey||event.altKey)||[...name].length!==1))return;
     event.preventDefault();
-    enqueue(active,{operation:'key',name:event.key,shift:event.shiftKey,alt:event.altKey,ctrl:event.ctrlKey});
+    enqueue(active,{operation:'key',name,shift:event.shiftKey,alt:event.altKey,ctrl:event.ctrlKey});
   });
   byId('workspace-copy-visible').addEventListener('click',()=>{
     if(!active?.frame)return;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directionalPaneNeighbor as neighbor, paneRectangles, retainedPaneTree,swapPaneWithNext,equalizePaneTree,resizePaneTree} from '../web/pane-geometry.js';
+import {directionalPaneNeighbor as neighbor, paneRectangles, nestedPaneGeometry, retainedPaneTree,swapPaneWithNext,equalizePaneTree,resizePaneTree} from '../web/pane-geometry.js';
 
 test('legacy pairs translate by arrangement and keep epoch order, even out of roster order',()=>{
   const rows=retainedPaneTree([9,3],'vertical');
@@ -76,6 +76,23 @@ function freezeTree(node){
 }
 const mixedFixture=()=>({arrangement:'columns',share:300,first:{epoch:1},
  second:{arrangement:'rows',share:700,first:{epoch:0x100000001},second:{epoch:2}}});
+
+test('nested divider preview is scoped to its branch and preserves the committed geometry',()=>{
+ const tree=freezeTree(mixedFixture());
+ const base=nestedPaneGeometry(tree);
+ assert.deepEqual(base.rectangles,paneRectangles(tree));
+ assert.deepEqual(base.dividers,[
+  {branch:tree,x:.3,y:0,length:1,extent:1},
+  {branch:tree.second,x:.3,y:.7,length:.7,extent:1},
+ ]);
+ const preview=nestedPaneGeometry(tree,{branch:tree.second,share:400});
+ assert.deepEqual(preview.dividers[0],base.dividers[0]);
+ assert.deepEqual(preview.dividers[1],{...base.dividers[1],y:.4});
+ assert.deepEqual(preview.rectangles.get(1),base.rectangles.get(1));
+ assert.equal(preview.rectangles.get(2).y,.4);
+ assert.deepEqual(nestedPaneGeometry(tree),base);
+ assert.equal(nestedPaneGeometry(tree,{branch:tree.second,share:950}),null);
+});
 
 test('swap moves the active identity to the next fixed rectangle and wraps the last leaf',()=>{
  const tree=freezeTree(mixedFixture()),before=paneRectangles(tree);

@@ -38,7 +38,7 @@ def exercise(driver,owned,args):
         driver.click('#find-terminal-tab');wait(lambda:driver.execute("return document.querySelector('#terminal-tab-picker').open"),'picker open');driver.clear('#terminal-tab-picker-query');driver.type('#terminal-tab-picker-query',query)
         wait(lambda:bool(state()['picker'])==expected,'privacy-aware picker query '+query);clean()
         driver.click('#terminal-tab-picker-close');wait(lambda:not driver.execute("return document.querySelector('#terminal-tab-picker').open"),'picker closed')
-    def parked_privacy_menu(group):
+    def parked_privacy_menu(group, *, tab_away=False):
         driver.execute("document.querySelector('#workspace-group-tab-list [data-group-id='+JSON.stringify(arguments[0])+']').focus()",[group])
         if args.backend=='wayland':
             runtime=owned/'runtime';display=next(p.name for p in runtime.glob('wayland-*') if p.is_socket())
@@ -48,6 +48,12 @@ def exercise(driver,owned,args):
                 {'type':'keyDown','value':'\ue008'},{'type':'keyDown','value':'\ue03a'},
                 {'type':'keyUp','value':'\ue03a'},{'type':'keyUp','value':'\ue008'}]}]})
         wait(lambda:driver.execute("return !document.querySelector('#workspace-tab-title-menu').hidden"),'parked tab context menu')
+        if tab_away:
+            driver.type('#workspace-tab-title-menu-toggle','\ue004')
+            wait(lambda:driver.execute('''const menu=document.querySelector('#workspace-tab-title-menu');
+                return menu.hidden && document.activeElement!==document.body && !menu.contains(document.activeElement);'''),
+                'Tab moves focus away and dismisses the parked tab context menu')
+            return
         driver.click('#workspace-tab-title-menu-toggle')
     try:
         driver.type('#open','\ue007');wait(lambda:state()['writable'],'local shell');receipt('local')
@@ -74,6 +80,8 @@ def exercise(driver,owned,args):
         driver.type(local_button,'\ue007');wait(lambda:state()['writable'],'local member writer')
         driver.type('#new-local-tab','\ue007');wait(lambda:state()['writable'],'independent group');receipt('parked-survivor');clean()
         survivor=next(g['id'] for g in state()['groups'] if g['current'])
+        parked_privacy_menu(group,tab_away=True);clean()
+        assert next(g['id'] for g in state()['groups'] if g['current'])==survivor
         parked_privacy_menu(group)
         wait(lambda:SECRETS[0] in state()['chrome'],'parked tab explicit reveal')
         assert next(g['id'] for g in state()['groups'] if g['current'])==survivor
@@ -97,7 +105,7 @@ def exercise(driver,owned,args):
             select(group);wait(lambda:state()['private']=='true','restored privacy');clean()
             driver.type('#workspace-group-private-title','\ue007');wait(lambda:state()['private']=='false','explicit reveal')
             wait(lambda:SECRETS[0] in state()['chrome'] and SECRETS[2] in state()['chrome'],'original titles and alias restored')
-            evidence.update(restart=True,reveal=True,parked_redaction=True,parked_context_without_activation=True,picker_no_secret_match=True,confirmation_redacted=True)
+            evidence.update(restart=True,reveal=True,parked_redaction=True,parked_context_without_activation=True,context_tab_away_dismissed=True,picker_no_secret_match=True,confirmation_redacted=True)
             # Close remote explicitly, then retire remaining local fixture processes.
             remote_heading=driver.execute("const b=Array.from(document.querySelectorAll('[id^=focus-preview-pane-]')).find(b=>!b.closest('section').hidden&&(b.textContent.includes('aether-qa')||b.textContent.includes('SSH')));return b?'#'+b.id:null")
             if remote_heading:driver.type(remote_heading,'\ue007')

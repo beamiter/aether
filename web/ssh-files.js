@@ -42,7 +42,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
   const followControl = el('follow-terminal');
   let folder = null, snapshot = null, intent = 0, busy = false, closing = false;
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
-  let followTimer = null, lastOwner = null, syncingDirectory = false;
+  let followTimer = null, lastOwner = null, syncingDirectory = null;
   const navigationByView = new Map();
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
@@ -57,6 +57,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
   }
   function controls() {
     const locked = busy || !folder;
+    const browsingLocked = !folder || (busy && syncingDirectory !== 'follow');
     const entry = selected();
     el('connect').hidden = !!folder && !adding;
     el('add-cancel').hidden = !folder || !adding;
@@ -72,14 +73,15 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     el('add-cancel').disabled = busy;
     el('projects').disabled = busy || !folder || !folder.projects || folder.projects.length < 2;
     if (folder) el('projects').value = folder.project.view;
-    entries.disabled = locked || !entries.options.length;
+    entries.disabled = browsingLocked || !entries.options.length;
     el('refresh').disabled = locked;
     el('parent').disabled = locked || !folder.directory.path;
     el('next').disabled = locked || !folder.directory.next;
     el('home').disabled = locked || !folder.directory.path;
     el('back').disabled = locked || historyIndex <= 0;
     el('forward').disabled = locked || historyIndex >= history.length - 1;
-    el('path').disabled = el('go-button').disabled = el('filter').disabled = el('hidden').disabled = locked;
+    el('path').disabled = el('go-button').disabled = locked;
+    el('filter').disabled = el('hidden').disabled = browsingLocked;
     el('enter').disabled = locked || entry?.kind !== 'directory';
     el('preview').disabled = el('download').disabled = locked || entry?.kind !== 'file';
     el('download-folder').disabled = locked || !folder?.directory_transfers || entry?.kind !== 'directory';
@@ -87,7 +89,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     el('name').disabled = picker.disabled = locked;
     el('mkdir').disabled = locked || !el('name').value;
     el('upload').disabled = locked || picker.files?.length !== 1;
-    el('close').disabled = !folder || closing || !!transfer || syncingDirectory;
+    el('close').disabled = !folder || closing || !!transfer || !!syncingDirectory;
     el('terminal-here').hidden = folder?.location !== 'local';
     el('terminal-here').disabled = locked || !folder?.directory.folder_stamp;
     const size = names().length;
@@ -222,7 +224,9 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
   function syncTerminalDirectory(force) {
     const terminal = getTerminal();
     if (!terminal || busy || adding || edit) return;
-    syncingDirectory = true;
+    // Passive follow serializes native actions, while the current page can
+    // still be filtered and selected locally during the directory lookup.
+    syncingDirectory = force ? 'manual' : 'follow';
     return run(async current => {
       try {
         const reply = await call({operation: 'terminal_directory', terminal: terminal.owner, selection: folder ? selection() : null, force});
@@ -239,7 +243,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
           } else history[historyIndex] = path;
         }
       } finally {
-        syncingDirectory = false;
+        syncingDirectory = null;
       }
     }, false, !force);
   }

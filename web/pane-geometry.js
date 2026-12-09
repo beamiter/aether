@@ -15,7 +15,7 @@ export function retainedPaneTree(ordered, legacyAxis, three = false) {
 
 // Geometry is normalized to the viewport. Shares are integer thousandths
 // of the parent rectangle and are bounded at 10% from either edge.
-export function paneRectangles(tree) {
+function layoutPaneTree(tree, dividers = null, preview = null) {
   const rectangles = new Map();
   let remaining = 15; // At most eight visible leaves.
   function visit(node, x, y, width, height) {
@@ -25,19 +25,32 @@ export function paneRectangles(tree) {
       rectangles.set(node.epoch, {x,y,width,height});
       return rectangles.size <= 8;
     }
-    const {arrangement, first, second, share} = node;
+    const {arrangement, first, second} = node;
+    const share = preview?.branch === node ? preview.share : node.share;
     if (!Number.isInteger(share) || share < 100 || share > 900) return false;
     if (arrangement === 'columns') {
       const cut = width * share / 1000;
+      dividers?.push({branch:node,x:x+cut,y,length:height,extent:width});
       return visit(first,x,y,cut,height) && visit(second,x+cut,y,width-cut,height);
     }
     if (arrangement === 'rows') {
       const cut = height * share / 1000;
+      dividers?.push({branch:node,x,y:y+cut,length:width,extent:height});
       return visit(first,x,y,width,cut) && visit(second,x,y+cut,width,height-cut);
     }
     return false;
   }
   return visit(tree,0,0,1,1) ? rectangles : null;
+}
+
+export function paneRectangles(tree) {
+  return layoutPaneTree(tree);
+}
+
+export function nestedPaneGeometry(tree, preview = null) {
+  const dividers = [];
+  const rectangles = layoutPaneTree(tree, dividers, preview);
+  return rectangles ? {rectangles,dividers} : null;
 }
 
 export function directionalPaneNeighbor(tree, active, direction) {

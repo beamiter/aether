@@ -48,6 +48,7 @@ function palette(actions, scopes = {}) {
     release(key, flags = {}) { return doc.send('keyup', {key, target: query, ...flags}); },
     search(value) { query.value = value; query.send('input'); },
     get buttons() { return results.querySelectorAll(); },
+    get focused() { return doc.activeElement; },
     enter(target = query) { return dialog.send('keydown', {key: 'Enter', target}); },
   };
 }
@@ -105,6 +106,49 @@ test('overrides rebind and unbind actions, update help and respect IME ownership
   assert.equal(ui.buttons[0].children.at(-1).textContent, 'Alt+Left');
   ui.press('F8');
   assert.equal(ui.dialog.open, false);
+});
+
+test('an open palette matches current shortcuts when overrides move between actions', () => {
+  const calls = [];
+  const ui = palette([
+    {id: 'ui:shortcuts', label: 'Keyboard shortcuts', run: () => calls.push('shortcuts')},
+    {id: 'session:new', label: 'New shell', run: () => calls.push('shell')},
+  ]);
+  ui.search('F8');
+  assert.equal(ui.buttons.length, 0);
+
+  ui.shell.setShortcuts([{key: 'f8', display: 'F8', action: 'ui:shortcuts'}]);
+  assert.equal(ui.buttons.length, 1);
+  assert.equal(ui.buttons[0].children[0].textContent, 'Keyboard shortcuts');
+  ui.buttons[0].focus();
+
+  ui.shell.setShortcuts([{key: 'f8', display: 'F8', action: 'session:new'}]);
+  assert.equal(ui.buttons.length, 1);
+  assert.equal(ui.buttons[0].children[0].textContent, 'New shell');
+  assert.equal(ui.query.value, 'F8');
+  assert.equal(ui.focused, ui.query);
+  ui.enter();
+  assert.deepEqual(calls, ['shell']);
+});
+
+test('shortcut reload keeps a focused action while it still matches the query', () => {
+  const ui = palette([
+    {id: 'ui:shortcuts', label: 'Keyboard shortcuts', run() {}},
+    {id: 'session:new', label: 'F8 notes', run() {}},
+  ]);
+  ui.search('F8');
+  const [notes] = ui.buttons;
+  notes.focus();
+
+  ui.shell.setShortcuts([{key: 'f9', display: 'F9', action: 'session:new'}]);
+  assert.equal(ui.buttons[0], notes);
+  assert.equal(ui.focused, notes);
+  assert.equal(notes.children.at(-1).textContent, 'F9');
+
+  ui.shell.setShortcuts([{key: 'f8', display: 'F8', action: 'ui:shortcuts'}]);
+  assert.equal(ui.buttons.length, 2);
+  assert.equal(ui.focused, ui.buttons[1]);
+  assert.equal(ui.focused.children[0].textContent, 'F8 notes');
 });
 
 test('query Enter picks the first available action, focused disabled Enter does nothing', () => {

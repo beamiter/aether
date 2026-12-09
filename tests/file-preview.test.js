@@ -713,6 +713,39 @@ test('source Find rounds fractional clipping outward and scrolls only the sideba
  assert.equal(panel.scrollTop,2743);
 });
 
+test('unwrapped source Find reveals columns in the inner code frame in both directions',async()=>{
+ const h=panelHarness();
+ const code=h.el('#preview-code-frame'),sidebar=h.el('#preview-body-scroll');
+ const body=h.el('#preview-source'),query=h.el('#preview-source-query');
+ const wrap=h.el('#preview-wrap-toggle');
+ wrap.setAttribute=()=>{};
+ Object.assign(code,{clientLeft:1,clientWidth:160,scrollLeft:0});
+ Object.assign(sidebar,{scrollLeft:12});
+ code.getBoundingClientRect=()=>({left:20});
+ h.el('#preview-single').files=[{name:'App.tsx',size:6,arrayBuffer:async()=>bytes('target')}];
+ h.el('#preview-single').handlers.change();
+ h.el('#preview-files').value='App.tsx';
+ await h.el('#preview-show').handlers.click();
+ query.value='target';query.handlers.input();
+ body.markBounds={left:160.25,right:181.25};
+ const key={key:'Enter',preventDefault(){}};
+ query.handlers.keydown(key);
+ assert.equal(code.scrollLeft,0,'wrapped Find leaves columns alone');
+ wrap.handlers.click();
+ query.handlers.keydown(key);
+ assert.equal(code.scrollLeft,1);
+ body.markBounds={left:20.75,right:41.75};
+ query.handlers.keydown(key);
+ assert.equal(code.scrollLeft,0);
+ body.markBounds={left:28.75,right:228.75};
+ query.handlers.keydown(key);
+ assert.equal(code.scrollLeft,7,'a match wider than the port aligns its start');
+ h.el('#preview-goto-line').value='1';
+ h.el('#preview-goto-btn').handlers.click();
+ assert.equal(code.scrollLeft,7,'Go to Line preserves horizontal reading position');
+ assert.equal(sidebar.scrollLeft,12,'Find never scrolls the outer preview horizontally');
+});
+
 
 test('Ctrl+F opens Find only when the visible source preview owns focus',async()=>{
  const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),query=h.el('#preview-source-query');

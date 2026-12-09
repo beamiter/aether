@@ -23,13 +23,17 @@ export function mixedTree(tree, keys) {
 // canvas immediately and prevents any late response from painting its successor.
 export function passiveMixedFrames({request,paint,clear,accept,onError=()=>{}}) {
   let bindings = [], busy = false;
+  const paintedRevisions = new Map();
   return {
     reconcile(next) {
       if (!Array.isArray(next) || next.length > 7 || new Set(next.map(x => x.key)).size !== next.length) throw Error('Invalid mixed pane bindings');
       const retained = next.map(binding => bindings.find(old => old.key === binding.key &&
         old.canvas === binding.canvas && old.owner.session === binding.owner.session &&
         old.owner.epoch === binding.owner.epoch && old.owner.generation === binding.owner.generation) ?? binding);
-      for (const old of bindings) if (!retained.includes(old)) clear(old.canvas);
+      for (const old of bindings) if (!retained.includes(old)) {
+        paintedRevisions.delete(old);
+        clear(old.canvas);
+      }
       bindings = retained;
       return bindings;
     },
@@ -39,14 +43,21 @@ export function passiveMixedFrames({request,paint,clear,accept,onError=()=>{}}) 
       try {
         await Promise.allSettled(bindings.map(async binding => {
           try {
-            const reply = await request(binding);
+            const reply = await request(binding,paintedRevisions.get(binding));
             if (!bindings.includes(binding)) return;
             const frame = accept(reply,binding);
-            if (frame && bindings.includes(binding)) paint(binding.canvas,frame);
+            if (frame && bindings.includes(binding)) {
+              paint(binding.canvas,frame);
+              paintedRevisions.set(binding,frame.revision);
+            }
           } catch (error) { if (bindings.includes(binding)) onError(error,binding); }
         }));
       } finally { busy = false; }
     },
-    clear() { for (const binding of bindings) clear(binding.canvas); bindings = []; },
+    clear() {
+      for (const binding of bindings) clear(binding.canvas);
+      paintedRevisions.clear();
+      bindings = [];
+    },
   };
 }

@@ -7,6 +7,8 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
   const status=document.querySelector('#terminal-tab-picker-status');
   const dismiss=document.querySelector('#terminal-tab-picker-close');
   let active=null,selecting=null;
+  const heldActions=new Set();
+  const physicalKey=event=>event.code&&event.code!=='Unidentified'?event.code:event.key;
   const identity=row=>row.target===undefined||row.target===null?row:row.target;
   const validId=id=>typeof id==='string'&&id.length>0&&id.length<=256||Number.isSafeInteger(id)&&id>=0;
 
@@ -19,7 +21,12 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     }
     return rows;
   }
-  function capture(row){return {id:row.id,kind:row.kind,target:identity(row),row};}
+  function capture(row){
+    return {id:row.id,kind:row.kind,target:identity(row),title:row.title,current:row.current,available:row.available};
+  }
+  function sameTab(entry,other){
+    return other&&entry.id===other.id&&entry.kind===other.kind&&entry.target===other.target;
+  }
   function resolve(entry){
     const row=roster().find(row=>row.id===entry.id);
     return row&&row.kind===entry.kind&&identity(row)===entry.target&&row.available?row:null;
@@ -28,28 +35,50 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     active=null;query.disabled=false;
     if(dialog.open)dialog.close();
   }
-  function render(view){
+  function highlight(view,entry){
+    if(view.selected===entry)return;
+    if(view.selected)view.selected.button.dataset.selected='false';
+    view.selected=entry;
+    entry.button.dataset.selected='true';
+  }
+  function render(view,refresh=false){
     if(active!==view)return;
-    const token={};view.render=token;
-    let rows;
-    try{rows=roster();}catch(error){rows=[];view.error=String(error?.message??error);}
+    let rows,rosterError=null;
+    try{rows=roster();}catch(error){rows=[];rosterError=String(error?.message??error);}
     const words=String(query.value??'').slice(0,512).toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-    view.entries=rows.filter(row=>words.every(word=>`${row.title} ${row.kind}`.toLocaleLowerCase().includes(word))).map(capture);
-    const retained=view.entries.find(entry=>entry.id===view.selected&&entry.row.available);
-    view.selected=retained?.id??view.entries.find(entry=>entry.row.current&&entry.row.available)?.id??
-      view.entries.find(entry=>entry.row.available)?.id??null;
+    const entries=rows.filter(row=>{
+      const label=`${row.title} ${row.kind}`.toLocaleLowerCase();
+      return words.every(word=>label.includes(word));
+    }).map(capture);
+    // Terminal chrome updates can arrive while a result is focused or pressed.
+    if(refresh&&rosterError===view.rosterError&&entries.length===view.entries.length&&entries.every((entry,index)=>{
+      const previous=view.entries[index];
+      return sameTab(entry,previous)&&entry.title===previous.title&&entry.current===previous.current&&entry.available===previous.available;
+    }))return;
+    if(refresh)view.error=null;
+    view.rosterError=rosterError;
+    const focused=view.entries.find(entry=>entry.button===document.activeElement);
+    const retainedFocus=entries.find(entry=>entry.available&&sameTab(entry,focused));
+    const retained=entries.find(entry=>entry.available&&sameTab(entry,view.selected));
+    const firstAvailable=entries.find(entry=>entry.available);
+    view.selected=retainedFocus??retained??entries.find(entry=>entry.current&&entry.available)??firstAvailable??null;
+    const token={};view.render=token;view.entries=entries;
     results.replaceChildren();
     query.disabled=view.busy;
-    for(const entry of view.entries){
-      const row=entry.row,item=document.createElement('li'),button=document.createElement('button');
-      button.type='button';button.dataset.tabId=String(row.id);button.dataset.selected=String(row.id===view.selected);
-      button.textContent=[row.title,row.kind==='ssh'?'SSH':'Local',row.current?'Current':'',row.available?'':'Unavailable'].filter(Boolean).join(' · ');
-      button.disabled=view.busy||!row.available;
-      button.setAttribute('aria-current',row.current?'true':'false');
+    for(const entry of entries){
+      const item=document.createElement('li'),button=document.createElement('button');
+      button.type='button';button.dataset.tabId=String(entry.id);button.dataset.selected=String(entry===view.selected);
+      button.textContent=[entry.title,entry.kind==='ssh'?'SSH':'Local',entry.current?'Current':'',entry.available?'':'Unavailable'].filter(Boolean).join(' · ');
+      button.disabled=view.busy||!entry.available;
+      button.setAttribute('aria-current',String(entry.current));
       button.addEventListener('click',()=>choose(view,entry,token));
-      item.append(button);results.append(item);entry.button=button;
+      button.addEventListener('focus',()=>{
+        if(active===view&&view.render===token&&!button.disabled)highlight(view,entry);
+      });
+      entry.button=button;item.append(button);results.append(item);
     }
-    status.textContent=view.error??(view.busy?'Switching terminal tab…':view.entries.length?`${view.entries.length} matching tabs.${view.entries.some(entry=>entry.row.available)?'':' No tabs are currently available.'}`:'No matching tabs.');
+    status.textContent=rosterError??view.error??(view.busy?'Switching terminal tab…':entries.length?`${entries.length} matching tabs.${firstAvailable?'':' No tabs are currently available.'}`:'No matching tabs.');
+    if(focused&&!view.busy)(retainedFocus?.button??query).focus({preventScroll:true});
   }
   async function choose(view,entry,token){
     if(active!==view||view.busy||selecting||view.render!==token)return false;
@@ -70,30 +99,50 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
       if(active){active.busy=false;render(active);query.focus();}
     }
   }
-  function refresh(){if(active){active.error=null;render(active);}}
+  function refresh(){if(active)render(active,true);}
   function open(){
     if(!active){active={selected:null,entries:[],busy:selecting!==null,error:null};query.value='';}
     if(!dialog.open)dialog.showModal();
-    refresh();if(!active.busy)query.focus();
+    render(active,true);if(!active.busy)query.focus();
   }
   query.addEventListener('input',()=>{if(active&&!active.busy){active.selected=null;active.error=null;render(active);}});
+  // The picker can close before the key is released. Keep its repeats out of
+  // the newly focused terminal until that same physical key is lifted.
+  document.addEventListener('keydown',event=>{
+    const key=physicalKey(event);
+    if(!event.repeat)heldActions.delete(key);
+    else if(heldActions.has(key))event.preventDefault();
+  },true);
+  document.addEventListener('keyup',event=>heldActions.delete(physicalKey(event)),true);
+  document.defaultView?.addEventListener('blur',()=>heldActions.clear());
   dialog.addEventListener('keydown',event=>{
     const view=active;
-    if(!view||event.isComposing||event.ctrlKey||event.altKey||event.metaKey)return;
-    if(event.key==='Escape'){event.preventDefault();close();return;}
+    if(!view||event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||event.metaKey)return;
+    if(event.key==='Escape'){
+      event.preventDefault();
+      if(!event.repeat){heldActions.add(physicalKey(event));close();}
+      return;
+    }
     if(view.busy)return;
     if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+      const focused=view.entries.find(entry=>entry.button===event.target);
+      if(!focused&&event.target!==query&&event.target!==dialog)return;
       event.preventDefault();
-      const available=view.entries.filter(entry=>entry.row.available);
+      const available=view.entries.filter(entry=>entry.available);
       if(!available.length)return;
-      const index=available.findIndex(entry=>entry.id===view.selected),step=event.key==='ArrowDown'?1:-1;
-      view.selected=available[(index<0?(step>0?0:available.length-1):(index+step+available.length)%available.length)].id;
-      render(view);view.entries.find(entry=>entry.id===view.selected)?.button.scrollIntoView?.({block:'nearest'});
-    }else if(event.key==='Enter'&&(event.target===query||event.target===dialog||!event.target)){
-      event.preventDefault();
-      if(event.repeat)return;
-      const entry=view.entries.find(entry=>entry.id===view.selected);
-      if(entry)void choose(view,entry,view.render);
+      const index=available.indexOf(focused??view.selected),step=event.key==='ArrowDown'?1:-1;
+      const next=available[(index+step+available.length)%available.length];
+      highlight(view,next);
+      if(focused)next.button.focus({preventScroll:true});
+      next.button.scrollIntoView?.({block:'nearest'});
+    }else if(event.key==='Enter'){
+      const useSelection=event.target===query||event.target===dialog;
+      const nativeButton=event.target===dismiss||view.entries.some(entry=>entry.button===event.target&&!entry.button.disabled);
+      if(!useSelection&&!nativeButton)return;
+      if(useSelection||event.repeat)event.preventDefault();
+      if(event.repeat||useSelection&&!view.selected)return;
+      heldActions.add(physicalKey(event));
+      if(useSelection)void choose(view,view.selected,view.render);
     }
   });
   dismiss.addEventListener('click',close);

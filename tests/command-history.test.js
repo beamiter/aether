@@ -17,7 +17,16 @@ function element() {
 }
 function setup(invoke) {
   const controls = new Map();
-  const document = {createElement: element, querySelector(id) { if (!controls.has(id)) controls.set(id, element()); return controls.get(id); }, addEventListener() {}};
+  let focused = null;
+  function createElement() {
+    const node = element();
+    node.focus = () => { focused = node; };
+    return node;
+  }
+  const document = {createElement, querySelector(id) { if (!controls.has(id)) controls.set(id, createElement()); return controls.get(id); }, addEventListener() {}};
+  const control = name => document.querySelector(name ? `#command-history-${name}` : '#command-history');
+  const results = control('results');
+  results.querySelectorAll = () => results.children.map(item => item.children[0]).filter(button => !button.disabled);
   const owner = {session: 'source', epoch: 1, generation: 1};
   let current = {owner, prompt: '5'};
   const insertions = [];
@@ -25,7 +34,12 @@ function setup(invoke) {
     insert: async (selection, target, receipt) => { insertions.push({selection, target}); receipt(null); },
     returnToTerminal() {}, announce() {},
   });
-  return {control: name => document.querySelector(`#command-history-${name}`), insertions,
+  return {control, insertions, focused: () => focused,
+    key(key, extra = {}) {
+      const event = {key, target: focused, preventDefault() { this.defaultPrevented = true; }, ...extra};
+      control('').handlers.keydown(event);
+      return event.defaultPrevented === true;
+    },
     rotate() { current = {owner: {...owner, generation: 2}, prompt: '6'}; picker.updateOwner(); }};
 }
 const row = {id: 7, command: 'printf Café', cwd: '/project', exitCode: 0, endTimeMs: 10};
@@ -65,4 +79,35 @@ test('a stale row from an older catalog cannot recall a different record after r
   assert.equal(h.control('results').children[0].children[0].textContent, 'new command');
   await oldButton.handlers.click();
   assert.equal(h.insertions.length, 0);
+});
+
+test('history arrows browse enabled results and Enter keeps the focused result’s native activation', async () => {
+  const h = setup(async () => ({catalogId: 'catalog', rows: [row, {...row, id: 8, command: 'printf second'}], diagnostics: []}));
+  const query = h.control('query');
+  h.control('open').handlers.click();
+  assert.equal(h.key('ArrowDown'), false);
+  await tick();
+  const [first, second] = h.control('results').querySelectorAll();
+  assert.equal(h.key('ArrowDown', {isComposing: true}), false);
+  assert.equal(h.key('ArrowDown', {shiftKey: true}), false);
+  assert.equal(h.focused(), query);
+  assert(h.key('ArrowDown'));
+  assert.equal(h.focused(), first);
+  assert(h.key('ArrowDown'));
+  assert.equal(h.focused(), second);
+  assert(h.key('ArrowDown'));
+  assert.equal(h.focused(), second);
+  assert(h.key('ArrowUp'));
+  assert.equal(h.focused(), first);
+  assert(h.key('ArrowUp'));
+  assert.equal(h.focused(), query);
+  const outcome = h.control('outcome');
+  outcome.focus();
+  assert.equal(h.key('ArrowDown'), false);
+  assert.equal(h.focused(), outcome);
+  query.focus();
+  h.key('ArrowDown'); h.key('ArrowDown');
+  assert.equal(h.key('Enter'), false);
+  await h.focused().handlers.click();
+  assert.deepEqual(h.insertions[0].selection, {catalogId: 'catalog', recordId: 8});
 });

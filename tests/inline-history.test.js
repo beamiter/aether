@@ -115,12 +115,79 @@ test('inline same-page wheel copies frozen rows and falls back for page, scale a
   await wheel(-20);assert.equal(requests,2);assert.equal(copies.length,0,'new page identity cannot copy');
   await wheel(3);assert.equal(copies.length,1,'overlapping shifts within the admitted page reuse rows');
   copies.length=0;
-  reader.update(owner,true,'2');assert.equal(reader.active(),false);
+  reader.update(owner,true,'19');assert.equal(reader.active(),false);
   reader.page({key:'PageUp'});await settle();
   assert.equal(requests,3);assert.equal(copies.length,0,'retention reset adds no row copy');
-  frame={...frame,layout:'2'};reader.update(owner,true,'2');assert.equal(reader.active(),false);
+  frame={...frame,layout:'2'};reader.update(owner,true,'19');assert.equal(reader.active(),false);
  }finally{
   if(descriptor)Object.defineProperty(globalThis,'devicePixelRatio',descriptor);
   else delete globalThis.devicePixelRatio;
  }
+});
+
+test('inline history stays open during unrelated eviction and continues across pages',async()=>{
+ const owner={session:'retained',epoch:1,generation:1};
+ const frame={session:owner.session,epoch:1,layout:'1',cols:1,rows:['x','y','z'].map(text=>[cell(text)])};
+ const viewport={clientHeight:72,addEventListener(){}};
+ let painted=[];
+ const context={setTransform(){},clearRect(){painted=[];},save(){},restore(){},beginPath(){},rect(){},clip(){},fillRect(){},
+  fillText(text){painted.push(text);}};
+ const canvas={style:{},addEventListener(){},getContext:()=>context,
+  getBoundingClientRect:()=>({left:0,top:0,width:12,height:72})};
+ let firstRetained=1,lastRetained=20,pendingReply;
+ const requests=[];
+ const reader=installInlineHistory({canvas,viewport,getOwner:()=>owner,getFrame:()=>frame,focus(){},
+  async fetchHistory(_,request){
+   requests.push(request);
+   const size=6,lastPage=lastRetained-size+1;
+   const start=request.anchor?Math.max(firstRetained,Math.min(lastPage,Number(request.anchor.row)+request.shift)):lastPage;
+   const ids=Array.from({length:size},(_,index)=>start+index);
+   const glyph=id=>String.fromCharCode(64+id);
+   if(pendingReply)await pendingReply;
+   return JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:String(lastRetained),cols:1,
+    offset:lastPage-start,total_rows:lastRetained-firstRetained+1,
+    text:ids.map((id,index)=>glyph(id)+(id===13||index===size-1?'':'\n')).join(''),
+    rows:ids.map(id=>({source:{row:String(id),column:0},text_offset_runs:[[1,1]],
+     paint:packedRow({cells:[cell(glyph(id))],wrapped:id===13})}))});
+  }});
+ async function up(){assert.equal(reader.page({key:'PageUp'}),true);await settle();}
+ reader.update(owner,true,'1');await up();
+ assert.deepEqual(painted,['S','T','x']);
+
+ firstRetained=8;lastRetained=27;
+ reader.update(owner,true,'8');
+ assert.equal(canvas.hidden,false);
+ assert.deepEqual(painted,['S','T','x']);
+ await up();assert.deepEqual(painted,['Q','R','S']);
+ await up();assert.deepEqual(painted,['O','P','Q']);
+ assert.equal(requests.length,1,'paging within the retained cache need not fetch again');
+ await up();
+ assert.deepEqual(requests[1].anchor,{row:'15',column:0});
+ assert.equal(requests[1].shift,-2);
+ assert.deepEqual(painted,['M','N','O'],'shifted archive indices still show the immediately preceding logical rows');
+
+ assert.equal(reader.page({key:'PageDown'}),true);await settle();
+ assert.deepEqual(painted,['O','P','Q']);
+ assert.ok(reader.previewPoint({clientX:1,clientY:1}));
+ reader.update(owner,true,'14');
+ assert.equal(canvas.hidden,false,'eviction of the cached first row keeps the later visible source');
+ assert.ok(reader.previewPoint({clientX:1,clientY:1}),'an independent line can still resolve a file reference');
+ await up();assert.deepEqual(painted,['N','O','P'],'paging clamps to the first surviving row in the cache');
+ assert.equal(reader.previewPoint({clientX:1,clientY:1}),null,'file references cannot use an expired wrapped prefix');
+ assert.ok(reader.previewPoint({clientX:1,clientY:25}),'the next unwrapped line remains eligible');
+ reader.update(owner,true,'15');
+ assert.equal(canvas.hidden,true,'expiry of the displayed source retires the viewport');
+
+ firstRetained=15;
+ await up();await up();await up();
+ assert.deepEqual(painted,['V','W','X']);
+ let finishReply;
+ pendingReply=new Promise(resolve=>{finishReply=resolve;});
+ const count=requests.length;
+ assert.equal(reader.page({key:'PageUp'}),true);
+ assert.equal(requests.length,count+1,'cross-page request is in flight');
+ reader.update(owner,true,'23');
+ assert.equal(canvas.hidden,true);
+ finishReply();await settle();
+ assert.equal(canvas.hidden,true,'a stale receipt cannot reopen the expired reader even if part of its page remains retained');
 });

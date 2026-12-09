@@ -1,5 +1,5 @@
 import {cssColor} from './cell-colors.js';
-import {acceptHistoryProjection, CHANNEL_RENDITION_VERSION} from './frames-v4.js';
+import {acceptHistoryProjection, channelCounter, CHANNEL_RENDITION_VERSION} from './frames-v4.js';
 import {CELL_HEIGHT, clearPaint, paint} from './frames.js';
 import {terminalCellAt} from './viewport.js';
 
@@ -10,6 +10,9 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
   let oldest;
   let reader = null;
   let wheelRemainder = 0;
+
+  const pageStart = page => page.total_rows - page.offset - page.rows.length;
+  const retained = source => oldest === undefined || oldest !== null && channelCounter(source.row) >= oldest;
 
   function reset() {
     reader = null;
@@ -24,18 +27,25 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
     current.loading = true;
     const isCurrent = () => reader === current && getOwner() === current.owner;
     try {
-      const frame = current.frame;
-      const height = frame.rows.length;
       while (isCurrent()) {
+        const frame = current.frame;
+        const height = frame.rows.length;
         const page = current.page;
+        let position = {};
         if (page) {
-          current.distance = Math.min(current.distance, current.edge);
+          const first = pageStart(page);
+          const retainedIndex = page.sources.findIndex(retained);
+          if (retainedIndex < 0) {
+            reset();
+            return;
+          }
+          const minimum = retainedIndex ? first + retainedIndex : 0;
+          current.distance = Math.min(current.distance, Math.max(0, current.edge - minimum));
           if (!current.distance) {
             reset();
             return;
           }
           const top = current.edge - current.distance;
-          const first = page.total_rows - page.offset - page.rows.length;
           const end = Math.min(current.edge, top + height);
           if (top >= first && top < first + page.rows.length &&
               (end <= first + page.rows.length || current.requestedTop === top)) {
@@ -65,10 +75,12 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
             return;
           }
           current.requestedTop = top;
+          const painted = current.painted;
+          const anchorIndex = current.oldest !== oldest && painted?.page === page
+            ? Math.max(retainedIndex, painted.top - first) : retainedIndex;
+          position = {anchor: page.sources[anchorIndex], shift: top - first - anchorIndex};
         }
-        const anchor = page?.sources[0];
-        const first = page ? page.total_rows - page.offset - page.rows.length : 0;
-        const position = anchor ? {anchor, shift: current.requestedTop - first} : {};
+        const requestedOldest = oldest;
         const value = await fetchHistory(current.owner, {
           frameVersion: CHANNEL_RENDITION_VERSION, compactOffsets: true, offset: 0, ...position,
         });
@@ -78,8 +90,23 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
           reset();
           return;
         }
+        // Once the history origin moves, indices in a fresh page are no
+        // longer measured from the initial archive. Rebase only when the
+        // reader requests another page, leaving the painted view untouched.
+        if (page && current.oldest !== oldest) {
+          const index = next.sources.findIndex(source => source.row === position.anchor.row && source.column === position.anchor.column);
+          const first = pageStart(next);
+          const requested = index < 0 ? 0 : index + position.shift;
+          const top = first + Math.max(0, Math.min(next.rows.length - 1, requested));
+          const moved = current.edge - current.distance - current.requestedTop;
+          current.edge = next.total_rows;
+          current.distance = Math.max(0, current.edge - top - moved);
+          current.requestedTop = top;
+          current.frame = getFrame() ?? frame;
+        }
         current.edge ??= next.total_rows;
         current.page = next;
+        current.oldest = requestedOldest;
       }
     } catch {
       if (isCurrent()) reset();
@@ -130,15 +157,25 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
       const painted=reader?.painted;
       if(!painted||canvas.hidden||reader.owner!==getOwner())return null;
       const point=terminalCellAt(painted.frame,canvas,event.clientX,event.clientY);
-      return point&&point.row<painted.archived
-        ? {frame:painted.page,row:point.row+painted.top-painted.first,col:point.col}:null;
+      if(!point||point.row>=painted.archived)return null;
+      const page=painted.page,row=point.row+painted.top-painted.first;
+      if(!retained(page.sources[0])){
+        // Reference resolution can use the earlier rows of a wrapped line.
+        let start=row;
+        while(start>0&&page.rows[start-1].wrapped)start--;
+        if(!retained(page.sources[start]))return null;
+      }
+      return {frame:page,row,col:point.col};
     },
     reset,
     update(attachment, enabled, firstRetained) {
       const next = enabled ? attachment : null;
-      if (owner !== next || (firstRetained !== undefined && oldest !== firstRetained) ||
+      if (owner !== next) oldest = undefined;
+      if (firstRetained !== undefined) oldest = firstRetained === null ? null : channelCounter(firstRetained);
+      const painted = reader?.painted;
+      const source = painted?.page.sources[painted.top - painted.first];
+      if (owner !== next || (reader && oldest === null) || (source && !retained(source)) ||
           (reader && reader.frame.layout !== getFrame()?.layout)) reset();
-      if (firstRetained !== undefined) oldest = firstRetained;
       owner = next;
     },
     page(event) {

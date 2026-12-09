@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {acceptHistory,installHistory} from '../web/history.js';
 import {CHANNEL_RENDITION_VERSION} from '../web/frames-v4.js';
+import {CELL_HEIGHT,CELL_WIDTH,configureTerminalFont} from '../web/frames.js';
 import {packedRow} from './fixtures/packed-channel.js';
 const page=(epoch=1,text='hello\nworld',offset=0,total_rows=3)=>({epoch,revision:'12',offset,total_rows,text});
 const tick=()=>new Promise(r=>setImmediate(r));
@@ -291,10 +292,18 @@ function searchSetup(){
  const requests=[];
  const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},form:element(),query:element(),find:element(),older:element(),newer:element(),cancel:element(),status:element(),enabled:()=>true};
  const output=element(), older=element();
- output.focus=()=>{output.focusCount=(output.focusCount??0)+1;};
+ const document={activeElement:controls.query,body:element(),hasFocus:()=>true};
+ const panel={open:true,classList:{contains:name=>name==='history-in-place'}};
+ controls.form.closest=()=>panel;
+ output.ownerDocument=document;
+ output.focus=options=>{
+  output.focusCount=(output.focusCount??0)+1;
+  output.focusOptions=options;
+  document.activeElement=output;
+ };
  const history=installHistory({output,label:element(),older,newer:element(),refresh:element(),searchControls:controls,
   getOwner:()=>owner,invoke:(name,args)=>new Promise((resolve,reject)=>requests.push({name,args,resolve,reject}))});
- return {controls,output,requests,dismiss:history.dismiss,olderPage:()=>older.handlers.click(),
+ return {controls,document,output,requests,dismiss:history.dismiss,olderPage:()=>older.handlers.click(),
   rotate:()=>{owner={...owner,generation:owner.generation+1};history.updateSearchControls();},
   find:query=>{controls.query.value=query;return controls.form.handlers.submit({preventDefault(){}});}};
 }
@@ -312,6 +321,31 @@ test('native search sends one bounded step at a time and selects a validated UTF
  assert.match(h.controls.status.textContent,/History changed/);assert.deepEqual(h.output.selection,[3,4]);
  assert.equal(h.controls.older.disabled,true);
 });
+test('a match selects text without stealing focus after the reader changes controls',async()=>{
+ const h=searchSetup(), pending=h.find('needle');
+ const otherField={};h.document.activeElement=otherField;
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle'),start:0,end:6});
+ await pending;
+ assert.deepEqual(h.output.selection,[0,6]);
+ assert.equal(h.document.activeElement,otherField);
+ assert.equal(h.controls.older.disabled,false);
+});
+
+test('matching history still focuses the output after its busy navigation button blurs',async()=>{
+ const h=searchSetup(), first=h.find('needle');
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle'),start:0,end:6});
+ await first;
+ h.document.activeElement=h.controls.older;
+ const older=h.controls.older.handlers.click();
+ assert.equal(h.controls.older.disabled,true);
+ h.document.activeElement=h.document.body;
+ h.requests[1].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'old needle'),start:4,end:10});
+ await older;
+ assert.deepEqual(h.output.selection,[4,10]);
+ assert.equal(h.document.activeElement,h.output);
+ assert.deepEqual(h.output.focusOptions,{preventScroll:true});
+});
+
 test('a matched history window supplies the next ordinary page offset',async()=>{
  const h=searchSetup(), pending=h.find('中');
  h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:{...page(1,'这里 中',10,200),row_count:4},start:3,end:4});
@@ -319,6 +353,46 @@ test('a matched history window supplies the next ordinary page offset',async()=>
  const older=h.olderPage();assert.equal(h.requests[1].name,'history_shell');assert.equal(h.requests[1].args.offset,14);
  h.requests[1].resolve({...page(1,'older',14,200),row_count:4});await older;
  assert.equal(h.output.value,'older');
+});
+
+test('Find reveals the projected width of a wide match in a narrow history viewport',async()=>{
+ const element=()=>({value:'',textContent:'',style:{},dataset:{},handlers:{},selectionStart:0,selectionEnd:0,focus(){},
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,action){this.handlers[name]=action;}});
+ const output=element(),refresh=element(),viewport={...element(),scrollLeft:0,scrollTop:0,clientWidth:48,clientHeight:96};
+ const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),
+  cancel:element(),status:element(),enabled:()=>true};
+ const context={setTransform(){},clearRect(){},fillRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){}};
+ const owner={session:'wide-history',epoch:1,generation:1};
+ const cell=(text,width)=>({text,width,foreground:'#ffffff',background:'#000000',style:0});
+ const prefix=Array.from({length:4},()=>[cell('界',2),cell(' ',0)]).flat();
+ const text='界界界界🐍e\u0301.',revision='9';
+ const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision,cols:12,offset:0,total_rows:1,text,
+  rows:[{source:{row:'42',column:0},text_offsets:[0,1,1,2,2,3,3,4,4,6,6,8,9],
+   paint:packedRow({wrapped:false,cells:[...prefix,cell('🐍',2),cell(' ',0),cell('e\u0301',1),cell('.',1)]})}]});
+ installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas:{...element(),getContext:()=>context}},
+  searchControls:controls,enableProjection:()=>true,invoke:async(name,args)=>name==='history_shell'?projection:{
+   kind:'match',id:args.search.id,epoch:1,start:4,end:8,
+   snapshot:{epoch:1,revision,text,offset:0,total_rows:1,row_count:1},projection,
+  }});
+ controls.query.value='🐍e\u0301';
+ const find=()=>controls.form.handlers.submit({preventDefault(){}});
+ await find();
+ assert.equal(output.value.slice(output.selectionStart,output.selectionEnd),controls.query.value);
+ assert.equal(viewport.scrollLeft,84);
+
+ viewport.scrollLeft=90;
+ await find();
+ assert.equal(viewport.scrollLeft,90,'a visible match keeps the current horizontal position');
+
+ viewport.clientWidth=24;
+ await find();
+ assert.equal(viewport.scrollLeft,96,'an oversized match starts at the complete wide cell');
+
+ viewport.scrollLeft=0;
+ await refresh.handlers.click();
+ assert.equal(viewport.scrollLeft,0,'ordinary refresh keeps a reader’s horizontal position');
 });
 
 test('projected SSH match copy verifies the exact search receipt even across its paint window',async()=>{
@@ -333,7 +407,7 @@ test('projected SSH match copy verifies the exact search receipt even across its
  installHistory({older:element(),newer:element(),refresh:element(),output,label:element(),getOwner:()=>owner,
   visual:{viewport:{...element(),scrollTop:0,clientHeight:96},spacer:element(),canvas:{...element(),getContext:()=>context}},
   searchControls:controls,enableProjection:()=>true,copyControls:{button,status,verify:()=>true,write:text=>writes.push(text)},
-  invoke:(name,args)=>new Promise(resolve=>requests.push({name,args,resolve}))});
+  invoke:(name,args)=>new Promise((resolve,reject)=>requests.push({name,args,resolve,reject}))});
  const text='ab', source={row:'42',column:0}, revision='9';
  const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision,cols:1,offset:1,total_rows:2,text,
   rows:[{source,text_offsets:[0,1],paint:packedRow({wrapped:true,cells:[
@@ -351,10 +425,69 @@ test('projected SSH match copy verifies the exact search receipt even across its
  assert.deepEqual(writes,[]);
  const correct=button.handlers.click();requests[2].resolve({owner,text});await correct;
  assert.deepEqual(writes,[text]);
+ controls.query.value='[';
+ const invalid=controls.form.handlers.submit({preventDefault(){}});
+ requests[3].reject(Error('Invalid history search pattern.'));await invalid;
+ const preserved=button.handlers.click();
+ assert.deepEqual(requests[4].args.selection,{search_id:1,position:1,revision,start:0,end:2,expected:text});
+ requests[4].resolve({owner,text});await preserved;
+ assert.deepEqual(writes,[text,text]);
  const expired=button.handlers.click();const previous=owner;owner={...owner,generation:4};
- requests[3].resolve({owner:previous,text});await expired;
- assert.deepEqual(writes,[text]);
+ requests[5].resolve({owner:previous,text});await expired;
+ assert.deepEqual(writes,[text,text]);
 });
+
+test('SSH copy verifies the visible archived selection after a different Find has no matches',async()=>{
+ const element=()=>({value:'',textContent:'',style:{},dataset:{},handlers:{},selectionStart:0,selectionEnd:0,focus(){},
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,action){this.handlers[name]=action;}});
+ const output=element(),button=element(),status=element(),requests=[],writes=[];
+ const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),
+  cancel:element(),status:element(),enabled:()=>true};
+ const owner={session:'remote',epoch:1,generation:3},anchor={row:'42',column:0},revision='9',text='界x';
+ let nativeSearchId;
+ const cell=(text,width)=>({text,width,foreground:'#ffffff',background:'#000000',style:0});
+ const snapshot={epoch:1,revision,text,offset:0,total_rows:1,row_count:1};
+ const projection=JSON.stringify({...snapshot,owner,version:CHANNEL_RENDITION_VERSION,cols:3,
+  rows:[{source:anchor,text_offsets:[0,1,1,2],paint:packedRow({wrapped:false,cells:[cell('界',2),cell(' ',0),cell('x',1)]})}]});
+ const context={setTransform(){},clearRect(){},fillRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){}};
+ installHistory({older:element(),newer:element(),refresh:element(),output,label:element(),getOwner:()=>owner,
+  visual:{viewport:{...element(),scrollTop:0,clientHeight:96},spacer:element(),canvas:{...element(),getContext:()=>context}},
+  searchControls:controls,enableProjection:()=>true,copyControls:{button,status,verify:()=>true,write:text=>writes.push(text)},
+  invoke:async(name,args)=>{
+   requests.push({name,args});
+   if(name==='copy_projected_history'){
+    if(args.selection.search_id!==undefined&&args.selection.search_id!==nativeSearchId)
+     throw Error('History search selection changed. Start a new search.');
+    return {owner,text};
+   }
+   nativeSearchId=args.search.id;
+   return args.search.restart&&args.search.id===1?
+    {kind:'match',id:1,epoch:1,start:0,end:2,position:1,found:1,snapshot,projection}:
+    {kind:'end',id:args.search.id,epoch:1,found:Number(args.search.id===1),complete:true};
+  }});
+ const find=()=>controls.form.handlers.submit({preventDefault(){}});
+ controls.query.value=text;
+ await find();
+ await controls.older.handlers.click();
+ await button.handlers.click();
+ assert.equal(requests.at(-1).args.selection.search_id,1,'no older match keeps the current search receipt');
+ controls.query.value='absent';
+ controls.query.handlers.input();
+ await button.handlers.click();
+ assert.equal(requests.at(-1).args.selection.search_id,1,'editing the query leaves the native receipt valid');
+
+ await find();
+ assert.equal(controls.status.textContent,'No matches in retained history.');
+ assert.equal(output.value.slice(output.selectionStart,output.selectionEnd),text);
+ await button.handlers.click();
+ assert.deepEqual(requests.at(-1).args.selection,{
+  anchor,columns:3,raw_rows:true,row_count:1,start_row:0,start_col:0,end_row:0,end_col:3,expected:text,
+ });
+ assert.deepEqual(writes,[text,text,text]);
+ assert.equal(status.textContent,'Selection copied.');
+});
+
 test('dismissed history ignores a late match even after reopening on the same pane',async()=>{
  const h=searchSetup();
  const stale=h.find('old');
@@ -464,6 +597,114 @@ test('projected history preserves exact backward selection while reflowing overl
  assert.deepEqual([output.selectionStart,output.selectionEnd],[0,0]);
 });
 
+
+test('archive drags scroll both overflowing axes and retire the frame when selection ends',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},selectionStart:0,selectionEnd:0,
+  focus(){},setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,handle){this.handlers[name]=handle;}});
+ let animation=0;
+ const queued=new Map(), owner={session:'archive-drag',epoch:1,generation:1};
+ const viewport={...element(),scrollTop:0,scrollLeft:0,clientTop:1,clientLeft:1,
+  clientWidth:48,clientHeight:48,scrollWidth:96,scrollHeight:288,
+  getBoundingClientRect:()=>({left:100,top:50}),ownerDocument:{defaultView:{
+   requestAnimationFrame(callback){queued.set(++animation,callback);return animation;},
+   cancelAnimationFrame(frame){queued.delete(frame);},
+  }}};
+ const context={setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){},fillRect(){},clearRect(){},fillText(){}};
+ const canvas={...element(),getContext:()=>context,
+  getBoundingClientRect(){return {left:101-viewport.scrollLeft,
+   top:51+Number.parseFloat(this.style.top)-viewport.scrollTop,
+   width:Number.parseFloat(this.style.width),height:Number.parseFloat(this.style.height)};}};
+ const output=element(),refresh=element();
+ const text=Array.from({length:12},()=> '01234567').join('\n');
+ const paint=packedRow({wrapped:false,cells:Array.from('01234567',text=>({
+  text,width:1,foreground:'#ffffff',background:'#000000',style:0,
+ }))});
+ const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,cols:8,revision:'1',offset:0,total_rows:12,text,
+  rows:Array.from({length:12},(_,index)=>({source:{row:String(index+1),column:0},
+   text_offsets:Array.from({length:9},(_,column)=>index*9+column),paint}))});
+ const ui=installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas},enableProjection:()=>true,invoke:async()=>projection});
+ await refresh.handlers.click();
+ const pointer=(event,clientX,clientY,pointerId=1)=>canvas.handlers[event]?.({
+  button:0,pointerId,clientX,clientY,preventDefault(){},
+ });
+ const draw=()=>{
+  assert.equal(queued.size,1);
+  const [id,callback]=queued.entries().next().value;
+  queued.delete(id);callback();
+ };
+ const selected=()=>output.value.slice(output.selectionStart,output.selectionEnd);
+ pointer('pointerdown',107,57);
+ pointer('pointermove',146,57,2);
+ assert.equal(queued.size,0,'an unrelated pointer does not move the archive');
+ pointer('pointermove',146,57);
+ for(let frame=0;frame<6;frame++)draw();
+ assert.equal(viewport.scrollLeft,48);
+ assert.equal(selected(),'01234567');
+ assert.equal(queued.size,0,'the horizontal limit has no pending frame');
+ Object.defineProperty(viewport,'scrollLeft',{get:()=>48,set(){}});
+ viewport.scrollWidth=97;
+ pointer('pointermove',146,57);
+ draw();
+ assert.equal(queued.size,0,'a browser-clamped edge ends the loop even if the rounded dimensions disagree');
+ pointer('pointermove',125,97);
+ for(let frame=0;frame<10;frame++)draw();
+ assert.ok(viewport.scrollTop>=100&&selected().includes('01234567\n01234567\n01234567'));
+ pointer('pointerup',125,97);
+ assert.equal(queued.size,0);
+ const top=viewport.scrollTop,current=selected();
+ pointer('pointermove',125,97);
+ assert.equal(viewport.scrollTop,top);
+ assert.equal(selected(),current);
+
+ pointer('pointerdown',125,77);
+ pointer('pointermove',125,97);
+ assert.equal(queued.size,1);
+ ui.dismiss();
+ assert.equal(queued.size,0,'dismissal retires the old pointer before rehosting');
+});
+
+test('archive font changes keep the top row and left column, including a deferred viewport',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},selectionStart:0,selectionEnd:0,
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,handle){this.handlers[name]=handle;}});
+ const panel={...element(),open:true},refresh=element(),output=element(),spacer=element();
+ const viewport={...element(),closest:()=>panel,scrollTop:0,scrollLeft:0,clientWidth:48,clientHeight:72};
+ const context={setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){},fillRect(){},clearRect(){},fillText(){}};
+ const owner={session:'archive-font',epoch:1,generation:1},cols=16,rows=14;
+ const line='0123456789 ABCDE';
+ const paint=packedRow({wrapped:false,cells:Array.from(line,text=>({
+  text,width:1,foreground:'#ffffff',background:'#000000',style:0,
+ }))});
+ const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,cols,revision:'1',offset:0,
+  total_rows:rows,text:Array.from({length:rows},()=>line).join('\n'),
+  rows:Array.from({length:rows},(_,index)=>({source:{row:String(index+1),column:0},
+   text_offsets:Array.from({length:cols+1},(_,column)=>index*(cols+1)+column),paint}))});
+ const ui=installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer,canvas:{...element(),getContext:()=>context}},enableProjection:()=>true,invoke:async()=>projection});
+ const resize=size=>{
+  const oldWidth=CELL_WIDTH,oldHeight=CELL_HEIGHT;
+  configureTerminalFont(null,{font_family:'monospace',font_size:size});
+  ui.refreshGeometry(oldHeight,oldWidth);
+ };
+ try{
+  await refresh.handlers.click();
+  viewport.scrollLeft=63;viewport.scrollTop=102;
+  output.setSelectionRange(75,79);
+  resize(24);
+  assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[84,136]);
+  assert.deepEqual([spacer.style.width,spacer.style.height],['256px','448px']);
+  assert.equal(output.value.slice(output.selectionStart,output.selectionEnd),'789 ');
+
+  ui.relocateViewport(()=>{panel.open=false;viewport.scrollLeft=viewport.scrollTop=0;});
+  resize(21);
+  resize(18);
+  assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[0,0]);
+  panel.open=true;panel.handlers.toggle();
+  assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[63,102]);
+ }finally{configureTerminalFont(null,{font_family:'monospace',font_size:18});}
+});
 
 test('unselected same-page history scroll copies retained rows and falls back across paint boundaries',async()=>{
  const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
@@ -594,6 +835,42 @@ test('owned history selection overlay retains base pixels and exact wide text ac
  }finally{if(originalScale===undefined)delete globalThis.devicePixelRatio;else globalThis.devicePixelRatio=originalScale;}
 });
 
+test('automatic history reflow keeps the visible source after a scroll during the request',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,handle){this.handlers[name]=handle;}});
+ const owner={session:'owner',epoch:1,generation:2},requests=[];
+ const viewport={...element(),scrollTop:0,clientHeight:48},refresh=element(),older=element();
+ const context={setTransform(){},clearRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){},fillRect(){}};
+ const ui=installHistory({older,newer:element(),refresh,output:element(),label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas:{...element(),getContext:()=>context}},enableProjection:()=>true,
+  invoke:(_,args)=>new Promise(resolve=>requests.push({args,resolve}))});
+ function projection(revision,sources,cols,offset){
+  const labels=sources.map((_,index)=>String.fromCharCode(65+index));
+  return JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision,cols,offset,total_rows:30,
+   text:labels.join('\n'),rows:sources.map(([row,column],index)=>({source:{row:String(row),column},
+    text_offsets:[2*index,2*index+1],paint:packedRow({wrapped:false,cells:[{
+     text:labels[index],foreground:'#ffffff',background:'#000000',width:1,style:0}]})}))});
+ }
+ const first=refresh.handlers.click();
+ requests[0].resolve(projection('1',[[20,0],[21,0],[21,4],[22,0],[22,4],[23,0]],4,0));
+ await first;
+ viewport.scrollTop=2*24+5;
+ const resize=ui.refreshProjection();
+ assert.deepEqual(requests[1].args.anchor,{row:'21',column:4});
+ assert.equal(requests[1].args.shift,-2);
+ viewport.scrollTop=4*24+7;
+ const reflowed=projection('2',[[19,0],[20,0],[21,0],[21,6],[22,0],[22,2],[22,8],[23,0]],6,2);
+ requests[1].resolve(reflowed);await resize;
+ assert.equal(viewport.scrollTop,5*24+7,'the latest viewport follows the new row containing the old source');
+
+ const navigating=older.handlers.click();
+ assert.equal(ui.refreshProjection(),undefined,'automatic reflow does not replace pending user navigation');
+ requests[2].resolve(reflowed);await navigating;
+ assert.equal(requests.length,3);
+ assert.equal(viewport.scrollTop,0,'explicit navigation still starts at the top of its page');
+});
+
 test('parked history revalidates the source in the returning shell generation',async()=>{
  const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
   setSelectionRange(start,end,direction='none'){Object.assign(this,{selectionStart:start,selectionEnd:end,selectionDirection:direction});},
@@ -644,6 +921,62 @@ test('parked history revalidates the source in the returning shell generation',a
  assert.equal(output.value,'');
  assert.equal(viewport.hidden,true);
  assert.match(label.textContent,/History source expired/);
+});
+
+test('a restored history viewport keeps both reading coordinates through closed panel relocation',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
+  setSelectionRange(start,end,direction='none'){Object.assign(this,{selectionStart:start,selectionEnd:end,selectionDirection:direction});},
+  addEventListener(name,handle){this.handlers[name]=handle;}});
+ const panel={...element(),open:true},refresh=element(),output=element();
+ let actualTop=0,actualLeft=0;
+ const viewport={...element(),closest:()=>panel,
+  get clientHeight(){return panel.open?72:0;},get scrollTop(){return actualTop;},
+  set scrollTop(top){if(panel.open)actualTop=top;},
+  get clientWidth(){return panel.open?60:0;},get scrollLeft(){return actualLeft;},
+  set scrollLeft(left){if(panel.open)actualLeft=left;}};
+ const context={setTransform(){},clearRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){},fillRect(){}};
+ const requests=[];
+ let owner={session:'A',epoch:1,generation:1};
+ const ui=installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas:{...element(),getContext:()=>context}},enableProjection:()=>true,
+  invoke:(_,args)=>new Promise(resolve=>requests.push({args,resolve}))});
+ const cols=12,labels=[...'ABCDEFGHIJKLMNOPQRST'].map(label=>label.repeat(cols));
+ const snapshot=()=>JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'25',cols,offset:0,
+  total_rows:labels.length,text:labels.join('\n'),rows:labels.map((text,index)=>({source:{row:String(10+index),column:0},
+   text_offsets:Array.from({length:cols+1},(_,column)=>index*(cols+1)+column),
+   paint:packedRow({wrapped:false,cells:Array.from(text,cell=>({
+    text:cell,foreground:'#ffffff',background:'#000000',width:1,style:0,
+   }))})}))});
+
+ const opening=refresh.handlers.click();requests[0].resolve(snapshot());await opening;
+ const readingTop=11*24+7,readingLeft=6*12+5;
+ viewport.scrollTop=readingTop;
+ viewport.scrollLeft=readingLeft;
+ const start=11*(cols+1)+5;
+ output.setSelectionRange(start,start+2,'backward');
+ ui.park();panel.open=false;actualTop=actualLeft=0;
+ owner={session:'B',epoch:2,generation:1};
+ assert.equal(ui.restoreParked(),undefined);
+ owner={session:'A',epoch:1,generation:2};
+ const returning=ui.restoreParked();requests[1].resolve(snapshot());await returning;
+ assert.deepEqual([viewport.scrollTop,viewport.scrollLeft],[0,0],'closed details cannot apply its scroll positions yet');
+ panel.open=true;panel.handlers.toggle?.();
+ assert.deepEqual([viewport.scrollTop,viewport.scrollLeft],[readingTop,readingLeft]);
+ assert.deepEqual([output.selectionStart,output.selectionEnd,output.selectionDirection],[start,start+2,'backward']);
+
+ ui.relocateViewport(()=>{actualTop=actualLeft=0;});
+ assert.deepEqual([viewport.scrollTop,viewport.scrollLeft],[readingTop,readingLeft],'moving the open pane preserves the viewport');
+ ui.relocateViewport(()=>{panel.open=false;actualTop=actualLeft=0;});
+ ui.park();
+ owner={session:'A',epoch:1,generation:3};
+ const reopened=ui.restoreParked();requests[2].resolve(snapshot());await reopened;
+ panel.open=true;panel.handlers.toggle();
+ assert.deepEqual([viewport.scrollTop,viewport.scrollLeft],[readingTop,readingLeft],'parking again keeps the deferred position');
+
+ ui.park();
+ owner={session:'B',epoch:2,generation:1};
+ const unvisited=refresh.handlers.click();requests[3].resolve(snapshot());await unvisited;
+ assert.equal(viewport.scrollLeft,0,'the next shell starts at its own archive left edge');
 });
 
 test('pattern search options select original text and changing an option cancels an in-flight response',async()=>{

@@ -56,8 +56,21 @@ test('pane heading to tab bar promotes the retained leaf and a tab to tab bar ca
 });
 
 
-test('a remote heading can be promoted over either backend tab strip',()=>{
- const h=harness('pane',true);h.fire('pointerdown',50,80);h.fire('pointermove',300,10);
+test('the drop indication follows the tab strip currently under the pointer',()=>{
+ const h=harness('pane',true);h.fire('pointerdown',50,80);h.fire('pointermove',50,10);
+ assert.equal(h.tabBar.dataset.paneDrop,'true');
+ assert.equal(h.remoteBar.dataset.paneDrop,undefined);
+ h.fire('pointermove',300,10);
+ assert.equal(h.tabBar.dataset.paneDrop,undefined);
  assert.equal(h.remoteBar.dataset.paneDrop,'true');h.fire('pointerup',300,10);
  assert.deepEqual(h.parks,[h.snapshot]);assert.equal(h.remoteBar.dataset.paneDrop,undefined);
+});
+
+test('a collapsed tab strip neither previews nor accepts a drop',()=>{
+ const h=harness('pane');
+ h.tabBar.getBoundingClientRect=()=>({left:0,top:0,right:0,bottom:0,width:0,height:0});
+ h.fire('pointerdown',50,80);h.fire('pointermove',0,0);
+ assert.equal(h.tabBar.dataset.paneDrop,undefined);
+ h.fire('pointerup',0,0);
+ assert.deepEqual(h.parks,[]);
 });

@@ -14,6 +14,11 @@ export function modifierKey(name) {
   return modifiers.has(name);
 }
 
+export function terminalKeyName(event) {
+  // WebKitGTK may leave Shift+Tab unidentified while reporting its physical key.
+  return event.key === 'Unidentified' && event.code === 'Tab' ? 'Tab' : event.key;
+}
+
 function printable(name) {
   const code = name.codePointAt(0);
   return code !== undefined && code >= 32 && !(code >= 127 && code <= 159)
@@ -42,8 +47,9 @@ export function installTerminalKeys({getOwner,send,sendText}) {
     return currentOwner;
   }
   function snapshot(event, phase) {
+    const name = terminalKeyName(event);
     const keyEvent = {
-      phase, name: event.key, code: event.code || '',
+      phase, name, code: event.code || '',
       shift: !!event.shiftKey, alt: !!event.altKey, ctrl: !!event.ctrlKey,
       super_key: !!event.metaKey,
       caps_lock: event.getModifierState?.('CapsLock') === true,
@@ -51,7 +57,7 @@ export function installTerminalKeys({getOwner,send,sendText}) {
       focus_generation: focusGeneration,
       native_time: event.isTrusted === true ? Date.now() : null,
     };
-    const side = modifierKey(event.key) && Object.hasOwn(modifierSides,event.code)
+    const side = modifierKey(name) && Object.hasOwn(modifierSides,event.code)
       ? modifierSides[event.code] : null;
     if (side) {
       const [bit, family, field] = side;
@@ -77,7 +83,7 @@ export function installTerminalKeys({getOwner,send,sendText}) {
     clearText();
     const attachment = current();
     if (!attachment) return false;
-    const key = event.key;
+    const key = terminalKeyName(event);
     const physicalPad = keypad.test(event.code || '');
     const hasText = printable(key) && !event.ctrlKey && !event.altKey && !event.metaKey;
     if (modifierKey(key) && (!event.code || event.code === 'Unidentified')) return false;

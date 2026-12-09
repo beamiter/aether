@@ -150,9 +150,13 @@
       <button id="terminal-chat-send" type="button" disabled>Send command</button>
     </div>
     <div class="viewport">
-      <div class="terminal-surface"><canvas tabindex="0" aria-label="Active terminal keyboard and composition input"></canvas><div id="terminal-cursor" aria-hidden="true" hidden></div><div id="terminal-selection" aria-hidden="true"></div></div>
-      <textarea id="ime-input" rows="1" wrap="off" spellcheck="false" autocomplete="off" aria-label="Terminal input"></textarea>
-      <span id="terminal-preedit" aria-label="Terminal composition" hidden></span>
+      <div class="terminal-surface">
+        <canvas tabindex="0" aria-label="Active terminal keyboard and composition input"></canvas>
+        <div id="terminal-cursor" aria-hidden="true" hidden></div>
+        <div id="terminal-selection" aria-hidden="true"></div>
+        <textarea id="ime-input" rows="1" wrap="off" spellcheck="false" autocomplete="off" aria-label="Terminal input"></textarea>
+        <span id="terminal-preedit" aria-label="Terminal composition" hidden></span>
+      </div>
     </div>
     <div id="terminal-empty">
       <span class="terminal-symbol" aria-hidden="true">&gt;_</span>
@@ -186,7 +190,7 @@
   <div id="pane-stack-divider" class="pane-divider" data-axis="rows" hidden aria-hidden="true"></div>
 </div>
 <footer class="terminal-status">
-  <span id="session-indicator"><span aria-hidden="true"></span><span id="session-state">No session</span></span>
+  <span id="session-indicator"><span aria-hidden="true"></span><span id="session-state" aria-live="polite">No session</span></span>
   <p id="status" role="status">Ready</p>
   <output id="terminal-size" aria-label="Terminal size"></output>
 </footer>
@@ -1185,8 +1189,8 @@
   <p>Aether reloads this file when it changes. <code id="shortcut-settings-path">~/.config/aether/keybindings.toml</code></p>
   <p>Bind a shortcut with <code>"ctrl+alt+t" = "session:new"</code>. Set the action to <code>"none"</code> to remove a binding.</p>
   <p id="shortcut-settings-status" role="status"></p>
-  <ul id="shortcut-settings-list" aria-label="Actions and active shortcuts"></ul>
-  <form method="dialog"><button type="submit" autofocus>Close</button></form>
+  <ul id="shortcut-settings-list" aria-label="Actions and active shortcuts" tabindex="0" autofocus></ul>
+  <form method="dialog"><button type="submit">Close</button></form>
 </dialog>
 <script type="module" src="app.js"></script>
 <script type="module" src="workspace-chat.js"></script>

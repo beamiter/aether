@@ -23,6 +23,12 @@ function saveStoredWidth(width) {
  } catch {}
 }
 
+function revealDelta(start, end, portStart, portSize) {
+ // Round outward so WebKit's fractional coordinates do not clip the match.
+ if(end-start>portSize||start<portStart)return Math.floor(start-portStart);
+ return Math.max(0,Math.ceil(end-portStart-portSize));
+}
+
 // Directory selection grants a local snapshot. Terminal output only suggests what to preview.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
  getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false,historySurfaces=[],inactiveSurface=null}={}){
@@ -360,22 +366,24 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  });
  let source = null, hits = [], activeMatch = -1, truncated = false, referenceLine = null;
 
- function markRange(start, end) {
+ function markRange(start, end, revealColumns = false) {
   const mark = document.createElement('mark');
   mark.textContent = source.text.slice(start, end);
   body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
   updateSyntaxUnderlay();
   const scroller = activeScroller();
   const bounds = mark.getBoundingClientRect?.();
-  if (!bounds || !scroller.clientHeight) return;
-  const top = scroller.getBoundingClientRect().top + (scroller.clientTop || 0);
-  const bottom = top + scroller.clientHeight;
-  // WebKit's nearest reveal can leave a fractional pixel clipped. Adjust
-  // only this sidebar, rounding outward so the whole match fits when possible.
-  if (bounds.height > scroller.clientHeight || bounds.top < top) {
-   scroller.scrollTop += Math.floor(bounds.top - top);
-  } else if (bounds.bottom > bottom) {
-   scroller.scrollTop += Math.ceil(bounds.bottom - bottom);
+  if (!bounds) return;
+  if (scroller.clientHeight) {
+   const top = scroller.getBoundingClientRect().top + (scroller.clientTop || 0);
+   const offset = revealDelta(bounds.top, bounds.bottom, top, scroller.clientHeight);
+   if(offset)scroller.scrollTop += offset;
+  }
+  // The code frame clips columns independently of the sidebar's row scroll.
+  if (revealColumns && !wrapEnabled && codeFrame?.clientWidth) {
+   const left = codeFrame.getBoundingClientRect().left + (codeFrame.clientLeft || 0);
+   const offset = revealDelta(bounds.left, bounds.right, left, codeFrame.clientWidth);
+   if(offset)codeFrame.scrollLeft += offset;
   }
  }
 
@@ -450,7 +458,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const {start, end, line} = hits[activeMatch];
   selectedLine = line;
   if (gotoInput) gotoInput.value = String(line);
-  markRange(start, end);
+  markRange(start, end, true);
   updateGutter();
   updateCopyControls();
   findStatus.textContent = sourceMatchStatus(hits, activeMatch, truncated);

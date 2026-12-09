@@ -7,15 +7,24 @@ function setup(initial,selectTab,onSelected){
  let rows=initial;const nodes=new Map(),selected=[];
  const element=()=>({value:'',open:false,disabled:false,dataset:{},children:[],handlers:{},attributes:{},
   addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(name,value){this.attributes[name]=value;},
-  append(child){this.children.push(child);},replaceChildren(){this.children=[];},showModal(){this.open=true;},
-  close(){this.open=false;this.handlers.close?.();},focus(){this.focused=true;},scrollIntoView(){},
+  append(child){this.children.push(child);},replaceChildren(){
+    if(this.children.some(item=>item.children.includes(document.activeElement)))document.activeElement=null;
+    this.children=[];
+  },showModal(){this.open=true;},
+  close(){this.open=false;this.handlers.close?.();},focus(){this.focused=true;document.activeElement=this;this.handlers.focus?.();},scrollIntoView(){},
  });
- const document={createElement:element,querySelector(selector){if(!nodes.has(selector))nodes.set(selector,element());return nodes.get(selector);}};
+ const document={...element(),defaultView:element(),createElement:element,querySelector(selector){if(!nodes.has(selector))nodes.set(selector,element());return nodes.get(selector);}};
  const control=name=>document.querySelector(`#terminal-tab-picker${name?'-'+name:''}`);
  const picker=installTerminalTabPicker(document,{listTabs:()=>rows,onSelected,selectTab:async row=>{selected.push(row);return selectTab?.(row);}});
  const buttons=()=>control('results').children.map(item=>item.children[0]);
- return {picker,selected,control,buttons,rows(next){rows=next;},query(value){control('query').value=value;control('query').handlers.input();},
-  key(key,extra={}){const event={key,target:control('query'),preventDefault(){this.prevented=true;},...extra};control('').handlers.keydown(event);return event;}};
+ return {picker,selected,control,buttons,focused:()=>document.activeElement,rows(next){rows=next;},query(value){control('query').value=value;control('query').handlers.input();},
+  key(key,extra={},inPicker=true){
+    const event={key,target:control('query'),preventDefault(){this.prevented=this.defaultPrevented=true;},...extra};
+    document.handlers.keydown(event);
+    if(inPicker)control('').handlers.keydown(event);
+    return event;
+  },
+  release(key,code){document.handlers.keyup({key,code});},blur(){document.defaultView.handlers.blur();}};
 }
 
 test('picker filters case-insensitive title and kind words and labels current/unavailable rows safely',()=>{
@@ -49,10 +58,45 @@ test('a stable opaque target permits recreated descriptors and receives the fres
  const stale=setup([first]);stale.picker.open();const old=stale.buttons()[0];stale.rows([{...latest,target:{}}]);await old.handlers.click();assert.equal(stale.selected.length,0);
 });
 test('refresh preserves query/highlight and retires old rendered buttons; Escape retires old dialog identity',async()=>{
- const a=descriptor('a','Build one'),b=descriptor('b','Build two'),h=setup([a,b]);h.picker.open();h.query('build');h.key('ArrowDown');
- const old=h.buttons()[0];h.picker.refresh();assert.equal(h.control('query').value,'build');assert.equal(h.buttons()[1].dataset.selected,'true');
+ const a=descriptor('a','Build one'),b=descriptor('b','Build two','local',{target:{}}),h=setup([a,b]);h.picker.open();h.query('build');h.key('ArrowDown');
+ const old=h.buttons()[0];h.rows([a,{...b,title:'Build renamed'}]);h.picker.refresh();
+ assert.equal(h.control('query').value,'build');assert.equal(h.buttons()[1].dataset.selected,'true');
  await old.handlers.click();assert.equal(h.selected.length,0);
  const stale=h.buttons()[1];h.key('Escape');h.picker.open();await stale.handlers.click();assert.equal(h.selected.length,0);
+});
+test('unchanged refresh keeps a focused result attached and its click selects the fresh descriptor',async()=>{
+ const target={},row=descriptor('a','Original','local',{target}),h=setup([row]);h.picker.open();
+ const button=h.buttons()[0];button.focus();
+ const fresh={...row};h.rows([fresh]);h.picker.refresh();
+ assert.equal(h.buttons()[0],button);
+ assert.equal(h.focused(),button);
+ await button.handlers.click();
+ assert.equal(h.selected[0],fresh);
+});
+test('arrows move focused results without detaching them, and skip unavailable entries',async()=>{
+ const a=descriptor('a','A'),b=descriptor('b','B','ssh',{available:false}),c=descriptor('c','C'),h=setup([a,b,c]);h.picker.open();
+ const [first,,last]=h.buttons();last.focus();
+ h.key('ArrowUp',{target:last});
+ assert.equal(h.focused(),first);
+ h.key('ArrowUp',{target:first});
+ assert.equal(h.focused(),last);
+ assert.equal(h.buttons()[2],last);
+ assert.equal(last.dataset.selected,'true');
+ assert.equal(h.key('Enter',{target:last}).prevented,undefined);
+ await last.handlers.click();
+ assert.deepEqual(h.selected,[c]);
+});
+test('a changed roster restores focus by target, and returns to the query if the target is replaced',async()=>{
+ const a=descriptor('a','A'),b=descriptor('b','B','ssh',{target:{}}),h=setup([a,b]);h.picker.open();
+ const old=h.buttons()[1];old.focus();h.rows([{...b,title:'Renamed SSH'},a]);h.picker.refresh();
+ const current=h.buttons()[0];
+ assert.notEqual(current,old);
+ assert.equal(h.focused(),current);
+ await old.handlers.click();
+ assert.equal(h.selected.length,0);
+ h.rows([a,{...b,target:{}}]);h.picker.refresh();
+ assert.equal(h.focused(),h.control('query'));
+ assert.equal(h.buttons()[0].dataset.selected,'true');
 });
 test('async failure stays open, while a late completion cannot close a newly opened picker',async()=>{
  const row=descriptor('a','A'),h=setup([row],()=>false);h.picker.open();await h.buttons()[0].handlers.click();
@@ -70,4 +114,30 @@ test('native button Enter is not intercepted and all-unavailable rosters cannot 
  h.key('ArrowDown');h.key('Enter');assert.equal(h.selected.length,0);
  const event=h.key('Enter',{target:h.control('close')});assert.equal(event.prevented,undefined);
  h.control('close').handlers.click();assert.equal(h.control('').open,false);
+});
+
+test('picker Enter and Escape cannot repeat into the terminal after it takes focus',async()=>{
+ const h=setup([descriptor('a','A')]);h.picker.open();
+ h.key('Enter',{code:'NumpadEnter'});await tick();
+ assert.equal(h.control('').open,false);
+ assert(h.key('Enter',{code:'NumpadEnter',repeat:true},false).defaultPrevented);
+ assert(!h.key('Enter',{code:'Enter',repeat:true},false).defaultPrevented);
+ h.release('Enter','NumpadEnter');
+ assert(!h.key('Enter',{code:'NumpadEnter',repeat:true},false).defaultPrevented);
+ h.picker.open();h.key('Escape',{code:'Escape'});
+ assert.equal(h.control('').open,false);
+ assert(h.key('Escape',{code:'Escape',repeat:true},false).defaultPrevented);
+ h.blur();assert(!h.key('Escape',{code:'Escape',repeat:true},false).defaultPrevented);
+});
+
+test('native result and close buttons retain their first Enter and own its repeats',async()=>{
+ for(const target of ['result','close']){
+   const h=setup([descriptor('a','A')]);h.picker.open();
+   const button=target==='result'?h.buttons()[0]:h.control('close');
+   assert(!h.key('Enter',{target:button,code:'Enter'}).defaultPrevented);
+   await button.handlers.click();assert.equal(h.control('').open,false);
+   assert(h.key('Enter',{code:'Enter',repeat:true},false).defaultPrevented);
+   assert(!h.key('Enter',{code:'Enter'},false).defaultPrevented);
+   assert(!h.key('Enter',{code:'Enter',repeat:true},false).defaultPrevented);
+ }
 });

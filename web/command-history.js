@@ -137,7 +137,17 @@ export function installCommandHistory(document, {context, invoke, insert, return
     const first = view && filtered(view)[0];
     if (first) recall(view, first.id);
   });
-  dialog.addEventListener('keydown', event => { if (event.key === 'Enter') enterHeld = true; });
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Enter') enterHeld = true;
+    const direction = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (!direction || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !active || !current(active)) return;
+    const buttons = [...results.querySelectorAll('button:enabled')];
+    const index = buttons.indexOf(event.target);
+    if (!buttons.length || (index < 0 && (event.target !== query || direction < 0))) return;
+    event.preventDefault();
+    (buttons[Math.min(index + direction, buttons.length - 1)] ?? query).focus();
+  });
   document.addEventListener('keydown', event => {
     if (enterHeld && event.key === 'Enter' && (!dialog.open || event.repeat)) {
       event.preventDefault(); event.stopImmediatePropagation();

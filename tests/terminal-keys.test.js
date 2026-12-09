@@ -87,3 +87,18 @@ test('Shift Space preserves matched physical text, while composition commits sta
   assert.equal(h.queued.length,1);
   assert.equal(h.raw[0].text,' ');
 });
+
+test('physical reverse Tab keeps the logical key and Shift modifier through the terminal queue',()=>{
+  const h=harness();
+  const backtab={key:'Unidentified',code:'Tab',shiftKey:true};
+  assert.equal(h.keys.down({...backtab,code:'KeyQ'},true),false);
+  assert.equal(h.keys.down(backtab,true),true);
+  h.queued[0].receipt(true);
+  assert.equal(h.keys.down({...backtab,repeat:true},true),true);
+  h.keys.up({...backtab,key:'Tab'});
+  assert.ok(h.queued[2].permit());
+  assert.deepEqual(h.queued.map(({event})=>[event.phase,event.name,event.code,event.shift,event.text]),[
+    ['press','Tab','Tab',true,undefined],['repeat','Tab','Tab',true,undefined],['release','Tab','Tab',true,undefined],
+  ]);
+  assert.deepEqual(h.raw,[]);
+});

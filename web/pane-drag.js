@@ -22,9 +22,9 @@ export function installPaneDrag(document,{capture,valid,targets,tabBar,tabBars=[
     }
     return null;
   }
-  function overTabs(x,y){
-    return tabBars.some(bar=>{const rect=bar.getBoundingClientRect();
-      return x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;});
+  function tabAt(x,y){
+    return tabBars.find(bar=>{const rect=bar.getBoundingClientRect();
+      return rect.width>0&&rect.height>0&&x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;});
   }
   function finish(event,cancel=false){
     if(!gesture||event&&event.pointerId!==gesture.pointerId)return;
@@ -34,7 +34,7 @@ export function installPaneDrag(document,{capture,valid,targets,tabBar,tabBars=[
     suppressed.add(current.source);setTimeout(()=>suppressed.delete(current.source),0);
     event?.preventDefault();
     if(cancel||!valid(current.snapshot))return;
-    if(current.snapshot.kind==='pane'&&overTabs(event.clientX,event.clientY)){
+    if(current.snapshot.kind==='pane'&&tabAt(event.clientX,event.clientY)){
       void park(current.snapshot);return;
     }
     // Resolve against the final pointer position, never a stale hover preview.
@@ -59,7 +59,8 @@ export function installPaneDrag(document,{capture,valid,targets,tabBar,tabBars=[
       gesture.dragging=true;gesture.source.setPointerCapture?.(event.pointerId);
     }
     event.preventDefault();clearPreview();
-    if(gesture.snapshot.kind==='pane'&&overTabs(event.clientX,event.clientY)){for(const bar of tabBars)bar.dataset.paneDrop='true';return;}
+    const tab=gesture.snapshot.kind==='pane'&&tabAt(event.clientX,event.clientY);
+    if(tab){tab.dataset.paneDrop='true';return;}
     const target=targetAt(event.clientX,event.clientY);
     if(target){preview=target.element;preview.dataset.dropEdge=target.edge;}
   });

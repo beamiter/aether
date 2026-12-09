@@ -40,7 +40,14 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       for (const target of action.shortcutTargets ?? []) updateHint(action, null, target);
     }
     updateHint(paletteAction, paletteButton.querySelector?.('kbd'), paletteButton);
-    rows.forEach(({action, hint}) => updateHint(action, hint));
+    if (dialog.open) {
+      const matches = matchingActions();
+      if (matches.length !== rows.length || matches.some((action, index) => action !== rows[index].action)) {
+        render(matches);
+      } else {
+        rows.forEach(({action, hint}) => updateHint(action, hint));
+      }
+    }
     return next.diagnostics;
   }
 
@@ -65,12 +72,16 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     if (dialog.open) rows.forEach(updateAvailability);
   }
 
-  function render() {
+  function matchingActions() {
     const words = query.value.toLowerCase().trim().split(/\s+/);
-    const matches = actions.filter(action => {
+    return actions.filter(action => {
       const label = [action.label, ...keysFor(action)].join(' ').toLowerCase();
       return words.every(word => label.includes(word));
     });
+  }
+
+  function render(matches = matchingActions()) {
+    const focusedAction = rows.find(({button}) => button === document.activeElement)?.action;
     rows = matches.map(action => {
       const item = document.createElement('li');
       const button = document.createElement('button');
@@ -93,7 +104,9 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     });
     list.replaceChildren(...rows.map(row => row.item));
     empty.hidden = matches.length > 0;
-    list.setAttribute('data-query-focus', '');
+    if (focusedAction) (rows.find(({action}) => action === focusedAction)?.button ?? query).focus();
+    if (document.activeElement === query) list.setAttribute('data-query-focus', '');
+    else list.removeAttribute('data-query-focus');
   }
 
   function toggle() {
@@ -108,7 +121,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }
 
   paletteButton.addEventListener('click', toggle);
-  query.addEventListener('input', render);
+  query.addEventListener('input', () => render());
   query.addEventListener('focus', () => list.setAttribute('data-query-focus', ''));
   query.addEventListener('blur', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {

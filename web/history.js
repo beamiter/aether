@@ -46,6 +46,18 @@ function remapSelection(previous,next,start,end){
   return null;
 }
 
+function reflowedScrollTop(previous,next,scrollTop){
+  const source=previous?.sources[Math.floor(scrollTop/CELL_HEIGHT)];
+  if(!source||!next?.sources.length)return null;
+  const row=channelCounter(source.row);
+  // A width change can move the old source into the middle of a new row.
+  const index=next.sources.findLastIndex(anchor=>{
+    const candidate=channelCounter(anchor.row);
+    return candidate<row||candidate===row&&anchor.column<=source.column;
+  });
+  return index<0?0:index*CELL_HEIGHT+scrollTop%CELL_HEIGHT;
+}
+
 function projectedCopyRange(page, start, end) {
   let first, last;
   for (const [row, offsets] of page.offsets.entries()) {
@@ -64,10 +76,25 @@ function projectedCopyRange(page, start, end) {
   } : null;
 }
 
+function selectionColumns(cells,bounds,start,stop) {
+  let first=-1,last=0;
+  for(let col=0;col+1<bounds.length;col++){
+    if(bounds[col+1]<=bounds[col]||bounds[col+1]<=start||bounds[col]>=stop)continue;
+    if(first===-1)first=col;
+    last=col+cells[col].width;
+  }
+  return first===-1?null:{first,last};
+}
+
 function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   const overscan = 3;
-  let page = null, tile = null, pointer = null, rectangle = null, layoutKey = Symbol();
+  let page = null, tile = null, pointer = null, dragFrame = null, rectangle = null, layoutKey = Symbol();
+  let pendingScrollTop = null, pendingColumn = null, pendingReveal = null;
+  const panel = viewport.closest?.('details');
+  const scrollTop = () => pendingScrollTop ?? viewport.scrollTop;
+  const scrollColumn = (width=CELL_WIDTH) => pendingColumn ?? viewport.scrollLeft/width;
   const document = overlay?.ownerDocument;
+  const window = viewport.ownerDocument?.defaultView??globalThis;
   let fontRevision = 0;
   function clearOverlay() {
     if (!overlay) return;
@@ -92,7 +119,26 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   }
 
   function render(fromScroll=false) {
-    if (!page?.rows.length) return;
+    if (!page?.rows.length || panel && !panel.open) return;
+    if (pendingScrollTop !== null) {
+      const top = pendingScrollTop;
+      pendingScrollTop = null;
+      viewport.scrollTop = top;
+    }
+    if (pendingColumn !== null && viewport.clientWidth > 0) {
+      const left = Math.round(pendingColumn*CELL_WIDTH);
+      pendingColumn = null;
+      viewport.scrollLeft = left;
+    }
+    if (pendingReveal && viewport.clientWidth > 0) {
+      const {first,last}=pendingReveal;
+      pendingReveal=null;
+      const left=first*CELL_WIDTH,right=last*CELL_WIDTH;
+      const current=viewport.scrollLeft,width=viewport.clientWidth;
+      // A result wider than the viewport starts at its first matched cell.
+      const next=right-left>width||left<current ? left : Math.max(current,right-width);
+      if(next!==current)viewport.scrollLeft=next;
+    }
     const top = Math.floor(viewport.scrollTop/CELL_HEIGHT);
     const visible = Math.ceil(viewport.clientHeight/CELL_HEIGHT)+1;
     const first = Math.max(0,top-overscan), end = Math.min(page.rows.length,top+visible+overscan);
@@ -129,14 +175,8 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
         selection.push({row:index-first,first:left,last:right});
       }
     } else if (stop > start) for (let index = first; index < end; index++) {
-      const bounds = page.offsets[index];
-      let selected = -1, last = 0;
-      for(let col=0;col+1<bounds.length;col++){
-        if(bounds[col+1]<=bounds[col]||bounds[col+1]<=start||bounds[col]>=stop)continue;
-        if(selected===-1)selected=col;
-        last=col+page.rows[index][col].width;
-      }
-      if(selected!==-1)(selection ??= []).push({row:index-first,first:selected,last});
+      const columns=selectionColumns(page.rows[index],page.offsets[index],start,stop);
+      if(columns)(selection ??= []).push({row:index-first,...columns});
     }
     if(!(sameBase && layered))canvas.style.top = `${first*CELL_HEIGHT}px`;
     const frame = sameBase && layered ? tile.frame : {...page, rows, layout:layoutKey, selection:layered?undefined:selection};
@@ -154,16 +194,67 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
     tile = {page,frame,first,end,start,stop,scale,layered,appearance,rectangle};
   }
 
-  function hit(event, block) {
-    if (!tile) return null;
-    const point = terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
-    if (!point) return null;
-    const row = point.row + tile.first;
-    if (block) return row * page.cols + point.col;
+  function historyPoint(row,col,block,dragging=false) {
+    if (block) return row * page.cols + col;
     const cells = page.rows[row], offsets = page.offsets[row];
-    if (point.col >= offsets.length-1) return null;
-    const column = point.col - Number(cells[point.col].width===0);
+    if (col >= offsets.length-1) {
+      const end = offsets.at(-1);
+      return dragging ? {start:end,end} : null;
+    }
+    const column = col - Number(cells[col].width===0);
     return {start:offsets[column],end:offsets[column+cells[column].width]};
+  }
+
+  function hit(event,block) {
+    const point=tile&&terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
+    return point&&historyPoint(point.row+tile.first,point.col,block);
+  }
+
+  function edgeScroll(position,size,offset,extent) {
+    const edge = Math.min(24,size/4);
+    if (position < edge) return -Math.min(offset,24,Math.ceil(edge-position));
+    return Math.min(Math.max(0,extent-size-offset),24,Math.max(0,Math.ceil(position-(size-edge))));
+  }
+
+  function finishDrag(event) {
+    if (!pointer || event && pointer.id!==event.pointerId) return;
+    const {id}=pointer;
+    pointer=null;
+    if (dragFrame!==null) {
+      window.cancelAnimationFrame(dragFrame);
+      dragFrame=null;
+    }
+    if (canvas.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
+  }
+
+  function extendDrag(scrolling=false) {
+    if (!pointer || panel && !panel.open) return;
+    const {clientWidth:width,clientHeight:height,scrollWidth,scrollHeight}=viewport;
+    if (!width || !height) return;
+    const bounds=viewport.getBoundingClientRect();
+    const x=pointer.x-bounds.left-viewport.clientLeft, y=pointer.y-bounds.top-viewport.clientTop;
+    let left=viewport.scrollLeft, top=viewport.scrollTop;
+    if (scrolling) {
+      const dx=edgeScroll(x,width,left,scrollWidth),dy=edgeScroll(y,height,top,scrollHeight);
+      if (dx) viewport.scrollLeft=left+dx;
+      if (dy) viewport.scrollTop=top+dy;
+      // The browser may clamp a fractional scroll limit more tightly than
+      // the integer DOM dimensions report.
+      if (left===viewport.scrollLeft && top===viewport.scrollTop) return;
+      left=viewport.scrollLeft;
+      top=viewport.scrollTop;
+    }
+    // Resolve the moving endpoint in the page, including rows the old
+    // virtual canvas tile has yet to paint.
+    const col=Math.min(page.cols-1,Math.floor((left+Math.max(0,Math.min(width-1,x)))/CELL_WIDTH));
+    const row=Math.min(page.rows.length-1,Math.floor((top+Math.max(0,Math.min(height-1,y)))/CELL_HEIGHT));
+    select(pointer.point,historyPoint(row,col,pointer.block,true),pointer.block);
+    if (dragFrame===null && (edgeScroll(x,width,left,scrollWidth) || edgeScroll(y,height,top,scrollHeight))) {
+      dragFrame=window.requestAnimationFrame(()=>{
+        dragFrame=null;
+        extendDrag(true);
+      });
+    }
   }
 
   function select(a,b,block) {
@@ -171,7 +262,8 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       rectangle = rectangleRange(page.cols,a,b);
       selectionChanged();
     } else {
-      output.setSelectionRange(Math.min(a.start,b.start),Math.max(a.end,b.end));
+      const start=Math.min(a.start,b.start),end=Math.max(a.end,b.end);
+      if (start!==output.selectionStart || end!==output.selectionEnd) output.setSelectionRange(start,end);
     }
     render();
   }
@@ -186,14 +278,16 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   document?.fonts?.addEventListener?.('loadingdone',fontChanged);
   document?.fonts?.addEventListener?.('loadingerror',fontChanged);
   viewport.addEventListener('scroll',()=>render(true));
+  panel?.addEventListener('toggle',()=>render());
   output.addEventListener('select',render);
   output.addEventListener('pointerdown',()=>{clearRectangle();render();});
   output.addEventListener('keydown',event=>{
     if (event.shiftKey) {clearRectangle();render();}
   });
   globalThis.addEventListener?.('resize',render);
+  window.addEventListener?.('blur',()=>finishDrag());
   canvas.addEventListener('pointerdown',event=>{
-    if (event.button!==0 || event.ctrlKey || event.metaKey || event.getModifierState?.('AltGraph')) return;
+    if (pointer || event.button!==0 || event.ctrlKey || event.metaKey || event.getModifierState?.('AltGraph')) return;
     const block = Boolean(event.altKey);
     const point = hit(event,block);
     if (point===null) return;
@@ -207,11 +301,21 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   });
   canvas.addEventListener('pointermove',event=>{
     if(pointer?.id!==event.pointerId)return;
-    const point=hit(event,pointer.block);
-    if (point!==null) select(pointer.point,point,pointer.block);
+    pointer.x=event.clientX;
+    pointer.y=event.clientY;
+    extendDrag();
   });
-  canvas.addEventListener('lostpointercapture',()=>{pointer=null;});
+  for (const event of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(event,finishDrag);
   return {
+    scrollTop,
+    scrollColumn,
+    finishDrag,
+    relocate(move){
+      finishDrag();
+      const top = scrollTop(),column = scrollColumn();
+      move();
+      if(page?.rows.length){pendingScrollTop=top;pendingColumn=column;render();}
+    },
     hasRectangle:()=>rectangle!==null,
     selectedRectangle:()=>rectangle,
     rectangleText:()=>rectangle ? rectangleText(page.rows,page.cols,rectangle) : null,
@@ -230,27 +334,34 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       const point=terminalCellAt(tile.frame,canvas,event.clientX,event.clientY);
       return point&&{frame:page,row:point.row+tile.first,col:point.col};
     },
-    refreshGeometry(oldHeight) {
+    refreshGeometry(oldHeight,oldWidth) {
       if (!page?.rows.length) return;
-      const row = viewport.scrollTop / oldHeight;
+      const row = scrollTop() / oldHeight;
+      const column = scrollColumn(oldWidth);
       tile = null;
       spacer.style.width = `${page.cols*CELL_WIDTH}px`;
       spacer.style.height = `${page.rows.length*CELL_HEIGHT}px`;
-      viewport.scrollTop = row*CELL_HEIGHT;
+      pendingScrollTop = Math.round(row*CELL_HEIGHT);
+      pendingColumn = column;
       render();
     },
-    show(next, match=null, scrollTop=null){
+    show(next,{center=null,match=null,scrollTop=null,column=null}={}){
+      finishDrag();
       clearRectangle();
-      page=next;tile=null;pointer=null;layoutKey=Symbol();clearOverlay();
+      page=next;tile=null;layoutKey=Symbol();clearOverlay();
+      pendingReveal=null;
       viewport.hidden=!page?.rows.length;
-      if(viewport.hidden){clearPaint(canvas);return;}
+      if(viewport.hidden){pendingScrollTop=null;pendingColumn=0;clearPaint(canvas);return;}
       spacer.style.width=`${page.cols*CELL_WIDTH}px`;
       spacer.style.height=`${page.rows.length*CELL_HEIGHT}px`;
-      if (scrollTop!==null) viewport.scrollTop=scrollTop;
-      else if (match!==null) {
-        const row=page.offsets.findIndex(bounds=>bounds.at(-1)>match);
-        viewport.scrollTop=Math.max(0,row*CELL_HEIGHT-viewport.clientHeight/2);
-      } else viewport.scrollTop=0;
+      if (column!==null) pendingColumn=column;
+      if (scrollTop!==null) pendingScrollTop=scrollTop;
+      else if (match||center!==null) {
+        const start=match?.start??center;
+        const row=page.offsets.findIndex(bounds=>bounds.at(-1)>start);
+        pendingScrollTop=Math.max(0,row*CELL_HEIGHT-viewport.clientHeight/2);
+        if(match&&row>=0)pendingReveal=selectionColumns(page.rows[row],page.offsets[row],start,match.end);
+      } else pendingScrollTop=0;
       render();
     },
   };
@@ -258,6 +369,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
 
 export function installHistory({older,newer,refresh,output,label,invoke,getOwner,searchControls,copyControls,visual,enableProjection}) {
   let group=null,activeSearch=null,searchId=0,copyId=0,retained=null;
+  let nativeMatch=null;
   const parkedPages=new Map();
   const shellKey=owner=>JSON.stringify([owner.session,owner.epoch]);
   const grid=visual?historyGrid(visual,output,updateCopy):null;
@@ -289,16 +401,19 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       const page=current?.owner===owner&&projection;
       if(page&&copyControls.verify?.(owner)){
         const search=current.search;
-        const range=rectangle?{
+        const cells=rectangle?{
           selection:{start_row:rectangle.top,start_col:rectangle.left,end_row:rectangle.bottom+1,
             end_col:rectangle.right,rectangular:true},expected:text,from:0,to:text.length,
-        }:search?{
+        }:search&&search===nativeMatch?null:projectedCopyRange(page,start,end);
+        // Text beyond the painted window can only be verified by its search
+        // receipt, which may survive a request rejected before navigation.
+        const range=cells??(search?{
           selection:{search_id:search.id,position:search.position,revision:page.revision,start,end},
           expected:text,from:0,to:text.length,
-        }:projectedCopyRange(page,start,end);
+        }:null);
         if(!range)throw Error('History selection changed. Refresh to copy its current text.');
         const {selection,expected,from,to}=range;
-        if(!search||rectangle){
+        if(cells){
           Object.assign(selection,{anchor:page.sources[0],columns:page.cols});
           if(search)Object.assign(selection,{raw_rows:true,row_count:page.rows.length});
         }
@@ -323,6 +438,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
 
   function dropPage(message){
     group=null;
+    nativeMatch=null;
     stopSearch();
     output.value='';
     grid?.show(null);
@@ -368,10 +484,17 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     if(!current||current.owner!==owner||(!restart&&!current.hasHit))return;
     if(!restart&&(direction==='newer'&&current.position<=1||direction==='older'&&current.complete&&current.position>=current.found))return;
     const isCurrent=()=>activeSearch===current&&getOwner()===owner;
+    const document=output.ownerDocument;
+    const panel=searchControls.form.closest?.('details');
+    const focusAtStart=document?.activeElement;
     current.busy=true;
     if(group)group={...group,desired:group.offset,pending:null,promise:null};
     updateSearchControls();
     searchControls.status.textContent='Searching retained history…';
+    // A new request may replace the native search selection while the old
+    // raw projection stays visible. Its painted cells still have row anchors.
+    const previousMatch=nativeMatch;
+    nativeMatch=null;
     try{
       const options=format(owner);
       // Byte-limited search windows admit at least 16 rows until the oldest
@@ -392,6 +515,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           if(result.complete!==undefined&&typeof result.complete!=='boolean')throw new Error('invalid history search count');
           current.found=result.found??current.found;
           current.complete=result.complete??direction==='older';
+          if(previousMatch?.id===current.id)nativeMatch=previousMatch;
           searchControls.status.textContent=current.hasHit
             ? `No ${direction} match in retained history. Match ${current.position} of ${current.found}${current.complete?'':'+'}.`
             : 'No matches in retained history.';
@@ -411,18 +535,26 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         const found=result.found??Math.max(current.found,position);
         if(result.complete!==undefined&&typeof result.complete!=='boolean'||!Number.isSafeInteger(position)||!Number.isSafeInteger(found)||position<1||position>found||found>65536)throw new Error('invalid history search count');
         if(output.value!==page.text)output.value=page.text;
-        output.focus();output.setSelectionRange(start,end);
+        // The search may finish after the reader has moved to another control.
+        // A navigation button disabled during the request can also blur to body.
+        const active=document?.activeElement;
+        if(!document||document.hasFocus()&&(!panel||panel.open)&&
+            (active===focusAtStart||focusAtStart?.disabled&&active===document.body)){
+          output.focus({preventScroll:panel?.classList.contains('history-in-place')??false});
+        }
+        output.setSelectionRange(start,end);
         updateCopy();
         const lineHeight=parseFloat(globalThis.getComputedStyle?.(output)?.lineHeight);
         if(Number.isFinite(lineHeight)&&output.clientHeight){
           const line=page.text.slice(0,start).split('\n').length-1;
           output.scrollTop=Math.max(0,line*lineHeight-output.clientHeight/2);
         }
-        grid?.show(projection,start);
+        grid?.show(projection,{match:{start,end}});
         label.textContent=`History snapshot ${page.revision}. Select or copy the matching text.`;
         current.position=position;current.found=found;current.complete=result.complete??current.complete;
         searchControls.status.textContent=`Match selected in retained history. Match ${position} of ${found}${current.complete?'':'+'}.`;
-        group={owner,offset:page.offset,total:page.total_rows,rows:snapshot.row_count??HISTORY_PAGE_ROWS,desired:page.offset,pending:null,promise:null,projection,search:{id:current.id,position}};
+        nativeMatch={id:current.id,position};
+        group={owner,offset:page.offset,total:page.total_rows,rows:snapshot.row_count??HISTORY_PAGE_ROWS,desired:page.offset,pending:null,promise:null,projection,search:nativeMatch};
         current.hasHit=true;
         return;
       }
@@ -434,7 +566,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     }
   }
 
-  function load(delta) {
+  function load(delta,keepViewport=false) {
     const owner=getOwner();if(owner===null)return Promise.resolve();
     stopSearch();
     if(group?.owner!==owner){
@@ -455,17 +587,20 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     // Refresh (delta zero) still explicitly requests current archive metadata.
     if(delta!==0&&desired===current.desired&&current.total!==null)return current.promise??Promise.resolve();
     current.desired=desired;
-    current.pending={offset:desired,corrected:false,centerSelection:delta===0};
+    current.pending={offset:desired,corrected:false,centerSelection:delta===0&&!keepViewport,keepViewport};
     if(current.promise)return current.promise;
     current.promise=(async()=>{
       while(current.pending!==null&&isCurrent()){
-        const {offset:requested,corrected,centerSelection}=current.pending;current.pending=null;
+        const {offset:requested,corrected,centerSelection,keepViewport}=current.pending;current.pending=null;
         try {
           const source=current.projection?.sources[0];
           const bookmark=current.bookmark;
           const select=output.selectionEnd>output.selectionStart;
           const anchored=options.frameVersion&&source&&(bookmark||requested>0||current.offset===0&&select);
-          const position=anchored?{anchor:source,shift:current.offset-requested}:{};
+          const viewRow=keepViewport?Math.floor(grid.scrollTop()/CELL_HEIGHT):-1;
+          const viewSource=current.projection?.sources[viewRow];
+          const position=viewSource?{anchor:viewSource,shift:-viewRow}:
+            anchored?{anchor:source,shift:current.offset-requested}:{};
           const value=await invoke('history_shell',{owner,offset:requested,...options,...position});
           if(!isCurrent())return;
           // A newer request already owns the output. Do not validate or encode
@@ -482,7 +617,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
             // Repeated shrink cannot spin; the next refresh is user-driven.
             if(corrected)throw new Error('Archive changed during navigation. Refresh to view archived rows.');
             current.desired=max;
-            current.pending={offset:max,corrected:true,centerSelection};
+            current.pending={offset:max,corrected:true,centerSelection,keepViewport};
             continue;
           }
           const samePage=projection?sameSource(current.projection?.sources[0],projection.sources[0]):
@@ -494,6 +629,8 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           const range=unchanged?null:remapSelection(current.projection,projection,selection[0],selection[1]);
           const direction=selection[2];
           const sameLayout=bookmark&&samePage&&projection?.cols===bookmark.columns;
+          const scrollTop=keepViewport?reflowedScrollTop(current.projection,projection,grid.scrollTop()):
+            sameLayout?bookmark.scrollTop:null;
           const rectangle=bookmark?.rectangle;
           const sameRectangleRows=sameLayout&&rectangle&&
             current.projection.sources.slice(rectangle.range.top,rectangle.range.bottom+1)
@@ -508,8 +645,8 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
             else output.setSelectionRange(0,0);
           }
           const selected=output.selectionEnd>output.selectionStart;
-          grid?.show(projection,centerSelection&&selected?output.selectionStart:null,
-            sameLayout?bookmark.scrollTop:null);
+          grid?.show(projection,{center:centerSelection&&selected?output.selectionStart:null,scrollTop,
+            column:sameLayout?bookmark.scrollColumn:null});
           if(sameRectangleRows)grid.restoreRectangle(rectangle);
           updateCopy();
           const end=snapshot.total_rows-snapshot.offset,start=Math.max(1,end-rows+1);
@@ -575,7 +712,8 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           projection:{text:page.text,sources:page.sources,offsets:page.offsets.map(([start])=>[start])},
           selection:[output.selectionStart,output.selectionEnd,output.selectionDirection],
           rectangle:grid?.rectangleBookmark(),
-          scrollTop:visual?.viewport.scrollTop??0,
+          scrollTop:grid?.scrollTop()??0,
+          scrollColumn:grid?.scrollColumn()??0,
         });
         if(parkedPages.size>MAX_LOCAL_SHELLS)parkedPages.delete(parkedPages.keys().next().value);
       }
@@ -595,9 +733,11 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     previewPoint(event){
       return group?.owner===getOwner() ? grid?.previewPoint(event) : null;
     },
-    refreshGeometry: oldHeight=>grid?.refreshGeometry(oldHeight),
+    relocateViewport(move){if(grid)grid.relocate(move);else move();},
+    refreshGeometry: (oldHeight,oldWidth)=>grid?.refreshGeometry(oldHeight,oldWidth),
     updateSearchControls,
     dismiss(){
+      grid?.finishDrag();
       stopSearch();
       // Preserve the visible page, but retire any outstanding page request.
       if(group)group={...group,desired:group.offset,pending:null,promise:null};
@@ -606,7 +746,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       retained={owner,first:first===null?null:channelCounter(first)};
       if(sameShell(group?.owner,owner)&&isExpired(group.projection,owner))dropPage(expired);
     },
-    refreshProjection(){if(group?.projection&&!group.search&&!activeSearch?.busy)return load(0);},
+    refreshProjection(){if(group?.projection&&!group.promise&&!group.search&&!activeSearch?.busy)return load(0,true);},
     reset(){dropPage('Snapshot cleared. Refresh to view current session.');},
   };
 }

@@ -259,14 +259,16 @@ test('typed packed and dense selection validates body updates without row slices
   const admit=(previous,data)=>acceptChannelFrame(previous,JSON.stringify(data),owner);
   let current=admit(null,{kind:'snapshot',stamp,cols:80,rows:logical.map(encode)});
   const selectedRows=new WeakSet(admittedRows(current.rows).slice(0,11));
-  const slice=Array.prototype.slice,denseSlice=DenseChannelRow.prototype.slice;
-  let rowSlices=0,denseSlices=0;
+  const slice=Array.prototype.slice,denseSlice=DenseChannelRow.prototype.slice,denseCell=DenseChannelRow.prototype.cell;
+  let rowSlices=0,denseSlices=0,selectedReads=0;
   Array.prototype.slice=function(...args){if(selectedRows.has(this))rowSlices++;return slice.apply(this,args);};
   DenseChannelRow.prototype.slice=function(...args){denseSlices++;return denseSlice.apply(this,args);};
+  DenseChannelRow.prototype.cell=function(column){if(selectedRows.has(this))selectedReads++;return denseCell.call(this,column);};
   try{
    const h=harness({left:0,top:0,width:960,height:576});h.selection.present(current);
    h.event('pointerdown',at(0,0));h.event('pointerup',at(10,79));
    assert.equal(h.selection.snapshot().text,expected);
+   selectedReads=0;
    for(let revision=2;revision<=101;revision++){
     const body={...logical[23],cells:logical[23].cells.map((cell,index)=>index?cell:{...cell,text:String(revision%10)})};
     current=admit(current,{kind:'delta',stamp:{...stamp,revision:String(revision)},base_revision:String(revision-1),
@@ -276,12 +278,54 @@ test('typed packed and dense selection validates body updates without row slices
    assert.equal(h.selection.snapshot().text,expected);assert.equal(h.frames.length,101);
    assert.equal(rowSlices,0,'selected immutable packed arrays are never sliced');
    assert.equal(denseSlices,0,'native rows never materialize public array views');
+   assert.equal(selectedReads,version===9?100:0,'unchanged rows only need the final cell for overlay geometry');
    const changed={...logical[0],cells:logical[0].cells.map((cell,index)=>index?cell:{...cell,text:'Z'})};
    current=admit(current,{kind:'delta',stamp:{...stamp,revision:'102'},base_revision:'101',rows:[{index:0,row:encode(changed)}]});
    h.selection.present(current);assert.deepEqual(h.overlay.rectangles,[],'selected source checks still clear changed text');
    assert.equal(h.selection.snapshot().text,expected);
-  }finally{Array.prototype.slice=slice;DenseChannelRow.prototype.slice=denseSlice;}
+  }finally{Array.prototype.slice=slice;DenseChannelRow.prototype.slice=denseSlice;DenseChannelRow.prototype.cell=denseCell;}
  }
+});
+
+test('live output outside an admitted rectangular selection keeps every overlay band',()=>{
+ const paintCell=cell=>({foreground:'#ffffff',background:'#112233',style:0,...cell});
+ const raw={...frame(1),version:3,cursor_row:2,cursor_col:0,cursor_visible:false,
+  cursor_shape:'block',pending_wrap:false,rows:frame(1).rows.map(row=>row.map(paintCell))};
+ const owner={session:raw.session,epoch:raw.epoch},h=harness();
+ let current=acceptFull(null,raw,owner);
+ h.selection.present(current);
+ h.event('pointerdown',point(0,1,{altKey:true}));h.event('pointerup',point(1,3,{altKey:true}));
+ const rectangles=h.overlay.rectangles,before=h.work(),text=h.selection.snapshot().text;
+ for(let revision=2;revision<=41;revision++){
+  const body=raw.rows[2].map((cell,index)=>index?cell:{...cell,text:String(revision%10)});
+  current=acceptUpdate(current,{kind:'delta',frame:{...raw,base_revision:revision-1,revision,
+   rows:[{index:2,cells:body}]}},owner);
+  h.selection.present(current);
+ }
+ assert.deepEqual(h.work(),before);
+ assert.equal(h.overlay.rectangles,rectangles);
+ assert.equal(h.selection.snapshot().text,text);
+ assert.equal(h.frames.length,41);
+});
+
+for(const wrapped of [true,false])test(`a metadata-only ${wrapped?'soft':'hard'} copy boundary change revalidates the selected text`,()=>{
+ const paintCell=cell=>({foreground:'#ffffff',background:'#112233',style:0,...cell});
+ const rows=[{wrapped,cells:cells('AB  ').map(paintCell)},{wrapped:false,cells:cells('CDEF').map(paintCell)}];
+ const owner={session:'copy-boundary',epoch:1};
+ const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',revision:'1',layout:'1',
+  screen:'primary',cursor_row:1,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+ const proof=wrapped?'wrap_copy_ends':'hard_copy_ends';
+ const initial=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:4,rows,[proof]:[[0,3]]}),owner);
+ const next=acceptChannelFrame(initial,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},base_revision:'1',
+  rows:[],[proof]:[[0,2]]}),owner);
+ assert.equal(next.rows,initial.rows,'only the copy proof changed');
+ const h=harness({left:0,top:0,width:40,height:40});h.selection.present(initial);
+ h.event('pointerdown',point(0,0));h.event('pointerup',point(1,1));
+ const text=wrapped?'AB CD':'AB \nCD';
+ assert.equal(h.selection.snapshot().text,text);
+ h.selection.present(next);
+ assert.deepEqual(h.overlay.rectangles,[]);
+ assert.equal(h.selection.snapshot().text,text,'the original frozen copy remains available');
 });
 
 test('indexed fallback copy still clips short middle rows and preserves hard line boundaries',()=>{
@@ -300,6 +344,14 @@ test('certified resize padding is omitted only while copying a joined wrapped ro
  physical.event('pointerdown',point(0,3));physical.event('pointermove',point(0,5));physical.event('pointerup',point(0,5));
  assert.equal(physical.selection.snapshot().text,'   ','single physical-row selection preserves selected blank cells');
  assert.equal(physical.overlay.rectangles[0].style.width,'36px','copy metadata never changes selection geometry');
+});
+
+test('joined selection omits the certified wide-glyph gap and keeps preceding spaces',()=>{
+ const h=harness({left:0,top:0,width:60,height:60});
+ h.selection.present(frame(1,{cols:6,rows:[cells('AB    '),cells('CDEF  '),cells('GHIJ  ')],
+  row_wrapped:[true,false,false],wrap_margins:['synthetic_gap']}));
+ h.event('pointerdown',point(0,0));h.event('pointermove',point(1,1));h.event('pointerup',point(1,1));
+ assert.equal(h.selection.snapshot().text,'AB   CD');
 });
 
 test('hard copy end preserves written spaces and clips only intermediate rows', () => {

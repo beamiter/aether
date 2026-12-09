@@ -16,15 +16,15 @@ import {installAppearance} from './appearance.js';
 import {installTerminalNotifications} from './terminal-notifications.js';
 import {installPaneGit} from './pane-git.js';
 import {admittedRows,rowCell} from './channel-rows.js';
-import { installTerminalKeys, modifierKey } from './terminal-keys.js';
+import { installTerminalKeys, modifierKey, terminalKeyName } from './terminal-keys.js';
 import {paneInputIntent} from './pane-input-intent.js';
-import {directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from './pane-geometry.js';
+import {directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from './pane-geometry.js';
 import {makePassiveSurfaces} from './passive-surfaces.js';
 import {installTerminalMouse} from './terminal-mouse.js';
 import {installTerminalFocus} from './terminal-focus.js';
 import {installToolPanelFocus} from './tool-panel-focus.js';
 import {installTerminalCursor} from './terminal-cursor.js';
-import {installTerminalSelection} from './terminal-selection.js';
+import {installTerminalSelection,wrappedCopyEnd} from './terminal-selection.js';
 import {installTerminalShell} from './terminal-shell.js';
 import {installTerminalTabPicker} from './terminal-tab-picker.js';
 import {installShortcutSettings} from './shortcut-settings.js';
@@ -41,7 +41,7 @@ import {installCommandBlocks} from './command-blocks.js';
 import {installTerminalChat,validateChatStatus} from './terminal-chat.js';
 import {installWorkflows} from './workflows.js';
 import {plainLocalTab,readLocalShellLayout,saveLocalShellLayout,readThreePaneLayout,saveThreePaneLayout,validPaneId,MAX_LOCAL_SHELLS,validLocalGeometry} from './local-layout.js';
-import {backingGeometry,acceptFull,acceptUpdate,CELL_HEIGHT,clearPaint,configureTerminalFont,paint,repaintTerminalSurface,setRasterCacheDiagnostics,rasterCacheDiagnostics} from './frames.js';
+import {backingGeometry,acceptFull,acceptUpdate,CELL_HEIGHT,CELL_WIDTH,clearPaint,configureTerminalFont,paint,repaintTerminalSurface,setRasterCacheDiagnostics,rasterCacheDiagnostics} from './frames.js';
 // Explicit opt-in, including in automation. Bind the actual bundled app cache;
 // importing frames.js separately from the release bundle would create a shadow.
 globalThis.__aetherRasterCacheDiagnostics = Object.freeze({
@@ -98,6 +98,7 @@ function orderedLocalTabs(){
   return [...localTabEpochs].sort((a,b)=>Number(!!localTabMetadata.get(b)?.pinned)-Number(!!localTabMetadata.get(a)?.pinned));
 }
 const localTabOwners=new Map();
+const viewportPositions=new Map();
 const localShellKinds=new Map();
 const localPaneIds=new Map();
 const localTabGeometry=new Map();
@@ -106,6 +107,7 @@ let layoutDirectories=null,lastLocalEpoch=null;
 let changingTab=null,restoringLocalLayout=false;
 let mouseView=null,hoveredLinkPoint=null;
 let state=null,epoch=null,owner=null,timer=null,polling=null,generation=0,transport=0,recovery=null;
+let exitedOwner=null;
 let sshSession=null,sshInputSuspended=false,detachedLocal=null,sshReloadNeeded=false,retainedLayoutBlocked=false;
 const sshTabsById=new Map();
 let activeSshView=null,switchingSshView=false,pendingTerminalClose=null,terminalCloseReview=null;
@@ -117,6 +119,7 @@ const savedSshSelect=document.querySelector('#saved-ssh-shell'),resumeSavedSsh=d
 let savedSshShells=[],savedSshRequest=0;
 let localStream=null,localTransport='channel',localInputSuspended=false,localFrameRecovery=false;
 let dividerDrag=null;
+const nestedDividers=[];
 let maximizedPane=null;
 let splitEnabled=false,splitEpochs=[],splitLayout=1,layoutSerial=1,settingSplit=false,peerState=null;
 let tripleEpochs=[],passiveTargets=[null,null],nestedTree=null;
@@ -125,7 +128,7 @@ const newWorkspaceId=()=>crypto.randomUUID().replaceAll('-','');
 const paneGroups=createTerminalPaneGroups({createId:newWorkspaceId});
 let displayedPaneGroup=null;
 let restoringPrivateTitles=false,titlePrivacyMenuTarget=null;
-let workspaceGroupButtons=[];
+let workspaceGroupButtons=[],revealedWorkspaceTab=null;
 const activePaneKey=()=>sshSession!==null?(activeSshView?workspacePaneKeys.remote(activeSshView):null):epoch;
 const isMixedTree=()=>mixedTree(nestedTree,workspacePaneKeys);
 const paneGroup=key=>paneGroups.snapshot(paneGroups.groupOf(key));
@@ -163,8 +166,8 @@ function paneBinding(key){
 }
 const mixedFrames=passiveMixedFrames({
   onError:(error,binding)=>{if(!binding.reportedError){binding.reportedError=true;status.textContent=`Pane output unavailable: ${String(error?.message??error)}`;}},
-  request:binding=>binding.viewId?invoke('ssh_terminal',{action:{operation:'observe_view',view_id:binding.viewId,owner:binding.owner,layout:binding.layout}}):
-    invoke('observe_local_pane',{owner:binding.owner,layout:binding.layout}),
+  request:(binding,revision)=>binding.viewId?invoke('ssh_terminal',{action:{operation:'observe_view',view_id:binding.viewId,owner:binding.owner,layout:binding.layout,revision}}):
+    invoke('observe_local_pane',{owner:binding.owner,layout:binding.layout,revision}),
   accept(reply,binding){
     if(reply?.layout!==binding.layout||reply.owner?.session!==binding.owner.session||
        reply.owner.epoch!==binding.owner.epoch||reply.owner.generation!==binding.owner.generation||
@@ -177,6 +180,7 @@ const mixedFrames=passiveMixedFrames({
   clear:canvas=>{clearPaint(canvas);delete canvas.dataset.geometry;},
 });
 let mixedFrameTimer=null,mixedBindings=[];
+let mixedPassiveScale=globalThis.devicePixelRatio||1;
 
 function allocateLayoutToken(){
   if(layoutSerial===0xffffffff)throw new Error('Terminal layout tokens exhausted');
@@ -216,11 +220,13 @@ const tripleShares={
 };
 const selectionOverlay = document.querySelector('#terminal-selection');
 const copySelection = document.querySelector('#copy-selection');
+// Dense SSH frames carry the live row boundaries and copy proofs used locally.
+const joinLiveWraps = frame => frame.session !== sshSession || frame.version === CHANNEL_DENSE_VERSION;
 let liveFramePaintDepth=0;
 const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'function'
   ? installTerminalSelection({
     canvas, overlay: selectionOverlay, document,
-    joinWrappedRows: frame => frame.session !== sshSession,
+    joinWrappedRows: joinLiveWraps,
     onFrame(frame) {
       if (frame) paintTerminalFrame(frame);
       else {terminalCursor.clear();clearPaint(canvas);}
@@ -228,7 +234,11 @@ const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'f
       // selection gestures still refresh the newly visible frozen frame here.
       if(!liveFramePaintDepth)describeCursor(frame);
     },
-    onSelection(available) { if (copySelection) copySelection.disabled = !available; },
+    onSelection(available) {
+      if (copySelection) copySelection.disabled = !available;
+      if (available && owner && document.activeElement !== canvas && document.activeElement !== imeInput)
+        (input.disabled ? canvas : imeInput).focus({preventScroll:true});
+    },
   })
   : null;
 function paintLiveFrame(frame) {
@@ -243,15 +253,16 @@ function paintLiveFrame(frame) {
 const visibleLiveFrame = () => liveSelection?.visibleFrame() ?? state;
 const imeInput=document.querySelector('#ime-input');
 const terminalPreedit=document.querySelector('#terminal-preedit');
+let imeLeft,imeTop;
 const historyCanvas=document.createElement('canvas');
 historyCanvas.setAttribute('aria-label','Codex terminal history');
 Object.assign(historyCanvas.style,{position:'absolute',top:'0',left:'0',zIndex:'1'});
-canvas.parentElement?.append(historyCanvas);
+canvas.parentElement?.insertBefore(historyCanvas,imeInput);
 const inlineHistory=installInlineHistory({
   canvas:historyCanvas,viewport:document.querySelector('#active-pane .viewport'),
   getOwner:()=>changingTab||recovery?null:owner,getFrame:visibleLiveFrame,
   fetchHistory:(attachment,options)=>invokeAttached('history_shell',{epoch:attachment.epoch,...options},attachment),
-  focus:()=>imeInput.focus(),
+  focus:()=>focusTerminalSurface(!!owner&&!keyQueue.locked),
 });
 const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,getEpoch:()=>changingTab?null:epoch,getSession:()=>changingTab?null:owner?.session,
   getOwner:()=>!changingTab&&!recovery&&owner?JSON.stringify([owner.session,owner.epoch,owner.generation]):null,isLocalTerminal:()=>!sshSession,
@@ -356,7 +367,9 @@ globalThis.addEventListener?.('blur',()=>{ime.reset();terminalKeys.reset();paneI
 imeInput.addEventListener('blur',terminalKeys.reset);
 canvas.addEventListener('blur',terminalKeys.reset);
 document.addEventListener?.('visibilitychange',()=>{if(document.hidden){terminalKeys.reset();paneIntent.cancel();}});
-canvas.addEventListener('click',event=>{if(!event.defaultPrevented&&!event.ctrlKey)imeInput.focus();});
+canvas.addEventListener('click',event=>{
+  if(!event.defaultPrevented&&!event.ctrlKey)focusTerminalSurface(!!owner&&!keyQueue.locked);
+});
 const resize=document.querySelector('#resize');
 const invoke=globalThis.__TAURI__?.core?.invoke;
 const Channel=globalThis.__TAURI__?.core?.Channel;
@@ -429,6 +442,8 @@ async function confirmSnapshot(attachment,frame,resumeInput=false){
     if(owner===attachment&&resumeInput&&!keyQueue.pending)sshInputSuspended=true;
     return null;
   }
+  // The viewport can settle while snapshot confirmation keeps resize disabled.
+  if(owner===attachment&&resumeInput)requestFit();
   return {polling:true};
 }
 function setOpenDisabled(disabled) {
@@ -463,15 +478,21 @@ function renderSavedLayout(){
   restoreLayout.hidden=retainedLayoutBlocked||!(savedLayout||savedWorkspace||savedGroupLayout)||owner!==null||sshSession!==null||localTabEpochs.size>0;
   restoreLayout.disabled=retainedLayoutBlocked||open.disabled||restoringLocalLayout;
 }
+const ownerPhaseLabel={live:'Live','read-only':'Read only',exited:'Exited'};
 function renderTerminalStage(){
   if(inPlaceHistory&&(historyOrigin!==owner||changingTab||recovery))closeHistory(false);
-  const phase=owner?(keyQueue.locked?'read-only':'live'):state?'preview':'idle';
+  if(exitedOwner!==owner)exitedOwner=null;
+  const phase=owner?(exitedOwner?'exited':keyQueue.locked?'read-only':'live'):state?'preview':'idle';
   sessionIndicator.dataset.state=phase;
   const title=phase==='idle'?'No session':phase==='preview'?'Frame preview':
-    (owner.session===sshSession?'SSH':'Local')+(phase==='read-only'?' · Read only':' · Live');
+    (owner.session===sshSession?'SSH':'Local')+' · '+ownerPhaseLabel[phase];
   if(sessionState.textContent!==title)sessionState.textContent=title;
   emptyTerminal.hidden=!!(owner||state||changingTab);
   canvas.tabIndex=emptyTerminal.hidden?0:-1;
+  const editTabIndex=phase==='live'?0:-1;
+  if(imeInput.tabIndex!==editTabIndex)imeInput.tabIndex=editTabIndex;
+  const canvasLabel=phase==='live'?'Active terminal keyboard and composition input':'Terminal output';
+  if(canvas.getAttribute('aria-label')!==canvasLabel)canvas.setAttribute('aria-label',canvasLabel);
   open.hidden=!!owner||!!changingTab;
   newTab.hidden=newJshTab.hidden=!owner;
   recoverButton.disabled=!owner||!!changingTab||!!recovery;
@@ -479,10 +500,30 @@ function renderTerminalStage(){
   if(terminalSize.textContent!==size)terminalSize.textContent=size;
   renderSshTabs();renderWorkspaceGroupTabs();
 }
+function focusTerminalSurface(editable=!input.disabled){
+  (editable?imeInput:canvas).focus({preventScroll:true});
+}
 function focusTerminal(){
   if(terminalPanel.hidden)return;
   document.body.scrollTop=0;
-  (emptyTerminal.hidden?(input.disabled?canvas:imeInput):open).focus({preventScroll:true});
+  if(emptyTerminal.hidden)focusTerminalSurface();
+  else open.focus({preventScroll:true});
+}
+function viewportPosition(width=CELL_WIDTH,height=CELL_HEIGHT){
+  const {scrollLeft,scrollTop}=fitViewport;
+  return [scrollLeft/width,scrollTop/height];
+}
+function scrollViewport([column,row],width=CELL_WIDTH,height=CELL_HEIGHT){
+  fitViewport.scrollTo(Math.round(column*width),Math.round(row*height));
+}
+function rememberViewport(){
+  if(!owner||state?.session!==owner.session||state.epoch!==owner.epoch)return;
+  const position=viewportPosition();
+  if(position.some(Boolean))viewportPositions.set(owner.session,position);
+  else viewportPositions.delete(owner.session);
+}
+function restoreViewport(){
+  scrollViewport(viewportPositions.get(owner?.session)??[0,0]);
 }
 function rememberLocalGeometry(frame){
   if(!frame||!localTabEpochs.has(frame.epoch)||localTabOwners.get(frame.epoch)?.session!==frame.session)return;
@@ -610,10 +651,57 @@ function focusedPaneBranch(node=nestedTree){
   if(node.first.epoch===activePaneKey()||node.second.epoch===activePaneKey())return node;
   return focusedPaneBranch(node.first)??focusedPaneBranch(node.second);
 }
+function renderNestedGeometry(){
+  const preview=dividerDrag?.branch&&dividerCurrent(dividerDrag)?dividerDrag:null;
+  const {rectangles,dividers}=nestedPaneGeometry(nestedTree,preview);
+  const active=activePaneKey(), peers=[...rectangles.keys()].filter(value=>value!==active);
+  const place=(section,value)=>{
+    const {x,y,width,height}=rectangles.get(value);
+    section.style.setProperty('--pane-x',`${x*100}%`);
+    section.style.setProperty('--pane-y',`${y*100}%`);
+    section.style.setProperty('--pane-width',`${width*100}%`);
+    section.style.setProperty('--pane-height',`${height*100}%`);
+  };
+  place(activePane,active);
+  peers.forEach((value,index)=>place(passivePanes[index].section,value));
+  dividers.forEach((divider,index)=>{
+    let slot=nestedDividers[index];
+    if(!slot){
+      const handle=document.createElement('div');
+      handle.className='pane-divider nested-pane-divider';
+      handle.setAttribute('aria-hidden','true');
+      slot={handle};
+      nestedDividers.push(slot);
+      bindDivider(handle,slot);
+      panes.append(handle);
+    }
+    slot.divider=divider;
+    const {handle}=slot;
+    handle.dataset.axis=divider.branch.arrangement;
+    handle.style.left=`${divider.x*100}%`;
+    handle.style.top=`${divider.y*100}%`;
+    handle.style.setProperty('--nested-divider-length',`${divider.length*100}%`);
+    handle.hidden=!!maximizedPane||splitToggle.disabled;
+  });
+  for(const {handle} of nestedDividers.slice(dividers.length))handle.hidden=true;
+  const branch=focusedPaneBranch();
+  splitBalanceControl.hidden=!branch||!!maximizedPane;
+  splitBalance.disabled=splitBalanceControl.hidden||splitToggle.disabled;
+  if(branch){
+    const columns=branch.arrangement==='columns';
+    const share=preview?.branch===branch?preview.share:branch.share;
+    splitBalanceLabel.textContent=columns?'Left sibling width':'Top sibling height';
+    splitBalance.value=String(share/10);
+    splitBalance.setAttribute('aria-valuetext',columns
+      ?`${share/10}% left, ${(1000-share)/10}% right`:`${share/10}% top, ${(1000-share)/10}% bottom`);
+  }
+  return peers;
+}
 function renderNested(){
   const visible=nestedIsVisible();
   panes.dataset.nested=visible?'true':'';
   if(!visible){
+    for(const {handle} of nestedDividers)handle.hidden=true;
     mixedFrames.clear();mixedBindings=[];clearInterval(mixedFrameTimer);mixedFrameTimer=null;
     if(nestedTree)for(const {section} of passivePanes)section.hidden=true;
     for(const section of [activePane,...passivePanes.map(pane=>pane.section)]){
@@ -621,13 +709,8 @@ function renderNested(){
     }
     return;
   }
-  const rectangles=paneRectangles(nestedTree), peers=[...rectangles.keys()].filter(value=>value!==activePaneKey());
-  const place=(section,value)=>{
-    const rect=rectangles.get(value);
-    section.style.setProperty('--pane-x',`${rect.x*100}%`);section.style.setProperty('--pane-y',`${rect.y*100}%`);
-    section.style.setProperty('--pane-width',`${rect.width*100}%`);section.style.setProperty('--pane-height',`${rect.height*100}%`);
-  };
-  place(activePane,activePaneKey());
+  renderPaneMaximize(true);
+  const peers=renderNestedGeometry();
   if(isMixedTree()){
     passiveSurfaces.reconcile([]);
     const bindings=peers.map((key,index)=>({...paneBinding(key),canvas:passivePanes[index].canvas,layout:allocateLayoutToken()}));
@@ -642,14 +725,10 @@ function renderNested(){
   }
   passivePanes.forEach(({section,focus},index)=>{
     const value=peers[index];section.hidden=value===undefined;focus.disabled=splitToggle.disabled||value===undefined;
-    if(value!==undefined){place(section,value);focus.textContent=`Focus ${paneBinding(value)?.label??'Disconnected pane'}`;}
+    if(value!==undefined)focus.textContent=`Focus ${paneBinding(value)?.label??'Disconnected pane'}`;
   });
   peerPane.hidden=true;
-  renderPaneMaximize(true);
   for(const control of [splitStackControl,paneDivider,stackDivider])control.hidden=true;
-  const branch=focusedPaneBranch();
-  splitBalanceControl.hidden=!branch||!!maximizedPane;splitBalance.disabled=splitBalanceControl.hidden||splitToggle.disabled;
-  if(branch){splitBalanceLabel.textContent=branch.arrangement==='columns'?'Left sibling width':'Top sibling height';splitBalance.value=String(branch.share/10);}
 }
 function tripleIsVisible(){
   return threePanePreview&&!!owner&&sshSession===null&&localTransport==='channel'&&tripleEpochs.length===3&&
@@ -689,12 +768,39 @@ function renderPaneMaximize(hasPeers){
   maximizePane.setAttribute('aria-pressed',String(zoomed));
   maximizePane.textContent=zoomed?'Restore split':'Maximize pane';
 }
+function trackMaximizedScroll(){
+  const bookmark=maximizedPane?.viewport;
+  if(!bookmark?.maximized||fitSize.checked||maximizedPane.owner!==owner||
+     maximizedPane.layout!==splitLayout||bookmark.frameLayout!==visibleLiveFrame()?.layout)return null;
+  const {scrollLeft,scrollTop,scrollWidth,scrollHeight,clientWidth,clientHeight}=fitViewport;
+  const [column,row]=bookmark.maximized;
+  const left=Math.min(Math.round(column*CELL_WIDTH),Math.max(0,scrollWidth-clientWidth));
+  const top=Math.min(Math.round(row*CELL_HEIGHT),Math.max(0,scrollHeight-clientHeight));
+  bookmark.changed[0]||=left!==Math.round(scrollLeft);
+  bookmark.changed[1]||=top!==Math.round(scrollTop);
+  return bookmark;
+}
 function togglePaneMaximize(){
   if(maximizePane.disabled||maximizePane.hidden)return;
   // The live tree and passive observers stay in place. Changing the
   // writer or replacing the layout automatically leaves the zoomed view.
-  maximizedPane=maximizedPane?null:{owner,layout:splitLayout};
+  let restore=null;
+  if(maximizedPane){
+    const bookmark=trackMaximizedScroll();
+    if(bookmark){
+      const current=viewportPosition();
+      restore=bookmark.split.map((position,axis)=>bookmark.changed[axis]?current[axis]:position);
+    }
+    maximizedPane=null;
+  }else{
+    const frame=visibleLiveFrame();
+    const position=frame&&!fitSize.checked?viewportPosition():null;
+    const viewport=position?.some(Boolean)?{split:position,frameLayout:frame.layout,maximized:null,changed:[false,false]}:null;
+    maximizedPane={owner,layout:splitLayout,viewport};
+  }
   renderSplit();
+  if(maximizedPane?.viewport)maximizedPane.viewport.maximized=viewportPosition();
+  if(restore)scrollViewport(restore);
   commandPalette.refreshAvailability();
 }
 maximizePane.addEventListener('click',togglePaneMaximize);
@@ -760,9 +866,10 @@ function dividerKey(handle,triple){
   return handle===stackDivider?'rows':triple?'columns':splitAxis;
 }
 function dividerCurrent(drag){
+  if(drag.handle.hidden||owner!==drag.owner||splitLayout!==drag.layout||maximizedPane||splitToggle.disabled)return false;
+  if(drag.branch)return nestedTree===drag.tree&&drag.slot.divider.branch===drag.branch;
   const triple=tripleIsVisible();
-  return !drag.handle.hidden&&owner===drag.owner&&splitLayout===drag.layout&&
-    triple===drag.triple&&dividerKey(drag.handle,triple)===drag.key;
+  return triple===drag.triple&&dividerKey(drag.handle,triple)===drag.key;
 }
 function finishDivider(event, commit=false){
   const drag=dividerDrag;
@@ -771,34 +878,43 @@ function finishDivider(event, commit=false){
   if(commit&&dividerCurrent(drag)){
     const share=dividerShare(event,drag);
     const shares=drag.triple?tripleShares:splitShares;
-    if(share!==null&&share!==shares[drag.key]){
-      shares[drag.key]=share;
-      writePreference(drag.triple?tripleShareKeys[drag.key]:splitShareKey(drag.key),String(share));
+    if(share!==null&&share!==(drag.branch?.share??shares[drag.key])){
+      if(drag.branch)drag.branch.share=share;
+      else{
+        shares[drag.key]=share;
+        writePreference(drag.triple?tripleShareKeys[drag.key]:splitShareKey(drag.key),String(share));
+      }
       changed=true;
     }
   }
   dividerDrag=null;
   delete drag.handle.dataset.dragging;
   if(drag.handle.hasPointerCapture?.(drag.pointerId))drag.handle.releasePointerCapture(drag.pointerId);
-  if(!splitBalanceControl.hidden)renderSplitBalance(tripleIsVisible());
+  if(drag.branch){
+    if(nestedIsVisible())renderNestedGeometry();
+    if(changed)requestFit();
+  }else if(!splitBalanceControl.hidden)renderSplitBalance(tripleIsVisible());
   if(changed)recordLocalLayout();
 }
 function dividerShare(event,drag){
   const point=drag.rows?event.clientY:event.clientX;
-  return Number.isFinite(point)?Math.min(90,Math.max(10,
-    Math.round(drag.initial+(point-drag.origin)*100/drag.span))):null;
+  const scale=drag.branch?1000:100;
+  return Number.isFinite(point)?Math.min(scale*.9,Math.max(scale*.1,
+    Math.round(drag.initial+(point-drag.origin)*scale/drag.span))):null;
 }
-for(const handle of [paneDivider,stackDivider]){
+function bindDivider(handle,slot=null){
   handle.addEventListener('pointerdown',event=>{
     if(dividerDrag||handle.hidden||!event.isPrimary||event.button!==0)return;
-    const triple=tripleIsVisible(), key=dividerKey(handle,triple);
-    const rows=key==='rows'||key==='vertical', box=panes.getBoundingClientRect();
-    const span=(rows?box.height:box.width)-6, origin=rows?event.clientY:event.clientX;
+    const triple=tripleIsVisible(), branch=slot?.divider.branch, key=dividerKey(handle,triple);
+    const rows=branch?branch.arrangement==='rows':key==='rows'||key==='vertical';
+    const box=panes.getBoundingClientRect(), dimension=rows?box.height:box.width;
+    const span=branch?dimension*slot.divider.extent:dimension-6, origin=rows?event.clientY:event.clientX;
     if(!Number.isFinite(origin)||!Number.isFinite(span)||span<=0)return;
     try{handle.setPointerCapture(event.pointerId);}catch{return;}
     event.preventDefault();
-    const initial=(triple?tripleShares:splitShares)[key];
-    dividerDrag={handle,owner,layout:splitLayout,triple,key,rows,pointerId:event.pointerId,origin,span,initial,share:initial};
+    const initial=branch?.share??(triple?tripleShares:splitShares)[key];
+    dividerDrag={handle,owner,layout:splitLayout,triple,key,branch,slot,tree:nestedTree,rows,
+      pointerId:event.pointerId,origin,span,initial,share:initial};
     handle.dataset.dragging='true';
   });
   handle.addEventListener('pointermove',event=>{
@@ -808,19 +924,26 @@ for(const handle of [paneDivider,stackDivider]){
     const share=dividerShare(event,drag);
     if(share!==null&&share!==drag.share){
       drag.share=share;
-      renderSplitBalance(drag.triple);
+      if(drag.branch)renderNestedGeometry();
+      else renderSplitBalance(drag.triple);
     }
   });
   handle.addEventListener('pointerup',event=>finishDivider(event,true));
   handle.addEventListener('pointercancel',event=>finishDivider(event));
   handle.addEventListener('lostpointercapture',event=>finishDivider(event));
 }
+for(const handle of [paneDivider,stackDivider])bindDivider(handle);
 globalThis.addEventListener?.('blur',()=>finishDivider());
 
 splitBalance.addEventListener('input',()=>{
   if(nestedIsVisible()){
     const branch=focusedPaneBranch(),share=splitShareValue(splitBalance.value);
-    if(branch&&share!==null&&!splitBalance.disabled){branch.share=share*10;renderNested();requestFit();}
+    if(branch&&share!==null&&!splitBalance.disabled){
+      finishDivider();
+      branch.share=share*10;
+      renderNested();
+      requestFit();
+    }
     return;
   }
   const triple=tripleIsVisible();
@@ -1102,6 +1225,7 @@ function setTabRoster(records){
     visibleChanged ||= paneGroups.groupOf(number)===displayedPaneGroup;
     paneGroups.remove(number);
     localTabOwners.delete(number);localTabMetadata.delete(number);localDrafts.delete(attachment.session);workspaceLocalIds.delete(number);
+    viewportPositions.delete(attachment.session);
     localShellKinds.delete(attachment.session);localPaneIds.delete(attachment.session);localTabGeometry.delete(number);localTabDirectories.delete(number);terminalChat.forget(attachment.session);
   }
   const retainedOrder=[...localTabEpochs].filter(number=>records.includes(number));
@@ -1117,12 +1241,20 @@ function setTabRoster(records){
     });
   }
 }
-function rememberLocalDraft(attachment) {
-  if(input.value)localDrafts.set(attachment.session,input.value);
+function captureCommandDraft(){
+  const {value:text,selectionStart:start,selectionEnd:end,selectionDirection:direction}=input;
+  return text?{text,selection:start==null?null:[start,end,direction]}:null;
+}
+function restoreCommandDraft(draft){
+  input.value=draft?.text??'';
+  if(draft?.selection)input.setSelectionRange(...draft.selection);
+}
+function rememberLocalDraft(attachment,draft=captureCommandDraft()) {
+  if(draft)localDrafts.set(attachment.session,draft);
   else localDrafts.delete(attachment.session);
 }
 function restoreLocalDraft(attachment) {
-  input.value=localDrafts.get(attachment.session)??'';
+  restoreCommandDraft(localDrafts.get(attachment.session));
 }
 function rememberLocalTab(attachment,configuration,paneId){
   lastLocalEpoch=attachment.epoch;
@@ -1413,9 +1545,16 @@ function showShellStatus(info,mode){
   const message=`Unsupported sequences: ${info.unsupported}. Dropped reply bytes: ${info.dropped_reply_bytes}. Shell ${info.exited?'exited; output remains visible':'running'}.${info.write_error?' Input disabled: '+info.write_error:''}${notice}`;
   if(health.textContent!==message)health.textContent=message;
   if(info.exited||info.write_error){
+    const justExited=info.exited&&exitedOwner!==owner;
+    if(justExited)exitedOwner=owner;
     const wasWritable=!keyQueue.locked;
     pasteReview.reset();keyQueue.locked=true;input.disabled=send.disabled=resize.disabled=true;
-    if(wasWritable)renderTerminalStage();
+    if(wasWritable||justExited)renderTerminalStage();
+    if(justExited){
+      status.textContent='Output remains available.';
+      ime.reset();
+      if(document.activeElement===imeInput)focusTerminalSurface();
+    }
   }
   if (owner && owner.session === sshSession) {
     if (info.poll_with_status === true && sshPoll?.owner !== owner) {
@@ -1697,7 +1836,7 @@ function rememberSshView(id,destination,attachment,catalogId=null,{select=true}=
   if(!record){
     const tab=document.createElement('button');
     tab.type='button';tab.dataset.sshView=id;tab.dataset.paneDragSource=String(workspacePaneKeys.remote(id));tab.dataset.paneDragKind='tab';
-    record={id,workspaceId:id.replaceAll('-',''),destination,attachment,draft:'',button:tab};
+    record={id,workspaceId:id.replaceAll('-',''),destination,attachment,draft:null,button:tab};
     sshTabsById.set(id,record);
     sshTabList.append(tab);
     tab.addEventListener('click',()=>selectSshTab(record));
@@ -1714,6 +1853,7 @@ function rememberSshView(id,destination,attachment,catalogId=null,{select=true}=
 }
 function removeSshView(id){
   paneGroups.remove(workspacePaneKeys.remote(id));
+  viewportPositions.delete(sshTabsById.get(id)?.attachment?.session);
   sshTabsById.get(id)?.button.remove();
   sshTabsById.delete(id);
   if(activeSshView===id)activeSshView=null;
@@ -1744,6 +1884,7 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,config
     return;
   }
   const preserveInput=owner!==null&&!keyQueue.locked&&(fromRestore||!input.disabled);
+  rememberViewport();
   captureVisibleGroup();
   paneIntent.cancel();
   history.park();
@@ -1782,7 +1923,7 @@ async function attemptLocalTab(){
         if(owner)setLocalTools(true);
         else{setOpenDisabled(false);attach.disabled=button.disabled=false;}
         status.textContent=response.Err;
-        changingTab=null;renderLocalTabs(true);
+        changingTab=null;renderLocalTabs(true);restoreViewport();
         if(change.freshLocal){
           const restore=async()=>{
             if(sshTabsById.get(change.previousSshView.id)!==change.previousSshView)return;
@@ -1825,7 +1966,7 @@ async function attemptLocalTab(){
     status.textContent=`Local shell ${epoch} active${next.writable?'.':' in view-only mode.'}`;
     change.attached=true;
     if(change.folderLaunchToken)void invoke('ssh_files',{action:{operation:'release_terminal_directory',token:change.folderLaunchToken}}).catch(()=>{});
-    changingTab=null;reportPaintedWindowPixels(state);recordLocalLayout();renderLocalTabs(!change.focusTerminal);
+    changingTab=null;reportPaintedWindowPixels(state);recordLocalLayout();renderLocalTabs(!change.focusTerminal);restoreViewport();
     if(change.focusTerminal)focusTerminal();
     const reference=change.pointerReference;
     if(reference&&next.pointerFileReady&&localView()===next.owner&&reference.owner===change.source&&
@@ -2043,7 +2184,7 @@ async function parkCurrentTerminalView(){
   const previous=owner,record=sshTabsById.get(activeSshView);
   const writable=!keyQueue.locked&&!input.disabled;
   const previousPoll=sshPoll,resizeDisabled=resize.disabled;
-  const draft=input.value;
+  const draft=captureCommandDraft();
   paneIntent.cancel();
   generation++;transport++;polling=null;stopTransport();
   input.disabled=send.disabled=resize.disabled=close.disabled=detach.disabled=true;
@@ -2053,7 +2194,7 @@ async function parkCurrentTerminalView(){
       record.attachment=previous;record.draft=draft;
     }else{
       await invoke('park_local_tab_for_ssh',{owner:previous,preserveInput:writable});
-      rememberLocalDraft(previous);detachedLocal=previous;
+      rememberLocalDraft(previous,draft);detachedLocal=previous;
     }
   }catch(error){
     sshPoll=previousPoll;
@@ -2061,6 +2202,7 @@ async function parkCurrentTerminalView(){
     void startTransport();
     throw error;
   }
+  rememberViewport();
   if(history.park)history.park();else history.reset();
   owner=null;epoch=null;activeSshView=null;sshSession=null;sshKeyboardOwner=null;
   resetVisibleGroup();
@@ -2082,7 +2224,7 @@ async function showManagedSsh(result,id,destination,returned=false,catalogId=nul
   showPaneGroup(activePaneKey());
   sshKeyboardOwner=writable&&result.keyboard_event_reporting===true?attachment:null;
   sshPoll=sshPollFor(attachment,result);
-  input.value=record.draft;
+  restoreCommandDraft(record.draft);
   localTransport='channel';localInputSuspended=false;state=frame;
   keyQueue={chain:Promise.resolve(),pending:0,locked:returned};
   setActiveControls(!returned);setLocalTools(false);
@@ -2099,6 +2241,7 @@ async function showManagedSsh(result,id,destination,returned=false,catalogId=nul
     status.textContent=`SSH shell on ${label}${keyQueue.locked?' · Read only':' active'}.`;
     if(typeof result.save_warning==='string')status.textContent+=' '+result.save_warning;
   }
+  renderTerminalStage();
   focusTerminal();
 }
 async function inSshSwitch(change,{layoutMove=false}={}){
@@ -2107,6 +2250,7 @@ async function inSshSwitch(change,{layoutMove=false}={}){
   terminalClipboard?.updateOwner();
   const previousRemote=sshTabsById.get(activeSshView);
   const previousLocal=owner&&!sshSession?owner.epoch:null;
+  const previousOwner=owner;
   try{
     await parkCurrentTerminalView();
     return await change();
@@ -2123,6 +2267,7 @@ async function inSshSwitch(change,{layoutMove=false}={}){
     switchingSshView=false;
     if(owner===null&&!changingTab){setOpenDisabled(false);attach.disabled=button.disabled=false;}
     renderLocalTabs();
+    if(owner&&owner!==previousOwner&&owner.session===sshSession)restoreViewport();
     if(!protectSavedLayout&&!mixedRestoreInProgress)recordLocalLayout();
   }
 }
@@ -2302,6 +2447,7 @@ async function reconnect(selected=null,saved=null){
     if(sshSession===null)setLocalTools(true);
     recordLocalLayout();
     renderLocalTabs();
+    restoreViewport();
     if(selected!==null)showLocal.focus();
     if(selected===null)focusTerminal();
     if(!confirmation.polling)await startTransport();
@@ -2317,9 +2463,11 @@ function clearTerminalPaint(){
   cursorStatus.textContent='';
   health.textContent='';delete health.dataset.transport;
   renderTerminalStage();
+  fitViewport.scrollTo(0,0);
 }
 async function detachView(){
   if(pendingTerminalClose||settingSplit||!owner||switchingSshView||detach.disabled||recovery?.epoch===epoch)return false;
+  rememberViewport();
   captureVisibleGroup();
   const attempt=++generation,previous=owner,remote=sshTabsById.get(activeSshView);
   // Keep the PTY identity even if the detach reply is lost. A later explicit
@@ -2350,6 +2498,7 @@ function forgetClosedLocalTab(attachment){
   history.forget(attachment);terminalChat.forget(session);
   localTabEpochs.delete(number);localTabOwners.delete(number);localTabMetadata.delete(number);
   localTabGeometry.delete(number);localTabDirectories.delete(number);localDrafts.delete(session);
+  viewportPositions.delete(session);
   localShellKinds.delete(session);localPaneIds.delete(session);workspaceLocalIds.delete(number);
   paneGroups.remove(number);
   if(sameCloseOwner(detachedLocal,attachment))detachedLocal=null;
@@ -2606,7 +2755,10 @@ close.addEventListener('click',async()=>{
     if(current())status.textContent=`Close error: ${String(error?.message??error)}. Retry Close to finish cleanup.`;
     return;
   }finally{pendingTerminalClose=null;if(result?.closed!==true)renderLocalTabs();}
-  if(oldOwner.session===sshSession)history.forget(oldOwner);
+  if(oldOwner.session===sshSession){
+    history.forget(oldOwner);
+    if(!removedSshView)viewportPositions.delete(oldOwner.session);
+  }
   clearClosedActiveTerminal();renderLocalTabs();
   if(removedSshView)removeSshView(removedSshView);
   if(oldOwner.session!==sshSession){
@@ -2625,6 +2777,7 @@ close.addEventListener('click',async()=>{
     await selectWorkspacePane(resume);
     if(activePaneKey()===resume&&warning)status.textContent+=' '+warning;
   }
+  if(!owner&&!document.hidden)focusTerminal();
   recordLocalLayout();
 });
 document.querySelector('#command').addEventListener('submit',async event=>{
@@ -2659,6 +2812,7 @@ colsInput.value ||= '100';rowsInput.value ||= '24';
 const sizes=resizeQueue({getEpoch:()=>changingTab||recovery?null:owner,invoke:(command,{epoch:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),onDone:async()=>{await poll();await history.refreshProjection();},onError:e=>{status.textContent=String(e?.message??e);}});
 const fitSize = document.querySelector('#fit-size');
 const fitViewport = document.querySelector('#active-pane .viewport');
+fitViewport.addEventListener('scroll',trackMaximizedScroll);
 const peerViewport = document.querySelector('#peer-pane .viewport');
 let peerFit = null;
 function peerFitScope(){
@@ -2741,8 +2895,13 @@ if (fitSize && fitViewport) {
   }
 }
 function refreshTerminalScale() {
+  const scale = globalThis.devicePixelRatio || 1;
   const frame = visibleLiveFrame();
-  if (frame && lastPaintScale !== (globalThis.devicePixelRatio || 1)) paintTerminalFrame(frame);
+  if (frame && lastPaintScale !== scale) paintTerminalFrame(frame);
+  if (mixedPassiveScale !== scale) {
+    mixedPassiveScale = scale;
+    for (const binding of mixedBindings) repaintTerminalSurface(binding.canvas);
+  }
 }
 function watchTerminalScale() {
   const match = globalThis.matchMedia?.(`(resolution: ${globalThis.devicePixelRatio || 1}dppx)`);
@@ -2768,11 +2927,15 @@ resize.addEventListener('click', async () => {
 function describeCursor(frame=visibleLiveFrame()){
   refreshHyperlinkHint(frame);
   if(!frame)return;
-  const surface=selectionOverlay?.parentElement ?? canvas;
-  const left=`${(surface.offsetLeft||0)+frame.cursor_col*12}px`;
-  const top=`${(surface.offsetTop||0)+frame.cursor_row*24}px`;
-  for(const layer of [imeInput,terminalPreedit]){
-    layer.style.left=left;layer.style.top=top;
+  // The input and preedit share the painted grid's positioning origin.
+  const left=frame.cursor_col*CELL_WIDTH,top=frame.cursor_row*CELL_HEIGHT;
+  if(left!==imeLeft){
+    imeInput.style.left=terminalPreedit.style.left=`${left}px`;
+    imeLeft=left;
+  }
+  if(top!==imeTop){
+    imeInput.style.top=terminalPreedit.style.top=`${top}px`;
+    imeTop=top;
   }
   refreshImeGeometry();
   rememberLocalGeometry(state);
@@ -2903,7 +3066,7 @@ function keydown(event){
   // Respect an earlier control or capture handler that already owns this key.
   if(event.defaultPrevented||(sshSession!==null&&recovery))return;
   if(epoch===null||input.disabled||ime.isComposing()||event.isComposing||event.keyCode===229||event.getModifierState?.('AltGraph')||event.key==='Dead'||event.key==='Process')return;
-  if(pasteReview.dismissFromOrigin(event))return;
+  if(pasteReview.handleOriginKey(event))return;
   if(workflows.consumeEnterRepeat(event)){event.preventDefault();return;}
   if(inlineHistory.page(event)){event.preventDefault();return;}
   // Leave browser paste shortcut alone; the paste event carries clipboard text.
@@ -2916,14 +3079,15 @@ function keydown(event){
     return;
   }
   if(event.metaKey)return;
+  const name=terminalKeyName(event);
   const named=/^(Arrow(Up|Down|Left|Right)|Home|End|Insert|Delete|PageUp|PageDown|F([1-9]|1[0-2])|Enter|Escape|Backspace|Tab)$/;
   const keypad=/^Numpad([0-9]|Decimal|Divide|Multiply|Subtract|Add|Enter|Equal|Comma)$/.test(event.code)
     ? {code:event.code,num_locked:event.getModifierState?.('NumLock')===true}
     : null;
-  const namedKey=named.test(event.key)||keypad?.code==='Numpad5'&&event.key==='Clear';
-  if(!namedKey&&[...event.key].length!==1)return;
+  const namedKey=named.test(name)||keypad?.code==='Numpad5'&&name==='Clear';
+  if(!namedKey&&[...name].length!==1)return;
   if(event.currentTarget===imeInput&&!namedKey&&!keypad&&!event.ctrlKey&&!event.altKey)return;
-  event.preventDefault();enqueueLogical('key_shell',{name:event.key,shift:event.shiftKey,alt:event.altKey,ctrl:event.ctrlKey,...(keypad?{keypad}:{})});
+  event.preventDefault();enqueueLogical('key_shell',{name,shift:event.shiftKey,alt:event.altKey,ctrl:event.ctrlKey,...(keypad?{keypad}:{})});
 }
 canvas.addEventListener('keydown',keydown);imeInput.addEventListener('keydown',keydown);
 canvas.addEventListener('keyup',terminalKeys.up);imeInput.addEventListener('keyup',terminalKeys.up);
@@ -2952,10 +3116,12 @@ document.querySelector('#copy-visible').addEventListener('click',()=>{
   const output=document.querySelector('#history-output');
   // Match Rust archive copy: strip ASCII blank padding, not displayed
   // Unicode spaces such as NBSP or the wide ideographic space.
+  const joinWrappedRows=joinLiveWraps(frame);
   output.value=frame.rows.map((row,index)=>{
-    const end=frame.session!==sshSession&&row.wrapped&&index+1<frame.rows.length?frame.wrap_copy_ends?.[index]:undefined;
+    const wrapped=joinWrappedRows&&row.wrapped;
+    const end=wrapped&&index+1<frame.rows.length?wrappedCopyEnd(frame,index):undefined;
     const text=(end===undefined?row:row.slice(0,end)).filter(cell=>cell.width!==0).map(cell=>cell.text).join('');
-    return frame.session!==sshSession&&row.wrapped
+    return wrapped
       ? text : text.replace(/ +$/,'')+(index+1<frame.rows.length?'\n':'');
   }).join('');
   document.querySelector('#history-label').textContent=`Visible grid snapshot ${frame.revision}. Select and copy normally.`;
@@ -3036,7 +3202,7 @@ function reloadLocalTabs(){
     const retained=localTabOwners.get(number),shell=localShellKinds.get(retained?.session);
     if(!retained||!shell)return [];
     return [{...localTabMetadata.get(number),owner:retained,shell,paneId:localPaneIds.get(retained.session)??null,
-      geometry:localTabGeometry.get(number)??null,draft:localDrafts.get(retained.session)??''}];
+      geometry:localTabGeometry.get(number)??null,draft:localDrafts.get(retained.session)?.text??''}];
   });
 }
 function captureSshReloadView(){
@@ -3056,7 +3222,7 @@ function captureSshReloadView(){
       const viewId=remote.id,id=remote.workspaceId;
       viewIds.set(workspacePaneKeys.remote(viewId),id);
       views.push({id,kind:'ssh',viewId});
-      remotes.push({viewId,owner:remote.attachment,draft:remote===active?'':remote.draft});
+      remotes.push({viewId,owner:remote.attachment,draft:remote===active?'':remote.draft?.text??''});
     }
     const groups=paneGroups.list().flatMap(group=>{
       let tree=group.tree;
@@ -3093,7 +3259,7 @@ function restoreSshReloadView(view,{nativeRemotes=[],retainCheckpoint=false}={})
     if(tab.geometry!==null)localTabGeometry.set(tab.owner.epoch,tab.geometry);
     if(tab.cwd!==undefined)localTabDirectories.set(tab.owner.epoch,tab.cwd);
     if(tab.presentation!==undefined)terminalChat.restoreMode(tab.owner.session,tab.presentation);
-    if(tab.draft)localDrafts.set(tab.owner.session,tab.draft);
+    if(tab.draft)localDrafts.set(tab.owner.session,{text:tab.draft});
   }
   if(view.version===2){
     const roster=new Map(nativeRemotes.map(remote=>[remote.view_id,remote]));
@@ -3107,7 +3273,7 @@ function restoreSshReloadView(view,{nativeRemotes=[],retainCheckpoint=false}={})
         const native=roster.get(item.viewId),remote=requests.get(item.viewId);
         const record=rememberSshView(item.viewId,native?.destination??'Retained SSH shell',remote.owner,native?.catalog_id,{select:false});
         if(!record)throw Error('Invalid retained SSH view identity.');
-        record.workspaceId=item.id;record.draft='';record.detached=native?.detached===true;
+        record.workspaceId=item.id;record.draft=null;record.detached=native?.detached===true;
         runtime.set(item.id,workspacePaneKeys.remote(item.viewId));
       }
     }
@@ -3178,7 +3344,7 @@ async function claimSshReload(){
     if(grant&&!input.disabled){
       for(const remote of view.remotes??[]){
         const record=sshTabsById.get(remote.viewId);
-        if(sameCloseOwner(record?.attachment,remote.owner))record.draft=remote.draft;
+        if(sameCloseOwner(record?.attachment,remote.owner))record.draft=remote.draft?{text:remote.draft}:null;
       }
       input.value=view.remoteDraft;
     }
@@ -3252,11 +3418,16 @@ const toolPanelFocus=installToolPanelFocus({
   restore:focusTerminal,
 });
 let historyOrigin,inPlaceHistory=false;
-function dockHistory(inPlace) {
-  if(inPlaceHistory===inPlace)return;
-  inPlaceHistory=inPlace;
-  historyPanel.classList.toggle('history-in-place',inPlace);
-  (inPlace?activePane:historyDock).append(historyPanel);
+function dockHistory(inPlace,close=false) {
+  const moved=inPlaceHistory!==inPlace;
+  if(!moved&&!close)return;
+  history.relocateViewport(()=>{
+    if(close)historyPanel.open=false;
+    if(!moved)return;
+    inPlaceHistory=inPlace;
+    historyPanel.classList.toggle('history-in-place',inPlace);
+    (inPlace?activePane:historyDock).append(historyPanel);
+  });
 }
 document.querySelector('#terminal-history > summary').addEventListener('click',()=>{
   if(!historyPanel.open)historyOrigin=owner;
@@ -3265,9 +3436,8 @@ function closeHistory(restoreFocus=true) {
   const origin=historyOrigin;
   historyOrigin=undefined;
   history.dismiss();
-  historyPanel.open=false;
   const wasInPlace=inPlaceHistory;
-  dockHistory(false);
+  dockHistory(false,true);
   if(restoreFocus&&origin!==undefined&&owner===origin&&!changingTab&&!recovery){
     if(wasInPlace)(input.disabled?canvas:imeInput).focus({preventScroll:true});
     else focusTerminal();
@@ -3377,14 +3547,30 @@ function renderWorkspaceGroupTabs(){
     });
     groupTabList.replaceChildren(...workspaceGroupButtons);
   }
+  let currentButton=null;
   entries.forEach((entry,index)=>{
     const button=workspaceGroupButtons[index];
     const title=`${entry.pinned?'📌 ':''}${entry.marked?'★ ':''}${entry.title}`;
     if(button.textContent!==title)button.textContent=title;
     button.dataset.pinned=String(entry.pinned);button.dataset.marked=String(entry.marked);
     button.dataset.paneKey=String(entry.key);button.disabled=!entry.available;
-    if(entry.current)button.setAttribute('aria-current','true');else button.removeAttribute('aria-current');
+    if(entry.current){button.setAttribute('aria-current','true');currentButton=button;}
+    else button.removeAttribute('aria-current');
   });
+  // Routine terminal updates leave manual strip scrolling alone.
+  if(!currentButton)revealedWorkspaceTab=null;
+  else if(currentButton!==revealedWorkspaceTab&&!terminalPanel.hidden){
+    const width=groupTabs.clientWidth;
+    if(width>0){
+      revealedWorkspaceTab=currentButton;
+      if(groupTabs.scrollWidth>width){
+        const left=groupTabs.getBoundingClientRect().left+groupTabs.clientLeft;
+        const tab=currentButton.getBoundingClientRect();
+        const delta=tab.left<left||tab.width>width?tab.left-left:Math.max(0,tab.right-left-width);
+        if(delta)groupTabs.scrollLeft+=delta>0?Math.ceil(delta):Math.floor(delta);
+      }
+    }
+  }
   if(titlePrivacyMenuTarget&&!workspaceGroupButtons.includes(titlePrivacyMenuTarget.button))closeTitlePrivacyMenu();
   renderWorkspaceGroupActions();
 }
@@ -3443,6 +3629,9 @@ titlePrivacyMenuButton.addEventListener('click',()=>{
 });
 document.addEventListener('pointerdown',event=>{
   if(titlePrivacyMenuTarget&&!titlePrivacyMenu.contains(event.target))closeTitlePrivacyMenu();
+});
+titlePrivacyMenu.addEventListener('focusout',event=>{
+  if(titlePrivacyMenuTarget&&!titlePrivacyMenu.contains(event.relatedTarget))closeTitlePrivacyMenu();
 });
 titlePrivacyMenu.addEventListener('keydown',event=>{
   if(event.key==='Escape'){event.preventDefault();closeTitlePrivacyMenu(true);}
@@ -3798,22 +3987,24 @@ terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,onSel
 }});
 findTabButton.addEventListener('click',()=>{if(!findTabButton.disabled)terminalTabPicker.open();});
 const appearance=installAppearance(document,invoke,preferences=>{
-  const oldHeight=CELL_HEIGHT;
+  const oldWidth=CELL_WIDTH,oldHeight=CELL_HEIGHT;
   const metrics=configureTerminalFont(document,preferences);
   if(!metrics)return;
+  const frame=visibleLiveFrame();
+  const readingPosition=frame&&!fitSize.checked&&!changingTab?viewportPosition(oldWidth,oldHeight):null;
   const style=document.documentElement.style;
   style.setProperty('--terminal-font-family',metrics.family);
   style.setProperty('--terminal-font-size',`${metrics.size}px`);
   style.setProperty('--terminal-cell-width',`${metrics.width}px`);
   style.setProperty('--terminal-cell-height',`${metrics.height}px`);
-  const frame=visibleLiveFrame();
   if(frame){
     paintTerminalFrame(frame);
     liveSelection?.refreshGeometry();
-    describeCursor(frame);
   }
   for(const surface of [peerCanvas,historyCanvas,...passivePanes.map(pane=>pane.canvas)])repaintTerminalSurface(surface);
-  history.refreshGeometry(oldHeight);
+  if(readingPosition?.some(Boolean))scrollViewport(readingPosition,metrics.width,metrics.height);
+  if(frame)describeCursor(frame);
+  history.refreshGeometry(oldHeight,oldWidth);
   document.dispatchEvent(new Event('aether-terminal-font'));
   requestFit();
 },message=>{status.textContent=message;});
@@ -3859,7 +4050,7 @@ async function applyDraggedTree(snapshot,next,parked=false){
   }finally{settingSplit=false;renderLocalTabs();recordLocalLayout();}
 }
 const paneDrag=installPaneDrag(document,{
-  capture:paneDragCapture,valid:paneDragValid,tabBar:tabList,tabBars:[tabList,sshTabList],
+  capture:paneDragCapture,valid:paneDragValid,tabBars:[groupTabs,tabList,sshTabList],
   targets:()=>[
     {element:activePane,epoch:activePaneKey()},
     ...(observerTarget()?[{element:peerPane,epoch:observerTarget().epoch}]:[]),

@@ -189,7 +189,7 @@ function installVim9(document, invoke) {
     keyboard.clearText();
     if (event.defaultPrevented || !inputEntry() || ime.isComposing() || event.isComposing || event.keyCode === 229 ||
         event.getModifierState?.('AltGraph') || event.key === 'Dead' || event.key === 'Process' ||
-        paste.dismissFromOrigin(event)) return;
+        paste.handleOriginKey(event)) return;
     // Ctrl+V is Vim's block-visual key. The desktop paste shortcut is distinct.
     if ((event.key === 'Insert' && event.shiftKey && !event.ctrlKey && !event.altKey) ||
         (event.metaKey && event.key.toLowerCase() === 'v')) return;

@@ -63,6 +63,29 @@ function selectionRows(frame, range, rows = admittedRows(frame.rows)) {
   return {top, bottom, left, right};
 }
 
+export function wrappedCopyEnd(frame, row) {
+  return frame.wrap_copy_ends?.[row] ??
+    (frame.wrap_margins?.[row] === 'synthetic_gap' ? frame.cols - 1 : undefined);
+}
+
+const joinsNextRow = (frame,row,cells,enabled) => Boolean(enabled && (frame.row_wrapped?.[row] ?? cells.wrapped));
+const copyEnd = (frame,row,joined) => joined ? wrappedCopyEnd(frame,row) : frame.hard_copy_ends?.[row];
+
+function sameSelectionSource(previous,next,range,previousWraps,nextWraps) {
+  if (!Object.isFrozen(previous) || !Object.isFrozen(next)) return false;
+  const {top,bottom} = rectangleRange(next.cols,range.anchor,range.active);
+  const before = admittedRows(previous.rows), after = admittedRows(next.rows);
+  for (let row=top;row<=bottom;row++) {
+    const cells = before[row];
+    if (cells !== after[row] || !Object.isFrozen(cells)) return false;
+    if (range.rectangle || row===bottom) continue;
+    const oldJoined = joinsNextRow(previous,row,cells,previousWraps);
+    const newJoined = joinsNextRow(next,row,cells,nextWraps);
+    if (oldJoined!==newJoined || copyEnd(previous,row,oldJoined)!==copyEnd(next,row,newJoined)) return false;
+  }
+  return true;
+}
+
 function selectedText(frame, range, joinWrappedRows) {
   const rows = admittedRows(frame.rows);
   if (range.rectangle) {
@@ -71,17 +94,16 @@ function selectedText(frame, range, joinWrappedRows) {
   const {top, bottom, left, right} = selectionRows(frame, range, rows);
   let text = '';
   for (let row = top; row <= bottom; row++) {
-    if (row > top && !(joinWrappedRows && (frame.row_wrapped?.[row - 1] ?? rows[row - 1].wrapped))) text += '\n';
     const cells = rows[row], first = row === top ? left : 0;
     // Match slice's end clipping without copying row references or creating
     // the public array view of a native dense row.
-    const joined = joinWrappedRows && row < bottom && (frame.row_wrapped?.[row] ?? cells.wrapped);
-    const copyEnd = joined ? frame.wrap_copy_ends?.[row] : frame.hard_copy_ends?.[row];
-    const end = Math.min(row === bottom ? right : (copyEnd ?? frame.cols), cells.length);
+    const joined = row < bottom && joinsNextRow(frame,row,cells,joinWrappedRows);
+    const end = Math.min(row === bottom ? right : (copyEnd(frame,row,joined) ?? frame.cols), cells.length);
     for (let column = first; column < end; column++) {
       const cell = rowCell(cells,column);
       if (cell.width !== 0) text += cell.text;
     }
+    if (row < bottom && !joined) text += '\n';
   }
   return text;
 }
@@ -140,8 +162,16 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
 
   function showLatest() {
     if (latest !== visible) {
-      if (selection?.range && (!latest || !sameSurface(visible, latest) ||
-          selectedText(latest, selection.range, joinWrappedRows(latest)) !== selection.text)) selection.range = null;
+      if (selection?.range) {
+        if (!latest || !sameSurface(visible,latest)) selection.range = null;
+        else {
+          const wraps = joinWrappedRows(latest);
+          if (sameSelectionSource(visible,latest,selection.range,selection.wraps,wraps)) {
+            if (renderedSelection?.frame === visible) renderedSelection.frame = latest;
+          } else if (selectedText(latest,selection.range,wraps)!==selection.text) selection.range = null;
+          selection.wraps = wraps;
+        }
+      }
       visible = latest;
       onFrame(visible);
     }
@@ -155,7 +185,8 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     suppressClick = moved || cancelClick;
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
     if (keep && moved) {
-      selection = {range, text: selectedText(visible, range, joinWrappedRows(visible)), revision: visible.revision};
+      const wraps = joinWrappedRows(visible);
+      selection = {range, wraps, text: selectedText(visible,range,wraps), revision: visible.revision};
       onSelection(true);
     }
     showLatest();

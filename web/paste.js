@@ -41,22 +41,28 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
   }
   confirm.addEventListener('click',()=>finish(true));
   cancel.addEventListener('click',()=>finish(false));
-  function dismissKey(event,fromOrigin=false){
-    // Cancel only this review's plain Escape. Composition cancellation and
-    // modified shortcuts belong to the input method or focused control.
-    if(!pending||panel.hidden||event.key!=='Escape'||event.defaultPrevented||
+  function reviewKey(event,fromOrigin=false){
+    // WebKitGTK can report Shift+Tab as an unidentified key with code Tab.
+    const enterReview=fromOrigin&&(event.key==='Tab'||event.key==='Unidentified'&&event.code==='Tab');
+    const cancelReview=event.key==='Escape'&&!event.shiftKey;
+    // Composition cancellation and modified shortcuts belong to the input
+    // method or focused control.
+    if(!pending||panel.hidden||(!enterReview&&!cancelReview)||event.defaultPrevented||
       event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||
-      event.shiftKey||event.metaKey||event.getModifierState?.('AltGraph'))return false;
+      event.metaKey||event.getModifierState?.('AltGraph'))return false;
     if(fromOrigin){
-      // The review opens without stealing focus. Its originating terminal may
-      // therefore still own Escape, but another input or session must not.
+      // Opening the review leaves focus in place. Tab gives its original
+      // input a way into the review instead of sending Tab to the terminal.
       if(pending.epoch!==getEpoch()||!pending.returnFocus||
         event.currentTarget!==pending.returnFocus||event.target!==pending.returnFocus||
         panel.ownerDocument?.activeElement!==pending.returnFocus)return false;
     }else if(!panel.contains?.(event.target))return false;
-    event.preventDefault();event.stopPropagation();finish(false);return true;
+    event.preventDefault();event.stopPropagation();
+    if(enterReview)(event.shiftKey?cancel:preview).focus();
+    else finish(false);
+    return true;
   }
-  panel.addEventListener('keydown',event=>dismissKey(event));
-  return {offer,reset,dismissFromOrigin:event=>dismissKey(event,true)};
+  panel.addEventListener('keydown',event=>reviewKey(event));
+  return {offer,reset,handleOriginKey:event=>reviewKey(event,true)};
 }
 

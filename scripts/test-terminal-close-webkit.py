@@ -63,11 +63,18 @@ def exercise(driver,owned):
             wait(lambda shell=shell:native['birth'](shell[0])!=shell[1],'confirmed shell close')
             wait(lambda:state()['status'].startswith('Terminal closed'),'confirmed UI close')
             assert not (owned/(label+'-draft-forbidden')).exists()
-            evidence.append({'backend':label,'shell':shell,'job':job,'cancel_preserved':True,'confirmed_closed':True})
+            assert state()['focused']=='open',state()
+            evidence.append({'backend':label,'shell':shell,'job':job,'cancel_preserved':True,
+                             'confirmed_closed':True,'focused_after_close':'open'})
         finally:
             if native['birth'](job[0])==job[1]:
                 os.kill(job[0],signal.SIGKILL)
-    print(json.dumps({'case':'PRODUCT.TERMINAL.CLOSE.WORK.NATIVE.001','result':'passed','evidence':evidence}),flush=True)
+    driver.command('POST','/actions',{'actions':[{'type':'key','id':'new-shell-after-close','actions':[
+        {'type':'keyDown','value':'\ue007'},{'type':'keyUp','value':'\ue007'}]}]})
+    wait(lambda:state()['writable'] and state()['focused']=='ime-input','Enter starts the next writable shell')
+    driver.close_terminal(keyboard=True)
+    print(json.dumps({'case':'PRODUCT.TERMINAL.CLOSE.WORK.NATIVE.001','result':'passed','evidence':evidence,
+                      'enter_opened_next_shell':True}),flush=True)
 
 
 if __name__=='__main__':
