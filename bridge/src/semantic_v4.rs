@@ -2031,7 +2031,10 @@ mod tests {
             .write_all(&serde_json::to_vec(&records).unwrap())
             .unwrap();
         drop(input);
-        assert!(node.wait().unwrap().success(), "production JS wire receiver");
+        assert!(
+            node.wait().unwrap().success(),
+            "production JS wire receiver"
+        );
     }
 
     #[test]
