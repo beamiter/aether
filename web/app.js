@@ -948,6 +948,7 @@ function bindDivider(handle,slot=null){
   handle.addEventListener('pointerup',event=>finishDivider(event,true));
   handle.addEventListener('pointercancel',event=>finishDivider(event));
   handle.addEventListener('lostpointercapture',event=>finishDivider(event));
+  handle.addEventListener('dblclick',()=>{if(!handle.hidden)void adjustPanes(equalizePaneTree);});
 }
 for(const handle of [paneDivider,stackDivider])bindDivider(handle);
 globalThis.addEventListener?.('blur',()=>finishDivider());
@@ -3701,11 +3702,26 @@ function renderWorkspaceGroupActions(){
 quickPin.addEventListener('click',()=>document.querySelector('#workspace-group-pin').click());
 quickCloseTab.addEventListener('click',()=>document.querySelector('#workspace-group-close').click());
 const sidebarToggle=document.querySelector('#terminal-sidebar-toggle');
-sidebarToggle.addEventListener('click',()=>{
-  const sidebar=document.querySelector('#terminal-sidebar');
-  sidebar.hidden=!sidebar.hidden;
-  sidebarToggle.setAttribute('aria-expanded',String(!sidebar.hidden));
+const terminalSidebar=document.querySelector('#terminal-sidebar');
+if(terminalSidebar&&readPreference('aether.sidebar-hidden')==='1'){
+  terminalSidebar.hidden=true;
+  sidebarToggle?.setAttribute('aria-expanded','false');
+}
+sidebarToggle?.addEventListener('click',()=>{
+  if(!terminalSidebar)return;
+  terminalSidebar.hidden=!terminalSidebar.hidden;
+  sidebarToggle.setAttribute('aria-expanded',String(!terminalSidebar.hidden));
+  writePreference('aether.sidebar-hidden',terminalSidebar.hidden?'1':'0');
+  requestFit();
 });
+for(const id of ['#command-palette','#terminal-tab-picker','#shortcut-settings','#appearance','#command-history','#terminal-clipboard-settings','#notification-settings']){
+  const dialog=document.querySelector(id);
+  dialog?.addEventListener('click',event=>{
+    if(event.target!==dialog||!dialog.open||typeof dialog.getBoundingClientRect!=='function')return;
+    const box=dialog.getBoundingClientRect();
+    if(event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom)dialog.close();
+  });
+}
 document.addEventListener('pointerdown',event=>{
   if(paneMenu.open&&!paneMenu.contains(event.target))paneMenu.open=false;
 });
@@ -4012,6 +4028,7 @@ const availableActions=actions.map(action=>({...action,
 if(invoke)availableActions.push({
   label:'Terminal',enabled:()=>terminalPanel.hidden,run:()=>document.querySelector('#terminal-tab').click(),
 });
+availableActions.push({id:'ui:toggle_sidebar',...clickAction('Toggle session sidebar','#terminal-sidebar-toggle')});
 availableActions.push({id:'ui:shortcuts',...clickAction('Keyboard shortcuts','#shortcut-settings-open')});
 const commandPalette=installTerminalShell(document,{
   actions:availableActions,

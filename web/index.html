@@ -82,12 +82,12 @@
 <div id="terminal-stage">
 <div class="terminal-tabs-bar">
     <nav id="workspace-group-tabs" hidden aria-label="Workspace tabs"><div id="workspace-group-tab-list"></div></nav>
-    <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" disabled>+ New shell</button>
+    <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" title="New local shell (Ctrl+Shift+T)" disabled>+ New shell</button>
     <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
     <button id="save-recovered-layout" type="button" hidden disabled>Save current tabs instead</button>
-    <button id="terminal-close-tab" type="button" aria-label="Close active tab" title="Close active tab" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
-    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab" disabled hidden>+</button>
-    <button id="terminal-sidebar-toggle" type="button" aria-label="Session sidebar" aria-controls="terminal-sidebar" aria-expanded="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg></button>
+    <button id="terminal-close-tab" type="button" aria-label="Close active tab" title="Close active tab (Ctrl+Shift+W)" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab (Ctrl+Shift+T)" disabled hidden>+</button>
+    <button id="terminal-sidebar-toggle" type="button" aria-label="Session sidebar" title="Toggle session sidebar" aria-controls="terminal-sidebar" aria-expanded="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg></button>
 </div>
     <div id="workspace-tab-title-menu" hidden role="menu" aria-label="Tab title actions">
       <button id="workspace-tab-title-menu-toggle" type="button" role="menuitem">Hide title details</button>
@@ -118,8 +118,8 @@
   <div class="terminal-actions">
     <button id="new-ssh-tab" type="button" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg>New SSH</button>
     <button id="terminal-new-jsh" type="button" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg>New jsh</button>
-    <button id="split-focused-columns" type="button" aria-label="Split vertically"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg>Split Vertically</button>
-    <button id="split-focused-rows" type="button" aria-label="Split horizontally"><svg class="ui-icon" aria-hidden="true"><use href="#icon-rows"></use></svg>Split Horizontally</button>
+    <button id="split-focused-columns" type="button" aria-label="Split vertically" title="Split vertically (Ctrl+Shift+E)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg>Split Vertically</button>
+    <button id="split-focused-rows" type="button" aria-label="Split horizontally" title="Split horizontally (Ctrl+Shift+D)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-rows"></use></svg>Split Horizontally</button>
     <details id="pane-menu" class="toolbar-menu" data-panel>
       <summary><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg>Pane</summary>
       <div class="toolbar-menu-content">
@@ -169,8 +169,8 @@
   <div class="terminal-actions terminal-utilities">
     <button id="eva-open" type="button" aria-controls="eva-card" aria-expanded="false" hidden>Ask Eva</button>
     <button id="terminal-chat-toggle" type="button" aria-label="Command block view" aria-pressed="false" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg>Blocks</button>
-    <button id="show-history" type="button" aria-controls="terminal-history"><svg class="ui-icon" aria-hidden="true"><use href="#icon-history"></use></svg>History</button>
-    <button id="workflows" type="button" aria-controls="workflow-picker" aria-expanded="false" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-workflow"></use></svg>Workflows</button>
+    <button id="show-history" type="button" aria-controls="terminal-history" title="Terminal history (Ctrl+Shift+F)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-history"></use></svg>History</button>
+    <button id="workflows" type="button" aria-controls="workflow-picker" aria-expanded="false" title="Workflows (Ctrl+Shift+M)" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-workflow"></use></svg>Workflows</button>
     <button id="show-session-tools" type="button" aria-controls="session-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-folder"></use></svg>Session</button>
     <button id="show-workspace-tools" type="button" aria-controls="terminal-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-tools"></use></svg>Tools</button>
     <output id="terminal-location" hidden></output>
@@ -218,6 +218,11 @@
         <button id="open-integrated" type="button" disabled title="Open the live jsh terminal">Open live jsh</button>
         <button id="show-ssh-connection" type="button" disabled>Connect over SSH</button>
         <button id="attach" type="button" disabled>Reconnect view</button>
+      </div>
+      <div class="empty-shortcuts" aria-hidden="true">
+        <span><kbd>Ctrl+Shift+T</kbd> New shell</span>
+        <span><kbd>Ctrl+Shift+P</kbd> Command palette</span>
+        <span><kbd>Ctrl+Shift+E</kbd> Split pane</span>
       </div>
     </div>
   </section>

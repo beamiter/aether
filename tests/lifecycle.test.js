@@ -4357,3 +4357,27 @@ test('a detached command acknowledgment cannot grant or clear a successor clipbo
  writes[1].reject(Error('input failed'));await second;
  assert.equal(clipboard.canWrite(),false);
 });
+
+test('sidebar preference persists across reloads, toggles via command palette, and dialog backdrop clicks close cleanly',async()=>{
+ const stored=new Map([['aether.sidebar-hidden','1']]);
+ const storage={getItem:k=>stored.get(k)??null,setItem:(k,v)=>stored.set(k,String(v)),removeItem:k=>stored.delete(k)};
+ const h=harness(async()=>null,undefined,undefined,undefined,{},undefined,{localStorage:storage});
+ assert.equal(h.el('#terminal-sidebar').hidden,true);
+ assert.equal(h.el('#terminal-sidebar-toggle').getAttribute('aria-expanded'),'false');
+ h.click('#command-palette-open');
+ const dialog=h.el('#command-palette'), query=h.el('#command-palette-query');
+ dialog.getBoundingClientRect=()=>({left:100,top:100,right:500,bottom:400});
+ dialog.handlers.click({target:dialog,clientX:250,clientY:250});
+ assert.equal(dialog.open,true,'clicking inside the dialog keeps it open');
+ query.value='toggle session sidebar';query.handlers.input();
+ const results=h.el('#command-palette-results').options;
+ assert.equal(results.length,1);
+ await results[0].children[0].click();
+ assert.equal(h.el('#terminal-sidebar').hidden,false);
+ assert.equal(h.el('#terminal-sidebar-toggle').getAttribute('aria-expanded'),'true');
+ assert.equal(stored.get('aether.sidebar-hidden'),'0');
+ h.click('#command-palette-open');
+ assert.equal(dialog.open,true);
+ dialog.handlers.click({target:dialog,clientX:20,clientY:20});
+ assert.equal(dialog.open,false,'clicking on the dialog backdrop closes it');
+});
