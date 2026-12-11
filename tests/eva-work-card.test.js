@@ -37,6 +37,22 @@ const activePlans = {
 };
 const flush = () => new Promise(setImmediate);
 
+test('local expressions remain available while Eva is disconnected and send only the chosen visual action', async () => {
+  const {card, document, actions, expressions, setView} = fixture();
+  setView({...initialView, connected: false});
+  await card.open();
+  for (const expression of ['happy', 'angry', 'quiet', 'sleepy']) {
+    const button = document.getElementById(`eva-expression-${expression}`);
+    assert.equal(button.disabled, false);
+    await button.fire('click');
+  }
+  assert.deepEqual(expressions, ['happy', 'angry', 'quiet', 'sleepy']);
+  assert.deepEqual(actions, [{operation: 'snapshot'}]);
+  card.close();
+  await document.getElementById('eva-expression-happy').fire('click');
+  assert.equal(expressions.length, 4);
+});
+
 test('saved context opens Eva and requests review with only the task identity and saved revision', async () => {
   const {card, actions, setView} = fixture();
   setView({...initialView, workspace_context_supported: true});
@@ -77,7 +93,7 @@ test('closing a material review queues cancellation of its original packet witho
 });
 
 function fixture({activateConversationPane, onAction} = {}) {
-  const elements = new Map(), actions = [];
+  const elements = new Map(), actions = [], expressions = [];
   let current = initialView, acceptEdit;
   const document = {createElement: element, addEventListener() {}};
   function element() {
@@ -110,6 +126,10 @@ function fixture({activateConversationPane, onAction} = {}) {
   document.getElementById = get;
   const card = installEvaWorkCard(document, {
     invoke: async (command, args) => {
+      if (command === 'eva_expression') {
+        expressions.push(args.expression);
+        return;
+      }
       if (command === 'eva_task_attention_list') return {scope_revision: current.scope_revision, items: []};
       assert.equal(command, 'eva_work_card');
       actions.push(args.action);
@@ -124,7 +144,7 @@ function fixture({activateConversationPane, onAction} = {}) {
     fallbackFocus() {},
   });
   return {
-    card, actions, document,
+    card, actions, expressions, document,
     input: get('eva-message'),
     send: get('eva-send-form'),
     edit: (row = 0) => get('eva-replies').children[row].children.find(child => child.textContent === 'Edit and resend'),

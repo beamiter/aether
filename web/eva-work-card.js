@@ -171,6 +171,9 @@ export function installEvaWorkCard(document, {
     control('eva-cancel', !view?.connected || busy || !pending);
     control('eva-presence-follow', !view?.connected || busy);
     control('eva-presence-stay', !view?.connected || busy);
+    for (const expression of ['happy', 'angry', 'quiet', 'sleepy']) {
+      control(`eva-expression-${expression}`, !view?.available || busy);
+    }
     control('eva-continue-original-conversation', !view?.project_conversation_choice || busy || projectBusy);
     control('eva-start-project-conversation', !view?.project_conversation_choice || !view.conversation_reset_available || busy || projectBusy);
     control('eva-new', busy || returning || !view?.conversation_reset_available);
@@ -885,6 +888,17 @@ export function installEvaWorkCard(document, {
     for (const element of [main, header, viewport]) observer.observe(element);
   }
   byId('eva-close').addEventListener('click', () => close());
+  for (const expression of ['happy', 'angry', 'quiet', 'sleepy']) {
+    byId(`eva-expression-${expression}`).addEventListener('click', async () => {
+      if (!active || !view?.available || busy) return;
+      try {
+        await invoke('eva_expression', {expression});
+      } catch (error) {
+        localError = String(error?.message ?? error);
+        label('eva-status', localError);
+      }
+    });
+  }
   byId('eva-latest').addEventListener('click', scrollLatest);
   replies.addEventListener('scroll', schedulePresentation, {passive: true});
   byId('eva-attention').addEventListener('toggle', schedulePresentation);

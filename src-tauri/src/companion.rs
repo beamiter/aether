@@ -2,6 +2,7 @@
 //! WebView never receive a companion body token or send command contents.
 mod animation_trace;
 mod body;
+mod expression_stage;
 mod presentation;
 pub(crate) mod work_card;
 
@@ -386,6 +387,7 @@ struct Driver {
     receipt_retry: Cell<Duration>,
     discovery_until: Instant,
     work_card_subscriber: RefCell<Option<Channel<()>>>,
+    expression_stage: Rc<expression_stage::Stage>,
 }
 
 impl Drop for Driver {
@@ -568,6 +570,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         ..Companion::default()
     }));
     MAIN_SLOT.with_borrow_mut(|slot| *slot = Rc::downgrade(&state));
+    let expression_stage = expression_stage::Stage::install(&native, &container, &state);
 
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let toggle = gtk::ToggleButton::with_label("Eva");
@@ -603,6 +606,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         receipt_retry: Cell::new(INITIAL_PRESENTATION_RETRY),
         discovery_until: Instant::now() + Duration::from_secs(2),
         work_card_subscriber: RefCell::new(None),
+        expression_stage,
     });
     MAIN_DRIVER.with_borrow_mut(|slot| *slot = Rc::downgrade(&driver));
     area.connect_draw(move |area, cr| {
@@ -678,6 +682,35 @@ pub(crate) fn reset_work_card_subscriber() {
             driver.work_card_subscriber.borrow_mut().take();
         }
     });
+}
+
+#[tauri::command]
+pub(crate) async fn eva_expression<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    expression: String,
+) -> Result<(), String> {
+    crate::require_terminal_window(&window)?;
+    let expression = companion_host::expressions::Expression::from_key(&expression)
+        .ok_or("Choose one of Eva's available expressions.")?;
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let desktop = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = MAIN_DRIVER.with_borrow(|slot| {
+                let driver = slot.upgrade().ok_or("Shared Eva is unavailable.")?;
+                if !desktop.is_focused().unwrap_or(false) {
+                    return Err("Focus the Aether window to use Eva.");
+                }
+                driver.expression_stage.start(expression)
+            });
+            let _ = sender.try_send(result);
+        })
+        .map_err(|_| "Eva could not reach the window.")?;
+    receiver
+        .recv()
+        .await
+        .ok_or("Eva could not reach the window.")??;
+    Ok(())
 }
 
 pub(crate) fn window_event<R: tauri::Runtime>(window: &Window<R>, event: &WindowEvent) -> bool {

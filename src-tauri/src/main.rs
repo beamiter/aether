@@ -1115,6 +1115,8 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         })
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "linux")]
+            companion::eva_expression,
+            #[cfg(target_os = "linux")]
             companion::work_card::eva_work_card,
             #[cfg(target_os = "linux")]
             companion::work_card::eva_work_card_watch,
