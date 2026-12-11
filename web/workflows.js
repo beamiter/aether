@@ -1,5 +1,7 @@
 export function installWorkflows(document, {context, retained, invoke, insert, returnToTerminal, announce}) {
   const toggle = document.querySelector('#workflows');
+  const sidebarToggle = document.querySelector('#sidebar-workflows');
+  const sidebarResults = document.querySelector('#sidebar-workflow-list');
   const picker = document.querySelector('#workflow-picker');
   const search = document.querySelector('#workflow-search');
   const results = document.querySelector('#workflow-results');
@@ -13,10 +15,11 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
 
   function close(restoreFocus = false) {
     active = null;
+    sidebarResults.replaceChildren();
     results.dataset.searchReady = 'false';
     picker.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
-    toggle.disabled = !context();
+    toggle.disabled = sidebarToggle.disabled = !context();
     if (restoreFocus) returnToTerminal();
   }
 
@@ -31,6 +34,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     if (active && !isCurrent(active)) close();
     const disabled = !active && !context();
     if (toggle.disabled !== disabled) toggle.disabled = disabled;
+    if (sidebarToggle.disabled !== disabled) sidebarToggle.disabled = disabled;
     if (active?.selected) {
       const label = context()?.owner?.session === active.owner.session
         ? 'Insert at cursor' : `Insert in shell ${active.owner.epoch}`;
@@ -58,6 +62,13 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
         item.append(description);
       }
       return item;
+    }));
+    sidebarResults.replaceChildren(...response.rows.map(row => {
+      const select = document.createElement('button');
+      select.type = 'button';
+      select.textContent = row.name;
+      select.addEventListener('click', () => selectWorkflow(view, row.name));
+      return select;
     }));
     status.textContent = response.empty
       ? 'No workflows found. Add a TOML or YAML workflow to the Aether configuration directory.'
@@ -196,6 +207,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
   });
 
   toggle.addEventListener('click', togglePicker);
+  sidebarToggle.addEventListener('click', togglePicker);
   document.querySelector('#workflow-close').addEventListener('click', () => close(true));
   document.querySelector('#workflow-back').addEventListener('click', () => {
     if (!active || active.inserting) return;

@@ -117,11 +117,13 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     select.value = selected;
     const style = document.documentElement.style;
     const ui = settings.theme?.ui;
+    const terminalBackground = settings.theme?.terminal?.background;
     const values = ui ? {
       'background-color': color(ui.window_bg), color: color(ui.text),
       '--panel': color(ui.panel_bg), '--border': color(ui.border), '--muted': color(ui.text_disabled),
     } : {};
-    for (const property of ['background-color', 'color', '--panel', '--border', '--muted']) {
+    if (terminalBackground) values['--terminal-bg'] = values['--terminal-canvas-bg'] = color(terminalBackground);
+    for (const property of ['background-color', 'color', '--panel', '--border', '--muted', '--terminal-bg', '--terminal-canvas-bg']) {
       if (property in values) style.setProperty(property, values[property]);
       else style.removeProperty(property);
     }

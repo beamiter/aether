@@ -155,6 +155,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
   const panel=document.querySelector('#command-block-panel');
+  const tools=document.querySelector('#command-block-tools');
   const refresh=document.querySelector('#command-block-refresh');
   const clearBlocks=document.querySelector('#command-block-clear');
   const undoClear=document.querySelector('#command-block-undo-clear');
@@ -453,6 +454,15 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   }
 
   function setChatPresentation(enabled,visible,newestCompleted){
+    if(chat!==enabled){
+      tools.open=!enabled;
+      const displayed=[...list.children].reverse();
+      list.replaceChildren(...displayed);
+      if(enabled){
+        for(const card of displayed)card.open=true;
+        list.scrollTop=list.scrollHeight;
+      }
+    }
     chat=enabled;
     chatVisible=visible;
     desiredSequence=newestCompleted;
@@ -601,6 +611,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     const attachment=getOwner();
     if(!attachment||controls.hidden)return;
     if(action==='search'){commandSearchOpen=true;searchDismissed=false;}
+    if(action!=='navigate')tools.open=true;
     manuallyOpen=true;
     setOpen(true);
     pendingCommandAction={action,attachment,detail};
@@ -754,11 +765,16 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     const card=element('details',undefined,'command-block');
     card.dataset.sequence=block.sequence;
     card.dataset.revision=block.revision;
+    card.dataset.outcome=block.exit===0?'success':block.exit===null?'unknown':'failure';
+    card.open=chat;
     const actions=element('div',undefined,'command-block-actions');
     const summary=element('summary');
     const command=element('code',block.command,'command-block-command');
-    const outcome=block.exit===null?'Exit status unavailable':`Exit ${block.exit}`;
-    summary.append(command,element('span',outcome,'command-block-outcome'));
+    const outcome=element('span',block.exit===0?'✓':block.exit===null?'—':`× ${block.exit}`,'command-block-outcome');
+    const outcomeLabel=block.exit===null?'Exit status unavailable':`Exit ${block.exit}`;
+    outcome.setAttribute('aria-label',outcomeLabel);
+    outcome.title=outcomeLabel;
+    summary.append(outcome,command);
     summary.addEventListener('click',event=>{
       const row=visibleNavigationRows().find(item=>sameRecord(item,block));
       if(!row)return;
@@ -771,14 +787,22 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
         event.preventDefault();if(!event.repeat)void reviewCommandBatch();return;
       }
       if(!event.shiftKey)return;
-      const action=event.key==='ArrowUp'?'next':event.key==='ArrowDown'?'previous':null;
+      const action=event.key==='ArrowUp'?(chat?'previous':'next'):event.key==='ArrowDown'?(chat?'next':'previous'):null;
       if(!action||!canBrowseBlocks())return;
       if(!sameRecord(currentCommandBlock(),block)&&!rememberCommandBlock(block))return;
       if(runNavigation(action,{extend:true}))event.preventDefault();
     });
     card.append(summary);
+    const inspection=element('div',undefined,'command-block-inspection');
+    const inspect=element('button','Actions','command-block-inspect');
+    inspect.type='button';
+    inspect.setAttribute('aria-expanded','false');
+    inspect.addEventListener('click',()=>{
+      const expanded=inspect.getAttribute('aria-expanded')==='true';
+      inspect.setAttribute('aria-expanded',String(!expanded));
+    });
     const provenance=element('p',`${restored?'Restored · ':''}PTY-reported OSC 133 · ${block.execution_id}`,'command-block-meta');
-    card.append(provenance);
+    inspection.append(provenance);
     if(block.output_source){
       const source=block.output_source;
       const start=source.start_size.join('×');
@@ -786,15 +810,15 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       const metadata=element('p',`PTY bytes [${source.byte_start}, ${source.byte_end}) · marker events ${source.start_event}–${source.end_event} · grid ${grid}`,
         'command-block-meta command-block-output-source');
       if(source.stream_id)metadata.title=`PTY stream ${source.stream_id}\nExecution ${source.execution_id}`;
-      card.append(metadata);
+      inspection.append(metadata);
     }
-    if(block.cwd)card.append(element('p',block.cwd,'command-block-meta'));
+    if(block.cwd)inspection.append(element('p',block.cwd,'command-block-meta'));
     if(block.output.kind!=='text'){
       card.append(element('p',block.output.kind==='byte_limit'
         ?'Output exceeds the command block size limit.'
         :'The command output used live terminal screen operations.'));
     }else if(!block.output.text){
-      card.append(element('p','No output.'));
+      card.append(element('p','No output.','command-block-empty-output'));
     }else{
       const styled=block.output_annotations!==undefined;
       const references=previewOutput?capturedFileReferences(block,restored):[];
@@ -806,7 +830,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       if(!styled&&!references.length){
         output.value=block.output.text;
         output.readOnly=true;
-        output.rows=Math.min(10,Math.max(2,block.output.text.split('\n').length));
+        output.rows=Math.min(10,block.output.text.replace(/\n$/,'').split('\n').length);
         output.spellcheck=false;
       }
       output.setAttribute('aria-label','Command output');
@@ -885,7 +909,8 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     pin.type='button';
     pin.addEventListener('click',()=>void changeBookmark(card,pin,attachment));
     actions.append(pin);
-    card.append(actions);
+    inspection.append(actions);
+    card.append(inspect,inspection);
     return card;
   }
 
@@ -926,7 +951,8 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       if(saved&&retained.get(saved.sequence)!==saved.revision)navigationAnchors.delete(attachment.session);
       if(rangeStart&&retained.get(rangeStart.sequence)!==rangeStart.revision)rangeStart=null;
       let anchor,anchorTop;
-      if(chat&&list.scrollTop>0){
+      const follow=chat&&list.scrollHeight-list.clientHeight-list.scrollTop<4;
+      if(chat&&!follow){
         const top=list.getBoundingClientRect().top;
         anchor=[...list.children].find(card=>!card.hidden&&retained.get(card.dataset.sequence)===card.dataset.revision&&
           card.getBoundingClientRect().bottom>top);
@@ -936,7 +962,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
         if(retained.get(sequence)!==card.dataset.revision){card.remove();cards.delete(sequence);}
       }
       let following=null;
-      for(const block of [...snapshot.blocks].reverse()){
+      for(const block of chat?snapshot.blocks:[...snapshot.blocks].reverse()){
         let card=cards.get(block.sequence);
         if(!card){
           card=makeCard(block,attachment,restored.has(block.sequence));
@@ -947,7 +973,8 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       }
       bookmarkFilter.hidden=!snapshot.enabled;
       applyBookmarkFilter();
-      if(anchor&&!anchor.hidden)list.scrollTop+=anchor.getBoundingClientRect().top-anchorTop;
+      if(follow)list.scrollTop=list.scrollHeight;
+      else if(anchor&&!anchor.hidden)list.scrollTop+=anchor.getBoundingClientRect().top-anchorTop;
       displayedSequence=snapshot.blocks[0]?.sequence??null;
       status.textContent=changed&&action
         ?action==='clear'?'Completed blocks cleared.':'Restored cleared completed blocks.'

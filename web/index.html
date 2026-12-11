@@ -1,17 +1,40 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aether</title><link rel="stylesheet" href="style.css">
+<svg class="ui-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="icon-clipboard" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/></symbol>
+  <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="icon-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 1.8 1.8 0 0 1 1-3.3h2a4 4 0 0 0 4-4c0-4-4-7-9-7Z"/><path d="M8 8h.1m4-2h.1m4 2h.1M6.5 12h.1" stroke-width="2.5"/></symbol>
+  <symbol id="icon-keyboard" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h.01M10 9h.01M14 9h.01M17 9h.01M7 12h.01M10 12h.01M14 12h.01M17 12h.01M8 15h8"/></symbol>
+  <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10 3h4l.7 2.6 1.6.9 2.6-.7 2 3.4-1.9 1.9v1.8l1.9 1.9-2 3.4-2.6-.7-1.6.9L14 21h-4l-.7-2.6-1.6-.9-2.6.7-2-3.4L5 12.9v-1.8L3.1 9.2l2-3.4 2.6.7 1.6-.9L10 3Z"/></symbol>
+  <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="icon-columns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+  <symbol id="icon-rows" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></symbol>
+  <symbol id="icon-pin" viewBox="0 0 24 24"><path d="m16 3 5 5-4 2-2 4v2l-2 2-7-7 2-2h2l4-2 2-4ZM9.5 14.5 3 21"/></symbol>
+  <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7m-2.5-13v6h6m3-4v5l3 2"/></symbol>
+  <symbol id="icon-workflow" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-12h-7l1-8Z"/></symbol>
+  <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="icon-tools" viewBox="0 0 24 24"><path d="m4 4 4 1 2 3 6 6 2 1 3 3-3 3-3-3-1-2-6-6-3-2-1-4Zm10 5 5-5m-8 10-7 7-2-2 7-7"/></symbol>
+  <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="icon-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</svg>
 <header id="app-header">
-  <div class="app-brand"><span aria-hidden="true">&gt;_</span> Aether</div>
+  <div class="app-brand"><span aria-hidden="true">Æ</span> Aether</div>
   <nav id="workspace-nav" aria-label="Workspace" hidden>
     <button id="terminal-tab" type="button" aria-controls="terminal-panel" aria-pressed="true">Terminal</button>
     <button id="remote-tab" type="button" aria-controls="remote-panel" aria-pressed="false">Remote Desktop</button>
+    <button id="workspace-chat-open" type="button" aria-controls="workspace-api">AI Chat</button>
   </nav>
-  <button id="command-palette-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P">Commands <kbd>Ctrl ⇧ P</kbd></button>
-  <button id="terminal-clipboard-open" type="button" aria-haspopup="dialog" aria-controls="terminal-clipboard-settings">Clipboard</button>
-  <button id="notification-settings-open" type="button" aria-haspopup="dialog" aria-controls="notification-settings">Notifications</button>
-  <button id="appearance-open" type="button" aria-haspopup="dialog" aria-controls="appearance">Appearance</button>
-  <button id="shortcut-settings-open" type="button" aria-haspopup="dialog" aria-controls="shortcut-settings">Shortcuts</button>
-  <button id="eva-open" type="button" aria-controls="eva-card" aria-expanded="false" hidden>Ask Eva</button>
+  <button id="command-palette-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><span>Search commands, workflows, SSH connections…</span><kbd>Ctrl+Shift+P</kbd></button>
+  <div class="header-utilities">
+    <button id="terminal-clipboard-open" type="button" aria-haspopup="dialog" aria-controls="terminal-clipboard-settings" aria-label="Clipboard" title="Clipboard"><svg class="ui-icon" aria-hidden="true"><use href="#icon-clipboard"></use></svg><span>Clipboard</span></button>
+    <button id="notification-settings-open" type="button" aria-haspopup="dialog" aria-controls="notification-settings" aria-label="Notifications" title="Notifications"><svg class="ui-icon" aria-hidden="true"><use href="#icon-bell"></use></svg><span>Notifications</span></button>
+    <button id="appearance-open" type="button" aria-haspopup="dialog" aria-controls="appearance" aria-label="Appearance" title="Appearance"><svg class="ui-icon" aria-hidden="true"><use href="#icon-palette"></use></svg><span>Theme</span></button>
+    <button id="shortcut-settings-open" type="button" aria-haspopup="dialog" aria-controls="shortcut-settings" aria-label="Shortcuts" title="Shortcuts"><svg class="ui-icon" aria-hidden="true"><use href="#icon-keyboard"></use></svg><span>Shortcuts</span></button>
+    <button id="settings-open" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="appearance"><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg><span>Settings</span></button>
+  </div>
 </header>
 <dialog id="command-history" aria-labelledby="command-history-title">
   <h2 id="command-history-title">Command history</h2>
@@ -57,71 +80,100 @@
 <main id="terminal-main">
 <div id="terminal-content">
 <div id="terminal-stage">
-<div class="terminal-toolbar" aria-label="Terminal controls">
-  <div class="terminal-sessions">
+<div class="terminal-tabs-bar">
     <nav id="workspace-group-tabs" hidden aria-label="Workspace tabs"><div id="workspace-group-tab-list"></div></nav>
-    <div id="workspace-group-actions" hidden aria-label="Workspace tab actions">
-      <button id="workspace-group-rename-open" type="button">Rename tab</button>
-      <button id="workspace-group-duplicate" type="button" title="Open a fresh local shell with this tab’s title settings">Duplicate tab</button>
-      <button id="workspace-group-pin" type="button" aria-pressed="false">Pin tab</button>
-      <button id="workspace-group-mark" type="button" aria-pressed="false">Mark tab</button>
-      <button id="workspace-group-private-title" type="button" aria-pressed="false">Hide title details</button>
-      <button id="workspace-group-left" type="button" aria-label="Move workspace tab left">←</button>
-      <button id="workspace-group-right" type="button" aria-label="Move workspace tab right">→</button>
-      <button id="workspace-group-close" type="button">Close tab</button>
-      <button id="workspace-group-close-marked" type="button">Close marked tabs</button>
-    </div>
+    <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" disabled>+ New shell</button>
+    <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
+    <button id="save-recovered-layout" type="button" hidden disabled>Save current tabs instead</button>
+    <button id="terminal-close-tab" type="button" aria-label="Close active tab" title="Close active tab" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab" disabled hidden>+</button>
+    <button id="terminal-sidebar-toggle" type="button" aria-label="Session sidebar" aria-controls="terminal-sidebar" aria-expanded="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg></button>
+</div>
     <div id="workspace-tab-title-menu" hidden role="menu" aria-label="Tab title actions">
       <button id="workspace-tab-title-menu-toggle" type="button" role="menuitem">Hide title details</button>
     </div>
-    <form id="workspace-group-rename" hidden><label>Tab name <input name="title" maxlength="80" autocomplete="off"></label>
-      <button id="workspace-group-rename-save" type="submit">Save name</button><button id="workspace-group-rename-cancel" type="button">Cancel</button></form>
-    <nav id="local-tabs" hidden aria-label="Retained local panes"><div id="local-tab-list"></div>
-      <div id="local-tab-actions" aria-label="Local pane actions">
-        <button id="local-tab-rename-open" type="button">Rename pane</button>
-        <button id="local-tab-duplicate" type="button" title="Open a new shell using the same shell and view preferences">Duplicate pane</button>
-        <button id="local-tab-pin" type="button" aria-pressed="false">Pin pane</button>
-        <button id="local-tab-mark" type="button" aria-pressed="false">Mark pane</button>
-        <button id="local-tab-close-marked" type="button" disabled>Close marked panes</button>
-        <button id="local-tab-left" type="button" aria-label="Move local pane left">←</button>
-        <button id="local-tab-right" type="button" aria-label="Move local pane right">→</button>
-      </div>
-      <form id="local-tab-rename" hidden><label>Pane name <input name="title" maxlength="80" autocomplete="off"></label><button type="submit">Save name</button><button id="local-tab-rename-cancel" type="button">Cancel</button></form>
-    </nav>
-    <nav id="ssh-view-tabs" aria-label="Retained SSH panes" hidden>
-      <button id="return-to-local-view" type="button" hidden>Local shells</button>
-      <div id="ssh-view-tab-list"></div>
-    </nav>
-    <button id="find-terminal-tab" type="button" aria-haspopup="dialog" aria-controls="terminal-tab-picker" hidden>Find tab</button>
-    <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" disabled>+ New shell</button>
-    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab" disabled hidden>+</button>
-    <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
-    <button id="save-recovered-layout" type="button" hidden disabled>Save current tabs instead</button>
-  </div>
+<div class="terminal-workspace">
+  <aside id="terminal-sidebar" aria-label="Terminal workspace">
+    <details open>
+      <summary>Sessions <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
+      <nav id="local-tabs" hidden aria-label="Retained local panes"><div id="local-tab-list"></div>
+      </nav>
+    </details>
+    <details open>
+      <summary>Remote hosts <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
+      <nav id="ssh-view-tabs" aria-label="Retained SSH panes" hidden>
+        <button id="return-to-local-view" type="button" hidden>Local shells</button>
+        <div id="ssh-view-tab-list"></div>
+      </nav>
+      <button id="sidebar-ssh" type="button" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-monitor"></use></svg>Saved SSH shells</button>
+    </details>
+    <details open>
+      <summary>Workflows <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
+      <button id="sidebar-workflows" type="button" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-workflow"></use></svg>Browse workflows</button>
+      <div id="sidebar-workflow-list"></div>
+    </details>
+  </aside>
+  <div class="terminal-workbench">
+<div class="terminal-toolbar" aria-label="Terminal controls">
   <div class="terminal-actions">
-    <button id="new-ssh-tab" type="button" hidden disabled>New SSH tab</button>
-    <button id="new-jsh-tab" type="button" disabled hidden>New jsh tab</button>
-    <button id="split-local" type="button" aria-pressed="false" aria-keyshortcuts="Control+Shift+E" disabled>Split</button>
-    <button id="maximize-active-pane" type="button" aria-label="Maximize active pane" aria-pressed="false" hidden disabled>Maximize pane</button>
-    <label id="split-balance-control" hidden><span id="split-balance-label">Left pane width</span>
-      <input id="split-balance" type="range" min="10" max="90" step="1" value="50" disabled>
-    </label>
-    <label id="split-stack-control" hidden>Top-right pane height
-      <input id="split-stack-balance" type="range" min="10" max="90" step="1" value="50" disabled>
-    </label>
-    <button id="split-focused-columns" type="button">Split focused pane ↔</button>
-    <button id="split-focused-rows" type="button">Split focused pane ↕</button>
-    <label>Tab to split <select id="split-pane-source" aria-label="Tab to add as a pane"></select></label>
-    <button id="split-tab-columns" type="button">Add tab as pane ↔</button>
-    <button id="split-tab-rows" type="button">Add tab as pane ↕</button>
-    <button id="split-three-local" type="button" aria-pressed="false" hidden disabled>Three panes</button>
-    <button id="terminal-chat-toggle" type="button" aria-pressed="false" disabled>Chat</button>
-    <button id="command-history-open" type="button" aria-haspopup="dialog" aria-controls="command-history" aria-keyshortcuts="Control+Shift+H" disabled>Command history</button>
-    <button id="workflows" type="button" aria-controls="workflow-picker" aria-expanded="false" disabled>Workflows</button>
-    <button id="retry-local-tab" type="button" hidden>Retry tab switch</button>
-    <button id="show-history" type="button" aria-controls="terminal-history">History</button>
-    <button id="show-session-tools" type="button" aria-controls="session-tools">Session</button>
-    <button id="show-workspace-tools" type="button" aria-controls="terminal-tools">Tools</button>
+    <button id="new-ssh-tab" type="button" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg>New SSH</button>
+    <button id="terminal-new-jsh" type="button" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg>New jsh</button>
+    <button id="split-focused-columns" type="button" aria-label="Split vertically"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg>Split Vertically</button>
+    <button id="split-focused-rows" type="button" aria-label="Split horizontally"><svg class="ui-icon" aria-hidden="true"><use href="#icon-rows"></use></svg>Split Horizontally</button>
+    <details id="pane-menu" class="toolbar-menu" data-panel>
+      <summary><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg>Pane</summary>
+      <div class="toolbar-menu-content">
+        <button id="command-history-open" type="button" aria-haspopup="dialog" aria-controls="command-history" aria-keyshortcuts="Control+Shift+H" disabled>Command history</button>
+        <button id="split-local" type="button" aria-pressed="false" aria-keyshortcuts="Control+Shift+E" disabled>Split</button>
+        <button id="maximize-active-pane" type="button" aria-label="Maximize active pane" aria-pressed="false" hidden disabled>Maximize pane</button>
+        <label id="split-balance-control" hidden><span id="split-balance-label">Left pane width</span>
+          <input id="split-balance" type="range" min="10" max="90" step="1" value="50" disabled>
+        </label>
+        <label id="split-stack-control" hidden>Top-right pane height
+          <input id="split-stack-balance" type="range" min="10" max="90" step="1" value="50" disabled>
+        </label>
+        <label>Tab to split <select id="split-pane-source" aria-label="Tab to add as a pane"></select></label>
+        <button id="split-tab-columns" type="button">Add tab as pane ↔</button>
+        <button id="split-tab-rows" type="button">Add tab as pane ↕</button>
+        <button id="split-three-local" type="button" aria-pressed="false" hidden disabled>Three panes</button>
+        <button id="retry-local-tab" type="button" hidden>Retry tab switch</button>
+        <button id="new-jsh-tab" type="button" disabled hidden>New jsh tab</button>
+        <div id="workspace-group-actions" hidden aria-label="Workspace tab actions">
+          <button id="workspace-group-rename-open" type="button">Rename tab</button>
+          <button id="workspace-group-duplicate" type="button" title="Open a fresh local shell with this tab’s title settings">Duplicate tab</button>
+          <button id="workspace-group-pin" type="button" aria-pressed="false">Pin tab</button>
+          <button id="workspace-group-mark" type="button" aria-pressed="false">Mark tab</button>
+          <button id="workspace-group-private-title" type="button" aria-pressed="false">Hide title details</button>
+          <button id="workspace-group-left" type="button" aria-label="Move workspace tab left">←</button>
+          <button id="workspace-group-right" type="button" aria-label="Move workspace tab right">→</button>
+          <button id="workspace-group-close" type="button">Close tab</button>
+          <button id="workspace-group-close-marked" type="button">Close marked tabs</button>
+        </div>
+        <form id="workspace-group-rename" hidden><label>Tab name <input name="title" maxlength="80" autocomplete="off"></label>
+          <button id="workspace-group-rename-save" type="submit">Save name</button><button id="workspace-group-rename-cancel" type="button">Cancel</button></form>
+        <div id="local-tab-actions" hidden aria-label="Local pane actions">
+          <button id="local-tab-rename-open" type="button">Rename pane</button>
+          <button id="local-tab-duplicate" type="button" title="Open a new shell using the same shell and view preferences">Duplicate pane</button>
+          <button id="local-tab-pin" type="button" aria-pressed="false">Pin pane</button>
+          <button id="local-tab-mark" type="button" aria-pressed="false">Mark pane</button>
+          <button id="local-tab-close-marked" type="button" disabled>Close marked panes</button>
+          <button id="local-tab-left" type="button" aria-label="Move local pane left">←</button>
+          <button id="local-tab-right" type="button" aria-label="Move local pane right">→</button>
+        </div>
+        <form id="local-tab-rename" hidden><label>Pane name <input name="title" maxlength="80" autocomplete="off"></label><button type="submit">Save name</button><button id="local-tab-rename-cancel" type="button">Cancel</button></form>
+        <button id="find-terminal-tab" type="button" aria-haspopup="dialog" aria-controls="terminal-tab-picker" hidden>Find tab</button>
+      </div>
+    </details>
+    <button id="quick-pin" type="button" aria-label="Pin active tab" aria-pressed="false" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-pin"></use></svg>Pin</button>
+  </div>
+  <div class="terminal-actions terminal-utilities">
+    <button id="eva-open" type="button" aria-controls="eva-card" aria-expanded="false" hidden>Ask Eva</button>
+    <button id="terminal-chat-toggle" type="button" aria-label="Command block view" aria-pressed="false" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg>Blocks</button>
+    <button id="show-history" type="button" aria-controls="terminal-history"><svg class="ui-icon" aria-hidden="true"><use href="#icon-history"></use></svg>History</button>
+    <button id="workflows" type="button" aria-controls="workflow-picker" aria-expanded="false" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-workflow"></use></svg>Workflows</button>
+    <button id="show-session-tools" type="button" aria-controls="session-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-folder"></use></svg>Session</button>
+    <button id="show-workspace-tools" type="button" aria-controls="terminal-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-tools"></use></svg>Tools</button>
+    <output id="terminal-location" hidden></output>
   </div>
 </div>
 <section id="workflow-picker" hidden aria-label="Shell workflows">
@@ -145,10 +197,6 @@
   <section id="active-pane" aria-label="Active terminal pane">
     <button id="active-pane-heading" class="pane-heading" type="button" hidden title="Drag this heading to a pane edge or the tab bar">Active shell</button>
     <div id="terminal-chat-transcript"></div>
-    <div id="terminal-chat-dock" hidden>
-      <span id="terminal-chat-surface"></span>
-      <button id="terminal-chat-send" type="button" disabled>Send command</button>
-    </div>
     <div class="viewport">
       <div class="terminal-surface">
         <canvas tabindex="0" aria-label="Active terminal keyboard and composition input"></canvas>
@@ -158,12 +206,16 @@
         <span id="terminal-preedit" aria-label="Terminal composition" hidden></span>
       </div>
     </div>
+    <div id="terminal-chat-dock" hidden>
+      <span id="terminal-chat-surface"></span>
+      <button id="terminal-chat-send" type="button" disabled>Send command</button>
+    </div>
     <div id="terminal-empty">
       <span class="terminal-symbol" aria-hidden="true">&gt;_</span>
       <h1>Start a terminal session</h1>
       <p>Open a local shell, start jsh with command blocks, or connect to an SSH host.</p>
       <div class="empty-actions">
-        <button id="open-integrated" type="button" disabled>Open jsh</button>
+        <button id="open-integrated" type="button" disabled title="Open the live jsh terminal">Open live jsh</button>
         <button id="show-ssh-connection" type="button" disabled>Connect over SSH</button>
         <button id="attach" type="button" disabled>Reconnect view</button>
       </div>
@@ -189,10 +241,13 @@
   <div id="pane-divider" class="pane-divider" hidden aria-hidden="true"></div>
   <div id="pane-stack-divider" class="pane-divider" data-axis="rows" hidden aria-hidden="true"></div>
 </div>
+  </div>
+</div>
 <footer class="terminal-status">
   <span id="session-indicator"><span aria-hidden="true"></span><span id="session-state" aria-live="polite">No session</span></span>
   <p id="status" role="status">Ready</p>
   <output id="terminal-size" aria-label="Terminal size"></output>
+  <span title="Terminal encoding">UTF-8</span>
 </footer>
 </div>
 <details id="session-tools" class="terminal-panel" data-panel>
@@ -243,74 +298,77 @@
 <div id="command-block-home"><section id="command-blocks" hidden aria-label="Local command blocks">
   <button id="command-block-toggle" type="button" aria-controls="command-block-panel" aria-expanded="false">Command blocks</button>
   <div id="command-block-panel" hidden>
-    <div class="command-block-controls">
-      <button id="command-block-refresh" type="button">Refresh blocks</button>
-      <button id="command-block-clear" type="button" hidden disabled>Clear completed blocks</button>
-      <button id="command-block-undo-clear" type="button" hidden disabled>Undo clear</button>
-      <button id="command-block-return" type="button">Back to live terminal</button>
-      <button id="command-block-bookmarked" type="button" aria-pressed="false" hidden>Bookmarked only</button>
-    </div>
-    <div id="command-block-navigation" role="group" aria-label="Completed command navigation" hidden>
-      <button id="command-block-previous" type="button" title="Go to the previous completed command" disabled>Previous</button>
-      <button id="command-block-next" type="button" title="Go to the next completed command" disabled>Next</button>
-      <button id="command-block-previous-failed" type="button" title="Go to the previous failed command" disabled>Previous failed</button>
-      <button id="command-block-next-failed" type="button" title="Go to the next failed command" disabled>Next failed</button>
-      <button id="command-block-previous-bookmark" type="button" title="Go to the previous bookmarked command" disabled>Previous bookmark</button>
-      <button id="command-block-next-bookmark" type="button" title="Go to the next bookmarked command" disabled>Next bookmark</button>
-      <button id="command-block-top" type="button" title="Go to the top of the current command block" disabled>Block top</button>
-      <button id="command-block-bottom" type="button" title="Go to the bottom of the current command block" disabled>Block bottom</button>
-      <button id="command-block-select-all" type="button" title="Select all available completed command records" disabled>Select all</button>
-    </div>
-    <p id="command-block-status" role="status"></p>
-    <form id="command-block-search" hidden>
-      <label>Find in completed commands <input id="command-block-query" type="search" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="command-block-search-status"></label>
-      <button type="submit">Find</button>
-      <button id="command-block-match-previous" type="button" aria-keyshortcuts="Shift+F3" disabled title="Previous result (Shift+F3)">Previous result</button>
-      <button id="command-block-match-next" type="button" aria-keyshortcuts="F3" disabled title="Next result (F3)">Next result</button>
-      <button id="command-block-query-clear" type="button">Clear search</button>
-      <button id="command-block-search-reset" type="button" aria-keyshortcuts="Control+Shift+U">Reset search</button>
-      <div class="command-block-search-options" role="group" aria-label="Match options">
-        <label title="Match case (Ctrl+I)"><input id="command-block-match-case" type="checkbox" aria-keyshortcuts="Control+I"> Match case</label>
-        <label title="Regular expression (Ctrl+R)"><input id="command-block-regex" type="checkbox" aria-keyshortcuts="Control+R"> Regex</label>
-        <label title="Unicode whole word (Ctrl+W)"><input id="command-block-whole-word" type="checkbox" aria-keyshortcuts="Control+W"> Whole word</label>
-        <label>Search in <select id="command-block-scope" aria-keyshortcuts="Control+O">
-          <option value="all">All</option>
-          <option value="command">Commands</option>
-          <option value="output">Output</option>
-        </select></label>
-      </div>
-      <div class="command-block-search-options" role="group" aria-label="Filter completed commands">
-        <label><input id="command-block-search-failed" type="checkbox"> Failed</label>
-        <label><input id="command-block-search-bookmarked" type="checkbox"> Bookmarked</label>
-      </div>
-    </form>
-    <p id="command-block-search-status" role="status"></p>
-    <ul id="command-block-matches" aria-label="Completed command matches"></ul>
-    <form id="command-review-form" hidden>
-      <label>Before <select id="command-review-before" disabled></select></label>
-      <label>After <select id="command-review-after" disabled></select></label>
-      <button id="command-review-compare" type="submit" disabled>Compare captured outputs</button>
-    </form>
-    <details id="command-record-export" hidden data-panel>
-      <summary>Selected command records</summary>
-      <button id="command-record-batch-review" type="button" disabled>Review selected commands</button>
-      <div id="command-record-export-options"></div>
+    <details id="command-block-tools" open data-panel>
+      <summary>Command block tools</summary>
       <div class="command-block-controls">
-        <button id="command-record-collapse" type="button" disabled>Collapse selected output</button>
-        <button id="command-record-expand" type="button" disabled>Expand selected output</button>
-        <button id="command-record-export-markdown" type="button" disabled>Export selected Markdown</button>
-        <button id="command-record-export-json" type="button" disabled>Export selected JSON</button>
+        <button id="command-block-refresh" type="button">Refresh blocks</button>
+        <button id="command-block-clear" type="button" hidden disabled>Clear completed blocks</button>
+        <button id="command-block-undo-clear" type="button" hidden disabled>Undo clear</button>
+        <button id="command-block-return" type="button">Back to live terminal</button>
+        <button id="command-block-bookmarked" type="button" aria-pressed="false" hidden>Bookmarked only</button>
       </div>
-      <p id="command-record-export-status" role="status"></p>
+      <div id="command-block-navigation" role="group" aria-label="Completed command navigation" hidden>
+        <button id="command-block-previous" type="button" title="Go to the previous completed command" disabled>Previous</button>
+        <button id="command-block-next" type="button" title="Go to the next completed command" disabled>Next</button>
+        <button id="command-block-previous-failed" type="button" title="Go to the previous failed command" disabled>Previous failed</button>
+        <button id="command-block-next-failed" type="button" title="Go to the next failed command" disabled>Next failed</button>
+        <button id="command-block-previous-bookmark" type="button" title="Go to the previous bookmarked command" disabled>Previous bookmark</button>
+        <button id="command-block-next-bookmark" type="button" title="Go to the next bookmarked command" disabled>Next bookmark</button>
+        <button id="command-block-top" type="button" title="Go to the top of the current command block" disabled>Block top</button>
+        <button id="command-block-bottom" type="button" title="Go to the bottom of the current command block" disabled>Block bottom</button>
+        <button id="command-block-select-all" type="button" title="Select all available completed command records" disabled>Select all</button>
+      </div>
+      <form id="command-block-search" hidden>
+        <label>Find in completed commands <input id="command-block-query" type="search" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="command-block-search-status"></label>
+        <button type="submit">Find</button>
+        <button id="command-block-match-previous" type="button" aria-keyshortcuts="Shift+F3" disabled title="Previous result (Shift+F3)">Previous result</button>
+        <button id="command-block-match-next" type="button" aria-keyshortcuts="F3" disabled title="Next result (F3)">Next result</button>
+        <button id="command-block-query-clear" type="button">Clear search</button>
+        <button id="command-block-search-reset" type="button" aria-keyshortcuts="Control+Shift+U">Reset search</button>
+        <div class="command-block-search-options" role="group" aria-label="Match options">
+          <label title="Match case (Ctrl+I)"><input id="command-block-match-case" type="checkbox" aria-keyshortcuts="Control+I"> Match case</label>
+          <label title="Regular expression (Ctrl+R)"><input id="command-block-regex" type="checkbox" aria-keyshortcuts="Control+R"> Regex</label>
+          <label title="Unicode whole word (Ctrl+W)"><input id="command-block-whole-word" type="checkbox" aria-keyshortcuts="Control+W"> Whole word</label>
+          <label>Search in <select id="command-block-scope" aria-keyshortcuts="Control+O">
+            <option value="all">All</option>
+            <option value="command">Commands</option>
+            <option value="output">Output</option>
+          </select></label>
+        </div>
+        <div class="command-block-search-options" role="group" aria-label="Filter completed commands">
+          <label><input id="command-block-search-failed" type="checkbox"> Failed</label>
+          <label><input id="command-block-search-bookmarked" type="checkbox"> Bookmarked</label>
+        </div>
+      </form>
+      <p id="command-block-search-status" role="status"></p>
+      <ul id="command-block-matches" aria-label="Completed command matches"></ul>
+      <form id="command-review-form" hidden>
+        <label>Before <select id="command-review-before" disabled></select></label>
+        <label>After <select id="command-review-after" disabled></select></label>
+        <button id="command-review-compare" type="submit" disabled>Compare captured outputs</button>
+      </form>
+      <details id="command-record-export" hidden data-panel>
+        <summary>Selected command records</summary>
+        <button id="command-record-batch-review" type="button" disabled>Review selected commands</button>
+        <div id="command-record-export-options"></div>
+        <div class="command-block-controls">
+          <button id="command-record-collapse" type="button" disabled>Collapse selected output</button>
+          <button id="command-record-expand" type="button" disabled>Expand selected output</button>
+          <button id="command-record-export-markdown" type="button" disabled>Export selected Markdown</button>
+          <button id="command-record-export-json" type="button" disabled>Export selected JSON</button>
+        </div>
+        <p id="command-record-export-status" role="status"></p>
+      </details>
+      <section id="command-review" aria-labelledby="command-review-title" hidden>
+        <h3 id="command-review-title">Frozen output comparison</h3>
+        <p id="command-review-summary"></p>
+        <pre id="command-review-diff" tabindex="0" aria-label="Frozen output comparison"></pre>
+        <button id="command-review-markdown" type="button">Export Markdown</button>
+        <button id="command-review-json" type="button">Export JSON</button>
+      </section>
+      <p id="command-review-status" role="status"></p>
+      <p id="command-block-status" role="status"></p>
     </details>
-    <section id="command-review" aria-labelledby="command-review-title" hidden>
-      <h3 id="command-review-title">Frozen output comparison</h3>
-      <p id="command-review-summary"></p>
-      <pre id="command-review-diff" tabindex="0" aria-label="Frozen output comparison"></pre>
-      <button id="command-review-markdown" type="button">Export Markdown</button>
-      <button id="command-review-json" type="button">Export JSON</button>
-    </section>
-    <p id="command-review-status" role="status"></p>
     <p id="command-block-no-bookmarks" hidden>No bookmarked commands in this session.</p>
     <div id="command-block-list"></div>
   </div>

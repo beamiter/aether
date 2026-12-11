@@ -62,6 +62,10 @@ const localTools=document.querySelector('#local-shells'),showLocal=document.quer
 const tabs=document.querySelector('#local-tabs'),tabList=document.querySelector('#local-tab-list'),newTab=document.querySelector('#new-local-tab'),retryTab=document.querySelector('#retry-local-tab');
 const groupTabs=document.querySelector('#workspace-group-tabs'),groupTabList=document.querySelector('#workspace-group-tab-list');
 const groupActions=document.querySelector('#workspace-group-actions'),groupRename=document.querySelector('#workspace-group-rename');
+const paneMenu=document.querySelector('#pane-menu'),quickPin=document.querySelector('#quick-pin');
+const quickCloseTab=document.querySelector('#terminal-close-tab');
+const terminalLocation=document.querySelector('#terminal-location');
+const newIntegrated=document.querySelector('#terminal-new-jsh'),sidebarSsh=document.querySelector('#sidebar-ssh');
 const titlePrivacyMenu=document.querySelector('#workspace-tab-title-menu'),titlePrivacyMenuButton=document.querySelector('#workspace-tab-title-menu-toggle');
 const closeMarkedButton=document.querySelector('#local-tab-close-marked');
 const findTabButton=document.querySelector('#find-terminal-tab');
@@ -455,6 +459,7 @@ function setOpenDisabled(disabled) {
   setLocalTools(!disabled);
   renderSavedLayout();
   renderSshTabs();
+  newIntegrated.disabled=owner?!canLaunchLocalTab():openIntegrated.disabled;
 }
 function setLocalTools(available) {
   showLocal.disabled=!available||!invoke||sshSession!==null||restoringLocalLayout;
@@ -479,6 +484,17 @@ function renderSavedLayout(){
   restoreLayout.disabled=retainedLayoutBlocked||open.disabled||restoringLocalLayout;
 }
 const ownerPhaseLabel={live:'Live','read-only':'Read only',exited:'Exited'};
+function renderTerminalLocation(){
+  const key=activePaneKey();
+  const location=!owner||privatePane(key)?'':
+    sshSession!==null?sshTabsById.get(activeSshView)?.destination:localTabDirectories.get(epoch);
+  const text=location?(sshSession!==null?location:`Local · ${location}`):'';
+  terminalLocation.hidden=!text;
+  if(terminalLocation.textContent!==text){
+    terminalLocation.textContent=text;
+    terminalLocation.title=text;
+  }
+}
 function renderTerminalStage(){
   if(inPlaceHistory&&(historyOrigin!==owner||changingTab||recovery))closeHistory(false);
   if(exitedOwner!==owner)exitedOwner=null;
@@ -498,6 +514,7 @@ function renderTerminalStage(){
   recoverButton.disabled=!owner||!!changingTab||!!recovery;
   const size=state?`${state.cols} × ${state.rows.length}`:'';
   if(terminalSize.textContent!==size)terminalSize.textContent=size;
+  renderTerminalLocation();
   renderSshTabs();renderWorkspaceGroupTabs();
 }
 function focusTerminalSurface(editable=!input.disabled){
@@ -997,6 +1014,8 @@ function renderLocalTabs(focusActive=false) {
   terminalFocus.refresh();
   tabs.hidden=!invoke||sshSession!==null||!localTabEpochs.size||(!owner&&showLocal.disabled&&!changingTab);
   newTab.disabled=newJshTab.disabled=!canLaunchLocalTab();
+  newIntegrated.disabled=owner?newJshTab.disabled:openIntegrated.disabled;
+  document.querySelector('#local-tab-actions').hidden=tabs.hidden;
   retryTab.hidden=!changingTab||changingTab.busy||restoringLocalLayout;
   for(const tab of localTabButtons){
     const number=Number(tab.dataset.epoch);
@@ -1809,8 +1828,8 @@ function renderSshTabs(){
   sshTabs.hidden=sshTabsById.size===0;
   returnToLocalView.hidden=!activeSshView||localTabEpochs.size===0;
   returnToLocalView.disabled=!canSwitchSshView();
-  newSshTab.hidden=!owner;
-  newSshTab.disabled=!canSwitchSshView()||sshTabsById.size>=8;
+  newSshTab.disabled=owner?!canSwitchSshView()||sshTabsById.size>=8:openSsh.disabled;
+  sidebarSsh.disabled=showSavedSsh.disabled;
   if(owner){
     openSsh.disabled=sshHost.disabled=newSshTab.disabled;
     sshConnect.disabled=true;
@@ -2039,6 +2058,11 @@ document.addEventListener('aether-files-terminal',event=>{
 newTab.addEventListener('click',()=>{if(!newTab.disabled)return launchLocalTab();});
 const jshLocalTab={shell:'jsh',presentation:'terminal'};
 newJshTab.addEventListener('click',()=>{if(!newJshTab.disabled)return launchLocalTab(jshLocalTab);});
+newIntegrated.addEventListener('click',()=>{
+  if(newIntegrated.disabled)return;
+  const configuration={shell:'jsh',presentation:'chat'};
+  return owner?launchLocalTab(configuration):openShell({configuration});
+});
 retryTab.addEventListener('click',attemptLocalTab);
 
 async function restoreLocalGeometry(configuration){
@@ -3492,6 +3516,10 @@ for(const [button,panel,show] of [
 }
 function showSsh(){revealPanel(sessionTools,sshHost);}
 sshConnect.addEventListener('click',showSsh);
+sidebarSsh.addEventListener('click',()=>{
+  showSsh();
+  if(!showSavedSsh.disabled)showSavedSsh.click();
+});
 document.querySelector('#history-back-live').addEventListener('click',()=>closeHistory());
 for(const control of document.querySelectorAll('.return-to-terminal')){
   control.addEventListener('click',()=>{
@@ -3553,6 +3581,7 @@ function renderWorkspaceGroupTabs(){
     const title=`${entry.pinned?'📌 ':''}${entry.marked?'★ ':''}${entry.title}`;
     if(button.textContent!==title)button.textContent=title;
     button.dataset.pinned=String(entry.pinned);button.dataset.marked=String(entry.marked);
+    button.dataset.kind=entry.kind;
     button.dataset.paneKey=String(entry.key);button.disabled=!entry.available;
     if(entry.current){button.setAttribute('aria-current','true');currentButton=button;}
     else button.removeAttribute('aria-current');
@@ -3660,15 +3689,38 @@ function renderWorkspaceGroupActions(){
   const pin=document.querySelector('#workspace-group-pin'),mark=document.querySelector('#workspace-group-mark');
   const pinned=group?.metadata.pinned===true,marked=group?.metadata.marked===true;
   pin.setAttribute('aria-pressed',String(pinned));pin.textContent=pinned?'Unpin tab':'Pin tab';
+  quickPin.disabled=pin.disabled;
+  quickPin.setAttribute('aria-pressed',String(pinned));
+  quickPin.setAttribute('aria-label',pinned?'Unpin active tab':'Pin active tab');
   mark.setAttribute('aria-pressed',String(marked));mark.textContent=marked?'Unmark tab':'Mark tab';
   document.querySelector('#workspace-group-close').disabled=!canCloseWorkspaceGroup('active');
+  quickCloseTab.hidden=!group;
+  quickCloseTab.disabled=!canCloseWorkspaceGroup('active');
   document.querySelector('#workspace-group-close-marked').disabled=!canCloseWorkspaceGroup('marked');
 }
+quickPin.addEventListener('click',()=>document.querySelector('#workspace-group-pin').click());
+quickCloseTab.addEventListener('click',()=>document.querySelector('#workspace-group-close').click());
+const sidebarToggle=document.querySelector('#terminal-sidebar-toggle');
+sidebarToggle.addEventListener('click',()=>{
+  const sidebar=document.querySelector('#terminal-sidebar');
+  sidebar.hidden=!sidebar.hidden;
+  sidebarToggle.setAttribute('aria-expanded',String(!sidebar.hidden));
+});
+document.addEventListener('pointerdown',event=>{
+  if(paneMenu.open&&!paneMenu.contains(event.target))paneMenu.open=false;
+});
+paneMenu.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||!paneMenu.open)return;
+  event.preventDefault();
+  paneMenu.open=false;
+  paneMenu.querySelector('summary').focus();
+});
 document.querySelector('#workspace-group-rename-open').addEventListener('click',()=>{
   if(!canEditWorkspaceGroup())return;
   const group=paneGroups.snapshot(displayedPaneGroup);
   if(privateGroup(group))return;
   groupRename.elements.title.value=group.metadata.title??'';
+  paneMenu.open=true;
   groupRename.dataset.groupId=group.id;groupRename.hidden=false;groupRename.elements.title.focus();
 });
 groupRename.addEventListener('submit',event=>{
@@ -3869,7 +3921,7 @@ const actions=[
     enabled:()=>owner?!newTab.disabled:!open.disabled,run:()=>(owner?newTab:open).click()},
   {id:'session:new_jsh',label:'New jsh shell',shortcutTargets:[openIntegrated,newJshTab],enabled:()=>owner?!newJshTab.disabled:!openIntegrated.disabled,
     run:()=>(owner?newJshTab:openIntegrated).click()},
-  {id:'session:ssh',label:'Connect over SSH',enabled:()=>!sshConnect.disabled,run:showSsh},
+  {id:'session:ssh',label:'Connect over SSH',enabled:()=>!newSshTab.disabled,run:showSsh},
   ...[['rename','Rename tab','#workspace-group-rename-open'],['duplicate','Duplicate tab','#workspace-group-duplicate'],['pin','Pin or unpin tab','#workspace-group-pin'],['mark','Mark or unmark tab','#workspace-group-mark'],['move_left','Move tab left','#workspace-group-left'],['move_right','Move tab right','#workspace-group-right']].map(([id,label,selector])=>({id:`session:${id}`,...clickAction(label,selector)})),
   {id:'pane:duplicate_local',...clickAction('Duplicate local pane','#local-tab-duplicate')},
   {id:'session:private_title',...clickAction('Toggle tab title details','#workspace-group-private-title')},
@@ -4009,6 +4061,17 @@ const appearance=installAppearance(document,invoke,preferences=>{
   requestFit();
 },message=>{status.textContent=message;});
 document.querySelector('#remote-tab').addEventListener('click',()=>{terminalTabPicker.close();eva.close(false);});
+document.querySelector('#settings-open').addEventListener('click',()=>{
+  document.querySelector('#appearance-open').click();
+  document.querySelector('#terminal-font-family').focus();
+});
+document.querySelector('#workspace-chat-open').addEventListener('click',()=>{
+  if(terminalPanel.hidden)document.querySelector('#terminal-tab').click();
+  const workspace=document.querySelector('#agent-workspace');
+  if(workspace.hidden)return;
+  workspace.open=true;
+  showTool('#workspace-api');
+});
 eva.start();
 function paneDragCapture(number,kind){
   const mixed=isMixedTree()||workspacePaneKeys.remoteKey(number)||sshSession!==null;
@@ -4103,6 +4166,7 @@ layoutDirectories=installLayoutDirectories({invoke,getOwner:()=>localView(),
       if(row.cwd===null||localTabOwners.get(row.epoch)?.session!==row.session)continue;
       if(localTabDirectories.get(row.epoch)!==row.cwd){localTabDirectories.set(row.epoch,row.cwd);changed=true;}
     }
+    if(changed)renderTerminalLocation();
     if(changed&&!protectSavedLayout)persistLocalLayout(false);
   },
 });
