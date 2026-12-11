@@ -1686,7 +1686,7 @@ dependencies = [
 [[package]]
 name = "jterm_core"
 version = "0.2.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
  "companion-client",
  "companion-core",
@@ -1723,8 +1723,9 @@ dependencies = [
 [[package]]
 name = "jterm_engine"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
+ "simdutf8",
  "smallvec",
  "unicode-normalization",
  "unicode-segmentation",
@@ -1734,7 +1735,7 @@ dependencies = [
 [[package]]
 name = "jterm_protocol"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
  "jterm_engine",
  "serde",
@@ -1743,7 +1744,7 @@ dependencies = [
 [[package]]
 name = "jterm_remote_client"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
  "serde",
  "serde_json",
@@ -1752,7 +1753,7 @@ dependencies = [
 [[package]]
 name = "jterm_runtime"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
  "crossbeam-channel",
  "jterm_engine",
@@ -2246,7 +2247,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 [[package]]
 name = "organism_contracts"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
  "serde",
  "serde_json",
@@ -2986,6 +2987,12 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "simdutf8"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "siphasher"

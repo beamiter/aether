@@ -40,8 +40,9 @@ dependencies = [
 [[package]]
 name = "jterm_engine"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
+ "simdutf8",
  "smallvec",
  "unicode-normalization",
  "unicode-segmentation",
@@ -51,7 +52,7 @@ dependencies = [
 [[package]]
 name = "jterm_runtime"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=57254ae4adbccbd466e14ec159071a8396a09163#57254ae4adbccbd466e14ec159071a8396a09163"
+source = "git+https://github.com/beamiter/jterm_core?rev=1d427dad76d4d0bb4255cee8b87820c707b288ec#1d427dad76d4d0bb4255cee8b87820c707b288ec"
 dependencies = [
  "crossbeam-channel",
  "jterm_engine",
@@ -118,6 +119,12 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "simdutf8"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "smallvec"
