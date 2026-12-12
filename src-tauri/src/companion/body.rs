@@ -1,5 +1,5 @@
 use super::animation_trace::BodyFrame;
-use companion_host::{atlas, Token};
+use companion_host::{atlas, TaskStatus, Token};
 use gtk::{cairo, glib, pango, prelude::*};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
@@ -9,6 +9,8 @@ pub(super) struct Scene {
     pub token: Token,
     pub skin: atlas::Skin,
     pub pose: atlas::Pose,
+    pub work_pose: Option<TaskStatus>,
+    pub local_calm_idle: bool,
     pub motion: atlas::Motion,
     pub reduced_motion: bool,
 }
@@ -18,6 +20,7 @@ pub(super) struct Paint {
     started: Instant,
     frame: atlas::Frame,
     next: Option<Instant>,
+    full: bool,
     layout: Option<CachedLayout>,
 }
 
@@ -32,14 +35,32 @@ struct CachedLayout {
 
 impl Paint {
     pub fn new(scene: Scene, now: Instant) -> Self {
-        let frame = Self::sample(&scene, Duration::ZERO);
+        let frame = Self::sample(&scene, Duration::ZERO, false);
         let next = Self::next_frame(&frame, now);
         Self {
             scene,
             started: now,
             frame,
             next,
+            full: false,
             layout: None,
+        }
+    }
+
+    pub fn accessible_label(&self) -> &str {
+        &self.frame.accessible_label
+    }
+
+    pub fn sync_label(area: &gtk::DrawingArea, paint: Option<&Self>) {
+        let label = paint.map(Self::accessible_label);
+        if area.tooltip_text().as_deref() != label {
+            area.set_tooltip_text(label);
+        }
+        if let Some(accessible) = area.accessible() {
+            let label = label.unwrap_or("");
+            if accessible.name().as_deref() != Some(label) {
+                accessible.set_name(label);
+            }
         }
     }
 
@@ -58,7 +79,11 @@ impl Paint {
         if self.next.is_none_or(|deadline| now < deadline) {
             return false;
         }
-        let frame = Self::sample(&self.scene, now.saturating_duration_since(self.started));
+        let frame = Self::sample(
+            &self.scene,
+            now.saturating_duration_since(self.started),
+            self.full,
+        );
         self.next = Self::next_frame(&frame, now);
         if frame.cells == self.frame.cells {
             return false;
@@ -68,12 +93,34 @@ impl Paint {
         true
     }
 
-    fn sample(scene: &Scene, elapsed: Duration) -> atlas::Frame {
+    pub fn resize(&mut self, width: f64, height: f64, now: Instant) -> bool {
+        let full = width >= 240.0 && height >= 242.0;
+        if self.full == full {
+            return false;
+        }
+        self.full = full;
+        self.frame = Self::sample(
+            &self.scene,
+            now.saturating_duration_since(self.started),
+            full,
+        );
+        self.next = Self::next_frame(&self.frame, now);
+        self.layout = None;
+        true
+    }
+
+    fn sample(scene: &Scene, elapsed: Duration, full: bool) -> atlas::Frame {
         let mut request = atlas::Request::new(scene.skin, scene.pose);
         request.motion = scene.motion;
         request.elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
         request.reduced_motion = scene.reduced_motion;
-        atlas::sample(request).expect("visible native body frame")
+        companion_host::expressions::sample_body(
+            request,
+            scene.work_pose,
+            !full,
+            scene.local_calm_idle,
+        )
+        .expect("visible native body frame")
     }
 
     fn next_frame(frame: &atlas::Frame, now: Instant) -> Option<Instant> {
@@ -89,6 +136,7 @@ impl Paint {
         width: f64,
         height: f64,
     ) -> bool {
+        self.resize(width, height, Instant::now());
         let context = area.pango_context();
         let serial = context.serial();
         let scale = area.scale_factor();
@@ -99,22 +147,29 @@ impl Paint {
             layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 9")));
             let mut markup = String::new();
             let palette = self.scene.skin.palette(false);
-            for row in self.frame.cells.chunks(self.frame.width) {
-                for cell in row {
-                    if cell.glyph == ' ' {
-                        markup.push(' ');
+            let mut glyphs = String::with_capacity(self.frame.width);
+            for (index, row) in self.frame.cells.chunks(self.frame.width).enumerate() {
+                if index > 0 {
+                    markup.push('\n');
+                }
+                for run in
+                    row.chunk_by(|a, b| a.ink == b.ink && (a.glyph == ' ') == (b.glyph == ' '))
+                {
+                    if run[0].glyph == ' ' {
+                        markup.extend(std::iter::repeat_n(' ', run.len()));
                         continue;
                     }
-                    let [red, green, blue] = palette.color(cell.ink);
-                    let glyph = glib::markup_escape_text(&cell.glyph.to_string());
+                    glyphs.clear();
+                    glyphs.extend(run.iter().map(|cell| cell.glyph));
+                    let [red, green, blue] = palette.color(run[0].ink);
                     let _ = write!(
                         markup,
-                        "<span foreground=\"#{red:02x}{green:02x}{blue:02x}\">{glyph}</span>"
+                        "<span foreground=\"#{red:02x}{green:02x}{blue:02x}\">{}</span>",
+                        glib::markup_escape_text(&glyphs)
                     );
                 }
-                markup.push('\n');
             }
-            layout.set_markup(markup.trim_end());
+            layout.set_markup(&markup);
             let (width, height) = layout.pixel_size();
             self.layout = Some(CachedLayout {
                 context,
@@ -132,9 +187,111 @@ impl Paint {
         if scale <= 0.0 || cr.save().is_err() {
             return false;
         }
-        cr.translate((width - f64::from(cached.width) * scale) / 2.0, 4.0);
+        cr.translate(
+            (width - f64::from(cached.width) * scale) / 2.0,
+            (height - f64::from(cached.height) * scale) / 2.0,
+        );
         cr.scale(scale, scale);
         gtk::render_layout(&area.style_context(), cr, 0.0, 0.0, &cached.layout);
         cr.restore().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scene(work_pose: Option<TaskStatus>) -> Scene {
+        Scene {
+            token: Token {
+                companion_id: "eva".into(),
+                host_id: "aether".into(),
+                incarnation: 1,
+                boot_id: "boot".into(),
+                epoch: 1,
+                surface_id: "body".into(),
+            },
+            skin: atlas::Skin::Cat,
+            pose: atlas::Pose::Idle,
+            work_pose,
+            local_calm_idle: false,
+            motion: atlas::Motion::Full,
+            reduced_motion: false,
+        }
+    }
+
+    #[test]
+    fn work_hint_changes_retarget_the_body_even_with_the_same_atlas_pose() {
+        let idle = scene(None);
+        for status in [
+            TaskStatus::Running,
+            TaskStatus::NeedsReview,
+            TaskStatus::Succeeded,
+            TaskStatus::Failed,
+            TaskStatus::Unknown,
+        ] {
+            assert!(scene(Some(status)) != idle);
+        }
+        assert!(scene(Some(TaskStatus::Running)) != scene(Some(TaskStatus::Failed)));
+    }
+
+    #[test]
+    fn new_work_scene_replaces_previous_accessible_description() {
+        let now = Instant::now();
+        let idle = Paint::new(scene(None), now);
+        let mut work = scene(Some(TaskStatus::Running));
+        work.pose = atlas::Pose::LookAt;
+        let running = Paint::new(work, now);
+        let mut work = scene(Some(TaskStatus::Failed));
+        work.pose = atlas::Pose::GuardFailure;
+        let failed = Paint::new(work, now);
+        let unsupported = Paint::new(scene(Some(TaskStatus::Running)), now);
+        assert_eq!(unsupported.accessible_label(), idle.accessible_label());
+        assert_ne!(idle.accessible_label(), running.accessible_label());
+        assert_ne!(running.accessible_label(), failed.accessible_label());
+        assert_eq!(running.started, now);
+        assert!(running.layout.is_none());
+    }
+    #[test]
+    fn resident_size_selects_fixed_grid_without_restarting_the_pose() {
+        let now = Instant::now();
+        let mut paint = Paint::new(scene(None), now);
+        assert_eq!((paint.frame.width, paint.frame.height), (16, 6));
+        assert!(!paint.resize(152.0, 70.0, now));
+        assert!(!paint.resize(400.0, 70.0, now));
+        assert!(paint.resize(300.0, 260.0, now + Duration::from_millis(100)));
+        assert_eq!(
+            (paint.frame.width, paint.frame.height),
+            (atlas::WIDTH, atlas::HEIGHT)
+        );
+        assert_eq!(paint.started, now);
+        assert!(paint.resize(152.0, 70.0, now + Duration::from_millis(200)));
+        assert_eq!((paint.frame.width, paint.frame.height), (16, 6));
+        assert_eq!(paint.started, now);
+        assert!(paint.layout.is_none());
+    }
+    #[test]
+    fn negotiated_calm_idle_uses_local_deadlines_without_restarting_the_clock() {
+        let now = Instant::now();
+        let mut calm = scene(None);
+        calm.motion = atlas::Motion::Calm;
+        let legacy = Paint::new(calm.clone(), now);
+        assert!(legacy.deadline().is_none());
+        calm.local_calm_idle = true;
+        let mut local = Paint::new(calm.clone(), now);
+        let deadline = local
+            .deadline()
+            .expect("negotiated local Calm schedules its next gesture");
+        assert!(deadline > now);
+        assert!(!local.advance(deadline - Duration::from_nanos(1)));
+        assert!(local.advance(deadline));
+        assert_eq!(local.started, now);
+        assert_eq!(local.accessible_label(), legacy.accessible_label());
+
+        calm.reduced_motion = true;
+        assert!(Paint::new(calm.clone(), now).deadline().is_none());
+        calm.reduced_motion = false;
+        calm.motion = atlas::Motion::Static;
+        assert!(Paint::new(calm, now).deadline().is_none());
     }
 }

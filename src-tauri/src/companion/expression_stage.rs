@@ -1,19 +1,31 @@
 use super::Companion;
 use companion_host::{
     atlas,
-    expressions::{Expression, Performance},
+    expressions::{Expression, Playback, StageFrame},
     CancelKeyAction, CancelKeyLease,
 };
 use gtk::{glib, pango, prelude::*};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 struct Playing {
-    performance: Performance,
+    performance: Playback,
+    layout: Option<CachedLayout>,
     started: Instant,
+}
+
+struct CachedLayout {
+    frame: Arc<StageFrame>,
+    context: pango::Context,
+    serial: u32,
+    scale: i32,
+    layout: pango::Layout,
+    width: i32,
+    height: i32,
 }
 
 pub(super) struct Stage {
@@ -83,6 +95,14 @@ impl Stage {
             }
             glib::Propagation::Stop
         });
+        if let Some(settings) = stage.area.settings() {
+            let weak = Rc::downgrade(&stage);
+            settings.connect_gtk_enable_animations_notify(move |_| {
+                if let Some(stage) = weak.upgrade() {
+                    stage.refresh_motion();
+                }
+            });
+        }
         let weak = Rc::downgrade(&stage);
         close.connect_clicked(move |_| {
             if let Some(stage) = weak.upgrade() {
@@ -155,6 +175,18 @@ impl Stage {
         stage
     }
 
+    pub(super) fn is_active(&self) -> bool {
+        self.playing.borrow().is_some()
+    }
+
+    fn notify_body(&self) {
+        super::MAIN_DRIVER.with_borrow(|slot| {
+            if let Some(driver) = slot.upgrade() {
+                driver.wake.notify();
+            }
+        });
+    }
+
     pub fn start(self: &Rc<Self>, expression: Expression) -> Result<(), &'static str> {
         let state = self.state.upgrade().ok_or("Shared Eva is unavailable.")?;
         let state = state.borrow();
@@ -185,7 +217,7 @@ impl Stage {
         } else {
             atlas::Motion::Static
         };
-        let performance = Performance::new(expression, skin, motion, false);
+        let performance = Playback::new(expression, skin, motion, false);
         drop(state);
         self.stop(false);
         *self.previous_focus.borrow_mut() = self
@@ -195,11 +227,13 @@ impl Stage {
             .map(|focus| focus.downgrade());
         *self.playing.borrow_mut() = Some(Playing {
             performance,
+            layout: None,
             started: Instant::now(),
         });
         self.cover.show();
         self.close.grab_focus();
         self.tick();
+        self.notify_body();
         Ok(())
     }
 
@@ -207,14 +241,56 @@ impl Stage {
         if let Some(timer) = self.timer.borrow_mut().take() {
             timer.remove();
         }
-        self.playing.borrow_mut().take();
+        let was_playing = self.playing.borrow_mut().take().is_some();
         self.cover.hide();
+        if was_playing {
+            self.notify_body();
+        }
         if let Some(previous) = self.previous_focus.borrow_mut().take() {
             if restore_focus {
                 if let Some(previous) = previous.upgrade() {
                     previous.grab_focus();
                 }
             }
+        }
+    }
+
+    pub(super) fn refresh_motion(self: &Rc<Self>) {
+        if !self.is_active() {
+            return;
+        }
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let state = state.borrow();
+        let limit = if self
+            .area
+            .settings()
+            .is_some_and(|settings| !settings.is_gtk_enable_animations())
+            || state
+                .client
+                .as_ref()
+                .is_some_and(|client| client.gate.motion() == "static")
+        {
+            atlas::Motion::Static
+        } else if state.client.as_ref().is_some_and(|client| {
+            client.gate.quiet() || client.gate.night() || client.gate.motion() == "calm"
+        }) {
+            atlas::Motion::Calm
+        } else {
+            atlas::Motion::Full
+        };
+        drop(state);
+        let changed = self
+            .playing
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|playing| playing.performance.restrict_motion(limit));
+        if changed {
+            if let Some(timer) = self.timer.borrow_mut().take() {
+                timer.remove();
+            }
+            self.tick();
         }
     }
 
@@ -228,19 +304,11 @@ impl Stage {
                 let state = state.borrow();
                 !state.closing
             });
-            let remaining = playing
-                .performance
-                .duration()
-                .saturating_sub(playing.started.elapsed());
-            if admitted && !remaining.is_zero() {
-                Some(
-                    playing
-                        .performance
-                        .frame_interval()
-                        .unwrap_or(remaining)
-                        .max(Duration::from_millis(16))
-                        .min(remaining),
-                )
+            if admitted {
+                playing
+                    .performance
+                    .next_wake(playing.started.elapsed())
+                    .map(|delay| delay.max(Duration::from_millis(1)))
             } else {
                 None
             }
@@ -260,11 +328,17 @@ impl Stage {
     }
 
     fn draw(&self, area: &gtk::DrawingArea, cr: &gtk::cairo::Context) {
-        let playing = self.playing.borrow();
-        let Some(frame) = playing
-            .as_ref()
-            .and_then(|playing| playing.performance.sample(playing.started.elapsed()))
-        else {
+        let mut playing = self.playing.borrow_mut();
+        let Some(playing) = playing.as_mut() else {
+            return;
+        };
+        let available_width = f64::from(area.allocated_width());
+        let available_height = f64::from(area.allocated_height());
+        let Some(frame) = playing.performance.frame_for(
+            playing.started.elapsed(),
+            (available_width - 24.0).max(1.0) as f32,
+            (available_height - 24.0).max(1.0) as f32,
+        ) else {
             return;
         };
         let color = |[red, green, blue]: [u8; 3]| {
@@ -279,31 +353,56 @@ impl Stage {
         if cr.paint().is_err() {
             return;
         }
-        let layout = area.create_pango_layout(Some(&frame.art));
-        layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 12")));
-        let (width, height) = layout.pixel_size();
-        let available_width = f64::from(area.allocated_width());
-        let available_height = f64::from(area.allocated_height());
-        let scale = ((available_width - 24.0) / f64::from(width.max(1)))
-            .min((available_height - 24.0) / f64::from(height.max(1)))
+        let context = area.pango_context();
+        let serial = context.serial();
+        let device_scale = area.scale_factor();
+        if playing.layout.as_ref().is_none_or(|cached| {
+            !Arc::ptr_eq(&cached.frame, &frame)
+                || cached.context != context
+                || cached.serial != serial
+                || cached.scale != device_scale
+        }) {
+            let layout = area.create_pango_layout(None);
+            layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 12")));
+            let mut markup = String::new();
+            for (index, row) in frame.rows().enumerate() {
+                if index > 0 {
+                    markup.push('\n');
+                }
+                for (text, [red, green, blue]) in row {
+                    use std::fmt::Write;
+                    let _ = write!(
+                        markup,
+                        "<span foreground=\"#{red:02x}{green:02x}{blue:02x}\">{}</span>",
+                        glib::markup_escape_text(text)
+                    );
+                }
+            }
+            layout.set_markup(&markup);
+            let (width, height) = layout.pixel_size();
+            playing.layout = Some(CachedLayout {
+                frame,
+                context,
+                serial,
+                scale: device_scale,
+                layout,
+                width,
+                height,
+            });
+        }
+        let cached = playing.layout.as_ref().unwrap();
+        let scale = ((available_width - 24.0) / f64::from(cached.width.max(1)))
+            .min((available_height - 24.0) / f64::from(cached.height.max(1)))
             .max(0.01);
         if cr.save().is_err() {
             return;
         }
         cr.translate(
-            (available_width - f64::from(width) * scale) / 2.0,
-            (available_height - f64::from(height) * scale) / 2.0,
+            (available_width - f64::from(cached.width) * scale) / 2.0,
+            (available_height - f64::from(cached.height) * scale) / 2.0,
         );
         cr.scale(scale, scale);
-        let (red, green, blue) = color(frame.foreground);
-        layout.set_markup(&format!(
-            "<span foreground=\"#{:02x}{:02x}{:02x}\">{}</span>",
-            (red * 255.0) as u8,
-            (green * 255.0) as u8,
-            (blue * 255.0) as u8,
-            glib::markup_escape_text(&frame.art)
-        ));
-        gtk::render_layout(&area.style_context(), cr, 0.0, 0.0, &layout);
+        gtk::render_layout(&area.style_context(), cr, 0.0, 0.0, &cached.layout);
         let _ = cr.restore();
     }
 }

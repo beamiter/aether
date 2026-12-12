@@ -4,6 +4,7 @@ import {installEvaWorkspaceContext} from './eva-workspace-context.js';
 
 const utf8 = new TextEncoder();
 const MIN_TERMINAL_COLS = 80;
+const EXPRESSIONS = ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy'];
 
 function editScopeOf(view) {
   if (!view?.connected || !Number.isSafeInteger(view.scope_revision) || !view.conversation_id) return null;
@@ -171,7 +172,7 @@ export function installEvaWorkCard(document, {
     control('eva-cancel', !view?.connected || busy || !pending);
     control('eva-presence-follow', !view?.connected || busy);
     control('eva-presence-stay', !view?.connected || busy);
-    for (const expression of ['happy', 'angry', 'quiet', 'sleepy']) {
+    for (const expression of EXPRESSIONS) {
       control(`eva-expression-${expression}`, !view?.available || busy);
     }
     control('eva-continue-original-conversation', !view?.project_conversation_choice || busy || projectBusy);
@@ -888,7 +889,7 @@ export function installEvaWorkCard(document, {
     for (const element of [main, header, viewport]) observer.observe(element);
   }
   byId('eva-close').addEventListener('click', () => close());
-  for (const expression of ['happy', 'angry', 'quiet', 'sleepy']) {
+  for (const expression of EXPRESSIONS) {
     byId(`eva-expression-${expression}`).addEventListener('click', async () => {
       if (!active || !view?.available || busy) return;
       try {

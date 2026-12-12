@@ -182,6 +182,7 @@ impl Companion {
         &mut self,
         area: &gtk::DrawingArea,
         visible: bool,
+        covered: bool,
         view: Option<ShellView>,
         wake: &Arc<Wake>,
     ) -> bool {
@@ -212,6 +213,8 @@ impl Companion {
             ));
         }
         let Some(client) = self.client.as_mut() else {
+            self.scene = None;
+            Paint::sync_label(area, None);
             if !self.closing && !self.presentation.proven() && self.presentation.needs_draw() {
                 // The work card still needs admission when the window is too
                 // narrow to show a body.
@@ -250,7 +253,9 @@ impl Companion {
         let token = client
             .gate
             .token()
-            .filter(|token| self.feedback.session.is_some() && self.presentation.can_draw(token));
+            .filter(|token| {
+                !covered && self.feedback.session.is_some() && self.presentation.can_draw(token)
+            });
         let next_scene =
             token
                 .zip(atlas::Pose::from_key(client.gate.pose()))
@@ -258,8 +263,10 @@ impl Companion {
                     token: token.clone(),
                     skin: atlas::Skin::from_key(client.gate.skin()).unwrap_or(atlas::Skin::Cat),
                     pose,
+                    work_pose: client.gate.work_pose(),
+                    local_calm_idle: client.gate.local_calm_idle(),
                     motion: match client.gate.motion() {
-                        "full" => atlas::Motion::Full,
+                        "full" if !client.gate.quiet() && !client.gate.night() => atlas::Motion::Full,
                         "static" => atlas::Motion::Static,
                         _ => atlas::Motion::Calm,
                     },
@@ -267,13 +274,21 @@ impl Companion {
                         .settings()
                         .is_some_and(|settings| !settings.is_gtk_enable_animations()),
                 });
-        let paint_changed = if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref()
+        let mut paint_changed = if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref()
         {
             self.scene = next_scene.map(|scene| Paint::new(scene, now));
             true
         } else {
             self.scene.as_mut().is_some_and(|paint| paint.advance(now))
         };
+        if let Some(paint) = self.scene.as_mut() {
+            paint_changed |= paint.resize(
+                f64::from(area.allocated_width()),
+                f64::from(area.allocated_height()),
+                now,
+            );
+        }
+        Paint::sync_label(area, self.scene.as_ref().filter(|_| eligible && !covered));
         let clearance = client
             .gate
             .pending_retirement_boundary()
@@ -430,6 +445,7 @@ impl Driver {
         let card_changed = state.update(
             &area,
             enabled && native.is_active() && !compact,
+            self.expression_stage.is_active(),
             view,
             &self.wake,
         );
@@ -513,6 +529,7 @@ impl Driver {
             .chain(state.card.work_card_deadline())
             .min();
         drop(state);
+        self.expression_stage.refresh_motion();
         if card_changed || status_changed {
             self.notify_work_card();
         }

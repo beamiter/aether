@@ -41,16 +41,16 @@ test('local expressions remain available while Eva is disconnected and send only
   const {card, document, actions, expressions, setView} = fixture();
   setView({...initialView, connected: false});
   await card.open();
-  for (const expression of ['happy', 'angry', 'quiet', 'sleepy']) {
+  for (const expression of ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy']) {
     const button = document.getElementById(`eva-expression-${expression}`);
     assert.equal(button.disabled, false);
     await button.fire('click');
   }
-  assert.deepEqual(expressions, ['happy', 'angry', 'quiet', 'sleepy']);
+  assert.deepEqual(expressions, ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy']);
   assert.deepEqual(actions, [{operation: 'snapshot'}]);
   card.close();
   await document.getElementById('eva-expression-happy').fire('click');
-  assert.equal(expressions.length, 4);
+  assert.equal(expressions.length, 8);
 });
 
 test('saved context opens Eva and requests review with only the task identity and saved revision', async () => {

@@ -361,6 +361,18 @@ the coordinator supports that option. The same card provides memory review
 and local task watches. Approved repair suggestions open the existing native
 task composer, where you can choose a repository and save a task draft.
 
+The native slot shows a compact 16 × 6 body and switches to the 40 × 22
+body when both dimensions fit. With a supporting coordinator, Eva can show `RUN`, `REVIEW?`,
+`FAIL` or a brief `OK` for the current task. The animated dots indicate
+running work and do not estimate completion. Earlier coordinators keep
+the ordinary poses.
+
+Choose an expression in the Eva work card to play a short full-window ASCII
+scene with the current skin. Try **Firefly chase**, **Send love**, **Star shower**
+or **Peekaboo**. Press **Esc** to return early. Small windows use a compact
+layout. Enabling reduced motion during playback holds the current pose until
+the scene ends. Playing a scene stays local and sends no message or terminal input.
+
 The memory panel also supports an explicit confidence assessment when the
 coordinator negotiates `MemoryConfidenceV1`. View the entry, enter an integer
 from 0 to 1000 and optionally a positive whole number of half-life days, then
