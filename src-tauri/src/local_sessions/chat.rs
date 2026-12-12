@@ -1,7 +1,7 @@
 use jterm_core::chat_mode::{resolve_surface, ChatSessionState, ChatSurface};
 use serde::Serialize;
 use tauri_terminal_frame_bridge::{
-    live::{AlternateScrollView, LiveBridge, MouseView, SessionStatus},
+    live::{close_work::RunningCommand, AlternateScrollView, LiveBridge, MouseView, SessionStatus},
     protocol_v4::Counter,
 };
 
@@ -26,9 +26,15 @@ struct TerminalChatStatus {
     surface: &'static str,
     prompt: Option<Counter>,
     newest_completed: Option<Counter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<RunningCommand>,
 }
 
 impl LocalShellStatus {
+    pub(super) fn awaiting_foreground(&self) -> bool {
+        self.chat.surface == "running" && self.chat.running.is_none()
+    }
+
     pub(super) fn drained(&self) -> bool {
         self.shell.drained
     }
@@ -45,6 +51,11 @@ impl LocalShellStatus {
         let prompt = activity
             .prompt
             .filter(|_| surface.allows_submit_affordance());
+        let running = if matches!(surface, ChatSurface::Running) {
+            bridge.running_command(epoch)
+        } else {
+            None
+        };
         let surface = match surface {
             ChatSurface::Prompt => "prompt",
             ChatSurface::Running => "running",
@@ -62,6 +73,7 @@ impl LocalShellStatus {
                 surface,
                 prompt,
                 newest_completed: bridge.completed_pane_cursor(epoch)?,
+                running,
             },
         })
     }

@@ -27,12 +27,14 @@ Usage: ./scripts/install.sh [options]
   --local-sources       Build with sibling sources through jterm_core's family runner
   --shared-eva          Enable Shared Eva in the desktop launcher
   --no-shared-eva       Launch from the desktop without Shared Eva
-  --no-desktop          Skip the desktop entry and icon
+  --no-desktop          Install binaries only, without desktop files or workflow examples
   --dry-run             Print the build and install commands
   -h, --help            Show this help
 
 With --binary, the SSH host executable defaults to aether-terminal-host
 in the same directory.
+Examples are added under DATA_DIR/aether/workflows. Existing files are kept.
+Personal installs skip examples when the library directory is a symbolic link.
 DESTDIR prepends a packaging root. CARGO_TARGET_DIR defaults to <repo>/target.
 EOF
 }
@@ -98,6 +100,7 @@ EOF
 
 stages=()
 destinations=()
+publish_modes=()
 publishing=0
 
 # Roll back files that were renamed before a publish failed.
@@ -122,8 +125,18 @@ cleanup() {
 }
 
 stage_artifact() {
+    local mode=-fT
+    if [[ "$1" == --keep-existing ]]; then
+        # Also protect entries created between staging and publication.
+        mode=-nT
+        shift
+    fi
     local dest="$1" stage
     shift
+    if [[ "$mode" == -nT && ( -e "$dest" || -L "$dest" ) ]]; then
+        printf '  Keeping existing workflow %q\n' "$dest"
+        return 0
+    fi
     printf ' '
     printf ' %q' "$@" "$dest"
     printf '\n'
@@ -134,10 +147,13 @@ stage_artifact() {
     stage="$(mktemp -d -- "${dest%/*}/.aether-install.XXXXXX")"
     stages+=("$stage")
     destinations+=("$dest")
-    if [[ -L "$dest" || -f "$dest" ]]; then
-        cp -a --reflink=auto -- "$dest" "$stage/previous"
-    elif [[ -e "$dest" ]]; then
-        die "cannot replace $dest"
+    publish_modes+=("$mode")
+    if [[ "$mode" == -fT ]]; then
+        if [[ -L "$dest" || -f "$dest" ]]; then
+            cp -a --reflink=auto -- "$dest" "$stage/previous"
+        elif [[ -e "$dest" ]]; then
+            die "cannot replace $dest"
+        fi
     fi
     "$@" "$stage/new"
 }
@@ -189,6 +205,17 @@ if ((desktop == 1)); then
     validate_staged_directory "$applications_dir"
     validate_staged_directory "$icon_dir"
     [[ -r "$icon" && -f "$icon" ]] || die "missing desktop icon: $icon"
+    workflow_dir="$staged_data_dir/aether/workflows"
+    validate_staged_directory "$workflow_dir"
+    workflow_sources=()
+    if [[ -L "$staged_data_dir/aether" || -L "$workflow_dir" ]]; then
+        # A user may already manage this library with a symlink. Staged
+        # packages reject all such paths in validate_staged_directory above.
+        printf 'Skipping workflow examples to preserve the linked directory %q\n' "$workflow_dir" >&2
+    else
+        source "$repo/scripts/workflow-assets.sh"
+        read_workflow_assets "$repo/scripts/workflows"
+    fi
 fi
 
 if [[ -n "$binary" ]]; then
@@ -226,12 +253,15 @@ stage_artifact "${staged_bin_dir%/}/aether" install -m 0755 -- "$binary"
 if ((desktop == 1)); then
     stage_artifact "$icon_dir/$app_id.png" install -m 0644 -- "$icon"
     stage_artifact "$applications_dir/$app_id.desktop" write_desktop_entry
+    for source in "${workflow_sources[@]}"; do
+        stage_artifact --keep-existing "$workflow_dir/${source##*/}" install -m 0644 -- "$source"
+    done
 fi
 
 if ((dry_run == 0)); then
     publishing=1
     for index in "${!stages[@]}"; do
-        mv -fT -- "${stages[index]}/new" "${destinations[index]}"
+        mv "${publish_modes[index]}" -- "${stages[index]}/new" "${destinations[index]}"
     done
     publishing=0
     if ((desktop == 1)) && [[ -z "$destdir" ]] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
@@ -239,4 +269,10 @@ if ((dry_run == 0)); then
             || printf 'aether install: icon cache refresh failed\n' >&2
     fi
     printf 'Installed aether and aether-terminal-host in %s\n' "$staged_bin_dir"
+    if ((desktop == 1)) && [[ -z "$destdir" && ${#workflow_sources[@]} -gt 0 ]]; then
+        user_data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+        if [[ "$staged_data_dir" != "${user_data%/}" && ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" != *":$staged_data_dir:"* ]]; then
+            printf 'To use the installed examples outside your XDG data path, set AETHER_WORKFLOW_DIR=%q\n' "$workflow_dir"
+        fi
+    fi
 fi

@@ -515,6 +515,9 @@ def exercise_local_terminal_follow(driver, owned, project, subtree, first_tab, s
     driver.type("#files-follow-terminal", "\ue00d")
     wait(lambda: folder()["following"], "continuous terminal follow stayed off")
     native["click_tab"](driver, second_tab)
+    # Selecting a tab returns to the terminal. The directory follower only
+    # polls while Files is visible, so reopen its panel before reading it.
+    driver.element_path("#files-path")
     show(project, chosen)
     change_directory(subtree, forged=outside)
     show(subtree, chosen)
@@ -1561,7 +1564,7 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
                            check=True, timeout=10)
         if terminal_only:
             script = Path(__file__).with_name("test-ssh-terminal-webview.py").resolve()
-            subprocess.run([*wrap, sys.executable, "-B", script, app, "aether-qa", helper],
+            subprocess.run([*wrap, sys.executable, "-B", script, app, "aether-qa", helper, "--profile-port", str(ssh_port)],
                            check=True, timeout=180)
             return
         if ssh_clipboard_output:
@@ -1579,7 +1582,7 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
             wait(lambda: store.is_socket() or host.poll() is not None, "remote Workspace daemon")
             host_id = subprocess.check_output([app, "--jterm-workspace-host-id"], env=remote_env, text=True).strip()
 
-        env = os.environ | {"TAURI_WEBVIEW_AUTOMATION": "true", "GDK_BACKEND": backend,
+        env = os.environ | {"AETHER_AGENT_WORKSPACE": "0", "AETHER_STARTUP": "welcome", "TAURI_WEBVIEW_AUTOMATION": "true", "GDK_BACKEND": backend,
                             "LIBGL_ALWAYS_SOFTWARE": "1", "AETHER_SSH_TERMINAL_HELPER": str(helper),
                             "JTERM_WORKSPACE_STATE_DIR": str(owned / "local-state")}
         if managed_terminal:

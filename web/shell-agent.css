@@ -1,0 +1,85 @@
+#shell-agent {
+  width: 49rem;
+  max-width: calc(100vw - 28px);
+  max-height: calc(100vh - 28px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 18px 20px;
+}
+#shell-agent header, .shell-agent-info, .shell-agent-rejection, #shell-agent-reset, #shell-agent-send {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#shell-agent header > svg {color: var(--accent); width: 20px; height: 20px;}
+#shell-agent h2 {margin: 0; flex: 1;}
+#shell-agent-close {padding: 5px; background: transparent; border-color: transparent;}
+#shell-agent-reset {font-size: .92rem;}
+.shell-agent-info {
+  flex-wrap: wrap;
+  color: var(--muted);
+  margin: 14px 0 7px;
+  font-size: .94rem;
+}
+.shell-agent-info > :first-child {
+  padding: 3px 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+}
+#shell-agent-provider {flex: 1 1 10rem; min-width: 0;}
+#shell-agent-progress {font-variant-numeric: tabular-nums;}
+#shell-agent p {margin: 7px 0; font-size: .94rem;}
+#shell-agent p:empty, #shell-agent [hidden] {display: none;}
+#shell-agent-privacy {padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle);}
+#shell-agent-turns {
+  padding: 0 6px 0 0;
+  max-height: min(34vh, 23rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-sm);
+}
+#shell-agent-turns article {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 94%;
+  margin: 9px 0;
+  padding: 9px 13px;
+  background: var(--surface-1);
+  border-radius: 3px 12px 12px;
+}
+#shell-agent-turns strong {display: block; color: var(--success); margin-bottom: 4px; font-size: .9rem;}
+#shell-agent-turns article > div {white-space: pre-wrap; unicode-bidi: isolate; line-height: 1.55;}
+#shell-agent-turns [data-role="command"] > div, #shell-agent-draft {
+  font-family: var(--terminal-font-family, ui-monospace, monospace);
+}
+#shell-agent-turns [data-role="user"] {margin-left: auto; background: var(--accent-soft); border-radius: 12px 3px 12px 12px;}
+#shell-agent-turns [data-role="user"] strong {color: var(--accent);}
+#shell-agent-turns [data-role="error"] strong, #shell-agent .agent-error {color: var(--failure);}
+#shell-agent-review {
+  margin-top: 12px;
+  padding: 13px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+#shell-agent label {font-weight: 600;}
+#shell-agent textarea {resize: vertical; max-height: 28vh; min-height: 3.8rem;}
+#shell-agent-input {font: inherit;}
+#shell-agent-composer {margin-top: 14px;}
+#shell-agent .buttons {margin-top: 9px;}
+#shell-agent > .buttons:not(:has(> button:not([hidden]))) {display: none;}
+#shell-agent-risk {color: var(--warning);}
+#shell-agent-send kbd {background: transparent; border-color: currentColor; color: inherit; box-shadow: none;}
+.shell-agent-rejection {margin-top: 13px; padding-top: 13px; border-top: 1px solid var(--border); flex-wrap: wrap;}
+#shell-agent-feedback {flex: 1 1 14rem; min-width: 0;}
+#shell-agent-reject {margin-left: auto;}
+@media (max-width: 510px) {
+  #shell-agent {padding: 13px;}
+  #shell-agent header {flex-wrap: wrap;}
+  #shell-agent header > svg {display: none;}
+  #shell-agent-review {padding: 10px;}
+  #shell-agent-turns article {max-width: 100%;}
+  #shell-agent-send kbd {display: none;}
+}

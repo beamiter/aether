@@ -7,7 +7,7 @@ export function dimensions(rows,cols) {
   return {rows,cols};
 }
 
-export function viewportDimensions(viewport, style, projectedWidth) {
+export function viewportDimensions(viewport, style, projectedWidth, transcriptHeight = 0) {
   if (!style) return null;
   const length = name => Number.parseFloat(style[name]) || 0;
   const borderWidth = length('borderLeftWidth') + length('borderRightWidth');
@@ -17,7 +17,9 @@ export function viewportDimensions(viewport, style, projectedWidth) {
   const width = (projectedWidth ?? bounds.width) - borderWidth - scrollbarWidth - length('paddingLeft') - length('paddingRight');
   // A temporary horizontal scrollbar while the old grid is visible must not
   // determine how many rows the replacement grid gets.
-  const height = bounds.height - borderHeight - length('paddingTop') - length('paddingBottom');
+  // In Block and Chat, only a short slice of the native grid is visible at
+  // the prompt. Size the PTY for foreground programs before they start.
+  const height = bounds.height + transcriptHeight - borderHeight - length('paddingTop') - length('paddingBottom');
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
   return {
     rows: Math.max(1, Math.min(MAX_ROWS, Math.floor(height / CELL_HEIGHT))),

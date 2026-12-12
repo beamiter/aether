@@ -8,33 +8,38 @@ test('history fuzzy matching scans the full command and handles Unicode case fol
   assert.equal(fuzzyHistoryMatch('x'.repeat(2000) + 'needle', 'needle'), true);
 });
 function element() {
-  return {handlers: {}, children: [], value: '', options: [], textContent: '',
+  return {handlers: {}, attributes: {}, children: [], value: '', options: [], textContent: '',
     addEventListener(name, fn) { this.handlers[name] = fn; },
+    setAttribute(name, value) { this.attributes[name] = value; },
     replaceChildren() { this.children = []; this.options = []; },
     append(...children) { this.children.push(...children); this.options.push(...children); },
     focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
   };
 }
-function setup(invoke) {
+function setup(invoke, {cwd = '/project', insert} = {}) {
   const controls = new Map();
+  const handlers = {};
   let focused = null;
   function createElement() {
     const node = element();
-    node.focus = () => { focused = node; };
+    node.focus = () => { document.activeElement = focused = node; node.handlers.focus?.(); };
     return node;
   }
-  const document = {createElement, querySelector(id) { if (!controls.has(id)) controls.set(id, createElement()); return controls.get(id); }, addEventListener() {}};
+  const document = {createElement, querySelector(id) {
+    if (!controls.has(id)) controls.set(id, Object.assign(createElement(), {id: id.slice(1)}));
+    return controls.get(id);
+  }, addEventListener(name, fn) { handlers[name] = fn; }};
   const control = name => document.querySelector(name ? `#command-history-${name}` : '#command-history');
   const results = control('results');
   results.querySelectorAll = () => results.children.map(item => item.children[0]).filter(button => !button.disabled);
   const owner = {session: 'source', epoch: 1, generation: 1};
-  let current = {owner, prompt: '5'};
+  let current = {owner, prompt: '5', cwd};
   const insertions = [];
   const picker = installCommandHistory(document, {context: () => current, invoke,
-    insert: async (selection, target, receipt) => { insertions.push({selection, target}); receipt(null); },
+    insert: insert ?? (async (selection, target, receipt) => { insertions.push({selection, target}); receipt(null); }),
     returnToTerminal() {}, announce() {},
   });
-  return {control, insertions, focused: () => focused,
+  return {control, insertions, focused: () => focused, handlers, picker,
     key(key, extra = {}) {
       const event = {key, target: focused, preventDefault() { this.defaultPrevented = true; }, ...extra};
       control('').handlers.keydown(event);
@@ -110,4 +115,156 @@ test('history arrows browse enabled results and Enter keeps the focused resultâ€
   assert.equal(h.key('Enter'), false);
   await h.focused().handlers.click();
   assert.deepEqual(h.insertions[0].selection, {catalogId: 'catalog', recordId: 8});
+});
+
+const repeated = [
+  row, {...row, id: 8, cwd: '/other'}, {...row, id: 9, exitCode: 2},
+  {...row, id: 10, exitCode: -9}, {...row, id: 11, cwd: '/project/sub'},
+];
+const history = (rows = repeated) => ({catalogId: 'native', rows, diagnostics: []});
+const visible = h => h.control('results').children.map(item => item.children[1].id);
+const ctrl = {ctrlKey: true};
+
+test('history filters by exact directory and outcome before grouping by command plus cwd', async () => {
+  const h = setup(async () => history());
+  h.picker.open();
+  await tick();
+  assert.equal(visible(h).length, 5);
+  assert(h.key('u', ctrl));
+  assert.equal(h.control('unique').attributes['aria-pressed'], 'true');
+  assert.deepEqual(visible(h), ['command-history-meta-7', 'command-history-meta-8', 'command-history-meta-11']);
+  assert(h.key('d', ctrl));
+  assert.equal(h.control('cwd').value, '/project');
+  assert.deepEqual(visible(h), ['command-history-meta-7']);
+  assert(h.key('o', ctrl));
+  assert.equal(h.control('outcome').value, 'success');
+  assert(h.key('o', ctrl));
+  assert.equal(h.control('outcome').value, 'failure');
+  assert.deepEqual(visible(h), ['command-history-meta-9']);
+  assert.match(h.control('results').children[0].children[1].textContent, /Failed Â· exit 2.*\/project/);
+  h.control('unique').handlers.click();
+  assert.deepEqual(visible(h), ['command-history-meta-9', 'command-history-meta-10']);
+  h.control('reset').handlers.click();
+  assert.equal(h.control('outcome').value, 'all');
+  assert.equal(h.control('cwd').value, '');
+  assert.equal(h.control('here').attributes['aria-pressed'], 'false');
+  assert.equal(visible(h).length, 5);
+  assert.equal(h.focused(), h.control('query'));
+});
+
+test('scoped queries search complete directories and rank contiguous matches ahead of abbreviations', async () => {
+  const h = setup(async () => history([
+    {...row, cwd: '/abc/a-b-c', command: 'nxxexxexxdxxlxxe'},
+    {...row, id: 8, command: 'echo', cwd: '/' + 'x'.repeat(1400) + '/needle'},
+    {...row, id: 9, command: 'needle --help', endTimeMs: Number.MAX_SAFE_INTEGER},
+    {...row, id: 10, command: 'need', cwd: '/local/example'},
+  ]), {cwd: null});
+  h.picker.open('NEEDLE');
+  await tick();
+  assert(h.control('here').disabled);
+  assert(h.key('d', ctrl));
+  assert.equal(h.control('cwd').value, '');
+  assert.deepEqual(visible(h), ['command-history-meta-9', 'command-history-meta-8', 'command-history-meta-7']);
+  assert.doesNotMatch(h.control('results').children[0].children[1].textContent, /Invalid Date/);
+  assert(h.control('results').children[1].children[1].textContent.length < 640);
+});
+
+test('history page navigation preserves explicit selection even after refocusing the query and filtering', async () => {
+  const h = setup(async () => history(Array.from({length: 12}, (_, id) => ({...row, id: id + 1, command: 'echo ' + id}))));
+  h.picker.open();
+  await tick();
+  assert(!h.key('Home'));
+  assert(!h.key('End'));
+  assert(h.key('n', ctrl));
+  assert.equal(h.focused().textContent, 'echo 0');
+  assert(h.key('PageDown'));
+  assert.equal(h.focused().textContent, 'echo 6');
+  assert(h.key('End', ctrl));
+  assert.equal(h.focused().textContent, 'echo 11');
+  assert(h.key('Home', ctrl));
+  assert(h.key('PageDown'));
+  assert(h.key('p', ctrl));
+  assert.equal(h.focused().textContent, 'echo 5');
+  assert(h.key('o', ctrl));
+  assert.equal(h.focused().textContent, 'echo 5');
+  assert.equal(h.focused().attributes['aria-current'], 'true');
+  h.control('query').focus();
+  h.control('query').value = 'echo';
+  h.control('query').handlers.input();
+  h.control('form').handlers.submit({preventDefault() {}});
+  await tick();
+  assert.deepEqual(h.insertions.map(row => row.selection), [{catalogId: 'native', recordId: 6}]);
+});
+
+test('history shortcuts ignore IME, composition fallback, AltGraph, repeats and modified editing', async () => {
+  const h = setup(async () => history());
+  h.picker.open();
+  await tick();
+  for (const extra of [{isComposing:true}, {keyCode:229}, {getModifierState: () => true},
+      {defaultPrevented: true}, {shiftKey:true}, {altKey:true}, {metaKey:true}, {repeat:true}]) {
+    h.key('o', {...ctrl, ...extra});
+    h.key('u', {...ctrl, ...extra});
+  }
+  assert.equal(h.control('outcome').value, 'all');
+  assert.equal(h.control('unique').attributes['aria-pressed'], 'false');
+  assert.equal(h.insertions.length, 0);
+});
+
+test('edits during loading survive, detached matches and failed reloads cannot submit stale rows', async () => {
+  const waiting = [];
+  const h = setup(() => new Promise((resolve, reject) => waiting.push({resolve, reject})));
+  h.picker.open();
+  await tick();
+  h.key('u', ctrl);
+  h.key('d', ctrl);
+  waiting.shift().resolve(history());
+  await tick();
+  assert.deepEqual(visible(h), ['command-history-meta-7']);
+  const stale = h.control('results').children[0].children[0];
+  h.control('query').value = 'unmatched';
+  h.control('query').handlers.input();
+  await stale.handlers.click();
+  assert.equal(h.insertions.length, 0);
+  h.control('reset').handlers.click();
+  h.control('retry').handlers.click();
+  await tick();
+  waiting.shift().reject(new Error('read failed'));
+  await tick();
+  h.control('form').handlers.submit({preventDefault() {}});
+  assert.equal(h.insertions.length, 0);
+  assert.equal(h.control('status').textContent, 'read failed');
+  assert.deepEqual(visible(h), []);
+});
+
+test('history retains insertion errors, clears hidden rows and suppresses a held Enter after close', async () => {
+  const h = setup(async () => history(), {insert: async () => { throw new Error('prompt retired'); }});
+  h.picker.open();
+  await tick();
+  await h.control('results').children[0].children[0].handlers.click();
+  assert.equal(h.control('status').textContent, 'prompt retired');
+  h.key('Enter');
+  h.control('close').handlers.click();
+  assert.deepEqual(visible(h), []);
+  assert.equal(h.control('cwd').options.length, 0);
+  let suppressed = 0;
+  const event = {key: 'Enter', repeat: true, preventDefault() { suppressed++; }, stopImmediatePropagation() {}};
+  h.handlers.keydown(event);
+  h.handlers.keyup(event);
+  h.handlers.keydown(event);
+  assert.equal(suppressed, 1);
+});
+
+test('a different Enter key release cannot let a held Numpad Enter reach the terminal', async () => {
+  const h = setup(async () => history());
+  h.picker.open();
+  await tick();
+  h.key('Enter', {code: 'NumpadEnter', shiftKey: true});
+  h.control('close').handlers.click();
+  let suppressed = 0;
+  const repeat = {key: 'Enter', code: 'NumpadEnter', repeat: true, preventDefault() { suppressed++; }, stopImmediatePropagation() {}};
+  h.handlers.keyup({key: 'Enter', code: 'Enter'});
+  h.handlers.keydown(repeat);
+  h.handlers.keyup(repeat);
+  h.handlers.keydown(repeat);
+  assert.equal(suppressed, 1);
 });

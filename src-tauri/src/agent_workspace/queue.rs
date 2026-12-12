@@ -5,6 +5,7 @@ use jterm_core::agent_workspace::{
     WorkspaceExecutionLocation, WorkspaceQueueChange, WorkspaceQueueIntent, WorkspaceQueueSnapshot,
     WorkspaceQueueState, WorkspaceQueueUpdate, WorkspaceReply,
 };
+use jterm_core::review_input::safe_inline_display;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation", rename_all = "snake_case")]
@@ -42,7 +43,9 @@ struct Row {
     id: ConversationId,
     title: String,
     state: &'static str,
+    status: &'static str,
     ready: bool,
+    waiting: usize,
     reason: Option<String>,
     location: String,
     dependencies: Vec<ConversationId>,
@@ -52,6 +55,25 @@ struct Row {
 struct Task {
     id: ConversationId,
     title: String,
+    provider: String,
+    directory: String,
+    available: bool,
+}
+
+// Filters use a stable category, never the translated display label. Preserve
+// the host's distinction between a review and a draft ready to launch.
+fn category(state: WorkspaceQueueState, complete: bool) -> &'static str {
+    use WorkspaceQueueState::*;
+    match state {
+        Ready if complete => "ready",
+        Ready | Interrupted => "unconfirmed",
+        WaitingDependencies => "waiting",
+        Active => "running",
+        Review => "review",
+        Completed => "accepted",
+        Blocked => "blocked",
+        Unavailable => "unavailable",
+    }
 }
 
 #[derive(Default)]
@@ -157,15 +179,17 @@ impl Queue {
                 let verified = row.state != WorkspaceQueueState::Ready || complete;
                 Row {
                     id: row.id,
-                    title: row.title,
+                    title: safe_inline_display(&row.title, 512),
                     state: if verified {
                         row.state.label()
                     } else {
                         "Readiness unconfirmed"
                     },
                     ready: complete && row.state == WorkspaceQueueState::Ready,
-                    reason: row.reason,
-                    location: row.location.label(),
+                    status: category(row.state, complete),
+                    waiting: row.blocked_by.len(),
+                    reason: row.reason.map(|reason| safe_inline_display(&reason, 1024)),
+                    location: safe_inline_display(&row.location.label(), 1024),
                     dependencies: entry.intent.dependencies.clone(),
                 }
             })
@@ -174,8 +198,11 @@ impl Queue {
             .into_iter()
             .filter(|row| row.kind == ConversationKind::Task && !row.archived)
             .map(|row| Task {
+                available: row.facts.source_sequence.is_some() && row.id.0.len() <= 16384,
                 id: row.id,
-                title: row.title,
+                title: safe_inline_display(&row.title, 512),
+                provider: safe_inline_display(&row.provider, 128),
+                directory: safe_inline_display(&row.cwd, 512),
             })
             .collect();
         self.observed = Some(snapshot.revision);
@@ -184,5 +211,23 @@ impl Queue {
             tasks,
             revision: snapshot.revision.to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_ready_draft_from_a_complete_catalog_is_in_the_ready_filter() {
+        use WorkspaceQueueState::*;
+        assert_eq!(category(Ready, true), "ready");
+        assert_eq!(category(Ready, false), "unconfirmed");
+        assert_eq!(category(Review, true), "review");
+        assert_eq!(category(WaitingDependencies, true), "waiting");
+        assert_eq!(category(Completed, false), "accepted");
+        for state in [Review, Unavailable, Blocked, Active, Interrupted] {
+            assert_ne!(category(state, true), "ready");
+        }
     }
 }

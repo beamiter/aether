@@ -538,6 +538,34 @@ impl LiveBridge {
         if self.epoch != 0 {
             return Err("A startup command requires a fresh terminal owner.".into());
         }
+        self.open_explicit_command(rows, cols, argv, Some(cwd), pixels, version)
+    }
+
+    /// Start a native-resolved remote launcher in a new local desktop tab.
+    /// Its PTY carries untrusted output and has no local shell integration.
+    pub fn open_remote_command(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        if !self.local_desktop {
+            return Err("Remote launch requires a local desktop terminal.".into());
+        }
+        self.open_explicit_command(rows, cols, argv, None, pixels, version)
+    }
+
+    fn open_explicit_command(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        startup_directory: Option<&std::path::Path>,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
         let mut environment: BTreeMap<std::ffi::OsString, std::ffi::OsString> =
             std::env::vars_os().collect();
         environment.extend(
@@ -555,6 +583,16 @@ impl LiveBridge {
             .into(),
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
+        let cwd = startup_directory.unwrap_or_else(|| {
+            // A remote tab has no local project or inherited journal identity.
+            // The deploy launcher otherwise prepends unreviewed SSH options
+            // from the parent process to those validated by the host editor.
+            environment.remove(std::ffi::OsStr::new("JSH_REMOTE_SSH_ARGS"));
+            environment.remove(std::ffi::OsStr::new("JSH_SESSION_ID"));
+            environment.remove(std::ffi::OsStr::new("OLDPWD"));
+            environment.insert("PWD".into(), "/".into());
+            std::path::Path::new("/")
+        });
         let environment: Vec<_> = environment.into_iter().collect();
         self.open_session(close_work::Profile::Explicit, |_, _| {
             let mut session = Session::spawn_command(rows, cols, argv, Some(cwd), &environment)?;
@@ -2857,6 +2895,69 @@ exit 7"#,
         assert!(bridge
             .open_desktop_command(8, 80, &argv, &directory, None, "test")
             .is_err());
+    }
+
+    #[test]
+    fn remote_launcher_uses_the_next_tab_epoch_without_local_shell_integration() {
+        let mut bridge = LiveBridge::local_desktop_after(7);
+        // A local stand-in emits plausible remote cwd and command markers.
+        let argv = [
+            "/bin/sh",
+            "-c",
+            r#"printf '\033]7;file://localhost/remote\007\033]133;A\007$ \033]133;B\007\033]133;C;id=fake;command=remote\007\033]133;D;0;id=fake\007\n'
+printf 'REMOTE:%s:%s:%s:%s\n' "$PWD" "$JSH_SESSION_ID" "$1" "$TERM_PROGRAM"
+IFS= read -r reply"#,
+            "fixture",
+            "literal ; argument",
+        ].map(std::ffi::OsString::from);
+        assert!(bridge
+            .open_desktop_command(8, 80, &argv, std::path::Path::new("/"), None, "test")
+            .is_err());
+        let epoch = bridge
+            .open_remote_command(8, 80, &argv, None, "test")
+            .unwrap();
+        assert_eq!(epoch, 8);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            bridge.pump_attached_io(epoch).unwrap();
+            if bridge
+                .session
+                .as_ref()
+                .unwrap()
+                .terminal()
+                .visible_text()
+                .contains("REMOTE:/::literal ; argument:aether")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "remote fixture did not report its launch"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let owner = bridge.attachment(epoch).unwrap();
+        assert_eq!(
+            bridge.close_work(&owner).unwrap().reason,
+            "explicit_command"
+        );
+        assert_eq!(
+            bridge.observed_shell_directory(epoch).unwrap().as_deref(),
+            Some(std::path::Path::new("/"))
+        );
+        assert!(!bridge.status(epoch).unwrap().command_blocks_enabled);
+        assert!(bridge.command_activity(epoch).unwrap().prompt.is_none());
+        assert!(bridge
+            .journal_completed_commands(epoch, 0)
+            .unwrap()
+            .is_empty());
+        let (_, frame) = bridge
+            .poll_channel_frame(epoch, true, SnapshotFormat::Channel)
+            .unwrap()
+            .unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(wire["stamp"]["epoch"], "8");
+        bridge.close(epoch).unwrap();
     }
 
     #[test]

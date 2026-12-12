@@ -67,7 +67,7 @@ def run(args):
             GDK_BACKEND=args.backend,
             LC_ALL="C.UTF-8",
             LIBGL_ALWAYS_SOFTWARE="1",
-            TAURI_WEBVIEW_AUTOMATION="true",
+            AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true",
         )
         for key in [
             "HOME",

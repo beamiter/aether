@@ -54,6 +54,16 @@ function palette(actions, scopes = {}) {
   };
 }
 
+test('Escape dismisses a populated palette after composition has finished', () => {
+  const ui = palette([]);
+  ui.search('split');
+  ui.dialog.send('keydown', {key:'Escape',target:ui.query,isComposing:true});
+  assert.equal(ui.dialog.open, true);
+  const key = ui.dialog.send('keydown', {key:'Escape',target:ui.query});
+  assert.equal(key.defaultPrevented, true);
+  assert.equal(ui.dialog.open, false);
+});
+
 test('palette explains unavailable actions without triggering them', () => {
   const calls = [];
   let writable = false;
@@ -96,6 +106,8 @@ test('overrides rebind and unbind actions, update help and respect IME ownership
     {key: 'ctrl+v', display: 'Ctrl+V', action: 'session:new'},
     {key: 'f9', display: 'F9', action: 'removed:action'},
   ]), ['Ctrl+V belongs to the terminal clipboard.', 'F9 has an unknown action. Use an action listed below.']);
+  assert.equal(ui.shell.matchesShortcut('session:new', {key: 't', ctrlKey: true, shiftKey: true}), false);
+  assert.equal(ui.shell.matchesShortcut('session:new', {key: 'ArrowLeft', altKey: true}), true);
   assert.equal(ui.press('T', {ctrlKey: true, shiftKey: true}).defaultPrevented, undefined);
   assert.equal(ui.press('ArrowLeft', {altKey: true, isComposing: true}).defaultPrevented, undefined);
   assert.equal(ui.press('ArrowLeft', {altKey: true, repeat: true}).defaultPrevented, true);
@@ -232,4 +244,47 @@ test('block search shortcut leaves unsupported terminals alone and consumes repe
   assert.equal(ui.press('g',{code:'KeyG',repeat:true}).defaultPrevented,undefined);
   assert.equal(ui.press('G',chord).defaultPrevented,true);
   assert.equal(calls,2);
+});
+
+test('palette prefers exact words, supports abbreviations and respects tab and action scopes', () => {
+  const calls = [];
+  const ui = palette([
+    {label:'New shell', run:() => calls.push('new')},
+    {label:'Workflows', run:() => calls.push('workflows')},
+    {label:'Close all tabs', run:() => calls.push('close')},
+  ], {sources:{'#':() => [{label:'Switch to tab · Shell', run:() => calls.push('tab')}]}});
+  const labels = () => ui.buttons.map(button => button.children[0].textContent);
+  ui.search('shell');
+  assert.deepEqual(labels(), ['New shell','Switch to tab · Shell']);
+  const old = ui.buttons[0];
+  ui.search('# shell');
+  assert.deepEqual(labels(), ['Switch to tab · Shell']);
+  old.click();
+  assert.deepEqual(calls, [], 'detached rows must not execute a previous search');
+  ui.search('>shell');
+  assert.deepEqual(labels(), ['New shell']);
+  ui.search('wfl');
+  assert.deepEqual(labels(), ['Workflows']);
+  ui.enter();
+  assert.deepEqual(calls, ['workflows']);
+});
+
+test('scoped queries transfer the complete search string only on explicit activation', () => {
+  const calls = [];
+  let allowed = true;
+  const ui = palette([{label:'Run',run:()=>assert.fail('wrong scope')}], {sources:{
+    '?':query => [{label:'Find',enabled:()=>allowed,run:()=>calls.push(query)}],
+  }});
+  ui.search('?  provider:codex 中文');
+  const stale = ui.buttons[0];
+  ui.search('?  Provider:Codex 中文');
+  stale.click();
+  allowed = false;
+  ui.enter();
+  assert.equal(ui.dialog.open,true);
+  assert.deepEqual(calls, []);
+  allowed = true;
+  ui.shell.refreshAvailability();
+  ui.enter();
+  assert.deepEqual(calls, ['Provider:Codex 中文']);
 });

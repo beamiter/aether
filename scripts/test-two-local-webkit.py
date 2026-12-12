@@ -94,7 +94,7 @@ class Driver:
                 raise ProtocolError(f"{method} {path}", code)
             return value
 
-    def open(self, binary, *, fit=False):
+    def open(self, binary, *, fit=False, automatic=False):
         result = self.request("POST", "/session", {
             "capabilities": {
                 "alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(binary)}},
@@ -105,6 +105,12 @@ class Driver:
         if not isinstance(session, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
             raise ValueError("unusable WebKit WebDriver session identifier")
         self.session = session
+        if automatic:
+            wait_for(lambda: self.execute("""
+                return document.readyState === 'complete' &&
+                    document.querySelector('#active-pane')?.dataset.chatSurface === 'prompt';
+            """), "the automatic shell did not reach its first prompt")
+            return
         wait_for(lambda: opened_page(self), "embedded Aether tauri: page did not load")
         if not fit and self.execute("return document.querySelector('#fit-size')?.checked ?? false"):
             self.click("#fit-size")
@@ -113,7 +119,13 @@ class Driver:
 
     def command(self, method, path, data=None):
         assert self.session is not None
-        return self.request(method, f"/session/{self.session}{path}", data)
+        # Send Keys replies only after dispatching the entire sequence. A
+        # long PTY line can take over seven seconds on a busy software
+        # renderer. Allow time per character, never replay a timed-out line.
+        timeout = 7
+        if method == "POST" and path.endswith("/value") and data:
+            timeout = min(30, max(timeout, len(data.get("text", "")) / 10))
+        return self.request(method, f"/session/{self.session}{path}", data, timeout=timeout)
 
     def execute(self, read_only_script, args=()):
         return self.command("POST", "/execute/sync", {"script": read_only_script, "args": list(args)})
@@ -134,8 +146,28 @@ class Driver:
             }}
             return panels;
         """)
+        # Top-level panels open from persistent chrome. Nested sections still
+        # use their own summaries and keep their original disclosure state.
+        triggers = {"session-tools": "#show-session-tools",
+                    "terminal-tools": "#show-workspace-tools",
+                    "terminal-history": "#show-history"}
         for panel in panels:
-            self.command("POST", self.find_element_path(f"#{panel} > summary") + "/click", {})
+            if panel == "command-block-tools" and self.execute(
+                    "return !!document.querySelector('#terminal-chat-transcript #block-bar')"):
+                self.click("#block-find" if selector == "#command-block-query" else "#block-options")
+                continue
+            self.click(triggers.get(panel, f"#{panel} > summary"))
+        # WebKit considers a partially visible control in view even if the
+        # click point falls outside its independently scrolling panel.
+        self.execute("""
+            const node = document.querySelector(arguments[0]);
+            const panel = node?.closest('#terminal-tools .panel-content, #session-tools .panel-content');
+            if (!panel) return;
+            const r = node.getBoundingClientRect(), box = panel.getBoundingClientRect();
+            if (r.height && (r.top < box.top || r.bottom > box.bottom)) {
+                node.scrollIntoView({block:'nearest', inline:'nearest'});
+            }
+        """, [selector])
         return self.find_element_path(selector)
 
     def click_hit_receipt(self, selector, phase):
@@ -1213,10 +1245,23 @@ def geometry_receipt(driver, selector, point=None):
                 ];
             }}
             if (!point && rect && clip) {{
-                point = [
-                  Math.floor((Math.max(0, rect.left, clip.left) + Math.min(innerWidth, rect.right, clip.right))/2),
-                  Math.floor((Math.max(0, rect.top, clip.top) + Math.min(innerHeight, rect.bottom, clip.bottom))/2),
-                ];
+                // The two-row Chat dock has thick borders. Intersect the actual
+                // scrollport with the canvas and window, excluding those borders.
+                const x0 = clip.left + viewport.clientLeft, y0 = clip.top + viewport.clientTop;
+                const left = Math.max(0, rect.left, x0), right = Math.min(innerWidth, rect.right, x0 + viewport.clientWidth);
+                const top = Math.max(0, rect.top, y0), bottom = Math.min(innerHeight, rect.bottom, y0 + viewport.clientHeight);
+                if (left < right && top < bottom) {{
+                    // WebKit can reserve an overlay scrollbar hit area inside clientHeight.
+                    const x = Math.floor((left + right) / 2);
+                    for (const fraction of [0.5, 0.25, 0.75]) {{
+                        const candidate = [x, Math.floor(top + (bottom - top) * fraction)];
+                        point ??= candidate;
+                        if (document.elementFromPoint(...candidate) === canvas) {{
+                            point = candidate;
+                            break;
+                        }}
+                    }}
+                }}
             }}
             const hit = point && document.elementFromPoint(...point);
             const control = id => document.getElementById(id);
@@ -1248,19 +1293,14 @@ def geometry_receipt(driver, selector, point=None):
 
 
 def visible_terminal_point(driver):
+    def target():
+        receipt = geometry_receipt(driver, "#active-pane canvas")
+        if receipt.get("hit") == "canvas":
+            x, y = receipt["point"]
+            return {"x": x, "y": y}
+
     try:
-        return wait_for(lambda: driver.execute("""
-            const canvas = document.querySelector('#active-pane canvas');
-            const viewport = canvas?.closest('.viewport');
-            if (!viewport) return null;
-            // Chat caps the scroll viewport, not the full-height surface wrapper.
-            const rect = canvas.getBoundingClientRect(), clip = viewport.getBoundingClientRect();
-            const left = Math.max(0, rect.left, clip.left), right = Math.min(innerWidth, rect.right, clip.right);
-            const top = Math.max(0, rect.top, clip.top), bottom = Math.min(innerHeight, rect.bottom, clip.bottom);
-            if (left >= right || top >= bottom) return null;
-            const x = Math.floor((left + right) / 2), y = Math.floor((top + bottom) / 2);
-            return document.elementFromPoint(x, y) === canvas ? {x, y} : null;
-        """), "terminal canvas has no visible click target")
+        return wait_for(target, "terminal canvas has no visible click target")
     except AssertionError as error:
         raise AssertionError(str(error), geometry_receipt(driver, "#active-pane canvas")) from error
 
@@ -2372,6 +2412,13 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     # Reinsert the original revision and append a shell operator before pressing
     # Enter. That suffix only parses as part of the recalled, still-editable line.
     recall = "#command-block-list details[open] .command-block-recall"
+    # A completed record may arrive before the following prompt and its
+    # input-ready marker. Keep the same one-shot Enter after both are ready.
+    wait_for(lambda: driver.execute("""
+        return !document.querySelector('#workflows').disabled &&
+            !document.querySelector('#command-block-refresh').disabled &&
+            document.querySelector(arguments[0])?.disabled === false;
+    """, [recall]), "the shell was not ready for command recall")
     driver.type(recall, "\ue007")
     wait_for(lambda: driver.execute("return document.querySelector('#command-block-status').textContent") ==
              "Command inserted at the shell prompt.", "command was not inserted at the live prompt")
@@ -2426,9 +2473,15 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     driver.click("#command-block-return")
 
     driver.click("#new-local-tab")
-    wait_for(lambda: state()["current_tab"] != jsh_tab and state()["writable"], "plain peer tab did not open")
-    plain_tab = state()["current_tab"]
-    driver.click("#split-local")
+    def plain_peer():
+        snapshot = state()
+        tab = snapshot["current_tab"]
+        if tab and tab != jsh_tab and snapshot["writable"] and driver.execute(
+                "return !document.querySelector('#split-local').disabled && document.activeElement.id === 'ime-input'"):
+            return tab
+
+    plain_tab = wait_for(plain_peer, "plain peer tab did not become ready for Split")
+    driver.click("#split-local", trace_hit=True)
     driver.click("#command-block-toggle")
     wait_for(lambda: "sessions opened with jsh" in driver.execute("""
         return document.querySelector('#command-block-status').textContent;
@@ -2642,15 +2695,17 @@ def exercise_terminal_workflows(driver, owned, *, verify_bookmarks=True, search_
                 and state["rows"] == ["Local report"])
 
     wait_for(final_report_result, "workflow tag search did not settle on the final query")
-    driver.click("#workflow-results li:first-child button")
-    wait_for(lambda: view()["fields"], "workflow arguments did not open")
+    driver.type("#workflow-search", "\ue007")
+    wait_for(lambda: view()["fields"], "Enter did not preview the final workflow search result")
     assert view()["defaults"] == ["", "default"] and "{value}-{suffix}" in view()["command"]
     driver.click("#workflow-insert")
     wait_for(lambda: "missing values" in view()["message"], "a required workflow value was accepted blank")
     assert not receipt.exists()
 
-    driver.type("#workflow-args label:first-child input", "alpha beta")
-    driver.click("#workflow-insert")
+    driver.type("#workflow-args label:first-child input", "replace me")
+    driver.click("#workflow-args button")
+    wait_for(lambda: view()["defaults"] == ["", "default"], "reset did not restore the workflow defaults")
+    driver.type("#workflow-args label:first-child input", "alpha beta\ue007")
     wait_for(lambda: not view()["open"] and
              driver.execute(READ)["status"].startswith("Workflow queued at the shell cursor."),
              "the selected workflow did not reach the live shell")
@@ -3653,12 +3708,24 @@ def exercise_api_chat(driver, owned, binary, env, fixture):
         wait_for(lambda: read()["job"] == "Request cancelled." and read()["draft"] == newer_draft,
                  "cancelled API request did not restore its draft after cleanup")
         assert read()["history"] == [first_draft, answer] and len(requests) == 2
+        wait_for(lambda: driver.execute("return !document.querySelector('#chat-retry').disabled"),
+                 "a cancelled request was unavailable for review")
+        driver.click("#chat-retry")
+        wait_for(lambda: driver.execute("return document.activeElement.id === 'chat-draft'"),
+                 "retry did not return focus to the recovered question")
+        assert read()["draft"] == newer_draft and len(requests) == 2
+        cancel_gate.set()
+        driver.click("#chat-send")
+        wait_for(lambda: len(requests) == 3 and read()["history"] == [first_draft, answer, newer_draft, answer],
+                 "the explicit retry did not record exactly one further exchange")
+        assert requests[2]["messages"][-1]["content"] == newer_draft
         print(json.dumps({
             "native_workspace_api_shared_draft_and_durable_history": True,
             "native_workspace_api_preview_survives_app_close": True,
             "native_workspace_api_single_submission_and_control_conflict": True,
             "native_workspace_api_newer_draft_survives_completion": True,
             "native_workspace_api_explicit_cancel_restores_draft": True,
+            "native_workspace_api_retry_requires_explicit_send": True,
         }), flush=True)
     except Exception:
         print("API fixture:", (owned / "api-host.log").read_text()[-4000:], read())
@@ -3844,8 +3911,12 @@ def exercise_native_mission(driver, owned, command, reopen_task, task, snapshot,
         detail in current["status"] for detail in ("changed in another", "Saved revision reloaded")
     ), "the conflicting Mission save did not finish with reopening available")
     assert view()["goal"].endswith("Keep this attempted edit.") and read()["mission"]["goal"] == replacement
-    driver.click("#mission-open")
-    wait_for(lambda: view()["goal"] == replacement and "revision 2" in view()["status"],
+    # The conflict moves the discard action above the visible editor in the
+    # scrolling toolbox. Activate the explicit discard action by keyboard.
+    # The clean reopen after restart below exercises the pointer path.
+    assert driver.execute("return document.querySelector('#mission-open').textContent") == "Discard edits and open selected"
+    driver.type("#mission-open", "\ue007")
+    wait_for(lambda: (current := view())["goal"] == replacement and "revision 2" in current["status"],
              "reopening the Mission did not load the shared acceptance goal")
 
     driver.click("#mission-inspect")
@@ -4016,6 +4087,7 @@ def exercise_native_manual_acceptance(driver, command, reopen_task, followup, st
               lifecycle: document.querySelector('#native-lifecycle').textContent,
               canFinish: !document.querySelector('#native-finish').disabled,
               canInspect: !document.querySelector('#native-inspect').disabled,
+              confirmed: document.querySelector('#native-connection').hidden,
               canReview: !document.querySelector('#native-accept-reviewed').disabled,
               canAccept: !document.querySelector('#native-accept-verified').disabled,
               result: !document.querySelector('#native-result').hidden,
@@ -4042,6 +4114,11 @@ def exercise_native_manual_acceptance(driver, command, reopen_task, followup, st
     snapshot = command("InspectNative", {"id": task})["Ok"]["Native"]["snapshot"]
     assert snapshot["task"]["status"] == "ready_for_review" and not view()["canReview"]
 
+    # The rejection invalidates the first inspection. Wait for the host to
+    # reconfirm the task and for its temporary banner to leave the layout
+    # before aiming the second click at the actual Inspect button.
+    wait_for(lambda: (state := view())["confirmed"] and state["canInspect"] and not state["canReview"],
+             "the rejected worktree did not return to a confirmed, inspectable state")
     driver.click("#native-inspect")
     wait_for(lambda: (state := view())["canReview"] and "Changed after human inspection" in state["diff"],
              "freshly inspected diff was not offered for human acceptance")
@@ -4116,10 +4193,20 @@ def exercise_native_queue(driver, command, reopen_task, accepted_task, repositor
     queued = new_draft("Durable queued fixture", goal)
     show_queue()
     choose_dependency(blocker)
+    driver.type("#queue-dependency-query", "no matches")
+    assert view()["selected"] == [blocker]
+    assert driver.execute("return !document.querySelector('#queue-dependencies').selectedOptions[0].hidden")
+    driver.type("#queue-dependency-query", "\ue00c")
     driver.click("#queue-save")
     wait_for(lambda: "Waiting for accepted dependencies" in view()["rows"].get(queued, ""),
              "the host queue did not block the saved draft on its dependency")
     assert not view()["start"] and not view()["confirm"]
+    driver.type("#queue-query", "missing fixture")
+    wait_for(lambda: driver.execute("return !document.querySelector('#queue-current').hidden"),
+             "a filtered-out active task could not be recovered")
+    driver.click("#queue-current")
+    assert driver.execute("return document.activeElement.getAttribute('aria-current') === 'true'")
+    assert view()["selected"] == [blocker] and not view()["start"]
     first = saved_queue()
     assert first["entries"][0]["intent"]["dependencies"] == [blocker]
 
@@ -4495,8 +4582,16 @@ def exercise_notebook(driver, owned):
             };
         """)
 
-    driver.click('[data-notebook-run="1"]')
-    wait_for(lambda: result()["title"].endswith("Exited (exit 17)"), "cell exit receipt not rendered")
+    # WebKit can see the fingerprint before the file-open operation has
+    # unlocked the controls. Exercise keyboard activation as well as the
+    # pointer path on the second cell. Neither command may be retried.
+    wait_for(lambda: driver.execute("""return !document.querySelector('[data-notebook-run="1"]').disabled"""),
+             "the first notebook cell did not become runnable")
+    driver.type('[data-notebook-run="1"]', "\ue007")
+    try:
+        wait_for(lambda: result()["title"].endswith("Exited (exit 17)"), "cell exit receipt not rendered")
+    except AssertionError as error:
+        raise AssertionError((str(error), ran.is_file(), result()["locked"], result()["title"])) from error
     assert result() == {"title": "Cell 1 · shell · Exited (exit 17)",
                         "stdout": "NOTE_OUT\n", "stderr": "NOTE_ERR\n", "locked": False}
     assert ran.is_file()
@@ -5553,7 +5648,7 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
         env.update(connection)
         env.update({"HOME": scratch, "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
                     "GDK_BACKEND": backend, "LIBGL_ALWAYS_SOFTWARE": "1",
-                    "TAURI_WEBVIEW_AUTOMATION": "true"})
+                    "AETHER_AGENT_WORKSPACE": "0", "AETHER_STARTUP": "welcome", "TAURI_WEBVIEW_AUTOMATION": "true"})
         if jsh or workspace or workspace_only or native or vim9:
             launch = owned / "bin"
             launch.mkdir()

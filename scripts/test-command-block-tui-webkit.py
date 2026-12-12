@@ -54,7 +54,7 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix="aether-command-block-", ignore_cleanup_errors=True) as temporary, contextlib.ExitStack() as cleanup:
         owned = Path(temporary)
         env = {key: os.environ[key] for key in ["PATH", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "XAUTHORITY"] if key in os.environ}
-        env.update(GDK_BACKEND=args.backend, LC_ALL="C.UTF-8", LIBGL_ALWAYS_SOFTWARE="1", TAURI_WEBVIEW_AUTOMATION="true")
+        env.update(GDK_BACKEND=args.backend, LC_ALL="C.UTF-8", LIBGL_ALWAYS_SOFTWARE="1", AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true")
         for key in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]:
             directory = owned / key
             directory.mkdir(mode=0o700)

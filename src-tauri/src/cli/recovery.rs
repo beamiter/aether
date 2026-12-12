@@ -126,6 +126,33 @@ mod tests {
             .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().contains("before-restore-")));
     }
+
+    fn assert_invalid_binding_preserves_files(binding: &str) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("keybindings.toml");
+        let backup = path.with_extension("toml.bak");
+        let original = "\"Ctrl+Shift+T\" = \"session:new\"\n";
+        let candidate = format!("\"Ctrl+Shift+F\" = \"search:open\"\n{binding}\n");
+        fs::write(&path, original).unwrap();
+        fs::write(&backup, &candidate).unwrap();
+
+        let error = restore(&path).unwrap_err();
+        assert!(error.starts_with("Backup is invalid:"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), candidate);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn recovery_refuses_misspelled_action_and_preserves_config() {
+        assert_invalid_binding_preserves_files(r#""Ctrl+Shift+T" = "session:nwe""#);
+    }
+
+    #[test]
+    fn recovery_refuses_reserved_clipboard_shortcut_and_preserves_config() {
+        assert_invalid_binding_preserves_files(r#""Ctrl+V" = "session:new""#);
+    }
+
     #[test]
     fn recovery_refuses_symlink_backup_and_preserves_target() {
         let temp = tempfile::tempdir().unwrap();

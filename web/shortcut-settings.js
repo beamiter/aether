@@ -30,12 +30,18 @@ export function installShortcutSettings(document, invoke, commandPalette) {
   const dialog = document.querySelector('#shortcut-settings');
   const open = document.querySelector('#shortcut-settings-open');
   const list = document.querySelector('#shortcut-settings-list');
+  const filter = document.querySelector('#shortcut-filter');
   const path = document.querySelector('#shortcut-settings-path');
   const status = document.querySelector('#shortcut-settings-status');
   let busy = false, revision = '';
 
   function render() {
-    list.replaceChildren(...commandPalette.shortcuts().map(({id, label, keys}) => {
+    const terms = (filter?.value ?? '').trim().toLowerCase().split(/\s+/);
+    const matches = commandPalette.shortcuts().filter(({id,label,keys}) => {
+      const row = [id,label,...keys].join(' ').toLowerCase();
+      return terms.every(term => row.includes(term));
+    });
+    list.replaceChildren(...matches.map(({id, label, keys}) => {
       const row = document.createElement('li');
       const name = document.createElement('span');
       const action = document.createElement('code');
@@ -68,7 +74,9 @@ export function installShortcutSettings(document, invoke, commandPalette) {
     }
   }
 
+  filter?.addEventListener('input',render);
   open.addEventListener('click', () => {
+    if(filter)filter.value = '';
     render();
     dialog.showModal();
     void reload();
@@ -79,4 +87,5 @@ export function installShortcutSettings(document, invoke, commandPalette) {
     window.addEventListener('focus', reload);
     window.addEventListener('pagehide', () => clearInterval(timer), {once: true});
   }
+  return {reload};
 }

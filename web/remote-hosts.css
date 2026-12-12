@@ -1,0 +1,54 @@
+#remote-hosts {width: 53rem; max-width: calc(100vw - 28px); padding: 18px 20px;}
+#remote-hosts header, .host-toolbar, .host-footer, .host-actions, .host-filter, #remote-host-list li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#remote-hosts header {margin-bottom: 16px;}
+#remote-hosts header > svg {color: var(--accent); width: 20px; height: 20px;}
+#remote-hosts h2 {margin: 0;}
+#remote-host-count, #remote-host-path, .host-info > span, #remote-host-empty span {color: var(--muted); font-size: .94rem;}
+#remote-host-close {margin-left: auto; padding: 5px; background: transparent; border-color: transparent;}
+.host-filter {position: relative; flex: 1; min-width: 0;}
+.host-filter svg {position: absolute; left: 10px; color: var(--muted); pointer-events: none;}
+#remote-host-add {display: inline-flex; gap: 5px; align-items: center;}
+#remote-host-search {width: 100%; padding-inline-start: 33px;}
+#remote-host-list {margin: 10px 0; padding: 0; list-style: none; max-height: min(44vh, 29rem); overflow: auto;}
+#remote-host-list li {padding: 13px 9px 13px 3px; border-bottom: 1px solid var(--border-subtle);}
+#remote-host-list li:last-child {border-bottom: 0;}
+.host-info {flex: 1; min-width: 0;}
+.host-info > * {display: block; overflow-wrap: anywhere;}
+.host-info > strong {margin-bottom: 2px; font-size: 1.03rem;}
+.host-protocol {min-width: 3.8rem; padding: 3px 4px; background: var(--surface-2); border-radius: 5px;
+  color: var(--muted); text-align: center; font-weight: 600; font-size: .86rem;}
+.host-actions {gap: 5px; flex-wrap: wrap;}
+.host-actions button {background: transparent; border-color: transparent; color: var(--muted); padding-inline: 8px;}
+.host-actions button:last-child {color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft);}
+.host-actions button:hover:enabled {background: var(--surface-control); color: inherit;}
+#remote-host-delete-confirm, #remote-host-discard, .host-actions [data-action="delete"]:hover:enabled {
+  background: var(--danger-soft); border-color: var(--danger-border); color: var(--failure);
+}
+#remote-host-empty {display: grid; text-align: center; gap: 5px; padding: 36px 12px;}
+.host-footer {padding-top: 12px; border-top: 1px solid var(--border-subtle);}
+#remote-host-path {flex: 1; margin-inline: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;}
+.host-fields {display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 13px;}
+#remote-host-form {display: block;}
+#remote-host-form label {display: grid; gap: 5px; min-width: 0; align-content: end; color: var(--muted);}
+#remote-host-form :is(input,textarea,select) {width: 100%; box-sizing: border-box; min-width: 0;}
+#remote-host-form .host-fields .host-fields {grid-template-columns: minmax(0,1fr) minmax(0, .7fr);}
+#remote-host-form .host-fields .host-fields:has(#remote-host-port-field[hidden]) {grid-template-columns: minmax(0,1fr);}
+#remote-host-form #remote-host-args-field {margin-top: 12px;}
+#remote-host-details {font-size: .98rem; line-height: 1.65; background: var(--surface-1); border-radius: 7px; padding: 12px; white-space: pre-wrap;}
+#remote-host-confirm > *, #remote-host-status {overflow-wrap: anywhere;}
+#remote-host-status {margin: 12px 0 0;}
+#remote-host-status:empty, #remote-hosts [hidden] {display: none;}
+#remote-hosts .host-error {color: var(--failure);}
+@media (max-width: 670px) {
+  #remote-host-list li {flex-wrap: wrap; padding: 10px 9px 10px 3px;}
+  .host-actions {width: 100%; justify-content: flex-end;}
+  #remote-hosts {padding: 14px;}
+}
+@media (max-width: 490px) {
+  .host-fields {grid-template-columns: minmax(0,1fr);}
+  #remote-host-path {font-size: .85rem;}
+}

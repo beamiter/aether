@@ -1,6 +1,8 @@
 //! Bounded kernel evidence for close confirmation. Terminal text cannot mark
 //! an explicit command or an exec-replaced shell as idle.
 use super::*;
+#[cfg(target_os = "linux")]
+mod running;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -10,6 +12,26 @@ use std::{
 };
 
 pub const VERSION: u8 = 1;
+/// An interrupt target in the current local PTY. The program is the
+/// foreground group leader's executable basename, never its arguments.
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RunningCommand {
+    token: String,
+    program: String,
+    started_at_ms: u64,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl LiveBridge {
+    pub fn running_command(&self, _epoch: u32) -> Option<RunningCommand> {
+        None
+    }
+
+    pub fn interrupt_running(&mut self, _epoch: u32, _token: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseWork {
@@ -32,11 +54,21 @@ pub(super) enum Profile {
     Explicit,
     Interactive {
         executable: File,
+        #[cfg(target_os = "linux")]
+        running: running::Cache,
     },
 }
 impl Profile {
+    fn with_executable(executable: File) -> Self {
+        Self::Interactive {
+            executable,
+            #[cfg(target_os = "linux")]
+            running: Default::default(),
+        }
+    }
+
     pub(super) fn custom_interactive(path: &std::path::Path) -> Self {
-        File::open(path).map_or(Self::Unknown, |executable| Self::Interactive { executable })
+        File::open(path).map_or(Self::Unknown, Self::with_executable)
     }
     pub(super) fn interactive(integrated: bool) -> Self {
         let path = if integrated {
@@ -51,7 +83,7 @@ impl Profile {
             Some(PathBuf::from("/bin/sh"))
         };
         path.and_then(|path| File::open(path).ok())
-            .map_or(Self::Unknown, |executable| Self::Interactive { executable })
+            .map_or(Self::Unknown, Self::with_executable)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,7 +323,7 @@ impl LiveBridge {
             return Some("unknown");
         }
 
-        let Profile::Interactive { executable } = &self.close_profile else {
+        let Profile::Interactive { executable, .. } = &self.close_profile else {
             return Some("unknown");
         };
         let same_program = || -> io::Result<bool> {

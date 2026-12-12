@@ -1,0 +1,459 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installGrip, installWorkbenchLayout, savedWidth, workbenchWidths} from '../web/workbench-layout.js';
+import {installWorkspaceNavigation, navigationClient, navigationPage} from '../web/workspace-navigation.js';
+import {installSendShortcut, registerWorkspaceView, workspaceView} from '../web/workspace-views.js';
+
+const tick = () => new Promise(setImmediate);
+const row = (suffix,fields={}) => ({kind:'Api',id:'jterm:api:'+suffix,title:'Plan',provider:'API',
+  directory:'/work',status:'Ready',attention:false,running:false,archived:false,pinned:false,available:true,...fields});
+const page = (rows=[],generation=1) => ({generation,projects:['/work'],total:rows.length,
+  attention:0,running:0,offset:0,rows});
+
+test('sidebar pages reject duplicate identities, malformed display data and out-of-bounds pages', () => {
+  const valid = page([row('a'),row('b')]);
+  assert.equal(navigationPage(valid),valid);
+  for (const receipt of [
+    {...valid,generation:0}, {...valid,total:1}, {...valid,offset:1}, {...valid,offset:32},
+    {...valid,running:4097}, {...valid,projects:['/work','/work']}, {...valid,projects:['/wo\u202erk']},
+    page([row('a'),row('a')]), page(Array.from({length:33},(_,i) => row(i))),
+    ...[{id:'',available:false},{id:'jterm:api:'},{id:'jterm:cli:v1:bad'},{kind:'Other'},
+      {title:'spoof\nname'},{status:'\u202e'},{pinned:0},{archived:true}].map(fields => page([row('a',fields)])),
+  ]) assert.throws(() => navigationPage(receipt),/Invalid Workspace/);
+  const old = page([row('legacy',{available:false,id:'legacy-only',archived:true})]);
+  assert.equal(navigationPage(old),old);
+});
+
+test('navigation serializes calls and binds every filter and mutation to the last accepted generation',async () => {
+  let complete;
+  const calls = [];
+  const call = navigationClient((name,args) => {
+    assert.equal(name,'workspace_navigation');
+    calls.push(args);
+    return new Promise(resolve => { complete = value => resolve({request:args.request,value}); });
+  });
+  const first = call({operation:'filter'},{query:'a'});
+  assert.deepEqual(calls[0],{request:1,action:{operation:'refresh'},filters:{query:'a'}});
+  await assert.rejects(call({operation:'sync'}),/in progress/);
+  complete(page([],12));
+  await first;
+  const second = call({operation:'filter',generation:9},{query:'b'});
+  assert.deepEqual(calls[1].action,{operation:'filter',generation:12});
+  complete(page([],12));
+  await second;
+  await assert.rejects(call({operation:'organize',generation:11}),/list has changed/);
+  const stale = call({operation:'sync'});
+  complete(page([],11));
+  await assert.rejects(stale,/Stale Workspace/);
+  const fresh = call({operation:'filter'});
+  assert.equal(calls.at(-1).action.operation,'refresh');
+  complete(page([],13));
+  await fresh;
+  const mutation = call({operation:'organize',generation:13});
+  complete(page([],14));
+  await mutation;
+  await assert.rejects(call({operation:'organize',generation:13}),/list has changed/);
+});
+
+test('unverified receipts retire mutation authority, while invalid queries can reuse the index',async () => {
+  const replies = [page(),Error('Invalid query'),page(),{...page(),rows:null},page([],2),page([],3),page([],4)];
+  const calls = [];
+  const call = navigationClient(async (_,args) => {
+    calls.push(args.action.operation);
+    const value = replies.shift();
+    if (value instanceof Error) throw value;
+    return {request:args.request === 7 ? 6 : args.request,value};
+  });
+  const filter = () => call({operation:'filter'});
+  await filter();
+  await assert.rejects(filter(),/Invalid query/);
+  await filter();
+  await assert.rejects(filter(),/Invalid Workspace/);
+  await filter();
+  await assert.rejects(filter(),/Stale Workspace/);
+  await assert.rejects(filter(),/Stale Workspace/);
+  assert.deepEqual(calls,['refresh','filter','filter','filter','refresh','filter','refresh']);
+});
+
+function events() {
+  const listeners = new Map();
+  return {
+    addEventListener(type,fn) {
+      if (!listeners.has(type)) listeners.set(type,[]);
+      listeners.get(type).push(fn);
+    },
+    emit(type,args={}) {
+      const event = {type,target:this,preventDefault(){ this.defaultPrevented = true; },...args};
+      for (const fn of listeners.get(type) ?? []) fn(event);
+      return event;
+    },
+  };
+}
+
+function fixture() {
+  const fields = new Map(), timers = new Map();
+  let nextTimer = 0;
+  const document = {...events(),getElementById:get,createElement:element,defaultView:{
+    ...events(),ResizeObserver:class {observe() {}},
+    setTimeout(fn) { timers.set(++nextTimer,fn); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
+  }};
+  function element() {
+    const attributes = new Map();
+    return {...events(),ownerDocument:document,style:{setProperty(k,v){this[k] = v;}},
+      dataset:{},classList:{toggle(){}},children:[],textContent:'',value:'',scrollTop:0,
+      setAttribute(k,v){ attributes.set(k,v); },removeAttribute(k){ attributes.delete(k); },
+      hasAttribute:k => attributes.has(k),getAttribute:k => attributes.get(k),
+      append(...nodes){ this.children.push(...nodes); },replaceChildren(...nodes){ this.children = nodes; },
+      contains(node){ return this === node || this.children.some(child => child.contains(node)); },
+      querySelectorAll(){ return []; },select(){ this.selected = true; },focus(){ document.activeElement = this; },
+      showModal(){ this.open = true; },close(){ this.open = false; queueMicrotask(() => this.emit('close')); },
+      click(){ if (!this.disabled) this.emit('click'); },
+    };
+  }
+  function get(id) {
+    if (!fields.has(id)) fields.set(id,element());
+    return fields.get(id);
+  }
+  function flush() {
+    for (const [id,fn] of timers) { timers.delete(id); fn(); }
+  }
+  return {document,get,flush};
+}
+
+function sidebar(allowed=true) {
+  const {document,get,flush} = fixture();
+  const calls = [], opens = [], renamed = [];
+  const library = get('workspace-library'), search = get('library-query');
+  const list = get('library-rows');
+  get('library-archive').value = 'active';
+  const navigation = installWorkspaceNavigation(document,{
+    read:() => '', write:() => {},
+    invoke:(_,args) => new Promise((resolve,reject) => {
+      calls.push({...args,reply(value){ resolve({request:args.request,value}); return tick(); },reject});
+    }),
+    showTool(id) {
+      get('terminal-tools').dataset.center = id;
+      get('center').focus();
+      return get('center');
+    },
+  });
+  for (const kind of ['Cli','Api','Task']) {
+    let current;
+    registerWorkspaceView(document,kind,{
+      current:() => current, renamed:id => renamed.push(id),
+      open(id,generation) { current = id; opens.push({kind,id,generation}); },
+    });
+  }
+  navigation.start(allowed);
+  function input(value,isComposing=false) {
+    search.focus();
+    search.value = value;
+    search.emit('input',{isComposing});
+  }
+  return {document,get,flush,navigation,search,calls,opens,renamed,list,input,
+    key:(key,extra={}) => library.emit('keydown',{target:search,key,...extra}),
+    entry:(index=0) => list.children[index].children[0],
+    more:(index=0) => list.children[index].children[1],
+  };
+}
+
+test('new chat only focuses the draft when the controller acquires a new conversation',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page([row('old')]));
+  let current = 'old';
+  const api = {current:() => current, open() {}};
+  registerWorkspaceView(h.document,'Api',api);
+  await h.navigation.open('Api');
+  assert.equal(h.document.activeElement,h.get('center'));
+  api.open = () => { current = 'new'; };
+  await h.navigation.open('Api');
+  assert.equal(h.document.activeElement,h.get('chat-draft'));
+});
+
+test('fast Enter flushes debounce and opens only the newest results after an in-flight filter',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page([row('old')]));
+  h.input('h');
+  h.flush();
+  h.input('hi');
+  assert.equal(h.key('Enter').defaultPrevented,true);
+  assert.equal(h.calls.length,2);
+  await h.calls[1].reply(page([row('wrong')]));
+  assert.deepEqual(h.opens,[]);
+  assert.equal(h.calls[2].filters.query,'hi');
+  await h.calls[2].reply(page([row('archived',{available:false,archived:true}),row('hi')]));
+  assert.deepEqual(h.opens,[{kind:'Api',id:'jterm:api:hi',generation:1}]);
+  assert.equal(h.entry(1).getAttribute('aria-current'),'page');
+  assert.equal(h.document.activeElement,h.get('chat-draft'));
+  h.flush();
+  assert.equal(h.calls.length,3);
+});
+
+test('IME, subsequent typing, blur, focus changes and a hidden sidebar cancel delayed selection',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page([row('old')]));
+  h.input('中',true);
+  h.key('Enter',{isComposing:true});
+  h.key('Enter',{keyCode:229});
+  h.flush();
+  assert.equal(h.calls.length,1);
+  h.search.emit('compositionend');
+  h.key('Enter');
+  h.input('中文');
+  await h.calls[1].reply(page([row('a')]));
+  h.flush();
+  await h.calls[2].reply(page([row('b')]));
+  h.input('second');
+  h.key('Enter');
+  h.document.defaultView.emit('blur');
+  await h.calls[3].reply(page([row('c')]));
+  h.input('third');
+  h.key('Enter');
+  h.get('outside').focus();
+  await h.calls[4].reply(page([row('d')]));
+  h.input('last');
+  h.key('Enter');
+  h.get('toggle-agent').click();
+  await h.calls[5].reply(page([row('e')]));
+  assert.deepEqual(h.opens,[]);
+  assert.deepEqual(h.list.children,[]);
+});
+
+test('a sync during a click preserves exact CLI identity, duplicate labels and source privacy',async () => {
+  const h = sidebar();
+  const source = home => row('',{kind:'Cli',provider:'Codex',id:'jterm:cli:v1:'+JSON.stringify(['Codex','host',home,'same-id'])});
+  const first = source('/private/alpha'), second = source('/private/beta');
+  await h.calls[0].reply(page([first,second]));
+  assert.match(h.entry(1).title,/Entry 2/);
+  assert.doesNotMatch(h.entry(1).title,/private|same-id|jterm/);
+  h.document.emit('aether-workspace-catalog-changed');
+  h.entry(1).click();
+  assert.equal(h.calls[1].action.operation,'sync');
+  await h.calls[1].reply(page([{...second,pinned:true},first],2));
+  assert.deepEqual(h.opens,[{kind:'Cli',id:second.id,generation:2}]);
+  assert.match(h.entry().title,/Entry 2/);
+  assert.equal(h.document.activeElement,h.get('workspace-input'));
+  h.input('one');
+  h.key('ArrowDown');
+  await h.calls[2].reply(page([second],2));
+  assert.match(h.entry().title,/Entry 2/);
+  assert.equal(h.document.activeElement,h.entry());
+});
+
+test('pin and rename use exact IDs and archive is blocked while a session is attached',async () => {
+  const h = sidebar();
+  const active = row('a'), peer = row('b');
+  await h.calls[0].reply(page([active,peer]));
+  h.entry().click();
+  await tick();
+  h.more().click();
+  assert.equal(h.get('conversation-archive').disabled,true);
+  h.get('conversation-name').value = '  Name  ';
+  h.get('conversation-rename').emit('submit');
+  assert.deepEqual(h.calls[1].action,{operation:'organize',id:active.id,generation:1,change:{field:'rename',value:'Name'}});
+  assert.deepEqual(h.renamed,[]);
+  await h.calls[1].reply(page([peer,{...active,title:'Name'}],2));
+  assert.deepEqual(h.renamed,[active.id]);
+  h.more().click();
+  h.get('conversation-pin').click();
+  assert.deepEqual(h.calls[2].action,{operation:'organize',id:peer.id,generation:2,change:{field:'pin',value:true}});
+  await h.calls[2].reply(page([{...peer,pinned:true},active],3));
+  h.more().click();
+  h.get('conversation-archive').click();
+  assert.deepEqual(h.calls[3].action,{operation:'organize',id:peer.id,generation:3,change:{field:'archive',value:true}});
+  await h.calls[3].reply(page([active],4));
+  assert.equal(h.list.children.length,1);
+});
+
+test('palette search resets stale filters and disabled sidebar performs no discovery',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page());
+  h.get('library-kind').value = 'Task';
+  h.get('library-project').value = '/work';
+  h.get('library-archive').value = 'archived';
+  h.get('library-pinned').click();
+  await h.calls[1].reply(page());
+  h.navigation.find('provider:codex');
+  assert.equal(h.document.activeElement,h.search);
+  assert.deepEqual(h.calls[2].filters,{query:'provider:codex',project:null,kind:null,library:'active',
+    pinned:false,activity:'all',offset:0});
+  await h.calls[2].reply(page());
+  h.navigation.find();
+  assert.equal(h.search.value,'provider:codex');
+  assert.equal(h.calls.length,3);
+  const off = sidebar(false);
+  off.navigation.find('anything');
+  off.document.emit('aether-workspace-attention-changed');
+  off.flush();
+  assert.deepEqual(off.calls,[]);
+  assert.equal(off.get('workspace-library').hidden,true);
+});
+
+test('view controllers belong to their document and Ctrl+Enter uses the enabled form button once', () => {
+  const left = {}, right = {}, controller = {};
+  registerWorkspaceView(left,'Api',controller);
+  assert.equal(workspaceView(left,'Api'),controller);
+  assert.equal(workspaceView(right,'Api'),undefined);
+  assert.equal(workspaceView(left,'Task'),undefined);
+  let presses = 0;
+  const editor = events(), button = {click:() => presses++};
+  installSendShortcut(editor,button);
+  const send = extra => editor.emit('keydown',{key:'Enter',ctrlKey:true,...extra});
+  for (const extra of [{isComposing:true},{keyCode:229},{ctrlKey:false},{key:'Process'},
+    {shiftKey:true},{metaKey:true},{altKey:true},{getModifierState:() => true},{defaultPrevented:true}]) send(extra);
+  assert.equal(presses,0);
+  assert.equal(send().defaultPrevented,true);
+  assert.equal(send({repeat:true}).defaultPrevented,true);
+  button.disabled = true;
+  send();
+  assert.equal(presses,1);
+});
+
+test('stored widths are strict and temporary constraints leave usable space for the terminal', () => {
+  for (const value of ['179','481',' 240','24px','-210','0380','240.0',null,260]) {
+    assert.equal(savedWidth(value,'sidebar'),null);
+  }
+  assert.equal(savedWidth('180','sidebar'),180);
+  assert.equal(savedWidth('520','session'),520);
+  assert.equal(savedWidth('255','session'),null);
+  for (const inspector of [false,true]) for (const collapsed of [false,true]) {
+    for (let width=240; width<=1600; width++) {
+      const w = workbenchWidths(width,{inspector,collapsed,sidebar:480,session:520});
+      const available = width - (w.drawer ? 0 : w.navigation) - (w.overlay ? 0 : w.detail);
+      assert.ok(available >= Math.min(width,w.drawer && inspector ? 420 : 480));
+      assert.ok(w.navigation >= 0 && w.navigation <= w.sidebarMax);
+      assert.ok(w.detail >= 0 && w.detail <= w.sessionMax);
+      if (collapsed) assert.equal(w.navigation,0);
+      if (!inspector) assert.equal(w.detail,0);
+    }
+  }
+});
+
+test('grips own only a captured primary drag and clamp the release position', () => {
+  const {document,get} = fixture();
+  const grip = get('sidebar-resize'), changes = [];
+  let captured;
+  grip.setPointerCapture = id => { captured = id; };
+  grip.hasPointerCapture = id => captured === id;
+  grip.releasePointerCapture = () => { captured = null; };
+  installGrip(grip,{measure:() => ({width:255,preferred:null,min:180,max:480}),
+    apply:(value,save) => changes.push([value,save])});
+  const pointer = {button:0,pointerId:22,buttons:1,clientX:300,isPrimary:true};
+  grip.emit('pointerdown',{...pointer,isPrimary:false});
+  assert.equal(captured,undefined);
+  assert.ok(grip.emit('pointerdown',pointer).defaultPrevented);
+  grip.emit('pointermove',{...pointer,pointerId:99,clientX:320});
+  grip.emit('pointerup',{...pointer,pointerId:99});
+  assert.deepEqual(changes,[]);
+  grip.emit('pointermove',{...pointer,clientX:350});
+  grip.emit('pointerup',{...pointer,clientX:600});
+  assert.deepEqual(changes,[[305,false],[480,true]]);
+  assert.equal(captured,null);
+  assert.equal(grip.dataset.dragging,undefined);
+  grip.emit('pointerdown',pointer);
+  grip.emit('pointermove',{...pointer,clientX:50});
+  assert.equal(document.emit('keydown',{key:'Escape'}).defaultPrevented,true);
+  grip.emit('pointerup',pointer);
+  assert.deepEqual(changes.slice(-2),[[180,false],[null,false]]);
+  grip.emit('pointerdown',pointer);
+  grip.emit('pointercancel',pointer);
+  assert.deepEqual(changes.at(-1),[null,false]);
+  grip.emit('pointerdown',pointer);
+  grip.emit('pointermove',{...pointer,clientX:350});
+  document.defaultView.emit('blur');
+  assert.deepEqual(changes.at(-1),[305,true]);
+  grip.setPointerCapture = () => { throw Error('pointer lost'); };
+  grip.emit('pointerdown',pointer);
+  assert.equal(grip.dataset.dragging,undefined);
+});
+
+test('keyboard resizing mirrors the inspector edge, respects IME and supports reset', () => {
+  const {get} = fixture();
+  const grip = get('session-resize'), saves = [];
+  installGrip(grip,{reversed:true,measure:() => ({width:360,min:260,max:460}),
+    apply:(value,save) => { if (save) saves.push(value); }});
+  for (const extra of [{isComposing:true},{keyCode:229},{altKey:true},{metaKey:true},{ctrlKey:true}]) {
+    grip.emit('keydown',{key:'ArrowRight',...extra});
+  }
+  grip.emit('keydown',{key:'ArrowRight'});
+  grip.emit('keydown',{key:'ArrowLeft',shiftKey:true});
+  for (const key of ['Home','End','Enter']) grip.emit('keydown',{key});
+  grip.emit('dblclick');
+  assert.deepEqual(saves,[352,392,260,460,null,null]);
+});
+
+test('narrow drawers dismiss via Escape without overwriting the desktop width and visibility', () => {
+  const {document,get} = fixture();
+  const root = get('terminal-content'), sidebar = get('terminal-sidebar'), inspector = get('session-tools');
+  root.clientWidth = 1160;
+  let restored = false;
+  const writes = [];
+  const layout = installWorkbenchLayout(document,{read:key => key === 'aether.sidebar-width' ? '305' : '',
+    write:(key,value) => writes.push([key,value]),requestFit(){},focusTerminal(){ restored = true; }});
+  assert.equal(root.style['--sidebar-size'],'305px');
+  root.clientWidth = 840;
+  inspector.setAttribute('data-docked','');
+  inspector.open = true;
+  inspector.emit('toggle');
+  assert.equal(sidebar.hidden,true);
+  assert.equal(root.style['--session-size'],'360px');
+  get('terminal-sidebar-toggle').click();
+  assert.equal(sidebar.hidden,false);
+  sidebar.focus();
+  document.emit('keydown',{target:sidebar,key:'Escape',defaultPrevented:true});
+  assert.equal(sidebar.hidden,false);
+  document.emit('keydown',{target:sidebar,key:'Escape'});
+  assert.equal(sidebar.hidden,true);
+  assert.equal(restored,true);
+  root.clientWidth = 500;
+  layout.layout();
+  assert.equal(root.style['--session-inset'],'0px');
+  layout.hideOverlay();
+  assert.equal(inspector.open,false);
+  root.clientWidth = 1160;
+  layout.layout();
+  assert.equal(root.style['--sidebar-size'],'305px');
+  assert.equal(sidebar.hidden,false);
+  assert.deepEqual(writes,[]);
+  layout.show(false);
+  assert.deepEqual(writes,[['aether.sidebar-hidden','1']]);
+});
+
+test('chat has an independent width and gives the inspector priority without squeezing the PTY',async()=>{
+  const {useChatDock}=await import('../web/chat-dock.js');
+  assert.ok(useChatDock(null,1100));
+  assert.equal(useChatDock(null,650),false);
+  assert.ok(useChatDock('hidden',650));
+  assert.equal(useChatDock('center',1600),false);
+  assert.equal(savedWidth('319','chat'),null);
+  assert.equal(savedWidth('720','chat'),720);
+  for(const collapsed of [true,false])for(let width=240;width<=1920;width++){
+    const w=workbenchWidths(width,{collapsed,chatOpen:true,chat:720,sidebar:480});
+    const room=width-(w.drawer?0:w.navigation)-(w.overlay?0:w.detail);
+    assert.ok(room>=Math.min(width,w.drawer?420:480));
+    assert.ok(w.detail<=w.chatMax && w.detail<=width-10);
+    assert.equal(w.overlay,width<740);
+  }
+  const {document,get}=fixture();
+  const content=get('terminal-content'), dock=get('api-dock'), inspector=get('session-tools');
+  content.clientWidth=1380;
+  dock.setAttribute('data-docked','');
+  const writes=[];
+  const layout=installWorkbenchLayout(document,{read:key=>key==='aether.chat-width'?'428':null,
+    write:(...value)=>writes.push(value),focusTerminal(){},requestFit(){}});
+  assert.equal(content.style['--chat-size'],'428px');
+  get('chat-resize').emit('keydown',{key:'ArrowLeft',shiftKey:true});
+  assert.deepEqual(writes,[['aether.chat-width','460']]);
+  inspector.setAttribute('data-docked','');inspector.open=true;inspector.emit('toggle');
+  assert.equal(dock.hidden,true);
+  assert.equal(content.style['--session-size'],'360px');
+  inspector.open=false;inspector.emit('toggle');
+  assert.equal(dock.hidden,false);
+  content.clientWidth=600;layout.layout();
+  assert.equal(content.style['--session-inset'],'0px');
+  assert.ok(layout.chatOverlay());
+  content.clientWidth=1380;layout.layout();
+  assert.equal(content.style['--session-inset'],'460px');
+  assert.equal(writes.length,1);
+});

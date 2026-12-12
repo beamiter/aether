@@ -52,7 +52,11 @@ test('verification snapshots must include bounded output and owned recipe admiss
 function authoringHarness(respond){
   const fields=new Map(),actions=[];
   const element=(tag='')=>({tag,value:'',checked:false,disabled:false,options:[],dataset:{},events:new Map(),
-    textContent:'',children:[],hidden:false,
+    textContent:'',children:[],hidden:false,attributes:new Map(),
+    setAttribute(name,value){this.attributes.set(name,String(value));},
+    getAttribute(name){return this.attributes.get(name)??null;},
+    removeAttribute(name){this.attributes.delete(name);},
+    get selectedOptions(){return this.children.filter(option=>option.selected);},
     addEventListener(name,handler){this.events.set(name,handler);},
     querySelectorAll(tag){return this.children.flatMap(child=>[
       ...(child.tag===tag?[child]:[]),...child.querySelectorAll(tag),
@@ -61,7 +65,7 @@ function authoringHarness(respond){
     replaceChildren(...children){this.children=children;},
     reportValidity(){return true;},setCustomValidity(){},scrollIntoView(){},focus(){},reset(){},
     fire(name){return this.events.get(name)?.({preventDefault(){}});}});
-  const get=id=>{if(!fields.has(id))fields.set(id,element());return fields.get(id);};
+  const get=id=>{if(!fields.has(id))fields.set(id,Object.assign(element(),{id}));return fields.get(id);};
   const document={getElementById:get,createElement:element,dispatchEvent(){}};
   get('native-verification-shell-choice').value='posix';
   installNativeTasks(document,async(command,args)=>{

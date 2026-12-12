@@ -16,7 +16,7 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     const rows=listTabs();
     if(!Array.isArray(rows)||rows.length>256||new Set(rows.map(row=>row?.id)).size!==rows.length||
         rows.some(row=>!row||!validId(row.id)||typeof row.title!=='string'||row.title.length>1024||
-          !['local','ssh'].includes(row.kind)||typeof row.current!=='boolean'||typeof row.available!=='boolean')){
+          !['local','ssh','docker','remote'].includes(row.kind)||typeof row.current!=='boolean'||typeof row.available!=='boolean')){
       throw Error('The terminal tab list is unavailable.');
     }
     return rows;
@@ -68,7 +68,7 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     for(const entry of entries){
       const item=document.createElement('li'),button=document.createElement('button');
       button.type='button';button.dataset.tabId=String(entry.id);button.dataset.selected=String(entry===view.selected);
-      button.textContent=[entry.title,entry.kind==='ssh'?'SSH':'Local',entry.current?'Current':'',entry.available?'':'Unavailable'].filter(Boolean).join(' · ');
+      button.textContent=[entry.title,{ssh:'SSH',docker:'Docker',remote:'Remote',local:'Local'}[entry.kind],entry.current?'Current':'',entry.available?'':'Unavailable'].filter(Boolean).join(' · ');
       button.disabled=view.busy||!entry.available;
       button.setAttribute('aria-current',String(entry.current));
       button.addEventListener('click',()=>choose(view,entry,token));

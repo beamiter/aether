@@ -133,7 +133,7 @@ def main():
             'DISPLAY': viewer_display,
             'GDK_BACKEND': 'x11',
             'LIBGL_ALWAYS_SOFTWARE': '1',
-            'TAURI_WEBVIEW_AUTOMATION': 'true',
+            'AETHER_AGENT_WORKSPACE': '0', 'AETHER_STARTUP': 'welcome', 'TAURI_WEBVIEW_AUTOMATION': 'true',
             'PATH': str(args.jwm_remote.parent) + ':' + os.environ['PATH'],
         }
         for kind in ['CONFIG', 'CACHE', 'RUNTIME', 'DATA', 'STATE']:

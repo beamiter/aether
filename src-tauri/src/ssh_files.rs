@@ -749,6 +749,7 @@ impl Files {
         &mut self,
         token: Uuid,
         owner: Option<&Attachment>,
+        check_source: impl FnOnce() -> Result<(), String>,
     ) -> Result<Arc<File>, String> {
         let active = self
             .active
@@ -770,7 +771,13 @@ impl Files {
                         .is_none_or(|bound| bound.as_ref() == owner)
             })
             .ok_or("The requested local folder changed. Select it again in Files.")?;
-        grant.terminal_owner.get_or_insert_with(|| owner.cloned());
+        // Only the first request must own the current reader. On a lost IPC
+        // receipt the new tab may already be active. A retry still needs this
+        // exact token, page and original owner, and activation checks the PTY.
+        if grant.terminal_owner.is_none() {
+            check_source()?;
+            grant.terminal_owner = Some(owner.cloned());
+        }
         Ok(grant.directory.clone())
     }
 
@@ -1504,20 +1511,33 @@ mod project_tests {
             epoch: 1,
             generation: 2,
         };
-        let received = files.bind_terminal_directory(token, Some(&owner)).unwrap();
+        assert!(files
+            .bind_terminal_directory(token, None, || Err("missing owner".into()))
+            .is_err());
+        let received = files
+            .bind_terminal_directory(token, Some(&owner), || Ok(()))
+            .unwrap();
         assert!(Arc::ptr_eq(&directory, &received));
         assert!(Arc::ptr_eq(
             &received,
-            &files.bind_terminal_directory(token, Some(&owner)).unwrap()
+            &files
+                .bind_terminal_directory(token, Some(&owner), || panic!("already bound"))
+                .unwrap()
         ));
-        assert!(files.bind_terminal_directory(token, None).is_err());
+        assert!(files
+            .bind_terminal_directory(token, None, || Ok(()))
+            .is_err());
         files
             .execute(Action::ReleaseTerminalDirectory {
                 token: Uuid::new_v4(),
             })
             .unwrap();
-        assert!(files.bind_terminal_directory(token, Some(&owner)).is_ok());
+        assert!(files
+            .bind_terminal_directory(token, Some(&owner), || Ok(()))
+            .is_ok());
         files.execute(Action::Inspect).unwrap();
-        assert!(files.bind_terminal_directory(token, Some(&owner)).is_err());
+        assert!(files
+            .bind_terminal_directory(token, Some(&owner), || Ok(()))
+            .is_err());
     }
 }

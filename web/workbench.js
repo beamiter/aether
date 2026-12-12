@@ -1,0 +1,319 @@
+import {installWorkbenchLayout} from './workbench-layout.js';
+import {installWorkspaceNavigation} from './workspace-navigation.js';
+import {installChatDock} from './chat-dock.js';
+
+const tools = {
+  'agent-workspace':'CLI sessions', 'workspace-api':'API conversations', 'workspace-native':'Native tasks',
+  'workspace-mission':'Missions', 'workspace-queue':'Task queue', 'project-working-set':'Project working set',
+  'workspace-tools':'Search evidence', 'ssh-files':'Files', 'ssh-workspace':'Remote Workspace',
+  'local-file-tools':'Local file preview', 'vim9-workbench':'Vim9 Workbench', 'local-notebook':'Notebook',
+  all:'Workspace tools',
+};
+const rail = {
+  'rail-files':'ssh-files', 'rail-vim':'vim9-workbench', 'rail-notebook':'local-notebook',
+  'workspace-chat-open':'workspace-api',
+};
+
+export function interfaceSize(value) {
+  return /^1[1-9]$/.test(value) ? Number(value) : 13;
+}
+
+export function installWorkbench(document, options) {
+  const {invoke,read,write,requestFit,focusTerminal,showHistory,toolPanelFocus,launch,changeDefault,zoom,composing} = options;
+  const get = id => document.getElementById(id);
+  const win = document.defaultView;
+  const panel = get('terminal-tools'), group = get('agent-workspace'), heading = get('center-heading');
+  const terminal = get('terminal-panel'), tab = get('terminal-tab');
+  const workspace = document.querySelector('.terminal-workbench');
+  const tabs = document.querySelector('.terminal-tabs-bar');
+  const main = panel.querySelector('.panel-content');
+  const content = get('terminal-content');
+  const toolbar = document.querySelector('.terminal-toolbar');
+  terminal.dataset.workbench = 'true';
+  function focusWorkspace() {
+    if (panel.dataset.center && panel.open) heading.focus({preventScroll:true});
+    else focusTerminal();
+  }
+  const layout = installWorkbenchLayout(document,{...options,focusTerminal:focusWorkspace});
+  const dock = installChatDock(document,{...options,layout,closeCenter,focusWorkspace,
+    showCenter:() => showTool('workspace-api'),newChat:() => navigation.open('Api'),
+    refresh:() => {dock.refresh();navigation.markActive();position();}});
+  const navigation = installWorkspaceNavigation(document,{invoke,showTool,read,write,chatVisible:dock.visible});
+  const menus = [...document.querySelectorAll('.sidebar-menu')];
+
+  function exitRemote() {
+    if (terminal.hidden) tab.click();
+    layout.layout();
+  }
+  function position() {
+    if (terminal.hidden) return;
+    const rect = workspace.getBoundingClientRect();
+    const top = rect.top + tabs.offsetHeight;
+    for (const [name,n] of Object.entries({left:rect.left, top, width:rect.width, height:rect.bottom-top})) {
+      panel.style.setProperty('--center-'+name,n+'px');
+      content.style.setProperty('--center-'+name,n+'px');
+    }
+    content.style.setProperty('--toolbar-height',toolbar.offsetHeight+'px');
+  }
+
+  function display(id) {
+    for (const key of Object.keys(tools)) {
+      if (key !== 'all') get(key).classList.toggle('center-section',key === id);
+    }
+    const nested = id && id !== 'all' && id !== group.id && group.contains(get(id));
+    group.classList.toggle('center-group',!!nested);
+    if (id) panel.dataset.center = id;
+    else delete panel.dataset.center;
+    get('chat-pin').hidden = id !== 'workspace-api';
+    panel.dispatchEvent?.(new Event('aether-center-change'));
+    for (const [key,value] of Object.entries(rail)) {
+      get(key).setAttribute('aria-pressed',String(value === id));
+    }
+    dock.refresh();
+    tab.classList.toggle('terminal-selected',!id);
+    for (const selector of ['.terminal-toolbar','#workflow-picker','#terminal-panes']) {
+      document.querySelector(selector).inert = !!id;
+    }
+    navigation.markActive();
+  }
+
+  function showTool(id) {
+    if (!Object.hasOwn(tools,id) || (id !== 'all' && get(id).hidden)) return null;
+    exitRemote();
+    if (id === 'workspace-api' && dock.preferred()) return dock.show();
+    if (id !== 'workspace-api') dock.dismissOverlay();
+    layout.dismissDrawer();
+    layout.hideOverlay();
+    toolPanelFocus.remember(panel);
+    display(id);
+    panel.open = true;
+    if (id !== 'all') {
+      const section = get(id);
+      if (group.contains(section)) group.open = true;
+      section.open = true;
+      if (section === group) group.dispatchEvent(new Event('aether-cli-visible'));
+    }
+    heading.textContent = tools[id];
+    get('center-all').hidden = id === 'all';
+    position();
+    main.scrollTop = 0;
+    win.scrollTo(0,0);
+    heading.focus({preventScroll:true});
+    return heading;
+  }
+
+  function closeCenter(restore = true) {
+    if (!panel.dataset.center) return;
+    display(null);
+    if (restore) toolPanelFocus.close(panel);
+    else panel.open = false;
+  }
+
+  function toggleChat() {
+    if (dock.visible()) { dock.hide(); return; }
+    if (panel.dataset.center === 'workspace-api') { closeCenter(); return; }
+    if (showTool('workspace-api')) dock.focus();
+  }
+
+  const observer = new win.ResizeObserver(position);
+  new win.MutationObserver(() => {
+    dock.refresh();
+    navigation.markActive();
+  }).observe(terminal,{attributeFilter:['hidden']});
+  observer.observe(workspace);
+  observer.observe(tabs);
+  observer.observe(toolbar);
+  win.addEventListener('resize',position);
+  panel.addEventListener('toggle',() => {
+    if (!panel.open && panel.dataset.center) display(null);
+  });
+  get('center-back').addEventListener('click',() => closeCenter());
+  get('center-all').addEventListener('click',() => showTool('all'));
+  panel.addEventListener('keydown',event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && !composing() &&
+        !event.isComposing && event.keyCode !== 229 &&
+        !event.target.closest('input, textarea, select, [contenteditable], canvas, dialog')) {
+      event.preventDefault();
+      closeCenter();
+    }
+  });
+  document.addEventListener('aether-open-tool',event => showTool(event.detail));
+  for (const [button,id] of Object.entries(rail)) get(button).addEventListener('click',() => {
+    if (id === 'workspace-api') toggleChat();
+    else if (panel.dataset.center === id) closeCenter();
+    else if (showTool(id) && id === 'ssh-files') options.openFiles?.();
+  });
+  get('rail-search').addEventListener('click',() => { exitRemote(); closeCenter(false); dock.dismissOverlay(); showHistory(true); });
+  // Dismiss a tool before a terminal click reaches its own controller, so that
+  // a focus request cannot be lost behind an inert PTY or land in the wrong tab.
+  document.addEventListener('click',event => {
+    const target = event.target.closest?.('button');
+    if (!target || target.disabled) return;
+    if (target.closest('#terminal-modes,#local-tab-list,#ssh-view-tabs,.terminal-tabs-bar,#sidebar-recipes') ||
+        target === tab || target.id === 'remote-tab') {
+      closeCenter(false);
+      dock.dismissOverlay();
+      layout.dismissDrawer();
+      layout.hideOverlay();
+      if (target.closest('#terminal-modes')) exitRemote();
+      if (target === tab) win.requestAnimationFrame(() => {
+        if (!terminal.hidden && !panel.dataset.center &&
+            (document.activeElement === target || document.activeElement === document.body)) focusTerminal();
+      });
+    }
+  },true);
+
+  function closeMenus() {
+    for (const menu of menus) menu.open = false;
+  }
+  for (const menu of menus) {
+    menu.addEventListener('toggle',() => {
+      if (!menu.open) return;
+      for (const other of menus) if (other !== menu) other.open = false;
+      for (const button of menu.querySelectorAll('[data-new]')) {
+        const action = button.dataset.new;
+        const local = get('open').hidden ? get('new-local-tab') : get('open');
+        button.disabled = action === 'hosts' ? get('settings-hosts').disabled
+          : action === 'ssh' ? get('new-ssh-tab').disabled
+          : action === 'api' || action === 'task' ? group.hidden : local.disabled;
+      }
+    });
+    menu.addEventListener('keydown',event => {
+      if (!menu.open || event.isComposing || event.keyCode === 229) return;
+      const buttons = [...menu.querySelectorAll('button:enabled')];
+      const index = buttons.indexOf(event.target);
+      if (event.key === 'Escape') {
+        event.preventDefault(); menu.open = false; menu.querySelector('summary').focus();
+      } else if (['ArrowDown','ArrowUp'].includes(event.key) && buttons.length) {
+        event.preventDefault();
+        const i = event.key === 'ArrowDown' ? index+1 : index < 0 ? buttons.length-1 : index-1;
+        buttons[(i+buttons.length)%buttons.length].focus();
+      }
+    });
+  }
+  document.addEventListener('pointerdown',event => {
+    if (!event.target.closest?.('.sidebar-menu')) closeMenus();
+  });
+  document.addEventListener('focusin',event => {
+    if (!event.target?.closest?.('.sidebar-menu')) closeMenus();
+  });
+  for (const button of document.querySelectorAll('[data-tool],[data-new]')) {
+    button.addEventListener('click',() => {
+      closeMenus();
+      if (button.dataset.tool) { showTool(button.dataset.tool); return; }
+      const type = button.dataset.new;
+      if (type === 'hosts') {
+        get('workspace-new').querySelector('summary').focus();
+        get('settings-hosts').click();
+        return;
+      }
+      if (type === 'api' || type === 'task') {
+        void navigation.open(type === 'api' ? 'Api' : 'Task');
+        return;
+      }
+      closeCenter(false);
+      layout.dismissDrawer();
+      if (type === 'ssh') get('new-ssh-tab').click();
+      else launch(type);
+    });
+  }
+
+  // Only match already rendered labels. Private title mode must not reveal a
+  // match for an underlying path, hostname or user-assigned private title.
+  const filter = get('terminal-filter'), local = get('local-tab-list'), remote = get('ssh-view-tab-list');
+  function filterTerminals() {
+    const term = filter.value.trim().toLowerCase();
+    let matches = 0;
+    for (const node of [local,remote]) {
+      for (const button of node.children) {
+        button.hidden = !!term && !button.textContent.toLowerCase().includes(term);
+        if (!button.hidden && !node.parentElement.hidden) matches++;
+      }
+    }
+    get('terminal-filter-empty').hidden = !term || matches > 0;
+  }
+  filter.addEventListener('input',filterTerminals);
+  filter.addEventListener('keydown',event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault(); filter.value = ''; filterTerminals();
+    } else if (event.key === 'Enter' && !event.repeat) {
+      event.preventDefault();
+      for (const node of [local,remote]) {
+        if (node.parentElement.hidden) continue;
+        const match = node.querySelector('button:enabled:not([hidden])');
+        if (match) { match.click(); return; }
+      }
+    }
+  });
+  const roster = new win.MutationObserver(filterTerminals);
+  for (const node of [local,remote]) {
+    roster.observe(node,{subtree:true,childList:true,characterData:true});
+    roster.observe(node.parentElement,{attributes:true,attributeFilter:['hidden']});
+  }
+
+  const size = get('ui-font-size'), showTabs = get('tabs-enabled'), startup = get('startup-view');
+  const info = get('workspace-preferences-status');
+  const storedStartup = read('aether.startup');
+  startup.value = ['auto','block','chat','terminal','welcome'].includes(storedStartup) ? storedStartup : 'auto';
+  startup.addEventListener('change',() => {
+    write('aether.startup',startup.value);
+    changeDefault(startup.value);
+    info.textContent = 'Applies to new tabs. Saved layouts are kept on restart.';
+  });
+  function setSize(value,save) {
+    const pixels = interfaceSize(value);
+    size.value = String(pixels);
+    document.documentElement.style.setProperty('--ui-font-size',pixels+'px');
+    if (save) {
+      write('aether.ui-font-size',String(pixels));
+      info.textContent = 'Interface size saved. Terminal font size is unchanged.';
+      requestFit();
+    }
+  }
+  setSize(read('aether.ui-font-size'),false);
+  size.addEventListener('change',() => setSize(Math.max(11,Math.min(19,Math.round(Number(size.value)||13))),true));
+  get('ui-zoom-reset').addEventListener('click',() => setSize(13,true));
+  function setTabs(shown,save) {
+    showTabs.checked = shown;
+    tabs.classList.toggle('tabs-optional',!shown);
+    if (save) { write('aether.tabs-hidden',shown ? '0' : '1'); requestFit(); }
+  }
+  setTabs(read('aether.tabs-hidden') !== '1',false);
+  showTabs.addEventListener('change',() => setTabs(showTabs.checked,true));
+  for (const [link,destination] of [['clipboard','terminal-clipboard-open'],['notifications','notification-settings-open'],
+    ['shortcuts','shortcut-settings-open']]) {
+    get('settings-'+link).addEventListener('click',() => { get('appearance').close(); get(destination).click(); });
+  }
+  // An application with terminal mouse tracking gets first refusal. The
+  // element's own wheel handler will already have consumed that event.
+  let wheel = 0, lastWheel = 0, previousScope;
+  document.addEventListener('wheel',event => {
+    if (event.defaultPrevented || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        composing() || !Number.isFinite(event.deltaY) || !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.cancelable) return;
+    const terminalFont = !!event.target.closest('#terminal-panes');
+    if (!terminalFont && !event.target.closest('#terminal-sidebar, #workspace-nav, #app-header, #terminal-tools, #session-tools, #api-dock, .terminal-toolbar, .terminal-tabs-bar')) return;
+    event.preventDefault();
+    if (event.timeStamp-lastWheel > 240 || previousScope !== terminalFont ||
+        Math.sign(wheel) !== Math.sign(event.deltaY)) wheel = 0;
+    lastWheel = event.timeStamp;
+    previousScope = terminalFont;
+    wheel += event.deltaMode ? event.deltaY*48 : event.deltaY;
+    if (Math.abs(wheel) < 40) return;
+    const step = -Math.sign(wheel);
+    wheel = 0;
+    if (terminalFont) zoom(step);
+    else setSize(Math.max(11,Math.min(19,Number(size.value)+step)),true);
+  },{passive:false});
+
+  return {start(allowed) {
+      navigation.start(allowed);
+      dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
+    }, showTool, closeCenter, toggleChat, layout:layout.layout,
+    hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
+    toggleTabs:() => setTabs(!showTabs.checked,true),
+    search:query => {exitRemote(); layout.show(true); navigation.find(query);},
+    newApi:() => navigation.open('Api'), newTask:() => navigation.open('Task'),
+    askBlock:target => navigation.open('Api',null,target)};
+}

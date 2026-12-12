@@ -37,7 +37,7 @@ function validLayout(tabs, active, split, panes, modern = false) {
       !Number.isInteger(active) || active < 0 || active >= tabs.length ||
       typeof split !== 'boolean' || (tabs.length === 1 && split)) return false;
   if (!tabs.every(tab => tab && validTabMetadata(tab) && ['plain', 'jsh'].includes(tab.shell) &&
-      ['terminal', 'chat'].includes(tab.presentation) &&
+      ['terminal', 'block', 'chat'].includes(tab.presentation) &&
       (tab.paneId === undefined || (tab.shell === 'jsh' && validPaneId(tab.paneId))) &&
       (!modern || validLocalGeometry(tab.geometry)))) return false;
   const paneIds = tabs.flatMap(tab => tab.paneId === undefined ? [] : [tab.paneId]);

@@ -126,7 +126,7 @@ def run(args):
             GDK_BACKEND=args.backend,
             LC_ALL="C.UTF-8",
             LIBGL_ALWAYS_SOFTWARE="1",
-            TAURI_WEBVIEW_AUTOMATION="true",
+            AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true",
         )
         if ssh:
             env["AETHER_SSH_TERMINAL_HELPER"] = str(args.ssh_helper)

@@ -8,7 +8,6 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 
 const bundle = fileURLToPath(new URL('../scripts/bundle-frontend.mjs', import.meta.url));
-const sourceStyle = new URL('../web/style.css', import.meta.url);
 const run = promisify(execFile);
 
 test('release frontend builds converge on one complete local module bundle', async () => {
@@ -28,8 +27,11 @@ test('release frontend builds converge on one complete local module bundle', asy
     assert.equal(config.build.frontendDist, join(output, entries[0]));
     const html = await readFile(join(config.build.frontendDist, 'index.html'), 'utf8');
     assert.deepEqual(html.match(/<script\b[^>]*>/g), ['<script type="module" src="aether.js">']);
-    assert.match(html, /href="style[.]css"/);
-    assert.deepEqual(await readFile(join(config.build.frontendDist, 'style.css')), await readFile(sourceStyle));
+    for (const style of ['style.css', 'workbench.css', 'workspace-chat.css', 'chat-dock.css', 'workspace-queue.css', 'recall.css', 'remote-hosts.css', 'shell-agent.css']) {
+      assert.ok(html.includes(`href="${style}"`));
+      const source = new URL(`../web/${style}`, import.meta.url);
+      assert.deepEqual(await readFile(join(config.build.frontendDist, style)), await readFile(source));
+    }
     assert.ok((await readFile(join(config.build.frontendDist, 'aether.js'))).length > 0);
 
     const override = { build: { frontendDist: '../web' } };

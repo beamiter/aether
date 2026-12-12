@@ -118,7 +118,7 @@ def main():
         env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
                if key in os.environ}
         env.update({"HOME": directory, "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
-                    "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1", "TAURI_WEBVIEW_AUTOMATION": "true"})
+                    "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1", "AETHER_AGENT_WORKSPACE": "0", "AETHER_STARTUP": "welcome", "TAURI_WEBVIEW_AUTOMATION": "true"})
         for name in ("CACHE", "CONFIG", "DATA", "RUNTIME", "STATE"):
             path = owned / name.lower()
             path.mkdir(mode=0o700)

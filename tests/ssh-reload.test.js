@@ -158,3 +158,15 @@ test('hot reload preserves private title through claim and orphan pruning withou
  assert.deepEqual(kept.groups[0].metadata,{});
  const invalid=groupedView();invalid.groups[1].metadata={privateTitle:'true'};assert.throws(()=>validateReloadView(invalid));
 });
+
+test('in-memory reload retains remote command kinds without importing a local shell identity',()=>{
+ const snapshot=view();
+ snapshot.tabs[0].remoteKind='docker';
+ snapshot.tabs[2].remoteKind='ssh';
+ assert.deepEqual(validateReloadView(snapshot),snapshot);
+ snapshot.tabs[1].remoteKind='ssh';
+ assert.throws(()=>validateReloadView(snapshot));
+ delete snapshot.tabs[1].remoteKind;
+ snapshot.tabs[0].remoteKind='local';
+ assert.throws(()=>validateReloadView(snapshot));
+});

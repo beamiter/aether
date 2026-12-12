@@ -169,6 +169,12 @@ fn command_batch_payload(
         .collect();
     Ok((choices, commands, text))
 }
+
+fn ambiguous_editor_text(text: &str) -> bool {
+    text.chars()
+        .any(|ch| ch.is_control() || crate::terminal_transport::clipboard::is_spoofing(ch))
+}
+
 impl BlockSelection {
     fn matches(&self, block: &RetainedBlock) -> bool {
         self.sequence == block.sequence && self.revision == block.revision
@@ -693,10 +699,7 @@ impl LiveBridge {
         prompt: Option<Counter>,
         first: &str,
     ) -> Result<Option<String>, String> {
-        if first
-            .chars()
-            .any(|ch| ch.is_control() || crate::terminal_transport::clipboard::is_spoofing(ch))
-        {
+        if ambiguous_editor_text(first) {
             return Ok(Some("The first reviewed command is multiline or contains editor-ambiguous text. Copy the reviewed batch instead.".into()));
         }
         let Some(prompt) = prompt else {
@@ -704,6 +707,14 @@ impl LiveBridge {
                 "Wait for an acknowledged integrated shell prompt, then reopen the review.".into(),
             ));
         };
+        self.editable_prompt_refusal(epoch, prompt)
+    }
+
+    fn editable_prompt_refusal(
+        &mut self,
+        epoch: u32,
+        prompt: Counter,
+    ) -> Result<Option<String>, String> {
         let owner = self.attachment(epoch)?;
         if self.validate_logical_input(&owner).is_err()
             || !self.prompt_accepts_input(epoch, prompt)?
@@ -733,17 +744,67 @@ impl LiveBridge {
         }
         Ok(None)
     }
-    pub fn prepare_command_batch(
-        &mut self,
-        epoch: u32,
-        selected: &[BlockSelection],
-    ) -> Result<CommandBatch, String> {
+
+    fn refresh_prompt_input(&mut self, epoch: u32) -> Result<(), String> {
         self.check(epoch)?;
         if self.flight.is_some() {
             self.pump_attached_io(epoch)?;
         } else {
             self.pump_unpublished()?;
         }
+        Ok(())
+    }
+
+    /// Only the integrated desktop launcher binds this native PTY identity.
+    /// Neither a shell marker nor restored command history can supply it.
+    pub fn agent_prompt(&mut self, owner: &Attachment) -> Result<(Counter, u64), String> {
+        let epoch = self.validate_logical_input(owner)?;
+        if !self.local_desktop || self.journal_session_id.as_deref() != Some(self.id.as_str()) {
+            return Err("Choose a local integrated jsh terminal to insert a proposal.".into());
+        }
+        if !self.has_acknowledged_frame() {
+            return Err("Wait for the local jsh prompt to be displayed.".into());
+        }
+        self.refresh_prompt_input(epoch)?;
+        let prompt = self
+            .command_activity(epoch)?
+            .prompt
+            .ok_or("Wait for an idle jsh prompt.")?;
+        if let Some(reason) = self.editable_prompt_refusal(epoch, prompt)? {
+            return Err(reason);
+        }
+        let revision = self
+            .command_batch_edits
+            .ok_or("The input revision is unavailable.")?;
+        Ok((prompt, revision))
+    }
+
+    /// One reviewed line, delivered as an editable paste. The user submits it.
+    pub fn insert_agent_command(
+        &mut self,
+        owner: &Attachment,
+        prompt: Counter,
+        input_revision: u64,
+        command: &str,
+    ) -> Result<(), String> {
+        if command.len() > shell_markers::MAX_OSC133_COMMAND_BYTES
+            || command.trim().is_empty()
+            || ambiguous_editor_text(command)
+        {
+            return Err("Use a single visible command line of at most 16 KiB.".into());
+        }
+        if self.agent_prompt(owner)? != (prompt, input_revision) {
+            return Err("The original prompt or input changed. Review the proposal again.".into());
+        }
+        self.insert_prompt_workflow(owner.epoch, prompt, command)
+    }
+
+    pub fn prepare_command_batch(
+        &mut self,
+        epoch: u32,
+        selected: &[BlockSelection],
+    ) -> Result<CommandBatch, String> {
+        self.refresh_prompt_input(epoch)?;
         let (records, commands, text) = self.command_batch_records(epoch, selected)?;
         let prompt = self.command_activity(epoch)?.prompt;
         let refusal = self.command_batch_refusal(epoch, prompt, &commands[0])?;
@@ -765,12 +826,7 @@ impl LiveBridge {
         prompt: Counter,
         input_revision: u64,
     ) -> Result<(), String> {
-        self.check(epoch)?;
-        if self.flight.is_some() {
-            self.pump_attached_io(epoch)?;
-        } else {
-            self.pump_unpublished()?;
-        }
+        self.refresh_prompt_input(epoch)?;
         if self.command_batch_edits != Some(input_revision) {
             return Err(
                 "Input changed after this review. Nothing was inserted; reopen the review.".into(),
@@ -822,11 +878,7 @@ impl LiveBridge {
         if !self.input_attached || self.submitted_chat_prompt == Some(prompt) {
             return Ok(false);
         }
-        if self.flight.is_some() {
-            self.pump_attached_io(epoch)?;
-        } else {
-            self.pump_unpublished()?;
-        }
+        self.refresh_prompt_input(epoch)?;
         let session = self.session.as_ref().expect("validated local PTY");
         Ok(!session.is_exited()
             && session.terminal().command_prompt_generation() == Some(prompt.get())
@@ -1111,6 +1163,158 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+
+    #[test]
+    fn agent_insert_requires_the_same_clean_jsh_prompt_and_never_submits() {
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(12, 160, true, None, "test")
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        wait_prompt(&mut bridge, epoch, 0);
+        assert!(bridge.agent_prompt(&owner).is_err(), "unacknowledged view");
+        let frame = bridge.recover_frame(epoch).unwrap();
+        bridge.acknowledge(epoch, frame.revision).unwrap();
+        let ready = |bridge: &mut LiveBridge| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match bridge.agent_prompt(&owner) {
+                    Ok(lease) => return lease,
+                    Err(reason) => assert!(std::time::Instant::now() < until, "{reason}"),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let (prompt, revision) = ready(&mut bridge);
+        let line = "echo AETHER_EDITABLE";
+        let mut stale = owner.clone();
+        stale.generation += 1;
+        assert!(bridge.agent_prompt(&stale).is_err());
+        assert!(bridge
+            .insert_agent_command(&stale, prompt, revision, line)
+            .is_err());
+        assert!(bridge
+            .insert_agent_command(&owner, prompt, revision + 1, line)
+            .is_err());
+        for unsafe_line in [
+            "",
+            "  ",
+            "one\ntwo",
+            "one\rtwo",
+            "one\ttwo",
+            "a\x1b[201~",
+            "a\u{202e}b",
+            "a\u{2028}b",
+            "a\u{200b}b",
+            &"x".repeat(shell_markers::MAX_OSC133_COMMAND_BYTES + 1),
+        ] {
+            assert!(bridge
+                .insert_agent_command(&owner, prompt, revision, unsafe_line)
+                .is_err());
+        }
+        assert_eq!(bridge.agent_prompt(&owner).unwrap(), (prompt, revision));
+        bridge.text(epoch, "partial").unwrap();
+        assert!(bridge.agent_prompt(&owner).is_err());
+        assert!(bridge
+            .insert_agent_command(&owner, prompt, revision, line)
+            .is_err());
+
+        // Cancel the edit without executing it. Even the current edit revision
+        // cannot make the previous prompt a valid insertion target.
+        bridge.key(epoch, "c", false, false, true).unwrap();
+        let (next, revision) = ready(&mut bridge);
+        assert_ne!(prompt, next);
+        assert!(bridge
+            .insert_agent_command(&owner, prompt, revision, line)
+            .is_err());
+        bridge
+            .insert_agent_command(&owner, next, revision, line)
+            .unwrap();
+        assert!(bridge
+            .insert_agent_command(&owner, next, revision, line)
+            .is_err());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            bridge.pump_attached_io(epoch).unwrap();
+            let text = bridge.session.as_ref().unwrap().terminal().visible_text();
+            if text.contains(line) {
+                assert_eq!(text.matches(line).count(), 1);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "jsh did not paint the proposal"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let activity = bridge.command_activity(epoch).unwrap();
+        assert_eq!(activity.prompt, Some(next));
+        assert!(!activity.running && activity.newest_completed.is_none());
+        assert!(bridge.agent_prompt(&owner).is_err());
+        bridge.close_guarded(&owner, true).unwrap();
+    }
+
+    #[test]
+    fn chat_review_accepts_exact_live_success_and_empty_output_without_changing_the_prompt() {
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(12, 72, true, None, "test")
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        // A live record after restore has a projected sequence distinct from
+        // the raw sequence used to generate its execution identity.
+        bridge
+            .restore_completed_pane(
+                epoch,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                Some(CompletedPaneHistory {
+                    next_sequence: 2,
+                    records: vec![checkpoint_record(1)],
+                    visibility_revision: 0,
+                }),
+            )
+            .unwrap();
+        wait_prompt(&mut bridge, epoch, 0);
+        for (index, command) in ["printf chat-review", "/bin/true"].iter().enumerate() {
+            bridge.text(epoch, command).unwrap();
+            bridge.key(epoch, "Enter", false, false, false).unwrap();
+            wait_prompt(&mut bridge, epoch, index as u64 + 1);
+        }
+        let prompt = bridge.command_activity(epoch).unwrap().prompt;
+        let snapshot = bridge.command_blocks(epoch).unwrap();
+        let select = |index: usize| BlockSelection {
+            sequence: snapshot.blocks[index].sequence.clone(),
+            revision: snapshot.blocks[index].revision.clone(),
+        };
+        assert_eq!(snapshot.blocks.len(), 3);
+        for (index, expected) in [(0, ""), (1, "chat-review")] {
+            let choice = select(index);
+            let review = bridge.review_chat_block(&owner, &choice, true).unwrap();
+            assert!(choice.matches(&review));
+            assert_eq!(review.exit, Some(0));
+            assert_eq!(review.captured_output(), Some(expected));
+            assert!(bridge
+                .capture_selected_failed_command(&owner, &choice, true, |_| panic!(
+                    "success must not enter failure review"
+                ))
+                .is_err());
+        }
+        assert!(bridge.review_chat_block(&owner, &select(2), true).is_err());
+        assert!(bridge.review_chat_block(&owner, &select(0), false).is_err());
+        let mut stale = owner.clone();
+        stale.generation += 1;
+        assert!(bridge.review_chat_block(&stale, &select(0), true).is_err());
+        let mut changed = select(1);
+        changed.revision = select(0).revision;
+        assert!(bridge.review_chat_block(&owner, &changed, true).is_err());
+        assert_eq!(bridge.command_activity(epoch).unwrap().prompt, prompt);
+        bridge
+            .edit_completed_history(&owner, false, |_| Ok(()))
+            .unwrap();
+        assert!(bridge.review_chat_block(&owner, &select(0), true).is_err());
+        bridge.close_guarded(&owner, true).unwrap();
+    }
+
     #[test]
     fn completed_clear_undo_preserves_live_pty_cursor_and_metadata_and_commits_visibility() {
         if !std::env::var_os("PATH")

@@ -15,6 +15,34 @@ config changes, proxies, elevated browser privileges, or sandbox overrides.
 Authenticated Xvfb and a private D-Bus session isolate the test, and the app
 has an empty HOME, XDG directories and fixed shell fixture paths.
 
+The [default workbench smoke](../scripts/test-workbench-webkit.py) starts
+from the Cargo build directory with a real jsh on PATH. It isolates the
+system data search path so an installed workflow cannot hide a missing
+example in the source checkout. It checks the grid reported by `stty`
+across display modes, workflow preview, foreground interrupt and return
+to the original shell. It also checks the sidebar, dock resizing, focus
+after switching tools, local draft recovery and an explicit reconnect
+after reload. A loopback provider holds a partial reply until the test
+cancels it. The sidebar must leave the running state without a manual
+refresh. When xclip is available, both message and code copies are checked
+against the exact UTF-8 bytes in the isolated X11 clipboard. Private SSH
+and Docker stand-ins record the exact argv of a remote shell tab. The smoke
+also verifies indexed shortcuts, review cancellation, invalidation of a
+changed host, and returning to the same local PID. With no local tab, it
+opens and closes the same profile twice in one window and checks that
+each launch has a distinct process that exits on close. See the
+[workbench test commands](WORKSPACE-PARITY.md#验证).
+
+The custom shell check uses the real Ctrl+Shift+T chord to open one
+jsh tab in Chat mode. It checks that Close is available after the last
+keyboard receipt and that the original custom shell PID resumes.
+
+The same private provider holds each Shell Agent reply until the test
+releases it. The test rejects a proposal with feedback, edits a replacement,
+checks that the command stays idle until Enter in jsh, then verifies the
+original shell PID. A follow-up checks that local edits stay private. It
+also checks cancellation, explicit retry, reset and closing a pending task.
+
 The smoke clicks the actual local shell controls, then types fixed commands
 through WebDriver. Each owned local shell must show its own structured marker
 and a distinct color in the actual WebKit canvas backing store after receiving
@@ -83,7 +111,8 @@ shell and scrollback are applied to new local PTYs. Pass `--binary`,
 `--sha256`, and a fresh `--output` directory. Both fixtures support
 `--backend wayland` in a private D-Bus session. On X11,
 `scripts/test-safe-mode-webkit.py` checks a clean WebKit profile and fresh
-plain shell while keeping an existing profile intact. Pass the desktop
+plain shell while keeping an existing profile intact. It verifies that the
+saved-host controls and native library access are disabled. Pass the desktop
 executable and run it under authenticated Xvfb.
 
 `scripts/test-close-marked-tabs-webkit.py` checks grouped running-work review,
@@ -432,9 +461,18 @@ stale-entry refusal, and staged-data cleanup and process reaping after a dropped
 connection.
 
 `scripts/test-docker-files-webkit.py` runs the Docker file panel against a
-disposable non-root container. Use a static helper built by
+disposable non-root container. It chooses the saved Docker profile in Files,
+checks the transferred bytes, then opens the same container in an interactive
+shell. A separate exec checks the marker and UID before the shell exits.
+Use a static helper built by
 `scripts/build-release.sh` and an Xvfb display. See the script's `--help`
 for executable hashes and the output directory.
+
+Use `--interactive-terminal` with the X11 remote project driver to create,
+edit, filter and connect a helper profile using the loopback SSH port. Files
+must stage the same address without initiating a connection. Deleting the
+profile must leave the saved shell and its read-only restart path intact.
+
 The Workspace journey checks the expected host ID, both
 kinds of pagination, stale search selections, and the document's exact revision.
 Successful output includes the case ID, display backend and both binary hashes.

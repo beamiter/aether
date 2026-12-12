@@ -1,3 +1,5 @@
+import {notifyWorkspaceChange,registerWorkspaceView} from './workspace-views.js';
+import {viewportDimensions} from './viewport.js';
 import {acceptFull,acceptUpdate,clearPaint,paint} from './frames.js';
 import {installIme} from './ime.js';
 import {installPasteReview} from './paste.js';
@@ -91,6 +93,7 @@ export function installWorkspace(document,invoke){
   const selected=()=>page()?.receipt.rows.find(row=>row.id===select.value);
   function controls(){
     const changing=loading||opening||detaching||removing;
+    selection.hidden=opening||!!active;
     refresh.disabled=changing||!!active;
     previous.disabled=changing||!!active||pageIndex<1;
     more.disabled=changing||!!active||!(pageIndex+1<pages.length||page()?.receipt.next_before);
@@ -215,7 +218,7 @@ export function installWorkspace(document,invoke){
       clearCatalog();
       status.textContent=`${String(error?.message??error)} Refresh the catalog to confirm its state.`;
       return;
-    }finally{removing=false;controls();}
+    }finally{removing=false;controls();notifyWorkspaceChange(document);}
     clearCatalog();
     await load();
     if(page())status.textContent='Conversation removed from Workspace.';
@@ -230,7 +233,7 @@ export function installWorkspace(document,invoke){
   function start(){
     const row=selected();
     if(attach.disabled||!row)return;
-    const launch=attempt??{id:row.id,generation:page().receipt.generation,request:++request};
+    const launch=attempt&&!attempt.sidebar?attempt:{id:row.id,generation:page().receipt.generation,request:++request};
     attempt=launch;
     return startView(launch.id,attach,()=>call('workspace_attach',{
       conversation:launch.id,catalogGeneration:launch.generation,
@@ -248,7 +251,7 @@ export function installWorkspace(document,invoke){
     return startView(selection.conversation,button,()=>call('workspace_project_attach',{selection}),project);
   }
 
-  async function startView(conversation,button,connect,project=null){
+  async function startView(conversation,button,connect,project=null,context=''){
     // Async attach may complete after the user has started working elsewhere.
     const attachFocus=element=>element===button||element===document.body;
     const pageWindow=document.defaultView;
@@ -277,14 +280,15 @@ export function installWorkspace(document,invoke){
       view.frame=acceptFull(null,receipt.frame,identity.owner);
       paint(canvas,view.frame);
       active=view;panel.hidden=false;
-      projectContext.textContent=project?.label??'';
-      projectContext.hidden=!project;
+      projectContext.textContent=project?.label??context;
+      projectContext.hidden=!project&&!context;
       output.value='';output.hidden=true;
       await acknowledge(view,view.frame.revision);
       if(active!==view||detaching||project?.cancelled)return;
       attempt=null;
       view.timer=setInterval(()=>void poll(view),50);
       await poll(view);
+      if(active===view)notifyWorkspaceChange(document);
     }catch(error){
       if(view){
         if(active===view){active=null;clearView();}
@@ -299,7 +303,7 @@ export function installWorkspace(document,invoke){
       document.removeEventListener('focusin',observeFocus,true);
       document.removeEventListener('visibilitychange',observeVisibility);
       pageWindow?.removeEventListener('blur',retireFocus);
-      openingProject=null;opening=false;controls();
+      openingProject=null;opening=false;controls();fitView();
       if(!project?.cancelled&&!input.disabled&&focusRequested&&root.open&&document.hasFocus()&&!document.hidden&&
           attachFocus(document.activeElement))input.focus();
     }
@@ -382,17 +386,58 @@ export function installWorkspace(document,invoke){
       if(response?.kind!=='receipt')throw new Error('Invalid Workspace detach receipt.');
       active=null;clearView();
       status.textContent='Terminal detached. The Workspace host retains the provider session.';
+      notifyWorkspaceChange(document);
     }catch(error){
       view.writable=false;view.locked=true;
       status.textContent=`Detach unconfirmed. ${String(error?.message??error)}`;
     }finally{detaching=false;controls();}
   }
 
+  const viewport=canvas.parentElement;
+  function fitView(){
+    const view=active;
+    if(!view||input.disabled||view.project||!viewport||!root.open||!viewport.clientWidth||!viewport.clientHeight)return;
+    const size=viewportDimensions(viewport,document.defaultView.getComputedStyle(viewport));
+    if(!size||size.rows===view.size?.rows&&size.cols===view.size?.cols)return;
+    view.size=size;
+    enqueue(view,{operation:'resize',...size});
+  }
+  if(viewport&&typeof ResizeObserver==='function'){
+    new ResizeObserver(fitView).observe(viewport);
+    document.addEventListener('aether-terminal-font',fitView);
+  }
+  registerWorkspaceView(document,'Cli',{
+    current:()=>active?.identity.conversation,
+    updateContext(id,context){
+      if(active?.identity.conversation===id&&!active.project&&!projectContext.hidden)projectContext.textContent=context;
+    },
+    open(id,generation,origin,context){
+      if(active?.identity.conversation===id)return;
+      if(active||opening||detaching||loading||removing||removal){
+        status.textContent='Detach the current Workspace terminal or finish reviewing it first.';
+        return;
+      }
+      if(!conversationId(id)||!uint(generation))return;
+      if(attempt?.id!==id||attempt.generation!==generation||!attempt.sidebar){
+        attempt={id,generation,request:++request,sidebar:true};
+      }
+      const launch=attempt;
+      return startView(id,origin,()=>call('workspace_attach',{
+        conversation:id,catalogGeneration:generation,fromNavigation:true,
+      },launch.request),null,context);
+    },
+  });
   root.hidden=false;
+  function ensureCatalog(){
+    const center=byId('terminal-tools')?.dataset?.center;
+    if(center&&center!=='all'&&center!=='agent-workspace')return;
+    if(!page()&&!loading&&!opening&&!active)void load();
+  }
   root.addEventListener('toggle',()=>{
     if(!root.open){paste.reset();dismissRemoval();controls();}
-    else if(!page()&&!loading)void load();
+    else ensureCatalog();
   });
+  root.addEventListener('aether-cli-visible',()=>queueMicrotask(ensureCatalog));
   refresh.addEventListener('click',()=>void load());
   previous.addEventListener('click',()=>turnPage(-1));
   more.addEventListener('click',()=>turnPage(1));
@@ -414,6 +459,11 @@ export function installWorkspace(document,invoke){
     const desktopPaste=event.shiftKey&&!event.altKey&&(
       (event.ctrlKey&&event.key.toLowerCase()==='v')||(!event.ctrlKey&&event.key==='Insert'));
     if(desktopPaste)return;
+    if(event.ctrlKey&&!event.altKey&&!event.shiftKey&&event.key===']'){
+      event.preventDefault();
+      if(!event.repeat&&!detach.disabled)void release(active);
+      return;
+    }
     const name=terminalKeyName(event);
     if(!keys.test(name)&&(!(event.ctrlKey||event.altKey)||[...name].length!==1))return;
     event.preventDefault();

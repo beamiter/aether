@@ -105,3 +105,13 @@ test('window pixel updates coalesce per owner and a retired request cannot block
   await first;
   assert.equal(requests.length,3);
 });
+
+test('a docked prompt and a running program see the same effective grid', () => {
+  const viewport=(width,height,border)=>({offsetWidth:width,clientWidth:width-border,getBoundingClientRect:()=>({width,height})});
+  const running=viewportDimensions(viewport(780,536,0),{paddingLeft:14,paddingRight:14,paddingTop:10,paddingBottom:10});
+  const prompt=viewportDimensions(viewport(762,68,2),{
+    borderLeftWidth:1,borderRightWidth:1,borderTopWidth:10,borderBottomWidth:10,paddingLeft:4,paddingRight:4,
+  },undefined,468);
+  assert.deepEqual(prompt,{rows:21,cols:62});
+  assert.deepEqual(prompt,running);
+});

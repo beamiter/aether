@@ -67,7 +67,7 @@ def run(args):
             GDK_BACKEND=args.backend,
             LC_ALL="C.UTF-8",
             LIBGL_ALWAYS_SOFTWARE="1",
-            TAURI_WEBVIEW_AUTOMATION="true",
+            AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true",
         )
         for key in [
             "HOME",
@@ -107,6 +107,10 @@ def run(args):
             f'XDG_DOWNLOAD_DIR="{downloads}"\n'
         )
         name = "aether-files-ui-" + uuid.uuid4().hex[:16]
+        library = Path(env["XDG_CONFIG_HOME"]) / "aether/remote-hosts.toml"
+        library.parent.mkdir(mode=0o700, exist_ok=True)
+        library.write_text(f'[[remote_hosts]]\nname = "QA container"\nhost = "{name}"\ndocker = true\nremote_shell = "/bin/sh"\n')
+        library.chmod(0o600)
         created = subprocess.run(
             [
                 "docker",
@@ -305,7 +309,17 @@ def run(args):
                 lambda: "Docker" in text("#files-host-label"),
                 "Docker location label missing",
             )
-            driver.type("#files-host", name)
+            driver.click("#files-hosts-open")
+            saved = '#remote-host-list li[data-index="0"] [data-action="files"]'
+            wait(lambda: driver.execute("return document.querySelector(arguments[0])?.disabled === false", [saved]),
+                 "Docker host unavailable in Files")
+            driver.click(saved)
+            wait(lambda: driver.execute("""
+                return document.activeElement.id === 'files-root' && !document.activeElement.value &&
+                    document.querySelector('#files-location').value === 'docker' &&
+                    document.querySelector('#files-host').value === arguments[0] &&
+                    document.querySelector('#files-browser').hidden
+            """, [name]), "Files did not stage the exact saved Docker host")
             driver.type("#files-root", "/tmp/project")
             driver.click("#files-open")
             choose("same.md")
@@ -426,6 +440,31 @@ def run(args):
             docker(
                 'for path in /tmp/aether-files.*; do [ ! -e "$path" ] || exit 4; done'
             )
+            # Reuse the same reviewed target in a regular interactive
+            # Docker tab. A separate exec verifies where the keystrokes land.
+            driver.click("#settings-open")
+            driver.click("#settings-hosts")
+            connect = '#remote-host-list li[data-index="0"] [data-action="connect"]'
+            wait(lambda: driver.execute("return document.querySelector(arguments[0])?.disabled === false", [connect]),
+                 "missing Docker connection")
+            driver.click(connect)
+            wait(lambda: driver.execute("return document.activeElement.id === 'remote-host-back'"),
+                 "connection did not default to Cancel")
+            require(name in text("#remote-host-details"), "Docker review changed the container")
+            driver.click("#remote-host-launch-confirm")
+            wait(lambda: driver.execute("""
+                return document.activeElement.id === 'ime-input' &&
+                    document.querySelector('#session-state').textContent === 'Docker · Live'
+            """), "Docker terminal was not ready")
+            marker = uuid.uuid4().hex
+            proof = "/tmp/project/" + marker
+            driver.type("#ime-input", f"echo {marker} > {proof}" + "\ue007")
+            wait(lambda: docker(f"if test -f {proof}; then cat {proof}; fi").strip() == marker.encode(),
+                 "input did not reach the selected Docker shell")
+            require(docker(f"stat -c %u {proof}").strip() == b"1000", "shell did not use configured user")
+            driver.type("#ime-input", "exit" + "\ue007")
+            wait(lambda: text("#session-state") == "Docker · Exited", "container shell did not exit")
+            driver.close_terminal()
             result = {
                 "case_id": "PRODUCT.DOCKER_FILES.NATIVE.001",
                 "result": "passed",
@@ -434,6 +473,8 @@ def run(args):
                 "helper_sha256": args.helper_sha256,
                 "container_id": container,
                 "configured_uid": 1000,
+                "saved_docker_host_selected": True,
+                "docker_shell_input_and_exit": True,
                 "preinstalled_helper_required": False,
                 "browse_preview_rename": True,
                 "v4_directory_download_exact_bytes": True,

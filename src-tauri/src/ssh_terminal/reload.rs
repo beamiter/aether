@@ -79,6 +79,8 @@ impl PaneTree {
 struct Tab {
     owner: Attachment,
     shell: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_kind: Option<String>,
     pane_id: Option<String>,
     geometry: Option<Geometry>,
     draft: String,
@@ -118,11 +120,16 @@ impl View {
                     && tab
                         .presentation
                         .as_deref()
-                        .is_none_or(|mode| matches!(mode, "terminal" | "chat"))
+                        .is_none_or(|mode| matches!(mode, "terminal" | "block" | "chat"))
                     && valid_owner(&tab.owner)
                     && epochs.insert(tab.owner.epoch)
                     && sessions.insert(tab.owner.session.as_str())
                     && matches!(tab.shell.as_str(), "plain" | "jsh")
+                    && tab.remote_kind.as_deref().is_none_or(|kind| {
+                        matches!(kind, "ssh" | "docker" | "remote")
+                            && tab.shell == "plain"
+                            && tab.cwd.is_none()
+                    })
                     && draft(&tab.draft)
                     && tab.title.as_ref().is_none_or(|title| {
                         title.chars().count() <= 80 && !title.chars().any(char::is_control)
@@ -532,6 +539,19 @@ mod tests {
         let view: View = serde_json::from_value(value.clone()).unwrap();
         assert!(view.validate().is_ok());
         assert_eq!(serde_json::to_value(view).unwrap(), value);
+        value["tabs"][0]["remoteKind"] = serde_json::json!("docker");
+        let remote: View = serde_json::from_value(value.clone()).unwrap();
+        assert!(remote.validate().is_ok());
+        assert_eq!(serde_json::to_value(remote).unwrap(), value);
+        value["tabs"][0]["remoteKind"] = serde_json::json!("local");
+        assert!(serde_json::from_value::<View>(value.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        value["tabs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("remoteKind");
         value["tabs"][0]["title"] = serde_json::json!("x".repeat(81));
         assert!(serde_json::from_value::<View>(value)
             .unwrap()

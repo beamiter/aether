@@ -6,8 +6,8 @@ use tauri::{ipc::Channel, webview::PageLoadEvent, Manager};
 use tauri_terminal_frame_bridge::{
     history_search::{HistorySearchRequest, HistorySearchResponse},
     live::{LiveBridge, ViewportPixels},
-    semantic::{Attachment, Resume, SessionSelector, Update},
-    DemoBridge, LiveFrameFormat, LocalSnapshot, SnapshotFormat, SnapshotRevision, WireFrame,
+    semantic::{Attachment, SessionSelector, Update},
+    DemoBridge, LiveFrameFormat, SnapshotFormat, SnapshotRevision, WireFrame,
 };
 
 use jterm_remote_client as jwm_remote_session;
@@ -32,6 +32,8 @@ mod notebook_panel;
 mod output_review;
 mod pane_git;
 mod remote_desktop;
+mod remote_hosts;
+mod shell_agent;
 mod shortcut_settings;
 mod ssh_files;
 mod ssh_terminal;
@@ -181,6 +183,7 @@ async fn activate_local_tab<R: tauri::Runtime>(
     preserve_input: bool,
     fresh_local: Option<bool>,
     integrated: Option<bool>,
+    remote_host: Option<crate::remote_hosts::Selection>,
     working_directory: Option<String>,
     folder_launch_token: Option<String>,
     pane_history_id: Option<String>,
@@ -201,6 +204,15 @@ async fn activate_local_tab<R: tauri::Runtime>(
     }
     let format = LiveFrameFormat::negotiate(frame_version)?;
     let integrated = integrated.unwrap_or(false);
+    if remote_host.is_some()
+        && (target_epoch.is_some()
+            || integrated
+            || working_directory.is_some()
+            || folder_launch_token.is_some()
+            || pane_history_id.is_some())
+    {
+        return Ok(Err("Choose a remote host only for a new tab without local shell integration, a directory, a Files token, or restored history.".into()));
+    }
     if folder_launch_token.is_some() && (working_directory.is_some() || target_epoch.is_some()) {
         return Ok(Err(
             "Choose a Files folder token only for a new shell without another directory.".into(),
@@ -210,6 +222,11 @@ async fn activate_local_tab<R: tauri::Runtime>(
         Ok(directory) => directory,
         Err(error) => return Ok(Err(error)),
     };
+    let shared = window
+        .try_state::<Arc<Mutex<LocalSessions>>>()
+        .ok_or_else(|| "local shell state is unavailable".to_owned())?
+        .inner()
+        .clone();
     let folder_grant = if let Some(token) = folder_launch_token {
         let token = match uuid::Uuid::parse_str(&token) {
             Ok(token) => token,
@@ -221,8 +238,14 @@ async fn activate_local_tab<R: tauri::Runtime>(
             .inner()
             .clone();
         let source = owner.clone();
+        let sessions = shared.clone();
         match run_bridge(files, move |files| {
-            files.bind_terminal_directory(token, source.as_ref())
+            files.bind_terminal_directory(token, source.as_ref(), || {
+                sessions
+                    .lock()
+                    .map_err(|_| "Local terminals unavailable.")?
+                    .check_folder_source(source.as_ref())
+            })
         })
         .await
         {
@@ -245,11 +268,6 @@ async fn activate_local_tab<R: tauri::Runtime>(
         pane_history_id,
         window.path().app_data_dir().ok(),
     )?;
-    let shared = window
-        .try_state::<Arc<Mutex<LocalSessions>>>()
-        .ok_or_else(|| "local shell state is unavailable".to_owned())?
-        .inner()
-        .clone();
     let weak = Arc::downgrade(&shared);
     run_bridge(shared, move |bridge| {
         let _directory_lease = folder_grant;
@@ -258,6 +276,7 @@ async fn activate_local_tab<R: tauri::Runtime>(
             initial_directory_grant,
             preserve_input,
             integrated,
+            remote_host,
             format,
             history,
             window_pixels,
@@ -277,7 +296,7 @@ async fn attach_selected_local_shell<R: tauri::Runtime>(
     epoch: u32,
     frame_version: Option<u8>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
-) -> Result<Option<Resume<LocalSnapshot>>, String> {
+) -> Result<Option<local_sessions::AttachedView>, String> {
     require_terminal_window(&window)?;
     let format = LiveFrameFormat::negotiate(frame_version)?;
     run_bridge(bridge.inner().clone(), move |bridge| {
@@ -292,7 +311,7 @@ async fn attach_shell<R: tauri::Runtime>(
     target: Option<SessionSelector>,
     frame_version: Option<u8>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
-) -> Result<Option<Resume<LocalSnapshot>>, String> {
+) -> Result<Option<local_sessions::AttachedView>, String> {
     require_terminal_window(&window)?;
     let format = LiveFrameFormat::negotiate(frame_version)?;
     run_bridge(bridge.inner().clone(), move |bridge| {
@@ -832,6 +851,19 @@ async fn submit_local_chat<R: tauri::Runtime>(
     .await
 }
 #[tauri::command]
+async fn interrupt_local_chat<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    token: String,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<bool, String> {
+    require_terminal_window(&window)?;
+    run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
+        bridge.interrupt_running(epoch, &token)
+    })
+    .await
+}
+#[tauri::command]
 async fn paste_shell(
     owner: Attachment,
     text: String,
@@ -1043,6 +1075,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
     let builder = builder.manage(window_close::Guard::default());
     builder
         .manage(agent_workspace::Workspace::default())
+        .manage(Arc::new(Mutex::new(shell_agent::ShellAgent::default())))
         .manage(Arc::new(Mutex::new(
             command_correction::Corrections::default(),
         )))
@@ -1074,6 +1107,15 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         .on_page_load(|webview, payload| {
             if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
                 return;
+            }
+            webview
+                .state::<agent_workspace::Workspace>()
+                .retire_chat_renderer();
+            if let Ok(mut agent) = webview
+                .state::<Arc<Mutex<shell_agent::ShellAgent>>>()
+                .lock()
+            {
+                agent.retire();
             }
             #[cfg(target_os = "linux")]
             companion::reset_work_card_subscriber();
@@ -1178,9 +1220,12 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             focus_shell,
             native_ime::refresh_terminal_ime_geometry,
             submit_local_chat,
+            interrupt_local_chat,
             local_workflows::local_workflow_library,
             local_workflows::insert_local_workflow,
             shortcut_settings::read_shortcut_settings,
+            remote_hosts::remote_hosts,
+            shell_agent::shell_agent,
             appearance::read_appearance,
             appearance::set_appearance,
             appearance::set_window_opacity,
@@ -1202,6 +1247,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             commit_workspace_group_close,
             cancel_workspace_group_close,
             agent_workspace::workspace_catalog,
+            agent_workspace::workspace_navigation,
             agent_workspace::workspace_remove_cli,
             agent_workspace::workspace_attach,
             agent_workspace::workspace_terminal,

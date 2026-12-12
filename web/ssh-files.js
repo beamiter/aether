@@ -35,14 +35,14 @@ export function matchesFile(reference, project, path) {
     typeof reference.version.sha256 === 'string' && /^[0-9a-f]{64}$/.test(reference.version.sha256);
 }
 
-export function installSshFiles(document, invoke, {getTerminal = () => null} = {}) {
+export function installSshFiles(document, invoke, {getTerminal = () => null, canLaunchFolder = () => true} = {}) {
   const el = name => document.getElementById('files-' + name);
   const entries = el('entries'), picker = el('local'), status = el('status');
   const panel = document.getElementById('ssh-files'), tools = document.getElementById('terminal-tools');
   const followControl = el('follow-terminal');
   let folder = null, snapshot = null, intent = 0, busy = false, closing = false;
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
-  let followTimer = null, lastOwner = null, syncingDirectory = null;
+  let followTimer = null, lastOwner = null, syncingDirectory = null, folderAllowed = true;
   const navigationByView = new Map();
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
@@ -91,7 +91,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     el('upload').disabled = locked || picker.files?.length !== 1;
     el('close').disabled = !folder || closing || !!transfer || !!syncingDirectory;
     el('terminal-here').hidden = folder?.location !== 'local';
-    el('terminal-here').disabled = locked || !folder?.directory.folder_stamp;
+    el('terminal-here').disabled = locked || !folder?.directory.folder_stamp || !canLaunchFolder();
     const size = names().length;
     const managed = !!folder?.directory.folder_stamp;
     el('copy-path').disabled = locked || size === 0 || size > MAX_SELECTION;
@@ -202,10 +202,15 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     }
   }
 
+  function visible() {
+    const center = tools.dataset?.center;
+    return panel.open && tools.open && !tools.hidden && !document.hidden &&
+      (!center || center === 'all' || center === 'ssh-files');
+  }
   function scheduleFollow(delay = FOLLOW_INTERVAL) {
     if (followTimer !== null) clearTimeout(followTimer);
     followTimer = null;
-    if (!followControl.checked || !getTerminal() || !panel.open || !tools.open || tools.hidden || document.hidden) return;
+    if (!followControl.checked || !getTerminal() || !visible()) return;
     followTimer = setTimeout(async () => {
       followTimer = null;
       await syncTerminalDirectory(false);
@@ -249,13 +254,15 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
   }
   function updateOwner() {
     const owner = getTerminal()?.owner ?? null;
-    if (owner !== lastOwner) {
+    if (owner !== lastOwner || folderAllowed !== canLaunchFolder()) {
+      folderAllowed = canLaunchFolder();
       lastOwner = owner;
       controls();
       scheduleFollow(0);
     }
   }
   for (const section of [panel, tools]) section.addEventListener('toggle', () => scheduleFollow(0));
+  tools.addEventListener('aether-center-change', () => scheduleFollow(0));
   document.addEventListener('visibilitychange', () => scheduleFollow(0));
   el('terminal-directory').addEventListener('click', () => syncTerminalDirectory(true));
   followControl.addEventListener('change', () => scheduleFollow(0));
@@ -379,6 +386,18 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
   el('filter').addEventListener('input', filterEntries);
   el('hidden').addEventListener('change', filterEntries);
   entries.addEventListener('change', () => { clearSnapshot(); status.textContent = ''; controls(); });
+  function activateEntry(event) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
+    const entry = selected();
+    if (!entry || busy || adding || edit) return;
+    const button = el(entry.kind === 'directory' ? 'enter' : 'preview');
+    if (button.disabled) return;
+    event.preventDefault();
+    button.click();
+  }
+  entries.addEventListener('dblclick', activateEntry);
+  entries.addEventListener('keydown', event => { if (event.key === 'Enter') activateEntry(event); });
 
   async function read(current, preview) {
     const {project, directory} = folder;
@@ -625,5 +644,32 @@ export function installSshFiles(document, invoke, {getTerminal = () => null} = {
     const reply = await call({operation: 'inspect'});
     if (current()) display(reply.kind === 'folder' ? reply.folder : null);
   });
-  return {updateOwner};
+  function canFilter() {
+    return !!folder && !busy && !adding && !edit;
+  }
+  function filter(term) {
+    if (!canFilter() || !visible()) return;
+    el('filter').value = term;
+    filterEntries();
+    el('filter').focus();
+  }
+  // Opening the Files rail explicitly requests the local terminal's folder.
+  // Never connect a remote host, discard an edit or replace a chosen project.
+  function openLocalDirectory() {
+    if (visible() && !folder && !busy && !adding && !edit && !el('host').value && !el('root').value &&
+        getTerminal()?.location === 'local') return syncTerminalDirectory(true);
+  }
+  // The host picker only stages the address. The user chooses the project
+  // directory before Open can start a connection or change the current view.
+  function prepareHost(location, host) {
+    if (busy || edit || closing || !host || !['ssh', 'docker'].includes(location)) return false;
+    pauseFollow();
+    adding = !!folder;
+    el('location').value = location;
+    el('host').value = host;
+    el('root').value = '';
+    el('location').dispatchEvent(new Event('change'));
+    return true;
+  }
+  return {updateOwner,canFilter,filter,openLocalDirectory,prepareHost};
 }

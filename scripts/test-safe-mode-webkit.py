@@ -62,7 +62,8 @@ def run(binary, output=None):
     with tempfile.TemporaryDirectory(prefix='aether-safe-mode-native-') as temporary,contextlib.ExitStack() as cleanup,retain_failure(output, state):
         root=Path(temporary)
         state['driver_log'] = root / 'webdriver.log'
-        env=os.environ|{'TAURI_WEBVIEW_AUTOMATION':'true','GDK_BACKEND':'x11','LIBGL_ALWAYS_SOFTWARE':'1'}
+        env=os.environ|{'TAURI_WEBVIEW_AUTOMATION':'true','GDK_BACKEND':'x11','LIBGL_ALWAYS_SOFTWARE':'1',
+                        'AETHER_STARTUP':'welcome','AETHER_AGENT_WORKSPACE':'0'}
         for name,leaf in [('HOME','home'),('XDG_CONFIG_HOME','config'),('XDG_CACHE_HOME','cache'),('XDG_DATA_HOME','data'),('XDG_STATE_HOME','state'),('XDG_RUNTIME_DIR','runtime')]:
             path=root/leaf
             path.mkdir(mode=0o700)
@@ -70,6 +71,9 @@ def run(binary, output=None):
         config=root/'config/aether/keybindings.toml'
         config.parent.mkdir(mode=0o700)
         config.write_text('broken = [')
+        hosts = config.parent / 'remote-hosts.toml'
+        hosts.write_text('[[remote_hosts]]\nhost = "safe-mode.invalid"\n')
+        original_hosts = hosts.read_bytes()
         appearance=config.parent/'appearance.json'
         appearance.write_text(json.dumps({'theme':'aether-default','preferences':{'font_family':'serif','font_size':30,'local_shell':'/bin/false','scrollback_rows':0}}))
         appearance.chmod(0o600)
@@ -105,6 +109,21 @@ def run(binary, output=None):
         launch(['--safe-mode','-d',str(project)])
         cleanup.callback(driver.close)
         wait(lambda:driver.execute("return !document.querySelector('#input').disabled"),'safe-mode plain shell')
+        assert driver.execute("return document.querySelector('#agent-enabled').disabled && document.querySelector('#workspace-library').hidden")
+        assert driver.execute("""
+            return ['settings-hosts','ssh-hosts-open','files-hosts-open','shell-agent-open']
+                .every(id=>document.getElementById(id).disabled)
+        """)
+        assert driver.execute("""
+            return __TAURI__.core.invoke('remote_hosts', {action:{operation:'list'}})
+                .then(()=>false, error=>String(error).includes('disabled in safe mode'))
+        """)
+        assert driver.execute("""
+            return __TAURI__.core.invoke('shell_agent', {
+                owner:{session:'a'.repeat(32),epoch:1,generation:1},action:{kind:'open'}
+            }).then(()=>false, error=>String(error).includes('disabled in safe mode'))
+        """)
+        assert hosts.read_bytes() == original_hosts
         assert driver.execute("return localStorage.getItem('safe-original-sentinel')") is None
         assert driver.execute("return document.querySelector('#restore-local-layout').hidden")
         settings=driver.execute("return __TAURI__.core.invoke('read_shortcut_settings')")
@@ -171,7 +190,7 @@ def run(binary, output=None):
         launch([])
         assert driver.execute("return localStorage.getItem('safe-original-sentinel')")=='original'
         assert config.read_text()=='broken = [' and not forbidden.exists()
-        print(json.dumps({'case':'PRODUCT.CLI.SAFE.MODE.NATIVE.001','result':'passed','checks':['fresh plain PTY','original cwd retained','native config defaults','WebKit localStorage isolated','user startup env scrubbed','real config unchanged','private state removed on exit','normal storage preserved']}),flush=True)
+        print(json.dumps({'case':'PRODUCT.CLI.SAFE.MODE.NATIVE.001','result':'passed','checks':['fresh plain PTY','original cwd retained','native config defaults','saved hosts disabled','Shell Agent disabled','WebKit localStorage isolated','user startup env scrubbed','real config unchanged','private state removed on exit','normal storage preserved']}),flush=True)
 
 
 if __name__=='__main__':

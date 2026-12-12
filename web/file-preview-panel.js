@@ -636,7 +636,10 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
    const reference={source:'local_snapshot',directory:source.directory,path:source.path,version:{bytes:source.bytes.byteLength,sha256}};
    const opened=await openInVim(reference,position?.line??null,position?.column??null);
-   if(valid())notice.textContent=opened?'Opened the verified local file in Vim9.':'File selection cancelled.';
+   if(valid()){
+    if(opened)preview.dismiss();
+    notice.textContent=opened?'Opened the verified local file in Vim9.':'File selection cancelled.';
+   }
   }catch(error){if(valid())notice.textContent=String(error?.message??error);}
   finally{opening=false;editControl();}
  });

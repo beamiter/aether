@@ -465,7 +465,7 @@ def run(args):
         GTK_IM_MODULE="wayland",
         LC_ALL="C.UTF-8",
         LIBGL_ALWAYS_SOFTWARE="1",
-        TAURI_WEBVIEW_AUTOMATION="true",
+        AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true",
     )
     for name in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "HOME"):
         directory = root / name

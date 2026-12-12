@@ -1,8 +1,27 @@
-//! Read-only evidence from exact retained failed local commands, never permission
+//! Read-only evidence from exact retained local commands, never permission
 //! to execute it or to read another pane's journal.
 use super::*;
 
 pub const MAX_FAILED_COMMAND_REVIEW_BYTES: usize = 8192;
+
+#[derive(Clone, Copy)]
+enum Review {
+    Failure,
+    Chat,
+}
+
+impl Review {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Failure => "The failed command",
+            Self::Chat => "The selected command",
+        }
+    }
+
+    fn missing_stream(self) -> String {
+        format!("{} has no local capture identity.", self.command())
+    }
+}
 
 #[derive(Clone, serde::Serialize)]
 pub struct FailedCommandCapture {
@@ -25,6 +44,22 @@ pub struct FailedCommandCapture {
 }
 
 impl LiveBridge {
+    /// Resolve an exact live command for a local chat review. The returned
+    /// record is untrusted and unredacted. The caller must bound and sanitize
+    /// the preview and recheck this same selection before sharing it.
+    pub fn review_chat_block(
+        &self,
+        owner: &Attachment,
+        selection: &BlockSelection,
+        capture_enabled: bool,
+    ) -> Result<RetainedBlock, String> {
+        let snapshot = self.review_snapshot(owner, capture_enabled, Review::Chat)?;
+        let (sequence, record, stream) =
+            self.selected_live_record(selection, snapshot, Review::Chat)?;
+        verified_source(&record, stream, sequence, Review::Chat)?;
+        Ok(record)
+    }
+
     pub fn capture_failed_command(
         &self,
         owner: &Attachment,
@@ -43,7 +78,7 @@ impl LiveBridge {
             .command_source_stream
             .as_deref()
             .filter(|_| self.local_desktop)
-            .ok_or("The failed command has no local capture identity.")?;
+            .ok_or_else(|| Review::Failure.missing_stream())?;
         let projected = self
             .restored_commands
             .offset
@@ -70,7 +105,7 @@ impl LiveBridge {
         capture_enabled: bool,
         redact: impl FnOnce(&str) -> String,
     ) -> Result<FailedCommandCapture, String> {
-        let snapshot = self.selected_failure_snapshot(owner, capture_enabled)?;
+        let snapshot = self.review_snapshot(owner, capture_enabled, Review::Failure)?;
         self.capture_selected_failure_snapshot(owner, selection, snapshot, redact)
     }
 
@@ -89,7 +124,7 @@ impl LiveBridge {
         {
             return Err("The selected execution identity is invalid.".into());
         }
-        let snapshot = self.selected_failure_snapshot(owner, capture_enabled)?;
+        let snapshot = self.review_snapshot(owner, capture_enabled, Review::Failure)?;
         let mut matches = snapshot
             .blocks
             .iter()
@@ -107,21 +142,34 @@ impl LiveBridge {
         self.capture_selected_failure_snapshot(owner, &selection, snapshot, redact)
     }
 
-    fn selected_failure_snapshot(
+    fn review_snapshot(
         &self,
         owner: &Attachment,
         capture_enabled: bool,
+        review: Review,
     ) -> Result<CommandBlockSnapshot, String> {
         if !capture_enabled {
             return Err("Sharing captured command output is disabled.".into());
         }
         let epoch = self.validate_attachment(owner)?;
         let activity = self.command_activity(epoch)?;
-        if activity.running || activity.alternate_screen || activity.prompt.is_none() {
-            return Err("Review a completed failure from an idle normal terminal.".into());
+        if activity.running
+            || activity.alternate_screen
+            || activity.prompt.is_none()
+            || (matches!(review, Review::Chat)
+                && self
+                    .session
+                    .as_ref()
+                    .is_none_or(|session| session.is_exited() || !session.at_shell_prompt()))
+        {
+            return Err(match review {
+                Review::Failure => "Review a completed failure from an idle normal terminal.",
+                Review::Chat => "Review a completed command from an idle normal terminal.",
+            }
+            .into());
         }
         if !self.local_desktop || self.command_source_stream.is_none() {
-            return Err("The failed command has no local capture identity.".into());
+            return Err(review.missing_stream());
         }
         self.command_blocks(epoch)
     }
@@ -133,18 +181,34 @@ impl LiveBridge {
         snapshot: CommandBlockSnapshot,
         redact: impl FnOnce(&str) -> String,
     ) -> Result<FailedCommandCapture, String> {
+        let (sequence, record, stream) =
+            self.selected_live_record(selection, snapshot, Review::Failure)?;
+        capture_record(owner, sequence, record, stream, redact)
+    }
+
+    fn selected_live_record(
+        &self,
+        selection: &BlockSelection,
+        mut snapshot: CommandBlockSnapshot,
+        review: Review,
+    ) -> Result<(u64, RetainedBlock, &str), String> {
         let mut matches = snapshot
             .blocks
             .iter()
-            .filter(|record| record.sequence == selection.sequence);
-        let record = matches
+            .enumerate()
+            .filter(|(_, record)| record.sequence == selection.sequence);
+        let (index, record) = matches
             .next()
             .ok_or("The selected command is no longer retained.")?;
         if matches.next().is_some() || !selection.matches(record) {
             return Err("The selected command revision changed. Review it again.".into());
         }
+        let restored = match review {
+            Review::Failure => "Restored command history is not a live failure source.",
+            Review::Chat => "Restored command history is not a live chat source.",
+        };
         if snapshot.restored.contains(&record.sequence) {
-            return Err("Restored command history is not a live failure source.".into());
+            return Err(restored.into());
         }
         if snapshot
             .blocks
@@ -158,30 +222,31 @@ impl LiveBridge {
         let sequence = canonical_number(&record.sequence)
             .and_then(|sequence| sequence.checked_sub(self.restored_commands.offset))
             .filter(|sequence| *sequence > 0)
-            .ok_or("Restored command history is not a live failure source.")?;
+            .ok_or(restored)?;
         let stream = self
             .command_source_stream
             .as_deref()
-            .ok_or("The failed command has no local capture identity.")?;
-        capture_record(owner, sequence, record.clone(), stream, redact)
+            .ok_or_else(|| review.missing_stream())?;
+        Ok((sequence, snapshot.blocks.swap_remove(index), stream))
     }
 }
 
-fn capture_record(
-    owner: &Attachment,
-    sequence: u64,
-    record: RetainedBlock,
+fn verified_source<'a>(
+    record: &'a RetainedBlock,
     stream: &str,
-    redact: impl FnOnce(&str) -> String,
-) -> Result<FailedCommandCapture, String> {
-    if !record.valid_revision()
-        || !record.valid_checkpoint_fields()
-        || record.provenance != "shell_reported"
-        || !record.exit.is_some_and(|exit| exit != 0)
+    sequence: u64,
+    review: Review,
+) -> Result<&'a RetainedOutputSource, String> {
+    let command = review.command();
+    // Checkpoint validation also verifies shell_reported provenance and the
+    // digest of every field, including the output and its availability.
+    if !record.valid_checkpoint_fields()
+        || record.exit.is_none()
+        || (matches!(review, Review::Failure) && record.exit == Some(0))
     {
-        return Err("The failed command has no exact completed source.".into());
+        return Err(format!("{command} has no exact completed source."));
     }
-    let output_source = record
+    let source = record
         .output_source
         .as_ref()
         .filter(|source| source.valid())
@@ -191,8 +256,31 @@ fn capture_record(
                 .as_ref()
                 .is_some_and(|identity| identity.stream_id == stream)
         })
-        .cloned()
-        .ok_or("The failed command has no verified local capture identity.")?;
+        .ok_or_else(|| format!("{command} has no verified local capture identity."))?;
+    if matches!(review, Review::Chat) {
+        let expected = OutputSourceIdentity::new(stream, sequence);
+        if source
+            .identity
+            .as_ref()
+            .is_none_or(|id| id.execution_id != expected.execution_id)
+        {
+            return Err("The selected command has no matching local execution identity.".into());
+        }
+        if record.captured_output().is_none() {
+            return Err("The selected command has no complete text capture.".into());
+        }
+    }
+    Ok(source)
+}
+
+fn capture_record(
+    owner: &Attachment,
+    sequence: u64,
+    record: RetainedBlock,
+    stream: &str,
+    redact: impl FnOnce(&str) -> String,
+) -> Result<FailedCommandCapture, String> {
+    let output_source = verified_source(&record, stream, sequence, Review::Failure)?.clone();
     let output = record
         .captured_output()
         .filter(|text| !text.trim().is_empty())
@@ -313,6 +401,38 @@ mod tests {
             "changed bytes cannot retain the reviewed source revision"
         );
     }
+    #[test]
+    fn chat_review_rejects_bad_sources_even_with_a_recomputed_revision() {
+        let stream = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let original = captured_record("diagnostic\n");
+        assert!(verified_source(&original, stream, 1, Review::Chat).is_ok());
+        assert!(verified_source(&original, stream, 2, Review::Chat).is_err());
+        assert!(verified_source(
+            &original,
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            1,
+            Review::Chat
+        )
+        .is_err());
+        let mut altered = original.clone();
+        altered.command = "another command".into();
+        assert!(verified_source(&altered, stream, 1, Review::Chat).is_err());
+        for kind in 0..6 {
+            let mut record = original.clone();
+            match kind {
+                0 => record.exit = None,
+                1 => record.provenance = "inferred".into(),
+                2 => record.output_source = None,
+                3 => record.output_source.as_mut().unwrap().identity = None,
+                4 => record.output = Output::ScreenOperation,
+                _ => record.output = Output::ByteLimit,
+            }
+            record.revision.clear();
+            record.revision = record.digest_without_revision();
+            assert!(verified_source(&record, stream, 1, Review::Chat).is_err());
+        }
+    }
+
     #[test]
     fn missing_status_identity_and_unavailable_output_fail_before_redaction() {
         let original = captured_record("diagnostic\n");
@@ -436,6 +556,11 @@ mod tests {
             .unwrap();
         assert_eq!(exact.review_digest, selected.review_digest);
         assert_eq!(exact.selection.sequence, first.selection.sequence);
+        let review = bridge
+            .review_chat_block(&owner, &selected.selection, true)
+            .unwrap();
+        assert_eq!(review.exit, Some(7));
+        assert_eq!(review.captured_output(), Some("fixture-secret"));
         let wrong = BlockSelection {
             revision: "0".repeat(64),
             ..selected.selection.clone()
@@ -512,6 +637,9 @@ mod tests {
             .capture_selected_failed_command(&owner, &selected.selection, true, |_| panic!(
                 "running pane source read"
             ))
+            .is_err());
+        assert!(bridge
+            .review_chat_block(&owner, &selected.selection, true)
             .is_err());
         bridge.key(epoch, "Enter", false, false, false).unwrap();
         wait(&mut bridge, 3);

@@ -10,6 +10,7 @@ on:
       - 'scripts/install-native-ci-dependencies.sh'
       - 'scripts/native-codex-fixture.py'
       - 'scripts/test-two-local-webkit.py'
+      - 'scripts/test-workbench-webkit.py'
       - 'scripts/test-tab-activation-evidence.py'
       - 'scripts/test-tab-operations-webkit.py'
       - 'scripts/test-close-marked-tabs-webkit.py'
@@ -49,11 +50,15 @@ on:
       - 'scripts/test-workspace-rollback.py'
       - 'scripts/test-linux-deb.py'
       - 'scripts/package-linux-deb.sh'
+      - 'scripts/workflow-assets.sh'
+      - 'scripts/workflows/**'
       - 'packaging/linux-deb.json'
       - 'bridge/Cargo.lock'
       - 'bridge/src/live.rs'
       - 'bridge/src/live/command_blocks.rs'
       - 'bridge/src/live/close_work.rs'
+      - 'bridge/src/live/close_work/**'
+      - 'bridge/src/live/command_blocks/**'
       - 'bridge/src/history_search*.rs'
       - 'bridge/src/remote_files.rs'
       - 'bridge/src/remote_files/**'
@@ -65,6 +70,8 @@ on:
       - 'src-tauri/src/local_sessions/**'
       - 'src-tauri/src/local_block_search.rs'
       - 'src-tauri/src/local_workflows.rs'
+      - 'src-tauri/src/agent_workspace.rs'
+      - 'src-tauri/src/agent_workspace/**'
       - 'src-tauri/src/appearance.rs'
       - 'src-tauri/src/command_batch.rs'
       - 'src-tauri/src/command_correction.rs'
@@ -73,7 +80,10 @@ on:
       - 'src-tauri/src/cli/**'
       - 'src-tauri/src/output_review.rs'
       - 'src-tauri/src/pane_git.rs'
+      - 'src-tauri/src/remote_hosts.rs'
+      - 'src-tauri/src/remote_hosts/**'
       - 'src-tauri/src/shortcut_settings.rs'
+      - 'src-tauri/src/shortcut_actions.txt'
       - 'src-tauri/src/ssh_files.rs'
       - 'src-tauri/src/ssh_files/**'
       - 'src-tauri/src/ssh_terminal.rs'
@@ -144,6 +154,13 @@ jobs:
             --rev d9e18fe636d2041fc23dabd7e3d6aa1159cad2e9 \
             --root "$RUNNER_TEMP/aether-shell-fixture" jsh
           sha256sum "$RUNNER_TEMP/aether-shell-fixture/bin/jsh"
+      - name: Default workbench, prompt geometry, sidebar and conversation lifecycle on X11
+        timeout-minutes: 3
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1080x24 -nolisten tcp" \
+            dbus-run-session -- timeout --kill-after=15s 120s \
+              /usr/bin/python3 -B scripts/test-workbench-webkit.py \
+                "${CARGO_TARGET_DIR:?}/debug/tauri-terminal-lab" --jsh "$RUNNER_TEMP/aether-shell-fixture/bin/jsh"
       - name: Local PTYs, Terminal Chat, Workflows, Workspace, API Chat, native task, notebook, output review and Vim9 on X11
         timeout-minutes: 5
         run: |

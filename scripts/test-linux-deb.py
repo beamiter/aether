@@ -13,6 +13,7 @@ PACKAGE = "aether-terminal"
 DESKTOP = Path("usr/bin/tauri-terminal-lab")
 HOST = Path("usr/bin/aether-terminal-host")
 TERMINFO = Path("usr/share/terminfo/j/jterm-256color")
+WORKFLOWS = Path("usr/share/aether/workflows")
 
 
 def run(*command):
@@ -61,11 +62,17 @@ def test_packages(previous, candidate):
             assert "Exec=tauri-terminal-lab" in desktop_entry.read_text().splitlines()
             return {path.name: digest(root / path) for path in (DESKTOP, HOST)}
 
+        def examples(directory):
+            return {path.name: digest(path) for path in directory.glob("*.yaml")}
+
         old_build = install(previous, old_version)
+        old_examples = examples(root / WORKFLOWS)
         old_terminfo = (root / TERMINFO).read_bytes() if (root / TERMINFO).exists() else None
         old_desktop = private / DESKTOP.name
         shutil.copy2(root / DESKTOP, old_desktop)
         new_build = install(candidate, new_version)
+        bundled = examples(Path(__file__).with_name("workflows"))
+        assert bundled and examples(root / WORKFLOWS) == bundled, "installed workflow examples differ from the sources"
         assert old_build[DESKTOP.name] != new_build[DESKTOP.name], "rehearsal requires distinct desktop builds"
         terminfo = root / TERMINFO
         compiled = subprocess.run([root / HOST, "terminfo"], check=True,
@@ -76,6 +83,7 @@ def test_packages(previous, candidate):
         terminfo_sha256 = digest(terminfo)
         rollback["exercise"](old_desktop, root / DESKTOP)
         assert install(previous, old_version) == old_build, "downgrade did not restore the original binaries"
+        assert examples(root / WORKFLOWS) == old_examples, "downgrade did not restore the original workflow examples"
         restored_terminfo = terminfo.read_bytes() if terminfo.exists() else None
         assert restored_terminfo == old_terminfo, "downgrade did not restore the original terminfo installation"
 

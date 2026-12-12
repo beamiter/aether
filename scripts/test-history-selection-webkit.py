@@ -109,7 +109,7 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix='aether-history-selection-') as scratch, contextlib.ExitStack() as cleanup:
         owned = Path(scratch)
         env = {name: os.environ[name] for name in ('DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'PATH') if name in os.environ}
-        env.update(GDK_BACKEND=args.backend, LC_ALL='C.UTF-8', LIBGL_ALWAYS_SOFTWARE='1', TAURI_WEBVIEW_AUTOMATION='true')
+        env.update(GDK_BACKEND=args.backend, LC_ALL='C.UTF-8', LIBGL_ALWAYS_SOFTWARE='1', AETHER_AGENT_WORKSPACE='0', AETHER_STARTUP='welcome', TAURI_WEBVIEW_AUTOMATION='true')
         for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR'):
             directory = owned / name
             directory.mkdir(mode=0o700)

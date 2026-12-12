@@ -26,6 +26,39 @@ pub struct Endpoint {
     remote_command: String,
 }
 
+// Keep the full address in saved shells, so changing a host profile cannot
+// retarget an existing tab. Pass the port to ssh as a separate argument.
+fn address(destination: &str) -> Result<(std::borrow::Cow<'_, str>, Option<u16>), String> {
+    let Some(uri) = destination.strip_prefix("ssh://") else {
+        return Ok((destination.into(), None));
+    };
+    let invalid = || "Use ssh://[user@]host:port with a port from 1 to 65535.".to_owned();
+    let (authority, raw) = uri.rsplit_once(':').ok_or_else(invalid)?;
+    let port = raw
+        .parse::<u16>()
+        .ok()
+        .filter(|n| *n != 0 && raw.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(invalid)?;
+    let (user, host) = authority
+        .split_once('@')
+        .map_or((None, authority), |(u, h)| (Some(u), h));
+    if user.is_some_and(|u| u.contains([':', '[', ']'])) {
+        return Err(invalid());
+    }
+    if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().map_err(|_| invalid())?;
+        return Ok((
+            user.map_or_else(|| ip.to_owned(), |u| format!("{u}@{ip}"))
+                .into(),
+            Some(port),
+        ));
+    }
+    if host.contains([':', '[', ']']) {
+        return Err(invalid());
+    }
+    Ok((authority.into(), Some(port)))
+}
+
 impl Endpoint {
     /// `destination` is an OpenSSH host alias or [user@]host. The remote
     /// service paths come from the trusted native application's settings.
@@ -52,14 +85,17 @@ impl Endpoint {
         socket: Option<&Path>,
     ) -> Result<Self, String> {
         let destination = destination.trim();
-        if destination.is_empty()
-            || destination.len() > 255
-            || !destination.bytes().all(|c| {
+        if destination.len() > 255 {
+            return Err("The SSH address exceeds 255 bytes.".into());
+        }
+        let (target, _) = address(destination)?;
+        if target.is_empty()
+            || !target.bytes().all(|c| {
                 c.is_ascii_alphanumeric()
                     || matches!(c, b'.' | b'-' | b'_' | b'@' | b':' | b'[' | b']')
             })
-            || destination.split('@').count() > 2
-            || destination
+            || target.split('@').count() > 2
+            || target
                 .split('@')
                 .any(|part| part.is_empty() || part.starts_with('-'))
         {
@@ -83,7 +119,12 @@ impl Endpoint {
         let (channel, peer) = UnixStream::pair()?;
         let stdin: OwnedFd = peer.try_clone()?.into();
         let stdout: OwnedFd = peer.into();
-        let child = ProcessCommand::new("ssh")
+        let (host, port) = address(&self.destination).map_err(io::Error::other)?;
+        let mut ssh = ProcessCommand::new("ssh");
+        if let Some(port) = port {
+            ssh.arg("-p").arg(port.to_string());
+        }
+        let child = ssh
             .args([
                 "-T",
                 "-o",
@@ -110,7 +151,7 @@ impl Endpoint {
                 "PermitLocalCommand=no",
                 "--",
             ])
-            .arg(&self.destination)
+            .arg(host.as_ref())
             .arg(&self.remote_command)
             .stdin(Stdio::from(stdin))
             .stdout(Stdio::from(stdout))
@@ -664,6 +705,45 @@ impl Drop for Relay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_port_is_retained_and_parsed_without_ssh_option_or_command_syntax() {
+        for (destination, host) in [
+            ("ssh://ops@lab:2200", "ops@lab"),
+            ("ssh://[::1]:2200", "::1"),
+            ("ssh://ops@[2001:db8::1]:2200", "ops@2001:db8::1"),
+        ] {
+            let endpoint = Endpoint::new(destination, None, None).unwrap();
+            assert_eq!(endpoint.destination(), destination);
+            assert_eq!(
+                Endpoint::files(destination, None).unwrap().destination(),
+                destination
+            );
+            let (target, port) = address(destination).unwrap();
+            assert_eq!(target, host);
+            assert_eq!(port, Some(2200));
+        }
+        for bad in [
+            "-v:22",
+            "foo:-1",
+            "a@-x:22",
+            "alice:password@foo:22",
+            "foo:0",
+            "host:65536",
+            "foo:22/x",
+            "::1:22",
+            "[abc]:22",
+            "user@a@b:22",
+            "x :33",
+            "x:+22",
+            "@host:22",
+        ] {
+            assert!(
+                Endpoint::new(&format!("ssh://{bad}"), None, None).is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn endpoint_uses_a_single_quoted_remote_command_and_refuses_option_like_hosts() {

@@ -88,7 +88,7 @@ def run(args):
         env = {name: os.environ[name] for name in ('PATH', 'DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS')
                if name in os.environ}
         env.update(GDK_BACKEND=args.backend, LC_ALL='C.UTF-8', LIBGL_ALWAYS_SOFTWARE='1',
-                   TAURI_WEBVIEW_AUTOMATION='true', JTERM_WORKSPACE_STATE_DIR=str(owned / 'workspace'))
+                   AETHER_AGENT_WORKSPACE='0', AETHER_STARTUP='welcome', TAURI_WEBVIEW_AUTOMATION='true', JTERM_WORKSPACE_STATE_DIR=str(owned / 'workspace'))
         for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR'):
             folder = owned / name
             folder.mkdir(mode=0o700)

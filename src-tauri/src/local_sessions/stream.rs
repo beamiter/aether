@@ -345,6 +345,7 @@ pub(super) struct LocalStream {
     acknowledged: Option<Receipt>,
     last_status: Option<LocalShellStatus>,
     last_sent: Instant,
+    foreground_check: Option<Instant>,
     error: Option<String>,
     stopped: bool,
     observers: Observers,
@@ -369,6 +370,7 @@ impl LocalStream {
             acknowledged: None,
             last_status: None,
             last_sent: Instant::now(),
+            foreground_check: None,
             error: None,
             stopped: false,
             observers: Observers::default(),
@@ -515,6 +517,25 @@ impl LocalStream {
         }
         let status = LocalShellStatus::read(bridge, self.owner.epoch)?;
         let now = Instant::now();
+        // The shell can publish its start marker just before giving the TTY
+        // to a child that never prints. Recheck once after the probe cache
+        // expires, without turning a quiet foreground job into a busy poll.
+        if !status.awaiting_foreground() || self.foreground_check.is_some_and(|at| at <= now) {
+            self.foreground_check = None;
+        } else if !self
+            .last_status
+            .as_ref()
+            .is_some_and(LocalShellStatus::awaiting_foreground)
+        {
+            self.foreground_check = Some(now + Duration::from_millis(250));
+        }
+        let retry = retry
+            .into_iter()
+            .chain(
+                self.foreground_check
+                    .map(|at| at.saturating_duration_since(now)),
+            )
+            .min();
         let heartbeat = (!status.drained())
             .then(|| HEARTBEAT.saturating_sub(now.duration_since(self.last_sent)));
         if frame.is_none()
@@ -961,6 +982,7 @@ mod tests {
                     None,
                     TabActivation {
                         initial_directory_grant: false,
+                        remote_host: None,
                         directory: None,
                         preserve_input: true,
                         integrated: false,

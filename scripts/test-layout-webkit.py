@@ -55,7 +55,7 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix="aether-layout-", ignore_cleanup_errors=True) as temporary, contextlib.ExitStack() as cleanup:
         owned = Path(temporary)
         env = {key: os.environ[key] for key in ["PATH", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"] if key in os.environ}
-        env.update(GDK_BACKEND=args.backend, LC_ALL="C.UTF-8", LIBGL_ALWAYS_SOFTWARE="1", TAURI_WEBVIEW_AUTOMATION="true")
+        env.update(GDK_BACKEND=args.backend, LC_ALL="C.UTF-8", LIBGL_ALWAYS_SOFTWARE="1", AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true")
         for key in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]:
             folder = owned / key
             folder.mkdir(mode=0o700)
@@ -197,10 +197,15 @@ def run(args):
                 after.append(physical_identity("after-" + str(index), index))
             require(len({(v["pid"], v["birth"]) for v in before + after}) == 6, "restore reused old PTYs")
             require(all(kernel_size(v["tty"]) == list(SIZES[index]) for index, v in enumerate(after)), "switching third tab resized another session")
+            remaining = set(restored_epochs)
             for epoch in list(reversed(restored_epochs)):
                 F["click_tab"](driver, epoch)
                 driver.close_terminal()
-                wait(lambda: state()["status"].startswith("Terminal closed"), "restored tab not closed")
+                remaining.remove(epoch)
+                # Focusing a surviving split may immediately replace the
+                # closure notice. Check the actual roster after every close.
+                wait(lambda: set(state()["tabs"]) == remaining, "wrong restored tab closed")
+            wait(lambda: state()["status"].startswith("Terminal closed"), "last restored tab not closed")
             for identity in after:
                 wait(lambda: F["birth"](identity["pid"]) != identity["birth"], "restored child not reaped")
             require(not forbidden.exists(), "a parked draft executed after restore")

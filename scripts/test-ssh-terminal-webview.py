@@ -58,7 +58,126 @@ def owned_desktop(app, group):
     return None
 
 
-def exercise(app, destination, helper, legacy_helper=False):
+HOST_ROW = '#remote-host-list li[data-index="0"]'
+HOST_NAME = "Aether QA renamed"
+
+
+def host_names(driver):
+    return driver.execute("""
+        return Array.from(document.querySelectorAll('#remote-host-list li[data-index]'))
+            .filter(row => row.getClientRects().length)
+            .map(row => row.querySelector('strong').textContent.trim());
+    """)
+
+
+def open_hosts(driver, wait, *, settings=False):
+    if settings:
+        driver.click("#settings-open")
+        driver.click("#settings-hosts")
+    else:
+        driver.click("#ssh-hosts-open")
+    wait(lambda: driver.execute("""
+        return document.querySelector('#remote-hosts').open &&
+               !document.querySelector('#remote-host-add').disabled;
+    """), "the SSH host directory did not open")
+
+
+def check_files_host_picker(driver, wait, destination, relays):
+    def staged():
+        return driver.execute("""
+            const root = document.querySelector('#files-root');
+            return !document.querySelector('#remote-hosts').open &&
+                   !!document.querySelector('#terminal-tools[open][data-center="ssh-files"] #ssh-files[open]') &&
+                   document.querySelector('#files-location').value === 'ssh' &&
+                   document.querySelector('#files-host').value === arguments[0] &&
+                   root.value === '' && document.activeElement === root &&
+                   document.querySelector('#files-browser').hidden;
+        """, [destination])
+
+    driver.click(HOST_ROW + ' button[data-action="files"]')
+    wait(staged, "Files did not stage the exact saved SSH address and focus an empty directory")
+    assert not relays(), "staging an SSH host for Files implicitly connected to it"
+    driver.click("#files-hosts-open")
+    wait(lambda: host_names(driver) == [HOST_NAME], "Files did not offer the saved SSH host")
+    assert driver.execute("""
+        const list = document.querySelector('#remote-host-list');
+        return !list.querySelector('[data-action="connect"]') &&
+               list.querySelector('button[data-action="files"]:enabled')?.textContent === 'Use host';
+    """), "Files host selection should offer Use host without opening a terminal"
+    driver.click(HOST_ROW + ' button[data-action="files"]')
+    wait(staged, "Use host did not return to the staged SSH project form")
+    assert not relays(), "the Files host picker implicitly connected to an SSH host"
+    driver.click("#center-back")
+    wait(lambda: driver.execute("return !document.querySelector('#terminal-tools').open"),
+         "Files did not return to the terminal")
+
+
+def connect_saved_host(driver, wait, destination, profile_port, relays):
+    user, at, address = destination.rpartition("@")
+    open_hosts(driver, wait, settings=True)
+    assert host_names(driver) == [], "the private test profile already contains SSH hosts"
+    driver.click("#remote-host-add")
+    driver.type("#remote-host-name", "Aether QA original")
+    driver.type("#remote-host-address", address)
+    if user:
+        driver.type("#remote-host-user", user)
+    if profile_port:
+        driver.type("#remote-host-port", str(profile_port))
+    driver.click("#remote-host-save")
+    wait(lambda: host_names(driver) == ["Aether QA original"], "new SSH host was not saved")
+    assert not relays(), "saving a host implicitly connected to it"
+
+    driver.click(HOST_ROW + ' button[data-action="edit"]')
+    assert driver.execute("""
+        return document.querySelector('#remote-host-address').value === arguments[0] &&
+               document.querySelector('#remote-host-user').value === arguments[1] &&
+               document.querySelector('#remote-host-port').value === arguments[2];
+    """, [address, user, str(profile_port or "")]), "editing the saved SSH host changed its destination"
+    driver.clear("#remote-host-name")
+    driver.type("#remote-host-name", HOST_NAME)
+    driver.click("#remote-host-save")
+    wait(lambda: host_names(driver) == [HOST_NAME], "editing the SSH host did not replace the original")
+    driver.type("#remote-host-search", "no-match-qa")
+    wait(lambda: not host_names(driver), "host search did not hide an unrelated entry")
+    driver.clear("#remote-host-search")
+    driver.type("#remote-host-search", "renamed")
+    wait(lambda: host_names(driver) == [HOST_NAME], "host search did not find the edited entry")
+    assert not relays(), "editing or searching hosts implicitly connected to one"
+    host = f"[{address}]" if ":" in address else address
+    saved = f"ssh://{user}{at}{host}:{profile_port}" if profile_port else destination
+    check_files_host_picker(driver, wait, saved, relays)
+    open_hosts(driver, wait)
+    assert host_names(driver) == [HOST_NAME], "the terminal host directory lost the edited entry"
+    assert not relays(), "returning from Files implicitly connected to a host"
+    driver.click(HOST_ROW + ' button[data-action="connect"]')
+    wait(lambda: driver.execute("return !document.querySelector('#remote-hosts').open"),
+         "connecting from the host directory left its dialog open")
+    return saved
+
+
+def delete_saved_host(driver, wait, relays):
+    open_hosts(driver, wait)
+    wait(lambda: host_names(driver) == [HOST_NAME], "edited SSH host did not survive desktop restart")
+    for action in ("back", "delete-confirm"):
+        driver.click(HOST_ROW + ' button[data-action="delete"]')
+        wait(lambda: driver.execute("""
+            return !!document.querySelector('#remote-host-delete-confirm').getClientRects().length &&
+                   document.querySelector('#remote-host-confirm-name').textContent === arguments[0] &&
+                   document.activeElement?.id === 'remote-host-back';
+        """, [HOST_NAME]), "host deletion did not review the selected host with Cancel focused")
+        driver.click("#remote-host-" + action)
+        wait(lambda: driver.execute("""
+            return !document.querySelector('#remote-host-browse').hidden &&
+                   !document.querySelector('#remote-host-add').disabled;
+        """), "host deletion review did not return to the directory")
+        expected = [HOST_NAME] if action == "back" else []
+        assert host_names(driver) == expected, "host deletion did not honor the review decision"
+    assert not relays(), "reviewing a saved host implicitly connected to it"
+    driver.click("#remote-host-close")
+    assert not relays(), "deleting the SSH host started a connection"
+
+
+def exercise(app, destination, helper, legacy_helper=False, profile_port=None):
     probe = runpy.run_path(str(Path(__file__).with_name("test-ssh-terminal-session.py")))
     native = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
     wait = native["wait_for"]
@@ -94,7 +213,7 @@ def exercise(app, destination, helper, legacy_helper=False):
         env.update({
             "HOME": str(root), "LC_ALL": "C.UTF-8", "GDK_BACKEND": "x11",
             "LIBGL_ALWAYS_SOFTWARE": "1",
-            "TAURI_WEBVIEW_AUTOMATION": "true",
+            "AETHER_AGENT_WORKSPACE": "0", "AETHER_STARTUP": "welcome", "TAURI_WEBVIEW_AUTOMATION": "true",
             "AETHER_SSH_TERMINAL_HELPER": helper, "AETHER_SSH_TERMINAL_SOCKET": endpoint,
             "JTERM_WORKSPACE_STATE_DIR": str(root / "workspace"),
         })
@@ -168,18 +287,34 @@ def exercise(app, destination, helper, legacy_helper=False):
             assert saved["version"] == 1
             return saved["shells"]
 
+        def verify_host_file(*, saved):
+            path = root / "config" / "aether" / "remote-hosts.toml"
+            observed = path.lstat()
+            assert stat.S_ISREG(observed.st_mode) and observed.st_uid == os.geteuid()
+            assert stat.S_IMODE(observed.st_mode) == 0o600 and observed.st_nlink == 1
+            assert (HOST_NAME in path.read_text()) == saved, "unexpected saved host state on disk"
+
         def relays():
             found = subprocess.run(["ps", "--ppid", str(desktop), "-o", "pid=,comm="],
                                    env=env, text=True, capture_output=True, timeout=4)
             return [int(pid) for pid, comm in (line.split(None, 1)
                     for line in found.stdout.splitlines()) if comm == "ssh"]
 
-        def cut_relay(relay):
+        def verify_relay(relay, port=None):
+            argv = Path(f"/proc/{relay}/cmdline").read_bytes().split(b"\0")
+            boundary = argv.index(b"--")
+            assert argv[boundary + 1] == destination.encode() and endpoint.encode() in argv[boundary + 2]
+            if port:
+                pos = argv.index(b"-p", 0, boundary)
+                assert argv[pos + 1:pos + 3] == [str(port).encode(), b"-T"], "wrong SSH port arguments"
+            else:
+                assert b"-p" not in argv[:boundary], "a previous SSH profile overrode the alias port"
+
+        def cut_relay(relay, port=None):
             assert relays() == [relay]
             relay_fd = os.pidfd_open(relay)
             try:
-                argv = Path(f"/proc/{relay}/cmdline").read_bytes().split(b"\0")
-                assert destination.encode() in argv and any(endpoint.encode() in arg for arg in argv)
+                verify_relay(relay, port)
                 signal.pidfd_send_signal(relay_fd, signal.SIGKILL)
             finally:
                 os.close(relay_fd)
@@ -311,8 +446,12 @@ print(receipt.read_text())
             return len(actual)
 
         snap("start")
-        driver.type("#ssh-terminal-host", destination)
-        driver.click("#open-ssh")
+        if legacy_helper:
+            driver.type("#ssh-terminal-host", destination)
+            driver.click("#open-ssh")
+        else:
+            saved_destination = connect_saved_host(driver, wait, destination, profile_port, relays)
+            verify_host_file(saved=True)
         wait_for_input()
         first, = wait(relays, "Aether starts OpenSSH")
         snap("connected")
@@ -330,7 +469,9 @@ print(receipt.read_text())
                         saved_catalog_remains_empty=True, keyboard_bytes_verified=keyboard_bytes,
                         artifacts=str(root))
 
-        submit("stty -echo; printf '\\033[1;1H\\033[48;2;22;63;91m%20s\\033[0m' ''; "
+        # Clear the wrapped input and suppress background job notices. Either
+        # can join two marker rows when the history view unwraps terminal text.
+        submit("set +m; stty -echo; printf '\\033[2J\\033[1;1H\\033[48;2;22;63;91m%20s\\033[0m' ''; "
                "printf '\\033[2;1H\\033[2K%s\\r\\n' ECHO_DISABLED; "
                "printf 'TERM profile: %s %s\\r\\n' \"$TERM\" \"$(tput colors)\"")
         wait(lambda: visible("ECHO_DISABLED"), "initial remote output reaches WebKit")
@@ -354,7 +495,7 @@ print(receipt.read_text())
         assert "WEBVIEW_DETACHED_OUTPUT" not in before
         snap("before-cut")
 
-        cut_relay(first)
+        cut_relay(first, profile_port)
         remote_pid, born = json.loads(probe["remote_python"](
             destination, probe["RELEASE_DETACHED_OUTPUT"], str(owned)))
         snap("link-lost")
@@ -362,6 +503,8 @@ print(receipt.read_text())
         driver.click("#recover")
         second, = wait(relays, "recovery starts new OpenSSH child")
         assert first != second
+        wait_for_input()
+        verify_relay(second, profile_port)
         recovered = wait(lambda: visible("WEBVIEW_DETACHED_OUTPUT"),
                          "disconnected output is missing after recovery")
         assert recovered.count("WEBVIEW_READY") == recovered.count("WEBVIEW_DETACHED_OUTPUT") == 1
@@ -369,7 +512,6 @@ print(receipt.read_text())
         assert_clipboard(recovered)
         snap("recovered")
 
-        wait(lambda: state()["writable"], "recovered view did not regain input rights")
         submit("printf '\\033[9;1H\\033[2K%s\\r\\n' \"$SENTINEL\"")
         wait(lambda: visible("WEBVIEW_PTY_SURVIVED"), "recovered shell lost its variable or input")
         keyboard_bytes = exercise_keyboard(events=True)
@@ -387,7 +529,7 @@ print(receipt.read_text())
         wait(lambda: visible("WEBVIEW_RESTART_ARMED"), "remote shell starts the restart witness")
         saved, = catalog()
         assert set(saved) == {"id", "destination", "instance", "target", "created_ms"}
-        assert saved["destination"] == destination
+        assert saved["destination"] == saved_destination
         assert set(saved["target"]) == {"session", "epoch"}
 
         driver.click("#detach")
@@ -397,6 +539,8 @@ print(receipt.read_text())
         driver.click("#attach")
         third, = wait(relays, "read-only attach creates fresh relay")
         assert third not in (first, second)
+        wait(lambda: "view-only" in state()["status"], "read-only reattachment was not confirmed")
+        verify_relay(third, profile_port)
         readonly = wait(lambda: visible("WEBVIEW_PTY_SURVIVED"), "read-only reattachment lost the grid")
         assert "view-only" in state()["status"] and not state()["writable"]
         for marker in ["WEBVIEW_READY", "WEBVIEW_DETACHED_OUTPUT", "WEBVIEW_PTY_SURVIVED"]:
@@ -404,6 +548,7 @@ print(receipt.read_text())
         snap("read-only")
 
         forbidden = str(owned / "read-only-write")
+        driver.click("#history-back-live")
         native["click_visible_terminal"](driver)
         run("xdotool", "type", "--clearmodifiers", f"printf forbidden > {quote(forbidden)}")
         run("xdotool", "key", "Return")
@@ -428,6 +573,9 @@ print(receipt.read_text())
         window = wait(find_window, "restarted native WebView window")
         run("xdotool", "windowactivate", "--sync", window)
         assert not relays(), "desktop startup implicitly reconnected an SSH shell"
+        delete_saved_host(driver, wait, relays)
+        verify_host_file(saved=False)
+        assert catalog() == [saved], "removing the host changed the independently saved shell"
         driver.click("#show-saved-ssh")
         wait(lambda: driver.execute("return !document.querySelector('#resume-saved-ssh').disabled"),
              "the native saved shell directory did not appear after restart")
@@ -435,6 +583,8 @@ print(receipt.read_text())
         driver.click("#resume-saved-ssh")
         resumed, = wait(relays, "saved view creates a new SSH relay")
         assert resumed not in (first, second, third)
+        wait(lambda: "view-only" in state()["status"], "saved shell reattachment was not confirmed")
+        verify_relay(resumed, profile_port)
         restarted_grid = wait(lambda: visible("WEBVIEW_PTY_SURVIVED_RESTART"),
                               "saved view lost output produced while Aether was closed")
         assert restarted_grid.count("WEBVIEW_PTY_SURVIVED_RESTART") == 1
@@ -447,6 +597,7 @@ print(receipt.read_text())
         assert catalog() == [], "closing the remote PTY left a saved entry"
         snap("closed")
 
+        driver.clear("#ssh-terminal-host")
         driver.type("#ssh-terminal-host", destination)
         driver.click("#open-ssh")
         fourth, = wait(relays, "second Aether SSH terminal did not start")
@@ -468,7 +619,7 @@ print(receipt.read_text())
         driver.click("#recover")
         fifth, = wait(relays, "exited terminal recovery did not reconnect")
         assert fifth != fourth
-        wait(lambda: visible("EXIT_OUTPUT") and "Input remains disabled" in state()["status"],
+        wait(lambda: "Input remains disabled" in state()["status"] and visible("EXIT_OUTPUT"),
              "recovered exit output did not carry the host's read-only input grant")
         assert not state()["writable"]
         wait(lambda: driver.execute("return !document.querySelector('#detach').disabled"),
@@ -486,6 +637,10 @@ print(receipt.read_text())
         desktop = restart_desktop()
         window = wait(find_window, "native window after SSH owner replacement")
         run("xdotool", "windowactivate", "--sync", window)
+        open_hosts(driver, wait)
+        assert not host_names(driver), "deleted SSH host reappeared after desktop restart"
+        driver.click("#remote-host-close")
+        assert not relays(), "opening the empty host directory started a connection"
         driver.click("#show-saved-ssh")
         wait(lambda: driver.execute("return !document.querySelector('#resume-saved-ssh').disabled"),
              "saved entry is missing before owner replacement check")
@@ -515,6 +670,10 @@ print(receipt.read_text())
             native_remote_rgb_paint=True, detached_pty_bytes=DETACHED_WRITES * len(DETACHED_WRITE),
             recovered_exit_output_stays_read_only=True,
             native_application_restart_kept_the_same_remote_pty=True,
+            saved_ssh_host_edited_searched_and_connected=True,
+            files_host_picker_staged_exact_address_without_connecting=True,
+            saved_ssh_host_port_verified="explicit" if profile_port else "OpenSSH config",
+            ssh_host_deletion_persisted_and_preserved_saved_shell=True,
             detached_output_recovered_across_application_restart=True,
             owner_restart_refused_to_attach_and_preserved_record=True,
             artifacts=str(root),
@@ -545,13 +704,17 @@ if __name__ == "__main__":
     parser.add_argument("destination", help="SSH destination with a verified host key")
     parser.add_argument("helper", help="absolute path to aether-terminal-host on the SSH host")
     parser.add_argument("--legacy-helper", action="store_true", help="verify shell access with a helper released before the catalog")
+    parser.add_argument("--profile-port", type=int, help="also configure this destination's SSH port explicitly on the saved host")
     args = parser.parse_args()
+    if args.profile_port is not None and (args.legacy_helper or not 1 <= args.profile_port <= 65535):
+        parser.error("--profile-port requires a current helper and a port from 1 to 65535")
     app = args.app.resolve()
     if not app.is_file() or not os.access(app, os.X_OK):
         parser.error("the Aether Tauri executable must exist and be executable")
     # Isolate the display and the service activation environment from the live desktop.
     launch = ("import json, runpy, sys; smoke = runpy.run_path(sys.argv[1]); "
-              "print(json.dumps(smoke['exercise'](*sys.argv[2:5], sys.argv[5] == '1')), flush=True)")
+              "print(json.dumps(smoke['exercise'](*sys.argv[2:5], sys.argv[5] == '1', "
+              "int(sys.argv[6]) or None)), flush=True)")
     scratch = tempfile.mkdtemp(prefix="jwm-aether-ssh-bus.")
     try:
         bus_env = os.environ | {"XDG_RUNTIME_DIR": scratch}
@@ -562,7 +725,7 @@ if __name__ == "__main__":
         status = subprocess.call([
             "dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1600x1200x24 -nolisten tcp",
             sys.executable, "-c", launch, str(Path(__file__).resolve()), str(app), args.destination, args.helper,
-            str(int(args.legacy_helper)),
+            str(int(args.legacy_helper)), str(args.profile_port or 0),
         ], env=bus_env)
     finally:
         remove_private_bus_runtime(scratch)

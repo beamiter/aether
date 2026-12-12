@@ -213,6 +213,7 @@ function installVim9(document, invoke) {
       const response = await command('openSnapshot', {reference, line, column});
       apply(response);
       if (!inputEntry()) return false;
+      document.dispatchEvent?.(new CustomEvent('aether-open-tool', {detail:'vim9-workbench'}));
       root.open = true;
       input.focus();
       return true;

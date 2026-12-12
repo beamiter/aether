@@ -17,7 +17,7 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --mode block|chat         Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check keybindings syntax, types and shortcuts\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
+pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --mode block|chat         Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check shortcut syntax, chords and actions\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
 
 const DEFAULT_CONFIG: &str = "# Aether shortcut overrides, merged with the built-in shortcuts.\n# Keep entries commented to use defaults.\n# Set an action to 'none' to unbind a shortcut.\n# \"ctrl+shift+t\" = \"session:new\"\n# \"ctrl+shift+p\" = \"ui:command_palette\"\n";
 
@@ -297,7 +297,7 @@ fn doctor(path: &Path) -> Doctor {
         available: issues.is_empty(),
         required: true,
         detail: if issues.is_empty() {
-            "Configuration syntax and shortcut chords are valid.".into()
+            "Shortcut syntax, chords and actions are valid.".into()
         } else {
             issues.join(" ")
         },
@@ -505,6 +505,11 @@ pub(crate) struct StartupOptions {
     no_restore: bool,
     execute: bool,
     mode: Option<LaunchMode>,
+    default_view: &'static str,
+    jsh_available: bool,
+    startup_override: Option<String>,
+    workspace_enabled: bool,
+    safe_mode: bool,
 }
 static STARTUP_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -515,7 +520,24 @@ pub(crate) fn claim_startup_options<R: tauri::Runtime>(
     crate::require_terminal_window(&window)?;
     let launch = launch_options();
     let apply = !STARTUP_CLAIMED.swap(true, std::sync::atomic::Ordering::AcqRel);
+    let jsh_available = !launch.safe_mode
+        && jterm_core::host::resolve_configured_program("jsh", std::env::var_os("PATH").as_deref())
+            .is_some();
+    let use_jsh = jsh_available && crate::appearance::saved_preferences().local_shell.is_none();
+    let startup_override = if launch.safe_mode {
+        Some("terminal".to_owned())
+    } else {
+        std::env::var("AETHER_STARTUP")
+            .ok()
+            .filter(|value| matches!(value.as_str(), "welcome" | "terminal" | "block" | "chat"))
+    };
     Ok(StartupOptions {
+        default_view: if use_jsh { "block" } else { "terminal" },
+        jsh_available,
+        startup_override,
+        safe_mode: launch.safe_mode,
+        workspace_enabled: !launch.safe_mode
+            && std::env::var("AETHER_AGENT_WORKSPACE").as_deref() != Ok("0"),
         apply,
         start: launch.safe_mode
             || launch.execute.is_some()
@@ -608,6 +630,28 @@ mod tests {
 #[cfg(test)]
 mod parity_tests {
     use super::*;
+
+    #[test]
+    fn doctor_and_config_checker_accept_the_same_action_names_as_the_ui() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keybindings.toml");
+        for (binding, valid) in [
+            (r#""Ctrl+T" = "session:typo""#, false),
+            (r#""Ctrl+V" = "session:new""#, false),
+            (r#""F8" = "open_palette""#, true),
+            (r#""Ctrl+T" = "session:new""#, true),
+        ] {
+            std::fs::write(&path, binding).unwrap();
+            let report = doctor(&path);
+            assert_eq!(report.diagnostics[0].name, "keybindings");
+            assert_eq!(report.diagnostics[0].available, valid, "{binding}");
+            assert_eq!(
+                run_utility(Utility::CheckConfig(None), &path, true).unwrap(),
+                i32::from(!valid),
+                "{binding}"
+            );
+        }
+    }
     #[test]
     fn safe_launch_is_plain_fresh_and_rejects_config_or_command_overrides() {
         let parsed = parse([OsString::from("--safe-mode")]).unwrap();

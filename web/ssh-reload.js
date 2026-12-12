@@ -16,8 +16,9 @@ function validateReloadViewV1(value){
     !Array.isArray(value.splitEpochs)||!draft(value.remoteDraft))fail();
  const epochs=new Set(),sessions=new Set(),panes=new Set();
  for(const tab of value.tabs){
-  if(!keys(tab,['owner','shell','paneId','geometry','draft',...['title','pinned','marked'].filter(key=>Object.hasOwn(tab,key))])||!validTabMetadata(tab)||!owner(tab.owner)||
+  if(!keys(tab,['owner','shell','paneId','geometry','draft',...['remoteKind','title','pinned','marked'].filter(key=>Object.hasOwn(tab,key))])||!validTabMetadata(tab)||!owner(tab.owner)||
      epochs.has(tab.owner.epoch)||sessions.has(tab.owner.session)||!['plain','jsh'].includes(tab.shell)||!draft(tab.draft)||
+     tab.remoteKind!==undefined&&(!['ssh','docker','remote'].includes(tab.remoteKind)||tab.shell!=='plain')||
      tab.paneId!==null&&(!hex(tab.paneId)||tab.shell!=='jsh'||panes.has(tab.paneId))||
      tab.geometry!==null&&(!keys(tab.geometry,['rows','cols'])||!Number.isInteger(tab.geometry.rows)||tab.geometry.rows<1||tab.geometry.rows>128||
        !Number.isInteger(tab.geometry.cols)||tab.geometry.cols<1||tab.geometry.cols>256))fail();
@@ -78,8 +79,8 @@ function validateReloadViewV2(value,accepted=false){
   return JSON.parse(JSON.stringify(value));
  }
  const stripped=value.tabs.map(tab=>{
-  if(!keys(tab,['owner','shell','paneId','geometry','draft',...['title','pinned','marked','cwd','presentation'].filter(key=>Object.hasOwn(tab??{},key))])||
-     !validTabMetadata(tab)||!utf8Text(tab.draft)||tab.title!==undefined&&!utf8Text(tab.title)||tab.presentation!==undefined&&!['terminal','chat'].includes(tab.presentation))fail();
+  if(!keys(tab,['owner','shell','paneId','geometry','draft',...['remoteKind','title','pinned','marked','cwd','presentation'].filter(key=>Object.hasOwn(tab??{},key))])||
+     tab.remoteKind!==undefined&&tab.cwd!==undefined||!validTabMetadata(tab)||!utf8Text(tab.draft)||tab.title!==undefined&&!utf8Text(tab.title)||tab.presentation!==undefined&&!['terminal','block','chat'].includes(tab.presentation))fail();
   const {cwd,presentation,...old}=tab;return old;
  });
  validateReloadViewV1({version:1,tabs:stripped,splitEnabled:false,splitEpochs:[],detachedLocal:value.detachedLocal,remoteDraft:value.remoteDraft});

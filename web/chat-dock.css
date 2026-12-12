@@ -1,0 +1,64 @@
+/* One conversation view can occupy the center or the free right edge.
+   Its transcript scrolls independently of the adjacent terminal. */
+#chat-pin {display: inline-flex; gap: .45em; align-items: center;}
+#chat-pin .ui-icon {width: 1.15em; height: 1.15em;}
+#chat-already-docked {margin-block: 10px;}
+#terminal-tools[data-center="agent-workspace"] #chat-already-docked {display: none;}
+#api-dock {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 8;
+  width: var(--chat-size);
+  height: calc(100dvh - var(--header-height));
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--terminal-bg);
+  box-sizing: border-box;
+}
+#api-dock.chat-overlay {z-index: 12; box-shadow: var(--shadow-lg);}
+#chat-resize {left: -4px;}
+.chat-dock-bar {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
+  min-height: max(35px, 2.45rem);
+  padding: 2px 9px 2px 14px;
+}
+.chat-dock-bar > .ui-icon {color: var(--accent);}
+#chat-dock-heading {
+  margin: 0 0 0 4px;
+  flex: 1;
+  font-size: 1rem;
+  font-weight: 600;
+  outline: 0;
+}
+.chat-dock-bar button {display: grid; place-items: center; padding: 5px; background: transparent; color: var(--muted);}
+.chat-dock-bar button:enabled:hover {color: inherit; background: var(--surface-ghost-hover);}
+#chat-dock-body {
+  box-sizing: border-box;
+  container-type: size;
+  min-height: 0;
+  flex: 1;
+  padding: 9px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+#api-dock #workspace-api {height: 100%; margin: 0; border: 0; padding: 0;}
+#api-dock #workspace-api > summary, #api-dock #chat-status:empty {display: none;}
+/* The anonymous contents box inside <details> has no percentage height in WebKit. */
+#api-dock #chat-main {height: 100cqh; min-height: 23rem; min-width: 0;}
+#api-dock #chat-view {flex: 1 1 0; min-height: 0;}
+#api-dock #chat-thread {max-height: none; flex: 1 1 0;}
+#api-dock :is(form,label,.workspace-controls) {min-width: 0; flex-wrap: wrap;}
+#api-dock :is(input,textarea,select,button) {max-width: 100%;}
+#api-dock .chat-welcome {margin-bottom: 12px;}
+#api-dock .chat-heading {gap: 5px;}
+#api-dock #chat-catalog .workspace-controls {row-gap: 6px;}
+#api-dock #chat-select {width: 100%;}
+#api-dock #chat-form {position: sticky; bottom: 0;}
+#api-dock #chat-feedback {overflow-wrap: anywhere;}

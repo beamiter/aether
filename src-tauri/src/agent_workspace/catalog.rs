@@ -2,7 +2,7 @@ use jterm_core::{
     agent_sessions::{AgentSession, SessionCatalog, SessionLibrarySnapshot},
     agent_workspace::{
         ConversationId, ConversationKind, RuntimeState, WorkspaceCliCatalogIndex, WorkspaceClient,
-        WorkspaceCommand, WorkspaceReply,
+        WorkspaceCommand, WorkspaceReply, WorkspaceRow,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -55,32 +55,7 @@ impl Catalog {
             }
             Some(before)
         } else {
-            let generation = self
-                .generation
-                .checked_add(1)
-                .ok_or("Workspace catalog exhausted")?;
-            let catalog = SessionCatalog::discover();
-            let (index, rows) =
-                WorkspaceCliCatalogIndex::prepare(&catalog, &SessionLibrarySnapshot::default());
-            let admitted = rows.iter().map(|row| &row.id).collect::<HashSet<_>>();
-            let sources = catalog
-                .sessions
-                .iter()
-                .filter_map(|session| {
-                    let id = index.identity(session)?;
-                    admitted.contains(id).then(|| (id.clone(), session.clone()))
-                })
-                .collect();
-            if !rows.is_empty() {
-                match self.request(WorkspaceCommand::IndexSessions { sessions: rows })? {
-                    WorkspaceReply::Ack => {}
-                    _ => return Err("Unexpected Workspace index receipt".into()),
-                }
-            }
-            self.sources = sources;
-            self.shown.clear();
-            self.generation = generation;
-            self.next = None;
+            self.discover()?;
             None
         };
         let WorkspaceReply::CatalogPage {
@@ -92,6 +67,68 @@ impl Catalog {
         else {
             return Err("Unexpected Workspace catalog receipt".into());
         };
+        let live = self.live(&rows)?;
+        let rows = rows
+            .into_iter()
+            .filter(|row| row.kind == ConversationKind::Cli)
+            .map(|row| {
+                let availability = self.admit_cli(&row, &live);
+                Row {
+                    availability,
+                    id: row.id,
+                    title: row.title,
+                    provider: row.provider,
+                    directory: row.cwd,
+                    status: row.runtime.label(),
+                }
+            })
+            .collect();
+        self.next = next_before;
+        Ok(Page {
+            generation: self.generation,
+            rows,
+            next_before: next_before.map(|before| before.to_string()),
+        })
+    }
+
+    pub(super) fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    pub(super) fn discover(&mut self) -> Result<(), String> {
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or("Workspace catalog exhausted")?;
+        let catalog = SessionCatalog::discover();
+        let (index, rows) =
+            WorkspaceCliCatalogIndex::prepare(&catalog, &SessionLibrarySnapshot::default());
+        let admitted = rows.iter().map(|row| &row.id).collect::<HashSet<_>>();
+        let sources = catalog
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let id = index.identity(session)?;
+                admitted.contains(id).then(|| (id.clone(), session.clone()))
+            })
+            .collect();
+        if !rows.is_empty() {
+            match self.request(WorkspaceCommand::IndexSessions { sessions: rows })? {
+                WorkspaceReply::Ack => {}
+                _ => return Err("Unexpected Workspace index receipt".into()),
+            }
+        }
+        self.sources = sources;
+        self.shown.clear();
+        self.generation = generation;
+        self.next = None;
+        Ok(())
+    }
+
+    fn live(
+        &mut self,
+        rows: &[WorkspaceRow],
+    ) -> Result<HashMap<ConversationId, uuid::Uuid>, String> {
         let live = if rows.iter().any(|row| {
             row.kind == ConversationKind::Cli
                 && matches!(row.runtime, RuntimeState::Running | RuntimeState::Attached)
@@ -110,40 +147,42 @@ impl Catalog {
         } else {
             HashMap::new()
         };
-        let rows = rows
-            .into_iter()
-            .filter(|row| row.kind == ConversationKind::Cli)
-            .map(|row| {
-                let local = self.sources.contains_key(&row.id);
-                let live_epoch = live.get(&row.id).copied();
-                let availability = Availability {
-                    reopenable: !row.archived
-                        && (live_epoch.is_some() || (local && !row.runtime.is_live())),
-                    removable: local
-                        && live_epoch.is_none()
-                        && !row.runtime.is_live()
-                        && row.runtime != RuntimeState::Conflict,
-                    live_epoch,
-                };
-                if local || live_epoch.is_some() {
-                    self.shown.insert(row.id.clone(), availability);
-                }
-                Row {
-                    availability,
-                    id: row.id,
-                    title: row.title,
-                    provider: row.provider,
-                    directory: row.cwd,
-                    status: row.runtime.label(),
-                }
-            })
-            .collect();
-        self.next = next_before;
-        Ok(Page {
-            generation: self.generation,
-            rows,
-            next_before: next_before.map(|before| before.to_string()),
-        })
+        Ok(live)
+    }
+
+    fn admit_cli(
+        &mut self,
+        row: &WorkspaceRow,
+        live: &HashMap<ConversationId, uuid::Uuid>,
+    ) -> Availability {
+        let local = self.sources.contains_key(&row.id);
+        let live_epoch = live.get(&row.id).copied();
+        let availability = Availability {
+            reopenable: !row.archived
+                && (live_epoch.is_some() || (local && !row.runtime.is_live())),
+            removable: local
+                && live_epoch.is_none()
+                && !row.runtime.is_live()
+                && row.runtime != RuntimeState::Conflict,
+            live_epoch,
+        };
+        if local || live_epoch.is_some() {
+            self.shown.insert(row.id.clone(), availability);
+        }
+        availability
+    }
+
+    pub(super) fn index_cli(&mut self, rows: &[WorkspaceRow]) -> Result<(), String> {
+        let live = self.live(rows)?;
+        self.shown.clear();
+        for row in rows.iter().filter(|row| row.kind == ConversationKind::Cli) {
+            self.admit_cli(row, &live);
+        }
+        Ok(())
+    }
+
+    pub(super) fn can_resume(&self, id: &ConversationId) -> bool {
+        self.shown.get(id).is_some_and(|entry| entry.reopenable)
     }
 
     pub(super) fn source(
@@ -202,7 +241,7 @@ impl Catalog {
             .ok_or_else(|| "Workspace conversation no longer resolves to a local CLI source".into())
     }
 
-    fn request(&mut self, command: WorkspaceCommand) -> Result<WorkspaceReply, String> {
+    pub(super) fn request(&mut self, command: WorkspaceCommand) -> Result<WorkspaceReply, String> {
         super::request_host(&mut self.client, command)
     }
 }

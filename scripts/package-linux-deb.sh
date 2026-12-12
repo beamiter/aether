@@ -28,20 +28,31 @@ trap 'rm -r -- "$stage"' EXIT
 install -D -m 0755 -- "$desktop" "$stage/release/tauri-terminal-lab"
 install -m 0755 -- "$host" "$stage/release/aether-terminal-host"
 terminfo=
+workflow_files=()
 if ! "$legacy"; then
     terminfo="$stage/jterm-256color"
     "$host" terminfo > "$terminfo"
     test -s "$terminfo"
+    source "$project/scripts/workflow-assets.sh"
+    read_workflow_assets "$project/scripts/workflows"
+    for source in "${workflow_sources[@]}"; do
+        file="$stage/workflows/${source##*/}"
+        install -D -m 0644 -- "$source" "$file"
+        workflow_files+=("$file")
+    done
 fi
 
-overlay=$(python3 -B - "$stage/release/aether-terminal-host" "$terminfo" "${4:-}" <<'PY'
+overlay=$(python3 -B - "$stage/release/aether-terminal-host" "$terminfo" "${4:-}" "${workflow_files[@]}" <<'PY'
 import json
+from pathlib import Path
 import sys
 
-host, terminfo, version = sys.argv[1:]
+host, terminfo, version, *workflows = sys.argv[1:]
 files = {"/usr/bin/aether-terminal-host": host}
 if terminfo:
     files["/usr/share/terminfo/j/jterm-256color"] = terminfo
+for source in workflows:
+    files["/usr/share/aether/workflows/" + Path(source).name] = source
 config = {"bundle": {"linux": {"deb": {"files": files}}}}
 if version:
     config["version"] = version

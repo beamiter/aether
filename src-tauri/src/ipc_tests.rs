@@ -173,6 +173,43 @@ fn assert_snapshot_recovery_and_attach_keep_exact_lease_and_receipt(frame_versio
 }
 
 #[test]
+fn remote_tab_rejects_mixed_launch_authority_before_resolving_a_host() {
+    let app = super::application(tauri::test::mock_builder())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let owner = invoke(&window, "open_shell", json!({}));
+    for (field, value) in [
+        ("integrated", json!(true)),
+        ("workingDirectory", json!("/")),
+        ("folderLaunchToken", json!("invalid")),
+        ("paneHistoryId", json!("a".repeat(32))),
+        ("targetEpoch", owner["epoch"].clone()),
+    ] {
+        let mut request = json!({
+            "owner":owner, "preserveInput":true,
+            "remoteHost":{"index":0,"revision":"a".repeat(64)}
+        });
+        request[field] = value;
+        let result = invoke(&window, "activate_local_tab", request);
+        assert!(result["Err"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("remote host")));
+    }
+    assert_eq!(
+        invoke(&window, "list_local_shells", json!({})),
+        json!([owner["epoch"]])
+    );
+    assert_eq!(
+        invoke(&window, "shell_status", json!({"owner":owner}))["epoch"],
+        owner["epoch"]
+    );
+    close_fixture(&window, &owner);
+}
+
+#[test]
 fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -241,6 +278,7 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
                 Some(target_epoch),
                 super::TabActivation {
                     initial_directory_grant: false,
+                    remote_host: None,
                     directory: None,
                     preserve_input: true,
                     integrated: false,

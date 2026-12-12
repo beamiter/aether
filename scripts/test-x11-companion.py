@@ -593,7 +593,7 @@ def exercise_closed_workspace_badge(driver, fixtures, repository, command):
     driver.click("#open-integrated")
     wait_for(lambda: driver.execute(fixtures["READ"])["writable"], "the local terminal did not activate")
     if not driver.execute("return document.querySelector('#terminal-tools').open"):
-        driver.click("#terminal-tools > summary")
+        driver.click("#show-workspace-tools")
     driver.click("#agent-workspace > summary")
     driver.click("#workspace-native > summary")
     wait_for(lambda: driver.execute("return !document.querySelector('#native-save-draft').disabled"),
@@ -955,7 +955,7 @@ def run(args, *, pixel_timing=None):
     profile.mkdir(mode=0o700)
     env.update(PATH=f"{launch}:{env['PATH']}", GDK_BACKEND="x11", LC_ALL="C.UTF-8", NO_AT_BRIDGE="0",
                GDK_SCALE=str(args.gdk_scale),
-               XDG_SESSION_ID="aether-x11-qa", TAURI_WEBVIEW_AUTOMATION="true", LIBGL_ALWAYS_SOFTWARE="1",
+               XDG_SESSION_ID="aether-x11-qa", AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true", LIBGL_ALWAYS_SOFTWARE="1",
                GSETTINGS_BACKEND="memory", GSK_RENDERER="cairo", JWM_COMPOSITOR="1", JWM_COMPOSITOR_API="glx",
                JWM_X11_FRAME_SYNC="0" if args.without_frame_feedback else "1",
                EVA_COMPANION_MODE="off" if args.without_eva else "shared")

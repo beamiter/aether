@@ -21,6 +21,12 @@ test('an old streaming snapshot cannot replace a later preview or a different ex
   assert.throws(()=>validateChatJob({...job,sequence:'2'},job),/Stale API request snapshot/);
   assert.throws(()=>validateChatJob({...job,epoch:'1',sequence:'600'},job),/Stale API request snapshot/);
   assert.throws(()=>validateChatJob({...job,state:'Completed'},job),/Invalid API request snapshot/);
+  assert.throws(()=>validateChatJob({...job,epoch:'02'}),/Invalid API request snapshot/);
+  assert.throws(()=>validateChatJob({...job,sequence:'18446744073709551616'}),/Invalid API request snapshot/);
+  assert.throws(()=>validateChatJob({...job,user_text:'another question',sequence:'4'},job),/Stale API/);
+  assert.throws(()=>validateChatJob({...job,preview:'different preview'},job),/Stale API/);
+  const failed={...job,state:'Failed',can_cancel:false};
+  assert.throws(()=>validateChatJob({...job,sequence:'4'},failed),/Stale API/);
 });
 
 test('Workspace API polling follows live jobs, refresh retries, and the attached view',async t=>{
@@ -37,7 +43,7 @@ test('Workspace API polling follows live jobs, refresh retries, and the attached
 
   function node(){
     const listeners=new Map();
-    return {value:'',options:[],textContent:'',replaceChildren(){},
+    return {value:'',options:[],textContent:'',replaceChildren(){},append(){},
       addEventListener(event,handler){listeners.set(event,handler);},
       fire(event){return listeners.get(event)({preventDefault(){}});}};
   }
@@ -54,8 +60,8 @@ test('Workspace API polling follows live jobs, refresh retries, and the attached
     actions.push(action.operation);
     let value;
     switch(action.operation){
-      case 'create': value={kind:'chat',chat:{...view,job:null}};break;
-      case 'send': value={kind:'job',identity,job:{...job,epoch:String(++submissions+1)}};break;
+      case 'create': value={kind:'chat',chat:{...view,job:null,draft:job.user_text}};break;
+      case 'send': value={kind:'job',identity,job:{...job,user_text:action.text,epoch:String(++submissions+1)}};break;
       case 'observe':
         value=submissions===1?{kind:'job',identity,job:completed}:
           await new Promise(resolve=>{finishObservation=resolve;});
@@ -65,6 +71,7 @@ test('Workspace API polling follows live jobs, refresh retries, and the attached
         value={kind:'chat',chat:{...view,job:completed}};
         break;
       case 'detach': value={kind:'ack'};break;
+      case 'list': value={kind:'catalog',rows:[],next_before:null};break;
       default: assert.fail(`Unexpected operation ${action.operation}`);
     }
     return {request,value};

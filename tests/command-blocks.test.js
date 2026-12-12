@@ -349,3 +349,97 @@ test('Eva failure controls bind the exact retained shell-reported failure and re
   active={...owner,generation:3};blocks.updateOwner();
   assert.equal(calls[0].current(),false);
 });
+
+test('live transcript clear review is scoped to the unchanged snapshot and selected pane',async()=>{
+  const {get,document}=commandBlockDom();
+  let active=owner, changes=0;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async()=>({...snapshot,visibility_revision:'1',can_undo_clear:false}),
+    changeVisibility:async(target,action)=>{
+      assert.equal(target,owner);assert.equal(action,'clear');changes++;
+      return {...snapshot,blocks:[],visibility_revision:'2',can_undo_clear:true};
+    },returnToTerminal(){},
+  });
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  blocks.updateOwner();blocks.openFromCommand('browse');await tick();
+  const confirm=get('#block-clear-confirm'),dialog=get('#block-clear-review');
+  assert.ok(blocks.canClear());
+  blocks.askClear();
+  assert.equal(dialog.open,true);
+  get('#block-clear-cancel').click();
+  confirm.click();
+  assert.equal(changes,0);
+  blocks.askClear();
+  await get('#command-block-refresh').click();
+  confirm.click();
+  assert.equal(changes,0);
+  blocks.askClear();
+  confirm.click();await tick();
+  assert.equal(changes,1);
+  assert.equal(get('#block-undo').hidden,false);
+  active={...owner,generation:4};blocks.updateOwner();
+  assert.equal(get('#block-undo').hidden,true);
+});
+
+test('output copy and command copy target the selected retained revision only',async()=>{
+  const {get,document}=commandBlockDom();
+  const copies=[];
+  const second={...block,sequence:'5',revision:'b'.repeat(64),command:'pwd',output:{kind:'text',text:'/example'}};
+  let active=owner;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async()=>({...snapshot,blocks:[second,block]}),
+    copyText:text=>copies.push(text),returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(blocks.canCopyOutput(),false);
+  blocks.navigateCommandBlocks('oldest');
+  assert.ok(blocks.canCopyOutput());
+  await blocks.copyOutput();
+  const card=get('#command-block-list').children[1];
+  await card.querySelector('.command-block-copy-command').click();
+  assert.deepEqual(copies,[block.output.text,block.command]);
+  blocks.navigateCommandBlocks('select-all');
+  assert.equal(blocks.canCopyOutput(),false);
+  active={...owner,generation:4};blocks.updateOwner();
+  await card.querySelector('.command-block-copy-command').click();
+  assert.equal(copies.length,2);
+});
+
+test('block actions respect the exact selection and only fall back to a failure without a selection',async()=>{
+  const {get,document}=commandBlockDom();
+  let active=owner,idle=true;
+  const failed={...block,exit:7},success={...block,sequence:'5',revision:'b'.repeat(64),command:'pwd',exit:0};
+  const calls=[];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async()=>({...snapshot,blocks:[success,failed]}),
+    askBlock:target=>calls.push(target),canAskBlock:()=>idle,
+    correct:row=>calls.push(row.command),returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  const cards=get('#command-block-list').children;
+  assert.equal(blocks.canAct('ask'),false);
+  blocks.act('explain');
+  blocks.act('correct');
+  assert.deepEqual(calls,[{owner,selection:{sequence:failed.sequence,revision:failed.revision}},failed.command]);
+  blocks.navigateCommandBlocks('newest');
+  assert.equal(blocks.canAct('correct'),false);
+  assert.equal(blocks.canAct('explain'),false);
+  blocks.act('ask');
+  assert.deepEqual(calls[2],{owner,selection:{sequence:success.sequence,revision:success.revision}});
+  idle=false;
+  assert.equal(blocks.canAct('ask'),false);
+  idle=true;
+  blocks.navigateCommandBlocks('select-all');
+  assert.equal(blocks.canAct('ask'),false);
+  assert.equal(blocks.canAct('correct'),false);
+  assert.equal(blocks.canAct('explain'),false);
+  cards[0].open=false;cards[1].open=true;
+  blocks.act('toggle');
+  assert.ok(cards.every(card=>card.open));
+  blocks.act('toggle');
+  assert.ok(cards.every(card=>!card.open));
+  active={...owner,generation:4};
+  assert.equal(blocks.canAct('toggle'),false);
+  cards[0].querySelector('.command-block-ask').click();
+  assert.equal(calls.length,3);
+});

@@ -1,3 +1,4 @@
+import {installSendShortcut, notifyWorkspaceChange, registerWorkspaceView} from './workspace-views.js';
 import {installWorkspaceContext} from './workspace-context.js';
 import {installWorkspaceMissions} from './workspace-missions.js';
 import {installWorkspaceTools} from './workspace-tools.js';
@@ -278,6 +279,7 @@ export function installNativeTasks(document,invoke){
       task.controlled?'Native task view attached.':'Viewing native task history and current evidence.';
     if(action.operation==='start'||action.operation.endsWith('draft'))form.reset();
     if(action.operation==='save_eva_draft')evaDraft=null;
+    notifyWorkspaceChange(document);
   }
 
   function observe(view){
@@ -387,6 +389,7 @@ export function installNativeTasks(document,invoke){
     text('native-verification-command','');text('native-verification-output','');
     resetFollowUp();
     context.reset();
+    notifyWorkspaceChange(document);
   }
 
   function resetFollowUp(){
@@ -394,11 +397,25 @@ export function installNativeTasks(document,invoke){
     followUpInput.setCustomValidity('');
   }
 
+  registerWorkspaceView(document,'Task',{
+    current:()=>active?.task.identity.task,
+    open(id){
+      if(id&&active?.task.identity.task===id)return;
+      if(active||busy||evaDraft){
+        status.textContent='Detach the current task or finish reviewing its draft before opening another.';
+        return;
+      }
+      if(id)return work(()=>choose({operation:'open',task:id}));
+      if(!catalogLoaded)return work(()=>list());
+    },
+  });
+  installSendShortcut(followUpInput,followUpSend);
   root.hidden=false;
   openEvaAttention=async (ticket, opened)=>{
     if(active||busy||evaDraft)throw new Error('Finish reviewing the current native task before opening another.');
     await work(()=>choose({operation:'open_eva_attention',ticket}),error=>{throw error;});
     opened();
+    document.dispatchEvent?.(new CustomEvent('aether-open-tool',{detail:'workspace-native'}));
     byId('terminal-tools').open=true;
     byId('agent-workspace').open=true;
     root.open=true;
@@ -416,6 +433,7 @@ export function installNativeTasks(document,invoke){
     evaDraft={id:draft.id,closed};
     title.value=new TextEncoder().encode(draft.title).byteLength<=160?draft.title:'';
     goal.value=draft.goal;
+    document.dispatchEvent?.(new CustomEvent('aether-open-tool',{detail:'workspace-native'}));
     byId('terminal-tools').open=true;
     byId('agent-workspace').open=true;
     root.open=true;
@@ -424,7 +442,7 @@ export function installNativeTasks(document,invoke){
     repository.focus({preventScroll:true});
     controls();
   };
-  root.addEventListener('toggle',()=>{if(root.open&&!catalogLoaded&&!active&&!evaDraft)void work(()=>list());});
+  root.addEventListener('toggle',()=>{if(root.open&&!catalogLoaded&&!active&&!evaDraft&&!busy)void work(()=>list());});
   refresh.addEventListener('click',()=>work(()=>list()));
   more.addEventListener('click',()=>work(()=>list(cursor)));
   select.addEventListener('change',controls);

@@ -1,19 +1,50 @@
-// Apply explicit process launch options once through the normal shell opener.
-export async function initializeStartup({invoke, canOpen, noRestore, open, showBlocks, report}) {
+const profiles = ['terminal', 'block', 'chat'];
+
+export function shellConfiguration(profile) {
+  return ['block', 'chat'].includes(profile)
+    ? {shell: 'jsh', presentation: profile}
+    : {shell: 'plain', presentation: 'terminal'};
+}
+
+export function startupProfile(preference, {defaultView, startupOverride, jshAvailable}) {
+  const requested = startupOverride ?? (profiles.includes(preference) || preference === 'welcome' ? preference : 'auto');
+  const profile = requested === 'auto' ? defaultView : requested;
+  return jshAvailable === false && ['block','chat'].includes(profile) ? 'terminal' : profile;
+}
+
+// The native claim is single-use across reloads. A saved layout takes
+// precedence over the implicit shell unless the user skipped restoration.
+export async function initializeStartup({invoke, canOpen, noRestore, open, report,
+    hasLayout = () => false, preference = () => 'auto', configure = () => {}}) {
   if (typeof invoke !== 'function') return;
   try {
     const options = await invoke('claim_startup_options');
-    if (!options?.apply) return;
-    if (typeof options.start !== 'boolean' || typeof options.noRestore !== 'boolean' ||
-        typeof options.execute !== 'boolean' || ![null, 'block', 'chat'].includes(options.mode)) {
+    if (!options) return;
+    if (typeof options.apply !== 'boolean' || typeof options.start !== 'boolean' ||
+        typeof options.noRestore !== 'boolean' || typeof options.execute !== 'boolean' ||
+        ![null, 'block', 'chat'].includes(options.mode) ||
+        (options.defaultView !== undefined && !profiles.includes(options.defaultView)) ||
+        (options.startupOverride != null && ![...profiles,'welcome'].includes(options.startupOverride)) ||
+        [options.workspaceEnabled,options.jshAvailable,options.safeMode].some(flag => flag !== undefined && typeof flag !== 'boolean')) {
       throw new Error('Invalid native startup options.');
     }
+    const saved = preference();
+    const profile = startupProfile(saved, options);
+    configure({defaultView: options.defaultView, startupOverride: options.startupOverride,
+      jshAvailable: options.jshAvailable, workspace: options.workspaceEnabled !== false, safeMode:options.safeMode === true, preference:saved});
+    if (!options.apply) return;
     if (options.noRestore) noRestore();
-    if (!options.start) return;
-    if (!canOpen()) { report('Startup terminal is waiting for the current session operation to finish.'); return; }
-    const opened = await open({shell: options.execute || options.mode === null ? 'plain' : 'jsh',
-      presentation: options.mode === 'chat' && !options.execute ? 'chat' : 'terminal'});
-    if (options.mode === 'block' && opened === true) showBlocks();
+    if (!options.start && (!profiles.includes(profile) || (!options.noRestore && hasLayout()))) return;
+    if (!canOpen()) {
+      if (options.start) report('Startup terminal is waiting for the current session operation to finish.');
+      return;
+    }
+    const configuration = shellConfiguration(options.start ? options.mode : profile);
+    const opened = await open(configuration);
     if (options.execute && opened === true) report('Local command started from the launch arguments.');
+    if (!options.start && opened === true && options.jshAvailable === false &&
+        ['block','chat'].includes(options.startupOverride ?? saved)) {
+      report('jsh is unavailable. Opened the configured shell.');
+    }
   } catch (error) { report(`Startup terminal unavailable: ${String(error?.message ?? error)}`); }
 }

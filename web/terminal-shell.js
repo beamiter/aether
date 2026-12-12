@@ -1,6 +1,27 @@
 import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
+import {fuzzyHistoryMatch} from './command-history.js';
 
-export function installTerminalShell(document, {actions, isComposing, keyboardScope, paletteScope = keyboardScope}) {
+// Prefer exact words in labels and active bindings. Only fall back to a
+// subsequence when a normal search produced no results.
+export function paletteMatches(value, actions, keysFor, sources = {}) {
+  const raw = value.trim();
+  const prefix = raw[0] === '>' || Object.hasOwn(sources, raw[0]) ? raw[0] : '';
+  const term = raw.slice(prefix.length).trim();
+  if (prefix && prefix !== '>' && prefix !== '#') return sources[prefix](term);
+  const rows = prefix === '#' ? [] : [...actions];
+  if (sources['#'] && (prefix === '#' || !prefix && term)) rows.push(...sources['#']());
+  if (!term) return rows;
+  const words = term.toLowerCase().split(/\s+/);
+  const strict = rows.filter(action => {
+    const text = [action.label, ...keysFor(action)].join(' ').toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+  if (strict.length || term.length < 3) return strict;
+  return rows.filter(action => words.every(word => fuzzyHistoryMatch(action.label, word)));
+}
+
+export function installTerminalShell(document, {actions, isComposing, keyboardScope, paletteScope = keyboardScope,
+    sources = {}, beforeRun = () => {}}) {
   const dialog = document.querySelector('#command-palette');
   const query = document.querySelector('#command-palette-query');
   const list = document.querySelector('#command-palette-results');
@@ -55,6 +76,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   function run(action) {
     if (action.enabled && !action.enabled()) return;
     if (dialog.open) dialog.close();
+    beforeRun(action);
     action.run();
   }
 
@@ -86,14 +108,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }
 
   function matchingActions() {
-    const words = query.value.toLowerCase().trim().split(/\s+/);
-    return actions.filter(action => {
-      const label = [action.label, ...keysFor(action)].join(' ').toLowerCase();
-      return words.every(word => label.includes(word));
-    });
+    return paletteMatches(query.value, actions, keysFor, sources);
   }
 
   function render(matches = matchingActions()) {
+    for (const selector of scopeButtons) {
+      selector.setAttribute('aria-pressed',String(query.value.trimStart().startsWith(selector.dataset.scope)));
+    }
     const focusedAction = rows.find(({button}) => button === document.activeElement)?.action;
     rows = matches.map(action => {
       const item = document.createElement('li');
@@ -108,7 +129,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       updateHint(action, hint);
       button.append(hint);
       button.addEventListener('click', () => {
-        if (button.getAttribute('aria-disabled') !== 'true') run(action);
+        if (dialog.open && rows.some(row => row.button === button) && button.getAttribute('aria-disabled') !== 'true') run(action);
       });
       item.append(button);
       return {item, action, button, reason, hint};
@@ -132,6 +153,23 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     query.focus();
   }
 
+  const scopeButtons = [...(dialog.querySelectorAll?.('button[data-scope]') ?? [])];
+  for (const selector of scopeButtons) selector.addEventListener('click', () => {
+    const key = selector.dataset.scope;
+    const raw = query.value.trimStart();
+    const current = raw[0] === '>' || Object.hasOwn(sources, raw[0]) ? raw[0] : '';
+    query.value = (key === current ? '' : key+' ') + raw.slice(current.length).trimStart();
+    query.focus();
+    render();
+  });
+  document.addEventListener('aether-tab-privacy-changed', () => { if (dialog.open) render(); });
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    query.value = '';
+    rows = [];
+    defaultButton = null;
+    list.replaceChildren();
+  });
   paletteButton.addEventListener('click', toggle);
   dismiss.addEventListener('click', () => dialog.close());
   query.addEventListener('input', () => render());
@@ -139,6 +177,12 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   query.addEventListener('blur', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229 || event.key === 'Process' || isComposing()) return;
+    // WebKit's search field can consume Escape even with an empty query.
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault();
+      if (!event.repeat) dialog.close();
+      return;
+    }
     if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
     const index = rows.findIndex(({button}) => button === event.target);
     const fromQuery = event.target === query;
@@ -179,7 +223,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         event.target?.id !== 'ime-input' && event.target?.closest?.('input, textarea, [contenteditable]')) return;
     const allowed = action === paletteAction
       ? dialog.open || paletteScope(event.target)
-      : !dialog.open && keyboardScope(event.target, action);
+      : !dialog.open && keyboardScope(event.target, action, event);
     if (!allowed) return;
     if (action.shortcutEnabled && (!action.shortcutEnabled() || action.enabled?.() === false)) return;
     // Host shortcuts never become input to the attached PTY.
@@ -197,6 +241,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   document.defaultView?.addEventListener('blur', () => heldKeys.clear());
   setShortcuts([]);
   return {refreshAvailability, isOpen: () => dialog.open, setShortcuts,
+    matchesShortcut: (id, event) => bindings.get(keyboardChord(event))?.action.id === id,
     shortcuts: () => bindable.filter(action => action.id)
       .map(action => ({id: action.id, label: action.label, keys: keysFor(action)}))};
 }

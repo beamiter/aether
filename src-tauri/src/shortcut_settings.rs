@@ -9,9 +9,25 @@ use std::{
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    sync::LazyLock,
 };
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+// Each line starts with a public palette ID, followed by any family aliases.
+// The native workbench smoke compares all canonical IDs to the rendered
+// Shortcuts dialog, including actions unavailable in the current pane.
+const ACTIONS: &str = include_str!("shortcut_actions.txt");
+static ACTION_IDS: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
+    let mut ids = BTreeMap::new();
+    for line in ACTIONS.lines() {
+        let mut words = line.split_ascii_whitespace();
+        if let Some(id) = words.next() {
+            ids.insert(id, id);
+            ids.extend(words.map(|alias| (alias, id)));
+        }
+    }
+    ids
+});
 
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Binding {
@@ -111,7 +127,14 @@ fn parse_config(contents: &str) -> Result<(Vec<Binding>, Vec<String>), toml::de:
         };
         let key = chord.canonical();
         let display = chord.display();
-        let action = (!is_unbind_token(&action)).then_some(action);
+        // Resolve aliases before comparing equivalent spellings of a chord.
+        // Validate after resolving collisions so an invalid second entry
+        // cannot accidentally enable the first one.
+        let action = (!is_unbind_token(&action)).then(|| {
+            ACTION_IDS
+                .get(action.as_str())
+                .map_or(action, |id| (*id).to_owned())
+        });
         match bindings.entry(key.clone()) {
             Entry::Vacant(entry) => {
                 entry.insert(Some(Binding {
@@ -132,12 +155,77 @@ fn parse_config(contents: &str) -> Result<(Vec<Binding>, Vec<String>), toml::de:
             }
         }
     }
-    Ok((bindings.into_values().flatten().collect(), diagnostics))
+    let bindings = bindings.into_values().flatten().filter(|binding| {
+        let Some(action) = &binding.action else {
+            return true;
+        };
+        if matches!(binding.key.as_str(), "ctrl+v" | "super+v" | "shift+insert") {
+            diagnostics.push(format!(
+                "{} belongs to the terminal clipboard.",
+                binding.display
+            ));
+        } else if !ACTION_IDS.contains_key(action.as_str()) {
+            diagnostics.push(format!(
+                "{} has an unknown action. See Shortcuts for supported actions.",
+                binding.display
+            ));
+        } else {
+            return true;
+        }
+        false
+    });
+    Ok((bindings.collect(), diagnostics))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_actions_and_compatibility_names_are_unambiguous() {
+        assert_eq!(ACTIONS.split_ascii_whitespace().count(), ACTION_IDS.len());
+        for (&name, &canonical) in ACTION_IDS.iter() {
+            let config = format!(r#""F5" = "{name}""#);
+            let (bindings, issues) = parse_config(&config).unwrap();
+            assert!(issues.is_empty(), "{name}");
+            assert_eq!(bindings[0].action.as_deref(), Some(canonical));
+        }
+        let (bindings, issues) = parse_config(
+            r#""ctrl+a" = "open_ai_panel"
+               "control+a" = "toggle_ai_panel"
+               "F8" = "history_palette"
+               "F9" = "open_workflows""#,
+        )
+        .unwrap();
+        assert!(issues.is_empty());
+        assert_eq!(bindings.len(), 3);
+        assert_eq!(bindings[0].action.as_deref(), Some("workspace:api"));
+        assert_eq!(bindings[1].action.as_deref(), Some("history:open"));
+        assert_eq!(bindings[2].action.as_deref(), Some("workflow:open"));
+    }
+
+    #[test]
+    fn invalid_actions_and_reserved_paste_chords_do_not_replace_live_bindings() {
+        let (bindings, issues) = parse_config(
+            r#""ctrl+t" = "session:typo"
+               "ctrl+v" = "session:new"
+               "Super+V" = "workspace:api"
+               "shift+insert" = "session:ssh"
+               "control+x" = "session:new"
+               "ctrl+x" = "session:missing"
+               "F5" = "none"
+               "F8" = "ui:settings""#,
+        )
+        .unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].action, None);
+        assert_eq!(bindings[1].action.as_deref(), Some("ui:settings"));
+        assert_eq!(issues.len(), 5);
+        assert_eq!(issues.iter().filter(|s| s.contains("clipboard")).count(), 3);
+        assert!(issues.iter().any(|s| s.contains("unknown action")));
+        assert!(issues.iter().any(|s| s.contains("Conflicting")));
+        assert!(!issues.join(" ").contains("typo"));
+    }
 
     #[test]
     fn overrides_share_family_aliases_and_unbind_semantics() {

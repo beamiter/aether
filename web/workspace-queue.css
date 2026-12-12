@@ -1,0 +1,86 @@
+/* The queue uses the same controls both in All tools and in the center. */
+#workspace-queue {container: queue / inline-size;}
+.queue-toolbar, #queue-filters, .queue-summary, #queue-launch-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 10px 0;
+}
+#queue-query {flex: 1 1 16rem; min-width: 0;}
+#queue-current {color: var(--accent);}
+#queue-filters {gap: 4px;}
+#queue-filters button {
+  font-size: .9rem;
+  padding: 5px 9px;
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
+}
+#queue-filters button:hover {background: var(--surface-ghost-hover);}
+#queue-filters button[aria-pressed="true"] {color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border);}
+.queue-summary {justify-content: space-between;}
+#queue-count, #queue-status, #queue-plan-note {
+  font-size: .92rem;
+  color: var(--muted);
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+#workspace-queue [data-state="error"] {color: var(--failure);}
+#queue-status:empty {display: none;}
+#queue-empty {
+  padding: 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  text-align: center;
+}
+#queue-entries {
+  list-style: none;
+  padding: 0 4px;
+  margin: 4px -4px 12px;
+  max-height: min(46vh,30rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 5px;
+}
+#queue-entries li {margin: 5px 0; --queue-status-color: var(--muted);}
+#queue-entries li[data-state="running"] {--queue-status-color: var(--accent);}
+#queue-entries li:is([data-state="accepted"],[data-state="ready"]) {--queue-status-color: var(--success);}
+#queue-entries li:is([data-state="waiting"],[data-state="review"]) {--queue-status-color: var(--warning);}
+#queue-entries li:is([data-state="blocked"],[data-state="unconfirmed"]) {--queue-status-color: var(--failure);}
+#queue-entries button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  border-inline-start: 3px solid var(--queue-status-color);
+  background: var(--surface-1);
+  padding: 9px 12px;
+  text-align: start;
+  font-weight: 400;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#queue-entries button:hover:enabled {background: var(--surface-control);}
+#queue-entries button[aria-current="true"] {background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-border);}
+#queue-entries button:disabled {opacity: .8;}
+#queue-entries span {color: var(--muted); font-size: .91rem;}
+#queue-entries button > span:first-of-type {color: var(--queue-status-color);}
+#queue-selected {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+}
+#queue-task-title {margin: 0 0 8px; overflow-wrap: anywhere;}
+#queue-dependency-query, #queue-dependencies {width: 100%; box-sizing: border-box;}
+#queue-dependencies option {padding: 4px;}
+#queue-launch-controls {border-top: 1px solid var(--border); padding-top: 10px;}
+#queue-launch-controls label {flex: 1 1 21rem;}
+#queue-save:enabled, #queue-launch:enabled {color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft);}
+@container queue (width < 32rem) {
+  #queue-query {flex-basis: 100%;}
+  #queue-selected {padding: 8px;}
+  #queue-filters button, .queue-toolbar button {padding: 4px 6px;}
+}

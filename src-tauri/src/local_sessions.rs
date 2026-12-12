@@ -207,6 +207,9 @@ impl<T, const LIMIT: usize> Registry<T, LIMIT> {
 
 struct OwnedLocalPty {
     bridge: LiveBridge,
+    // The launcher runs locally, but its output and working directory do
+    // not belong to a local shell. Keep this identity across view changes.
+    remote_shell: bool,
     history: Option<PaneHistory>,
     target: SessionSelector,
     output_ready: Arc<AtomicBool>,
@@ -221,6 +224,7 @@ struct OwnedLocalPty {
 pub(crate) struct TabActivation {
     pub(crate) preserve_input: bool,
     pub(crate) integrated: bool,
+    pub(crate) remote_host: Option<crate::remote_hosts::Selection>,
     pub(crate) format: LiveFrameFormat,
     pub(crate) history: Option<HistoryRequest>,
     pub(crate) window_pixels: Option<ViewportPixels>,
@@ -233,9 +237,36 @@ pub(crate) struct AttachedView {
     #[serde(flatten)]
     view: Resume<LocalSnapshot>,
     input_allowed: bool,
+    remote_shell: bool,
     pointer_file_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pane_history_id: Option<String>,
+}
+
+impl OwnedLocalPty {
+    fn attached_view(
+        &self,
+        view: Resume<LocalSnapshot>,
+        input_allowed: bool,
+        allow_file_reference: bool,
+    ) -> AttachedView {
+        AttachedView {
+            view,
+            input_allowed,
+            remote_shell: self.remote_shell,
+            pointer_file_ready: !self.remote_shell
+                && allow_file_reference
+                && self.bridge.activation_file_reference_ready(),
+            pane_history_id: self.bridge.completed_pane_id().map(str::to_owned),
+        }
+    }
+
+    fn local_directory(&self) -> Result<Option<std::path::PathBuf>, String> {
+        if self.remote_shell {
+            return Ok(None);
+        }
+        self.bridge.observed_shell_directory(self.target.epoch)
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -250,6 +281,7 @@ struct PendingTab {
     source: Option<Attachment>,
     requested_epoch: Option<u32>,
     integrated: bool,
+    remote_host: Option<crate::remote_hosts::Selection>,
     restored_pane: Option<String>,
     directory: Option<std::path::PathBuf>,
     initial_directory_grant: bool,
@@ -334,11 +366,11 @@ impl LocalSessions {
         {
             return Ok(false);
         }
-        let result = self
-            .registry
-            .reader(&owner.session)?
-            .bridge
-            .reply_clipboard_read(owner, query, text);
+        let owned = self.registry.reader(&owner.session)?;
+        if owned.remote_shell {
+            return Ok(false);
+        }
+        let result = owned.bridge.reply_clipboard_read(owner, query, text);
         if let Some(worker) = &self.worker {
             worker.wake();
         }
@@ -366,7 +398,9 @@ impl LocalSessions {
                 self.registry
                     .reader(&owner.session)
                     .ok()
-                    .filter(|owned| owned.bridge.validate_input(owner).is_ok())
+                    .filter(|owned| {
+                        !owned.remote_shell && owned.bridge.validate_input(owner).is_ok()
+                    })
                     .map(|_| owner.session.clone())
             })
         } else {
@@ -413,7 +447,10 @@ impl LocalSessions {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn retains_companion_shell(&self, session: &str) -> bool {
-        self.registry.sessions.contains_key(session)
+        self.registry
+            .sessions
+            .get(session)
+            .is_some_and(|pty| !pty.remote_shell)
     }
 
     #[cfg(target_os = "linux")]
@@ -455,6 +492,9 @@ impl LocalSessions {
 
     #[cfg(target_os = "linux")]
     fn observe_companion_shell(pty: &OwnedLocalPty) -> Option<crate::companion::ShellView> {
+        if pty.remote_shell {
+            return None;
+        }
         let activity = pty.bridge.command_activity(pty.target.epoch).ok()?;
         if activity.alternate_screen {
             return None;
@@ -480,7 +520,7 @@ impl LocalSessions {
             .filter(|id| id.as_str() == pane);
         let pty = id
             .and_then(|id| self.registry.sessions.get(id))
-            .filter(|pty| pty.bridge.has_acknowledged_frame())
+            .filter(|pty| !pty.remote_shell && pty.bridge.has_acknowledged_frame())
             .ok_or("Use a failed command from the current local terminal.")?;
         pty.bridge.failed_command_output(pty.target.epoch, sequence)
     }
@@ -496,15 +536,14 @@ impl LocalSessions {
             .as_ref()
             .filter(|id| id.as_str() == pane)
             .and_then(|id| self.registry.sessions.get(id))
-            .filter(|pty| pty.bridge.has_acknowledged_frame())
+            .filter(|pty| !pty.remote_shell && pty.bridge.has_acknowledged_frame())
             .ok_or("Use the acknowledged current local terminal to review archived output.")?;
         let activity = pty.bridge.command_activity(pty.target.epoch)?;
         if activity.running || activity.alternate_screen || activity.prompt.is_none() {
             return Err("Review archived output from an idle normal local terminal.".into());
         }
         let directory = pty
-            .bridge
-            .observed_shell_directory(pty.target.epoch)?
+            .local_directory()?
             .ok_or("The current local terminal directory could not be verified.")?;
         Ok((pty.bridge.attachment(pty.target.epoch)?, directory))
     }
@@ -521,7 +560,7 @@ impl LocalSessions {
             .as_ref()
             .filter(|id| id.as_str() == pane)
             .and_then(|id| self.registry.sessions.get(id))
-            .filter(|pty| pty.bridge.has_acknowledged_frame())
+            .filter(|pty| !pty.remote_shell && pty.bridge.has_acknowledged_frame())
             .ok_or("Use a failed command from the current local terminal.")?;
         let epoch = pty.target.epoch;
         let owner = pty.bridge.attachment(epoch)?;
@@ -558,8 +597,7 @@ impl LocalSessions {
             }
         }?;
         let cwd = pty
-            .bridge
-            .observed_shell_directory(epoch)?
+            .local_directory()?
             .ok_or("The current local terminal directory could not be verified.")?;
         Ok((captured, cwd))
     }
@@ -620,6 +658,22 @@ impl LocalSessions {
         self.open_fresh(false, format, None, window_pixels, None, shared)
     }
 
+    pub(crate) fn check_folder_source(&mut self, owner: Option<&Attachment>) -> Result<(), String> {
+        let Some(owner) = owner else {
+            return self
+                .registry
+                .reader
+                .is_none()
+                .then_some(())
+                .ok_or_else(|| "Choose the current local terminal to open a Files folder.".into());
+        };
+        let source = self.registry.reader(&owner.session)?;
+        if source.remote_shell {
+            return Err("Return to the local terminal that opened Files.".into());
+        }
+        source.bridge.validate_attachment(owner).map(|_| ())
+    }
+
     pub(crate) fn list_epochs(&self) -> Vec<u32> {
         // Attachment IDs are also needed for close/input. Discovery exposes
         // only local epoch labels and cannot manufacture an attachment.
@@ -646,7 +700,7 @@ impl LocalSessions {
         &mut self,
         epoch: u32,
         format: LiveFrameFormat,
-    ) -> Result<Option<Resume<LocalSnapshot>>, String> {
+    ) -> Result<Option<AttachedView>, String> {
         let target = self.target_for_epoch(epoch)?;
         self.attach(Some(&target), format)
     }
@@ -678,6 +732,7 @@ impl LocalSessions {
                 worker,
                 colors,
                 directory,
+                None,
             )?;
             Ok((owner.session.clone(), owned, owner))
         })?;
@@ -697,11 +752,12 @@ impl LocalSessions {
         worker: &LocalWorker,
         colors: Option<jterm_engine::colors::TerminalDefaultColors>,
         inherited_directory: Option<std::fs::File>,
+        remote_host: Option<&crate::remote_hosts::Selection>,
     ) -> Result<(OwnedLocalPty, Attachment), String> {
         let launch = crate::cli::launch_options();
         let inherited_directory = match inherited_directory {
             Some(directory) => Some(directory),
-            None if prev_epoch == 0 => launch
+            None if prev_epoch == 0 && remote_host.is_none() => launch
                 .working_directory
                 .as_ref()
                 .map(|directory| {
@@ -715,7 +771,7 @@ impl LocalSessions {
             None => None,
         };
         let preferences = crate::appearance::saved_preferences();
-        let execute = (prev_epoch == 0)
+        let execute = (prev_epoch == 0 && remote_host.is_none())
             .then_some(launch.execute.as_deref())
             .flatten();
         let history = if execute.is_some() { None } else { history };
@@ -736,7 +792,16 @@ impl LocalSessions {
         let mut bridge = LiveBridge::local_desktop_after(prev_epoch);
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
-        let epoch = if let Some(argv) = execute {
+        let epoch = if let Some(selection) = remote_host {
+            let argv = crate::remote_hosts::launch_argv(selection)?;
+            bridge.open_remote_command(
+                24,
+                80,
+                &argv,
+                window_pixels,
+                crate::TERMINAL_PROGRAM_VERSION,
+            )?
+        } else if let Some(argv) = execute {
             let directory = match &launch.working_directory {
                 Some(directory) => directory.clone(),
                 None => std::env::current_dir()
@@ -750,11 +815,7 @@ impl LocalSessions {
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
             )?
-        } else if let Some(shell) = preferences
-            .local_shell
-            .as_deref()
-            .filter(|_| launch.mode.is_none())
-        {
+        } else if let Some(shell) = preferences.local_shell.as_deref().filter(|_| !integrated) {
             bridge.open_desktop_custom_shell(
                 24,
                 80,
@@ -790,6 +851,7 @@ impl LocalSessions {
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {
             bridge,
+            remote_shell: remote_host.is_some(),
             history,
             target: SessionSelector {
                 session: owner.session.clone(),
@@ -849,12 +911,22 @@ impl LocalSessions {
         let TabActivation {
             preserve_input,
             integrated,
+            remote_host,
             format,
             history,
             window_pixels,
             directory,
             initial_directory_grant,
         } = options;
+        if remote_host.is_some()
+            && (target_epoch.is_some()
+                || integrated
+                || directory.is_some()
+                || initial_directory_grant
+                || history.is_some())
+        {
+            return Err("A remote host requires a new tab without local shell integration, directory, or history.".into());
+        }
         if directory.is_some() && target_epoch.is_some() {
             return Err("Choose a working directory only for a new shell.".into());
         }
@@ -866,6 +938,7 @@ impl LocalSessions {
             pending.source.as_ref() == owner
                 && pending.requested_epoch == target_epoch
                 && pending.integrated == integrated
+                && pending.remote_host == remote_host
                 && pending.restored_pane == restored_pane
                 && pending.directory == directory
                 && pending.initial_directory_grant == initial_directory_grant
@@ -875,22 +948,21 @@ impl LocalSessions {
             if fresh_local && owned.bridge.validate_input(&pending.target).is_ok() {
                 return Err("A local shell reader is already active. Use its exact attachment to open another tab.".into());
             }
-            return Ok(AttachedView {
-                view: Resume {
-                    owner: pending.target.clone(),
-                    frame: owned
-                        .bridge
-                        .pending_local_tab_with(&pending.target, snapshot_encoder(format))?,
-                },
-                input_allowed: pending.input_allowed,
-                pointer_file_ready: owned.bridge.activation_file_reference_ready(),
-                pane_history_id: owned.bridge.completed_pane_id().map(str::to_owned),
-            });
+            let view = Resume {
+                owner: pending.target.clone(),
+                frame: owned
+                    .bridge
+                    .pending_local_tab_with(&pending.target, snapshot_encoder(format))?,
+            };
+            return Ok(owned.attached_view(view, pending.input_allowed, true));
         }
 
         let preserve_input = if let Some(owner) = owner {
             let source = self.registry.reader(&owner.session)?;
             source.bridge.next_detached_generation(owner)?;
+            if source.remote_shell && (directory.is_some() || initial_directory_grant) {
+                return Err("A remote shell cannot authorize a local working directory.".into());
+            }
             if preserve_input && !source.bridge.can_park_local_input(owner) {
                 return Err("Wait for the current shell input before switching tabs.".into());
             }
@@ -916,15 +988,18 @@ impl LocalSessions {
 
         let inherited_directory = if let Some(path) = directory.as_deref() {
             Some(open_directory(path)?)
-        } else if target_epoch.is_none() {
-            owner
-                .map(|owner| {
-                    self.registry
-                        .reader(&owner.session)?
-                        .bridge
-                        .pin_shell_directory(owner)
-                })
-                .transpose()?
+        } else if target_epoch.is_none() && remote_host.is_none() {
+            match owner {
+                Some(owner) => {
+                    let source = self.registry.reader(&owner.session)?;
+                    if source.remote_shell {
+                        None
+                    } else {
+                        Some(source.bridge.pin_shell_directory(owner)?)
+                    }
+                }
+                None => None,
+            }
         } else {
             None
         };
@@ -952,6 +1027,7 @@ impl LocalSessions {
                 self.worker.as_ref().unwrap(),
                 colors,
                 inherited_directory,
+                remote_host.as_ref(),
             )?;
             let Entry::Vacant(entry) = self.registry.sessions.entry(original.session) else {
                 return Err("terminal session ID collision".into());
@@ -974,13 +1050,12 @@ impl LocalSessions {
         let target = &view.owner;
         self.registry.reader = Some(target.session.clone());
         self.parked_view = None;
-        let bridge = self.retained_bridge(target.epoch)?;
-        let pane_history_id = bridge.completed_pane_id().map(str::to_owned);
-        let pointer_file_ready = target_epoch.is_some() && bridge.activation_file_reference_ready();
+        let owned = self.registry.reader(&target.session)?;
         self.pending_tab = Some(PendingTab {
             source: owner.cloned(),
             requested_epoch: target_epoch,
             integrated,
+            remote_host,
             restored_pane,
             directory,
             initial_directory_grant,
@@ -989,19 +1064,14 @@ impl LocalSessions {
             input_allowed,
         });
         self.worker.as_ref().unwrap().wake();
-        Ok(AttachedView {
-            view,
-            input_allowed,
-            pointer_file_ready,
-            pane_history_id,
-        })
+        Ok(owned.attached_view(view, input_allowed, target_epoch.is_some()))
     }
 
     pub(crate) fn attach(
         &mut self,
         target: Option<&SessionSelector>,
         format: LiveFrameFormat,
-    ) -> Result<Option<Resume<LocalSnapshot>>, String> {
+    ) -> Result<Option<AttachedView>, String> {
         let attached =
             self.registry
                 .attach(target.map(|target| target.session.as_str()), |owned| {
@@ -1011,11 +1081,11 @@ impl LocalSessions {
                         .ok_or("terminal session closed")?;
                     owned.bridge.enable_inline_graphics(format);
                     owned.parked_input = false;
-                    Ok(view)
+                    Ok(owned.attached_view(view, false, false))
                 })?;
         if let Some(view) = &attached {
             self.parked_view = None;
-            self.retire_stale_stream(&view.owner);
+            self.retire_stale_stream(&view.view.owner);
             self.worker.as_ref().unwrap().wake();
         }
         Ok(attached)
@@ -1060,7 +1130,6 @@ impl LocalSessions {
         }
         self.ensure_worker(shared)?;
         self.retire_view(owner, preserve_input)?;
-        self.pending_tab = None;
         self.parked_view = Some((owner.clone(), preserve_input));
         Ok(())
     }
@@ -1156,6 +1225,18 @@ impl LocalSessions {
         self.group_reload_writers = None;
     }
 
+    // A lost activation receipt is replayable only while its target owns the
+    // reader. Closing a different, parked session must preserve that receipt.
+    fn forget_activation(&mut self, session: &str) {
+        if self
+            .pending_tab
+            .as_ref()
+            .is_some_and(|pending| pending.target.session == session)
+        {
+            self.pending_tab = None;
+        }
+    }
+
     fn retire_view(&mut self, owner: &Attachment, parked_input: bool) -> Result<(), String> {
         self.registry.detach(&owner.session, |owned| {
             owned.passive_resize_allowed = owned.bridge.validate_input(owner).is_ok();
@@ -1165,6 +1246,7 @@ impl LocalSessions {
             owned.parked_input = parked_input;
             Ok(())
         })?;
+        self.forget_activation(&owner.session);
         if self
             .stream
             .as_ref()
@@ -1548,8 +1630,7 @@ impl LocalSessions {
                 .filter(|pty| pty.target.epoch == tab.epoch)
                 .ok_or("Retained shell identity changed.")?;
             let cwd = pty
-                .bridge
-                .observed_shell_directory(pty.target.epoch)?
+                .local_directory()?
                 .and_then(|path| path.to_str().map(str::to_owned))
                 .filter(|path| valid_directory(path));
             rows.push(WorkingDirectory {
@@ -1578,7 +1659,7 @@ impl LocalSessions {
             if epochs.is_some_and(|epochs| !epochs.contains(&pty.target.epoch)) {
                 continue;
             }
-            if let Some(path) = pty.bridge.observed_shell_directory(pty.target.epoch)? {
+            if let Some(path) = pty.local_directory()? {
                 directories.push((pty.target.epoch, path));
             }
         }
@@ -1589,10 +1670,11 @@ impl LocalSessions {
         &mut self,
         owner: &Attachment,
     ) -> Result<std::fs::File, String> {
-        self.registry
-            .reader(&owner.session)?
-            .bridge
-            .pin_shell_directory(owner)
+        let owned = self.registry.reader(&owner.session)?;
+        if owned.remote_shell {
+            return Err("Files cannot follow the working directory of a remote shell.".into());
+        }
+        owned.bridge.pin_shell_directory(owner)
     }
 
     fn retained_bridge(&self, epoch: u32) -> Result<&LiveBridge, String> {
@@ -1675,16 +1757,11 @@ impl LocalSessions {
             .ok_or("terminal session closed")?;
         owned.bridge.enable_inline_graphics(format);
         let input_allowed = owned.bridge.can_resume_local_input();
-        let pane_history_id = owned.bridge.completed_pane_id().map(str::to_owned);
-        self.retire_stale_stream(&view.owner);
+        let attached = owned.attached_view(view, input_allowed, false);
+        self.retire_stale_stream(&attached.view.owner);
         #[cfg(target_os = "linux")]
         self.publish_companion_shell();
-        Ok(AttachedView {
-            view,
-            input_allowed,
-            pointer_file_ready: false,
-            pane_history_id,
-        })
+        Ok(attached)
     }
 
     pub(crate) fn attached<R>(
@@ -1695,6 +1772,33 @@ impl LocalSessions {
         let bridge = &mut self.registry.reader(&owner.session)?.bridge;
         let epoch = bridge.validate_attachment(owner)?;
         operation(bridge, epoch)
+    }
+
+    fn agent_bridge(&mut self, owner: &Attachment) -> Result<&mut LiveBridge, String> {
+        let owned = self.registry.reader(&owner.session)?;
+        if owned.remote_shell {
+            return Err("Remote shells cannot receive local command proposals.".into());
+        }
+        Ok(&mut owned.bridge)
+    }
+
+    pub(crate) fn agent_prompt(&mut self, owner: &Attachment) -> Result<(Counter, u64), String> {
+        self.agent_bridge(owner)?.agent_prompt(owner)
+    }
+
+    pub(crate) fn insert_agent_command(
+        &mut self,
+        owner: &Attachment,
+        prompt: Counter,
+        input_revision: u64,
+        command: &str,
+    ) -> Result<(), String> {
+        self.agent_bridge(owner)?
+            .insert_agent_command(owner, prompt, input_revision, command)?;
+        if let Some(worker) = &self.worker {
+            worker.wake();
+        }
+        Ok(())
     }
 
     pub(crate) fn input<R>(
@@ -1843,6 +1947,7 @@ impl LocalSessions {
             let epoch = owned.bridge.validate_session(owner)?;
             owned.bridge.close(epoch)
         })?;
+        self.forget_activation(&owner.session);
         if let Some(history) = closed.history {
             history.close();
         }
@@ -1874,12 +1979,198 @@ mod tests {
         super::TabActivation {
             preserve_input: false,
             integrated: false,
+            remote_host: None,
             format: SnapshotFormat::Compatibility.into(),
             history: None,
             window_pixels: None,
             directory: None,
             initial_directory_grant: false,
         }
+    }
+
+    fn clipboard_probe(
+        sessions: &mut LocalSessions,
+        owner: &super::Attachment,
+    ) -> super::ClipboardEffects {
+        let scope = sessions.begin_clipboard_scope();
+        let fence = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        sessions
+            .clipboard_access_step(&scope, 1, Some(owner), true, Some(fence.clone()), true)
+            .unwrap();
+        // The echoed command cannot contain the literal completion marker.
+        let probe = b"printf '\\033]52;c;dGVzdA==\\007\\033]52;c;?\\007\\n%s%s\\n' OSC52_ DONE\n";
+        sessions.write_raw(owner.clone(), probe.to_vec()).unwrap();
+        let bridge = &mut sessions.registry.reader(&owner.session).unwrap().bridge;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(frame) = bridge.poll(owner.epoch).unwrap() {
+                bridge.acknowledge(owner.epoch, frame.revision).unwrap();
+                if frame.rows.iter().any(|row| {
+                    row.iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                        .contains("OSC52_DONE")
+                }) {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "clipboard probe timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+        sessions
+            .clipboard_access_step(&scope, 2, Some(owner), true, Some(fence), false)
+            .unwrap()
+    }
+
+    #[test]
+    fn remote_shell_keeps_its_identity_and_never_grants_local_access() {
+        use sha2::{Digest, Sha256};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        const CHILD: &str = "AETHER_REMOTE_SHELL_TEST_HOME";
+        const CONFIG: &str = "[[remote_hosts]]\nhost = 'fixture.invalid'\nconnection = 'jsh'\n";
+        // Launch a real PTY with only a local stand-in on PATH. The test
+        // process owns the environment so concurrent tests are unaffected.
+        let Some(home) = std::env::var_os(CHILD) else {
+            let private = tempfile::tempdir_in("/tmp").unwrap();
+            let home = private.path();
+            fs::create_dir(home.join("aether")).unwrap();
+            fs::write(home.join("aether/remote-hosts.toml"), CONFIG).unwrap();
+            fs::write(home.join("ssh"), "#!/bin/sh\nexec /bin/sh -i\n").unwrap();
+            fs::set_permissions(home.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "local_sessions::tests::remote_shell_keeps_its_identity_and_never_grants_local_access", "--nocapture"])
+                .env_clear()
+                .env(CHILD, home)
+                .env("HOME", home)
+                .env("XDG_CONFIG_HOME", home)
+                .env("SHELL", "/bin/sh")
+                .env("PATH", home)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        assert_eq!(std::env::var_os("PATH").as_ref(), Some(&home));
+        let home = std::path::PathBuf::from(home);
+        let revision = format!("{:x}", Sha256::digest(CONFIG.as_bytes()));
+        let host = |index, revision: &str| crate::remote_hosts::Selection {
+            index,
+            revision: revision.to_owned(),
+        };
+        let options = || super::TabActivation {
+            remote_host: Some(host(0, &revision)),
+            ..fresh_options()
+        };
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let mut sessions = local.lock().unwrap();
+        let original = sessions
+            .activate_fresh_local(options(), shared.clone())
+            .unwrap();
+        assert!(original.remote_shell && !original.pointer_file_ready);
+        // Replaying the same pending activation must not resolve the host again.
+        fs::remove_file(home.join("aether/remote-hosts.toml")).unwrap();
+        for remote_host in [
+            None,
+            Some(host(1, &revision)),
+            Some(host(0, &"b".repeat(64))),
+        ] {
+            let options = super::TabActivation {
+                remote_host,
+                ..fresh_options()
+            };
+            assert!(sessions
+                .activate_fresh_local(options, shared.clone())
+                .is_err());
+        }
+        let replay = sessions
+            .activate_fresh_local(options(), shared.clone())
+            .unwrap();
+        assert_eq!(replay.view.owner, original.view.owner);
+        assert!(replay.remote_shell && !replay.pointer_file_ready);
+        assert_eq!(sessions.registry.sessions.len(), 1);
+        let acknowledge = |sessions: &mut LocalSessions, attached: super::AttachedView| {
+            let super::LocalSnapshot::Compatibility(frame) = attached.view.frame else {
+                panic!("compatibility frame")
+            };
+            sessions
+                .acknowledge_frame(&attached.view.owner, u64::from(frame.revision))
+                .unwrap();
+            attached.view.owner
+        };
+        let remote = acknowledge(&mut sessions, original);
+        assert!(sessions
+            .agent_prompt(&remote)
+            .unwrap_err()
+            .contains("Remote"));
+        assert!(sessions
+            .insert_agent_command(&remote, super::Counter::new(1).unwrap(), 0, "echo test")
+            .unwrap_err()
+            .contains("Remote"));
+        let effects = clipboard_probe(&mut sessions, &remote);
+        assert!(effects.write.is_none() && effects.query.is_none());
+        assert!(sessions.check_folder_source(Some(&remote)).is_err());
+        assert!(sessions.check_folder_source(None).is_err());
+        assert!(sessions.pin_active_files_directory(&remote).is_err());
+        assert!(sessions.pane_directories(&remote, None).unwrap().is_empty());
+        assert!(sessions.companion_shell().is_none());
+        assert!(!sessions.retains_companion_shell(&remote.session));
+        for initial_directory_grant in [false, true] {
+            let launch = super::TabActivation {
+                initial_directory_grant,
+                directory: Some(home.clone()),
+                ..fresh_options()
+            };
+            assert!(sessions
+                .activate_tab(Some(&remote), None, launch, shared.clone())
+                .is_err());
+        }
+        let new_local = sessions
+            .activate_tab(Some(&remote), None, fresh_options(), shared.clone())
+            .unwrap();
+        assert!(!new_local.remote_shell);
+        let local_owner = acknowledge(&mut sessions, new_local);
+        assert!(sessions
+            .agent_prompt(&local_owner)
+            .unwrap_err()
+            .contains("jsh"));
+        assert!(sessions.agent_prompt(&remote).is_err());
+        let targets = [remote.epoch, local_owner.epoch]
+            .map(|epoch| sessions.target_for_epoch(epoch).unwrap());
+        let dirs = sessions
+            .working_directories(Some(&local_owner), targets.into())
+            .unwrap();
+        assert!(dirs[0].cwd.is_none());
+        assert_eq!(dirs[1].cwd.as_deref(), home.to_str());
+        assert!(sessions.check_folder_source(Some(&local_owner)).is_ok());
+        assert!(sessions.check_folder_source(None).is_err());
+        assert!(sessions.pin_active_files_directory(&local_owner).is_ok());
+        let effects = clipboard_probe(&mut sessions, &local_owner);
+        assert_eq!(effects.write.as_deref(), Some("test"));
+        assert!(effects.query.is_some());
+        let returned = sessions
+            .activate_tab(
+                Some(&local_owner),
+                Some(remote.epoch),
+                fresh_options(),
+                shared.clone(),
+            )
+            .unwrap();
+        assert!(returned.remote_shell && !returned.pointer_file_ready);
+        let current = acknowledge(&mut sessions, returned);
+        let recovered = sessions.recover(&current, fresh_options().format).unwrap();
+        assert!(recovered.remote_shell && !recovered.pointer_file_ready);
+        let current = acknowledge(&mut sessions, recovered);
+        sessions.detach(&current, shared).unwrap();
+        let attached = sessions
+            .attach_selected(remote.epoch, fresh_options().format)
+            .unwrap()
+            .unwrap();
+        assert!(attached.remote_shell && !attached.input_allowed && !attached.pointer_file_ready);
+        let wire = serde_json::to_value(attached).unwrap();
+        assert_eq!(wire["remote_shell"], true);
+        assert_eq!(wire["owner"]["session"], remote.session);
+        assert!(wire["frame"].is_object());
     }
 
     #[test]
@@ -2069,6 +2360,35 @@ mod tests {
             "an acknowledged, finished reader is never an allocation retry"
         );
     }
+
+    #[test]
+    fn fresh_activation_replays_only_for_the_current_reader() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let mut sessions = local.lock().unwrap();
+        let open = |sessions: &mut LocalSessions| {
+            sessions
+                .activate_fresh_local(fresh_options(), shared.clone())
+                .unwrap()
+                .view
+                .owner
+        };
+        assert!(sessions.check_folder_source(None).is_ok());
+        let first = open(&mut sessions);
+        sessions.detach(&first, shared.clone()).unwrap();
+        assert!(sessions.check_folder_source(Some(&first)).is_err());
+        assert!(sessions.check_folder_source(None).is_ok());
+        let second = open(&mut sessions);
+        assert_ne!(first.session, second.session);
+        sessions.close(&first).unwrap();
+        assert_eq!(open(&mut sessions), second);
+        sessions.close(&second).unwrap();
+        let third = open(&mut sessions);
+        assert_ne!(second.session, third.session);
+        assert_eq!(sessions.registry.sessions.len(), 1);
+        sessions.close(&third).unwrap();
+    }
+
     #[test]
     fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() {
         let local = Arc::new(Mutex::new(LocalSessions::default()));
@@ -2079,6 +2399,7 @@ mod tests {
                 format!("{epoch:032x}"),
                 super::OwnedLocalPty {
                     bridge: tauri_terminal_frame_bridge::live::LiveBridge::local_desktop(),
+                    remote_shell: false,
                     history: None,
                     target: tauri_terminal_frame_bridge::semantic::SessionSelector {
                         session: format!("{epoch:032x}"),
@@ -2453,6 +2774,7 @@ mod tests {
                 None,
                 super::TabActivation {
                     initial_directory_grant: false,
+                    remote_host: None,
                     directory: None,
                     preserve_input: false,
                     integrated: false,

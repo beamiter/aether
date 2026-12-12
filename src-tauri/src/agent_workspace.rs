@@ -3,7 +3,10 @@ use jterm_core::agent_workspace::{
     ConversationId, WorkspaceClient, WorkspaceCommand, WorkspaceEvent, WorkspaceReply,
 };
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -17,6 +20,7 @@ pub(crate) mod eva_attention;
 pub(crate) mod eva_projects;
 mod missions;
 mod native_tasks;
+mod navigation;
 mod queue;
 mod remote;
 mod terminal;
@@ -37,8 +41,10 @@ pub(crate) struct EvaMaterialProof {
 #[derive(Default)]
 pub(crate) struct Workspace {
     catalog: Arc<Mutex<catalog::Catalog>>,
+    navigation: Arc<Mutex<navigation::Navigator>>,
     terminal: Arc<Mutex<terminal::Views>>,
     chat: Arc<Mutex<chat::Chats>>,
+    chat_renderer: AtomicU64,
     #[cfg(target_os = "linux")]
     eva_attention: Arc<Mutex<eva_attention::Attention>>,
     #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
@@ -50,6 +56,22 @@ pub(crate) struct Workspace {
     tools: Arc<Mutex<tools::Tools>>,
     queue: Arc<Mutex<queue::Queue>>,
     remote: Arc<Mutex<remote::Viewer>>,
+}
+
+impl Workspace {
+    pub(crate) fn retire_chat_renderer(&self) {
+        let renderer = self.chat_renderer.fetch_add(1, Ordering::SeqCst) + 1;
+        if renderer > 1 {
+            // Releasing API control can wait on the host. Never wait for its
+            // reply on the WebKit thread or while holding the terminal lock.
+            let chat = self.chat.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Ok(mut chat) = chat.lock() {
+                    let _ = chat.enter_renderer(renderer);
+                }
+            });
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -420,10 +442,37 @@ pub(crate) async fn workspace_chat<R: tauri::Runtime>(
     request: u32,
     action: chat::Action,
     workspace: tauri::State<'_, Workspace>,
+    sessions: tauri::State<'_, Arc<Mutex<crate::LocalSessions>>>,
 ) -> Result<Receipt<chat::Reply>, String> {
     super::require_terminal_window(&window)?;
     admit(request)?;
-    let value = super::run_bridge(workspace.chat.clone(), move |chat| chat.execute(action)).await?;
+    let sessions = sessions.inner().clone();
+    let renderer = workspace.chat_renderer.load(Ordering::SeqCst);
+    let value = super::run_bridge(workspace.chat.clone(), move |chat| {
+        chat.enter_renderer(renderer)?;
+        chat.execute(action, &sessions)
+    })
+    .await?;
+    Ok(Receipt { request, value })
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_navigation<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: u32,
+    action: navigation::Action,
+    filters: navigation::Filters,
+    workspace: tauri::State<'_, Workspace>,
+) -> Result<Receipt<navigation::Page>, String> {
+    super::require_terminal_window(&window)?;
+    admit(request)?;
+    if crate::cli::launch_options().safe_mode {
+        return Err("Workspace navigation is off in safe mode.".into());
+    }
+    let value = super::run_bridge(workspace.navigation.clone(), move |navigation| {
+        navigation.execute(action, filters)
+    })
+    .await?;
     Ok(Receipt { request, value })
 }
 
@@ -466,15 +515,23 @@ pub(crate) async fn workspace_attach<R: tauri::Runtime>(
     request: u32,
     conversation: ConversationId,
     catalog_generation: u32,
+    from_navigation: Option<bool>,
     workspace: tauri::State<'_, Workspace>,
 ) -> Result<Receipt<terminal::Attached>, String> {
     super::require_terminal_window(&window)?;
     admit(request)?;
     let selection = conversation.clone();
-    let source = super::run_bridge(workspace.catalog.clone(), move |catalog| {
-        catalog.source(catalog_generation, &selection)
-    })
-    .await?;
+    let source = if from_navigation == Some(true) {
+        super::run_bridge(workspace.navigation.clone(), move |navigation| {
+            navigation.source(catalog_generation, &selection)
+        })
+        .await?
+    } else {
+        super::run_bridge(workspace.catalog.clone(), move |catalog| {
+            catalog.source(catalog_generation, &selection)
+        })
+        .await?
+    };
     let value = super::run_bridge(workspace.terminal.clone(), move |views| {
         views.attach(request, conversation, &source)
     })

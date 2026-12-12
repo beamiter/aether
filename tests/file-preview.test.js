@@ -256,6 +256,7 @@ test('a verified editor request carries the original raw byte digest and the sel
  const edit=h.el('#preview-vim9');
  assert.equal(opened.length,0);isLocal=false;await edit.handlers.click();assert.equal(opened.length,0);
  isLocal=true;await edit.handlers.click();assert.equal(opened.length,1);
+ assert.equal(h.el('#file-preview').hidden,true);
  const expected=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),b=>b.toString(16).padStart(2,'0')).join('');
  assert.deepEqual(opened[0],[{source:'local_snapshot',directory:'root',path:'src/App.tsx',version:{bytes:6,sha256:expected}},2,1]);
  h.api.dismiss();await edit.handlers.click();assert.equal(opened.length,1);
@@ -282,6 +283,7 @@ test('launching the native editor parks keyboard focus on the visible preview',a
   terminal.focus();
   cancel(false);
   await opening;
+  assert.equal(h.el('#file-preview').hidden,false);
   assert.equal(h.activeElement(),terminal);
   assert.equal(edit.disabled,false);
  }

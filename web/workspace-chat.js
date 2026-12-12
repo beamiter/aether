@@ -1,11 +1,50 @@
-const decimal=value=>typeof value==='string'&&/^[0-9]{1,20}$/.test(value);
+import {installSendShortcut, notifyWorkspaceChange, registerWorkspaceView} from './workspace-views.js';
+
+const decimal=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
 const chatId=id=>typeof id==='string'&&id.startsWith('jterm:api:')&&id.length<=4096;
 const bounded=(value,max)=>typeof value==='string'&&value.length<=max;
 const live=job=>['Starting','Running','Stopping'].includes(job?.state);
+const recoverable=job=>['Failed','Cancelled','Interrupted'].includes(job?.state);
+const sameJob=(a,b)=>a===b||!!(a&&b&&a.epoch===b.epoch&&a.sequence===b.sequence&&
+  a.state===b.state&&a.user_text===b.user_text&&a.preview===b.preview);
+const awaitingJob=view=>view.unconfirmed||live(view.job)||!sameJob(view.job,view.server.job)||
+  recoverable(view.job)&&view.refreshPending;
 const needsPoll=view=>live(view.job)||view.refreshPending;
 const states=new Set(['Starting','Running','Stopping','Completed','Cancelled','Failed','Interrupted']);
 const same=(a,b)=>a?.conversation===b?.conversation&&a?.generation===b?.generation;
 const encoder=new TextEncoder();
+const validTurns=turns=>Array.isArray(turns)&&turns.length<=100&&turns.length%2===0&&
+  turns.every((turn,i)=>turn?.role===(i%2?'assistant':'user')&&bounded(turn.text,262144));
+const equalTurns=(a,b)=>a?.length===b.length&&b.every((turn,i)=>a[i].role===turn.role&&a[i].text===turn.text);
+const saveDelay=900;
+
+// Keep the complete original message, including the fences, for display and
+// copying. Only closed, line-oriented fences expose a separate code action.
+function codeRanges(text){
+  const ranges=[];
+  if(!text.includes('```')&&!text.includes('~~~'))return ranges;
+  const fence=/^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r\n|\n|\r|$)/gm;
+  let open,match;
+  while(ranges.length<8&&(match=fence.exec(text))){
+    const [,marker,info]=match;
+    if(!open){
+      if(marker[0]==='`'&&info.includes('`'))continue;
+      open={marker,start:fence.lastIndex};
+    }else if(marker.startsWith(open.marker)&&!info.trim()){
+      if(open.start<match.index)ranges.push({start:open.start,end:match.index});
+      open=null;
+    }
+  }
+  return ranges;
+}
+
+function validPreview(block){
+  return block&&typeof block.review_id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(block.review_id)&&
+    Number.isInteger(block.exit)&&block.exit>=-2147483648&&block.exit<=2147483647&&
+    typeof block.truncated==='boolean'&&typeof block.redacted==='boolean'&&
+    bounded(block.command,4096)&&!!block.command.trim()&&encoder.encode(block.command).length<=4096&&
+    bounded(block.output,8192)&&encoder.encode(block.output).length<=8192;
+}
 
 export function validateChatJob(job,previous=null){
   if(!job||!decimal(job.epoch)||!decimal(job.sequence)||!states.has(job.state)||
@@ -14,10 +53,23 @@ export function validateChatJob(job,previous=null){
     throw new Error('Invalid API request snapshot.');
   }
   if(previous&&(BigInt(job.epoch)<BigInt(previous.epoch)||
-     (job.epoch===previous.epoch&&BigInt(job.sequence)<BigInt(previous.sequence)))){
+     (job.epoch===previous.epoch&&(BigInt(job.sequence)<BigInt(previous.sequence)||
+      job.user_text!==previous.user_text||!live(previous)&&previous.state!==job.state||
+      job.sequence===previous.sequence&&!sameJob(job,previous))))){
     throw new Error('Stale API request snapshot.');
   }
   return job;
+}
+
+function validSharedContext(context){
+  return context&&typeof context.cmd==='string'&&typeof context.output==='string'&&
+    (context.cwd==null||typeof context.cwd==='string')&&Number.isInteger(context.exit_code)&&
+    typeof context.truncated==='boolean';
+}
+
+function sameContext(a,b){
+  return a===b||!!(a&&b&&a.cmd===b.cmd&&a.output===b.output&&a.cwd===b.cwd&&
+    a.exit_code===b.exit_code&&a.truncated===b.truncated);
 }
 
 export function validateChatView(chat,expected=null){
@@ -27,8 +79,8 @@ export function validateChatView(chat,expected=null){
      !decimal(chat.revision)||!decimal(chat.draft_revision)||!bounded(chat.draft,65536)||
      !bounded(chat.title,8192)||typeof chat.archived!=='boolean'||
      typeof chat.background_supported!=='boolean'||typeof chat.terminal_context!=='boolean'||typeof chat.has_older!=='boolean'||
-     !Array.isArray(chat.turns)||chat.turns.length>100||
-     chat.turns.some(turn=>!['user','assistant'].includes(turn?.role)||!bounded(turn.text,262144))){
+     (chat.terminal_context?!validSharedContext(chat.shared_context):chat.shared_context!=null)||
+     (chat.provider_configured!==undefined&&typeof chat.provider_configured!=='boolean')||!validTurns(chat.turns)){
     throw new Error('Invalid API conversation view.');
   }
   if(chat.job!==null)validateChatJob(chat.job);
@@ -44,8 +96,66 @@ export function installWorkspaceChat(document,invoke){
   const draft=byId('chat-draft'),save=byId('chat-save'),send=byId('chat-send'),reload=byId('chat-reload');
   const history=byId('chat-history'),livePanel=byId('chat-live'),status=byId('chat-status');
   const jobStatus=byId('chat-job-status'),prompt=byId('chat-job-prompt'),preview=byId('chat-preview');
-  const cancel=byId('chat-cancel');
-  let request=0,active=null,busy=false,detaching=false,cursor=null,catalogLoaded=false;
+  const cancel=byId('chat-cancel'),thread=byId('chat-thread'),follow=byId('chat-follow');
+  const older=byId('chat-older'),newer=byId('chat-newer'),latest=byId('chat-latest');
+  const provider=byId('chat-provider'),shared=byId('chat-use-shared');
+  const blockPanel=byId('chat-block'),include=byId('chat-block-include'),remove=byId('chat-block-remove');
+  const suggest=byId('chat-block-suggest');
+  const savedContext=byId('chat-context'),sharedBlock=byId('chat-shared-block');
+  const recovery=byId('chat-recovery'),retry=byId('chat-retry'),retryNote=byId('chat-retry-note');
+  const question=byId('chat-recovery-prompt'),partial=byId('chat-partial-preview');
+  const find=byId('chat-find'),findBar=byId('chat-find-bar'),query=byId('chat-find-query');
+  const findPrev=byId('chat-find-prev'),findNext=byId('chat-find-next'),findCount=byId('chat-find-count');
+
+  function showSharedContext(context,expanded=false){
+    savedContext.hidden=!context;
+    savedContext.open=!!context&&expanded;
+    sharedBlock.textContent=context?[
+      'Exit '+context.exit_code+(context.truncated?' · truncated':''),
+      context.cwd,context.cmd,context.output,
+    ].filter(Boolean).join('\n'):'';
+  }
+  let request=0,active=null,busy=false,detaching=false,cursor=null,catalogLoaded=false,composing=false;
+  let messages=[],matches=[],matchIndex=0,finding=false;
+
+  function canReview(view){
+    const job=view?.job;
+    return recoverable(job)&&sameJob(job,view.server.job)&&!view.pages.length&&!view.block&&
+      !view.server.archived&&!view.conflict&&!view.refreshPending&&!view.saving&&
+      !busy&&!composing&&!!job.user_text.trim()&&(!draft.value||draft.value===job.user_text)&&
+      encoder.encode(job.user_text).length<=65536;
+  }
+
+  function recoveryControls(view){
+    const job=view?.job;
+    recovery.hidden=!recoverable(job)||!!view.pages.length;
+    retry.disabled=recovery.hidden||!canReview(view);
+    if(recovery.hidden)return;
+    const warning=job.state==='Interrupted'?'The provider may have received this request. ':'';
+    const note=view.conflict?'Resolve the draft conflict before retrying.':
+      view.server.archived?'Restore this conversation before retrying.':
+      draft.value&&draft.value!==job.user_text?'Your current draft is safe. Send or clear it before retrying.':
+      !job.user_text.trim()||encoder.encode(job.user_text).length>65536?'This question cannot be restored as a draft.':
+      view.retry?'Review the draft before sending.':
+      'Review the question in the draft before sending. One-time command attachments are omitted.';
+    if(retryNote.textContent!==warning+note)retryNote.textContent=warning+note;
+  }
+
+  function showBlock(block){
+    if(active)active.block=block?.review_id;
+    blockPanel.hidden=!block;
+    include.checked=false;
+    byId('chat-block-command').textContent=block?.command??'';
+    byId('chat-block-output').textContent=block?.output??'';
+    byId('chat-block-output-label').hidden=byId('chat-block-output').hidden=!block?.output;
+    byId('chat-block-exit').textContent=block?'Exit '+block.exit:'';
+    byId('chat-block-note').textContent=block?[
+      block.truncated?'Showing the first 8 KiB.':'',block.redacted?'Likely secrets were masked.':'',
+      'Check for sensitive text. The attachment is dropped when you switch chats or detach.',
+    ].filter(Boolean).join(' '):'';
+    suggest.textContent=block?(block.exit===0?'Explain this command.':'Why did this command fail?'):'';
+    thread.scrollTop=0;
+  }
 
   async function call(action){
     const id=++request;
@@ -56,6 +166,10 @@ export function installWorkspaceChat(document,invoke){
   }
 
   function controls(){
+    // Switch the catalog and conversation together. A detach may still be
+    // refreshing the catalog after the host has released the active view.
+    panel.hidden=!active;
+    byId('chat-catalog').hidden=!!active;
     refresh.disabled=create.disabled=busy||!!active;
     more.disabled=refresh.disabled||!cursor;
     select.disabled=refresh.disabled||!select.options.length;
@@ -63,17 +177,44 @@ export function installWorkspaceChat(document,invoke){
     detach.disabled=reload.disabled=busy||!active;
     draft.disabled=!active||active.server.archived||detaching;
     save.disabled=busy||draft.disabled||active.edited===active.saved;
-    send.disabled=busy||draft.disabled||!active.server.background_supported||!draft.value.trim()||live(active.job);
+    send.disabled=busy||draft.disabled||active.conflict||awaitingJob(active)||!active.server.background_supported||
+      active.server.provider_configured===false||!draft.value.trim();
+    include.disabled=remove.disabled=busy||!active?.block;
+    suggest.hidden=!active?.block||!!draft.value||busy;
+    send.textContent=active?.block?(include.checked?'Send with output':'Send with command'):
+      active?.retry?'Retry message':'Send message';
+    recoveryControls(active);
+    cancel.hidden=!live(active?.job);
     cancel.disabled=busy||!active?.job?.can_cancel;
+    byId('chat-conflict').hidden=!active?.conflict;
+    shared.disabled=busy||!active?.conflict;
+    byId('chat-pages').hidden=!active?.server.has_older&&!active?.pages.length;
+    older.disabled=busy||!active||active.next===null;
+    newer.hidden=latest.hidden=!active?.pages.length;
+    newer.disabled=latest.disabled=follow.disabled=busy;
+    const position=active?.pages.length??0;
+    const label=position?'History · '+position:'Latest messages';
+    if(byId('chat-page').textContent!==label)byId('chat-page').textContent=label;
   }
 
   function work(task){
     if(busy)return;
     busy=true;controls();
-    return task().catch(error=>{status.textContent=String(error?.message??error);})
+    // Let an admitted autosave finish before changing views or submitting.
+    // An intervening edit is checked against the original Send gesture.
+    const view=active;
+    if(view){
+      view.readVersion++;
+      clearTimeout(view.delayed);
+    }
+    const run=async()=>{
+      if(view?.saving)await view.saving;
+      await task();
+    };
+    return run().catch(error=>{status.textContent=String(error?.message??error);})
       .finally(()=>{
         busy=false;
-        if(active)syncPolling(active);
+        if(active){syncPolling(active);scheduleSave(active);}
         controls();
       });
   }
@@ -91,19 +232,202 @@ export function installWorkspaceChat(document,invoke){
        reply.rows.some(row=>!chatId(row?.id)||!bounded(row.title,8192))){
       throw new Error('Invalid API conversation catalog receipt.');
     }
+    let preferred=select.value;
+    if(!preferred&&!catalogLoaded&&before===null){
+      try{preferred=document.defaultView?.localStorage?.getItem('aether.chat-last-id');}
+      catch{/* The catalog works without local storage. */}
+    }
     cursor=reply.next_before;catalogLoaded=true;
     const options=reply.rows.map(row=>{
       const option=node('option',row.title||'Untitled conversation');option.value=row.id;
       return option;
     });
     select.replaceChildren(...options);
+    if(options.some(option=>option.value===preferred))select.value=preferred;
     status.textContent=options.length?'':cursor?'Use Next page to continue.':'No API conversations on this page.';
+  }
+
+  function followTail(){
+    if(!active?.following||active.block||!thread.clientHeight||!findBar.hidden&&matches.length)return;
+    thread.scrollTop=thread.scrollHeight;
+    follow.hidden=true;
+  }
+  thread.addEventListener('scroll',()=>{
+    if(!active||active.block||!thread.clientHeight||active.pages.length)return;
+    active.following=thread.scrollHeight-thread.scrollTop-thread.clientHeight<8;
+    follow.hidden=active.following;
+  });
+  const Observer=document.defaultView?.ResizeObserver;
+  if(Observer)new Observer(followTail).observe(thread);
+
+  async function copyText(text,what,current){
+    const view=active;
+    if(!view||!current())return;
+    if(!text||text.includes('\0')||encoder.encode(text).length>1024*1024){
+      status.textContent='This text cannot be copied to the clipboard.';
+      return;
+    }
+    let result=what+' copied.';
+    try{await invoke('copy_terminal_text',{text});}
+    catch{result='Could not copy to the clipboard.';}
+    if(active===view&&current())status.textContent=result;
+  }
+
+  function messageButton(message,label,range){
+    const button=node('button',label);
+    button.type='button';
+    button.className=range?'chat-copy-code':'chat-copy-message';
+    button.addEventListener('click',()=>copyText(
+      range?message.text.slice(range.start,range.end):message.text,
+      range?'Code':'Message',()=>messages.includes(message)));
+    return button;
+  }
+
+  // Highlight the first occurrence per message. Splitting only at fence and
+  // match boundaries keeps even a long repeated response small in the DOM.
+  function paint(message,hit){
+    const {body,text,ranges}=message;
+    if(message.hit===hit)return;
+    message.hit=hit;
+    const children=[];
+    function segment(start,end){
+      if(start>=end)return;
+      const value=text.slice(start,end);
+      if(ranges.some(range=>start>=range.start&&end<=range.end))children.push(node('code',value));
+      else children.push(value);
+    }
+    const points=[0,...ranges.flatMap(range=>[range.start,range.end]),text.length];
+    if(hit){
+      points.push(hit.start,hit.end);
+      points.sort((a,b)=>a-b);
+    }
+    for(let i=1;i<points.length;i++){
+      const start=points[i-1],end=points[i];
+      if(start===end)continue;
+      if(hit&&start>=hit.start&&end<=hit.end){
+        const mark=node('mark',text.slice(start,end));
+        hit.mark??=mark;
+        children.push(mark);
+      }else segment(start,end);
+    }
+    body.replaceChildren(...children);
+  }
+
+  function showMatch(step=0){
+    if(matches.length){
+      matches[matchIndex].article.classList.remove('chat-match-current');
+      matchIndex=(matchIndex+matches.length+step)%matches.length;
+      const {article,hit}=matches[matchIndex];
+      article.classList.add('chat-match-current');
+      if(thread.clientHeight){
+        const mark=hit.mark.getBoundingClientRect(),box=thread.getBoundingClientRect();
+        thread.scrollTop+=mark.top-box.top-(thread.clientHeight-mark.height)/2;
+      }
+    }
+    findPrev.disabled=findNext.disabled=matches.length<2;
+    findCount.textContent=matches.length?(matchIndex+1)+' / '+matches.length:
+      query.value.trim()?'No matches':'';
+  }
+
+  function searchPage(){
+    const value=query.value.slice(0,256).trim();
+    const pattern=value?new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'iu'):null;
+    matches=[];
+    matchIndex=0;
+    for(const message of messages){
+      if(message.hit)message.article.classList.remove('chat-match-current');
+      const match=pattern?.exec(message.text);
+      const hit=match?{start:match.index,end:match.index+match[0].length}:null;
+      if(hit)matches.push(message);
+      paint(message,hit);
+    }
+    showMatch();
+  }
+
+  function renderTurns(turns){
+    messages=turns.map(turn=>{
+      const article=node('article'),heading=node('div'),body=node('pre');
+      const message={article,body,text:turn.text,ranges:codeRanges(turn.text)};
+      article.className=turn.role==='user'?'chat-user':'chat-assistant';
+      heading.className='chat-message-heading';
+      heading.append(node('strong',turn.role==='user'?'You':'Assistant'),messageButton(message,'Copy message'));
+      message.ranges.forEach((range,index)=>{
+        const label=message.ranges.length>1?'Copy code '+(index+1):'Copy code';
+        heading.append(messageButton(message,label,range));
+      });
+      article.append(heading,body);
+      return message;
+    });
+    history.replaceChildren(...messages.map(message=>message.article));
+    searchPage();
+  }
+
+  async function historyPage(view,before){
+    const reply=await call({operation:'history',identity:view.identity,before});
+    const next=reply?.next_before;
+    if(reply?.kind!=='history'||!same(reply.identity,view.identity)||!validTurns(reply.turns)||
+       !(next===null||decimal(next)&&reply.turns.length&&(!before||BigInt(next)<BigInt(before)))){
+      throw new Error('Invalid API history page.');
+    }
+    return reply;
+  }
+
+  // Keep the latest request context intact. Only the displayed older page
+  // and a stack of exclusive decimal cursors are retained for navigation.
+  async function readPage(view,direction){
+    const pages=view.pages.slice();
+    let before=view.next;
+    if(direction==='newer'){
+      pages.pop();
+      if(!pages.length){showLatest(view);return;}
+      before=pages.at(-1);
+    }else{
+      if(before===undefined){
+        const head=await historyPage(view,null);
+        if(!equalTurns(view.server.turns,head.turns)){
+          throw new Error('Shared history changed. Reload this conversation to browse earlier messages.');
+        }
+        before=head.next_before;
+      }
+      if(before===null){
+        view.next=null;
+        status.textContent='No earlier messages are available in this Workspace.';
+        return;
+      }
+      pages.push(before);
+    }
+    const page=await historyPage(view,before);
+    if(active!==view)return;
+    if(!page.turns.length)throw new Error('History changed. Reload this conversation.');
+    view.pages=pages;
+    view.next=page.next_before;
+    view.following=false;
+    follow.hidden=true;
+    renderTurns(page.turns);
+    renderJob(view);
+    if(!matches.length)thread.scrollTop=direction==='older'?thread.scrollHeight:0;
+  }
+
+  function showLatest(view){
+    if(view.pages.length)renderTurns(view.server.turns);
+    view.pages=[];
+    view.next=undefined;
+    view.following=true;
+    controls();
+    renderJob(view);
+    followTail();
   }
 
   function renderJob(view){
     const job=view.job;
-    livePanel.hidden=!job;
-    if(!job)return;
+    const previous=recoverable(job)&&!view.pages.length?job:null;
+    question.textContent=previous?.user_text??'';
+    partial.textContent=previous?.preview??'';
+    byId('chat-partial').hidden=!partial.textContent;
+    byId('chat-copy-question').disabled=!question.textContent;
+    recoveryControls(view);
+    livePanel.hidden=!live(job)||!!view.pages.length;
+    if(!job){jobStatus.textContent=prompt.textContent=preview.textContent='';return;}
     const label={
       Starting:'Request accepted by the Workspace host.',
       Running:'Streaming from the Workspace host.',
@@ -117,87 +441,165 @@ export function installWorkspaceChat(document,invoke){
     const userText=live(job)?job.user_text:'',previewText=live(job)?job.preview:'';
     if(prompt.textContent!==userText)prompt.textContent=userText;
     if(preview.textContent!==previewText)preview.textContent=previewText;
+    followTail();
   }
 
-  function applyChat(view,chat,replaceDraft){
+  function applyChat(view,chat,replaceDraft,confirmed=false){
     if(active!==view)return;
-    if(view.server&&BigInt(chat.revision)<BigInt(view.server.revision))throw new Error('Stale API conversation revision.');
-    if(!view.server||chat.revision!==view.server.revision){
-      byId('chat-title').textContent=chat.title;
-      byId('chat-older').hidden=!chat.has_older;
-      byId('chat-context').hidden=!chat.terminal_context;
+    const previous=view.server;
+    if(previous&&(BigInt(chat.revision)<BigInt(previous.revision)||BigInt(chat.draft_revision)<BigInt(previous.draft_revision))){
+      throw new Error('Stale API conversation revision.');
     }
-    const previous=view.server?.turns;
-    if(previous?.length!==chat.turns.length||chat.turns.some((turn,index)=>
-      turn.role!==previous[index].role||turn.text!==previous[index].text)){
-      history.replaceChildren(...chat.turns.map(turn=>{
-        const article=node('article');
-        article.append(node('strong',turn.role==='user'?'You':'Assistant'),node('pre',turn.text));
-        return article;
-      }));
+    if(chat.job)validateChatJob(chat.job,view.job);
+    if(!sameJob(chat.job,view.job)||!sameContext(previous?.shared_context,chat.shared_context)||
+       chat.archived||chat.draft!==chat.job?.user_text)view.retry=false;
+    if(!replaceDraft&&!confirmed&&previous&&chat.draft_revision!==previous.draft_revision&&
+       chat.draft!==draft.value&&chat.draft!==previous.draft){
+      view.conflict=true;
+      clearTimeout(view.delayed);
     }
+    byId('chat-title').textContent=chat.title||'Untitled conversation';
+    if(!previous||!sameContext(previous.shared_context,chat.shared_context)){
+      showSharedContext(chat.shared_context,!!previous);
+    }
+    if(view.block&&(chat.terminal_context||chat.turns.length||chat.job||chat.archived||
+       !confirmed&&previous&&chat.draft_revision!==previous.draft_revision))showBlock(null);
+    provider.textContent=chat.archived?'Archived conversation. Restore it to resume editing.':
+      !chat.background_supported?'Update the Workspace host before sending.':
+      chat.provider_configured===false?'Drafts only. Set AETHER_AI_PROVIDER before launching Aether to send messages.':'';
+    provider.hidden=!provider.textContent;
+    draft.placeholder=provider.hidden?'Write a message…  Ctrl+Enter to send':'Write a draft…';
+    const changed=!equalTurns(previous?.turns,chat.turns);
     view.server=chat;
-    if(chat.job)view.job=validateChatJob(chat.job,view.job);
-    if(replaceDraft)draft.value=chat.draft;
+    view.job=chat.job;
+    if(changed&&!view.pages.length){
+      view.next=undefined;
+      renderTurns(chat.turns);
+    }
+    if(replaceDraft&&draft.value!==chat.draft)draft.value=chat.draft;
     renderJob(view);
+    if(changed)followTail();
   }
 
   async function choose(action){
     status.textContent='Opening from the Workspace host…';
     const reply=await call(action);
     if(reply?.kind!=='chat')throw new Error('Missing API conversation receipt.');
-    const chat=validateChatView(reply.chat);
+    const {block_preview:block,...chat}=validateChatView(reply.chat);
+    if(action.block?(!validPreview(block)||chat.terminal_context||chat.archived||chat.turns.length||chat.draft||chat.job):block!=null){
+      throw new Error('Invalid command review. Open the conversation again.');
+    }
     if(action.conversation&&chat.identity.conversation!==action.conversation){
       throw new Error('API conversation selection changed.');
     }
     const view={identity:chat.identity,server:null,job:null,edited:0,saved:0,polling:false,
-      refreshPending:!!chat.job&&!live(chat.job),timer:null};
+      refreshPending:!!chat.job&&!live(chat.job),timer:null,readVersion:0,
+      conflict:false,saving:null,delayed:null,pages:[],following:true};
     active=view;
     applyChat(view,chat,true);
+    if(block)showBlock(block);
+    byId('chat-feedback').append(status);
     panel.hidden=false;
+    follow.hidden=true;
+    if(!block)followTail();
     status.textContent='';
+    notifyWorkspaceChange(document);
   }
 
   async function acknowledgeDraft(view,text,edited){
     if(text.length>65536||encoder.encode(text).length>65536)throw new Error('The draft exceeds 64 KiB.');
-    const reply=await call({operation:'save',identity:view.identity,revision:view.server.draft_revision,text});
+    const revision=view.server.draft_revision;
+    const reply=await call({operation:'save',identity:view.identity,revision,text});
     if(active!==view)return;
     if(reply?.kind!=='chat')throw new Error('Missing durable draft receipt.');
     const chat=validateChatView(reply.chat,view.identity);
+    if(chat.draft!==text||BigInt(chat.draft_revision)<=BigInt(revision)){
+      throw new Error('The Workspace host did not confirm the requested draft.');
+    }
+    applyChat(view,chat,false,true);
     view.saved=edited;
-    applyChat(view,chat,view.edited===edited);
+    view.conflict=false;
     status.textContent=view.edited===edited?'Draft saved.':'Earlier draft saved. New edits are pending.';
   }
 
-  async function reloadChat(view,background=false){
+  function scheduleSave(view,delay=saveDelay){
+    clearTimeout(view.delayed);
+    if(active!==view||busy||composing||view.saving||view.conflict||view.server.archived||
+       view.edited===view.saved||view.failedEdit===view.edited)return;
+    const saveNow=()=>{
+      if(active!==view||busy||composing||view.saving||view.server.archived||view.conflict||view.edited===view.saved)return;
+      const edited=view.edited;
+      view.readVersion++;
+      view.saving=acknowledgeDraft(view,draft.value,edited);
+      controls();
+      view.saving.catch(error=>{
+        view.failedEdit=edited;
+        if(active===view)status.textContent=String(error?.message??error);
+      }).finally(()=>{
+        view.saving=null;
+        if(active===view){controls();scheduleSave(view);}
+      });
+    };
+    // On hide, admit the write before WebKit suspends the window's timers.
+    // The local host still decides whether the revision is current.
+    if(delay)view.delayed=setTimeout(saveNow,delay);
+    else saveNow();
+  }
+
+  async function reloadChat(view,version=null){
     const reply=await call({operation:'reload',identity:view.identity});
-    if(active!==view||(background&&busy))return;
+    if(active!==view||(version!==null&&version!==view.readVersion))return;
     if(reply?.kind!=='chat')throw new Error('Missing API conversation reload receipt.');
     applyChat(view,validateChatView(reply.chat,view.identity),view.edited===view.saved);
     view.refreshPending=false;
+    view.unconfirmed=false;
+    // Cancel and fast completions can go directly to a final snapshot
+    // without an observe call. Refresh the sidebar on either path.
+    notifyWorkspaceChange(document);
   }
 
-  async function submit(){
-    const view=active,text=draft.value,edited=view.edited;
-    if(view.edited!==view.saved)await acknowledgeDraft(view,text,edited);
-    if(active!==view||view.edited!==edited){
+  async function submit(view,text,edited,block,context,job){
+    if(view.edited===edited&&view.edited!==view.saved)await acknowledgeDraft(view,text,edited);
+    if(!sameContext(context,view.server.shared_context)||view.block!==block?.review_id){
+      status.textContent='Terminal context changed. Review the conversation before sending again.';
+      return;
+    }
+    if(!sameJob(job,view.job)||awaitingJob(view)){
+      status.textContent='The previous request changed. Review the conversation before sending again.';
+      return;
+    }
+    if(active!==view||view.edited!==edited||view.conflict||text!==draft.value||view.server.archived||
+       view.server.provider_configured===false||!view.server.background_supported){
       status.textContent='The draft changed while saving. Select Send message for the updated draft.';
       return;
     }
     status.textContent='Waiting for Workspace host admission…';
+    // If admission succeeds but delivery of its receipt fails, consult the
+    // host before allowing another Send. Refreshing never repeats a request.
+    view.unconfirmed=true;
+    view.refreshPending=true;
     const reply=await call({
-      operation:'send',identity:view.identity,text,
+      operation:'send',identity:view.identity,text,...(block?{block}:{}),
       revision:view.server.revision,draft_revision:view.server.draft_revision,
     });
     if(active!==view)return;
     if(reply?.kind!=='job'||!same(reply.identity,view.identity))throw new Error('Missing API execution receipt.');
-    view.job=validateChatJob(reply.job,view.job);
+    const admitted=validateChatJob(reply.job,view.job);
+    if(admitted.user_text!==text||view.job&&admitted.epoch===view.job.epoch){
+      throw new Error('The API receipt did not confirm this message. Reload before sending again.');
+    }
+    view.job=admitted;
+    view.unconfirmed=false;
+    view.retry=false;
+    if(block)showBlock(null);
     // Admission consumed exactly this persisted revision. Never clear a
     // later edit, even if it contains the same text.
     if(view.edited===edited)draft.value='';
     view.refreshPending=!live(view.job);
-    renderJob(view);
+    closeFind();
+    showLatest(view);
     status.textContent='Request admitted by the Workspace host.';
+    notifyWorkspaceChange(document);
   }
 
   function syncPolling(view){
@@ -210,61 +612,217 @@ export function installWorkspaceChat(document,invoke){
   }
 
   async function poll(view){
-    if(busy||view.polling||active!==view||!needsPoll(view))return;
+    if(busy||view.saving||view.polling||active!==view||!needsPoll(view))return;
     view.polling=true;
+    const version=view.readVersion;
     try{
       if(view.refreshPending){
-        await reloadChat(view,true);
+        await reloadChat(view,version);
         return;
       }
       const reply=await call({operation:'observe',identity:view.identity});
-      if(active!==view||busy)return;
+      if(active!==view||version!==view.readVersion)return;
       if(reply?.kind!=='job'||!same(reply.identity,view.identity))throw new Error('Invalid API observation receipt.');
       view.job=validateChatJob(reply.job,view.job);
       renderJob(view);
       if(!live(view.job)){
         view.refreshPending=true;
-        await reloadChat(view,true);
+        await reloadChat(view,version);
       }
     }catch(error){
-      if(active===view&&!busy)status.textContent=String(error?.message??error);
+      if(active===view&&version===view.readVersion)status.textContent=String(error?.message??error);
     }finally{
       view.polling=false;
       syncPolling(view);
-      controls();
+      if(active===view)controls();
     }
   }
 
   async function release(){
     const view=active;
+    if(view.conflict)throw new Error('Resolve the draft conflict before switching conversations.');
     if(view.edited!==view.saved)await acknowledgeDraft(view,draft.value,view.edited);
     if(view.edited!==view.saved){
       status.textContent='Save your newer edits before detaching.';return;
     }
     const reply=await call({operation:'detach',identity:view.identity});
     if(reply?.kind!=='ack')throw new Error('API conversation detach could not be confirmed.');
-    active=null;syncPolling(view);panel.hidden=true;history.replaceChildren();draft.value='';
+    if(view.block)showBlock(null);
+    showSharedContext(null);
+    active=null;composing=false;syncPolling(view);history.replaceChildren();draft.value='';
+    messages=[];closeFind();
+    question.textContent=partial.textContent=retryNote.textContent='';
     prompt.textContent=preview.textContent=jobStatus.textContent='';
-    status.textContent='Conversation detached.';
+    byId('chat-main').append(status);
+    status.textContent='';
+    notifyWorkspaceChange(document);
   }
 
+  registerWorkspaceView(document,'Api',{
+    current:()=>active?.identity.conversation,
+    renamed(id){
+      catalogLoaded=false;
+      if(!active||active.identity.conversation!==id)return;
+      active.readVersion++;
+      active.refreshPending=true;
+      syncPolling(active);
+    },
+    open(id,_generation,_origin,block){
+      if(busy){status.textContent='Wait for the current conversation action to finish.';return;}
+      if(id&&active?.identity.conversation===id)return;
+      return work(async()=>{
+        if(active){
+          detaching=true;controls();
+          try{await release();}finally{detaching=false;}
+          if(active)return;
+        }
+        await choose(id?{operation:'open',conversation:id}:{operation:'create',...(block?{block}:{})});
+      });
+    },
+  });
+  installSendShortcut(draft,send);
+  function openFind(){
+    if(!active)return;
+    findBar.hidden=false;
+    find.setAttribute('aria-expanded','true');
+    query.focus();
+    query.select();
+  }
+  function closeFind(){
+    finding=false;
+    query.value='';
+    if(findBar.hidden)return;
+    findBar.hidden=true;
+    find.setAttribute('aria-expanded','false');
+    searchPage();
+  }
+  function dismissFind(){closeFind();find.focus();}
+  findBar.hidden=true;
+  find.addEventListener('click',()=>findBar.hidden?openFind():dismissFind());
+  findPrev.addEventListener('click',()=>showMatch(-1));
+  findNext.addEventListener('click',()=>showMatch(1));
+  byId('chat-find-close').addEventListener('click',dismissFind);
+  query.addEventListener('compositionstart',()=>{finding=true;});
+  query.addEventListener('compositionend',()=>{finding=false;searchPage();});
+  query.addEventListener('input',event=>{if(!finding&&!event.isComposing)searchPage();});
+  panel.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.isComposing||finding||composing||event.keyCode===229||
+       event.altKey||event.metaKey)return;
+    if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='f'){
+      event.preventDefault();
+      if(!event.repeat)openFind();
+    }else if(!findBar.hidden&&!event.ctrlKey&&event.key==='Escape'){
+      event.preventDefault();
+      dismissFind();
+    }else if(event.target===query&&!event.ctrlKey&&event.key==='Enter'){
+      event.preventDefault();
+      if(!event.repeat)showMatch(event.shiftKey?-1:1);
+    }
+  });
+  function copyPrevious(key,label){
+    const job=active?.job;
+    if(recovery.hidden||!recoverable(job))return;
+    return copyText(job[key],label,()=>!recovery.hidden&&sameJob(job,active?.job));
+  }
+  byId('chat-copy-question').addEventListener('click',()=>copyPrevious('user_text','Question'));
+  byId('chat-copy-partial').addEventListener('click',()=>copyPrevious('preview','Preview'));
+  retry.addEventListener('click',()=>{
+    const view=active;
+    if(!canReview(view))return;
+    // Review only prepares the original question. Never reconstruct a
+    // command attachment from a transcript, or send on the user's behalf.
+    if(!draft.value){
+      draft.value=view.job.user_text;
+      draft.dispatchEvent(new Event('input'));
+    }
+    if(view.server.terminal_context)savedContext.open=true;
+    view.retry=true;
+    status.textContent='Review the question and any saved context before sending.';
+    controls();
+    draft.focus();
+  });
+  include.addEventListener('change',controls);
+  remove.addEventListener('click',()=>{
+    if(!busy&&active?.block){showBlock(null);controls();draft.focus();}
+  });
+  suggest.addEventListener('click',()=>{
+    if(!active?.block||busy||draft.value||composing)return;
+    draft.value=suggest.textContent;
+    draft.dispatchEvent(new Event('input'));
+    draft.focus();
+  });
   root.hidden=false;
-  root.addEventListener('toggle',()=>{if(root.open&&!catalogLoaded&&!active)void work(()=>list());});
+  root.addEventListener('toggle',()=>{
+    if(root.open&&!catalogLoaded&&!active&&!busy)void work(()=>list());
+    if(!root.open&&active)scheduleSave(active,0);
+  });
+  document.addEventListener?.('visibilitychange',()=>{
+    if(document.hidden&&active)scheduleSave(active,0);
+  });
+  document.defaultView?.addEventListener('pagehide',()=>{
+    if(active)scheduleSave(active,0);
+  });
   refresh.addEventListener('click',()=>work(()=>list()));
   more.addEventListener('click',()=>work(()=>list(cursor)));
   select.addEventListener('change',controls);
-  open.addEventListener('click',()=>work(()=>choose({operation:'open',conversation:select.value})));
-  create.addEventListener('click',()=>work(()=>choose({operation:'create'})));
-  save.addEventListener('click',()=>work(()=>acknowledgeDraft(active,draft.value,active.edited)));
+  async function switchView(button,task){
+    if(busy)return;
+    const previous=active;
+    await work(task);
+    // Disabled controls can keep focus or release it to the body in WebKit.
+    // Wait until controls() has enabled the new view. If the user focused
+    // another surface during the request, leave their keyboard there.
+    if(previous===active||!root.open||busy||
+       (document.activeElement!==button&&document.activeElement!==document.body))return;
+    const target=active?(draft.disabled?detach:draft):(select.disabled?create:select);
+    target.focus({preventScroll:true});
+  }
+  open.addEventListener('click',()=>switchView(open,()=>choose({operation:'open',conversation:select.value})));
+  create.addEventListener('click',()=>switchView(create,()=>choose({operation:'create'})));
+  older.addEventListener('click',()=>work(()=>readPage(active,'older')));
+  newer.addEventListener('click',()=>work(()=>readPage(active,'newer')));
+  latest.addEventListener('click',()=>showLatest(active));
+  follow.addEventListener('click',()=>{closeFind();showLatest(active);});
+  shared.addEventListener('click',()=>{
+    if(!active?.conflict||busy)return;
+    draft.value=active.server.draft;
+    active.saved=active.edited;
+    active.conflict=false;
+    active.retry=false;
+    status.textContent='Shared draft loaded.';
+    controls();draft.focus();
+  });
+  save.addEventListener('click',()=>work(async()=>{
+    if(active.edited!==active.saved)await acknowledgeDraft(active,draft.value,active.edited);
+  }));
   reload.addEventListener('click',()=>work(async()=>{await reloadChat(active);status.textContent='Conversation reloaded.';}));
-  detach.addEventListener('click',()=>work(async()=>{
+  detach.addEventListener('click',()=>switchView(detach,async()=>{
     detaching=true;controls();
     try{await release();}finally{detaching=false;}
+    if(!active){
+      await list();
+      status.textContent='Conversation detached.';
+    }
   }));
-  draft.addEventListener('input',()=>{if(active){active.edited++;status.textContent='Draft has unsaved edits.';controls();}});
+  draft.addEventListener('compositionstart',()=>{composing=true;controls();});
+  draft.addEventListener('compositionend',()=>{composing=false;controls();if(active)scheduleSave(active);});
+  draft.addEventListener('input',event=>{
+    if(!active)return;
+    active.retry=false;
+    active.edited++;
+    status.textContent=encoder.encode(draft.value).length>65536?'The draft exceeds 64 KiB.':'Draft has unsaved edits.';
+    controls();
+    if(event.isComposing)clearTimeout(active.delayed);
+    else scheduleSave(active);
+  });
   byId('chat-form').addEventListener('submit',event=>{
     event.preventDefault();
-    if(!send.disabled)void work(submit);
+    if(!send.disabled&&!composing){
+      const view=active,edited=view.edited,text=draft.value;
+      const block=view.block?{review_id:view.block,include_output:include.checked}:null;
+      const context=view.server.shared_context,job=view.job;
+      void work(()=>submit(view,text,edited,block,context,job));
+    }
   });
   cancel.addEventListener('click',()=>work(async()=>{
     const view=active;

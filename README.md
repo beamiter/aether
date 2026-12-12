@@ -5,6 +5,8 @@ Aether is an experimental Linux terminal built with Tauri 2 and the shared Rust
 WebView renders validated frames on Canvas. There is no xterm.js or JavaScript
 ANSI parser. **This is not a daily-use terminal.**
 
+[工作区使用说明与四端对齐范围](docs/WORKSPACE-PARITY.md)
+
 ## Shared core
 
 The three Cargo workspaces pin their shared crates to the same Git revision.
@@ -25,9 +27,22 @@ Unicode text, resizing and returning from the alternate screen.
 
 ## Terminal session synchronization
 
-Choose **New shell** to start a local PTY and type directly in the terminal.
+On a fresh launch, Aether opens a local PTY. When jsh is on the application's
+PATH and no explicit shell is saved, the initial view is **Block**. Otherwise
+Aether opens the configured shell. A saved layout takes precedence and is
+offered for explicit restoration. **Settings → New terminals** controls the
+default for new tabs and future launches. Select **Welcome** for the session
+chooser. A new tab never submits a command from a previous session.
+
+The left rail opens the workspace, Files, the live terminal, API conversations,
+search, Remote Desktop, Vim9 and Notebook. Drag either sidebar separator, or
+focus it and use the arrow keys. Press Enter or double-click to reset its
+width. Narrow windows use an overlay that leaves the saved width intact.
+Ctrl+wheel over a terminal adjusts its font. Over the surrounding interface it
+adjusts the UI size independently.
+
 The active writable PTY follows the pane size by default. To set a fixed
-size, open **Session**, enter the rows and columns, and choose **Apply size**.
+size, open **Session controls**, enter the rows and columns, and choose **Apply size**.
 Inactive local-only panes keep their PTY size until they take focus. With
 **Fit terminal to pane** enabled, writable PTYs in a mixed split follow their
 visible pane sizes. Restored read-only SSH panes keep their remote geometry.
@@ -41,12 +56,35 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+1`–`Ctrl+8` / `Ctrl+9` | Select a numbered terminal tab / the last tab |
 | `Ctrl+Shift+E` / `Ctrl+Shift+D` | Split left/right / top/bottom |
 | `Ctrl+Shift+X` | Swap the active pane with the next visible pane |
+| `Ctrl+Alt` + arrow or H/J/K/L | Focus a pane in the requested direction |
+| `Ctrl+Shift+Z` / `Ctrl+Shift+Enter` | Maximize or restore a pane |
 | `Ctrl+Shift+Alt` + arrow | Move the nearest divider on the requested side |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset terminal font size |
 | `Ctrl+Alt+=` / `Ctrl+Alt+-` | Increase / decrease native window opacity |
 | `Ctrl+Shift+F` | Search retained history in the active local or compatible SSH shell |
 | `Ctrl+Shift+C` | Copy the selected live terminal text |
 | `Ctrl+Shift+P` | Open the searchable command palette |
+| `Ctrl+\` / `Ctrl+Alt+B` | Toggle the sidebar / tab strip |
+| `Ctrl+Shift+O` / `Ctrl+Shift+R` | Open Settings / reload keyboard shortcuts |
+| `Ctrl+Shift+S` / `Ctrl+Alt+I` | Remote hosts / Vim9 Workbench |
+| `Ctrl+Shift+Alt+A` / `Ctrl+Shift+Alt+T` | Toggle API chat / open the task queue |
+| `Ctrl+Alt+G` | Review Shell Agent suggestions in local jsh |
+| `Ctrl+Shift+Alt+G` | Find CLI agent sessions |
+| `Ctrl+Shift+H` / `Ctrl+Shift+M` | Command history / workflows at a writable jsh prompt |
+| `Ctrl+Shift+G` / `Alt+Shift+F` | Find in completed commands |
+| `Ctrl+Shift+N` / `Ctrl+Shift+A` | Jump to the oldest retained command / select all visible commands |
+| `Ctrl+Shift+Alt+C` | Copy the output of one selected command |
+| `Ctrl+Shift+Q` / `Ctrl+Alt+Z` | Ask about the selected command / fold or expand selected outputs |
+| `Ctrl+Alt+E` / `Ctrl+Alt+X` | Review a failure in chat / review a suggested correction |
+| `Ctrl+Shift+K` | Review clearing the current transcript, with Undo available |
+
+The palette matches command names, shortcuts and visible tab titles. Use
+`>` for actions, `#` for tabs, `@` for command history, `:` for workflows,
+`?` for conversations and `/` to filter entries in the current Files folder.
+Press Enter to open the selected search. History and workflows still require
+an explicit insertion and a separate Enter at the shell.
+
+### Shortcut overrides
 
 Use **Shortcuts** to see the current bindings and their action names. Add
 overrides to `$XDG_CONFIG_HOME/aether/keybindings.toml` (usually
@@ -54,6 +92,23 @@ overrides to `$XDG_CONFIG_HOME/aether/keybindings.toml` (usually
 `"ctrl+alt+t" = "session:new"`. Use `"none"` to unbind a shortcut. Aether
 reloads edits while running and keeps the previous bindings if the file cannot
 be read or parsed. Shortcut chords use the same aliases as the other terminals.
+The dialog, `--check-config`, `--doctor` and backup recovery validate action
+names and reserve Ctrl+V, Super+V and Shift+Insert for paste. Invalid entries
+are skipped during live reload. A backup with any invalid entry is rejected.
+The following action names also work in existing family configurations.
+
+| Aether action | Accepted aliases |
+| --- | --- |
+| `ui:command_palette` | `toggle_command_palette`, `open_palette` |
+| `agent:toggle` | `open_agent` |
+| `remote:hosts` | `show_remote_picker` |
+| `workspace:api` | `toggle_ai_panel`, `open_ai_panel` |
+| `history:open` | `history_palette`, `open_history_palette` |
+| `workflow:open` | `workflows_palette`, `open_workflows` |
+| `block:collapse_selected` | `collapse_selected_blocks` |
+| `block:expand_selected` | `expand_selected_blocks` |
+
+### Tab and pane actions
 
 **Find tab** searches local names and SSH destinations in one list. The
 command palette also offers **Equalize pane sizes** for every divider in the
@@ -87,7 +142,7 @@ encoded reply at 4 MiB. A denied read returns an empty reply. Built-in SSH needs
 a current terminal owner and SSH helper. Native X11 and Wayland checks cover
 exact clipboard bytes, focus changes and inactive terminals.
 
-Use **New shell tab** or **New jsh tab** to open a second local shell. Select the
+Use **+** in the tab strip or the **New session** menu to open a second local shell. Select the
 numbered tabs to return to each shell's output, draft, and working process. A tab that was parked
 with idle, healthy input can write again after its current snapshot is
 acknowledged. Switching does not submit drafts or repeat pending input. Closing
@@ -197,15 +252,30 @@ establishes the exact total. **Find** starts a fresh search, and **Cancel** stop
 between history windows. Navigation retains shared immutable text with an
 8 MiB text limit and 65,536-match limit; exceeding either shows an error.
 
-With jsh installed on the application's PATH, **Open jsh** starts
-an integrated local shell. **Command blocks** shows completed commands with
+With jsh installed on the application's PATH, **New session → jsh with blocks**
+starts an integrated local shell. **Block** shows completed commands with
 their reported exit status, directory, source, and bounded plain-text output.
-Expand a card to copy its output. **Insert command at shell prompt** inserts
+Right-click a card header or choose **Actions** to copy its command or output.
+**Insert command at shell prompt** inserts
 the selected retained revision into the active jsh line for editing. Press
 Enter to execute it. A foreground program or a retired record cannot receive
 the insertion. **Back to live terminal** returns keyboard
 focus to the same PTY. Command blocks are kept in memory for that shell.
 [Shell integration contract](SHELL-INTEGRATION-CONTRACT.md)
+
+**Ask about command** opens a fresh API conversation with a preview. Review the
+command and exit code, optionally check **Include output**, then write a question
+or use the suggested one. Sending takes a separate action. Aether masks likely
+secrets and limits the output preview to 8 KiB. Check the preview for sensitive
+text before sharing. The attachment omits the working directory field. The
+command or output may still contain paths. Aether verifies the retained local
+record again at Send. Restored commands and disabled output capture are excluded.
+
+The attachment applies to one request. The shared draft stores the question.
+Switching conversations, detaching or reloading the window drops the attachment.
+Replies can still quote the supplied text. Conversations that already have saved
+terminal context show it separately for review. A change to that context during
+submission pauses the send so you can check it again.
 
 **Find in completed commands** (`Ctrl+Shift+G`) searches retained commands and
 their captured output. Matching is case-insensitive by default. Use **Match
@@ -236,21 +306,39 @@ the first command at a fresh jsh prompt for editing. The review keeps Insert
 disabled when the shell prompt or its draft is unavailable. Enter inside the
 review leaves the shell untouched.
 
-**Terminal Chat** in the local tab bar places completed command cards above
-that tab's live shell. At a ready jsh prompt, **Send command** presses Enter in
+The header switches the current local PTY between **Shell**, **Block** and
+**Chat**. Block uses compact command cards and Chat places commands and
+responses on separate lines. Both use a live terminal editor. At a ready
+jsh prompt, **Send command** presses Enter in
 the existing shell editor. Foreground programs keep receiving keyboard input
 through the same terminal. Fullscreen programs occupy the pane, and ordinary
 shells retain the live terminal. The selected presentation follows the local
 tab while its PTY remains open.
+
+In Block and Chat, **Live** returns to the running command's cursor. When a
+local Linux jsh reports a foreground process that Aether can verify, the
+running bar shows its name, elapsed time and a **Stop** button. Stop rechecks
+the terminal and foreground process before sending one Ctrl+C through the PTY.
+The program may handle or ignore the interrupt. The button is unavailable for
+SSH, fullscreen programs and jobs without a verified foreground identity.
 
 At a writable jsh prompt, open **Workflows** or press **Ctrl+Shift+M** in the
 terminal. Aether loads TOML and YAML from the shared workflow format. It reads
 the user configuration directory's `aether/workflows` first, then directories
 in `AETHER_WORKFLOW_DIR`, followed by the user and system data directories'
 `aether/workflows`. The first workflow with a given name wins. Search by name,
-description, or tag, choose an entry, and fill in its arguments. **Insert at
-cursor** puts the rendered line into the original jsh editor. Review the line
+description, or tag. Press Enter in the search field to preview a workflow.
+Fill in its arguments and press Enter in an argument field or choose **Insert at
+cursor** to put the rendered line into the original jsh editor. Review the line
 there and press Enter to run it.
+
+The Debian package and desktop installer include the six shared YAML examples.
+`scripts/install.sh` preserves existing example files and skips examples with
+`--no-desktop`. A binary launched from its original Cargo build directory also
+looks in this checkout's `scripts/workflows` as a final fallback. For custom
+install locations outside the XDG data path, point `AETHER_WORKFLOW_DIR` at
+the installed workflow folder. **Add workflows** shows your configuration
+folder. **Reload** rescans files and retains the current search.
 
 ### Eva Companion
 
@@ -366,6 +454,68 @@ owns one waits for the cleared frame's feedback and the daemon's acceptance.
 
 ## SSH terminals, files and read-only Workspace
 
+### Remote hosts
+
+Open **Remote hosts** with **Ctrl+Shift+S**, from Settings or from the sidebar
+**+** menu. Search by name, address, login or session. **Quick SSH** opens the
+one-off form. In **Add host**, enter the login and port separately from the
+host. Keep passwords out of profiles. Configure authentication in OpenSSH.
+
+- **SSH · Aether helper** is the default for new profiles. It needs a known
+  host key, noninteractive authentication and the helper on the remote PATH.
+  A nonstandard port stays with the saved session as `ssh://user@host:port`.
+  Editing or deleting a profile leaves existing tabs and saved sessions alone.
+- **SSH · Remote shell** and **Docker · Remote shell** start interactive
+  `ssh -t` or `docker exec -it` in a new tab after review. Enter an executable
+  name or path without arguments. Only jsh accepts a session ID. Deployment
+  defaults to off. **Incognito** uses a temporary home and starts with
+  `--norc` so your local `~/.jshrc` stays on this machine. **Persist** uses
+  the remote account's home and can cache the binary there. Deployment
+  failure stops the connection. Review the destination and optional local
+  executable before choosing **Deploy and connect**. Automatic selection
+  can download a jsh release. An explicit artifact must be a regular
+  executable ELF file. Symlinks are rejected.
+- **Files** stages the host for a separate project. Choose a directory and
+  open it explicitly. Custom SSH options beyond a port and Docker user
+  overrides cannot be transferred to Files.
+
+Remote shell tabs do not have helper recovery, local shell integration, local
+folder access or OSC 52 clipboard grants. While one is open Aether keeps the
+previous complete layout checkpoint. It resumes saving after these tabs close.
+
+Profiles live in `$XDG_CONFIG_HOME/aether/remote-hosts.toml` (normally
+`~/.config/aether/remote-hosts.toml`). Safe mode disables this library.
+The first 128 profiles are available to connect, with up to 256 shown for
+cleanup. Copy individual `[[remote_hosts]]` tables from other terminals.
+Omitting `connection` selects remote shell mode. For example,
+
+```toml
+[[remote_hosts]]
+name = "Build"
+host = "build.example.org"
+user = "dev"
+connection = "aether"
+ssh_args = ["-p", "2222"]
+
+[[remote_hosts]]
+name = "Development"
+host = "dev-box"
+docker = true
+remote_shell = "/bin/sh"
+```
+
+The editor keeps comments and unknown fields. Use **Reload** after an external
+edit. Extra SSH arguments use one line per argv element. Supported options
+are `-4`, `-6`, `-C`, `-i` with an absolute path, and `-o` with
+`IdentitiesOnly=yes`, `StrictHostKeyChecking=yes`, `BatchMode=yes` or
+`ForwardAgent=no`. Aether clears inherited `JSH_REMOTE_SSH_ARGS` for these
+tabs. Use a host alias for other OpenSSH settings or an identity path with
+spaces when deploying. Bind
+`"F7" = "connect_remote_1"` in keybindings.toml to select the first profile.
+Actions through `connect_remote_9` follow file order, including after deletion.
+
+### SSH session recovery
+
 Choose **Connect over SSH**, enter an OpenSSH alias and select **Open SSH shell**. After
 restarting Aether, choose **Saved SSH shells** and **Reconnect view-only** to
 see the existing shell when its remote owner still has the PTY. **Forget
@@ -462,7 +612,38 @@ one selected conversation, and open an exact evidence revision. If the host
 replaces a result, run the search again to select the new revision.
 [Native Files and SSH acceptance](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md#local-and-ssh-files-and-remote-workspace)
 
+## Shell Agent
+
+At a fresh local jsh prompt, press **Ctrl+Alt+G** or choose **Pane → Shell
+Agent**. Configure `AETHER_AI_PROVIDER` as for [API chat](#agent-workspace).
+Opening the panel sends nothing. Type a task and choose **Send** or press
+**Ctrl+Enter**. Enter alone adds a line. Each request shares the conversation
+with the configured provider, including your feedback and earlier proposals.
+Aether does not attach working directories, shell output or local edits.
+
+Review each proposed command. **Copy** copies the current draft. **Reject
+and ask again** sends optional feedback to request an alternative. **Insert
+for review** pastes one editable line at the original prompt. Run it yourself
+with Enter in the terminal. Results stay in the terminal unless you choose
+to include them in a follow-up. If the prompt changed, copy the suggestion
+or ask for a replacement. A prompt that received input may need a fresh line
+even after the text was erased.
+
+**Stop** and closing the panel cancel pending requests. **Retry** is explicit.
+The task lives in memory for the active attachment. Switching terminals,
+reloading the window or choosing **New task** clears it. The default budget
+is 20 model turns. Set `AETHER_AGENT_MAX_TURNS` to a number from 1 to 100 to
+adjust it. Safe mode, hidden tab details and remote shells disable the panel.
+
 ## Agent Workspace
+
+The sidebar lists CLI conversations, API chats and native tasks from the
+shared local host. Filter by project, type, archive, pin, activity or a query
+such as `provider:codex`. Open the row menu to rename, pin, archive or restore
+an entry. The menu protects attached views and running sessions from archiving.
+Clicking a CLI row resumes its terminal. Use `Ctrl+]` in the workspace input
+to detach. **Files** on the rail opens the active local directory when no
+project is open and the pane allows directory display.
 
 Open **Tools → Agent Workspace** to list the CLI conversations in the shared local
 session host. The catalog identifies each provider history by its original
@@ -495,11 +676,29 @@ Multiline clipboard text opens a review before it can be sent.
 [Native Workspace validation](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md)
 
 **API conversations** uses the same Workspace host for saved multi-line
-drafts, streaming replies and recent conversation history. **Save draft**
-commits the text to the shared conversation. **Send message** submits the
+drafts, streaming replies and paginated conversation history. Local drafts
+save automatically. **Save draft** commits edits immediately. A conflicting
+draft is kept for review. **Send message** or `Ctrl+Enter` submits the
 acknowledged draft and the host continues the request while Aether is closed.
 Reopen the conversation to see its stream or completed reply. **Cancel
 request** is available to the view holding the request's control lease.
+
+With at least 980 pixels available in the workspace, API conversations open
+beside the terminal by default. Use the panel header to expand or dock the
+same editor. Drag the divider to set its width independently of the session
+inspector. A narrow window temporarily overlays the dock on the terminal.
+On startup with Agent Workspace enabled and room for the dock, Aether
+restores an open panel and preselects the previous conversation if it is on
+the first page. Open it explicitly to reconnect. Hiding the panel keeps the
+draft and active conversation attached until you detach or switch.
+
+Use **Copy message** to copy a saved turn or **Copy code** for individual
+fenced snippets (up to eight per message). In a conversation, `Ctrl+F`
+searches the current history page. Enter and Shift+Enter move between
+matching messages, and Escape closes the search. After a failed, interrupted
+or cancelled request, **Review retry** brings the question back to the
+composer without replacing a different draft. Review it and send explicitly.
+One-time command attachments are omitted on retry.
 
 Set `AETHER_AI_PROVIDER` in Aether's native launch environment to enable
 submission. Rust uses the shared family loader for `AETHER_AI_MODEL`,
@@ -555,6 +754,10 @@ before provider launch. Open **Task queue** to save its dependency plan.
 The host checks that dependencies have been accepted and the saved
 worktree still matches. A ready draft starts only after you confirm sharing
 and choose **Start queued task**. The queue and draft survive reopening.
+Use **Task queue** to filter by status and search across tasks and dependencies.
+Press Enter to open the first available match. **Show current task** clears
+the filters and returns focus to the selected task. Filtering dependency
+options preserves your selections.
 
 ### Workspace in a browser
 
@@ -783,6 +986,11 @@ directory.
 
 `--safe-mode` starts a fresh plain shell with default settings and private temporary configuration and WebKit storage. `--restore-config-backup` validates a `keybindings.toml.bak` alongside the effective config, restores it atomically, and preserves an existing config under a `.before-restore-…` name.
 
+`AETHER_STARTUP=welcome|terminal|block|chat` overrides the new-terminal
+preference for one launch. Explicit launch arguments take precedence.
+`AETHER_AGENT_WORKSPACE=0` disables the automatic sidebar catalog for this
+launch. Safe mode always disables this catalog. Manual tools remain available.
+
 `--shell-integration` and `--generate-completion` print scripts for Bash, Zsh, Fish, or PowerShell. Review and source the output in the chosen shell to enable it.
 
 The keybindings configuration defaults to `$XDG_CONFIG_HOME/aether/keybindings.toml`, with `~/.config/aether/keybindings.toml` as the usual path. `--config PATH` and `AETHER_CONFIG` select an alternate file for this process, including the Shortcuts panel and hot reload. `--config-path` prints that effective path. `--print-default-config` prints example TOML, and `--init-config` creates it without replacing an existing file. `--check-config` uses the same syntax, type and shortcut-chord validation as the app. Invalid configuration checks return exit code 1, and invalid command-line arguments return 2.
@@ -896,8 +1104,12 @@ command, reported directory, exit status and observed completion time.
 Command output stays in the separate opt-in output checkpoints.
 Restored command cards never enter the metadata index again.
 
-The picker loads recent records in the background. Type a fuzzy query, filter
-by directory or outcome, then select a command or choose **Insert first match**.
+The picker reads up to 2,000 records from the last 4 MiB in the background.
+Search commands or directories. Press `Ctrl+D` to toggle the current directory,
+`Ctrl+O` to cycle outcomes and `Ctrl+U` to keep the newest matching occurrence
+per command and directory. Use `Ctrl+N`, `Ctrl+P`, Page Up, Page Down or
+`Ctrl+Home` and `Ctrl+End` in history or workflow results. In history, activate
+a command or choose **Insert selected**.
 The exact native record is inserted into the original live shell prompt for
 review. Press Enter in the shell to execute it. Changing panes or prompts closes
 the picker. **Reload history** retries failed reads while preserving filters.
