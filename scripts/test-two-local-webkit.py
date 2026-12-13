@@ -217,6 +217,16 @@ class Driver:
         try:
             self.command("POST", path + "/click", {})
         except ProtocolError as error:
+            if error.error == "element not interactable":
+                # A shell focus transition can retire a disclosure, and
+                # WebKit can leave its control clipped at the viewport edge.
+                # Reopen through the summary and center the same control
+                # before one fresh WebDriver click.
+                self.click_hit_receipt(selector, "not-interactable")
+                path = self.element_path(selector)
+                self.execute("document.querySelector(arguments[0]).scrollIntoView({block:'center', inline:'nearest'});", [selector])
+                self.command("POST", path + "/click", {})
+                return
             if error.error != "element click intercepted":
                 raise
             if trace_hit:
