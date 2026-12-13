@@ -115,6 +115,16 @@ def run(args):
             return {nested:p.dataset.nested==='true',visible:Array.from(p.querySelectorAll(':scope > section:not([hidden])'),s=>s.id),
               tree:JSON.parse(localStorage.getItem('aether.local-shell-layout.v5')||'null')?.layout?.tree||null};""")
 
+        def split_tree(arrangement, first, second):
+            # The DOM renders before the observer sync finishes and commits
+            # the layout. Take the baseline from the same settled snapshot.
+            current = layout()
+            tree = current["tree"]
+            return (current["nested"] and len(current["visible"]) == 2 and tree
+                    and tree.get("arrangement") == arrangement
+                    and tree["first"].get("epoch") == first
+                    and tree["second"].get("epoch") == second and tree)
+
         def rectangle(selector):
             return driver.execute("const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};")
 
@@ -145,17 +155,16 @@ def run(args):
             driver.type("#input","UNSENT_SECOND_DRAFT")
             first_tab=f'#local-tab-list button[data-epoch="{first}"]'
             drag(first_tab,"#active-pane","left")
-            wait(lambda:layout()["nested"] and len(layout()["visible"])==2,"tab edge drag did not split")
+            initial=wait(lambda:split_tree("columns",1,2),"tab edge drag did not split")
             require(state()["current_tab"]==second and state()["draft"]=="UNSENT_SECOND_DRAFT","drag changed the active PTY or draft")
-            initial=layout()["tree"]
             drag(first_tab,"#active-pane","center")
             require(layout()["tree"]==initial,"center drop mutated topology")
             drag(first_tab,"#app-header","center")
             require(layout()["tree"]==initial,"drop away from pane edges mutated topology")
             drag(first_tab,"#active-pane","top")
-            wait(lambda:layout()["tree"] and layout()["tree"]["arrangement"]=="rows" and layout()["tree"]["first"]["epoch"]==1,"top edge did not relocate retained pane")
+            wait(lambda:split_tree("rows",1,2),"top edge did not relocate retained pane")
             drag(first_tab,"#active-pane","bottom")
-            wait(lambda:layout()["tree"] and layout()["tree"]["arrangement"]=="rows" and layout()["tree"]["second"]["epoch"]==1,"bottom edge did not relocate retained pane")
+            wait(lambda:split_tree("rows",2,1),"bottom edge did not relocate retained pane")
             F["click_tab"](driver,first)
             wait(lambda:state()["current_tab"]==first and state()["writable"],"retained shell not selectable")
             require(state()["draft"]=="UNSENT_FIRST_DRAFT","edge drag lost parked draft")
@@ -163,7 +172,7 @@ def run(args):
             wait(lambda:not layout()["nested"] and state()["current_tab"]==second and state()["writable"],"active heading did not promote to tab")
             require(state()["draft"]=="UNSENT_SECOND_DRAFT" and state()["tabs"]==[first,second],"promotion changed roster or sibling draft")
             drag(first_tab,"#active-pane","right")
-            wait(lambda:layout()["nested"] and len(layout()["visible"])==2,"parked tab could not rejoin split")
+            wait(lambda:split_tree("columns",2,1),"parked tab could not rejoin split")
             drag("#focus-preview-pane-1","#local-tab-list","center")
             wait(lambda:not layout()["nested"] and state()["current_tab"]==second,"passive heading promotion changed writer")
             require(all(F["birth"](item["pid"])==item["birth"] for item in identities),"drag restarted a retained PTY")

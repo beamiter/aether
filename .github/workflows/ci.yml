@@ -57,8 +57,8 @@ jobs:
           for crate in session bridge src-tauri; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check
             test_options=()
-            if [[ "$crate" == src-tauri ]]; then
-              # Independent desktop tests share the process-wide PTY reaper's capacity.
+            if [[ "$crate" == bridge || "$crate" == src-tauri ]]; then
+              # Bridge and desktop tests share a fixed PTY reaper budget per process.
               test_options=(-- --test-threads=1)
             fi
             cargo test --locked --manifest-path "$crate/Cargo.toml" "${test_options[@]}"

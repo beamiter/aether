@@ -371,9 +371,16 @@ def exercise_vim9(driver, fixtures, root, control, ime, keyboard, compositor):
     def command(text):
         driver.type("#vim9-input", text + "\ue007")
 
+    def source_fixture(name, script):
+        # An absolute runner path can overflow the bounded key queue when
+        # WebDriver sends the whole command before the PTY acknowledges it.
+        fixture = root / "HOME" / f"{name}.vim"
+        fixture.write_text(script, encoding="utf-8")
+        command(f":source ~/{fixture.name}")
+
     def identity(name):
         receipt = root / name
-        command(f":call writefile([string(getpid())], {vim_string(receipt)})")
+        source_fixture(name, f"call writefile([string(getpid())], {vim_string(receipt)})\n")
         wait_for(lambda: receipt.is_file() and receipt.read_text().strip().isdigit(),
                  "Vim did not write its process identity")
         pid, birth = fixtures["shell_identity"](receipt)
@@ -421,11 +428,9 @@ def exercise_vim9(driver, fixtures, root, control, ime, keyboard, compositor):
         wait_for(lambda: saved_text_is(first_edit),
                  "native Vim did not save exactly one composed character")
 
-        disconnect = root / "disconnect-vim.vim"
-        disconnect.write_text(
+        source_fixture("disconnect-vim",
             "let sid = getscriptinfo({'name': 'vim9-ide-bridge.vim'})[0].sid\n"
-            "call ch_close(getscriptinfo({'sid': sid})[0].variables.bridge)\n", encoding="utf-8")
-        command(f":execute 'source ' .. fnameescape({vim_string(disconnect)})")
+            "call ch_close(getscriptinfo({'sid': sid})[0].variables.bridge)\n")
 
         def automatic_fallback():
             view = editor()

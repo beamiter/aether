@@ -144,6 +144,8 @@ class Driver:
             const panels = [];
             let node = document.querySelector({json.dumps(selector)});
             while (node) {{
+                // A narrow window with the inspector open uses a sidebar drawer.
+                if (node.matches('#terminal-sidebar[hidden]')) panels.unshift(node.id);
                 const parent = node.parentElement;
                 if (parent?.matches('details[data-panel]:not([open])') &&
                     node !== parent.querySelector(':scope > summary')) panels.unshift(parent.id);
@@ -153,7 +155,8 @@ class Driver:
         """)
         # Top-level panels open from persistent chrome. Nested sections still
         # use their own summaries and keep their original disclosure state.
-        triggers = {"session-tools": "#show-session-tools",
+        triggers = {"terminal-sidebar": "#terminal-sidebar-toggle",
+                    "session-tools": "#show-session-tools",
                     "terminal-tools": "#show-workspace-tools",
                     "terminal-history": "#show-history"}
         for panel in panels:
@@ -165,7 +168,10 @@ class Driver:
         # WebKit considers a partially visible control in view even if the
         # click point falls outside its independently scrolling panel.
         self.execute("""
-            const node = document.querySelector(arguments[0]);
+            const target = document.querySelector(arguments[0]);
+            // WebDriver clicks an option through its owning select. The row
+            // may be visible even when the select's center is clipped.
+            const node = target?.closest('select') ?? target;
             const panel = node?.closest('#terminal-tools .panel-content, #session-tools .panel-content, #command-block-home');
             if (!panel) return;
             const r = node.getBoundingClientRect();
@@ -642,11 +648,16 @@ def close_without_stale_presentation(driver, state, selected, peer, reap_label):
 
 
 def drag_pane_divider(driver, selector, points, *, rows=False):
+    # The balance sliders leave their menu over the divider in small windows.
+    if driver.execute("return document.querySelector('#pane-menu').open;"):
+        driver.click("#pane-menu > summary")
     x, y, span = driver.execute("""
       const r = document.querySelector(arguments[0]).getBoundingClientRect();
       const box = document.querySelector('#terminal-panes').getBoundingClientRect();
       return [Math.round(r.left + r.width/2), Math.round(r.top + r.height/2), box[arguments[1]] - 6];
     """, [selector, "height" if rows else "width"])
+    assert driver.execute("return document.elementFromPoint(arguments[0], arguments[1])?.matches(arguments[2]);",
+                          [x, y, selector]), f"{selector} is covered at the drag origin"
     distance = round(span * points / 100)
     driver.command("POST", "/actions", {"actions": [{
         "type": "pointer", "id": "pane-divider", "parameters": {"pointerType": "mouse"},
@@ -4079,8 +4090,12 @@ def exercise_native_context(driver, owned, command, reopen_task, task, starts_fi
     wait_for(lambda: "Shared context changed" in view()["contextStatus"], "stale desktop context write was accepted")
     assert view()["remaining"].endswith("Keep this local unsaved edit.")
     assert shared_context()["remaining"] == original["remaining"]
-    driver.click("#native-context-reload")
-    wait_for(lambda: view()["constraints"] == "New constraint from a second client.",
+    # The conflict moves the controls in the scrolling task pane. Wait for
+    # the save to release the form before activating the discard action.
+    wait_for(lambda: view()["canReloadContext"], "context reload stayed busy after the conflict")
+    driver.type("#native-context-reload", "\ue007")
+    wait_for(lambda: (current := view())["constraints"] == "New constraint from a second client."
+             and current["remaining"] == original["remaining"] and "revision 2" in current["contextStatus"],
              "explicit reload did not read the second client's saved context")
     driver.click("#native-context-preview")
     wait_for(lambda: view()["canUse"], "the host did not build a reviewed Codex handoff")
@@ -4860,6 +4875,15 @@ def exercise_vim9_surface(driver, source, owned, choose):
     sheet.write_text("First\n中XYZ\n" + "".join(f"line {i}\n" for i in range(3, 150)))
     output = owned / "vim-selection"
     top = owned / "vim-topline"
+    # Keep fixture setup and witness commands shorter than the input queue.
+    # The pointer, selection, scroll and picker still use native input.
+    setup = owned / "gestures.vim"
+    setup.write_text(
+        "set mouse=a nowrap nonumber norelativenumber signcolumn=no foldcolumn=0\n"
+        "normal! gg0\n"
+        "command! ProbeSelection call writefile([getreg('\"')], expand('~/vim-selection'))\n"
+        "command! ProbeTop call writefile([string(line('w0'))], expand('~/vim-topline'))\n"
+        "call writefile(['ready'], expand('~/gestures-ready'))\n")
     chord = "\ue009\ue008"
     enter = "\ue007"
 
@@ -4898,7 +4922,9 @@ def exercise_vim9_surface(driver, source, owned, choose):
         choose(path=sheet)
         wait_for(lambda: sheet.name in view()["file"] and view()["buffers"] >= 2 and view()["native"],
                  "a second native chooser did not open a buffer in the current Vim")
-        driver.type("#vim9-input", ":set mouse=a nowrap nonumber norelativenumber signcolumn=no foldcolumn=0" + enter + "gg0")
+        driver.type("#vim9-input", f":source ~/{setup.name}" + enter)
+        wait_for(lambda: (owned / "gestures-ready").exists() and (current := view())["native"]
+                 and current["file"].endswith(" · n"), "Vim did not finish configuring the gesture buffer")
         driver.type("#vim9-input", chord + "g\ue000")
         wait_for(lambda: view()["focus"] == "vproject-query", "Go to line did not open the project picker")
         driver.type("#vproject-query", "3:3")
@@ -4913,7 +4939,7 @@ def exercise_vim9_surface(driver, source, owned, choose):
         wait_for(lambda: (view()["line"], view()["col"]) == ("2", "4"), "UTF-8 pointer column was not byte based")
         gesture(cell(0, 1), cell(2, 1))
         wait_for(lambda: " · v" in view()["file"], "drag did not enter Vim visual mode")
-        driver.type("#vim9-input", "y:call writefile([getreg('\"')], '" + str(output) + "')" + enter)
+        driver.type("#vim9-input", "y:ProbeSelection" + enter)
         wait_for(lambda: output.exists() and output.read_text() == "中X\n", "a character drag selected the wrong bytes")
         wait_for(lambda: view()["native"] and " · n" in view()["file"], "Vim did not return to normal mode")
         point = cell(2, 1)
@@ -4922,7 +4948,7 @@ def exercise_vim9_surface(driver, source, owned, choose):
         subprocess.run(["xdotool", "windowfocus", "--sync", window, "mousemove", "--window", window,
                         str(point["x"]), str(point["y"]), "click", "--repeat", "3", "--delay", "120", "5"],
                        timeout=4, check=True)
-        driver.type("#vim9-input", ":call writefile([string(line('w0'))], '" + str(top) + "')" + enter)
+        driver.type("#vim9-input", ":ProbeTop" + enter)
         wait_for(lambda: top.exists() and top.read_text().strip().isdigit() and int(top.read_text()) > 1,
                  "wheel did not move the pointed Vim window")
         driver.type("#vim9-input", chord + "p\ue000")
@@ -4966,7 +4992,7 @@ def exercise_vim9_overlays(driver, owned):
             if(data[i]==={red}&&data[i+1]==={green}&&data[i+2]==={blue}&&data[i+3]===255&&++count>150)return true;
           return false;
         """)
-    driver.type("#vim9-input", f":source {setup}\ue007")
+    driver.type("#vim9-input", f":source ~/{setup.name}\ue007")
     try:
         wait_for(lambda: has_color(0x96, 0x3c, 0x2d), "authenticated Vim popup pixels did not reach the native Canvas")
     except AssertionError:
@@ -5199,7 +5225,7 @@ def exercise_vim9_workbench(driver, owned):
         disconnect.write_text(
             "let sid = getscriptinfo({'name': 'vim9-ide-bridge.vim'})[0].sid\n"
             "call ch_close(getscriptinfo({'sid': sid})[0].variables.bridge)\n")
-        driver.type("#vim9-input", f":source {disconnect}\ue007")
+        driver.type("#vim9-input", f":source ~/{disconnect.name}\ue007")
 
         def automatic_fallback():
             view = editor()

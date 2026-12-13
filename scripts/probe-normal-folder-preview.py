@@ -189,7 +189,7 @@ def focused_palette(atspi, root, pid):
 
     def query_focused():
         root.clear_cache()
-        query = by_name(root, atspi, "Find a command")
+        query = by_name(root, atspi, "Find a command or session")
         return query is not None and query.get_state_set().contains(atspi.StateType.FOCUSED)
 
     try:
@@ -200,7 +200,7 @@ def focused_palette(atspi, root, pid):
         print(json.dumps({
             "case": "AETHER.LOCAL_PREVIEW.NORMAL_PALETTE_FOCUS_FAILURE",
             "aether_x11_focus": chooser["focus_is"](window),
-            "query_visible": by_name(root, atspi, "Find a command") is not None,
+            "query_visible": by_name(root, atspi, "Find a command or session") is not None,
             "dialog_visible": by_name(root, atspi, "Commands", role=atspi.Role.DIALOG) is not None,
         }), flush=True)
         raise

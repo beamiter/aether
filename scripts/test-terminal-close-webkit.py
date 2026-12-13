@@ -26,6 +26,21 @@ def exercise(driver,owned):
         driver.type('#send','\ue007')
         wait(lambda:state()['writable'] and not state()['draft'],'input receipt settled')
 
+    def saved_layout(remote):
+        # Local geometry and the kernel-observed cwd arrive asynchronously.
+        # SSH tabs are only checkpointed after their catalog ID is confirmed.
+        raw=state()['layout']
+        if not raw:
+            return None
+        checkpoint=json.loads(raw)
+        if remote:
+            views=(checkpoint['layout'] or {}).get('views',[])
+            ready=len(views)==1 and views[0]['kind']=='ssh' and views[0].get('catalogId')
+        else:
+            tabs=(json.loads(checkpoint['localToken']) or {}).get('tabs',[])
+            ready=len(tabs)==1 and tabs[0].get('geometry') and tabs[0].get('cwd')
+        return raw if ready else None
+
     evidence=[]
     for remote in [False,True]:
         if remote:
@@ -49,13 +64,16 @@ def exercise(driver,owned):
         try:
             draft='touch '+shlex.quote(str(owned/(label+'-draft-forbidden')))
             driver.type('#input',draft)
-            checkpoint=state()['layout']
+            checkpoint=wait(lambda:saved_layout(remote),f'{label} layout did not settle before close')
+            assert state()['draft']==draft,f'{label} draft was incomplete before close'
             driver.type('#close','\ue007')
             wait(lambda:state()['review'],'running work close review')
             assert state()['focused']=='terminal-close-cancel',state()
             driver.type('#terminal-close-cancel','\ue007')
             wait(lambda:not state()['review'],'cancelled review')
-            assert state()['draft']==draft and state()['layout']==checkpoint
+            after=state()
+            assert after['draft']==draft,f'{label} cancellation changed the draft'
+            assert after['layout']==checkpoint,f'{label} cancellation changed the saved layout'
             assert native['birth'](shell[0])==shell[1] and native['birth'](job[0])==job[1]
             driver.type('#close','\ue007')
             wait(lambda:state()['review'],'second exact close review')

@@ -467,7 +467,7 @@ mod tests {
                     "-c".into(),
                     // The core intentionally kills the exited root's process group.
                     // A survivor must use another group in that same PTY session.
-                    "set -m; (trap '' HUP; printf ready > \"$1.ready\"; exec sleep 30) </dev/null >/dev/null 2>&1 & child=$!; while [ ! -e \"$1.ready\" ]; do sleep 0.01; done; printf '%s' \"$child\" > \"$1\"; exit 0"
+                    "read -r release || exit 1; set -m; (trap '' HUP; printf ready > \"$1.ready\"; exec sleep 30) </dev/null >/dev/null 2>&1 & child=$!; while [ ! -e \"$1.ready\" ]; do sleep 0.01; done; printf '%s' \"$child\" > \"$1\"; exit 0"
                         .into(),
                     "close-work".into(),
                     marker.clone().into_os_string(),
@@ -478,6 +478,10 @@ mod tests {
             )
             .unwrap();
         let owner = bridge.attachment(1).unwrap();
+        // Keep the root alive until the bridge has recorded its session ID.
+        let session_id = bridge.close_pid.expect("live session leader");
+        let session = bridge.session.as_mut().unwrap();
+        assert_eq!(session.write(b"release\n").unwrap(), b"release\n".len());
         let until = Instant::now() + Duration::from_secs(5);
         while !bridge.session.as_ref().unwrap().is_exited() {
             bridge.pump_attached_io(owner.epoch).unwrap();
@@ -495,7 +499,7 @@ mod tests {
         let _cleanup = Background(background);
         let survivor = stat(background).expect("fixture job must survive the exited root");
         assert!(!matches!(survivor.state, 'Z' | 'X' | 'x'));
-        assert_eq!(survivor.session, bridge.close_pid.unwrap());
+        assert_eq!(survivor.session, session_id);
         assert_ne!(survivor.group, survivor.session);
         let work = bridge.close_work(&owner).unwrap();
         assert!(work.requires_confirmation, "{work:?}");
