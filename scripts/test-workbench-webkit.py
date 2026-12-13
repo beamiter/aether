@@ -2222,6 +2222,8 @@ def run(binary, jsh, *, restart_only=False):
             env["GSETTINGS_SCHEMA_DIR"] = "/usr/share/glib-2.0/schemas"
         profiles = NATIVE["prepare_workspace"](owned, env, launch)
         prepare_remote_hosts(env, launch)
+        if restart_only:
+            NATIVE["select_vim9"](launch, env)
         provider, agent_turns = cleanup.enter_context(workbench_provider(env))
         desktop_port = None
         if restart_only and shutil.which("xdotool"):
