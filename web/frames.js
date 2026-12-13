@@ -153,6 +153,22 @@ const WARM_GLYPH_ATLAS_MIN_DAMAGE = 16;
 const GLYPH_ATLAS_SAMPLE = 768;
 const paintPalette = createPalettePainter();
 let paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
+let scratchSlots = new Uint16Array(0);
+let scratchIndices = new Uint32Array(0);
+
+function rentSlots(length) {
+  if (scratchSlots.length < length) scratchSlots = new Uint16Array(length);
+  const view = scratchSlots.subarray(0, length);
+  view.fill(0);
+  return view;
+}
+
+function rentIndices(length) {
+  if (scratchIndices.length < length) scratchIndices = new Uint32Array(length);
+  const view = scratchIndices.subarray(0, length);
+  view.fill(0);
+  return view;
+}
 
 function paintImages(canvas, g, frame, damage, cw, ch, aligned) {
   let safeComposition;
@@ -335,7 +351,7 @@ function sharesGlyphColors(frame, damage) {
 function frequentGlyphPlan(frame,damage,geometry,damagedCells) {
   const {slots,columns,atlasRows} = geometry;
   const {cols} = frame;
-  const indices = new Uint32Array(slots.length);
+  const indices = rentIndices(slots.length);
   const candidates = [], byKey = new Map();
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
@@ -401,7 +417,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale) {
         keys.set(key,slot);
         tiles.push(glyphTile(row,x,key));
       }
-      slots ??= new Uint16Array(frame.cols * frame.rows.length);
+      slots ??= rentSlots(frame.cols * frame.rows.length);
       slots[y*frame.cols+x] = slot+1;
     }
   }
@@ -424,7 +440,7 @@ function planGlyphAtlas(canvas, g, frame, damage, scale) {
   // Limit the raster to the size of a 16 by 16 atlas at 2x DPR.
   const atlasRows = Math.floor(GLYPH_ATLAS_COLUMNS * 4 / (scale * scale));
   const capacity = GLYPH_ATLAS_COLUMNS * atlasRows;
-  const slots = new Uint16Array(frame.cols * frame.rows.length);
+  const slots = rentSlots(frame.cols * frame.rows.length);
   const geometry = {slots,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,columns:GLYPH_ATLAS_COLUMNS,atlasRows};
   const tiles = [], keys = new Map();
   let sampled = 0, repeated = 0, used = 0;

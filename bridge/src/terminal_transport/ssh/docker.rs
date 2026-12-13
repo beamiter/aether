@@ -109,6 +109,8 @@ impl Endpoint {
                 channel,
                 deadline: Instant::now() + BOOTSTRAP_TIMEOUT,
                 label: "Docker Files",
+                last_read_timeout: None,
+                last_write_timeout: None,
             }),
             next_request: 1,
             host: None,
@@ -174,6 +176,8 @@ fn docker_output(arguments: &[&str]) -> io::Result<String> {
         channel,
         deadline,
         label: "Docker Files",
+        last_read_timeout: None,
+        last_write_timeout: None,
     };
     let mut output = Vec::new();
     let result = (|| {

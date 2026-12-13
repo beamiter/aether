@@ -497,7 +497,7 @@ async fn ack_local_stream<R: tauri::Runtime>(
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
     require_terminal_window(&window)?;
-    run_bridge(bridge.inner().clone(), move |bridge| {
+    run_local(bridge.inner().clone(), move |bridge| {
         bridge.acknowledge_stream_with_preview(&owner, stream_id, sequence, revision, preview)
     })
     .await
@@ -1115,7 +1115,16 @@ async fn run_input<T: Send + 'static>(
     owner: Attachment,
     operation: impl FnOnce(&mut LiveBridge, u32) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    run_bridge(bridge, move |bridge| bridge.input(&owner, operation)).await
+    run_local(bridge, move |bridge| bridge.input(&owner, operation)).await
+}
+
+async fn run_local<T: Send + 'static>(
+    bridge: Arc<Mutex<LocalSessions>>,
+    operation: impl FnOnce(&mut LocalSessions) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || LocalSessions::with_lock(&bridge, operation))
+        .await
+        .map_err(|_| "session worker unavailable".to_string())?
 }
 
 // PTY creation, parsing and mutex contention run on the blocking pool, never

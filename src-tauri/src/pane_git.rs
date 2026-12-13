@@ -65,7 +65,27 @@ fn visible(value: &str) -> String {
         .collect()
 }
 
+fn has_git_ancestor(path: &Path) -> bool {
+    // Fast stat walk avoids spawning a git subprocess every 3s for non-repo directories.
+    let mut current = Some(path);
+    let mut depth = 0usize;
+    while let Some(dir) = current {
+        if dir.join(".git").exists() {
+            return true;
+        }
+        depth += 1;
+        if depth >= 64 {
+            break;
+        }
+        current = dir.parent();
+    }
+    false
+}
+
 fn probe(path: &Path) -> Option<(String, bool)> {
+    if !has_git_ancestor(path) {
+        return None;
+    }
     let mut command = Command::new(GIT.resolve()?);
     // Git environment can redirect discovery or launch helpers. Observe only
     // this independently verified directory using the system executable.

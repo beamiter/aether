@@ -56,10 +56,12 @@ export function createPalettePainter() {
       document.fonts?.addEventListener?.('loadingerror',invalidate);
     }
     const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
-    if (cache.atlas?.scale !== scale || cache.atlas.language !== language) {
-      // Use the Canvas atlas on the first paint of a font and scale. Start
-      // capturing pixels once this viewport needs another atlas paint.
-      cache.atlas = {scale,language,stamps:new Map(),cells:0};
+    const font = g.font;
+    if (cache.atlas?.scale !== scale || cache.atlas.language !== language ||
+        cache.atlas.font !== font || cache.atlas.width !== atlas.width || cache.atlas.height !== atlas.height) {
+      // Use the Canvas atlas on the first paint of a font, cell size, and scale.
+      // Start capturing pixels once this viewport needs another atlas paint.
+      cache.atlas = {scale,language,font,width:atlas.width,height:atlas.height,stamps:new Map(),cells:0};
       return false;
     }
     const byKey = cache.atlas.stamps;

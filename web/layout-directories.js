@@ -39,6 +39,8 @@ export function installLayoutDirectories({invoke, getOwner, getTabs, onDirectori
     scheduled = true;
     delay(() => { scheduled = false; void refresh(); }, 100);
   }
-  interval(request, 1500);
+  interval(() => {
+    if (!globalThis.document?.hidden) request();
+  }, 4000);
   return {request, refresh};
 }

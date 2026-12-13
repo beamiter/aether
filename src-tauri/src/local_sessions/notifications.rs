@@ -87,12 +87,16 @@ impl super::LocalSessions {
             let Ok(activity) = pane.bridge.command_activity(pane.target.epoch) else {
                 continue;
             };
-            let Some((sequence, duration)) = state
-                .timers
-                .entry(session.clone())
-                .or_default()
-                .observe(&activity, now)
-            else {
+            let observation = if let Some(timer) = state.timers.get_mut(session) {
+                timer.observe(&activity, now)
+            } else {
+                state
+                    .timers
+                    .entry(session.clone())
+                    .or_default()
+                    .observe(&activity, now)
+            };
+            let Some((sequence, duration)) = observation else {
                 continue;
             };
             let active = self.registry.reader.as_ref() == Some(session);

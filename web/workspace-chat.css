@@ -98,7 +98,8 @@
   overflow: auto;
 }
 #chat-block-note {font-size: .9rem; color: var(--muted);}
-#chat-block-suggest {margin-top: 8px; color: var(--accent);}
+.chat-block-suggestions {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;}
+#chat-block-suggest, #chat-block-suggest-secondary {color: var(--accent); font-size: .9rem;}
 #chat-history:empty:has(+ #chat-live[hidden] + #chat-recovery[hidden])::before {
   content: "Start a conversation";
   display: block;
@@ -132,7 +133,19 @@
   background: transparent;
 }
 #chat-main .chat-message-heading button:hover:enabled {color: var(--accent); background: var(--accent-soft);}
-#chat-history code {white-space: pre-wrap; unicode-bidi: isolate; padding: 0; border: 0;}
+#chat-history code {
+  display: block;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--terminal-bg);
+  font-family: var(--terminal-font-family, ui-monospace, monospace);
+  font-size: .92em;
+  white-space: pre-wrap;
+  overflow-x: auto;
+  unicode-bidi: isolate;
+}
 #chat-history mark {color: inherit; background: var(--warning-soft); border-bottom: 1px solid var(--warning);}
 #chat-history .chat-match-current {box-shadow: 0 0 0 2px var(--accent-border);}
 #chat-history .chat-match-current mark {color: var(--terminal-bg); background: var(--warning);}
@@ -153,8 +166,8 @@
 #chat-live #chat-preview {padding: 10px 14px; background: var(--surface-1); border-radius: 3px 13px 13px;}
 #chat-live pre:empty {display: none;}
 #chat-follow {margin-left: auto; color: var(--accent);}
-#chat-form {margin: 0; background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 6px;}
-#chat-form:focus-within {border-color: var(--accent-border);}
+#chat-form {margin: 0; background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 6px; transition: border-color var(--t-fast), box-shadow var(--t-fast);}
+#chat-form:focus-within {border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);}
 #chat-draft {
   width: 100%;
   display: block;

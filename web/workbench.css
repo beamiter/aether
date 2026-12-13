@@ -15,8 +15,9 @@
   width: 6px;
   height: 6px;
   position: absolute;
-  inset: 3px 3px auto auto;
+  inset: 2px 2px auto auto;
   background: var(--success);
+  border: 1.5px solid var(--terminal-bg);
   border-radius: 50%;
 }
 .header-utilities button, #workspace-nav button {

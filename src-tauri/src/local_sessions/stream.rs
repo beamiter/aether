@@ -79,24 +79,33 @@ struct DirectHeader<'a> {
 }
 
 impl DirectUpdate {
+    fn write_header_to(&self, writer: impl std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer(
+            writer,
+            &DirectHeader {
+                kind: "update",
+                owner: &self.owner,
+                sequence: self.sequence,
+                status: &self.status,
+                frame_bytes: self.frame.as_ref().map(|frame| frame.as_json().len()),
+                cell_bytes: self
+                    .frame
+                    .as_ref()
+                    .map(EncodedChannelFrame::cell_bytes)
+                    .filter(|bytes| *bytes != 0),
+                image_bytes: self
+                    .frame
+                    .as_ref()
+                    .map(EncodedChannelFrame::image_bytes)
+                    .filter(|bytes| *bytes != 0),
+            },
+        )
+    }
+
     fn header_json(&self) -> serde_json::Result<String> {
-        serde_json::to_string(&DirectHeader {
-            kind: "update",
-            owner: &self.owner,
-            sequence: self.sequence,
-            status: &self.status,
-            frame_bytes: self.frame.as_ref().map(|frame| frame.as_json().len()),
-            cell_bytes: self
-                .frame
-                .as_ref()
-                .map(EncodedChannelFrame::cell_bytes)
-                .filter(|bytes| *bytes != 0),
-            image_bytes: self
-                .frame
-                .as_ref()
-                .map(EncodedChannelFrame::image_bytes)
-                .filter(|bytes| *bytes != 0),
-        })
+        let mut bytes = Vec::with_capacity(256);
+        self.write_header_to(&mut bytes)?;
+        Ok(String::from_utf8(bytes).expect("serde_json emits valid UTF-8"))
     }
 
     fn json(&self) -> serde_json::Result<String> {
@@ -141,8 +150,20 @@ impl DirectUpdate {
         if !has_binary {
             return Ok(InvokeResponseBody::Json(self.json()?));
         }
-        let mut header = self.header_json()?;
-        header.pop();
+        let header_frame_bytes = self.frame.as_ref().map(|frame| frame.as_json().len());
+        let header_cell_bytes = self
+            .frame
+            .as_ref()
+            .map(EncodedChannelFrame::cell_bytes)
+            .filter(|bytes| *bytes != 0);
+        let header_image_bytes = self
+            .frame
+            .as_ref()
+            .map(EncodedChannelFrame::image_bytes)
+            .filter(|bytes| *bytes != 0);
+        let header_owner = self.owner;
+        let header_sequence = self.sequence;
+        let header_status = self.status;
         let (active_json, active_cells, active_images) = self
             .frame
             .map(EncodedChannelFrame::into_parts)
@@ -165,13 +186,25 @@ impl DirectUpdate {
         let total = parts.iter().map(Vec::len).sum::<usize>();
         let mut parts = parts.into_iter().filter(|part| !part.is_empty());
         let mut bytes = parts.next().expect("binary presence checked above");
-        let json_capacity = header.len() + active_json.len() + peer_json.len() + 128;
-        bytes.reserve_exact(total - bytes.len() + json_capacity + 8);
+        let json_capacity = 384 + active_json.len() + peer_json.len();
+        bytes.reserve(total - bytes.len() + json_capacity + 8);
         for part in parts {
             bytes.extend_from_slice(&part);
         }
         let metadata_start = bytes.len();
-        bytes.extend_from_slice(header.as_bytes());
+        serde_json::to_writer(
+            &mut bytes,
+            &DirectHeader {
+                kind: "update",
+                owner: &header_owner,
+                sequence: header_sequence,
+                status: &header_status,
+                frame_bytes: header_frame_bytes,
+                cell_bytes: header_cell_bytes,
+                image_bytes: header_image_bytes,
+            },
+        )?;
+        bytes.pop();
         append_frame_json(
             &mut JsonBytes(&mut bytes),
             active_json,
@@ -232,7 +265,7 @@ impl IpcResponse for StreamEvent {
     }
 }
 
-const HEARTBEAT: Duration = Duration::from_secs(2);
+const HEARTBEAT: Duration = Duration::from_secs(4);
 pub(super) const MAX_OBSERVERS: usize = 7;
 
 type ObserverCursor = (ObserverTarget, Option<Counter>);

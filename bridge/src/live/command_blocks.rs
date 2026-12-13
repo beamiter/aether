@@ -730,14 +730,20 @@ impl LiveBridge {
         after: u64,
     ) -> Result<Vec<CommandHistoryMetadata>, String> {
         self.check(epoch)?;
-        Ok(self
+        let Some(blocks) = self
             .session
             .as_ref()
             .unwrap()
             .terminal()
             .completed_command_blocks()
-            .into_iter()
-            .flatten()
+        else {
+            return Ok(Vec::new());
+        };
+        if blocks.back().is_none_or(|block| block.sequence <= after) {
+            return Ok(Vec::new());
+        }
+        Ok(blocks
+            .iter()
             .filter(|block| {
                 block.sequence > after
                     && block.provenance

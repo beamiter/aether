@@ -50,6 +50,8 @@ export function installTerminalClipboard(document, {
     const readable = readPermission && active;
     const boundary = `${sshView ?? 'local'}:${ownerIdentity(owner)}:${writable}:${readable}`;
     refresh ||= boundary !== lastBoundary;
+    // Skip periodic IPC when clipboard access is disabled and the boundary has not changed.
+    if (!writable && !readable && !refresh) return;
     // A newly hidden view or retired owner supersedes an in-flight grant.
     if (pending && !refresh) return;
     lastBoundary = boundary;

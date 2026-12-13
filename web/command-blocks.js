@@ -1422,6 +1422,8 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     }else if(!block.output.text){
       card.append(element('p','No output.','command-block-empty-output'));
     }else{
+      const lineCount=block.output.text.split(/\r\n|\n|\r/).length;
+      if(lineCount>1)provenance.dataset.outputLines=`${lineCount} lines`;
       const styled=block.output_annotations!==undefined;
       const references=previewOutput?capturedFileReferences(block,restored):[];
       const current=()=>getOwner()===attachment&&!controls.hidden&&!panel.hidden&&

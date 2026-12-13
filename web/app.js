@@ -38,6 +38,8 @@ import {installShortcutSettings} from './shortcut-settings.js';
 import {installEvaWorkCard} from './eva-work-card.js';
 import {openEvaTaskAttention, openEvaTaskComposer, setWorkspaceEvaReviewer} from './workspace-native.js';
 import {acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
+import {createSshPollController} from './ssh-poll-controller.js';
+import {dividerOffsetCss,dividerShare,splitShareAriaText} from './split-divider.js';
 import {installFilePreviewPanel} from './file-preview-panel.js';
 import {openVim9Snapshot,openVim9Launch} from './vim9-workbench.js';
 import {installPasteReview} from './paste.js';
@@ -885,18 +887,14 @@ function renderSplitBalance(triple=false){
   const rows=!triple&&splitAxis==='vertical';
   splitBalanceLabel.textContent=rows?'Top pane height':'Left pane width';
   splitBalance.value=String(share);
-  splitBalance.setAttribute('aria-valuetext',rows
-    ? `${share}% top, ${100-share}% bottom`
-    : `${share}% left, ${100-share}% right`);
+  splitBalance.setAttribute('aria-valuetext',splitShareAriaText(share,rows));
   panes.style.setProperty('--first-pane-share',`${share}fr`);
   panes.style.setProperty('--second-pane-share',`${100-share}fr`);
   paneDivider.dataset.axis=rows?'rows':'columns';
-  // The grid divides track space after subtracting the 6px gap. Center
-  // the handle in that gap, rather than overlaying either terminal.
-  panes.style.setProperty('--pane-divider-offset',`calc(${share}% + ${(3-share*0.06).toFixed(2)}px)`);
+  panes.style.setProperty('--pane-divider-offset',dividerOffsetCss(share));
   if(triple){
     const top=dividerDrag?.key==='rows'?dividerDrag.share:tripleShares.rows;
-    panes.style.setProperty('--pane-stack-divider-offset',`calc(${top}% + ${(3-top*0.06).toFixed(2)}px)`);
+    panes.style.setProperty('--pane-stack-divider-offset',dividerOffsetCss(top));
     splitStackBalance.value=String(top);
     splitStackBalance.setAttribute('aria-valuetext',`${top}% top right, ${100-top}% bottom right`);
     panes.style.setProperty('--top-stack-share',`${top}fr`);
@@ -936,12 +934,6 @@ function finishDivider(event, commit=false){
     if(changed)requestFit();
   }else if(!splitBalanceControl.hidden)renderSplitBalance(tripleIsVisible());
   if(changed)recordLocalLayout();
-}
-function dividerShare(event,drag){
-  const point=drag.rows?event.clientY:event.clientX;
-  const scale=drag.branch?1000:100;
-  return Number.isFinite(point)?Math.min(scale*.9,Math.max(scale*.1,
-    Math.round(drag.initial+(point-drag.origin)*scale/drag.span))):null;
 }
 function bindDivider(handle,slot=null){
   handle.addEventListener('pointerdown',event=>{
@@ -1700,7 +1692,9 @@ function showShellStatus(info,mode){
   commandHistory.updateOwner();
   if(document.activeElement===imeInput||document.activeElement===canvas)terminalChat.followCursor();
 }
+const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
 function stopTransport(){
+  sshPoller.reset();
   inlineHistory.update(null,false);
   sshHistoryOwner=null;
   sshPoll = null;
@@ -1792,24 +1786,31 @@ function queueLocalStream(stream,event){
       return receiveLocalStream(stream,event);
     });
   }
+  const queuedAt=now;
   const paint=()=>{
     if(stream.animation!==animation)return;
     stream.animation=null;
     if(stream.paintDeadline!==null){
       clearTimeout(stream.paintDeadline);stream.paintDeadline=null;
     }
+    const rafWait=localPaintTime()-queuedAt;
+    // Track whether the display compositor is actively backpressuring rAF
+    // (e.g. software frame-sync), so we avoid breaking compositor cadence.
+    stream.compositorPaced=rafWait>LOCAL_ACTIVE_PAINT_MS*2;
     void receiveLocalStream(stream,event);
   };
   const animation=requestAnimationFrame(paint);
   stream.animation=animation;
   // Let a recent input get a paint at the active frame deadline even when
-  // WebKit delays its animation callback. Both callbacks own the same frame.
-  if(active&&now<stream.inputPaintUntil){
+  // WebKit delays its animation callback, unless compositor frame-sync is pacing rAF.
+  if(active&&now<stream.inputPaintUntil&&!stream.compositorPaced){
     stream.paintDeadline=setTimeout(()=>{
       if(stream.animation!==animation)return;
       if(document.hidden){stream.paintDeadline=null;return;}
       cancelAnimationFrame(animation);
-      paint();
+      stream.animation=null;
+      stream.paintDeadline=null;
+      void receiveLocalStream(stream,event);
     },Math.ceil(remaining));
   }
 }
@@ -1825,10 +1826,15 @@ async function startTransport(onFirstPoll){
       suspendLocalOutput(new Error('local output Channel unavailable'));
       return;
     }
-    timer=setInterval(poll,50);return poll(onFirstPoll);
+    timer=setInterval(()=>{
+      const batch=sshPoll?.owner===owner?sshPoll:null;
+      if(sshPoller.shouldRunTick({isSshBatch:Boolean(batch),hasPendingAck:batch?.ackRevision!=null}))
+        return poll();
+    },50);
+    return poll(onFirstPoll);
   }
   const stream={owner,channel,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
-    animation:null,paintDeadline:null,inputPaintUntil:0,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
+    animation:null,paintDeadline:null,inputPaintUntil:0,paintQueued:false,compositorPaced:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
     if(localStream!==stream||owner!==stream.owner)return;
@@ -1838,7 +1844,7 @@ async function startTransport(onFirstPoll){
   timer=setInterval(()=>{
     if(localStream===stream&&!document.hidden&&Date.now()-stream.lastSeen>10000)
       failLocalStream(stream,new Error('no local output heartbeat'));
-  },1000);
+  },2500);
   try{await invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,observer:stream.observers.targets[0],
     frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true,previewDeltas:true});}
   catch(error){failLocalStream(stream,error);}
@@ -1848,7 +1854,11 @@ async function startTransport(onFirstPoll){
     catch(error){if(localStream===stream)status.textContent=`Split pane unavailable: ${String(error?.message??error)}`;}
   }
 }
-document.addEventListener?.('visibilitychange',()=>{if(document.hidden)ime.reset();if(localStream)localStream.lastSeen=Date.now();});
+document.addEventListener?.('visibilitychange',()=>{
+  if(document.hidden)ime.reset();
+  if(localStream)localStream.lastSeen=Date.now();
+  sshPoller.onVisibilityChange({isSshBatch:Boolean(!localStream&&sshPoll&&sshPoll.owner===owner),poll});
+});
 
 async function poll(onAccepted){
   if(epoch===null||changingTab||localStream||localTransport==='recovery'||polling?.epoch===epoch)return;const current=epoch,attachment=owner,ticket={epoch,transport};polling=ticket;
@@ -1891,6 +1901,7 @@ async function poll(onAccepted){
     }
     // Finish draining the PTY and acknowledge any last batched update.
     if(info.drained&&!target&&(!batch||batch.ackRevision===null))clearInterval(timer);
+    else sshPoller.afterPoll({isSshBatch:Boolean(batch),hadUpdate:update!=null,drained:info.drained,poll});
     return true;
 
   }catch(e){
@@ -3097,7 +3108,8 @@ function refreshHyperlinkHint(frame=visibleLiveFrame()){
   const visible=link&&(!document.elementFromPoint||document.elementFromPoint(pointer.clientX,pointer.clientY)===canvas);
   const title=visible?`Ctrl-click to open ${link.target}`:'';
   if(canvas.title!==title)canvas.title=title;
-  canvas.style.cursor=visible&&pointer.ctrlKey?'pointer':'';
+  const nextCursor=visible&&pointer.ctrlKey?'pointer':'';
+  if(canvas.style.cursor!==nextCursor)canvas.style.cursor=nextCursor;
 }
 canvas.addEventListener('pointermove',event=>{
   hoveredLinkPoint={attachment:owner,clientX:event.clientX,clientY:event.clientY,ctrlKey:event.ctrlKey};
@@ -3220,7 +3232,11 @@ function enqueueLogical(command,payload,onReceipt,permit){
       if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell'))
         localStream.inputPaintUntil=localPaintTime()+LOCAL_INPUT_PAINT_WINDOW_MS;
       const result=await invokeAttached(command,{epoch:current,...payload},attachment);
-      if(ownsInput(attachment,queue))onReceipt?.(result);
+      if(ownsInput(attachment,queue)){
+        onReceipt?.(result);
+        if(!advisoryKey&&!localStream&&sshPoll?.owner===attachment)
+          sshPoller.noteInput({isSshBatch:true,poll});
+      }
     }
     catch(e){if(!mouse&&ownsInput(attachment,queue)){pasteReview.reset();queue.locked=true;input.disabled=send.disabled=true;renderTerminalStage();status.textContent=`Input not accepted: ${String(e?.message??e)}. Close/reopen before retrying.`;}}
   }).finally(()=>{

@@ -142,7 +142,19 @@ impl FrameScratch {
         epoch: u64,
     ) -> Result<(wire::Counter, EncodedChannelFrame), String> {
         let packed = version == DENSE_FRAME_VERSION || wire::supports_packed_rows(version);
-        let mut cells = Vec::new();
+        let mut cells = if binary.cells {
+            let estimated_rows = if previous.is_some() {
+                2
+            } else {
+                frame.rows().len()
+            };
+            Vec::with_capacity(
+                (DENSE_CELL_BYTES * frame.cols() * estimated_rows)
+                    .min(wire::MAX_ENCODED_FRAME_BYTES),
+            )
+        } else {
+            Vec::new()
+        };
         let mut projected = project_update(
             previous,
             frame,
@@ -293,7 +305,7 @@ fn encode_json(
 
 fn encode_bounded_json(value: &impl serde::Serialize, limit: usize) -> Result<String, String> {
     let mut data = BoundedJson {
-        bytes: Vec::new(),
+        bytes: Vec::with_capacity(limit.min(4096)),
         limit,
     };
     serde_json::to_writer(&mut data, value).map_err(|error| error.to_string())?;
@@ -545,10 +557,14 @@ fn hard_copy_end(frame: &CellFrame, index: usize) -> Option<u16> {
                 || !cell.hyperlink_id.is_none()
         })
         .map_or(0, |column| column + 1);
-    let cluster_end = frame
-        .row_clusters(index)
-        .last()
-        .map_or(0, |(column, _)| column + 1);
+    let cluster_end = if frame.has_annotations() {
+        frame
+            .row_clusters(index)
+            .last()
+            .map_or(0, |(column, _)| column + 1)
+    } else {
+        0
+    };
     let end = content_end.max(cluster_end);
     (end < row.cells.len()).then_some(end as u16)
 }
@@ -596,7 +612,11 @@ fn project_update<'a>(
     // retained from the base. Every v9 update carries all of its known margins.
     let mut wrap_margins = Vec::new();
     let mut wrap_copy_ends = Vec::new();
-    let mut hard_copy_ends = Vec::new();
+    let mut hard_copy_ends = if dense {
+        Vec::with_capacity(frame.rows().len())
+    } else {
+        Vec::new()
+    };
     if dense {
         for index in 0..frame.rows().len() {
             if let Some(end) = hard_copy_end(frame, index) {

@@ -83,7 +83,9 @@ export function installShortcutSettings(document, invoke, commandPalette) {
   });
   if (invoke) {
     void reload();
-    const timer = setInterval(reload, 1500);
+    const timer = setInterval(() => {
+      if (!document.hidden) void reload();
+    }, 5000);
     window.addEventListener('focus', reload);
     window.addEventListener('pagehide', () => clearInterval(timer), {once: true});
   }

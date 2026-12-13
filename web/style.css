@@ -75,9 +75,9 @@ body {margin: 0; overflow: auto;}
 ::-webkit-scrollbar-corner {background: transparent;}
 
 /* Base typography & controls */
-h1 {font-size: 24px; font-weight: 700; letter-spacing: -.02em; margin: .35em 0;}
-h2 {font-size: 16px; font-weight: 650; letter-spacing: -.01em;}
-h3 {font-size: 14px; font-weight: 650;}
+h1 {font-size: 1.65rem; font-weight: 700; letter-spacing: -.02em; margin: .35em 0;}
+h2 {font-size: 1.18rem; font-weight: 650; letter-spacing: -.01em;}
+h3 {font-size: 1.04rem; font-weight: 650;}
 p {color: var(--muted); line-height: 1.55;}
 code {
   font-family: var(--terminal-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
@@ -209,6 +209,7 @@ dialog {
   max-width: min(36rem, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 20px 22px;
   background: var(--panel);
   color: inherit;
@@ -466,7 +467,7 @@ dialog .buttons {
 #command-block-status:empty {display: none;}
 .command-block[data-current="true"] {
   border-color: var(--accent-border);
-  box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-border), 0 0 0 3px var(--accent-soft), var(--shadow-sm);
 }
 .command-block[data-current="true"] > summary, .command-block > summary[aria-current="true"] {font-weight: 600;}
 .command-block > summary:focus-visible {outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 3px;}
@@ -476,8 +477,16 @@ dialog .buttons {
   margin-inline: 5px 10px;
   color: var(--block-edge);
   font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+#library-attention, #library-running, #window-opacity-value, #eva-badge-count, #terminal-size {
+  font-variant-numeric: tabular-nums;
 }
 .command-block-meta {font-size: .93rem; color: var(--muted); overflow-wrap: anywhere; unicode-bidi: plaintext;}
+.command-block-meta[data-output-lines]::after {
+  content: ' · ' attr(data-output-lines);
+  font-variant-numeric: tabular-nums;
+}
 .command-block textarea {margin-bottom: 8px; unicode-bidi: plaintext;}
 .command-block-annotated-output {
   max-height: 14rem;
@@ -524,7 +533,7 @@ dialog .buttons {
   display: grid;
   gap: 5px;
   font: 1rem/1.4 var(--terminal-font-family, ui-monospace, monospace);
-  padding-inline-end: 5rem;
+  padding-inline-end: 6.5rem;
 }
 #terminal-chat-transcript .command-block > summary::-webkit-details-marker {display: none;}
 #terminal-chat-transcript .command-block-command {

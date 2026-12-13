@@ -7,9 +7,9 @@ use std::{
     collections::{btree_map::Entry, BTreeMap},
     fs::OpenOptions,
     io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
-    sync::LazyLock,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
 };
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
@@ -29,19 +29,70 @@ static ACTION_IDS: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
     ids
 });
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Binding {
     pub key: String,
     pub display: String,
     pub action: Option<String>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub(crate) struct ShortcutSettings {
     path: String,
     // An unreadable or malformed file keeps the previous live bindings.
     bindings: Option<Vec<Binding>>,
     diagnostics: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum FileStamp {
+    Missing,
+    Regular {
+        dev: u64,
+        ino: u64,
+        len: u64,
+        mtime: i64,
+        mtime_nsec: i64,
+    },
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Some(FileStamp::Regular {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+        }),
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(FileStamp::Missing),
+        Err(_) => None,
+    }
+}
+
+static CACHED_SETTINGS: LazyLock<Mutex<Option<(PathBuf, FileStamp, ShortcutSettings)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn load_cached(path: &Path) -> ShortcutSettings {
+    if let Some(stamp) = file_stamp(path) {
+        if let Ok(guard) = CACHED_SETTINGS.lock() {
+            if let Some((cached_path, cached_stamp, cached_settings)) = guard.as_ref() {
+                if cached_path == path && *cached_stamp == stamp {
+                    return cached_settings.clone();
+                }
+            }
+        }
+        let loaded = load(path);
+        if let Ok(mut guard) = CACHED_SETTINGS.lock() {
+            *guard = Some((path.to_path_buf(), stamp, loaded.clone()));
+        }
+        return loaded;
+    }
+    if let Ok(mut guard) = CACHED_SETTINGS.lock() {
+        *guard = None;
+    }
+    load(path)
 }
 
 #[tauri::command]
@@ -50,7 +101,7 @@ pub(crate) async fn read_shortcut_settings<R: tauri::Runtime>(
 ) -> Result<ShortcutSettings, String> {
     crate::require_terminal_window(&window)?;
     tauri::async_runtime::spawn_blocking(|| match crate::cli::keybindings_path() {
-        Ok(path) => load(&path),
+        Ok(path) => load_cached(&path),
         Err(error) => ShortcutSettings {
             diagnostics: vec![error],
             ..ShortcutSettings::default()

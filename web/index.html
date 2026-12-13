@@ -1125,7 +1125,10 @@
             <label id="chat-block-output-label"><input type="checkbox" id="chat-block-include"> Include output shown below</label>
             <pre id="chat-block-output" dir="ltr"></pre>
             <p id="chat-block-note"></p>
-            <button type="button" id="chat-block-suggest" title="Insert this question into the draft"></button>
+            <div class="chat-block-suggestions">
+              <button type="button" id="chat-block-suggest" title="Insert this question into the draft"></button>
+              <button type="button" id="chat-block-suggest-secondary" hidden title="Insert this follow-up into the draft"></button>
+            </div>
           </section>
           <div id="chat-history" aria-label="Saved exchanges"></div>
           <section id="chat-live" aria-label="Current API request" hidden>

@@ -163,6 +163,8 @@ impl Endpoint {
                 channel,
                 deadline: Instant::now(),
                 label: "SSH terminal",
+                last_read_timeout: None,
+                last_write_timeout: None,
             }),
             next_request: 1,
             host: None,
@@ -191,36 +193,66 @@ fn quote_absolute_path(path: &Path) -> Result<String, String> {
     Ok(format!("'{}'", value.replace('\'', "'\\''")))
 }
 
+const TIMEOUT_REFRESH_GRANULARITY: Duration = Duration::from_millis(25);
+
 struct DeadlineStream {
     channel: UnixStream,
     deadline: Instant,
     label: &'static str,
+    last_read_timeout: Option<(Instant, Duration)>,
+    last_write_timeout: Option<(Instant, Duration)>,
 }
 
 impl DeadlineStream {
-    fn remaining(&self) -> io::Result<Duration> {
-        self.deadline
-            .checked_duration_since(Instant::now())
+    fn remaining(&self) -> io::Result<(Instant, Duration)> {
+        let now = Instant::now();
+        let remaining = self
+            .deadline
+            .checked_duration_since(now)
             .filter(|time| !time.is_zero())
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("{} request timed out", self.label),
                 )
-            })
+            })?;
+        Ok((now, remaining))
+    }
+
+    fn needs_timeout_update(
+        cached: Option<(Instant, Duration)>,
+        now: Instant,
+        remaining: Duration,
+    ) -> bool {
+        match cached {
+            Some((set_at, set_duration)) => {
+                // Update if deadline moved further out or elapsed past granularity.
+                remaining > set_duration
+                    || now.saturating_duration_since(set_at) >= TIMEOUT_REFRESH_GRANULARITY
+            }
+            None => true,
+        }
     }
 }
 
 impl Read for DeadlineStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.channel.set_read_timeout(Some(self.remaining()?))?;
+        let (now, remaining) = self.remaining()?;
+        if Self::needs_timeout_update(self.last_read_timeout, now, remaining) {
+            self.channel.set_read_timeout(Some(remaining))?;
+            self.last_read_timeout = Some((now, remaining));
+        }
         self.channel.read(buf)
     }
 }
 
 impl Write for DeadlineStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.channel.set_write_timeout(Some(self.remaining()?))?;
+        let (now, remaining) = self.remaining()?;
+        if Self::needs_timeout_update(self.last_write_timeout, now, remaining) {
+            self.channel.set_write_timeout(Some(remaining))?;
+            self.last_write_timeout = Some((now, remaining));
+        }
         self.channel.write(buf)
     }
 
@@ -773,6 +805,8 @@ mod tests {
             channel,
             deadline: Instant::now(),
             label: "SSH terminal",
+            last_read_timeout: None,
+            last_write_timeout: None,
         };
         assert_eq!(
             stream.read(&mut [0; 1]).unwrap_err().kind(),

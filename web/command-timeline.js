@@ -63,6 +63,16 @@ export function installCommandTimeline(document,{choose,review,goLive}){
     if(index!==-1){
       event.preventDefault();cancel();
       choose(rows[index],null,event.shiftKey,true);hint(index);
+    }else if(event.key==='['||event.key===']'){
+      const dir=event.key==='['?-1:1;
+      let next=-1;
+      for(let i=cursor+dir;i>=0&&i<rows.length;i+=dir){
+        if(rows[i].failed){next=i;break;}
+      }
+      if(next!==-1){
+        event.preventDefault();cancel();
+        choose(rows[next],null,false,true);hint(next);
+      }
     }else if(event.key==='Escape'){
       event.preventDefault();
       if(press)cancel();else if(!event.repeat)goLive();

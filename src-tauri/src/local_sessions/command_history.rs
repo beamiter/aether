@@ -2,13 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 impl super::LocalSessions {
     pub(super) fn record_command_metadata(&mut self) -> bool {
-        let path = match crate::command_history::history_path() {
-            Ok(path) => path,
-            Err(error) => {
-                self.command_history_warning = Some(error);
-                return false;
-            }
-        };
+        let mut path = None;
         let mut retry = false;
         for pane in self.registry.sessions.values_mut() {
             let Ok(records) = pane
@@ -16,6 +10,19 @@ impl super::LocalSessions {
                 .command_history_completions(pane.target.epoch, pane.history_recorded)
             else {
                 continue;
+            };
+            if records.is_empty() {
+                continue;
+            }
+            let target = match path.as_ref() {
+                Some(path) => path,
+                None => match crate::command_history::history_path() {
+                    Ok(resolved) => path.insert(resolved),
+                    Err(error) => {
+                        self.command_history_warning = Some(error);
+                        return false;
+                    }
+                },
             };
             if records
                 .first()
@@ -29,7 +36,7 @@ impl super::LocalSessions {
                     .ok()
                     .map(|time| time.as_millis().min(u64::MAX as u128) as u64);
                 match jterm_core::command_history::enqueue(
-                    &path,
+                    target,
                     10_000,
                     &record.command,
                     record.cwd.as_deref(),

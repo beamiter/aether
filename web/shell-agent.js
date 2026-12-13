@@ -132,8 +132,9 @@ export function installShellAgent(document, {invoke, getOwner, copy, focusTermin
     }));
     turns.scrollTop = turns.scrollHeight;
   }
-  function showRisk(reason) {
+  function showRisk(reason, level = reason ? 'danger' : '') {
     risk.textContent = reason ? 'Potentially destructive command · ' + reason : '';
+    if (risk.dataset) risk.dataset.level = level;
   }
   function inspect() {
     clearTimeout(inspectTimer);
@@ -145,6 +146,7 @@ export function installShellAgent(document, {invoke, getOwner, copy, focusTermin
       showRisk(view.proposal.risk);
     } else if (text.trim() && view?.phase === 'review' && !composing) {
       risk.textContent = 'Checking command…';
+      if (risk.dataset) risk.dataset.level = 'checking';
       const active = () => current(id) && token === inspection && draft.value === text;
       inspectTimer = setTimeout(async () => {
         if (!active()) return;
@@ -154,7 +156,10 @@ export function installShellAgent(document, {invoke, getOwner, copy, focusTermin
           checked = text;
           showRisk(result.risk);
         } catch (error) {
-          if (active()) risk.textContent = String(error?.message ?? error);
+          if (active()) {
+            risk.textContent = String(error?.message ?? error);
+            if (risk.dataset) risk.dataset.level = 'danger';
+          }
         }
         if (active()) controls();
       },180);

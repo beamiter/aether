@@ -30,9 +30,11 @@ function codeRanges(text){
     const [,marker,info]=match;
     if(!open){
       if(marker[0]==='`'&&info.includes('`'))continue;
-      open={marker,start:fence.lastIndex};
+      const rawLang=info.trim().split(/\s+/)[0]??'';
+      const lang=/^[a-z0-9_+.#-]{1,18}$/i.test(rawLang)?rawLang.toLowerCase():'';
+      open={marker,start:fence.lastIndex,lang};
     }else if(marker.startsWith(open.marker)&&!info.trim()){
-      if(open.start<match.index)ranges.push({start:open.start,end:match.index});
+      if(open.start<match.index)ranges.push({start:open.start,end:match.index,lang:open.lang});
       open=null;
     }
   }
@@ -104,6 +106,7 @@ export function installWorkspaceChat(document,invoke){
   const provider=byId('chat-provider'),shared=byId('chat-use-shared');
   const blockPanel=byId('chat-block'),include=byId('chat-block-include'),remove=byId('chat-block-remove');
   const suggest=byId('chat-block-suggest');
+  const suggestSecondary=byId('chat-block-suggest-secondary');
   const savedContext=byId('chat-context'),sharedBlock=byId('chat-shared-block');
   const recovery=byId('chat-recovery'),retry=byId('chat-retry'),retryNote=byId('chat-retry-note');
   const question=byId('chat-recovery-prompt'),partial=byId('chat-partial-preview');
@@ -157,6 +160,11 @@ export function installWorkspaceChat(document,invoke){
       'Check for sensitive text. The attachment is dropped when you switch chats or detach.',
     ].filter(Boolean).join(' '):'';
     suggest.textContent=block?(commandFailed(block.exit)?'Why did this command fail?':'Explain this command.'):'';
+    if(suggestSecondary){
+      const secondary=block?(commandFailed(block.exit)?'Suggest a fix.':block.output?'Summarize this output.':''):'';
+      suggestSecondary.textContent=secondary;
+      if(suggestSecondary.dataset)suggestSecondary.dataset.available=secondary?'true':'';
+    }
     thread.scrollTop=0;
   }
 
@@ -184,6 +192,7 @@ export function installWorkspaceChat(document,invoke){
       active.server.provider_configured===false||!draft.value.trim();
     include.disabled=remove.disabled=busy||!active?.block;
     suggest.hidden=!active?.block||!!draft.value||busy;
+    if(suggestSecondary)suggestSecondary.hidden=suggest.hidden||!suggestSecondary.dataset?.available;
     send.textContent=active?.block?(include.checked?'Send with output':'Send with command'):
       active?.retry?'Retry message':'Send message';
     recoveryControls(active);
@@ -355,7 +364,8 @@ export function installWorkspaceChat(document,invoke){
       heading.className='chat-message-heading';
       heading.append(node('strong',turn.role==='user'?'You':'Assistant'),messageButton(message,'Copy message'));
       message.ranges.forEach((range,index)=>{
-        const label=message.ranges.length>1?'Copy code '+(index+1):'Copy code';
+        const base=message.ranges.length>1?'Copy code '+(index+1):'Copy code';
+        const label=range.lang?`${base} (${range.lang})`:base;
         heading.append(messageButton(message,label,range));
       });
       article.append(heading,body);
@@ -618,19 +628,32 @@ export function installWorkspaceChat(document,invoke){
     notifyWorkspaceChange(document);
   }
 
+  function clearBurst(view){
+    if(view.burstTimer!=null){
+      clearTimeout(view.burstTimer);
+      view.burstTimer=null;
+    }
+  }
+
   function syncPolling(view){
     if(active===view&&needsPoll(view)){
-      if(view.timer===null)view.timer=setInterval(()=>void poll(view),200);
-    }else if(view.timer!==null){
-      clearInterval(view.timer);
-      view.timer=null;
+      if(view.timer===null)view.timer=setInterval(()=>{if(!document.hidden)void poll(view);},200);
+    }else{
+      if(view.timer!==null){
+        clearInterval(view.timer);
+        view.timer=null;
+      }
+      clearBurst(view);
     }
   }
 
   async function poll(view){
     if(busy||view.saving||view.polling||active!==view||!needsPoll(view))return;
+    clearBurst(view);
     view.polling=true;
     const version=view.readVersion;
+    const previousPreviewLen=view.job?.preview?.length??0;
+    let shouldBurst=false;
     try{
       if(view.refreshPending){
         await reloadChat(view,version);
@@ -644,12 +667,20 @@ export function installWorkspaceChat(document,invoke){
       if(!live(view.job)){
         view.refreshPending=true;
         await reloadChat(view,version);
+      }else if(view.job.state==='Running'&&(view.job.preview?.length??0)>previousPreviewLen&&!document.hidden){
+        shouldBurst=true;
       }
     }catch(error){
       if(active===view&&version===view.readVersion)status.textContent=String(error?.message??error);
     }finally{
       view.polling=false;
       syncPolling(view);
+      if(shouldBurst&&active===view&&needsPoll(view)&&view.burstTimer==null){
+        view.burstTimer=setTimeout(()=>{
+          view.burstTimer=null;
+          if(!document.hidden)void poll(view);
+        },90);
+      }
       if(active===view)controls();
     }
   }
@@ -769,12 +800,14 @@ export function installWorkspaceChat(document,invoke){
   remove.addEventListener('click',()=>{
     if(!busy&&active?.block){showBlock(null);controls();draft.focus();}
   });
-  suggest.addEventListener('click',()=>{
-    if(!active?.block||busy||draft.value||composing)return;
-    draft.value=suggest.textContent;
+  function applySuggestion(button){
+    if(!active?.block||busy||draft.value||composing||!button?.textContent)return;
+    draft.value=button.textContent;
     draft.dispatchEvent(new Event('input'));
     draft.focus();
-  });
+  }
+  suggest.addEventListener('click',()=>applySuggestion(suggest));
+  suggestSecondary?.addEventListener?.('click',()=>applySuggestion(suggestSecondary));
   root.hidden=false;
   root.addEventListener('toggle',()=>{
     if(root.open&&!catalogLoaded&&!active&&!busy)void work(()=>list());

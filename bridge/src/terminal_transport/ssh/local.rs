@@ -179,6 +179,8 @@ fn spawn(mut executable: File, mode: &'static str, external: bool) -> Result<Rel
             channel,
             deadline: Instant::now(),
             label: "Local Files",
+            last_read_timeout: None,
+            last_write_timeout: None,
         }),
         next_request: 1,
         host: None,

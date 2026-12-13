@@ -206,9 +206,13 @@ export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
       const end = contiguousRows(damage,start,rowsPerBand);
       for (let i=start; i<end; i++) {
         const row = frame.rows[damage[i].y], line = (i-start)*ch*width;
-        for (let x=first; x<last; x++) {
-          const color = rgbValue(row[x].background), left = line+x*cw;
-          pixels.fill(rgba(color>>>16,color>>8&255,color&255),left,left+cw);
+        for (let x=first; x<last;) {
+          const background = row[x].background;
+          let next = x+1;
+          while (next<last && row[next].background===background) next++;
+          const color = rgbValue(background);
+          pixels.fill(rgba(color>>>16,color>>8&255,color&255),line+x*cw,line+next*cw);
+          x = next;
         }
         for (let copy=1; copy<ch; copy*=2) {
           pixels.copyWithin(line+copy*width,line,line+Math.min(copy,ch-copy)*width);

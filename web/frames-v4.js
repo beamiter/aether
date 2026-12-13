@@ -38,6 +38,7 @@ const frameMoves = new WeakMap();
 const incomingCells = new WeakMap();
 const incomingRasters = new WeakMap();
 const retainedRasters = new WeakMap();
+const verifiedCopySuffixStart = new WeakMap();
 const binaryDecoder = new TextDecoder('utf-8',{fatal:true});
 
 function packetPartBytes(packet, field, limit, stride) {
@@ -282,11 +283,16 @@ function validateCopyEnds(entries, rows, images, version, wrapped) {
       throw new Error(`invalid Channel ${label} end`);
     const row = rows[index];
     if (row.wrapped !== wrapped || end < 0 || end >= row.length) throw new Error(`invalid Channel ${label} end`);
-    for (let column=end; column<row.length; column++) {
-      const cell = rowCell(row,column);
-      if (cell.width !== 1 || cell.text !== ' ' || (cell.style & (4 | 8 | CELL_OVERLINE)) ||
-          cell.underline !== undefined || cell.hyperlink_id !== undefined)
-        throw new Error(`invalid Channel ${label} suffix`);
+    const cachedStart = verifiedCopySuffixStart.get(row);
+    const checkUntil = cachedStart !== undefined && cachedStart <= row.length ? cachedStart : row.length;
+    if (end < checkUntil) {
+      for (let column=end; column<checkUntil; column++) {
+        const cell = rowCell(row,column);
+        if (cell.width !== 1 || cell.text !== ' ' || (cell.style & (4 | 8 | CELL_OVERLINE)) ||
+            cell.underline !== undefined || cell.hyperlink_id !== undefined)
+          throw new Error(`invalid Channel ${label} suffix`);
+      }
+      verifiedCopySuffixStart.set(row, end);
     }
     // A retained image can cover fresh blank cells. Preserve its pixels and
     // omit this copy optimization rather than rejecting an otherwise valid frame.
