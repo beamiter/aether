@@ -49,10 +49,11 @@
     <div id="terminal-modes" role="group" aria-label="Terminal view">
       <button id="terminal-shell-mode" type="button" title="Show the live terminal" aria-pressed="true" disabled>Shell</button>
       <button id="terminal-block-mode" type="button" title="Command blocks · requires a local jsh session" aria-pressed="false" disabled>Block</button>
+      <button id="terminal-unified-mode" type="button" title="Continuous command and output history · requires a local jsh session" aria-pressed="false" disabled>Unified</button>
       <button id="terminal-chat-toggle" type="button" title="Terminal Chat · jsh provides a command transcript" aria-pressed="false" disabled>Chat</button>
     </div>
     <button id="settings-open" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="appearance"><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg></button>
-    <button id="eva-open" type="button" aria-controls="eva-card" aria-expanded="false" hidden title="Ask Eva">Eva</button>
+    <button id="eva-open" type="button" aria-controls="eva-card" aria-expanded="false" hidden title="Ask Eva"><span>Ask </span>Eva<span id="eva-badge-count"></span></button>
     <button type="button" id="show-session-tools" aria-label="Session controls" title="Session controls" aria-controls="session-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-inspector"></use></svg></button>
   </div>
 </header>
@@ -75,9 +76,20 @@
 <dialog id="appearance" aria-labelledby="appearance-title">
   <h2 id="appearance-title">Appearance and terminal settings</h2>
   <form id="appearance-form">
-    <label>Theme <select id="appearance-theme" name="theme"></select></label>
+    <label>Theme <select id="appearance-theme" name="theme" aria-describedby="appearance-contrast"></select></label>
     <button id="appearance-apply" type="submit">Apply theme</button>
+    <button id="appearance-customize" type="button" aria-haspopup="dialog" aria-controls="theme-editor" disabled>Customize…</button>
     <button id="appearance-refresh" type="button">Refresh themes</button>
+    <div id="appearance-preview" hidden>
+      <div id="appearance-sample" aria-hidden="true">
+        <div><span>~/project ❯</span> cargo test</div>
+        <div><strong>✓ 42 passed</strong> · 0 failed <i></i></div>
+      </div>
+      <div class="theme-palette">
+        <div id="appearance-swatches" aria-hidden="true"></div>
+        <output id="appearance-contrast" for="appearance-theme"></output>
+      </div>
+    </div>
   </form>
   <div class="settings-body">
     <form id="terminal-preferences-form">
@@ -89,8 +101,8 @@
       <input id="terminal-local-shell" type="text" placeholder="Automatic" spellcheck="false" aria-describedby="terminal-preferences-scope">
       <label for="terminal-scrollback">Scrollback rows</label>
       <input id="terminal-scrollback" type="number" min="0" max="65536" step="1" required value="1024" aria-describedby="terminal-preferences-scope">
-      <p id="terminal-preferences-scope">Shell and scrollback changes apply to new local terminals. Leave the shell path empty to use the default.</p>
-      <button id="terminal-preferences-apply" type="submit">Save terminal settings</button>
+      <label id="terminal-vim-label"><input id="terminal-vim-workbench" type="checkbox"> Open interactive vim in Vim9 Workbench</label>
+      <p id="terminal-preferences-scope">Shell, scrollback and Vim changes apply to new local terminals. Leave the shell path empty to use the default.</p>
     </form>
     <div class="settings-interface">
       <div id="workspace-preferences">
@@ -98,6 +110,7 @@
         <select id="startup-view">
           <option value="auto">Automatic · prefer jsh blocks</option>
           <option value="terminal">Shell</option><option value="block">Block · jsh</option>
+          <option value="unified">Unified · jsh</option>
           <option value="chat">Chat · jsh</option><option value="welcome">Welcome screen · plain tabs</option>
         </select>
         <label for="ui-font-size">Interface size (px)</label>
@@ -114,14 +127,84 @@
       </div>
     </div>
   </div>
+  <details id="organism-settings">
+    <summary>Local companion and Shared Eva</summary>
+    <div id="shared-eva-startup" hidden>
+      <label><input form="terminal-preferences-form" id="shared-eva-enabled" type="checkbox" aria-describedby="shared-eva-scope shared-eva-status"> Shared Eva on startup</label>
+      <span id="shared-eva-scope">Shares local shell activity with jcompaniond across terminals. Replaces the offline companion.</span>
+      <span id="shared-eva-status"></span>
+    </div>
+    <fieldset id="organism-options">
+      <label><input form="terminal-preferences-form" id="organism-enabled" type="checkbox"> Local ASCII companion</label>
+      <label>Motion
+        <select form="terminal-preferences-form" id="organism-motion">
+          <option value="automatic">Automatic</option>
+          <option value="full">Full</option>
+          <option value="calm">Calm</option>
+          <option value="static">Static</option>
+        </select>
+      </label>
+      <label><input form="terminal-preferences-form" id="organism-expanded" type="checkbox" checked> Use free space below commands</label>
+      <label><input form="terminal-preferences-form" id="organism-care" type="checkbox"> Gentle break reminders</label>
+    </fieldset>
+    <p id="organism-scope">Offline and window-local. Hidden in private tabs and remote sessions. Reminders count focused time with recent input.</p>
+  </details>
   <p id="appearance-status" role="status"></p>
   <div class="settings-links">
     <button type="button" id="settings-clipboard">Clipboard</button>
     <button type="button" id="settings-notifications">Notifications</button>
-    <button id="settings-shortcuts" type="button">Keyboard shortcuts</button>
+    <button id="settings-shortcuts" type="button">Shortcuts</button>
     <button id="settings-hosts" type="button" aria-haspopup="dialog" aria-controls="remote-hosts">Remote hosts</button>
+    <button id="settings-ai" type="button" aria-haspopup="dialog" disabled>AI provider</button>
+    <button id="terminal-preferences-apply" class="primary-action" form="terminal-preferences-form" type="submit">Save settings</button>
     <button id="appearance-close" type="button">Close</button>
   </div>
+</dialog>
+<dialog id="theme-editor" aria-labelledby="theme-editor-title">
+  <h2 id="theme-editor-title">Create a theme <span id="theme-editor-base"></span></h2>
+  <form id="theme-editor-form">
+    <label for="theme-editor-name">Theme name</label>
+    <input id="theme-editor-name" required autofocus type="text" maxlength="160" spellcheck="false" autocomplete="off" placeholder="Name this copy">
+    <div id="theme-editor-preview">
+      <div id="theme-editor-sample" aria-hidden="true">
+        <div><span>~/project ❯</span> cargo test</div>
+        <div><strong>✓ 42 passed</strong> · 0 failed <i></i></div>
+      </div>
+      <div class="theme-palette">
+        <div id="theme-editor-swatches" aria-hidden="true"></div>
+        <output id="theme-editor-contrast"></output>
+      </div>
+    </div>
+    <div id="theme-editor-primary" class="theme-color-fields"></div>
+    <div id="theme-editor-ansi" class="theme-color-fields"></div>
+    <p id="theme-editor-status" role="status"></p>
+    <div class="buttons">
+      <button id="theme-editor-reset" type="button">Reset colors</button>
+      <button id="theme-editor-cancel" type="button">Cancel</button>
+      <button id="theme-editor-save" class="primary-action" type="submit" disabled>Save copy</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="organism-inspector" aria-labelledby="organism-title">
+  <div class="organism-head">
+    <h2 id="organism-title">ASCII companion</h2>
+    <button id="organism-close" type="button" aria-label="Close companion inspector">Close</button>
+  </div>
+  <p id="organism-profile"></p>
+  <h3 id="organism-disposition"></h3>
+  <p id="organism-description"></p>
+  <p id="organism-reply" role="status"></p>
+  <div class="organism-actions">
+    <button id="organism-hello" type="button">Say hello</button>
+    <button id="organism-company" type="button">Keep me company</button>
+    <button id="organism-story" type="button">Tell a story</button>
+    <button id="organism-rest" type="button">Take a break</button>
+  </div>
+  <div class="organism-actions">
+    <button id="organism-care-toggle" type="button" aria-pressed="false">Gentle break reminders</button>
+    <button id="organism-snooze" type="button" hidden>Later · 20 min</button>
+  </div>
+  <p class="organism-note">Replies are written in advance and stay in this window. These controls never send input to a shell or AI service.</p>
 </dialog>
 <dialog id="remote-hosts" aria-labelledby="remote-host-title">
   <header>
@@ -220,15 +303,15 @@
 <div id="terminal-content">
 <div id="terminal-stage">
 <div id="workspace-tab-title-menu" hidden role="menu" aria-label="Tab actions">
-  <button data-tab-action="switch" type="button" role="menuitem">Switch to tab</button>
-  <button data-tab-action="rename-open" type="button" role="menuitem">Rename tab</button>
-  <button data-tab-action="duplicate" type="button" role="menuitem">Duplicate tab</button>
-  <button data-tab-action="pin" type="button" role="menuitem">Pin tab</button>
-  <button data-tab-action="mark" type="button" role="menuitem">Mark tab</button>
-  <button id="workspace-tab-title-menu-toggle" type="button" role="menuitem">Hide title details</button>
-  <button data-tab-action="left" type="button" role="menuitem">Move left</button>
-  <button data-tab-action="right" type="button" role="menuitem">Move right</button>
-  <button data-tab-action="close" type="button" role="menuitem">Close tab</button>
+  <button data-tab-action="switch" type="button" role="menuitem" tabindex="-1">Switch to tab</button>
+  <button data-tab-action="rename-open" type="button" role="menuitem" tabindex="-1">Rename tab</button>
+  <button data-tab-action="duplicate" type="button" role="menuitem" tabindex="-1">Duplicate tab</button>
+  <button data-tab-action="pin" type="button" role="menuitem" tabindex="-1">Pin tab</button>
+  <button data-tab-action="mark" type="button" role="menuitem" tabindex="-1">Mark tab</button>
+  <button id="workspace-tab-title-menu-toggle" type="button" role="menuitem" tabindex="-1">Hide title details</button>
+  <button data-tab-action="left" type="button" role="menuitem" tabindex="-1">Move left</button>
+  <button data-tab-action="right" type="button" role="menuitem" tabindex="-1">Move right</button>
+  <button data-tab-action="close" type="button" role="menuitem" tabindex="-1">Close tab</button>
 </div>
 <div class="terminal-workspace">
   <aside id="terminal-sidebar" aria-label="Terminal workspace">
@@ -240,6 +323,7 @@
           <button type="button" data-new="default">New local tab</button>
           <button type="button" data-new="shell">Plain shell</button>
           <button type="button" data-new="block">jsh with blocks</button>
+          <button type="button" data-new="unified">jsh with continuous history</button>
           <button type="button" data-new="hosts" aria-haspopup="dialog" aria-controls="remote-hosts">Remote hosts</button>
           <button type="button" data-new="ssh">Quick SSH</button>
           <button type="button" data-new="api">API conversation</button>
@@ -461,6 +545,7 @@
 <footer class="terminal-status">
   <span id="session-indicator"><span aria-hidden="true"></span><span id="session-state" aria-live="polite">No session</span></span>
   <p id="status" role="status">Ready</p>
+  <button id="organism-compact" class="organism" type="button" hidden aria-label="Inspect ASCII companion" aria-haspopup="dialog" aria-controls="organism-inspector"></button>
   <output id="terminal-size" aria-label="Terminal size"></output>
   <span title="Terminal encoding">UTF-8</span>
 </footer>
@@ -527,20 +612,49 @@
   <div id="command-block-panel" hidden>
     <div id="block-bar" role="group" aria-label="Live command history">
       <span id="block-count">Live · 0 commands</span>
+      <select id="block-filter" aria-label="Filter visible commands" title="Show commands by outcome, elapsed time or bookmark">
+        <option value="all">All commands</option>
+        <option value="failed">Failed</option>
+        <option value="slow">Slow ≥ 1 s</option>
+        <option value="bookmarked">Bookmarked</option>
+      </select>
       <button id="block-review" type="button" hidden>Review</button>
-      <button id="block-undo" type="button" hidden>Undo clear</button>
+      <button id="block-compare" type="button" hidden>Compare</button>
+      <button id="block-copy-command" type="button" title="Copy selected commands" aria-label="Copy selected commands" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-clipboard"></use></svg></button>
+      <button id="block-remove" type="button" hidden title="Remove selected commands… (Delete)" aria-label="Remove selected commands" aria-keyshortcuts="Delete"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
+      <button id="block-undo" type="button" title="Undo the last removal or clear" hidden>Undo</button>
       <button type="button" id="block-live" title="Return to live terminal" aria-label="Return to live terminal" hidden>Return to live</button>
       <button type="button" id="block-find" aria-label="Find in commands" title="Find in commands" ><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg></button>
+      <button type="button" id="block-workspace" aria-label="Search commands across panes" aria-haspopup="dialog" aria-controls="workspace-block-search" title="Search commands across panes"><svg class="ui-icon" aria-hidden="true"><use href="#icon-blocks"></use></svg></button>
       <button type="button" id="block-older" aria-label="Previous command" title="Previous command" ><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
       <button type="button" id="block-newer" aria-label="Next command" title="Next command" ><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
       <button type="button" id="block-options" aria-label="Command block tools" title="Command block tools" aria-expanded="false" aria-controls="command-block-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more"></use></svg></button>
     </div>
+    <div id="block-timeline" hidden role="slider" aria-label="Command timeline" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1"
+         aria-description="Oldest on the left. Click to jump or drag to select commands. Use arrows, Shift to extend, Enter to review and Escape to go live."></div>
+    <div id="block-timeline-tip" hidden dir="auto"></div>
+    <form id="block-lines-form" hidden aria-label="Filter this command’s output">
+      <div class="block-lines-controls">
+        <label class="block-lines-input">Filter <input id="block-lines-query" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="Keep matching lines" aria-controls="block-lines-result"></label>
+        <label title="Match case"><input id="block-lines-case" type="checkbox" aria-label="Match case">Aa</label>
+        <label title="Use a regular expression"><input id="block-lines-regex" type="checkbox" aria-label="Regular expression">.*</label>
+        <label><input id="block-lines-word" type="checkbox">Word</label>
+        <label title="Keep lines that do not match"><input id="block-lines-drop" type="checkbox">Invert</label>
+        <label>Context <select id="block-lines-context"><option value="0">0</option><option value="1">±1</option><option value="2">±2</option><option value="3">±3</option><option value="5">±5</option><option value="10">±10</option></select></label>
+        <button id="block-lines-close" type="button" aria-label="Close output filter" title="Close output filter (Esc)">×</button>
+      </div>
+      <div class="block-lines-controls">
+        <span id="block-lines-status" role="status"></span>
+        <button id="block-lines-copy" type="button" title="Copy visible lines (Ctrl+Enter)" disabled>Copy lines</button>
+      </div>
+      <pre id="block-lines-result" tabindex="0" aria-label="Filtered output" hidden></pre>
+    </form>
     <details id="command-block-tools" open data-panel>
       <summary>Command block tools</summary>
       <div class="command-block-controls">
         <button id="command-block-refresh" type="button">Refresh blocks</button>
         <button id="command-block-clear" type="button" hidden disabled>Clear completed blocks</button>
-        <button id="command-block-undo-clear" type="button" hidden disabled>Undo clear</button>
+        <button id="command-block-undo-clear" type="button" hidden disabled>Undo removal or clear</button>
         <button id="command-block-return" type="button">Back to live terminal</button>
         <button id="command-block-bookmarked" type="button" aria-pressed="false" hidden>Bookmarked only</button>
       </div>
@@ -556,10 +670,11 @@
         <button id="command-block-select-all" type="button" title="Select all available completed command records" disabled>Select all</button>
       </div>
       <form id="command-block-search" hidden>
-        <label><span>Find in completed commands</span><input id="command-block-query" type="search" placeholder="Find command or output" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="command-block-search-status"></label>
+        <label><span>Find in completed commands</span><input id="command-block-query" type="search" placeholder="Find command or output" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="command-block-search-status" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Recall a search and its options with Alt+↑ or Alt+↓"></label>
         <button type="submit">Find</button>
         <button id="command-block-match-previous" type="button" aria-keyshortcuts="Shift+F3" disabled title="Previous result (Shift+F3)">Previous result</button>
         <button id="command-block-match-next" type="button" aria-keyshortcuts="F3" disabled title="Next result (F3)">Next result</button>
+        <button id="command-block-preview" type="button" aria-haspopup="dialog" aria-controls="block-preview" aria-keyshortcuts="Control+P" disabled title="Preview matches without changing the selection (Ctrl+P)">Preview</button>
         <button id="command-block-query-clear" type="button">Clear search</button>
         <button id="command-block-search-reset" type="button" aria-keyshortcuts="Control+Shift+U">Reset search</button>
         <div class="command-block-search-options" role="group" aria-label="Match options">
@@ -597,9 +712,23 @@
         <p id="command-record-export-status" role="status"></p>
       </details>
       <section id="command-review" aria-labelledby="command-review-title" hidden>
-        <h3 id="command-review-title">Frozen output comparison</h3>
+        <div class="command-review-head">
+          <h3 id="command-review-title">Frozen output comparison</h3>
+          <button type="button" id="command-review-source" aria-pressed="false">Both outputs</button>
+          <button type="button" id="command-review-close" aria-label="Close output comparison">Close</button>
+        </div>
         <p id="command-review-summary"></p>
+        <details id="command-review-details">
+          <summary id="command-review-outcomes" title="Show commands, folders, exit status and source"></summary>
+          <pre id="command-review-metadata" tabindex="0" aria-label="Compared command details"></pre>
+        </details>
         <pre id="command-review-diff" tabindex="0" aria-label="Frozen output comparison"></pre>
+        <div id="command-review-outputs" hidden>
+          <div><bdi id="command-review-left-name"></bdi><pre id="command-review-left" tabindex="0" aria-labelledby="command-review-left-name"></pre></div>
+          <div><bdi id="command-review-right-name"></bdi><pre id="command-review-right" tabindex="0" aria-labelledby="command-review-right-name"></pre></div>
+        </div>
+        <button id="command-review-copy" type="button">Copy comparison</button>
+        <button id="command-review-report" type="button" title="Include commands, folders, source and comparison limits">Copy report</button>
         <button id="command-review-markdown" type="button">Export Markdown</button>
         <button id="command-review-json" type="button">Export JSON</button>
       </section>
@@ -609,7 +738,13 @@
     <p id="command-block-no-bookmarks" hidden>No bookmarked commands in this session.</p>
     <div id="block-empty" hidden><strong>Run a command to get started</strong>
       <span>Select a finished command to reuse it. Right-click for actions.</span></div>
-    <div id="command-block-list"></div>
+    <div id="command-block-list" tabindex="-1"></div>
+    <button id="organism-full" class="organism" type="button" hidden aria-label="Inspect ASCII companion" aria-haspopup="dialog" aria-controls="organism-inspector"></button>
+    <div id="block-region-controls" role="group" aria-label="Selected command and output regions" hidden>
+      <button id="block-copy-regions" type="button" aria-keyshortcuts="Control+Shift+C">Copy regions</button>
+      <button id="block-replace-regions" type="button" aria-haspopup="dialog" aria-controls="selection-replace">Replace…</button>
+      <button id="block-clear-regions" type="button" aria-label="Clear selected regions" title="Clear selection (Esc)">×</button>
+    </div>
   </div>
 </section></div>
 <section id="paste-review" hidden aria-label="Review multiline paste"><h2>Review multiline paste</h2><p>Newlines may execute commands. Verify every line before sending. This review applies even when bracketed paste is enabled; terminal modes can change.</p><textarea id="paste-preview" readonly rows="6" spellcheck="false" aria-label="Clipboard text with visual line breaks" aria-describedby="paste-line-endings"></textarea><p id="paste-line-endings">The preview displays CR, LF and CRLF as line breaks. The original clipboard text is shown below as a quoted string: \r means carriage return, \n means line feed, \t means tab and \\ means a literal backslash. Unicode format characters, including bidirectional controls and zero-width joiners, appear as \uXXXX escapes (two escapes for a supplementary character); this does not remove them from the paste. Other characters remain literal, so this is not a complete code-point listing. On delivery, each CRLF pair, lone CR or LF becomes one carriage return. Bracketed paste markers depend on the terminal mode at delivery.</p><pre id="paste-escaped" tabindex="0" role="region" aria-label="Original clipboard text with escaped line endings and format characters" aria-describedby="paste-line-endings"></pre><button id="paste-confirm" type="button" disabled>Send reviewed paste</button> <button id="paste-cancel" type="button">Cancel paste</button></section>
@@ -621,9 +756,10 @@
   <button id="history-back-live" type="button">Back to terminal</button>
   <button id="copy-visible">Snapshot visible text</button> <button id="copy-selection" type="button" disabled>Snapshot selection</button> <button id="history-older">Older 20 rows</button> <button id="history-newer">Newer 20 rows</button> <button id="history-refresh">Refresh history / copy snapshot</button>
   <button id="history-copy" type="button" disabled>Copy selection</button>
+  <button id="history-replace" type="button" aria-haspopup="dialog" aria-controls="selection-replace" disabled>Replace in selection…</button>
   </div>
   <form id="history-find-form" hidden>
-    <label>Find in terminal history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false"></label>
+    <label>Find in terminal history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false" aria-keyshortcuts="ArrowUp ArrowDown" title="Recall a search and its options with ↑ or ↓"></label>
     <label><input id="history-find-case" type="checkbox" checked> Match case</label>
     <label><input id="history-find-regex" type="checkbox"> Regular expression</label>
     <button id="history-find" type="submit">Find</button>
@@ -1354,41 +1490,63 @@
 </details>
 <details id="vim9-workbench" hidden>
   <summary>Vim9 Workbench</summary>
+  <div id="vim9-body">
   <div id="vim9-toolbar">
-    <button id="vim9-open" type="button" disabled>Open local file in Vim9</button>
-    <button id="vim9-save" type="button" disabled>Save in Vim</button>
+    <button id="vim9-open" type="button" title="Open local file in Vim9 (Ctrl+Shift+O)" disabled>Open local file in Vim9</button>
+    <button id="vim9-open-project" type="button" disabled>Open project…</button>
+    <button id="vim9-save" type="button" title="Save current buffer (Ctrl+S)" disabled>Save</button>
+    <button id="vproject-save-all" type="button" title="Save all buffers (Ctrl+Shift+S)" disabled>Save all</button>
+    <button id="vproject-find" type="button" title="Quick open (Ctrl+Shift+P)" disabled>Quick open</button>
+    <button id="vproject-back" type="button" aria-label="Previous Vim position" title="Previous Vim position (Alt+Left)" disabled>←</button>
+    <button id="vproject-forward" type="button" aria-label="Next Vim position" title="Next Vim position (Alt+Right)" disabled>→</button>
     <button id="vim9-quit" type="button" disabled>Quit Vim</button>
     <button id="vim9-release" type="button" disabled>Close workbench</button>
     <label><input id="vim9-fallback" type="checkbox" disabled> Show live terminal</label>
   </div>
   <p id="vim9-status" role="status"></p>
   <p id="vim9-error" role="alert"></p>
+  <nav id="vproject-buffers" aria-label="Vim buffers" hidden></nav>
+  <div id="vim9-layout">
   <details id="vim9-project" hidden>
-    <summary>Project tools</summary>
+    <summary>Project tools <span>Files · Search · Build</span></summary>
     <p id="vproject-root"></p>
     <form id="vproject-lookup" class="workspace-controls">
-      <label>File or command <input id="vproject-query" placeholder="path:line:column or >command" maxlength="256" autocomplete="off"></label>
+      <label>File or command <input id="vproject-query" placeholder="file:line:column, :line or >command" maxlength="256" autocomplete="off" spellcheck="false" role="combobox" aria-controls="vproject-choices" aria-expanded="false" aria-autocomplete="list"></label>
       <button>Find</button>
       <button id="vproject-parent" type="button">Parent folder</button>
       <button id="vproject-refresh" type="button">Refresh project files</button>
+      <button id="vproject-expand" type="button" hidden>Search &amp; build</button>
     </form>
-    <div id="vproject-choices" aria-label="Vim project choices"></div>
+    <div id="vproject-choices" role="listbox" aria-label="Vim project choices"></div>
     <form id="vproject-search" class="workspace-controls">
-      <label>Search project text <input id="vproject-search-query" maxlength="1024" required></label>
+      <label>Search project text <input id="vproject-search-query" maxlength="1024" title="Focus search (Ctrl+Shift+F)" required></label>
       <button>Search project</button><button id="vproject-stop-search" type="button">Stop search</button>
+      <label>Case <select id="vproject-case">
+        <option value="smart">Smart</option><option value="sensitive">Match</option><option value="ignore">Ignore</option>
+      </select></label>
+      <label><input id="vproject-regex" type="checkbox"> Regex</label>
+      <label><input id="vproject-word" type="checkbox"> Whole word</label>
+      <label>Files <input id="vproject-glob" placeholder="e.g. src/**/*.rs" maxlength="1024" autocomplete="off" spellcheck="false"></label>
     </form>
     <form id="vproject-build" class="workspace-controls">
       <label>Build command <input id="vproject-build-command" maxlength="4096" required autocomplete="off" spellcheck="false"></label>
-      <button>Run build</button><button id="vproject-stop-build" type="button">Stop build</button>
+      <button title="Run visible build (F5)">Run build</button>
+      <button id="vproject-save-build" type="button" title="Save all buffers, then build only if all writes succeed">Save all &amp; build</button>
+      <button id="vproject-stop-build" type="button">Stop build</button>
     </form>
     <p id="vproject-jobs" role="status"></p>
     <pre id="vproject-output" tabindex="0" aria-label="Vim build output"></pre>
     <div class="workspace-controls">
-      <button id="vproject-prev" type="button">Previous problem</button>
-      <button id="vproject-next" type="button">Next problem</button>
+      <button id="vproject-prev" type="button" title="Previous problem (Shift+F8)">Previous problem</button>
+      <button id="vproject-next" type="button" title="Next problem (F8)">Next problem</button>
     </div>
     <ul id="vproject-diagnostics" aria-label="Vim diagnostics"></ul>
     <p id="vproject-status" role="status"></p>
+    <div class="workspace-controls">
+      <button type="button" id="vproject-reopen" title="Reopen the most recently closed Vim buffer">Reopen buffer</button>
+      <button type="button" id="vproject-close-buffer" title="Close the current saved buffer (Ctrl+Shift+W)">Close buffer</button>
+      <button type="button" id="vproject-return" title="Return to the editing grid (Esc)">Return to Vim</button>
+    </div>
   </details>
   <div id="vim9-viewport" class="viewport" hidden>
     <div id="vim9-screen" data-source="terminal">
@@ -1404,6 +1562,8 @@
     <button id="vim9-paste-confirm" type="button">Paste in Vim</button>
     <button id="vim9-paste-cancel" type="button">Cancel paste</button>
   </section>
+  </div>
+  </div>
 </details>
 <details id="local-file-tools" data-panel><summary>Local file preview</summary>
   <p>Choose a file or folder to preview. Click a relative path in the local terminal to select it from that folder. Source files open as text. PNG and baseline JPEG previews support up to 2 MiB and 4 megapixels.</p>
@@ -1544,6 +1704,8 @@
   <p id="conversation-description"></p>
   <form id="conversation-rename"><label>Name <input type="text" id="conversation-name" maxlength="256" required autocomplete="off"></label>
     <button type="submit" id="conversation-save">Rename</button></form>
+  <div class="conversation-draft-controls"><span id="conversation-draft" role="status"></span>
+    <button id="conversation-revert" type="button" hidden>Use current name</button></div>
   <p id="conversation-note" role="status"></p>
   <div class="buttons">
     <button type="button" id="conversation-pin">Pin</button>
@@ -1581,9 +1743,103 @@
 <dialog id="block-clear-review" aria-labelledby="block-clear-title">
   <h2 id="block-clear-title">Clear completed commands?</h2>
   <p id="block-clear-count"></p>
-  <p>Your shell and saved command history will stay open. You can undo this clear from the transcript.</p>
+  <pre id="block-clear-preview" hidden></pre>
+  <p>Your shell and saved command history stay intact. You can undo the last removal in this pane.</p>
   <button type="button" id="block-clear-cancel" autofocus>Cancel</button>
   <button type="button" id="block-clear-confirm">Clear completed commands</button>
+</dialog>
+<dialog id="block-preview" aria-labelledby="block-preview-title">
+  <div class="workspace-search-head">
+    <h2 id="block-preview-title">Search preview</h2>
+    <button id="block-preview-close" type="button" aria-label="Close preview" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </div>
+  <code id="block-preview-caption" dir="auto"></code>
+  <pre id="block-preview-text" tabindex="0" aria-label="Frozen text with highlighted matches" aria-describedby="block-preview-status"></pre>
+  <p id="block-preview-status" role="status"></p>
+  <footer>
+    <button id="block-preview-previous" type="button" aria-keyshortcuts="Shift+F3" title="Previous match (Shift+F3)">← Previous</button>
+    <button id="block-preview-next" type="button" aria-keyshortcuts="F3" title="Next match (F3)">Next →</button>
+    <button id="block-preview-copy" type="button">Copy match</button>
+    <button id="block-preview-show" type="button" title="Select this result in the command history (Enter)">Show in history</button>
+  </footer>
+</dialog>
+<dialog id="selection-replace" aria-labelledby="replace-title">
+  <div class="workspace-search-head">
+    <h2 id="replace-title">Find and replace in selection</h2>
+    <button id="replace-close" type="button" aria-label="Close preview" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </div>
+  <div class="replace-fields">
+    <label>Find<input id="replace-find" type="text" maxlength="8192" autocomplete="off" spellcheck="false" autofocus></label>
+    <label>Replace with<input id="replace-value" type="text" maxlength="8192" autocomplete="off" spellcheck="false" placeholder="Leave empty to remove matches"></label>
+  </div>
+  <div class="replace-options">
+    <label><input id="replace-case" type="checkbox"> Match case</label>
+    <label><input id="replace-word" type="checkbox"> Whole word</label>
+    <label><input id="replace-regex" type="checkbox"> Regex</label>
+    <label><input id="replace-all" type="checkbox" checked> Replace all</label>
+    <button id="replace-prev" type="button" aria-label="Previous change" title="Previous change (Shift+F3)" disabled>↑</button>
+    <button id="replace-next" type="button" aria-label="Next change" title="Next change (F3)" disabled>↓</button>
+  </div>
+  <div class="replace-preview">
+    <section><h3>Original selection</h3><pre id="replace-original" tabindex="0" aria-label="Original selection"></pre></section>
+    <section><h3>Result</h3><pre id="replace-result" tabindex="0" aria-label="Replacement result"></pre></section>
+  </div>
+  <p id="replace-help"></p>
+  <div class="replace-actions">
+    <span id="replace-status" role="status"></span>
+    <button id="replace-insert" type="button" disabled>Insert for editing</button>
+    <button id="replace-copy" type="button" class="primary-action" aria-keyshortcuts="Control+Enter" disabled>Copy result <kbd>Ctrl+Enter</kbd></button>
+  </div>
+</dialog>
+<dialog id="quick-select" aria-labelledby="quick-select-title">
+  <div class="workspace-search-head">
+    <h2 id="quick-select-title">Quick Select</h2>
+    <button id="quick-select-close" type="button" aria-label="Close Quick Select" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </div>
+  <div class="workspace-search-fields">
+    <input id="quick-select-query" type="search" role="combobox" aria-controls="quick-select-items" aria-expanded="true" aria-autocomplete="list" aria-label="Filter values" placeholder="Filter by text or type…" maxlength="2048" spellcheck="false" autocomplete="off" autofocus>
+    <select id="quick-select-type" aria-label="Value type">
+      <option value="">All types</option>
+      <option value="Path">Paths</option>
+      <option value="URL">URLs</option>
+      <option value="Address">Addresses</option>
+      <option value="Hash">Hashes</option>
+      <option value="UUID">UUIDs</option>
+    </select>
+    <button id="quick-select-refresh" type="button" aria-label="Refresh snapshot" title="Refresh snapshot (F5)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
+  </div>
+  <p id="quick-select-status" role="status"></p>
+  <ul id="quick-select-items" role="listbox" aria-label="Copyable values"></ul>
+  <code id="quick-select-detail" dir="auto"></code>
+  <footer>
+    <span>↑ ↓ Navigate · Enter Copy · Esc Cancel</span>
+    <button id="quick-select-all" type="button" aria-keyshortcuts="Control+Enter" disabled>Copy all <kbd>Ctrl+Enter</kbd></button>
+  </footer>
+</dialog>
+<dialog id="workspace-block-search" aria-labelledby="workspace-block-title">
+  <div class="workspace-search-head">
+    <h2 id="workspace-block-title">Search across panes</h2>
+    <button id="workspace-block-close" type="button" aria-label="Close command search" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </div>
+  <div class="workspace-search-fields">
+    <input id="workspace-block-query" type="search" role="combobox" aria-controls="workspace-block-results" aria-expanded="true" aria-autocomplete="list" aria-label="Search local commands and output" placeholder="Find a command or captured output…" autocomplete="off" spellcheck="false" maxlength="8192" autofocus>
+    <select id="workspace-block-scope" aria-label="Search in">
+      <option value="all">Commands + output</option>
+      <option value="command">Commands</option>
+      <option value="output">Output</option>
+    </select>
+    <button type="button" id="workspace-block-refresh" title="Refresh (F5)" aria-label="Refresh command results"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
+  </div>
+  <div id="workspace-block-filters" role="group" aria-label="Search options">
+    <button type="button" id="workspace-block-matchCase" aria-pressed="false" title="Match case">Aa</button>
+    <button type="button" id="workspace-block-wholeWord" aria-pressed="false">Whole word</button>
+    <button type="button" id="workspace-block-regex" aria-pressed="false" title="Regular expression">Regex</button>
+    <button type="button" id="workspace-block-failed" aria-pressed="false">Failed</button>
+    <button type="button" id="workspace-block-bookmarked" aria-pressed="false">★ Bookmarked</button>
+  </div>
+  <p id="workspace-block-status" role="status"></p>
+  <ul id="workspace-block-results" role="listbox" aria-label="Matching commands"></ul>
+  <footer><span>Local jsh only · Private tabs excluded</span><span>↑ ↓ Navigate · Enter Open</span></footer>
 </dialog>
 <dialog id="command-palette" aria-labelledby="command-palette-title">
   <h2 id="command-palette-title">Commands</h2>
@@ -1592,6 +1848,8 @@
     <button type="button" data-scope=">">&gt; Actions</button>
     <button type="button" data-scope="#"># Tabs</button>
     <button type="button" data-scope="@">@ History</button>
+    <button type="button" data-scope="!">! Output</button>
+    <button type="button" data-scope="=">= Shell Agent</button>
     <button type="button" data-scope=":">: Workflows</button>
     <button type="button" data-scope="?">? Conversations</button>
     <button type="button" data-scope="/">/ Files</button>
@@ -1650,6 +1908,7 @@
   <header>
     <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg>
     <h2 id="shell-agent-title">Shell Agent</h2>
+    <button id="shell-agent-saved-toggle" type="button" aria-controls="shell-agent-saved" aria-expanded="false" disabled>Saved tasks</button>
     <button id="shell-agent-reset" type="button" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg>New task</button>
     <button id="shell-agent-close" type="button" aria-label="Close Shell Agent" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </header>
@@ -1658,17 +1917,43 @@
     <span id="shell-agent-provider"></span>
     <span id="shell-agent-progress"></span>
   </div>
-  <p id="shell-agent-privacy">Only your message and this conversation go to the provider. Your working directory, terminal output, logs and local command edits stay private.</p>
+  <p id="shell-agent-privacy">Each shell has its own task. Messages and this conversation go to the provider. Terminal output is shared only when you preview and include it. Local edits and directories stay private.</p>
+  <section id="shell-agent-saved" aria-label="Saved Shell Agent tasks" hidden>
+    <div class="agent-saved-actions">
+      <button id="shell-agent-shelve" type="button" disabled>Save for later</button>
+      <button id="shell-agent-saved-refresh" type="button">Refresh list</button>
+    </div>
+    <p>Save messages, provider notes and original proposals on this device. Replies may quote shared output. Drafts, terminal output attachments and run permissions stay out of the saved task.</p>
+    <p id="shell-agent-saved-hint" role="status"></p>
+    <ul id="shell-agent-saved-items" aria-label="Resume or remove a saved task"></ul>
+  </section>
   <div id="shell-agent-turns" tabindex="0" role="log" aria-label="Shell Agent conversation" aria-live="polite" hidden></div>
+  <section id="shell-agent-result" aria-label="Latest inserted command result" hidden>
+    <div><strong id="shell-agent-outcome"></strong>
+      <button id="shell-agent-preview" type="button" aria-controls="shell-agent-excerpt">Preview output</button>
+    </div>
+    <div id="shell-agent-excerpt" hidden>
+      <pre id="shell-agent-output" aria-label="Local output preview" tabindex="0"></pre>
+      <p id="shell-agent-preview-note"></p>
+      <label><input id="shell-agent-include" type="checkbox" autocomplete="off"> Include this output in the next message only</label>
+    </div>
+  </section>
   <p id="shell-agent-status" role="status" aria-live="polite"></p>
+  <section id="shell-agent-offer" aria-label="Unsent palette request" hidden>
+    <strong>From the command palette</strong>
+    <bdi id="shell-agent-query"></bdi>
+    <button id="shell-agent-append" type="button">Add to draft</button>
+    <button id="shell-agent-ignore" type="button">Dismiss</button>
+  </section>
   <section id="shell-agent-review" aria-label="Review proposed command" hidden>
     <label for="shell-agent-draft">Command draft</label>
     <textarea id="shell-agent-draft" dir="ltr" rows="2" maxlength="16384" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="shell-agent-risk shell-agent-hint"></textarea>
     <p id="shell-agent-risk" role="status"></p>
-    <p id="shell-agent-hint">Insert adds text to the prompt. You decide when to run it in the terminal.</p>
+    <p id="shell-agent-hint">Insert leaves the line editable. Review &amp; run opens a separate confirmation for this line.</p>
     <div class="buttons">
       <button id="shell-agent-copy" type="button" disabled>Copy</button>
       <button id="shell-agent-insert" type="button" class="primary-action" disabled>Insert for review</button>
+      <button id="shell-agent-confirm" type="button" aria-haspopup="dialog" disabled>Review &amp; run…</button>
     </div>
     <div class="shell-agent-rejection">
       <input id="shell-agent-feedback" aria-label="Feedback for the provider (optional)" placeholder="What should change? (optional)" maxlength="16384" autocomplete="off">
@@ -1688,7 +1973,7 @@
 <dialog id="command-correction" aria-labelledby="command-correction-title">
   <h2 id="command-correction-title">Review a command correction</h2>
   <label><input id="command-correction-enabled" type="checkbox"> Enable command corrections</label>
-  <label><input id="command-correction-share" type="checkbox"> Share this failed command, working directory and output with the configured AI provider when local evidence has no suggestion</label>
+  <label><input id="command-correction-share" type="checkbox"> Share this command, working directory and output with <span id="command-correction-provider">the selected AI provider</span> if local evidence has no suggestion</label>
   <pre id="command-correction-original"></pre>
   <button id="command-correction-request" type="button">Suggest correction</button>
   <p id="command-correction-evidence"></p>
@@ -1696,8 +1981,11 @@
     <label>Command draft <input id="command-correction-draft" maxlength="16384" autocomplete="off" spellcheck="false" disabled></label>
     <p id="command-correction-risk" role="status"></p>
     <p id="command-correction-status" role="status"></p>
-    <button id="command-correction-insert" type="submit" disabled>Insert for review</button>
-    <button id="command-correction-close" type="button">Close</button>
+    <div class="buttons">
+      <button id="command-correction-insert" type="submit" disabled>Insert for review</button>
+      <button id="command-correction-confirm" type="button" disabled title="Review this exact line in a native confirmation window">Review and run once…</button>
+      <button id="command-correction-close" type="button">Close</button>
+    </div>
   </form>
 </dialog>
 </html>

@@ -187,8 +187,33 @@ test('private title belongs to a group across focus and promotion and can be exp
  const r=createTerminalPaneGroups();r.adopt(split(leaf(1),leaf(2)),{id:'private',selected:1,metadata:{title:'Sensitive build',privateTitle:true}});
  r.activate(2);assert.equal(r.active().metadata.privateTitle,true);
  const exposed=r.snapshot('private');exposed.metadata.privateTitle=false;assert.equal(r.snapshot('private').metadata.privateTitle,true);
- const promoted=r.promote(2,{id:'neutral'});assert.deepEqual(promoted.metadata,{});assert.equal(r.snapshot('private').metadata.privateTitle,true);
+ const promoted=r.promote(2,{id:'neutral'});assert.deepEqual(promoted.metadata,{privateTitle:true});assert.equal(r.snapshot('private').metadata.privateTitle,true);
  r.setMetadata('private',{privateTitle:false});assert.equal(r.snapshot('private').metadata.privateTitle,false);
  r.setMetadata('private',{privateTitle:undefined,title:undefined});assert.deepEqual(r.snapshot('private').metadata,{});
  for(const invalid of ['true',1,null])assert.throws(()=>r.setMetadata('private',{privateTitle:invalid}));
+});
+
+test('a detached remainder inherits privacy without revealing its old title',()=>{
+ const r=createTerminalPaneGroups();
+ r.adopt(triple(1,2,3),{id:'p',selected:1,metadata:{privateTitle:true,title:'Internal',marked:true}});
+ r.adopt(leaf(1),{id:'p',selected:1});
+ assert.deepEqual(r.snapshot(r.groupOf(2)).metadata,{privateTitle:true});
+ assert.equal(r.groupOf(2),r.groupOf(3));
+});
+
+test('drag reorder is atomic and keeps pinned groups separate without switching the selected pane',()=>{
+ const r=createTerminalPaneGroups();
+ for(const [i,id] of ['a','b','c','d'].entries())r.ensure(i+1,id);
+ r.activate(3);r.setMetadata('a',{pinned:true});
+ r.adopt(split(leaf(3),leaf(6)),{selected:3,id:'c'});
+ const original=r.active();
+ assert.equal(r.reorder('c','a',false),false);
+ assert.equal(r.reorder('c','missing',true),false);
+ assert.equal(r.reorder('b','c',true),false);
+ assert.equal(r.reorder('d','b',true),true);
+ assert.deepEqual(r.list().map(row=>row.id),['a','d','b','c']);
+ assert.equal(r.reorder('d','c',false),true);
+ assert.deepEqual(r.list().map(row=>row.id),['a','b','c','d']);
+ assert.deepEqual(r.active(),original);
+ invariant(r,[1,2,3,4,6]);
 });

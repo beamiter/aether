@@ -22,6 +22,8 @@ import time
 import traceback
 from types import SimpleNamespace
 
+from eva_fixture import prepare_aether_host
+
 
 def sha(path):
     with Path(path).open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
@@ -96,6 +98,7 @@ def main():
         def catalog():return command('NativeCatalog',{'after':None,'limit':16})['NativeCatalog']['entries']
         require(catalog()==[],'fixture catalog must start empty')
         session.daemon=session.launch('daemon',[str(session.binaries['jcompaniond']),str(requests.parent)]);wait('private coordinator',(session.root/'eva.sock').is_socket)
+        prepare_aether_host(session)
         session.launch_host(0,instance='forge');ui=gtk_ui.GtkCreationUI(session,'forge',instance='forge');report['forge_pid']=ui.pid;report['processes']['forge']=identity(ui.pid)
         ui._keys('ctrl+alt+shift+t');time.sleep(.5);ui._click(ui._visible('New task',role='push button'),label='new_project_task_clicked')
         def fill(name,text):

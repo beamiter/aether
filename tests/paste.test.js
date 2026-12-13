@@ -163,7 +163,7 @@ test('plain Escape at the still-focused origin cancels review without moving foc
  h.confirm.handlers.click();assert.deepEqual(h.sent,[]);
 });
 test('origin dismissal preserves modifiers IME focus and epoch ownership',()=>{
- for(const change of [e=>e.isComposing=true,e=>e.keyCode=229,e=>e.defaultPrevented=true,e=>e.ctrlKey=true,e=>e.altKey=true,e=>e.shiftKey=true,e=>e.metaKey=true,e=>e.getModifierState=()=>true,e=>e.key='Enter',e=>e.target={},e=>e.currentTarget={}]){
+ for(const change of [e=>e.isComposing=true,e=>e.keyCode=229,e=>e.defaultPrevented=true,e=>e.ctrlKey=true,e=>e.altKey=true,e=>e.shiftKey=true,e=>e.metaKey=true,e=>e.getModifierState=()=>true,e=>e.key='ArrowUp',e=>e.target={},e=>e.currentTarget={}]){
   const h=focusHarness();h.document.activeElement=h.origin;h.offer('review\n',h.origin);
   const e={key:'Escape',target:h.origin,currentTarget:h.origin,preventDefault(){assert.fail('consumed');},stopPropagation(){assert.fail('stopped');}};change(e);
   assert.equal(h.handleOriginKey(e),false);assert.equal(h.panel.hidden,false);assert.deepEqual(h.sent,[]);
@@ -195,4 +195,37 @@ test('Tab enters a pending review through preview or cancel without sending text
   assert.equal(h.panel.hidden,false);assert.deepEqual(h.sent,[]);
   assert.deepEqual(reviewKey(h,{key:'Tab',target:control}),{prevented:0,stopped:0});
  }
+});
+
+test('refused paste absorbs an adjacent Return and its repeats without stealing releases or a fresh command',()=>{
+ for(const bad of ['', '\x01', 'x'.repeat(4097), null]){
+  const h=harness();
+  let prevented=0;
+  const enter={key:'Enter',preventDefault(){prevented++;}};
+  h.guardSubmit();
+  if (bad!==null)h.offer(bad);
+  assert.equal(h.handleOriginKey({key:'Control'}),false);
+  assert.equal(h.handleOriginKey(enter),true);
+  assert.equal(h.handleOriginKey({...enter,repeat:true}),true);
+  assert.equal(h.handleOriginKey(enter),false);
+  assert.equal(prevented,2);
+  assert.deepEqual(h.sent,[]);
+  h.offer('');
+  h.offer('中文');
+  assert.equal(h.handleOriginKey(enter),false);
+  assert.deepEqual(h.sent,[{text:'中文',owner:1}]);
+  h.offer('');
+  h.setEpoch(2);
+  assert.equal(h.handleOriginKey(enter),false);
+ }
+});
+test('pending multiline review never submits the draft on Return and does not intercept IME confirmation',()=>{
+ const h=focusHarness();h.document.activeElement=h.origin;
+ const event={currentTarget:h.origin,target:h.origin,key:'Enter',preventDefault(){}};
+ h.offer('a\nb',h.origin);
+ assert.equal(h.handleOriginKey({...event,isComposing:true}),false);
+ assert.equal(h.handleOriginKey(event),true);
+ assert.equal(h.panel.hidden,false);assert.deepEqual(h.sent,[]);
+ h.cancel.handlers.click();
+ assert.equal(h.handleOriginKey(event),false);
 });

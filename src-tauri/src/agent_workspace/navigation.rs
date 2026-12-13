@@ -92,6 +92,8 @@ pub(crate) struct Page {
 #[derive(Serialize)]
 struct Entry {
     id: ConversationId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_epoch: Option<uuid::Uuid>,
     kind: ConversationKind,
     title: String,
     provider: String,
@@ -277,6 +279,7 @@ impl Navigator {
             .take(PAGE)
             .map(|row| Entry {
                 id: row.id.clone(),
+                live_epoch: self.catalog.live_epoch(&row.id),
                 kind: row.kind,
                 title: safe_inline_display(&row.title, 512),
                 provider: safe_inline_display(&row.provider, 128),

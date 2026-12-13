@@ -62,6 +62,10 @@ def exercise_follow(driver, owned, *, legacy_helper=False):
         return label == alias and driver.execute(native["READ"])["writable"]
 
     def open_remote(alias):
+        if driver.execute("return document.querySelector('.terminal-toolbar').inert"):
+            driver.click("#terminal-tab")
+            wait(lambda: driver.execute("return !document.querySelector('.terminal-toolbar').inert"),
+                 "Files kept the terminal toolbar inactive after returning to the terminal")
         wait(lambda: driver.execute("return !document.querySelector('#new-ssh-tab').disabled"), "New SSH tab is disabled")
         driver.type("#new-ssh-tab", "\ue007")
         driver.clear("#ssh-terminal-host")

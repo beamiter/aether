@@ -93,10 +93,11 @@ def exercise(driver,owned,args):
         screen_before_undo=visible();archive_before_undo=history()
         driver.type('#command-block-undo-clear','\ue007')
         wait(lambda:any(card['command']==first for card in state()['cards']) and any(card['command']==newer for card in state()['cards']),'merge undo with new completion')
-        restored=state()['cards'];assert len(restored)<=8 and len({card['sequence'] for card in restored})==len(restored)
+        restored=state()['cards'];assert len(restored)<=64 and len({card['sequence'] for card in restored})==len(restored)
         assert [int(card['sequence']) for card in restored]==sorted((int(card['sequence']) for card in restored),reverse=True)
         for original in before:assert original in restored,'undo mutated completed output identity/revision'
         undone=checkpoint();assert undone['history']['next_sequence']==before_undo['history']['next_sequence']
+        assert len(undone['history']['records'])<=8
         assert undone['history']['visibility_revision']>before_undo['history']['visibility_revision'] and not state()['undoEnabled']
         assert native['birth'](identity[0])==identity[1] and tty_file.read_text()==tty
         assert visible()==screen_before_undo,'undo changed live PTY text/prompt'

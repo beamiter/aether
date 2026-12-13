@@ -1,4 +1,23 @@
-# Shared core upgrade: 8d0c0aa
+# Shared core upgrades
+
+## 7012bef · 2026-12-12
+
+The session, bridge and desktop manifests and lockfiles move together from
+`1d427da` to `7012bef0a4ec66827f62b1167c6b5c3a9b8c0a60`. The pinned checkout
+also supplies the native keyboard witness. No sibling repository is required
+for the normal build. Run `python3 tools/check-host-bundle.py` and the Rust
+tests for all three manifests. The bundle check runs `scripts/check-core-pin.py`
+and compares the frontend revision with the desktop dependency. The adapter's
+historical source revision stays unchanged.
+
+The hosted terminal contract now answers the primary, secondary and anonymous
+tertiary device attribute queries. `session/tests/archive_margin_copy.rs`
+checks each possible input split and rejects malformed forms. The local and
+helper keyboard adapters use shared report encoders for extended functions,
+system keys, lock state and printable releases. See the [native checks](NATIVE-LOCAL-WEBKIT-SMOKE.md)
+for byte-level verification. The sections below describe prior upgrades.
+
+## Historical verification for 8d0c0aa
 
 Validated against Aether import `49963b4da6b99ab49a410c25a7451bcce7888491` on
 2026-11-14 UTC. The exact new engine revision is

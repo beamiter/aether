@@ -16,7 +16,9 @@ use tauri_terminal_frame_bridge::{live::LiveBridge, protocol_v4::Counter, semant
 use uuid::Uuid;
 
 mod project;
+pub(crate) mod shell;
 mod snapshot;
+mod surface;
 
 const ROWS: usize = 24;
 const COLUMNS: usize = 80;
@@ -31,11 +33,58 @@ const METRICS: Vim9RenderMetrics = Vim9RenderMetrics {
 #[derive(Default)]
 pub struct Workbench {
     choosing: bool,
+    launch_taken: bool,
     editor: Option<Arc<Mutex<Editor>>>,
+}
+
+/// Closing the window also closes the independent Vim PTY, even when there
+/// are no shell tabs. Bind a close decision to that exact editor.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CloseEntry {
+    #[default]
+    Idle,
+    Live(Uuid),
+    Unknown,
+}
+
+#[cfg(target_os = "linux")]
+impl Workbench {
+    /// The GTK thread must never wait for the drain worker or a Vim command.
+    pub(crate) fn try_close_entry(&self) -> Option<CloseEntry> {
+        let Some(editor) = &self.editor else {
+            return Some(CloseEntry::Idle);
+        };
+        match editor.try_lock() {
+            Ok(editor) => Some(editor.close_entry()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+            Err(std::sync::TryLockError::Poisoned(_)) => Some(CloseEntry::Unknown),
+        }
+    }
+
+    pub(crate) fn close_review(&self) -> (CloseEntry, bool) {
+        let Some(editor) = &self.editor else {
+            return (CloseEntry::Idle, false);
+        };
+        let Ok(editor) = editor.lock() else {
+            return (CloseEntry::Unknown, false);
+        };
+        let entry = editor.close_entry();
+        if entry == CloseEntry::Idle {
+            return (entry, false);
+        }
+        let state = editor.vim.snapshot();
+        (
+            entry,
+            state.modified || state.buffers.iter().any(|buffer| buffer.modified),
+        )
+    }
 }
 
 struct Editor {
     vim: Vim9Session,
+    shell: Option<shell::Source>,
+    project_entry: bool,
     selected: String,
     initial_position: Option<(u64, Option<u64>)>,
     render: Vim9RenderWatch,
@@ -57,6 +106,11 @@ struct Editor {
 pub enum Request {
     Inspect,
     Open,
+    OpenLaunch,
+    OpenProject,
+    OpenBuffer {
+        entry_id: Uuid,
+    },
     OpenSnapshot {
         reference: tauri_terminal_frame_bridge::file_reference::FileReference,
         line: Option<u32>,
@@ -82,6 +136,15 @@ pub enum Request {
     Job {
         entry_id: Uuid,
         job: project::Job,
+    },
+    Surface {
+        entry_id: Uuid,
+        hit: surface::Hit,
+    },
+    Resize {
+        entry_id: Uuid,
+        rows: usize,
+        cols: usize,
     },
     Key {
         entry_id: Uuid,
@@ -127,6 +190,9 @@ pub enum Response {
 #[serde(rename_all = "camelCase")]
 pub struct EditorView {
     entry_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shell_session: Option<String>,
+    project_entry: bool,
     owner: Attachment,
     connected: bool,
     pty_live: bool,
@@ -156,11 +222,53 @@ pub async fn local_vim9<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     state: tauri::State<'_, Arc<Mutex<Workbench>>>,
     keyboard: tauri::State<'_, Arc<Mutex<super::native_keyboard::Samples>>>,
-    request: Request,
+    mut request: Request,
 ) -> Result<Response, String> {
     super::require_terminal_window(&window)?;
     let state = state.inner().clone();
-    if matches!(request, Request::Open | Request::OpenSnapshot { .. }) {
+    if matches!(request, Request::OpenLaunch) {
+        let _reservation = OpenReservation::acquire(state.clone(), None)?;
+        return super::run_bridge(state, |host| {
+            let path = crate::cli::launch_options()
+                .ide
+                .as_ref()
+                .ok_or("No Vim9 launch target.")?;
+            if std::mem::replace(&mut host.launch_taken, true) {
+                return Err("The Vim9 launch has already been handled.".into());
+            }
+            host.start(Vim9EntryRequest::command_line(path), None)
+        })
+        .await;
+    }
+    if let Request::OpenBuffer { entry_id } = request {
+        let _reservation = OpenReservation::acquire(state.clone(), Some(entry_id))?;
+        let Some(path) = choose_native_target(&window, false).await? else {
+            return Ok(Response::Accepted);
+        };
+        return super::run_bridge(state, move |host| {
+            let editor = host.editor.as_ref().ok_or("The Vim9 entry has closed.")?;
+            let mut editor = editor.lock().map_err(|_| "Vim9 unavailable.")?;
+            editor.require_input(entry_id)?;
+            if !path.is_file() {
+                return Err("Select an existing regular local file.".into());
+            }
+            editor.command(Vim9Command::Open {
+                path: path
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "The selected path is not UTF-8.")?,
+                line: None,
+                column: None,
+            })?;
+            Ok(Response::Accepted)
+        })
+        .await;
+    }
+    if matches!(
+        request,
+        Request::Open | Request::OpenProject | Request::OpenSnapshot { .. }
+    ) {
+        let project = matches!(request, Request::OpenProject);
         let snapshot = match request {
             Request::OpenSnapshot {
                 reference,
@@ -169,13 +277,13 @@ pub async fn local_vim9<R: tauri::Runtime>(
             } => Some(snapshot::Snapshot::new(reference, line, column)?),
             _ => None,
         };
-        let _reservation = OpenReservation::acquire(state.clone())?;
-        let Some(path) = choose_native_file(&window).await? else {
+        let _reservation = OpenReservation::acquire(state.clone(), None)?;
+        let Some(path) = choose_native_target(&window, project).await? else {
             return Ok(Response::Idle);
         };
-        return super::run_bridge(state, move |host| host.open(path, snapshot)).await;
+        return super::run_bridge(state, move |host| host.open(path, snapshot, project)).await;
     }
-    let native = match &request {
+    let native = match &mut request {
         Request::KeyEvent { event, .. } => keyboard
             .lock()
             .ok()
@@ -189,10 +297,20 @@ pub async fn local_vim9<R: tauri::Runtime>(
 struct OpenReservation(Arc<Mutex<Workbench>>);
 
 impl OpenReservation {
-    fn acquire(state: Arc<Mutex<Workbench>>) -> Result<Self, String> {
+    fn acquire(state: Arc<Mutex<Workbench>>, entry: Option<Uuid>) -> Result<Self, String> {
         {
             let mut host = state.lock().map_err(|_| "Workbench unavailable.")?;
-            if host.choosing || host.editor.is_some() {
+            if host.choosing {
+                return Err("A Vim9 file chooser is already open.".into());
+            }
+            if let Some(entry) = entry {
+                host.editor
+                    .as_ref()
+                    .ok_or("The Vim9 entry has closed.")?
+                    .lock()
+                    .map_err(|_| "Vim9 unavailable.")?
+                    .require_entry(entry)?;
+            } else if host.editor.is_some() {
                 return Err(
                     "Finish the current Vim9 workbench before opening another file.".into(),
                 );
@@ -212,8 +330,9 @@ impl Drop for OpenReservation {
 }
 
 #[cfg(target_os = "linux")]
-async fn choose_native_file<R: tauri::Runtime>(
+async fn choose_native_target<R: tauri::Runtime>(
     window: &WebviewWindow<R>,
+    project: bool,
 ) -> Result<Option<PathBuf>, String> {
     use gtk::prelude::*;
     let (sender, mut receiver) = tauri::async_runtime::channel(1);
@@ -228,9 +347,17 @@ async fn choose_native_file<R: tauri::Runtime>(
                 }
             };
             let chooser = gtk::FileChooserNative::new(
-                Some("Open local file in Vim9"),
+                Some(if project {
+                    "Open project in Vim9"
+                } else {
+                    "Open local file in Vim9"
+                }),
                 Some(&parent),
-                gtk::FileChooserAction::Open,
+                if project {
+                    gtk::FileChooserAction::SelectFolder
+                } else {
+                    gtk::FileChooserAction::Open
+                },
                 Some("Open"),
                 Some("Cancel"),
             );
@@ -244,7 +371,7 @@ async fn choose_native_file<R: tauri::Runtime>(
                         .file()
                         .and_then(|file| file.path())
                         .map(Some)
-                        .ok_or_else(|| "Select an existing local file.".to_owned())
+                        .ok_or_else(|| "Select an existing local file or project.".to_owned())
                 } else {
                     Ok(None)
                 };
@@ -262,8 +389,9 @@ async fn choose_native_file<R: tauri::Runtime>(
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn choose_native_file<R: tauri::Runtime>(
+async fn choose_native_target<R: tauri::Runtime>(
     _: &WebviewWindow<R>,
+    _: bool,
 ) -> Result<Option<PathBuf>, String> {
     Err("Native Vim9 file selection is available on Linux.".into())
 }
@@ -273,14 +401,41 @@ impl Workbench {
         &mut self,
         path: PathBuf,
         snapshot: Option<snapshot::Snapshot>,
+        project: bool,
     ) -> Result<Response, String> {
         let path = path
             .canonicalize()
-            .map_err(|error| format!("Selected local file is unavailable: {error}"))?;
+            .map_err(|error| format!("Selected path is unavailable: {error}"))?;
+        if project && !path.is_dir() {
+            return Err("Select an existing project directory.".into());
+        }
+        if !project && !path.is_file() {
+            return Err("Select an existing regular local file.".into());
+        }
         if let Some(snapshot) = &snapshot {
             snapshot.verify(&path)?;
         }
-        let mut editor = Editor::start(path, snapshot.and_then(|s| s.position))?;
+        self.start(
+            Vim9EntryRequest::user_action(path),
+            snapshot.and_then(|s| s.position),
+        )
+    }
+
+    fn start(
+        &mut self,
+        request: Vim9EntryRequest,
+        initial_position: Option<(u64, Option<u64>)>,
+    ) -> Result<Response, String> {
+        self.start_with_source(request, initial_position, None)
+    }
+
+    fn start_with_source(
+        &mut self,
+        request: Vim9EntryRequest,
+        initial_position: Option<(u64, Option<u64>)>,
+        source: Option<shell::Source>,
+    ) -> Result<Response, String> {
+        let mut editor = Editor::start(request, initial_position, source)?;
         let view = editor.status(None, None, None)?;
         let editor = Arc::new(Mutex::new(editor));
         start_drain_worker(Arc::downgrade(&editor))?;
@@ -347,8 +502,29 @@ impl Workbench {
             }
             Request::Job { entry_id, job } => {
                 editor.require_input(entry_id)?;
-                let command = job.command(&editor.vim.snapshot())?;
+                let command =
+                    job.command(&editor.vim.snapshot(), &editor.project, editor.vim.root())?;
                 editor.command(command)?;
+            }
+            Request::Resize {
+                entry_id,
+                rows,
+                cols,
+            } => {
+                let epoch = editor.require_input(entry_id)?;
+                if !(6..=128).contains(&rows) || !(20..=256).contains(&cols) {
+                    return Err("Vim9 requires a grid of 6–128 rows and 20–256 columns.".into());
+                }
+                editor.terminal.resize(epoch, rows, cols)?;
+            }
+            Request::Surface { entry_id, hit } => {
+                editor.require_input(entry_id)?;
+                if let Some(command) = editor.latest.as_ref().and_then(|painted| {
+                    let current = editor.vim.render_snapshot()?;
+                    hit.command(painted, &current)
+                }) {
+                    editor.command(command)?;
+                }
             }
             Request::Key {
                 entry_id,
@@ -391,13 +567,19 @@ impl Workbench {
                         "Quit Vim and let its terminal drain before closing the workbench.".into(),
                     );
                 }
+                editor.finish_shell();
                 editor.terminal.close(epoch)?;
                 editor.vim.revoke();
                 drop(editor);
                 self.editor.take();
                 return Ok(Response::Idle);
             }
-            Request::Open | Request::OpenSnapshot { .. } | Request::Inspect => {
+            Request::Open
+            | Request::OpenLaunch
+            | Request::OpenProject
+            | Request::OpenBuffer { .. }
+            | Request::OpenSnapshot { .. }
+            | Request::Inspect => {
                 unreachable!("handled before dispatch")
             }
         }
@@ -406,16 +588,39 @@ impl Workbench {
 }
 
 impl Editor {
-    fn start(path: PathBuf, initial_position: Option<(u64, Option<u64>)>) -> Result<Self, String> {
-        if !path.is_file() {
-            return Err("Select an existing regular local file.".into());
+    #[cfg(target_os = "linux")]
+    fn close_entry(&self) -> CloseEntry {
+        match self.terminal.status(self.attachment.epoch) {
+            Ok(status) if status.drained => CloseEntry::Idle,
+            Ok(_) => CloseEntry::Live(self.vim.entry_id()),
+            Err(_) => CloseEntry::Unknown,
         }
-        let selected = path
+    }
+
+    fn finish_shell(&mut self) {
+        if let Some(source) = &mut self.shell {
+            if let Some(completion) = source.completion.take() {
+                completion.finish(
+                    self.terminal
+                        .drained_exit_code(self.attachment.epoch)
+                        .unwrap_or(1),
+                );
+            }
+        }
+    }
+
+    fn start(
+        request: Vim9EntryRequest,
+        initial_position: Option<(u64, Option<u64>)>,
+        shell: Option<shell::Source>,
+    ) -> Result<Self, String> {
+        let project_entry = !request.is_shell_command() && request.target().is_dir();
+        let selected = request
+            .target()
             .to_str()
             .ok_or("The selected file path is not UTF-8.")?
             .to_owned();
-        let vim = Vim9Session::start(Vim9EntryRequest::user_action(path))
-            .map_err(|error| error.to_string())?;
+        let vim = Vim9Session::start(request).map_err(|error| error.to_string())?;
         let render = vim.watch_render().map_err(|error| error.to_string())?;
         let launch = vim.launch();
         let argv = std::iter::once(launch.program.as_str())
@@ -450,6 +655,8 @@ impl Editor {
         terminal.set_terminal_version(crate::TERMINAL_VERSION)?;
         let attachment = terminal.attachment(epoch)?;
         Ok(Self {
+            shell,
+            project_entry,
             vim,
             selected,
             initial_position,
@@ -551,6 +758,8 @@ impl Editor {
             .flatten();
         Ok(EditorView {
             entry_id: self.vim.entry_id(),
+            shell_session: self.shell.as_ref().map(|source| source.session.clone()),
+            project_entry: self.project_entry,
             owner: self.attachment.clone(),
             connected: editor.connected,
             pty_live: !session.exited
@@ -559,7 +768,9 @@ impl Editor {
             exited: session.exited,
             drained: session.drained,
             modified: editor.modified,
-            file: if editor.file.is_empty() {
+            file: if editor.file.is_empty() && self.project_entry {
+                "New buffer".to_owned()
+            } else if editor.file.is_empty() {
                 self.selected.clone()
             } else {
                 editor.file
@@ -592,13 +803,17 @@ fn start_drain_worker(editor: Weak<Mutex<Editor>>) -> Result<(), String> {
                 let Ok(mut editor) = editor.lock() else {
                     break;
                 };
-                match editor.terminal.pump_unpublished() {
+                let active = match editor.terminal.pump_unpublished() {
                     Ok(active) => active,
                     Err(error) => {
                         editor.transport_error = Some(error);
                         false
                     }
+                };
+                if !active {
+                    editor.finish_shell();
                 }
+                active
             };
             if !active {
                 break;

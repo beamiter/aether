@@ -8,22 +8,36 @@ execution IDs on C and D. An absent or ambiguous exit status stays unknown.
 The card identifies the source as **PTY-reported OSC 133**. Every field is
 display data from the PTY stream.
 
-Aether retains eight completed records per observed shell and up to 16 KiB of
-plain-text output per record. It projects parsed printable output and line
-breaks between the two matching command markers. Fullscreen, cursor edits and
-viewport resizing keep the original command status and let the terminal
-display the output. The observer reads the PTY output stream, so a password
-entered with echo disabled is absent from the record. The layout restore
-continues to start fresh plain shells.
+The shared engine observes eight recent completions. Aether collects
+those observations into a live cache of at most 64 immutable records and
+1 MiB of serialized record data per observed shell. It never reconstructs
+a completion missed between observations. A command may capture up to
+16 KiB of parsed text and supported rendition annotations. Fullscreen
+operations, cursor edits and resizes can leave status without a text capture.
+Input with echo disabled is absent unless the child writes it back.
 
-The Blocks snapshot is scoped to the exact current attachment, including its
-generation. Refresh obtains a new snapshot and keeps open cards expanded.
+The Blocks snapshot is scoped to the current attachment and generation.
+Refresh can supply known sequence and revision pairs. Rust walks the entire
+current window and returns matching sequences for reuse, full records for
+changed entries, and current duration, restoration and bookmark metadata.
+The view removes entries absent from both sets. Copy, export and review
+resolve their revisions independently. Durations measure the observed
+running interval on a monotonic clock and are omitted for ambiguous spans.
+
+When output persistence is enabled, checkpoints contain up to eight
+records per pane. Restoring them creates fresh shells and marks historical
+records. A cleared or removed record stays hidden until undo or eviction.
+The replay dialog accepts a single live revision only. Rust reads the line
+and prompt lease before GTK confirmation and checks both again afterwards.
+Cancel is the default. One accepted line and Enter share a single queue
+admission. Batch insertion continues to leave submission to the user.
+
 **Back to live terminal** focuses the original input surface. The normal
 `/bin/sh` launch and SSH terminal use the live terminal surface.
 [Native smoke](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md)
 
-**Terminal Chat** projects the shared Rust prompt, running and alternate-screen
-state onto the same local PTY renderer. It follows the newest completed record
+**Block**, **Unified** and **Chat** project the shared Rust prompt, running and alternate-screen
+state onto the same local PTY renderer. A following view tracks the newest completed record
 for the exact attachment. The live terminal still owns all keystrokes and IME
 composition. A Send request carries the prompt generation and holds the view's
 writable input lease. Rust advances the PTY and checks that the generation and

@@ -21,7 +21,14 @@ pub(super) fn isolate() -> Result<std::path::PathBuf, String> {
     // Mesa workers can write shaders after WebKit exits and recreate the
     // temporary cache. Keep those shaders in memory for this safe-mode run.
     std::env::set_var("MESA_SHADER_CACHE_DISABLE", "true");
-    for name in ["AETHER_CONFIG", "ENV", "BASH_ENV", "ZDOTDIR"] {
+    for name in [
+        "AETHER_CONFIG",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "EVA_COMPANION_MODE",
+        "EVA_COMPANION_SOCKET",
+    ] {
         std::env::remove_var(name);
     }
     let root = directory.path().to_owned();

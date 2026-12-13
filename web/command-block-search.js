@@ -1,3 +1,6 @@
+import {installBlockPreview} from './command-match-preview.js';
+import {searchRecall} from './search-recall.js';
+
 const defaults=()=>({matchCase:false,regex:false,wholeWord:false,scope:'all',failed:false,bookmarked:false});
 const decimal=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
 const revision=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
@@ -9,18 +12,79 @@ function selectStyledRange(document,target,start,end){
     const next=offset+node.length;
     if(!hasStart&&next>=start){range.setStart(node,start-offset);hasStart=true;}
     if(hasStart&&next>=end){
-      range.setEnd(node,end-offset);const selection=document.getSelection();selection.removeAllRanges();selection.addRange(range);return true;
+      range.setEnd(node,end-offset);const selection=document.getSelection();selection.removeAllRanges();selection.addRange(range);return range;
     }
     offset=next;
   }
   return false;
 }
 
-export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,onRefresh,onClose,onSelection}){
+export function validateBlockHit(hit){
+  if(!hit||!decimal(hit.record?.sequence)||!revision(hit.record.revision)||!['command','output'].includes(hit.surface)||
+      typeof hit.label!=='string'||hit.label.length>1024||typeof hit.text!=='string'||!hit.text.length||hit.text.length>16384||
+      /[\ud800-\udfff]/u.test(hit.text)||!Number.isSafeInteger(hit.start)||!Number.isSafeInteger(hit.end)||hit.start<0||
+      hit.end>16384||hit.end<=hit.start||hit.end-hit.start!==hit.text.length||typeof hit.bookmarked!=='boolean')throw Error('Invalid completed-command search hit.');
+  return {record:{sequence:hit.record.sequence,revision:hit.record.revision},surface:hit.surface,label:hit.label,
+    start:hit.start,end:hit.end,text:hit.text,bookmarked:hit.bookmarked};
+}
+
+// A result can outlive a refresh or an attachment. The caller resolves the
+// exact retained revision and this second check verifies the DOM projection.
+export function openBlockHit(document,card,hit,{focus=true,scroll=true}={}){
+  const output=hit.surface==='output';
+  const textarea=output?card?.querySelector('textarea'):null;
+  const target=textarea??card?.querySelector(output?'.command-block-annotated-output':'summary code');
+  const text=textarea?.value??target?.textContent;
+  if(typeof text!=='string'||hit.end>text.length||!boundary(text,hit.start)||!boundary(text,hit.end)||
+      text.slice(hit.start,hit.end)!==hit.text)return null;
+  card.open=true;
+  const focusTarget=output?target:target.parentElement;
+  if(focus)focusTarget?.focus();
+  let range;
+  if(textarea)textarea.setSelectionRange(hit.start,hit.end);
+  else{
+    range=selectStyledRange(document,target,hit.start,hit.end);
+    if(!range)return null;
+  }
+  if(scroll){
+    target.scrollIntoView({block:'nearest'});
+    // A long Unified output can span many screens. Reveal the matched
+    // range itself even when the element already fills its scroll owner.
+    if(range?.getBoundingClientRect){
+      for(const box of [target,target.closest?.('#command-block-list')]){
+        if(!box||box.scrollHeight<=box.clientHeight)continue;
+        const bounds=box.getBoundingClientRect(),matched=range.getBoundingClientRect();
+        if(matched.top<bounds.top||matched.bottom>bounds.bottom)
+          box.scrollTop+=matched.top-bounds.top-box.clientHeight/3;
+      }
+    }
+  }
+  return focusTarget||target;
+}
+
+export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,copyText,onBookmark,onRefresh,onClose,onSelection}){
   const panel=document.querySelector('#command-block-panel'),form=document.querySelector('#command-block-search');
   const input=document.querySelector('#command-block-query'),results=document.querySelector('#command-block-matches');
   const status=document.querySelector('#command-block-search-status');
   const previous=document.querySelector('#command-block-match-previous'),next=document.querySelector('#command-block-match-next');
+  const previewButton=document.querySelector('#command-block-preview');
+  const preview=recordFor&&installBlockPreview(document,{
+    getOwner,recordFor,copyText,
+    reveal:hit=>{
+      const index=current(request)?request.hits.findIndex(row=>
+        row.record.revision===hit.record.revision&&hitKey(row)===hitKey(hit)):-1;
+      if(index<0||!select(request,index)){
+        status.textContent='This result is no longer available. Refresh the search.';
+        input.focus();
+      }
+    },
+  });
+  function showPreview(){
+    if(!preview||!current(request)||!request.hits.length)return;
+    try{preview.open(request);}
+    catch(error){status.textContent=String(error?.message??error);}
+  }
+  previewButton?.addEventListener('click',showPreview);
   const controls={matchCase:document.querySelector('#command-block-match-case'),regex:document.querySelector('#command-block-regex'),
     wholeWord:document.querySelector('#command-block-whole-word'),scope:document.querySelector('#command-block-scope'),
     failed:document.querySelector('#command-block-search-failed'),bookmarked:document.querySelector('#command-block-search-bookmarked')};
@@ -36,7 +100,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
     const owner=intentOwner??request?.owner;if(!owner)return;
     const prior=intents.get(session(owner));
     const selected=request?.owner===owner&&request.index>=0?request.hits?.[request.index]:null;
-    const opts=options(),value={query:input.value,options:opts,selected:selected?hitKey(selected):prior?.selected??null,
+    const opts=options(),value={query:input.value,options:opts,recall:prior?.recall??searchRecall(),selected:selected?hitKey(selected):prior?.selected??null,
       rank:selected?request.index:prior?.rank??null,valid:prior?.valid,
       invalid:!!request?.invalid&&request.signature===signature(input.value,opts)};
     if(request?.validated&&request.signature===signature(input.value,opts)){
@@ -59,6 +123,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
     signature(input.value,options())===value.signature;
   function navigation(value){
     const available=current(value)&&value.hits?.length>0;
+    if(previewButton)previewButton.disabled=!preview||!available;
     previous.disabled=!available||value.index<=0;next.disabled=!available||value.index>=value.hits.length-1;
     for(const [index,button] of (value?.buttons??[]).entries()){
       if(button.dataset)button.dataset.selected=String(value.index===index);
@@ -83,7 +148,13 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
     if(current(request)&&request.focusTarget)refreshFocus=request.focusTarget;
     saveIntent();refreshingCards=true;retire('Refreshing completed commands…');
   }
-  function suspend(){saveIntent();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
+  function suspend(){preview?.close();saveIntent();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
+  function forget(owner){
+    if(intentOwner&&session(intentOwner)===session(owner)){
+      suspend();input.value='';applyOptions(defaults());
+    }
+    intents.delete(session(owner));
+  }
   function refreshFailed(owner,error){
     if(getOwner()!==owner||form.hidden)return;
     refreshingCards=false;refreshFocus=null;status.textContent=String(error?.message??error);
@@ -94,30 +165,17 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
         value.unavailableOutputs!==undefined&&(!Number.isInteger(value.unavailableOutputs)||value.unavailableOutputs<0||value.unavailableOutputs>65536))throw Error('Invalid completed-command search response.');
     const seen=new Set();
     return {scanIncomplete:value.scanIncomplete,scanLimited:value.scanLimited??value.scanIncomplete,unavailableOutputs:value.unavailableOutputs??0,capped:value.capped===true,hits:value.hits.map(hit=>{
-      if(!hit||!decimal(hit.record?.sequence)||!revision(hit.record.revision)||!['command','output'].includes(hit.surface)||
-          typeof hit.label!=='string'||hit.label.length>1024||typeof hit.text!=='string'||!hit.text.length||hit.text.length>16384||
-          /[\ud800-\udfff]/u.test(hit.text)||!Number.isSafeInteger(hit.start)||!Number.isSafeInteger(hit.end)||hit.start<0||
-          hit.end<=hit.start||hit.end-hit.start!==hit.text.length||typeof hit.bookmarked!=='boolean')throw Error('Invalid completed-command search hit.');
-      const clean={record:{sequence:hit.record.sequence,revision:hit.record.revision},surface:hit.surface,label:hit.label,
-        start:hit.start,end:hit.end,text:hit.text,bookmarked:hit.bookmarked};
+      const clean=validateBlockHit(hit);
       const key=hitKey(clean);if(seen.has(key))throw Error('Duplicate completed-command search hit.');seen.add(key);return clean;
     })};
   }
   function select(value,index,{focus=true,scroll=true}={}){
     if(!current(value)||!Number.isInteger(index)||index<0||index>=value.hits.length)return false;
     const hit=value.hits[index];value.index=index;navigation(value);saveIntent();
-    const card=cardFor(hit.record),output=hit.surface==='output';
-    const textarea=output?card?.querySelector('textarea'):null;
-    const target=textarea??card?.querySelector(output?'.command-block-annotated-output':'summary code');
-    const text=textarea?.value??target?.textContent;
-    if(typeof text!=='string'||hit.end>text.length||!boundary(text,hit.start)||!boundary(text,hit.end)||text.slice(hit.start,hit.end)!==hit.text){
-      status.textContent='Refresh blocks to open this result, then search again.';return false;
-    }
-    card.open=true;value.focusTarget=output?target:target.parentElement;
-    if(focus)value.focusTarget?.focus();
-    if(textarea)textarea.setSelectionRange(hit.start,hit.end);
-    else if(!selectStyledRange(document,target,hit.start,hit.end)){status.textContent='Refresh blocks to open this result, then search again.';return false;}
-    if(scroll)target.scrollIntoView({block:'nearest'});
+    const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll});
+    if(!target){status.textContent='Refresh blocks to open this result, then search again.';return false;}
+    intents.get(session(value.owner))?.recall.remember(value.query,value.options);
+    value.focusTarget=target;
     onSelection?.(hit.record);
     status.textContent=`${value.browse?'Command':'Match'} ${index+1} of ${value.hits.length}.${limits(value)}`;return true;
   }
@@ -133,7 +191,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
       await refresh();
     }catch(error){refreshFailed(owner,error);}
   }
-  async function search({preserveSelection=false}={}){
+  async function search({preserveSelection=false,submitted=false}={}){
     const owner=enterOwner();if(form.hidden||!owner)return;
     saveIntent();if(refreshingCards){retire('Refreshing completed commands…');return;}
     const intent=intents.get(session(owner));
@@ -150,6 +208,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
       if(!current(value))return;
       const found=validateResult(response);
       Object.assign(value,found,{validated:true});saveIntent();
+      if(submitted)intent?.recall.remember(query,opts);
       for(const [index,hit] of found.hits.entries()){
         const item=document.createElement('li'),button=document.createElement('button');button.type='button';button.className='command-block-match';
         button.textContent=`${hit.surface==='output'?'Output':'Command'} · #${hit.record.sequence} · ${hit.label} · ${index+1}`;
@@ -174,15 +233,15 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
     }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
   }
   function refresh({preserveSelection=true}={}){refreshingCards=false;return search({preserveSelection});}
-  function changed(){
+  function changed(source){
     saveIntent();refreshFocus=null;
     const intent=intentOwner&&intents.get(session(intentOwner));
-    if(intent){intent.selected=null;intent.rank=null;}
+    if(intent){intent.selected=null;intent.rank=null;if(source!=='recall')intent.recall.edit();}
     retire();return search();
   }
   function clearQuery(){input.value='';return changed();}
   function reset(){input.value='';applyOptions(defaults());return changed();}
-  form.addEventListener('submit',event=>{event.preventDefault();return search();});
+  form.addEventListener('submit',event=>{event.preventDefault();return search({submitted:true});});
   input.addEventListener('input',changed);
   for(const control of Object.values(controls))control?.addEventListener('change',changed);
   document.querySelector('#command-block-query-clear').addEventListener('click',clearQuery);
@@ -193,12 +252,25 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
     (form.contains(target)||results.contains(target)||target===request.focusTarget);
   panel.addEventListener('keydown',event=>{
     const value=request;
-    if(event.defaultPrevented||event.altKey||event.metaKey||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
+    if(event.defaultPrevented||event.metaKey||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
+    if(event.altKey){
+      if(!event.ctrlKey&&!event.shiftKey&&event.target===input&&intentOwner===getOwner()&&
+        ['ArrowUp','ArrowDown'].includes(event.key)){
+        const row=intents.get(session(intentOwner))?.recall.step(event.key==='ArrowUp',input.value,options());
+        if(row){
+          event.preventDefault();input.value=row.query;applyOptions(row.options);void changed('recall');
+        }
+      }
+      return;
+    }
     const inQuery=event.target===input,inResults=results.contains(event.target),inForm=form.contains(event.target);
     const related=inForm||inResults||event.target===value?.focusTarget;
     if(!related)return;
     if(event.ctrlKey){
       const key=event.key.toLowerCase(),toggle=event.shiftKey?undefined:{i:'matchCase',r:'regex',w:'wholeWord'}[key];
+      if(key==='p'&&!event.shiftKey&&preview){
+        event.preventDefault();if(!event.repeat)showPreview();return;
+      }
       const mark=key==='b'&&event.shiftKey&&ownsBookmarkShortcut(event.target);
       const recognized=toggle&&controls[toggle]||key==='o'&&!event.shiftKey&&controls.scope||key==='u'||mark;
       if(!recognized)return;
@@ -232,5 +304,5 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,onBookmark,on
     if(inResults&&index>=0&&index<value.buttons.length)value.buttons[index].focus();
   });
   enterOwner();
-  return {reset,refresh,invalidateForRefresh,suspend,ownsBookmarkShortcut,setAvailable(available){form.hidden=!available;if(available)enterOwner();else suspend();}};
+  return {reset,refresh,invalidateForRefresh,suspend,forget,ownsBookmarkShortcut,setAvailable(available){form.hidden=!available;if(available)enterOwner();else suspend();}};
 }

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Keep the historical desktop executable and its adjacent SSH helper together.
+launcher=$(/usr/bin/readlink -f -- "$0") || exit 1
+exec "${launcher%/*}/tauri-terminal-lab" "$@"

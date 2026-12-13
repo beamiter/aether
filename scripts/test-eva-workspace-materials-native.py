@@ -9,6 +9,8 @@ import time
 import socket
 from types import SimpleNamespace
 
+from eva_fixture import allow_long_fixture_context, prepare_eva_fixture
+
 try:
     import tomllib
 except ModuleNotFoundError:
@@ -79,11 +81,7 @@ try:
     configure_session(session, "aether")
     requests = configure_provider(session)
     if args.full_budget:
-        provider_path = requests.parent / "provider.json"
-        provider = json.loads(provider_path.read_text())
-        provider["daily_budget_usd"] = 5
-        provider_path.write_text(json.dumps(provider))
-        provider_path.chmod(0o600)
+        allow_long_fixture_context(session, requests)
     session.start_display()
     wire = args.output / "coordinator-ipc.strace"
     session.daemon = session.launch("daemon", [
@@ -92,6 +90,7 @@ try:
         str(session.binaries["jcompaniond"]), str(requests.parent),
     ])
     wait("coordinator listener", (session.root / "eva.sock").is_socket)
+    prepare_eva_fixture(session, wait)
     session.launch_host(0, instance="original")
     ui = AetherCreationUI(session, "aether", instance="original")
     repo = session.root / "project"

@@ -1,15 +1,18 @@
 use crate::local_sessions::LocalSessions;
 use jterm_core::{
-    snapshot_file::{ensure_private_directory, read_bounded_private, write_atomic_private},
     theme::Theme,
     workflows::{DirSources, XdgEnvDirs},
 };
-use jterm_engine::colors::TerminalDefaultColors;
+use jterm_engine::colors::{Rgb, TerminalDefaultColors};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+
+pub(crate) mod editor;
+mod storage;
+use storage::{read_saved_at, update_at};
 
 const DEFAULT: &str = "aether-default";
 
@@ -17,21 +20,49 @@ const DEFAULT: &str = "aether-default";
 pub(crate) struct Appearance {
     selected: String,
     themes: Vec<String>,
+    previews: Vec<Preview>,
+    editable_colors: Vec<&'static str>,
     theme: Option<Theme>,
     diagnostics: Vec<String>,
     preferences: crate::terminal_preferences::Preferences,
+    organism_available: bool,
+    #[cfg(target_os = "linux")]
+    eva_startup: crate::companion::Startup,
     opacity: f64,
     opacity_status: Option<crate::window_opacity::Status>,
+}
+
+// Keep previews separate from live sessions. Browsing a theme must not
+// change the terminal's dynamic color queries or a running TUI's palette.
+#[derive(Serialize)]
+struct Preview {
+    foreground: Rgb,
+    background: Rgb,
+    cursor: Rgb,
+    ansi: [Rgb; 16],
+}
+
+impl From<TerminalDefaultColors> for Preview {
+    fn from(colors: TerminalDefaultColors) -> Self {
+        Self {
+            foreground: colors.foreground,
+            background: colors.background,
+            cursor: colors.cursor,
+            ansi: colors.ansi,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
     theme: String,
-    #[serde(default)]
+    #[serde(default, serialize_with = "storage::compatible")]
     preferences: crate::terminal_preferences::Preferences,
     #[serde(default = "default_opacity")]
     opacity: f64,
+    #[serde(skip)]
+    warning: Option<&'static str>,
 }
 fn default_opacity() -> f64 {
     crate::window_opacity::DEFAULT
@@ -47,23 +78,6 @@ fn path() -> Result<PathBuf, String> {
 fn read_saved() -> Result<Saved, String> {
     read_saved_at(&path()?)
 }
-fn read_saved_at(path: &std::path::Path) -> Result<Saved, String> {
-    match read_bounded_private(path, 16_384) {
-        Ok(bytes) => {
-            let saved: Saved = serde_json::from_str(&bytes)
-                .map_err(|_| "Cannot parse saved appearance settings.")?;
-            saved.preferences.validate_stored()?;
-            crate::window_opacity::validate(saved.opacity)?;
-            Ok(saved)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Saved {
-            theme: DEFAULT.into(),
-            preferences: Default::default(),
-            opacity: default_opacity(),
-        }),
-        Err(error) => Err(format!("Cannot read saved appearance settings: {error}")),
-    }
-}
 pub(crate) fn saved_preferences() -> crate::terminal_preferences::Preferences {
     read_saved()
         .map(|saved| saved.preferences)
@@ -74,15 +88,6 @@ pub(crate) fn saved_opacity() -> f64 {
         .map(|saved| saved.opacity)
         .unwrap_or(default_opacity())
 }
-fn save(saved: &Saved) -> Result<(), String> {
-    save_at(&path()?, saved)
-}
-fn save_at(path: &std::path::Path, saved: &Saved) -> Result<(), String> {
-    ensure_private_directory(path.parent().unwrap()).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(saved).map_err(|error| error.to_string())?;
-    write_atomic_private(path, &bytes).map_err(|error| format!("Cannot save appearance: {error}"))
-}
-
 fn resolve(name: &str) -> Result<Option<Theme>, String> {
     if name == DEFAULT {
         return Ok(None);
@@ -120,19 +125,32 @@ fn appearance(
     preferences: crate::terminal_preferences::Preferences,
     opacity: f64,
 ) -> Appearance {
-    let mut themes = vec![DEFAULT.into()];
-    themes.extend(Theme::available_themes().into_iter().map(str::to_owned));
-    for theme in Theme::load_custom_themes() {
-        if !themes.contains(&theme.name) {
-            themes.push(theme.name);
+    let mut themes = vec![DEFAULT.to_owned()];
+    let mut previews = vec![tauri_terminal_frame_bridge::WIRE_COLOR_DEFAULTS.into()];
+    let builtin = Theme::available_themes()
+        .into_iter()
+        .filter_map(Theme::get_builtin);
+    for candidate in builtin.chain(Theme::load_custom_themes()) {
+        if !themes.contains(&candidate.name) {
+            previews.push(colors(&candidate).into());
+            themes.push(candidate.name);
         }
     }
     Appearance {
         selected,
         theme,
         themes,
+        previews,
+        editable_colors: if crate::cli::launch_options().safe_mode {
+            Vec::new()
+        } else {
+            Theme::editable_color_labels()
+        },
         diagnostics,
         preferences,
+        organism_available: crate::organism::available(),
+        #[cfg(target_os = "linux")]
+        eva_startup: crate::companion::startup(),
         opacity,
         opacity_status: None,
     }
@@ -148,14 +166,16 @@ pub(crate) async fn read_appearance<R: tauri::Runtime>(
             Ok(theme) => appearance(
                 saved.theme,
                 theme,
-                Vec::new(),
+                saved.warning.into_iter().map(str::to_owned).collect(),
                 saved.preferences,
                 saved.opacity,
             ),
             Err(error) => appearance(
                 DEFAULT.into(),
                 None,
-                vec![error],
+                std::iter::once(error)
+                    .chain(saved.warning.map(str::to_owned))
+                    .collect(),
                 saved.preferences,
                 saved.opacity,
             ),
@@ -185,9 +205,10 @@ pub(crate) async fn set_appearance<R: tauri::Runtime>(
     let mut settings = tauri::async_runtime::spawn_blocking(move || {
         let selected = resolve(&theme)?;
         let mut sessions = sessions.lock().map_err(|_| "Local sessions unavailable.")?;
-        let mut saved = read_saved()?;
-        saved.theme = theme.clone();
-        save(&saved)?;
+        let (saved, ()) = update_at(&path()?, |saved| {
+            saved.theme = theme.clone();
+            Ok(())
+        })?;
         sessions.set_terminal_colors(selected.as_ref().map(colors));
         drop(sessions);
         Ok::<_, String>(appearance(
@@ -215,10 +236,10 @@ pub(crate) async fn set_terminal_preferences<R: tauri::Runtime>(
     let mut settings = tauri::async_runtime::spawn_blocking(move || {
         preferences.validate()?;
         let _sessions = sessions.lock().map_err(|_| "Local sessions unavailable.")?;
-        let mut saved = read_saved()?;
-        saved.preferences = preferences;
-        let theme = resolve(&saved.theme)?;
-        save(&saved)?;
+        let (saved, theme) = update_at(&path()?, |saved| {
+            saved.preferences = preferences;
+            resolve(&saved.theme)
+        })?;
         Ok::<_, String>(appearance(
             saved.theme,
             theme,
@@ -248,10 +269,10 @@ pub(crate) async fn set_window_opacity<R: tauri::Runtime>(
     let sessions = sessions.inner().clone();
     let mut settings = tauri::async_runtime::spawn_blocking(move || {
         let _sessions = sessions.lock().map_err(|_| "Local sessions unavailable.")?;
-        let mut saved = read_saved()?;
-        saved.opacity = opacity;
-        let theme = resolve(&saved.theme)?;
-        save(&saved)?;
+        let (saved, theme) = update_at(&path()?, |saved| {
+            saved.opacity = opacity;
+            resolve(&saved.theme)
+        })?;
         Ok::<_, String>(appearance(
             saved.theme,
             theme,
@@ -269,6 +290,23 @@ pub(crate) async fn set_window_opacity<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jterm_core::snapshot_file::write_atomic_private;
+    #[test]
+    fn preview_palette_follows_the_real_local_terminal_including_default_and_light() {
+        let view = appearance(DEFAULT.into(), None, vec![], Default::default(), 1.0);
+        assert_eq!(view.themes.len(), view.previews.len());
+        assert_eq!(view.themes[0], DEFAULT);
+        assert_eq!(view.previews[0].background, (0x11, 0x18, 0x20));
+        for name in Theme::available_themes() {
+            let index = view.themes.iter().position(|key| key == name).unwrap();
+            let expected = colors(&resolve(name).unwrap().unwrap());
+            let actual = &view.previews[index];
+            assert_eq!(actual.ansi, expected.ansi);
+            assert_eq!(actual.foreground, expected.foreground);
+            assert_eq!(actual.background, expected.background);
+            assert_eq!(actual.cursor, expected.cursor);
+        }
+    }
     #[test]
     fn shared_palette_conversion_preserves_all_channels() {
         let theme = Theme::builtin_dracula();
@@ -299,13 +337,21 @@ mod tests {
         saved.preferences.font_size = 22;
         saved.preferences.local_shell = Some("/bin/sh".into());
         saved.preferences.scrollback_rows = 65536;
-        save_at(&path, &saved).unwrap();
-        let mut restarted = read_saved_at(&path).unwrap();
+        update_at(&path, |current| {
+            current.preferences = saved.preferences.clone();
+            current.opacity = saved.opacity;
+            Ok(())
+        })
+        .unwrap();
+        let restarted = read_saved_at(&path).unwrap();
         assert_eq!(restarted.theme, DEFAULT);
         assert_eq!(restarted.preferences, saved.preferences);
         assert_eq!(restarted.opacity, 0.525);
-        restarted.theme = "Dracula".into();
-        save_at(&path, &restarted).unwrap();
+        update_at(&path, |current| {
+            current.theme = "Dracula".into();
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(read_saved_at(&path).unwrap().preferences, saved.preferences);
         assert_eq!(read_saved_at(&path).unwrap().opacity, 0.525);
         let invalid = serde_json::json!({"theme":DEFAULT,"opacity":0.01});

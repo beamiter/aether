@@ -14,7 +14,25 @@
 #shell-agent header > svg {color: var(--accent); width: 20px; height: 20px;}
 #shell-agent h2 {margin: 0; flex: 1;}
 #shell-agent-close {padding: 5px; background: transparent; border-color: transparent;}
-#shell-agent-reset {font-size: .92rem;}
+#shell-agent-reset, #shell-agent-saved-toggle {font-size: .92rem;}
+#shell-agent header {flex-wrap: wrap;}
+#shell-agent-saved-toggle[aria-expanded=true] {border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft);}
+#shell-agent-saved {border: 1px solid var(--border); background: var(--surface-1); border-radius: var(--radius-md); padding: 10px 12px; margin: 10px 0;}
+#shell-agent-saved-items {list-style: none; margin: 0; padding: 0; max-height: 26vh; overflow: auto; overscroll-behavior: contain;}
+#shell-agent-saved-items li, .agent-saved-actions {display: flex; flex-wrap: wrap; align-items: center; gap: 6px;}
+#shell-agent-saved-items li {padding: 7px 0; border-top: 1px solid var(--border-subtle);}
+#shell-agent-saved-items li > div {flex: 1 1 15rem; min-width: 0;}
+#shell-agent-saved-items small {display: block; color: var(--muted);}
+#shell-agent-saved-items button {font-size: .93rem; padding: 4px 8px;}
+#shell-agent-saved-items .saved-delete {color: var(--failure); border-color: var(--danger-border);}
+#shell-agent-offer {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+#shell-agent-query {display: block; max-height: 6rem; overflow: auto; margin: 6px 0 8px; white-space: pre-wrap;}
 .shell-agent-info {
   flex-wrap: wrap;
   color: var(--muted);
@@ -33,6 +51,22 @@
 #shell-agent p {margin: 7px 0; font-size: .94rem;}
 #shell-agent p:empty, #shell-agent [hidden] {display: none;}
 #shell-agent-privacy {padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle);}
+#shell-agent-result {background: var(--surface-1); border-radius: var(--radius-md); margin: 10px 0; padding: 10px 12px;}
+#shell-agent-result > div:first-child {display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px;}
+#shell-agent-outcome {color: var(--success);}
+#shell-agent-outcome[data-failed="true"] {color: var(--failure);}
+#shell-agent-result label {display: flex; gap: 6px; align-items: center;}
+#shell-agent-output {
+  max-height: 18vh;
+  white-space: pre-wrap;
+  overflow: auto;
+  unicode-bidi: plaintext;
+  padding: 9px;
+  background: var(--terminal-bg);
+  border-radius: var(--radius-sm);
+  margin: 8px 0;
+  font: .95rem/1.5 var(--terminal-font-family,monospace);
+}
 #shell-agent-turns {
   padding: 0 6px 0 0;
   max-height: min(34vh, 23rem);
@@ -69,6 +103,8 @@
 #shell-agent-input {font: inherit;}
 #shell-agent-composer {margin-top: 14px;}
 #shell-agent .buttons {margin-top: 9px;}
+#shell-agent-review .buttons {flex-wrap: wrap;}
+#shell-agent-confirm:enabled {color: var(--warning);}
 #shell-agent > .buttons:not(:has(> button:not([hidden]))) {display: none;}
 #shell-agent-risk {color: var(--warning);}
 #shell-agent-send kbd {background: transparent; border-color: currentColor; color: inherit; box-shadow: none;}

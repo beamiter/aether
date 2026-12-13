@@ -304,6 +304,8 @@ function searchSetup(){
  const history=installHistory({output,label:element(),older,newer:element(),refresh:element(),searchControls:controls,
   getOwner:()=>owner,invoke:(name,args)=>new Promise((resolve,reject)=>requests.push({name,args,resolve,reject}))});
  return {controls,document,output,requests,dismiss:history.dismiss,olderPage:()=>older.handlers.click(),
+  switchTo:session=>{owner={...owner,session};history.updateSearchControls();},
+  forget:()=>history.forget(owner),
   rotate:()=>{owner={...owner,generation:owner.generation+1};history.updateSearchControls();},
   find:query=>{controls.query.value=query;return controls.form.handlers.submit({preventDefault(){}});}};
 }
@@ -404,7 +406,7 @@ test('projected SSH match copy verifies the exact search receipt even across its
   cancel:element(),status:element(),enabled:()=>true};
  let owner={session:'remote',epoch:1,generation:3};
  const context={setTransform(){},clearRect(){},fillRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){}};
- installHistory({older:element(),newer:element(),refresh:element(),output,label:element(),getOwner:()=>owner,
+ const selection=installHistory({older:element(),newer:element(),refresh:element(),output,label:element(),getOwner:()=>owner,
   visual:{viewport:{...element(),scrollTop:0,clientHeight:96},spacer:element(),canvas:{...element(),getContext:()=>context}},
   searchControls:controls,enableProjection:()=>true,copyControls:{button,status,verify:()=>true,write:text=>writes.push(text)},
   invoke:(name,args)=>new Promise((resolve,reject)=>requests.push({name,args,resolve,reject}))});
@@ -432,8 +434,16 @@ test('projected SSH match copy verifies the exact search receipt even across its
  assert.deepEqual(requests[4].args.selection,{search_id:1,position:1,revision,start:0,end:2,expected:text});
  requests[4].resolve({owner,text});await preserved;
  assert.deepEqual(writes,[text,text]);
+ const frozen=selection.selectionText();
+ assert.deepEqual(requests[5].args.selection,{search_id:1,position:1,revision,start:0,end:2,expected:text});
+ requests[5].resolve({owner,text});assert.equal(await frozen,text);
+ const edited=selection.selectionText();
+ output.setSelectionRange(1,2);
+ requests[6].resolve({owner,text});
+ await assert.rejects(edited,/selection changed/);
+ output.setSelectionRange(0,2);
  const expired=button.handlers.click();const previous=owner;owner={...owner,generation:4};
- requests[5].resolve({owner:previous,text});await expired;
+ requests[7].resolve({owner:previous,text});await expired;
  assert.deepEqual(writes,[text,text]);
 });
 
@@ -1041,4 +1051,52 @@ test('Enter and Shift+F3 step existing search and a closed panel cannot navigate
  await h.output.handlers.keydown(key('F3'));
  assert.equal(h.requests.length,3);
  assert.equal(prevented,4);
+});
+
+test('history recall keeps distinct matching flags and restores the unsent draft without searching',async()=>{
+ const h=searchSetup(),c=h.controls;
+ const step=(key,extra={})=>{
+  let used=false;
+  c.form.handlers.keydown({target:c.query,key,preventDefault(){used=true;},...extra});
+  return used;
+ };
+ const read=()=>[c.query.value,c.matchCase.checked,c.regex.checked];
+ for(const [match,regex] of [[true,false],[false,true],[false,true]]){
+  c.matchCase.checked=match;c.regex.checked=regex;
+  const pending=h.find('中文'),request=h.requests.at(-1);
+  request.resolve({kind:'end',id:request.args.search.id,epoch:1,found:0,complete:true});
+  await pending;
+ }
+ const invalid=h.find('[');h.requests.at(-1).reject(Error('Bad regex'));await invalid;
+ c.query.value='draft';c.matchCase.checked=true;c.query.handlers.input();
+ for(const extra of [{isComposing:true},{keyCode:229},{altKey:true},{target:h.output},{shiftKey:true}]){
+  assert.equal(step('ArrowUp',extra),false);
+ }
+ assert.equal(step('ArrowUp'),true);assert.deepEqual(read(),['中文',false,true]);
+ assert.equal(step('ArrowUp'),true);assert.deepEqual(read(),['中文',true,false]);
+ assert.equal(step('ArrowUp'),false);
+ assert.equal(step('ArrowDown'),true);assert.deepEqual(read(),['中文',false,true]);
+ assert.equal(step('ArrowDown'),true);assert.deepEqual(read(),['draft',true,true]);
+ assert.equal(step('ArrowDown'),false);
+ assert.equal(h.requests.length,4);
+ assert.equal(c.older.disabled,true);
+});
+
+test('query recall is scoped to the retained shell, clears on close and ignores stale searches',async()=>{
+ const h=searchSetup(),c=h.controls;
+ const up=()=>c.form.handlers.keydown({target:c.query,key:'ArrowUp',preventDefault(){}});
+ const first=h.find('same');
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'same'),start:0,end:4});await first;
+ const late=h.find('retired');h.switchTo('other');
+ h.requests[1].resolve({kind:'end',id:2,epoch:1,found:0,complete:true});await late;
+ up();assert.equal(c.query.value,'');
+ c.query.value='other draft';c.regex.checked=true;c.query.handlers.input();
+ h.switchTo('owner');up();assert.equal(c.query.value,'same');
+ h.rotate();assert.equal(c.query.value,'same');
+ c.query.value='different';c.query.handlers.input();
+ up();assert.equal(c.query.value,'same');
+ h.forget();h.switchTo('other');assert.equal(c.query.value,'other draft');
+ assert.equal(c.regex.checked,true);
+ h.switchTo('owner');up();assert.equal(c.query.value,'');
+ assert.equal(c.regex.checked,false);
 });

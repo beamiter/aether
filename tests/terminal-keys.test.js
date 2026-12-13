@@ -102,3 +102,33 @@ test('physical reverse Tab keeps the logical key and Shift modifier through the 
   ]);
   assert.deepEqual(h.raw,[]);
 });
+
+test('extended function and system keys travel in the same queue as ordinary presses',()=>{
+  const h=harness();
+  for(const name of [...Array.from({length:23},(_,index)=>'F'+(13+index)),'ContextMenu','Pause','PrintScreen']){
+    const event={key:name==='F24'?'Unidentified':name,code:name};
+    assert.equal(h.keys.down(event,true),true);
+    h.queued.at(-1).receipt(true);
+    assert.equal(h.queued.at(-1).event.name,name);
+    h.keys.up(event);
+    assert.equal(h.queued.at(-1).event.phase,'release');
+    assert.ok(h.queued.at(-1).permit());
+  }
+  for(const key of ['F0','F01','F36','F120'])assert.equal(h.keys.down({key,code:key},true),false);
+});
+
+test('only trusted unidentified function events may ask GDK for a symbol, fenced by focus',()=>{
+  const h=harness();
+  for(const code of ['Unidentified','BrowserSearch']){
+    const event={key:'Unidentified',keyCode:0,code,isTrusted:true};
+    assert.equal(h.keys.down({...event,isTrusted:false},true),false);
+    assert.equal(h.keys.down({...event,keyCode:229},true),false);
+    assert.equal(h.keys.down(event,true),true);
+    h.keys.up(event);
+    const release=h.queued.at(-1);
+    assert.equal(release.event.phase,'release');
+    assert.ok(release.permit());
+    h.keys.reset();
+    assert.equal(release.permit(),false);
+  }
+});

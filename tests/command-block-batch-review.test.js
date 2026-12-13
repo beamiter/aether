@@ -24,7 +24,7 @@ test('review preserves exact complete Unicode batch, chronological identities an
 });
 test('reject malformed, reordered, duplicate, over-limit or foreign-owner batches before opening',()=>{
  const h=setup();const bad=[{records:[]},{records:[record(5),record(2)]},{records:[record(2),record(2)]},
-  {records:[record(2,'x')]},{records:Array.from({length:9},(_,i)=>record(i+1))},{owner:{...h.snapshot.owner}},
+  {records:[record(2,'x')]},{records:Array.from({length:65},(_,i)=>record(i+1))},{owner:{...h.snapshot.owner}},
   {text:''},{text:'a\0b'},{text:'\ud800'},{text:'😀'.repeat(40000)}];
  for(const patch of bad)assert.equal(h.controller.open({...h.snapshot,...patch}),false);
  assert.equal(h.control('').open,false);
@@ -34,6 +34,12 @@ test('copy uses exact full immutable batch without insertion',async()=>{
  const h=setup();h.controller.open(h.snapshot);h.control('copy').handlers.click();await tick();
  assert.deepEqual(h.calls.copy,[h.snapshot.text]);assert.equal(h.calls.insert.length,0);
  assert.match(h.control('status').textContent,/Complete batch copied/);
+});
+test('a longer command history still enforces the original UTF-8 byte budget',()=>{
+ const h=setup(),records=Array.from({length:64},(_,i)=>record(i+1));
+ const text='😄'.repeat(32768)+'1234567';
+ assert(!h.controller.open({...h.snapshot,records,text:text+'!'}));
+ assert(h.controller.open({...h.snapshot,records,text}));
 });
 test('Enter on insert never activates and Escape closes without delivery',()=>{
  const h=setup();h.controller.open(h.snapshot);

@@ -100,7 +100,7 @@ fn preview(review_id: Uuid, command: &str, output: &str, exit: i32) -> Result<Pr
     // Redact the complete record before clipping. A byte boundary can fall
     // inside both a credential and a multibyte character.
     let cmd = redact_secrets(command);
-    let mut text = redact_secrets(output);
+    let mut text = crate::review_text::redact_output(output);
     if cmd.len() > COMMAND_BYTES {
         return Err("Choose a command no longer than 4 KiB for review.".into());
     }

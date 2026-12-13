@@ -222,6 +222,7 @@ struct RemoteSession {
     mouse_reporting: bool,
     keypad_reporting: bool,
     keyboard_event_reporting: bool,
+    extended_keys: bool,
     poll_with_status: bool,
     packed_frame_version: Option<u8>,
 }
@@ -528,6 +529,7 @@ impl SessionActor {
                     mouse_reporting: false,
                     keypad_reporting: false,
                     keyboard_event_reporting: false,
+                    extended_keys: false,
                     poll_with_status: false,
                     packed_frame_version: None,
                 };
@@ -926,6 +928,7 @@ impl SessionActor {
             mouse_reporting: false,
             keypad_reporting: false,
             keyboard_event_reporting: false,
+            extended_keys: false,
             poll_with_status: packed_frame_version.is_some(),
             packed_frame_version,
         });
@@ -1062,6 +1065,7 @@ impl RemoteSession {
         self.mouse_reporting = false;
         self.keypad_reporting = false;
         self.keyboard_event_reporting = false;
+        self.extended_keys = false;
         self.poll_with_status = false;
         self.packed_frame_version = None;
     }
@@ -1088,6 +1092,11 @@ impl RemoteSession {
     }
 
     fn exchange(&mut self, command: Command, reconnect: bool) -> Result<Value, String> {
+        if matches!(&command, Command::KeyEvent { event, .. } if event.requires_extended_keys())
+            && !self.extended_keys
+        {
+            return Ok(Value::Bool(false));
+        }
         let status = matches!(command, Command::Status { .. });
         let mut reply = self
             .exchange_with(command, reconnect, Relay::call)?
@@ -1190,6 +1199,8 @@ impl RemoteSession {
         self.focus_reporting = focus_capability(instance, status);
         self.mouse_reporting = mouse_capability(instance, status);
         self.keypad_reporting = keypad_capability(instance, status);
+        self.extended_keys = instance.is_some_and(valid_identity)
+            && status.get("extended_keys_supported") == Some(&Value::Bool(true));
         self.poll_with_status = instance.is_some_and(valid_identity)
             && status.get("poll_with_status") == Some(&Value::Bool(true));
         let history = self
@@ -1460,6 +1471,7 @@ mod reload_tests {
                 mouse_reporting: false,
                 keypad_reporting: false,
                 keyboard_event_reporting: false,
+                extended_keys: false,
                 poll_with_status: false,
                 packed_frame_version: None,
             }),

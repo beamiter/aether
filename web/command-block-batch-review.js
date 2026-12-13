@@ -1,7 +1,8 @@
-const MAX_RECORDS=8;
-const MAX_BATCH_BYTES=MAX_RECORDS*16*1024+MAX_RECORDS-1;
+import {MAX_COMMAND_BLOCKS as MAX_RECORDS} from './command-block-navigation.js';
+// A longer history does not raise the byte limit for clipboard or PTY delivery.
+const MAX_BATCH_BYTES=8*16*1024+7;
 const decimal=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
-const validText=text=>typeof text==='string'&&text.length>0&&!text.includes('\0')&&
+export const validBatchText=text=>typeof text==='string'&&text.length>0&&!text.includes('\0')&&
   !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)&&
   new TextEncoder().encode(text).length<=MAX_BATCH_BYTES;
 
@@ -33,7 +34,7 @@ export function installCommandBlockBatchReview(document,{getOwner,isCurrent,veri
   function open({owner,records,text,ticket=null,insertMode='full',canInsert=true,reason=null}){
     if(inserting||copying)return false;
     let previous=0n;
-    if(!owner||getOwner()!==owner||!Array.isArray(records)||!records.length||records.length>MAX_RECORDS||!validText(text)||
+    if(!owner||getOwner()!==owner||!Array.isArray(records)||!records.length||records.length>MAX_RECORDS||!validBatchText(text)||
       !['first','full'].includes(insertMode)||typeof canInsert!=='boolean'||(reason!==null&&typeof reason!=='string'))return false;
     const selected=[];
     for(const record of records){

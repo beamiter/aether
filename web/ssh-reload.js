@@ -80,7 +80,7 @@ function validateReloadViewV2(value,accepted=false){
  }
  const stripped=value.tabs.map(tab=>{
   if(!keys(tab,['owner','shell','paneId','geometry','draft',...['remoteKind','title','pinned','marked','cwd','presentation'].filter(key=>Object.hasOwn(tab??{},key))])||
-     tab.remoteKind!==undefined&&tab.cwd!==undefined||!validTabMetadata(tab)||!utf8Text(tab.draft)||tab.title!==undefined&&!utf8Text(tab.title)||tab.presentation!==undefined&&!['terminal','block','chat'].includes(tab.presentation))fail();
+     tab.remoteKind!==undefined&&tab.cwd!==undefined||!validTabMetadata(tab)||!utf8Text(tab.draft)||tab.title!==undefined&&!utf8Text(tab.title)||tab.presentation!==undefined&&!['terminal','block','unified','chat'].includes(tab.presentation))fail();
   const {cwd,presentation,...old}=tab;return old;
  });
  validateReloadViewV1({version:1,tabs:stripped,splitEnabled:false,splitEpochs:[],detachedLocal:value.detachedLocal,remoteDraft:value.remoteDraft});

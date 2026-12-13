@@ -1,20 +1,31 @@
-const color = channels => `rgb(${channels.join(' ')})`;
+import {applyTheme,renderThemePreview} from './theme.js';
+import {installThemeEditor} from './theme-editor.js';
 
-export function installAppearance(document, invoke, applyTerminalFont=()=>{}, report=()=>{}) {
+export function installAppearance(document, invoke, applyTerminalFont=()=>{}, report=()=>{}, configureCompanion=()=>{}) {
   const dialog = document.querySelector('#appearance');
   const select = document.querySelector('#appearance-theme');
   const apply = document.querySelector('#appearance-apply');
   const refresh = document.querySelector('#appearance-refresh');
+  const customize = document.querySelector('#appearance-customize');
   const status = document.querySelector('#appearance-status');
   const fontFamily = document.querySelector('#terminal-font-family');
   const fontSize = document.querySelector('#terminal-font-size');
   const shell = document.querySelector('#terminal-local-shell');
   const scrollback = document.querySelector('#terminal-scrollback');
+  const vimWorkbench = document.querySelector('#terminal-vim-workbench');
+  const sharedEva = document.querySelector('#shared-eva-enabled');
+  const evaStatus = document.querySelector('#shared-eva-status');
+  let evaStartup;
+  const companion = id=>document.querySelector('#organism-'+id);
+  const defaultScope = companion('scope').textContent;
+  let companionSettings;
   const savePreferences = document.querySelector('#terminal-preferences-apply');
   const opacity = document.querySelector('#window-opacity');
   const opacityValue = document.querySelector('#window-opacity-value');
   const opacityMessage = document.querySelector('#window-opacity-status');
   let selected = 'aether-default', lastOpacitySettings = null;
+  let previews = new Map();
+  let editable = [];
   let pending = false;
   let queued = 0, tail = Promise.resolve();
 
@@ -46,7 +57,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
         }
         const updated={...preferences,font_size:size};
         const saved=await invoke('set_terminal_preferences',{preferences:updated});
-        if(!saved?.preferences||['font_family','font_size','local_shell','scrollback_rows'].some(key=>saved.preferences[key]!==updated[key])){
+        if(!saved?.preferences||['font_family','font_size','local_shell','scrollback_rows','vim_workbench','shared_eva'].some(key=>saved.preferences[key]!==updated[key])){
           throw Error('Font size save receipt changed.');
         }
         accept(saved);
@@ -102,37 +113,75 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
 
   function setPending(value) {
     pending = value;
-    apply.disabled = refresh.disabled = savePreferences.disabled = value;
+    select.disabled = apply.disabled = refresh.disabled = savePreferences.disabled = value;
+    customize.disabled = value||!editable.length||!previews.has(select.value);
   }
 
+  function preview() {
+    customize.disabled = pending||!editable.length||!previews.has(select.value);
+    renderThemePreview(document,previews.get(select.value),select.value===selected);
+  }
+
+  function appendTheme(name){
+    const option=document.createElement('option');
+    option.value=name;
+    option.textContent=name==='aether-default'?'Aether Default':name;
+    select.append(option);
+  }
+
+  const editor=installThemeEditor(document,{
+    save:draft=>serialize(()=>invoke('create_terminal_theme',{draft})),
+    created:({name,preview:palette})=>{
+      if(!previews.has(name))appendTheme(name);
+      previews.set(name,palette);
+      select.value=name;preview();
+      status.textContent='Theme copy saved. Choose Apply theme to use it.';
+    },
+  });
+  customize.addEventListener('click',()=>{
+    if(!pending&&!customize.disabled)editor.open(select.value,previews.get(select.value),editable);
+  });
+
+  function showEvaStartup(){
+    const forced=evaStartup==='launcher_on'||evaStartup==='launcher_off';
+    const active=evaStartup==='enabled'||evaStartup==='launcher_on';
+    evaStatus.textContent=forced
+      ? 'EVA_COMPANION_MODE overrides this setting. Currently '+(active?'on.':'off.')
+      : active!==sharedEva.checked ? 'Restart Aether to switch.' : '';
+  }
+  sharedEva.addEventListener('change',showEvaStartup);
+
   function accept(settings) {
+    applyTheme(document.documentElement.style,settings.theme);
     selected = settings.selected;
+    previews = new Map(settings.themes.map((name,i)=>[name,settings.previews?.[i]]));
+    editable = settings.editable_colors?.length===19 ? settings.editable_colors : [];
+    customize.hidden = !editable.length;
     select.replaceChildren();
-    for (const name of settings.themes) {
-      const option = document.createElement('option');
-      option.value = name;
-      option.textContent = name === 'aether-default' ? 'Aether Default' : name;
-      select.append(option);
-    }
+    for (const name of settings.themes) appendTheme(name);
     select.value = selected;
-    const style = document.documentElement.style;
-    const ui = settings.theme?.ui;
-    const terminalBackground = settings.theme?.terminal?.background;
-    const values = ui ? {
-      'background-color': color(ui.window_bg), color: color(ui.text),
-      '--panel': color(ui.panel_bg), '--border': color(ui.border), '--muted': color(ui.text_disabled),
-    } : {};
-    if (terminalBackground) values['--terminal-bg'] = values['--terminal-canvas-bg'] = color(terminalBackground);
-    for (const property of ['background-color', 'color', '--panel', '--border', '--muted', '--terminal-bg', '--terminal-canvas-bg']) {
-      if (property in values) style.setProperty(property, values[property]);
-      else style.removeProperty(property);
-    }
+    preview();
     if (settings.preferences) {
       const preferences = settings.preferences;
       fontFamily.value = preferences.font_family;
       fontSize.value = String(preferences.font_size);
       shell.value = preferences.local_shell ?? '';
       scrollback.value = String(preferences.scrollback_rows);
+      vimWorkbench.checked = preferences.vim_workbench === true;
+      evaStartup=settings.eva_startup;
+      sharedEva.checked=preferences.shared_eva===true;
+      sharedEva.disabled=!evaStartup||evaStartup==='safe_mode';
+      document.querySelector('#shared-eva-startup').hidden=sharedEva.disabled;
+      showEvaStartup();
+      companionSettings = preferences.organism;
+      const available = settings.organism_available === true;
+      companion('options').disabled = !available;
+      companion('scope').textContent = available ? defaultScope : 'Unavailable in safe mode or while Shared Eva is enabled.';
+      companion('enabled').checked = companionSettings?.enabled === true;
+      companion('expanded').checked = companionSettings?.expanded !== false;
+      companion('care').checked = companionSettings?.care === true;
+      companion('motion').value = companionSettings?.motion ?? 'automatic';
+      configureCompanion(available ? companionSettings : undefined);
       applyTerminalFont(preferences);
     }
     acceptOpacity(settings);
@@ -152,6 +201,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     void load();
   });
   document.querySelector('#appearance-close').addEventListener('click', () => dialog.close());
+  select.addEventListener('change',preview);
   refresh.addEventListener('click', load);
   document.querySelector('#appearance-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -163,6 +213,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
         status.textContent = 'Theme saved and applied to local terminals.';
       } catch (error) {
         select.value = selected;
+        preview();
         status.textContent = String(error?.message ?? error);
       }
     });
@@ -173,16 +224,37 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     const preferences = {
       font_family: fontFamily.value.trim(), font_size: Number(fontSize.value),
       local_shell: shell.value.trim() || null, scrollback_rows: Number(scrollback.value),
+      vim_workbench: vimWorkbench.checked,
     };
+    if(sharedEva.checked&&!sharedEva.disabled)preferences.shared_eva=true;
+    if (!companion('options').disabled) {
+      preferences.organism = {
+        enabled:companion('enabled').checked, expanded:companion('expanded').checked,
+        motion:companion('motion').value, care:companion('care').checked,
+      };
+    } else if (companionSettings) preferences.organism=companionSettings;
     return serialize(async()=>{
       try {
         accept(await invoke('set_terminal_preferences', {preferences}));
-        if (!status.textContent) status.textContent = 'Saved. Shell and scrollback changes apply to new local terminals.';
+        if (!status.textContent) status.textContent = evaStatus.textContent ?
+          'Saved. '+evaStatus.textContent : 'Saved. Shell, scrollback and Vim changes apply to new local terminals.';
       } catch (error) { status.textContent = String(error?.message ?? error); }
     });
   });
   opacity?.addEventListener('change',()=>adjustOpacity(undefined,Number(opacity.value)/100));
-  return {ready:load(),zoomIn:()=>zoom(1),zoomOut:()=>zoom(-1),resetZoom:()=>zoom(null),
+  function toggleCare(){
+    return serialize(async()=>{
+      const current=await invoke('read_appearance');
+      if(!current?.organism_available||!current.preferences?.organism?.enabled)throw Error('Local companion unavailable.');
+      const old=current.preferences.organism;
+      const preferences={...current.preferences,organism:{...old,care:!old.care}};
+      const saved=await invoke('set_terminal_preferences',{preferences});
+      if(saved?.preferences?.organism?.care!==!old.care)throw Error('The reminder setting was not confirmed.');
+      accept(saved);
+      return !old.care;
+    });
+  }
+  return {ready:load(),toggleCare,zoomIn:()=>zoom(1),zoomOut:()=>zoom(-1),resetZoom:()=>zoom(null),
     opacityIncrease:()=>adjustOpacity(.025),opacityDecrease:()=>adjustOpacity(-.025),resetOpacity:()=>adjustOpacity(null),
     setOpacity:value=>adjustOpacity(undefined,value)};
 }

@@ -18,7 +18,7 @@ export function shortcutBindings(actions, overrides = []) {
   const diagnostics = [];
   for (const {key, display, action: id} of overrides) {
     if (id === null) bindings.delete(key);
-    else if (['ctrl+v', 'super+v', 'shift+insert'].includes(key)) {
+    else if (['ctrl+v', 'ctrl+shift+v', 'super+v', 'shift+insert'].includes(key)) {
       diagnostics.push(`${display} belongs to the terminal clipboard.`);
     } else if (byId.has(id)) bindings.set(key, {action: byId.get(id), display});
     else diagnostics.push(`${display} has an unknown action. Use an action listed below.`);

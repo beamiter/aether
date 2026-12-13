@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {capturedFileReferences,installCommandBlocks,validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
+import {capturedFileReferences,installCommandBlocks,commandDuration,materializeCommandWindow,validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
+import {commandExitLabel,commandOutcome,commandFailed} from '../web/command-outcome.js';
+import {comparisonTarget,comparisonDetails} from '../web/command-comparison.js';
 
 const owner={session:'a'.repeat(32),epoch:3,generation:2};
 const block={
@@ -9,6 +11,50 @@ const block={
   output:{kind:'text',text:'文\n'},
 };
 const snapshot={owner,enabled:true,blocks:[block],bookmarked:[]};
+
+test('job stops and interrupted commands are neutral everywhere and preserve the shell exit code',()=>{
+  for(const [kind,codes] of Object.entries({unknown:[null],success:[0],failure:[1,42,137,139,146,151,255],
+      interrupted:[130,141,143],suspended:[147,148,149,150]})){
+    for (const code of codes) {
+      assert.equal(commandOutcome(code),kind);
+      assert.equal(commandFailed(code),kind==='failure');
+      if(code!==null)assert.ok(commandExitLabel(code).startsWith('Exit '+code));
+      if(['interrupted','suspended'].includes(kind))assert.ok(commandExitLabel(code).includes(kind));
+    }
+  }
+});
+
+test('64 ordered command cards carry optional live, validated elapsed times',()=>{
+  const records=Array.from({length:65},(_,i)=>({...block,sequence:String(65-i)}));
+  assert.throws(()=>validateCommandBlockSnapshot({...snapshot,blocks:records},owner));
+  validateCommandBlockSnapshot({...snapshot,blocks:records.slice(1),durations_ms:{64:0,1:1250}},owner);
+  for(const time of [null,[],'1',{5:100},{4:1.2},{4:-1},{4:2**32}]){
+    assert.throws(()=>validateCommandBlockSnapshot({...snapshot,durations_ms:time},owner));
+  }
+  assert.throws(()=>validateCommandBlockSnapshot({...snapshot,restored:['4'],durations_ms:{4:1}},owner));
+  assert.deepEqual([undefined,0,500,1050,59999,79999,3600000].map(commandDuration),
+    ['','<1 ms','500 ms','1.0 s','59.9 s','1m 19s','1h 0m']);
+});
+
+test('a command window retains exact unchanged records and refuses a torn, duplicated or foreign delta',()=>{
+  const record=sequence=>({...block,sequence,revision:sequence.repeat(64)});
+  const [a,b,c,d,e]=['1','2','3','4','5'].map(record);
+  const previous=[a,b,c,d];
+  const reply={...snapshot,blocks:[e,c],reused:['4','2'],bookmarked:['4'],durations_ms:{2:200}};
+  const merged=materializeCommandWindow(reply,owner,previous);
+  assert.deepEqual(merged.blocks,[e,d,c,b]);
+  assert.equal(merged.blocks[1],d);
+  assert.equal(merged.durations_ms[2],200);
+  assert.deepEqual(merged.bookmarked,['4']);
+  assert.throws(()=>validateCommandBlockSnapshot(reply,owner));
+  assert.throws(()=>materializeCommandWindow(reply,{...owner,generation:4},previous));
+  for(const reused of [null,'4',['4','4'],['2','4'],['4','3'],['6'],['02']]){
+    assert.throws(()=>materializeCommandWindow({...reply,reused},owner,previous));
+  }
+  assert.throws(()=>materializeCommandWindow({...reply,blocks:[c,e]},owner,previous));
+  assert.throws(()=>materializeCommandWindow({...reply,durations_ms:{1:1}},owner,previous));
+  assert.deepEqual(materializeCommandWindow({...snapshot,blocks:[c]},owner,previous).blocks,[c]);
+});
 
 test('only current captured literal command output exposes bounded file spans',()=>{
   const output={kind:'text',text:'[x](<Read Me.md>)\n"文 档.md":3:2\nRead Me.md\n'};
@@ -133,6 +179,7 @@ function commandBlockDom(){
     prepend(child){child.parent=this;this.children.unshift(child);},
     insertBefore(child,next){child.parent=this;this.children.splice(next?this.children.indexOf(next):this.children.length,0,child);},
     replaceChildren(...items){this.children=[];this.append(...items);},
+    replaceWith(other){this.parent.insertBefore(other,this);this.remove();},
     addEventListener(name,fn){this.events[name]=fn;},
     attributes:{},setAttribute(name,value){this.attributes[name]=value;},removeAttribute(name){delete this.attributes[name];},
     focus(){focused=this;},scrollIntoView(options){this.lastScroll=options;},
@@ -148,6 +195,251 @@ function commandBlockDom(){
   const get=selector=>{if(!elements.has(selector))elements.set(selector,create());return elements.get(selector);};
   return {get,document:{querySelector:get,createElement:create},focused:()=>focused};
 }
+
+test('Unified has selectable continuous output and filters only allow visible records in a batch',async()=>{
+  const {get,document}=commandBlockDom();
+  const records=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
+    exit:sequence===5?1:sequence===6?130:0,command:'test '+sequence}));
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:records,bookmarked:['7'],durations_ms:{4:1250,6:999}}),
+    returnToTerminal(){},
+  });
+  blocks.updateOwner();
+  blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const list=get('#command-block-list'),control=get('#block-filter');
+  const visible=()=>list.children.filter(item=>!item.hidden).map(item=>item.dataset.sequence);
+  const filter=value=>{control.value=value;control.events.change();};
+  assert.deepEqual(visible(),['4','5','6','7']);
+  const first=list.children[0];
+  assert.equal(first.querySelector('pre').textContent,block.output.text);
+  assert.equal(first.querySelector('textarea'),null);
+  assert.equal(first.querySelector('.command-block-outcome').dataset.duration,'1.2 s');
+  blocks.navigateCommandBlocks('select-all');
+  filter('failed');
+  const checked=()=>get('#command-record-export-options').children.filter(label=>label.children[0].checked);
+  assert.equal(checked().length,0);
+  assert.deepEqual(visible(),['5']);
+  blocks.navigateCommandBlocks('select-all');
+  assert.equal(checked().length,1);
+  filter('slow');assert.deepEqual(visible(),['4']);
+  filter('bookmarked');assert.deepEqual(visible(),['7']);
+  get('#block-live').click();
+  assert.equal(control.value,'all');
+  blocks.setChatPresentation(true,true,'7','block');
+  assert.equal(list.children[0],first);
+  assert.equal(first.querySelector('textarea').value,block.output.text);
+  assert.equal(first.querySelector('pre'),null);
+});
+
+test('Unified starts at the latest command, steps back to Live, then navigates measured headings after manual scroll',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64)}));
+  let live=0;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:rows}),
+    returnToTerminal(){live++;},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const list=get('#command-block-list'),previous=get('#block-older'),next=get('#block-newer');
+  const active=()=>list.children.find(node=>node.dataset.current==='true')?.dataset.sequence;
+  assert.equal(next.disabled,true);
+  previous.click();assert.equal(active(),'7');
+  assert.equal(next.disabled,false);
+  next.click();assert.equal(live,1);assert.equal(active(),undefined);
+  Object.assign(list,{scrollTop:158,scrollHeight:740,clientHeight:250,getBoundingClientRect:()=>({top:100})});
+  for(const [index,card] of list.children.entries()){
+    card.querySelector('summary').getBoundingClientRect=()=>({top:100+100*index-list.scrollTop,height:22});
+  }
+  list.events.scroll();
+  previous.click();assert.equal(active(),'5');
+  list.events.wheel({deltaY:14,ctrlKey:true});assert.equal(active(),'5');
+  list.events.wheel({deltaY:14});assert.equal(active(),undefined);
+  next.click();assert.equal(active(),'6');
+  list.events.wheel({deltaY:-50});
+  list.scrollTop=0;list.events.scroll();
+  previous.click();assert.equal(active(),'4');
+  assert.equal(previous.disabled,true);
+});
+
+test('rerun reviews only one exact live revision and a cancelled or late review never moves focus',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=[7,6,5].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64),
+    command:n===6?'two\nlines':block.command}));
+  const calls=[];
+  let live=0,active=owner,resolve,allowed=true;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async()=>({...snapshot,blocks:rows,restored:['5']}),
+    canRerun:()=>allowed,returnToTerminal(){live++;},
+    reviewRerun:(...args)=>{calls.push(args);return new Promise(done=>{resolve=done;});},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(done=>setImmediate(done));
+  const [old,multi,latest]=get('#command-block-list').children;
+  assert.equal(old.querySelector('.command-block-rerun'),null);
+  assert.equal(multi.querySelector('.command-block-rerun'),null);
+  const button=latest.querySelector('.command-block-rerun');
+  const key=extra=>latest.querySelector('summary').events.keydown({
+    key:'Enter',ctrlKey:true,preventDefault(){},...extra,
+  });
+  key();assert.equal(calls.length,0);
+  blocks.navigateCommandBlocks('previous');
+  key({isComposing:true});key({repeat:true});key({altKey:true});key({shiftKey:true});
+  allowed=false;key();assert.equal(blocks.canReviewRerun(),false);
+  allowed=true;
+  assert.equal(calls.length,0);
+  key();key();button.click();
+  assert.equal(button.disabled,true);
+  assert.deepEqual(calls,[[owner,{sequence:'7',revision:rows[0].revision}]]);
+  resolve(false);await new Promise(done=>setImmediate(done));
+  assert.equal(live,0);assert.equal(button.disabled,false);
+  blocks.navigateCommandBlocks('select-all');
+  button.click();key();assert.equal(calls.length,1);
+  blocks.goLive();button.click();
+  resolve(true);await new Promise(done=>setImmediate(done));
+  assert.equal(live,2);
+  button.click();active=null;blocks.updateOwner();
+  resolve(true);await new Promise(done=>setImmediate(done));
+  assert.equal(live,2);assert.equal(calls.length,3);
+});
+
+test('a focused heading supports Ctrl+arrows and typing returns the first character to the original prompt',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=[block,{...block,sequence:'3',revision:'b'.repeat(64)}];
+  const typed=[];
+  let live=0;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:rows}),
+    returnToTerminal(){live++;},
+    typeAtPrompt:(target,event)=>{typed.push([target,event.key]);return true;},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'4','unified');
+  await new Promise(done=>setImmediate(done));
+  blocks.navigateCommandBlocks('previous');
+  const [old,latest]=get('#command-block-list').children;
+  const key=(card,key,extra={})=>card.querySelector('summary').events.keydown({key,preventDefault(){},...extra});
+  key(latest,'ArrowUp',{ctrlKey:true});assert.equal(old.dataset.current,'true');
+  key(old,'ArrowDown',{ctrlKey:true});assert.equal(latest.dataset.current,'true');
+  key(latest,' ');key(latest,'Dead');key(latest,'p',{isComposing:true});
+  key(latest,'r',{repeat:true});key(latest,'q',{ctrlKey:true});key(old,'x');key(latest,'文');
+  assert.deepEqual(typed,[[owner,'文']]);assert.equal(live,1);
+});
+
+test('timeline selects exact chronological ranges, verifies clipboard bytes and compares the two chosen outputs',async()=>{
+  const {get,document,focused}=commandBlockDom();
+  const rows=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
+    exit:sequence===5?1:0,command:'test '+sequence}));
+  const copies=[],comparisons=[];
+  let retained=rows;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:retained}),
+    copyText:text=>copies.push(text),returnToTerminal(){},
+    compare:async(_owner,before,after)=>{
+      comparisons.push([before.sequence,after.sequence]);
+      return {owner,reviewId:'87dea754-7433-48a5-9c44-bcaf5137a207',complete:true,summary:'changed',comparison:'-old\n+new\n'};
+    },
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const rail=get('#block-timeline');
+  rail.getBoundingClientRect=()=>({top:0,bottom:15,left:0,right:400,width:400});
+  const pointer=(type,x)=>rail.events[type]({clientX:x,clientY:8,pointerId:6,button:0,preventDefault(){}});
+  assert.equal(rail.hidden,false);assert.equal(rail.children.length,4);
+  assert.equal(rail.children[1].dataset.outcome,'failed');
+  pointer('pointerdown',360);pointer('pointermove',240);
+  assert.match(get('#block-timeline-tip').textContent,/2 selected/);
+  pointer('pointerup',240);
+  assert.equal(get('#block-compare').disabled,false);
+  await get('#block-copy-command').click();
+  assert.deepEqual(copies,['test 6\ntest 7']);
+  await blocks.copyCommands(true);
+  assert.deepEqual(copies,['test 6\ntest 7','test 6']);
+  await get('#block-compare').click();
+  assert.deepEqual(comparisons,[['6','7']]);
+  assert.equal(focused(),get('#command-review-diff'));
+  retained=rows.slice(1);
+  await blocks.copyCommands();
+  assert.equal(copies.length,2,'eviction rejects the entire copy');
+  pointer('pointerdown',50);
+  const filter=get('#block-filter');filter.value='failed';filter.events.change();
+  pointer('pointerup',340);
+  assert.equal(rail.hidden,true);
+  assert.equal(blocks.canCopyCommands(),false,'filter changes retire pending drags');
+  filter.value='all';filter.events.change();
+  rail.events.keydown({key:'Home',preventDefault(){}});
+  rail.events.keydown({key:'ArrowRight',shiftKey:true,preventDefault(){}});
+  await blocks.copyCommands();
+  assert.deepEqual(copies,['test 6\ntest 7','test 6','test 4\ntest 5']);
+  blocks.setChatPresentation(true,true,'7','block');assert.equal(rail.hidden,true);
+});
+
+test('one repeated command finds the exact prior run without passing an unavailable closer match',()=>{
+  const rows=[1,2,3,4,5].map(i=>{
+    const record={...block,sequence:String(i),revision:String(i).repeat(64),execution_id:'run-'+i};
+    if(i===4)record.command+=' ';
+    if(i===3)record.cwd+='/another';
+    return {...record,record};
+  });
+  const resolve=(chosen=[rows[4]],visible=()=>true)=>comparisonTarget(rows,chosen,visible);
+  assert.deepEqual(resolve().records.map(r=>r.sequence),['2','5']);
+  assert.deepEqual(resolve([rows[4],rows[2]]).records.map(r=>r.sequence),['3','5']);
+  for(const stale of [[],[rows[4],rows[0],rows[1]],[{...rows[4],revision:'0'.repeat(64)}],[rows[0]]]){
+    assert.ok(resolve(stale).reason);
+  }
+  assert.match(resolve(undefined,r=>r.sequence!=='2').reason,/#2.*hidden/);
+  for(const kind of ['byte_limit','screen_operation']){
+    rows[1].record.output={kind};
+    assert.match(resolve().reason,/No text capture for #2/);
+  }
+  for(const cwd of [null,'','  ']){
+    rows[4].record.cwd=rows[0].record.cwd=cwd;
+    assert.match(resolve().reason,/folder is unknown/);
+  }
+});
+
+test('frozen run details quote command controls and carry the comparison bounds',()=>{
+  const record={...block,command:'echo 文\n\t\u202erevision',cwd:'\u2028/path',exit:143};
+  const other={...block,sequence:'5',revision:'f'.repeat(64),exit:0};
+  const result=comparisonDetails([{...record,restored:true},{...other,elapsed:'331 ms'}],[record,other],
+    {complete:false,summary:'limit',comparison:'-a\n+b\n'});
+  assert.equal(result.title,'#4 · Exit 143 · interrupted → #5 · Exit 0');
+  assert.ok(result.report.includes('echo 文\\n\\t\\u{202e}revision'));
+  assert.doesNotMatch(result.report,/[\u2028\u202e]/);
+  assert.match(result.report,/restored[\s\S]*observed 331 ms[\s\S]*limit · partial comparison\n\n-a\n\+b\n$/);
+});
+
+test('single selection freezes a verified repeated run and never accepts a delayed result for another selection',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=[7,6,5].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64),exit:n===7?0:1}));
+  const pairs=[],copies=[];
+  let release;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:rows,durations_ms:{7:274}}),
+    returnToTerminal(){},copyText:text=>copies.push(text),
+    compare:(_owner,before,after)=>{
+      pairs.push([before.sequence,after.sequence]);
+      return new Promise(done=>{release=()=>done({owner,reviewId:'87dea754-7433-48a5-9c44-bcaf5137a207',
+        complete:true,summary:'one change',comparison:'-a\n+b\n'});});
+    },
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const previous=get('#command-block-previous'),quick=get('#block-compare');
+  previous.click();
+  assert.equal(quick.hidden,false);assert.match(quick.title,/previous run #6/);
+  const pending=quick.click();
+  previous.click();release();await pending;
+  assert.match(get('#command-review-status').textContent,/changed/);
+  assert.equal(get('#command-review').dataset.reviewId,undefined);
+  const second=blocks.openFromCommand('compare');
+  release();await second;
+  assert.deepEqual(pairs,[['6','7'],['5','6']]);
+  await get('#command-review-copy').click();await get('#command-review-report').click();
+  assert.equal(copies[0],'-a\n+b\n');
+  assert.match(copies[1],/#5 · Exit 1[\s\S]*#6 · Exit 1[\s\S]*-a\n\+b\n$/);
+  assert.doesNotMatch(copies[1],/#7/);
+});
 
 test('selected-card controls and palette folding preserve capture and retire stale pane selections',async()=>{
   const {get,document,focused}=commandBlockDom();
@@ -403,6 +695,61 @@ test('output copy and command copy target the selected retained revision only',a
   active={...owner,generation:4};blocks.updateOwner();
   await card.querySelector('.command-block-copy-command').click();
   assert.equal(copies.length,2);
+});
+
+test('remove requires the reviewed cards in their original pane and leaves unrelated records visible',async()=>{
+  const {get,document}=commandBlockDom();
+  const next={...block,sequence:'5',revision:'b'.repeat(64),command:'keep'};
+  const calls=[];
+  let active=owner;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async()=>({...snapshot,blocks:[next,block],visibility_revision:'1',can_undo_clear:false}),
+    changeVisibility:async(...args)=>{
+      calls.push(args);
+      return {...snapshot,blocks:[next],visibility_revision:'2',can_undo_clear:true};
+    },returnToTerminal(){},
+  });
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  blocks.updateOwner();blocks.openFromCommand('browse');await tick();
+  assert.equal(blocks.canRemove(),false);
+  blocks.navigateCommandBlocks('oldest');
+  const button=get('#block-remove'),confirm=get('#block-clear-confirm');
+  assert.equal(button.disabled,false);
+  button.click();
+  assert.equal(get('#block-clear-preview').textContent,'#4  printf 文');
+  blocks.navigateCommandBlocks('select-all');
+  confirm.click();
+  assert.equal(calls.length,0);
+  button.click();active={...owner,generation:4};confirm.click();
+  assert.equal(calls.length,0);
+  active=owner;
+  get('#command-record-export-options').children[0].children[0].checked=false;
+  get('#command-record-export-options').children[0].children[0].events.change();
+  button.click();confirm.click();await tick();
+  assert.deepEqual(calls,[[owner,'remove',[{sequence:'4',revision:block.revision}]]]);
+  assert.deepEqual(get('#command-block-list').children.map(card=>card.dataset.sequence),['5']);
+  assert.equal(get('#block-undo').hidden,false);
+  assert.equal(get('#block-clear-preview').textContent,'');
+});
+
+test('a second refresh offers known sequences and preserves surviving card and control identity',async()=>{
+  const {get,document}=commandBlockDom();
+  const seen=[];
+  const next={...block,sequence:'5',revision:'b'.repeat(64),command:'new'};
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async(target,known)=>{
+      seen.push(known);
+      return known?{...snapshot,blocks:[next],reused:['4'],bookmarked:['4']}:snapshot;
+    },returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(resolve=>setImmediate(resolve));
+  const old=selector=>get(selector).children.at(-1);
+  const controls=['#command-block-list','#command-record-export-options','#command-review-before','#command-review-after'];
+  const original=controls.map(old);
+  await get('#command-block-refresh').click();
+  assert.deepEqual(seen,[undefined,[{sequence:block.sequence,revision:block.revision}]]);
+  controls.forEach((selector,i)=>assert.equal(old(selector),original[i]));
+  assert.equal(original[0].dataset.bookmarked,'true');
 });
 
 test('block actions respect the exact selection and only fall back to a failure without a selection',async()=>{

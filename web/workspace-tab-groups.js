@@ -4,6 +4,7 @@ import {readLocalShellLayout,validPaneId,validLocalGeometry} from './local-layou
 import {paneRectangles} from './pane-geometry.js';
 
 const key='aether.workspace-tab-groups.v2';
+const unifiedKey='aether.workspace-unified-views.v1';
 const maxBytes=512*1024;
 export const MAX_WORKSPACE_TAB_GROUPS=16;
 const fields=(value,names)=>value&&typeof value==='object'&&!Array.isArray(value)&&
@@ -67,13 +68,43 @@ function sourceToken(environment){
   return JSON.stringify([readLocalShellLayout(environment),readMixedWorkspaceLayout(environment),cleared]);
 }
 
+// Older versions reject the *entire* roster on an unfamiliar mode. Keep
+// their local, mixed and grouped mirrors mutually readable as Block. Only
+// the current grouped checkpoint owns the extra display preference.
+export function compatibleLocalPresentation(local){
+  if(!local?.tabs.some(tab=>tab.presentation==='unified'))return local;
+  return {...local,tabs:local.tabs.map(tab=>tab.presentation==='unified'?{...tab,presentation:'block'}:tab)};
+}
+
+function restoreUnifiedViews(layout,storage){
+  try{
+    const raw=storage.getItem(unifiedKey);
+    if(!raw||raw.length>320)return;
+    const ids=JSON.parse(raw);
+    if(!Array.isArray(ids)||ids.length>8||new Set(ids).size!==ids.length||!ids.every(validPaneId))return;
+    // View identities survive group moves. Slot numbers do not. Stale
+    // preferences never relabel a replacement, a remote view, or a Shell.
+    for(const view of layout.views){
+      if(view.kind!=='local'||!ids.includes(view.id))continue;
+      const tab=layout.local.tabs[view.localIndex];
+      if(tab.shell==='jsh'&&tab.presentation==='block')tab.presentation='unified';
+    }
+  }catch{/* A broken optional preference cannot invalidate the workspace. */}
+}
+
 export function saveWorkspaceTabGroups(layout,environment=globalThis){
   try{
     const clean=layout===null?null:validateWorkspaceTabGroups(layout);
     if(layout!==null&&!clean)return false;
+    const ids=clean?.views.filter(view=>view.kind==='local'&&
+      clean.local.tabs[view.localIndex].presentation==='unified').map(view=>view.id)??[];
+    if(clean)clean.local=compatibleLocalPresentation(clean.local);
     const record=JSON.stringify({storageVersion:1,source:sourceToken(environment),layout:clean});
     if(new TextEncoder().encode(record).length>maxBytes*2)return false;
-    environment.localStorage.setItem(key,record);return true;
+    const storage=environment.localStorage;
+    if(ids.length)storage.setItem(unifiedKey,JSON.stringify(ids));
+    else if(storage.getItem(unifiedKey)!=null)storage.removeItem(unifiedKey);
+    storage.setItem(key,record);return true;
   }catch{return false;}
 }
 export function readWorkspaceTabGroupsState(environment=globalThis){
@@ -88,6 +119,7 @@ export function readWorkspaceTabGroupsState(environment=globalThis){
     if(record.source!==sourceToken(environment))return state(null,'legacy-changed','Saved tab groups were superseded by a layout written by an older version.');
     if(record.layout===null)return state(null,'cleared');
     const layout=validateWorkspaceTabGroups(record.layout);
+    if(layout)restoreUnifiedViews(layout,environment.localStorage);
     return layout?state(layout,'saved'):state(null,'invalid','Saved tab groups are invalid.');
   }catch{return state(null,'unavailable','Saved tab groups could not be read from storage.');}
 }
@@ -158,6 +190,7 @@ const checkpointKeys=[
   'aether.local-shell-layout.v5',
   'aether.local-shell-layout.preview-v1',
   'aether.mixed-workspace-layout.v1',
+  unifiedKey,
   key,
 ];
 

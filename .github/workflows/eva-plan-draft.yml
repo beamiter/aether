@@ -5,18 +5,26 @@ on:
     branches: [master]
     paths:
       - 'web/eva-plans.js'
+      - 'web/eva-work-card.js'
+      - 'web/workbench.css'
+      - 'src-tauri/src/companion/expression_stage.rs'
       - 'web/index.html'
       - 'src-tauri/src/companion/work_card.rs'
       - 'vendor/companion-host/src/plan_draft.rs'
       - 'scripts/test-eva-plan-draft.py'
+      - 'scripts/eva_fixture.py'
       - 'scripts/test-eva-plan-draft-display.py'
       - '.github/workflows/eva-plan-draft.yml'
   pull_request:
     paths:
       - 'web/eva-plans.js'
+      - 'web/eva-work-card.js'
+      - 'web/workbench.css'
+      - 'src-tauri/src/companion/expression_stage.rs'
       - 'src-tauri/src/companion/work_card.rs'
       - 'vendor/companion-host/src/plan_draft.rs'
       - 'scripts/test-eva-plan-draft.py'
+      - 'scripts/eva_fixture.py'
       - 'scripts/test-eva-plan-draft-display.py'
       - '.github/workflows/eva-plan-draft.yml'
   workflow_dispatch:

@@ -167,10 +167,16 @@ test('Workspace caches only four recent pages and refresh restarts navigation',a
   await h.act('previous');
   assert.equal(h.calls.length,6);
   await h.act('refresh');
-  assert.equal(h.selection(),profile('/home/p0'));
+  assert.equal(h.selection(),'','a refresh must not select a different source in the same position');
+  assert.equal(h.button('attach').disabled,true);
+  assert.equal(h.button('remove').disabled,true);
   assert.equal(h.button('previous').disabled,true);
   assert.equal(h.calls.length,7);
   assert.equal(h.calls.at(-1)[1].cursor,null);
+  await h.act('more');
+  assert.equal(h.selection(),'');
+  await h.act('more');
+  assert.equal(h.selection(),profile('/home/p2'),'the old source was recovered by identity when paged into view');
 });
 
 test('Workspace traverses empty filtered pages and invalidates a lost or non-advancing frontier',async()=>{
@@ -391,6 +397,28 @@ test('same-title Workspace choices distinguish source profiles without revealing
   assert.equal(h.calls.length,1,'selecting a display label must not invoke or attach');
   await h.act('attach');
   assert.deepEqual(h.calls.at(-1),['workspace_attach',{request:2,conversation:second,catalogGeneration:1}]);
+});
+
+test('refresh follows the canonical CLI source, keeps labels stable and retires a replaced runtime',async()=>{
+  const live_epoch='20202020-1111-4111-8111-111111111111';
+  const initial=[row(first),{...row(second),live_epoch}];
+  const pages=[initial,[...initial].reverse(),[row(first),{...row(second),live_epoch:'20202020-2222-4111-8111-111111111111'}]];
+  let generation=0;
+  const h=catalogHarness(()=>({generation:++generation,rows:pages.shift(),next_before:null}));
+  await h.act('refresh');
+  h.pick(second);
+  const before=h.button('selection').textContent;
+  await h.act('refresh');
+  assert.equal(h.selection(),second);
+  assert.equal(h.button('selection').textContent,before);
+  await h.act('refresh');
+  assert.equal(h.selection(),'');
+  assert.match(h.button('status').textContent,/runtime changed/);
+  await h.act('attach');await h.act('remove');
+  assert.equal(h.calls.length,3);
+  h.pick(first);
+  assert.equal(h.button('attach').disabled,false);
+  assert.equal(h.button('status').textContent,'');
 });
 
 

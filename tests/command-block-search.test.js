@@ -1,6 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installBlockSearch} from '../web/command-block-search.js';
+import {freezeBlockMatches} from '../web/command-match-preview.js';
+
+test('frozen preview distinguishes repeated literal occurrences, Unicode columns and source surfaces',()=>{
+  const record={sequence:'7',revision:'a'.repeat(64),command:'echo YES',
+    output:{kind:'text',text:'🧪文 YES yes\nYES'}};
+  const hit=(start,text='YES',surface='output')=>({
+    record:{sequence:record.sequence,revision:record.revision},start,end:start+text.length,text,surface,
+  });
+  const hits=[hit(5,'YES','command'),hit(4),hit(8,'yes'),hit(12)];
+  const rows=freezeBlockMatches(hits,()=>record);
+  assert.deepEqual(rows.map(row=>[row.line,row.column]),[[1,6],[1,4],[1,8],[2,1]]);
+  assert.notEqual(rows[0].group,rows[1].group);
+  assert.equal(rows[1].group,rows[3].group);
+  assert.equal(rows[1].group.matches.length,3);
+  for(const stale of [undefined,{...record,revision:'b'.repeat(64)},
+    {...record,output:{kind:'byte_limit'}},{...record,output:{kind:'text',text:'other'}}]){
+    assert.throws(()=>freezeBlockMatches(hits,()=>stale));
+  }
+  assert.throws(()=>freezeBlockMatches([hit(4),hit(4)],()=>record));
+  assert.throws(()=>freezeBlockMatches([hit(4),hit(8)],()=>record));
+});
 
 function fixture(config={}) {
   let focused=null;const ranges=[],calls=[];
@@ -136,6 +157,38 @@ const hit=(sequence,text,start=0,surface='output',extra={})=>({record:{sequence:
  surface,start,end:start+text.length,text,label:'printf fixture',bookmarked:false,...extra});
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('Alt+arrows recall submitted searches with all filters and restore the live draft',async()=>{
+ const origin={session:'first',epoch:7,generation:1};
+ const f=fixture({owner:origin,scan:async(_owner,query)=>{
+   if(query==='[')throw Error('invalid expression');
+   return done([]);
+ }});
+ const scope=f.get('#command-block-scope'),regex=f.get('#command-block-regex'),book=f.get('#command-block-search-bookmarked');
+ const step=async(key,extra={})=>{
+  const used=f.press(f.input,{key,altKey:true,...extra});await tick();return used;
+ };
+ scope.value='command';await f.search('same');
+ scope.value='output';regex.checked=true;book.checked=true;await f.search('same');
+ await f.search('[');
+ scope.value='all';regex.checked=false;book.checked=false;
+ f.input.value='editing';await f.input.events.input();
+ assert.equal(await step('ArrowUp',{isComposing:true}),false);
+ assert.equal(await step('ArrowUp'),true);
+ assert.deepEqual([f.input.value,scope.value,regex.checked,book.checked],['same','output',true,true]);
+ assert.equal(f.calls.at(-1)[2].bookmarked,true);
+ assert.equal(await step('ArrowUp'),true);
+ assert.deepEqual([f.input.value,scope.value,regex.checked,book.checked],['same','command',false,false]);
+ assert.equal(await step('ArrowUp'),false);
+ await step('ArrowDown');await step('ArrowDown');
+ assert.deepEqual([f.input.value,scope.value,regex.checked,book.checked],['editing','all',false,false]);
+ f.controller.suspend();f.changeOwner({session:'second',epoch:7,generation:1});f.controller.setAvailable(true);
+ assert.equal(f.input.value,'');assert.equal(await step('ArrowUp'),false);
+ f.controller.suspend();f.changeOwner({...origin,generation:2});f.controller.setAvailable(true);
+ assert.equal(f.input.value,'editing');assert.equal(await step('ArrowUp'),true);
+ f.controller.forget(origin);f.controller.setAvailable(true);
+ assert.equal(f.input.value,'');assert.equal(await step('ArrowUp'),false);
+});
 
 test('matcher filters are always explicit and returned exact text selects each case-folded or regex occurrence',async()=>{
  const hits=[hit(1,'WORD',3),hit(1,'word',8)],f=fixture({scan:async()=>done(hits)});

@@ -22,7 +22,10 @@
           }
         }
         if (event?.kind === 'update') record('channel', {channel: channelId, sequence: event.sequence,
-          revision: event.frame?.stamp?.revision ?? null, has_frame: !!event.frame});
+          revision: event.frame?.stamp?.revision ?? null, has_frame: !!event.frame,
+          transport: message instanceof ArrayBuffer ? 'binary' : 'json',
+          binary_bytes: message instanceof ArrayBuffer ? message.byteLength : 0,
+          frame_bytes: event.frame_bytes ?? 0, cell_bytes: event.cell_bytes ?? 0});
         return callback.call(this, message);
       });
     },

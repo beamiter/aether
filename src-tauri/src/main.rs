@@ -12,9 +12,11 @@ use tauri_terminal_frame_bridge::{
 
 use jterm_remote_client as jwm_remote_session;
 mod agent_workspace;
+mod ai_settings;
 mod appearance;
 mod cli;
 mod command_batch;
+mod command_confirmation;
 mod command_correction;
 mod command_history;
 #[cfg(target_os = "linux")]
@@ -29,10 +31,13 @@ mod native_folder_picker;
 mod native_ime;
 mod native_keyboard;
 mod notebook_panel;
+mod organism;
 mod output_review;
 mod pane_git;
+mod quick_select;
 mod remote_desktop;
 mod remote_hosts;
+mod review_text;
 mod shell_agent;
 mod shortcut_settings;
 mod ssh_files;
@@ -584,8 +589,8 @@ async fn write_shell(
     bytes: Vec<u8>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<usize, String> {
-    run_bridge(bridge.inner().clone(), move |bridge| {
-        bridge.write_raw(owner, bytes)
+    run_editor(bridge.inner().clone(), owner, move |sessions, owner| {
+        sessions.write_raw(owner, bytes)
     })
     .await
 }
@@ -788,7 +793,7 @@ async fn key_shell(
     keypad: Option<tauri_terminal_frame_bridge::live::KeypadReport>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
-    run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
+    run_keyboard(bridge.inner().clone(), owner, ctrl, move |bridge, epoch| {
         bridge.key_with_keypad(epoch, &name, shift, alt, ctrl, keypad.as_ref())
     })
     .await
@@ -797,7 +802,7 @@ async fn key_shell(
 async fn key_event_shell<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
-    event: tauri_terminal_frame_bridge::live::KeyEvent,
+    mut event: tauri_terminal_frame_bridge::live::KeyEvent,
     keyboard: tauri::State<'_, Arc<Mutex<native_keyboard::Samples>>>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<bool, String> {
@@ -805,10 +810,13 @@ async fn key_event_shell<R: tauri::Runtime>(
     let native = keyboard
         .lock()
         .ok()
-        .and_then(|mut keyboard| keyboard.take(&event));
-    run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
-        bridge.key_event(epoch, &event, native)
-    })
+        .and_then(|mut keyboard| keyboard.take(&mut event));
+    run_keyboard(
+        bridge.inner().clone(),
+        owner,
+        event.ctrl,
+        move |bridge, epoch| bridge.key_event(epoch, &event, native),
+    )
     .await
 }
 #[tauri::command]
@@ -869,9 +877,12 @@ async fn paste_shell(
     text: String,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
-    run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
-        bridge.paste(epoch, &text)
-    })
+    run_keyboard(
+        bridge.inner().clone(),
+        owner,
+        false,
+        move |bridge, epoch| bridge.paste(epoch, &text),
+    )
     .await
 }
 #[tauri::command]
@@ -880,9 +891,12 @@ async fn text_shell(
     text: String,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
-    run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
-        bridge.text(epoch, &text)
-    })
+    run_keyboard(
+        bridge.inner().clone(),
+        owner,
+        false,
+        move |bridge, epoch| bridge.text(epoch, &text),
+    )
     .await
 }
 #[tauri::command]
@@ -930,11 +944,12 @@ async fn history_shell<R: tauri::Runtime>(
 async fn local_command_blocks<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
+    known: Option<Vec<tauri_terminal_frame_bridge::live::BlockSelection>>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
-) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
+) -> Result<tauri_terminal_frame_bridge::live::CommandBlockRefresh, String> {
     require_terminal_window(&window)?;
-    run_attached(bridge.inner().clone(), owner, |bridge, epoch| {
-        bridge.command_blocks(epoch)
+    run_attached(bridge.inner().clone(), owner, move |bridge, epoch| {
+        bridge.refresh_commands(epoch, known.as_deref().unwrap_or_default())
     })
     .await
 }
@@ -947,7 +962,26 @@ async fn clear_local_completed<R: tauri::Runtime>(
 ) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
     require_terminal_window(&window)?;
     run_bridge(bridge.inner().clone(), move |bridge| {
-        bridge.edit_completed_output(&owner, false)
+        bridge.edit_completed_output(
+            &owner,
+            tauri_terminal_frame_bridge::live::CompletedEdit::Clear,
+        )
+    })
+    .await
+}
+#[tauri::command]
+async fn remove_local_completed<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    selected: Vec<tauri_terminal_frame_bridge::live::BlockSelection>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |bridge| {
+        bridge.edit_completed_output(
+            &owner,
+            tauri_terminal_frame_bridge::live::CompletedEdit::Remove(&selected),
+        )
     })
     .await
 }
@@ -959,7 +993,10 @@ async fn undo_local_completed<R: tauri::Runtime>(
 ) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
     require_terminal_window(&window)?;
     run_bridge(bridge.inner().clone(), move |bridge| {
-        bridge.edit_completed_output(&owner, true)
+        bridge.edit_completed_output(
+            &owner,
+            tauri_terminal_frame_bridge::live::CompletedEdit::Undo,
+        )
     })
     .await
 }
@@ -1045,6 +1082,34 @@ async fn run_attached<T: Send + 'static>(
     run_bridge(bridge, move |bridge| bridge.attached(&owner, operation)).await
 }
 
+async fn run_keyboard<T: Send + 'static>(
+    bridge: Arc<Mutex<LocalSessions>>,
+    owner: Attachment,
+    control: bool,
+    operation: impl FnOnce(&mut LiveBridge, u32) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if control {
+        // A foreground startup command must remain interruptible.
+        return run_input(bridge, owner, operation).await;
+    }
+    run_editor(bridge, owner, move |sessions, owner| {
+        sessions.input(&owner, operation)
+    })
+    .await
+}
+
+async fn run_editor<T: Send + 'static>(
+    bridge: Arc<Mutex<LocalSessions>>,
+    owner: Attachment,
+    operation: impl FnOnce(&mut LocalSessions, Attachment) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        LocalSessions::editor_input(&bridge, owner, operation)
+    })
+    .await
+    .map_err(|_| "session worker unavailable".to_string())?
+}
+
 async fn run_input<T: Send + 'static>(
     bridge: Arc<Mutex<LocalSessions>>,
     owner: Attachment,
@@ -1075,6 +1140,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
     let builder = builder.manage(window_close::Guard::default());
     builder
         .manage(agent_workspace::Workspace::default())
+        .manage(Arc::new(Mutex::new(organism::Window::default())))
         .manage(Arc::new(Mutex::new(shell_agent::ShellAgent::default())))
         .manage(Arc::new(Mutex::new(
             command_correction::Corrections::default(),
@@ -1194,6 +1260,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             command_correction::request_command_correction,
             command_correction::inspect_correction_draft,
             command_correction::insert_command_correction,
+            command_correction::review_command_correction,
             set_local_observer,
             set_local_observers,
             ack_local_stream,
@@ -1202,12 +1269,19 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             shell_status,
             history_shell,
             local_command_blocks,
+            quick_select::quick_select,
             clear_local_completed,
+            remove_local_completed,
             undo_local_completed,
             set_local_command_bookmark,
             recall_local_command,
             search_local_history,
             local_block_search::search_local_blocks,
+            local_block_search::lines::filter_local_block_output,
+            local_block_search::replace::replace_selection,
+            local_block_search::replace::selection_prompt,
+            local_block_search::replace::insert_selection,
+            local_block_search::workspace::search_workspace_blocks,
             ack_shell,
             recover_shell,
             write_shell,
@@ -1226,12 +1300,16 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             shortcut_settings::read_shortcut_settings,
             remote_hosts::remote_hosts,
             shell_agent::shell_agent,
+            ai_settings::edit_ai_settings,
             appearance::read_appearance,
+            appearance::editor::create_terminal_theme,
+            organism::organism_event,
             appearance::set_appearance,
             appearance::set_window_opacity,
             appearance::set_terminal_preferences,
             command_batch::prepare_local_command_batch,
             command_batch::insert_local_command_batch,
+            command_batch::review_local_rerun,
             command_history::read_command_history,
             command_history::insert_command_history,
             text_shell,
@@ -1265,6 +1343,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             output_review::export_local_output,
             output_review::export_selected_local_commands,
             vim9_workbench::local_vim9,
+            vim9_workbench::shell::watch_vim9_shell,
             ssh_terminal::ssh_terminal,
             ssh_files::ssh_files,
             remote_desktop::remote_desktop
@@ -1272,6 +1351,15 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
 }
 
 fn main() {
+    if let Some(result) =
+        jterm_core::vim9::forward_shell_vim(&std::env::args_os().skip(1).collect::<Vec<_>>())
+    {
+        let code = result.unwrap_or_else(|error| {
+            eprintln!("aether: {error}");
+            1
+        });
+        std::process::exit(code.clamp(0, 255));
+    }
     #[cfg(target_os = "linux")]
     if let Some(code) = browser_eva::run_if_requested() {
         std::process::exit(code);
@@ -1305,6 +1393,7 @@ fn main() {
             std::process::exit(2);
         }
     }
+    ai_settings::initialize();
     let builder = application(tauri::Builder::default());
     #[cfg(target_os = "linux")]
     let builder = builder.setup(|app| {
@@ -1345,7 +1434,7 @@ fn main() {
                 }
             })?;
         }
-        if companion_host::shared_mode_requested() {
+        if companion::startup().enabled() {
             if let Some(window) = app.get_webview_window("main") {
                 companion::install(&window)?;
             }

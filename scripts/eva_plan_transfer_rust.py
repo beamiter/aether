@@ -19,8 +19,14 @@ def high_contrast(image):
 class RustPlanUI(RustCreationUI):
     def open_work_card(self):
         self.session.focus(self.instance)
-        left, top, right, bottom = self._locate("Eva")
-        assert left > self._width * .6 and bottom < 80, "Eva is outside the owned native toolbar"
+        # The resident character's status line can also read "Eva".
+        # Apply the toolbar bounds before requiring a single rendered target.
+        self._scan()
+        boxes = [box for box in phrase_boxes(self._tsv, "Eva")
+                 if box[0] > self._width * .6 and box[3] < 80]
+        toolbar_box = unique_box(boxes, self._width, self._height)
+        assert toolbar_box, "The owned Ember toolbar did not expose Eva"
+        left, top, right, bottom = toolbar_box
         self._click_point((round((left + right) / 2), round((top + bottom) / 2)), "open_eva_toolbar")
 
     def activate(self, label):
@@ -100,9 +106,11 @@ class FrostPlanUI(RustPlanUI):
         left, top, right, bottom = toolbar_box
         self._click_point((round((left + right) / 2), round((top + bottom) / 2)), "open_eva_toolbar")
 
-    def _scan(self, *, psm=11, deadline=None):
+    def _scan(self, *, psm=11, deadline=None, task_pane=False):
         from PIL import Image
 
+        if task_pane:
+            return super()._scan(psm=psm, deadline=deadline, task_pane=True)
         # Keep Frost's contrast pass within the caller's capture budget.
         scan_deadline = time.monotonic() + 27
         if deadline is not None:
@@ -131,7 +139,9 @@ class FrostPlanUI(RustPlanUI):
         self._last_ocr_psm = psm
         self._scroll_point = (self._width - 10, self._height // 2)
 
-    def _locate(self, label, *, whole_line=False, scroll=False, timeout=25):
+    def _locate(self, label, *, whole_line=False, scroll=False, timeout=25, task_pane=False):
+        if task_pane:
+            return super()._locate(label, whole_line=whole_line, scroll=scroll, timeout=timeout, task_pane=True)
         initial = super()._locate(label, whole_line=whole_line, scroll=scroll, timeout=timeout)
         if not scroll:
             return initial

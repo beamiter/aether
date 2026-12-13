@@ -15,6 +15,7 @@ use jterm_engine::{
     native_window_ops::NativeWindowPixels,
     terminal::{HistoryPage, Terminal},
 };
+pub use jterm_headless_session_spike::is_command_failure;
 use jterm_headless_session_spike::{Session, WakeSink};
 use std::{
     collections::BTreeMap,
@@ -28,8 +29,9 @@ pub use crate::protocol::{CloseStatus, HistorySnapshot, SessionStatus};
 pub mod close_work;
 pub use close_work::{CloseOutcome, CloseWork};
 pub use command_blocks::{
-    BlockSelection, CommandActivity, CommandBatch, CommandBlockSnapshot, CommandHistoryMetadata,
-    CompletedPaneHistory, FailedCommandCapture, RetainedBlock, MAX_FAILED_COMMAND_REVIEW_BYTES,
+    BlockSelection, CommandActivity, CommandBatch, CommandBlockRefresh, CommandBlockSnapshot,
+    CommandHistoryMetadata, CompletedEdit, CompletedPaneHistory, FailedCommandCapture,
+    RetainedBlock, MAX_FAILED_COMMAND_REVIEW_BYTES,
 };
 pub use keyboard::{KeyEvent, KeyPhase, NativeKeyState};
 pub use mouse::{AlternateScrollView, MouseReport, MouseView};
@@ -89,6 +91,9 @@ const MAX_HISTORY_OFFSET: usize = 1024;
 const CELL_PIXELS: (u16, u16) = (12, 24);
 const RESIZE_QUIET: Duration = Duration::from_millis(120);
 const RESIZE_LIMIT: Duration = Duration::from_secs(1);
+// Bound the wait for startup scripts which themselves read the tty. Shell
+// initialization with an active environment can take well over a second.
+const EDITOR_START_LIMIT: Duration = Duration::from_secs(5);
 
 struct ResizeRepaint {
     quiet_at: Instant,
@@ -150,6 +155,7 @@ pub struct LiveBridge {
     generation: u32,
     input_attached: bool,
     input_waits_for_snapshot: bool,
+    first_editor_deadline: Option<Instant>,
     resumed_from: Option<u32>,
     flight: Option<RetainedCellFrame>,
     accepted: Option<RetainedCellFrame>,
@@ -178,6 +184,7 @@ pub struct LiveBridge {
     command_source_stream: Option<String>,
     journal_session_id: Option<String>,
     restored_commands: command_blocks::RestoredCommands,
+    recent_commands: command_blocks::RecentCommands,
     completed_visibility: command_blocks::CompletedVisibility,
     raw: RawSuffix<Attachment>,
 }
@@ -444,6 +451,30 @@ impl LiveBridge {
         version: &str,
         directory: Option<std::os::fd::BorrowedFd<'_>>,
     ) -> Result<u32, String> {
+        self.open_desktop_shell_with_environment(
+            rows,
+            cols,
+            integrated,
+            pixels,
+            version,
+            directory,
+            &[],
+        )
+    }
+
+    /// Host-only interactive overrides. Explicit commands and remote
+    /// transports do not use this entry point.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_desktop_shell_with_environment(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+        extra: &[(String, String)],
+    ) -> Result<u32, String> {
         let program = if self.inline_graphics {
             "aether-kitty"
         } else {
@@ -454,6 +485,11 @@ impl LiveBridge {
             self.open_session(close_work::Profile::interactive(integrated), |epoch, id| {
                 let mut environment =
                     vec![("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)];
+                environment.extend(
+                    extra
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                );
                 if journal_bound {
                     environment.push(("JSH_SESSION_ID", id));
                 }
@@ -468,6 +504,12 @@ impl LiveBridge {
                 )
             })?;
         self.journal_session_id = journal_bound.then(|| self.id.clone());
+        if journal_bound {
+            // Until jsh has put its slave in raw mode the line discipline
+            // echoes keys and turns Enter into LF. A startup script which
+            // reads from the tty must still be able to receive input.
+            self.first_editor_deadline = Some(Instant::now() + EDITOR_START_LIMIT);
+        }
         Ok(epoch)
     }
 
@@ -615,6 +657,28 @@ impl LiveBridge {
         version: &str,
         directory: Option<std::os::fd::BorrowedFd<'_>>,
     ) -> Result<u32, String> {
+        self.open_desktop_custom_shell_with_environment(
+            rows,
+            cols,
+            shell,
+            pixels,
+            version,
+            directory,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_desktop_custom_shell_with_environment(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        shell: &std::path::Path,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+        extra: &[(String, String)],
+    ) -> Result<u32, String> {
         use std::os::fd::AsFd;
         if !shell.is_absolute() {
             return Err("Select an absolute shell executable.".into());
@@ -646,6 +710,7 @@ impl LiveBridge {
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
         environment.insert("SHELL".into(), shell.as_os_str().to_owned());
+        environment.extend(extra.iter().map(|(key, value)| (key.into(), value.into())));
         let environment: Vec<_> = environment.into_iter().collect();
         self.open_session(close_work::Profile::custom_interactive(shell), |_, _| {
             let mut session =
@@ -717,6 +782,7 @@ impl LiveBridge {
         self.generation = 1;
         self.input_attached = true;
         self.input_waits_for_snapshot = false;
+        self.first_editor_deadline = None;
         self.resumed_from = None;
         self.close_pid = session.child_pid();
         self.close_start = session.child_pid().and_then(close_work::start_tick);
@@ -730,6 +796,7 @@ impl LiveBridge {
         self.command_batch_edits = Some(0);
         self.command_batch_dirty_prompt = None;
         self.command_source_stream = command_source_stream;
+        self.recent_commands = Default::default();
         self.restored_commands = Default::default();
         self.completed_visibility = Default::default();
         self.raw = RawSuffix::default();
@@ -877,6 +944,27 @@ impl LiveBridge {
             return Err("finish the pending raw input event first".into());
         }
         Ok(epoch)
+    }
+
+    /// Only the first ordinary keyboard event in a desktop jsh can wait.
+    /// jsh emits OSC 133;B just *before* entering raw mode, then enables
+    /// bracketed paste. The latter is the first usable editor boundary.
+    pub fn first_editor_wait(&mut self) -> Option<Duration> {
+        let deadline = self.first_editor_deadline?;
+        let session = self.session.as_ref()?;
+        let terminal = session.terminal();
+        let now = Instant::now();
+        if now >= deadline
+            || self.close_touched
+            || session.is_exited()
+            || terminal.bracketed_paste_active()
+            || terminal.alternate_screen_active()
+            || terminal.command_running()
+        {
+            self.first_editor_deadline = None;
+            return None;
+        }
+        Some(deadline - now)
     }
 
     /// Order an editor-channel action after input already admitted to its PTY.
@@ -1068,6 +1156,14 @@ impl LiveBridge {
                 repaint.completed = Some(frame);
             }
         }
+        if bytes != 0 {
+            // Remember readiness even if a different program takes over
+            // and disables bracketed paste before the first key arrives.
+            if self.first_editor_deadline.is_some() {
+                self.first_editor_wait();
+            }
+            self.retain_completions();
+        }
         Ok(bytes)
     }
 
@@ -1119,6 +1215,7 @@ impl LiveBridge {
         }
         session.drive()?;
         let held = !session.is_drained() && session.terminal().publication_held();
+        self.retain_completions();
         Ok(held || self.io_needs_retry())
     }
 
@@ -1905,6 +2002,32 @@ impl LiveBridge {
             command_blocks_enabled: session.terminal().completed_command_blocks().is_some(),
         })
     }
+
+    /// Check the live child identity on both sides of the host's PTY test.
+    pub fn matches_live_child(&self, matches: impl FnOnce(i32) -> bool) -> bool {
+        let Some(session) = self.session.as_ref().filter(|s| !s.is_exited()) else {
+            return false;
+        };
+        let Some(pid) = session.child_pid() else {
+            return false;
+        };
+        let Some(start) = self.close_start else {
+            return false;
+        };
+        self.close_pid == Some(pid)
+            && close_work::start_tick(pid) == Some(start)
+            && matches(pid)
+            && close_work::start_tick(pid) == Some(start)
+    }
+
+    /// A shell waiting on a host-managed editor needs its actual exit code.
+    pub fn drained_exit_code(&self, epoch: u32) -> Option<i32> {
+        self.check(epoch).ok()?;
+        let session = self.session.as_ref()?;
+        session
+            .is_drained()
+            .then(|| session.exit_code().unwrap_or(1))
+    }
     pub fn acknowledge(&mut self, epoch: u32, revision: u32) -> Result<(), String> {
         self.acknowledge_publication(epoch, u64::from(revision))
     }
@@ -2248,6 +2371,7 @@ impl LiveBridge {
         let cleanup_pending = self.session.as_ref().unwrap().cleanup_pending();
         self.session.take();
         self.id.clear();
+        self.first_editor_deadline = None;
         self.input_attached = false;
         self.stable = None;
         self.resize_repaint = None;
@@ -2258,6 +2382,7 @@ impl LiveBridge {
         self.history_search = None;
         self.command_bookmarks.clear();
         self.command_source_stream = None;
+        self.recent_commands = Default::default();
         self.restored_commands = Default::default();
         self.completed_visibility = Default::default();
         self.raw = RawSuffix::default();
@@ -2342,6 +2467,26 @@ fn bounded_history_page(terminal: &Terminal, offset: usize) -> Result<HistoryPag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_startup_wait_expires_and_does_not_apply_to_a_plain_shell() {
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(24, 80, false, None, "test")
+            .unwrap();
+        assert!(bridge.first_editor_deadline.is_none());
+        assert!(bridge.first_editor_wait().is_none());
+        bridge.first_editor_deadline = Some(Instant::now());
+        assert!(bridge.first_editor_wait().is_none());
+        assert!(bridge.first_editor_deadline.is_none());
+        bridge.first_editor_deadline = Some(Instant::now() + Duration::from_secs(5));
+        bridge.key(epoch, "c", false, false, true).unwrap();
+        assert!(
+            bridge.first_editor_wait().is_none(),
+            "prior input ends startup"
+        );
+        bridge.close(epoch).unwrap();
+    }
 
     #[test]
     fn projected_history_reuses_viewport_rows_until_the_archive_changes() {

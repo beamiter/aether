@@ -10,6 +10,11 @@ pub(crate) struct Preferences {
     pub font_size: u8,
     pub local_shell: Option<String>,
     pub scrollback_rows: usize,
+    pub vim_workbench: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared_eva: bool,
+    #[serde(skip_serializing_if = "crate::organism::Settings::is_default")]
+    pub organism: crate::organism::Settings,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -18,6 +23,9 @@ impl Default for Preferences {
             font_size: 18,
             local_shell: None,
             scrollback_rows: 1024,
+            vim_workbench: false,
+            shared_eva: false,
+            organism: Default::default(),
         }
     }
 }

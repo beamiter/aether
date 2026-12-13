@@ -2,6 +2,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initializeStartup} from '../web/startup.js';
 
+test('explicit Vim9 launch preserves layouts and only inspects the editor on reload',async()=>{
+  const events=[];
+  for(const apply of [true,false]){
+    await initializeStartup({
+      invoke: async()=>({apply,ide:true,start:false,noRestore:true,execute:false,mode:null,defaultView:'block'}),
+      noRestore:()=>events.push('protect layout'),
+      hasLayout:()=>true,
+      openIde:async shouldLaunch=>events.push(shouldLaunch?'launch':'inspect'),
+      open:()=>assert.fail('unexpected shell'),report:message=>assert.fail(message)
+    });
+  }
+  assert.deepEqual(events,['protect layout','launch','protect layout','inspect']);
+});
+
+test('Vim9 launch rejects combinations that could also start a command',async()=>{
+  for(const fields of [{ide:'file'},{noRestore:false},{start:true},{execute:true},{mode:'block'},{safeMode:true}]){
+    const errors=[];
+    await initializeStartup({
+      invoke: async()=>({apply:true,ide:true,start:false,noRestore:true,execute:false,mode:null,...fields}),
+      openIde:()=>assert.fail('unexpected editor'),open:()=>assert.fail('unexpected shell'),
+      report:message=>errors.push(message)
+    });
+    assert.match(errors[0],/Invalid native startup options/);
+  }
+});
+
 test('explicit launch modes use the ordinary shell opener and preserve saved layout on no-restore', async () => {
   const events = [];
   await initializeStartup({
@@ -65,6 +91,14 @@ async function startup({saved='auto', layout=false, available=true, ...options}=
 const block = {shell:'jsh',presentation:'block'};
 const chat = {shell:'jsh',presentation:'chat'};
 const plain = {shell:'plain',presentation:'terminal'};
+
+test('continuous history follows explicit CLI choice, preferences, restore and missing jsh',async()=>{
+  const unified={shell:'jsh',presentation:'unified'};
+  assert.deepEqual((await startup({saved:'unified'})).events,[unified]);
+  assert.deepEqual((await startup({layout:true,start:true,mode:'unified'})).events,[unified]);
+  assert.deepEqual((await startup({layout:true,saved:'unified'})).events,[]);
+  assert.deepEqual((await startup({startupOverride:'unified',jshAvailable:false})).events,[plain]);
+});
 
 test('a fresh launch follows jsh detection, configured shell and user preferences',async () => {
   assert.deepEqual((await startup()).events, [block]);

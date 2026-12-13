@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateWorkspaceTabGroups as validate,saveWorkspaceTabGroups as save,readWorkspaceTabGroups as read,
+import {compatibleLocalPresentation,validateWorkspaceTabGroups as validate,saveWorkspaceTabGroups as save,readWorkspaceTabGroups as read,
   readWorkspaceTabGroupsState as state,migrateWorkspaceTabGroups as migrate,writeWorkspaceTabGroupCheckpoint as checkpoint} from '../web/workspace-tab-groups.js';
 import {saveLocalShellLayout,readLocalShellLayout,saveThreePaneLayout,readThreePaneLayout} from '../web/local-layout.js';
 import {saveMixedWorkspaceLayout,readMixedWorkspaceLayout} from '../web/mixed-workspace-layout.js';
@@ -103,8 +103,34 @@ test('SSH-only groups retain catalog identity without requiring a live connectio
 });
 
 const checkpointKeys=['aether.local-shell-layout','aether.local-shell-layout.v5','aether.local-shell-layout.preview-v1',
- 'aether.mixed-workspace-layout.v1','aether.workspace-tab-groups.v2'];
+ 'aether.mixed-workspace-layout.v1','aether.workspace-unified-views.v1','aether.workspace-tab-groups.v2'];
 const rawCheckpoint=env=>checkpointKeys.map(key=>env.localStorage.getItem(key));
+test('Unified is a display preference over mutually compatible local, mixed and grouped Block snapshots',()=>{
+ const layout=fixture(),env=environment(),storage=env.localStorage;
+ layout.local.tabs[0].presentation='unified';
+ const compatible=compatibleLocalPresentation(layout.local);
+ assert(checkpoint(()=>saveLocalShellLayout(compatible,env)&&
+  saveMixedWorkspaceLayout({...legacy(),local:compatible},env)&&save(layout,env),env));
+ assert.deepEqual(readLocalShellLayout(env),compatible);
+ assert.deepEqual(readMixedWorkspaceLayout(env).local,compatible);
+ for(const raw of rawCheckpoint(env))assert.doesNotMatch(raw??'',/unified/);
+ assert.equal(compatible.tabs[0].presentation,'block');
+ assert.equal(layout.local.tabs[0].presentation,'unified');
+ assert.deepEqual(read(env),layout);
+ const modes='aether.workspace-unified-views.v1';
+ assert.deepEqual(JSON.parse(storage.getItem(modes)),[id(1)]);
+ for(const invalid of ['[',JSON.stringify([id(2),id(3)]),JSON.stringify([id(1),id(1)]),JSON.stringify([id(99)])]){
+  storage.setItem(modes,invalid);
+  assert.deepEqual(read(env),{...layout,local:compatible});
+ }
+ assert(save(layout,env));
+ const before=rawCheckpoint(env),set=storage.setItem;
+ storage.setItem=(key,value)=>{if(key==='aether.workspace-tab-groups.v2')throw Error('quota');set(key,value);};
+ assert.equal(checkpoint(()=>save(fixture(),env),env),false);
+ assert.deepEqual(rawCheckpoint(env),before);
+ storage.setItem=set;
+ assert(save(null,env));assert.equal(storage.getItem(modes),null);assert.equal(read(env),null);
+});
 function savedCheckpoint(){
  const env=environment(),old=legacy();
  assert(saveLocalShellLayout(old.local,env));assert(saveMixedWorkspaceLayout(old,env));assert(save(fixture(),env));

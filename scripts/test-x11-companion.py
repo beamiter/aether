@@ -56,6 +56,9 @@ def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proact
         click_card_control(driver, selector)
 
     wait_for(lambda: visible("#eva-open"), "the Eva work-card entry did not appear")
+    if layout_keyboard:
+        wait_for(lambda: driver.execute("return document.hasFocus()"),
+                 "installing the native expression stage removed initial WebKit keyboard focus")
     driver.click("#open-integrated")
     wait_for(lambda: driver.execute(fixtures["READ"])["writable"], "the integrated shell did not activate")
     marker = WORK_CARD_MARKER
@@ -84,6 +87,8 @@ def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proact
     if layout_keyboard:
         driver.type("#eva-message", "Explain this output.")
         layout_keyboard("key", "shift+Return")
+        wait_for(lambda: driver.execute("return document.querySelector('#eva-message').value") == "Explain this output.\n",
+                 "native Shift+Enter did not insert one newline in the Eva message")
         driver.type("#eva-message", "Use a second line.")
         assert driver.execute("return document.querySelector('#eva-message').value") == "Explain this output.\nUse a second line."
         assert not driver.execute("return document.querySelector('#eva-replies').childElementCount")
@@ -128,6 +133,16 @@ def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proact
     driver.type("#eva-message", "\ue00c")
     wait_for(lambda: not visible("#eva-card"), "Escape did not close the work card")
     driver.type("#ime-input", "\ue007")
+    if layout_keyboard:
+        # Reserve the width for the 80-column terminal and Eva. Both the
+        # workspace sidebar and the inspector otherwise consume pane space.
+        if driver.execute("return document.querySelector('#terminal-sidebar-toggle').getAttribute('aria-expanded') === 'true'"):
+            driver.click("#terminal-sidebar-toggle")
+        if not driver.execute("return document.querySelector('#session-tools').open"):
+            driver.click("#show-session-tools")
+        if not driver.execute("return document.querySelector('#fit-size').checked"):
+            driver.click("#fit-size")
+        driver.click("#show-session-tools")
     driver.click("#eva-open")
     wait_for(lambda: driver.execute("return document.querySelector('#eva-message').value") == "Retain this draft",
              "closing the card lost the draft")
@@ -147,8 +162,13 @@ def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proact
         wait_for(lambda: driver.execute("return Math.abs(innerWidth - arguments[0]) <= 16", [width]),
                  f"Aether did not resize close to {width} logical pixels")
         assert driver.execute("""
-            const card = document.querySelector('#eva-card').getBoundingClientRect();
-            return card.left >= 0 && card.right <= innerWidth && card.width > 0;
+            const element = document.querySelector('#eva-card');
+            const card = element.getBoundingClientRect();
+            const rail = document.querySelector('#workspace-nav').getBoundingClientRect();
+            const header = document.querySelector('#app-header');
+            return card.left >= rail.right && card.right <= innerWidth && card.width > 0 &&
+                header.scrollWidth <= header.clientWidth && element.scrollWidth <= element.clientWidth &&
+                element.contains(document.elementFromPoint(card.left + 5, card.top + 30));
         """), f"Eva work card overflow at width {width}"
 
     result = {
@@ -204,10 +224,6 @@ def exercise_card_layout_keyboard(driver, fixtures, resize_window, keyboard):
     assert card_mode() == "full", "1280px leaves fewer than 80 terminal columns beside the card"
     resize_window(1480)
     wait_for(lambda: card_mode() == "docked", "the card did not dock when the measured active viewport fit")
-    if not driver.execute("return document.querySelector('#session-tools').open"):
-        driver.click("#show-session-tools")
-    if not driver.execute("return document.querySelector('#fit-size').checked"):
-        driver.click("#fit-size")
     dock = wait_for(lambda: driver.execute("""
         const rail = document.querySelector('#eva-card').getBoundingClientRect();
         const viewport = document.querySelector('#active-pane .viewport');
@@ -264,6 +280,7 @@ def exercise_card_layout_keyboard(driver, fixtures, resize_window, keyboard):
     driver.click("#resize")
     wait_for(lambda: driver.execute("return document.querySelector('#terminal-size').textContent") == "150 × 60",
              "the scroll fixture did not resize the real terminal")
+    driver.click("#show-session-tools")
     scroll = driver.execute("""
         const viewport = document.querySelector('#active-pane .viewport');
         viewport.scrollTop = 150;
@@ -306,6 +323,15 @@ def exercise_card_layout_keyboard(driver, fixtures, resize_window, keyboard):
     """),
              "closing the full-width card lost its unsent draft")
 
+    driver.click("#terminal-tab")
+    wait_for(lambda: card_mode() == "closed" and driver.execute("""
+        return !document.querySelector('#terminal-content').inert && document.activeElement.id === 'ime-input';
+    """), "navigating to the terminal left it covered or without input focus")
+    driver.click("#eva-open")
+    wait_for(lambda: card_mode() == "full" and driver.execute("""
+        return document.activeElement.id === 'eva-message' && document.activeElement.value === 'Unsent narrow draft';
+    """), "switching back to Eva via the header lost the unsent draft")
+
     driver.execute("document.querySelector('#eva-details > summary').focus({preventScroll: true})")
     keyboard("key", "space")
     wait_for(lambda: driver.execute("return document.querySelector('#eva-details').open"),
@@ -316,7 +342,8 @@ def exercise_card_layout_keyboard(driver, fixtures, resize_window, keyboard):
     driver.clear("#eva-message")
     driver.type("#eva-message", "Control shortcut")
     keyboard("key", "Return")
-    assert driver.execute("return document.querySelector('#eva-message').value") == "Control shortcut\n"
+    wait_for(lambda: driver.execute("return document.querySelector('#eva-message').value") == "Control shortcut\n",
+             "changing the shortcut to Ctrl+Enter did not turn Enter into a newline")
     keyboard("key", "ctrl+Return")
     wait_for(lambda: not driver.execute("return document.querySelector('#eva-message').value"),
              "the configured Ctrl+Enter shortcut did not send")
@@ -471,6 +498,8 @@ def exercise_workspace_project(driver, fixtures, profile, original):
         window.__TAURI__.core.invoke('eva_task_attention_list').then(list => done(list.items[0].ticket));
     """, "args": []})
     driver.click("#eva-close")
+    if driver.execute("return document.querySelector('#terminal-tools').dataset.center === 'workspace-native'"):
+        driver.click("#center-all")
     driver.click("#workspace-mission > summary")
     wait_for(lambda: driver.execute("return !document.querySelector('#mission-new').disabled"),
              "the saved task did not become an eligible Mission source")
@@ -527,6 +556,7 @@ def exercise_workspace_project(driver, fixtures, profile, original):
     driver.click("#native-detach")
     wait_for(lambda: driver.execute("return document.querySelector('#native-view').hidden"),
              "the read-only native task detail did not detach")
+    driver.click("#terminal-tab")
     driver.type("#ime-input", "false\ue007")
 
     def project_fact():
@@ -976,6 +1006,12 @@ def run(args, *, pixel_timing=None):
         directory = root / name
         directory.mkdir(mode=0o700)
         env[name] = str(directory)
+    if args.saved_eva:
+        env.pop("EVA_COMPANION_MODE", None)
+        settings = Path(env["XDG_CONFIG_HOME"]) / "aether/workbench.json"
+        settings.parent.mkdir(mode=0o700)
+        settings.write_text(json.dumps({"shared_eva": True}))
+        settings.chmod(0o600)
     performance = bool(args.key_to_pixel or args.idle_sample)
     env["AT_SPI_BUS_ADDRESS"] = os.environ["AT_SPI_BUS_ADDRESS"] = fixtures["private_accessibility_address"]()
     if args.peer_forge or compact_peer:
@@ -1020,10 +1056,15 @@ def run(args, *, pixel_timing=None):
 
         if pixel_timing:
             pixel_timing.prepare(root, env, runtime, profile, spawn, wait_for)
+        simulated = env.get("EVA_COMPANION_FIXTURE_TRANSPORT") == "1"
         eva_process = spawn("eva", daemon, profile)
         if pixel_timing:
             pixel_timing.provider_started(eva_process, env)
         wait_for(eva_socket.is_socket, "the private Eva daemon did not listen")
+        if simulated:
+            # The daemon binds its socket before loading provider.json.
+            wait_for(lambda: b"SIMULATED fixture transport" in (root / "eva.log").read_bytes(),
+                     "The Eva fixture requires a debug jcompaniond with simulated transport", timeout=5)
         wm_process = spawn("jwm", jwm, "--backend", "x11rb")
         if pixel_timing:
             pixel_timing.window_manager_started(wm_process)
@@ -1310,6 +1351,7 @@ if __name__ == "__main__":
     parser.add_argument("--input-stage-timing", action="store_true",
                         help="also time terminal dispatch, PTY output, and visible pixels")
     parser.add_argument("--without-eva", action="store_true", help="disable Eva for the paired performance sample")
+    parser.add_argument("--saved-eva", action="store_true", help="enable Shared Eva from private settings without launcher overrides")
     parser.add_argument("--gdk-scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--gtk-ime", action="store_true", help="exercise the composer with GTK's native Unicode input method")
     parser.add_argument("--proactivity", action="store_true", help="verify suggestion pauses preserve the requested local task receipt")
@@ -1319,6 +1361,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.restart_before_launch or args.workspace_host) and not args.work_card_handoff_verify:
         parser.error("--restart-before-launch and --workspace-host require --work-card-handoff-verify")
+    if args.saved_eva and args.without_eva:
+        parser.error("--saved-eva conflicts with --without-eva")
     if args.without_eva and args.idle_sample is None and not args.key_to_pixel:
         parser.error("--without-eva requires --idle-sample or --key-to-pixel")
     if args.input_stage_timing and not args.key_to_pixel:

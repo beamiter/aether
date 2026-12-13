@@ -9,6 +9,8 @@ import shutil
 import sys
 from types import SimpleNamespace
 
+from eva_fixture import prepare_eva_fixture
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -57,6 +59,7 @@ def main():
         report['display'] = support['wm_environment_receipt'](session, args.output)
         session.daemon = session.launch('daemon', [str(session.binaries['jcompaniond']), str(profile)])
         wait_for('coordinator socket', (session.root / 'eva.sock').is_socket)
+        prepare_eva_fixture(session, wait_for)
         session.launch_host(0, instance='original')
         ui = AetherCreationUI(session, 'aether', instance='original')
         driver = session.aether_driver

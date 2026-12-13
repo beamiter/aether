@@ -49,7 +49,9 @@ fn proposals_only_enter_review_and_stale_or_invalid_edits_are_rejected() {
     let owner = task.owner.clone();
     let id = task.id;
     let version = task.version;
-    let mut agent = ShellAgent { task: Some(task) };
+    let mut agent = ShellAgent {
+        tasks: BTreeMap::from([(owner.session.clone(), task)]),
+    };
     let local = Mutex::new(LocalSessions::default());
     let mut inspect = |owner: &Attachment, id, version, draft: &str| {
         agent.handle(
@@ -89,14 +91,16 @@ fn proposals_only_enter_review_and_stale_or_invalid_edits_are_rejected() {
         ..owner.clone()
     };
     assert!(inspect(&changed, id, version, "pwd").is_err());
-    let task = agent.task.as_mut().unwrap();
-    assert!(task.insert("pwd", &mut LocalSessions::default()).is_err());
+    let task = agent.tasks.get_mut(&owner.session).unwrap();
+    assert!(task
+        .deliver(Delivery::Edit("pwd"), &mut LocalSessions::default())
+        .is_err());
     task.prompt = None;
     let stale = state(task);
     assert!(stale.proposal.unwrap().stale);
     assert_eq!(stale.message, Some(PROMPT_CHANGED));
     assert_eq!(
-        task.insert("pwd", &mut LocalSessions::default())
+        task.deliver(Delivery::Edit("pwd"), &mut LocalSessions::default())
             .unwrap_err(),
         PROMPT_CHANGED
     );
@@ -121,13 +125,15 @@ fn stopping_and_retiring_cancel_the_worker_and_drop_late_replies() {
         action: Action::Stop,
     };
     let owner = task.owner.clone();
-    let mut agent = ShellAgent { task: Some(task) };
+    let mut agent = ShellAgent {
+        tasks: BTreeMap::from([(owner.session.clone(), task)]),
+    };
     agent
         .handle(owner, request, &Mutex::new(LocalSessions::default()))
         .unwrap();
     assert!(!token.is_cancelled());
     agent.retire();
-    assert!(token.is_cancelled() && agent.task.is_none());
+    assert!(token.is_cancelled() && agent.tasks.is_empty());
     assert!(pending.send(Ok("late reply".into())).is_err());
 }
 
@@ -151,6 +157,83 @@ fn malformed_and_interrupted_replies_can_be_retried_without_proposing_raw_text()
     let view = state(&task);
     assert!(!view.retry && view.proposal.is_none());
     assert_eq!(view.turns.last().unwrap().text, "Which branch?");
+}
+
+#[test]
+fn parking_cancels_work_and_reopening_never_rebinds_a_proposal_to_a_new_attachment() {
+    let mut first = task();
+    let mut second = task();
+    second.owner.session = "b".repeat(32);
+    let (cancel, late) = attach_job(&mut first);
+    let (_, reply) = attach_job(&mut second);
+    reply
+        .send(Ok(r#"{"action":"run","command":"pwd"}"#.into()))
+        .unwrap();
+    second.finish(false);
+    let original = first.owner.clone();
+    let id = first.id;
+    let mut agent = ShellAgent {
+        tasks: BTreeMap::from([
+            (original.session.clone(), first),
+            (second.owner.session.clone(), second),
+        ]),
+    };
+    let local = Mutex::new(LocalSessions::default());
+    agent
+        .handle(
+            original.clone(),
+            Request {
+                task: Some(id),
+                version: None,
+                action: Action::Park,
+            },
+            &local,
+        )
+        .unwrap();
+    assert!(cancel.is_cancelled() && late.send(Ok("late reply".into())).is_err());
+    assert!(agent.tasks[&original.session].parked);
+    assert!(agent
+        .handle(
+            original,
+            Request {
+                task: Some(id),
+                version: None,
+                action: Action::Refresh
+            },
+            &local
+        )
+        .is_err());
+    let second = agent.tasks.get_mut(&"b".repeat(32)).unwrap();
+    assert!(!state(second).proposal.unwrap().stale);
+    let task = second.id;
+    let old = second.owner.clone();
+    second.reopen(
+        Attachment {
+            generation: 2,
+            ..old.clone()
+        },
+        (Counter::new(1).unwrap(), 1),
+    );
+    assert_eq!(second.id, task);
+    assert!(state(second).proposal.unwrap().stale);
+    agent
+        .handle(
+            old,
+            Request {
+                task: Some(task),
+                version: None,
+                action: Action::Discard,
+            },
+            &local,
+        )
+        .unwrap();
+    assert_eq!(
+        agent.tasks.len(),
+        2,
+        "old attachment cannot discard a reopened task"
+    );
+    agent.retire();
+    assert!(agent.tasks.is_empty());
 }
 
 #[test]

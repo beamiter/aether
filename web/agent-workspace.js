@@ -21,7 +21,7 @@ function localProfileKey(row){
     if(!Array.isArray(source)||source.length!==4||source[0]!==row.provider||
        !source.every(part=>typeof part==='string'&&part.length>0&&part.length<=8192))return null;
     const home=source[2];
-    return home.startsWith('/')&&!home.includes('\0')?JSON.stringify([row.provider,home]):null;
+    return home.startsWith('/')&&!home.includes('\0')?JSON.stringify([row.provider,source[1],home]):null;
   }catch{return null;}
 }
 
@@ -33,6 +33,7 @@ export function validateWorkspacePage(page){
   const ids=new Set();
   for(const row of page.rows){
     if(!conversationId(row?.id)||ids.has(row.id)||!boundedText(row.title,8192)||
+       row.live_epoch!==undefined&&(typeof row.live_epoch!=='string'||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(row.live_epoch))||
        !boundedText(row.provider,128)||!boundedText(row.directory,8192)||
        !boundedText(row.status,128)||typeof row.reopenable!=='boolean'||typeof row.removable!=='boolean'){
       throw new Error('Invalid Workspace conversation.');
@@ -68,6 +69,14 @@ export function installWorkspace(document,invoke){
   let removal=null,removing=false,openingProject=null;
   let pages=[],pageIndex=-1,evictedOlderPages=false,sourceLabels=new Map();
   const page=()=>pages[pageIndex];
+  const profiles=new Map(),entries=new Map();
+  let nextProfile=0,nextEntry=0,refreshTarget=null;
+  const remember=(map,key,allocate)=>{
+    const number=map.get(key)??allocate();
+    map.delete(key);map.set(key,number);
+    if(map.size>CATALOG_PAGE_MEMORY*32)map.delete(map.keys().next().value);
+    return number;
+  };
 
   const ime=installIme(input,{getEpoch:()=>!input.disabled?active:null,commit:(text,view)=>{
     if(text.length<=4096&&encoder.encode(text).length<=4096){
@@ -124,37 +133,46 @@ export function installWorkspace(document,invoke){
   function displayPage(){
     const current=page();
     const title=row=>row.title||'Untitled conversation';
-    const counts=new Map(),profiles=new Map(),entries=new Map();
+    const counts=new Map();
     for(const row of current.receipt.rows)counts.set(title(row),(counts.get(title(row))??0)+1);
     sourceLabels=new Map();
     const options=current.receipt.rows.map(row=>{
       const option=document.createElement('option'),name=title(row);
       option.value=row.id;option.textContent=name;
-      if(counts.get(name)>1){
-        const index=(entries.get(name)??0)+1;
-        entries.set(name,index);
+      if(counts.get(name)>1||entries.has(row.id)){
+        const index=remember(entries,row.id,()=>++nextEntry);
         const profile=localProfileKey(row);
-        if(profile!==null&&!profiles.has(profile))profiles.set(profile,profiles.size+1);
-        const label=profile===null?`Entry ${index}`:`Profile ${profiles.get(profile)} · Entry ${index}`;
+        const label=profile===null?'Entry '+index:'Profile '+remember(profiles,profile,()=>++nextProfile)+' · Entry '+index;
         sourceLabels.set(row.id,label);
         option.textContent+=` · ${label}`;
       }
       return option;
     });
     select.replaceChildren(...options);
-    if(options.some(option=>option.value===current.selection))select.value=current.selection;
+    const wanted=refreshTarget;
+    const found=wanted&&current.receipt.rows.find(row=>row.id===wanted.id);
+    if(wanted){
+      // Replacing native select options implicitly selects the first entry.
+      // Never let its position become authority for a displaced conversation.
+      if(found&&found.live_epoch===wanted.live_epoch&&found.provider===wanted.provider){
+        select.value=found.id;
+        refreshTarget=null;
+      }else select.value='';
+    }else if(current.selection!==null)select.value=current.selection;
     status.textContent=options.length?'':current.receipt.next_before
       ?'No local CLI sessions on this page. Use Next page.'
       :'No CLI conversations in this part of the shared catalog.';
     if(pageIndex===0&&evictedOlderPages){
       status.textContent=[status.textContent,'Earlier pages were released. Refresh to start over.'].filter(Boolean).join(' ');
     }
+    if(refreshTarget)status.textContent=found?'The selected runtime changed. Choose a conversation again.':
+      'The previous conversation is not on this page. Choose a conversation or check the next page.';
     showSelection();
   }
 
   async function load(cursor=null){
     if(loading||active||opening||detaching||removing)return;
-    const oldSelection=cursor?'':select.value;
+    if(!cursor&&selected())refreshTarget=selected();
     dismissRemoval();
     loading=true;controls();status.textContent='Reading the shared Workspace catalog…';
     try{
@@ -164,7 +182,7 @@ export function installWorkspace(document,invoke){
         throw new Error('Workspace page changed.');
       }
       if(!cursor){pages=[];evictedOlderPages=false;}
-      pages.push({receipt:next,selection:oldSelection});
+      pages.push({receipt:next,selection:null});
       if(pages.length>CATALOG_PAGE_MEMORY){pages.shift();evictedOlderPages=true;}
       pageIndex=pages.length-1;
       displayPage();
@@ -219,6 +237,7 @@ export function installWorkspace(document,invoke){
       status.textContent=`${String(error?.message??error)} Refresh the catalog to confirm its state.`;
       return;
     }finally{removing=false;controls();notifyWorkspaceChange(document);}
+    refreshTarget=null;
     clearCatalog();
     await load();
     if(page())status.textContent='Conversation removed from Workspace.';
@@ -441,7 +460,7 @@ export function installWorkspace(document,invoke){
   refresh.addEventListener('click',()=>void load());
   previous.addEventListener('click',()=>turnPage(-1));
   more.addEventListener('click',()=>turnPage(1));
-  select.addEventListener('change',()=>{status.textContent='';showSelection();});
+  select.addEventListener('change',()=>{refreshTarget=null;status.textContent='';showSelection();});
   attach.addEventListener('click',start);
   detach.addEventListener('click',()=>{if(!detach.disabled)void release(active);});
   remove.addEventListener('click',reviewRemoval);
@@ -458,7 +477,7 @@ export function installWorkspace(document,invoke){
         event.key==='Dead'||event.key==='Process'||paste.handleOriginKey(event))return;
     const desktopPaste=event.shiftKey&&!event.altKey&&(
       (event.ctrlKey&&event.key.toLowerCase()==='v')||(!event.ctrlKey&&event.key==='Insert'));
-    if(desktopPaste)return;
+    if(desktopPaste){paste.guardSubmit();return;}
     if(event.ctrlKey&&!event.altKey&&!event.shiftKey&&event.key===']'){
       event.preventDefault();
       if(!event.repeat&&!detach.disabled)void release(active);

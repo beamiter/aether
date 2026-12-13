@@ -172,6 +172,7 @@ def exercise_shell(driver, owned):
     for number, (button, mode) in enumerate([(None, "block"), (None, "block"),
                                             ("#terminal-shell-mode", "terminal"),
                                             ("#terminal-chat-toggle", "chat"),
+                                            ("#terminal-unified-mode", "unified"),
                                             ("#terminal-block-mode", "block")]):
         if button:
             driver.click(button)
@@ -205,6 +206,640 @@ def exercise_shell(driver, owned):
     assert identity[1] and NATIVE["birth"](identity[0]) == identity[1]
     print(json.dumps({"same_jsh_across_modes": True, "pty_grids": readings}), flush=True)
     return identity
+
+
+def exercise_early_input(driver, owned):
+    """Deliver a full line before the new jsh has even entered raw mode."""
+    launch = owned / "bin/jsh"
+    actual = launch.resolve(strict=True)
+    started, release = owned / "starting", owned / "start-editor"
+    receipt = owned / "early-input"
+    payload = "first-" + "abcdefghijklmnopqrstuvwxyz" * 3
+    command = f"echo {payload} >> early-input"
+    assert 64 < len(command) < 120
+    launch.unlink()
+    try:
+        launch.write_text(
+            '#!/bin/sh\n: > "$HOME/starting"\n'
+            'while [ ! -e "$HOME/start-editor" ]; do sleep .01; done\n'
+            # Simulate a slow startup file even after all keys have arrived.
+            'sleep 1.25\n'
+            'exec "$HOME/bin/real-editor" "$@"\n'
+        )
+        launch.chmod(0o700)
+        (owned / "bin/real-editor").symlink_to(actual)
+        driver.click("#terminal-new-jsh")
+        wait_for(started.is_file, "the delayed editor did not start")
+        check(driver, """
+            document.querySelector('#workspace-group-tab-list').childElementCount === 2 &&
+            document.activeElement.id === 'ime-input' && !document.querySelector('#input').disabled &&
+            document.querySelector('#active-pane').dataset.chatSurface !== 'prompt'
+        """, "the second PTY was not writable before its first prompt")
+        driver.type("#ime-input", command + ENTER)
+        assert not receipt.exists()
+        assert not driver.execute("return document.querySelector('#input').disabled"), "keyup exhausted the input queue"
+        release.touch()
+        check(driver, """
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+            document.querySelector('#command-block-list .command-block:only-child code')?.textContent === arguments[0]
+        """, "the first line did not reach the editor intact", command)
+        assert receipt.read_text() == payload + "\n"
+        driver.click("#terminal-close-tab")
+        check(driver, """
+            document.querySelector('#terminal-close-review').open ||
+            document.querySelector('#workspace-group-tab-list').childElementCount === 1
+        """, "the startup test could not close its second terminal")
+        if driver.execute("return document.querySelector('#terminal-close-review').open"):
+            assert driver.execute("return document.activeElement.id === 'terminal-close-cancel'")
+            driver.click("#terminal-close-confirm")
+        check(driver, """
+            document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
+            document.activeElement.id === 'ime-input'
+        """, "the original terminal did not return after the startup test")
+    finally:
+        release.touch(exist_ok=True)
+        launch.unlink(missing_ok=True)
+        launch.symlink_to(actual)
+    print(json.dumps({"input_before_prompt": len(command) + 1, "submitted_once": True}), flush=True)
+
+
+def answer_command_review(driver, *keys):
+    answer_native_dialog(driver, "Review one local command", *keys)
+
+
+def answer_native_dialog(driver, title, *keys):
+    def window():
+        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{title}$"],
+                               capture_output=True, timeout=3, text=True)
+        return found.stdout.strip() if found.returncode == 0 else None
+
+    modal = wait_for(window, f"{title} did not appear")
+    assert modal.isdecimal()
+    parent = subprocess.check_output(
+        ["xdotool", "search", "--onlyvisible", "--name", "^Aether$"], text=True, timeout=4).strip()
+    assert parent.isdecimal()
+    assert subprocess.check_output(["xdotool", "getwindowpid", modal]) == \
+        subprocess.check_output(["xdotool", "getwindowpid", parent])
+    subprocess.run(["xdotool", "windowfocus", "--sync", modal, "key", "--clearmodifiers", "--delay", "40", *keys],
+                   check=True, timeout=6)
+    wait_for(lambda: not window(), f"{title} did not close")
+    # Bare Xvfb has no window manager to restore X focus after the
+    # modal closes. Return it to the same process, never a DOM node.
+    if not driver.execute("return document.hasFocus()"):
+        subprocess.run(["xdotool", "windowfocus", "--sync", parent], check=True, timeout=4)
+
+
+def exercise_command_rerun(driver):
+    if not shutil.which("xdotool"):
+        return
+    line = "echo reviewed-history-example"
+    driver.type("#ime-input", line + ENTER)
+
+    def done(count):
+        check(driver, """
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+            [...document.querySelectorAll('#command-block-list code')].filter(el=>el.textContent === arguments[0])
+              .length === arguments[1] && document.querySelector('#command-block-list .command-block:last-child code')
+              ?.textContent === arguments[0]
+        """, "expected an exact count of the reviewed command", line, count)
+
+    done(1)
+    summary = '#command-block-list .command-block:last-child summary'
+    driver.type("#ime-input", "\ue009\ue013\ue000")
+    check(driver, "document.activeElement === document.querySelector(arguments[0])",
+          "Ctrl+Up did not focus the newest command", summary)
+    driver.type(summary, "\ue009" + ENTER + "\ue000")
+    answer_command_review(driver, "Return")
+    check(driver, "document.querySelector('#command-block-status').textContent.includes('Cancelled')",
+          "the native default action did not cancel rerun")
+    done(1)
+    driver.click('#command-block-list .command-block:last-child .command-block-inspect')
+    driver.click('#command-block-list .command-block:last-child .command-block-rerun')
+    answer_command_review(driver, "Tab", "space")
+    done(2)
+    driver.type("#ime-input", "\ue009\ue013\ue000")
+    check(driver, "document.activeElement === document.querySelector(arguments[0])",
+          "the reviewed command was not selectable", summary)
+    check(driver, """
+        !document.querySelector('#block-compare').hidden &&
+        document.querySelector('#block-compare').title.includes('previous run')
+    """, "the nearest run in the same folder was unavailable")
+    driver.click('#block-compare')
+    check(driver, """
+        document.activeElement.id === 'command-review-diff' &&
+        document.querySelector('#command-review-metadata').textContent.split(arguments[0]).length === 3 &&
+        document.querySelector('#command-review-outcomes').textContent.split('Exit 0').length === 3
+    """, "the compared command identity or outcome was missing", line)
+    driver.click('#command-review-outcomes')
+    driver.click('#command-review-report')
+    check(driver, "document.querySelector('#command-review-status').textContent === 'Report copied.'",
+          "the repeated command comparison report was not copied")
+    if shutil.which("xclip"):
+        report = subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4).decode()
+        assert report.count(line) == 2 and report.count("Source   shell reported") == 2, report
+        assert "Folder   unknown" not in report and report.count("Revision ") == 2, report
+    driver.click('#command-review-close')
+    done(2)
+    driver.type(summary, "e")
+    check(driver, "document.activeElement.id === 'ime-input'", "typing did not return to the prompt")
+    driver.type("#ime-input", "cho continued-at-prompt" + ENTER)
+    check(driver, """
+        document.querySelector('#command-block-list .command-block:last-child code')
+        ?.textContent === 'echo continued-at-prompt' &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
+    """, "the first character typed on a selected heading was lost or duplicated")
+    print(json.dumps({"history_rerun": "cancel then submit once", "type_returns_to_prompt": True,
+                      "repeated_run": "same folder, two commands and complete metadata"}), flush=True)
+
+
+def exercise_command_correction(driver):
+    if not shutil.which("xdotool") or not shutil.which("git"):
+        return
+    driver.type("#ime-input", "git statsu" + ENTER)
+    check(driver, """
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+        document.querySelector('#command-block-list .command-block:last-child code')?.textContent === 'git statsu' &&
+        !!document.querySelector('#command-block-list .command-block:last-child .command-block-correction')
+    """, "the failed git typo was not reviewable")
+    driver.type("#ime-input", "\ue009\ue00ax\ue000")
+    check(driver, """document.querySelector('#command-correction').open &&
+        document.querySelector('#command-correction-original').textContent === 'git statsu' &&
+        document.querySelector('#command-correction-request').disabled &&
+        !document.querySelector('#command-correction-share').checked""", "correction opt-in or source changed")
+    driver.click('#command-correction-enabled')
+    driver.click('#command-correction-request')
+    check(driver, """document.querySelector('#command-correction-draft').value === 'git status' &&
+        !document.querySelector('#command-correction-confirm').disabled""", "local command suggestion was unavailable")
+    driver.clear('#command-correction-draft')
+    driver.type('#command-correction-draft', "git --version")
+    check(driver, "!document.querySelector('#command-correction-confirm').disabled",
+          "the edited correction was not validated")
+    driver.click('#command-correction-confirm')
+    answer_command_review(driver, 'Return')
+    check(driver, """document.querySelector('#command-correction-status').textContent.includes('Cancelled') &&
+        document.querySelector('#command-correction-draft').value === 'git --version' &&
+        !document.querySelector('#command-correction-insert').disabled &&
+        document.querySelector('#command-block-list .command-block:last-child code').textContent === 'git statsu'""",
+        "default cancellation wrote to the PTY or discarded the draft")
+    driver.click('#command-correction-confirm')
+    answer_command_review(driver, 'Tab', 'space')
+    check(driver, """document.querySelector('#command-correction-status').textContent.includes('submitted once') &&
+        document.querySelector('#command-correction-confirm').disabled &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+        [...document.querySelectorAll('#command-block-list code')].filter(el=>el.textContent === 'git --version').length === 1 &&
+        document.querySelector('#command-block-list .command-block:last-child').textContent.includes('git version')""",
+        "the exact edited correction was not submitted once")
+    driver.click('#command-correction-enabled')
+    driver.click('#command-correction-close')
+    print(json.dumps({"local_correction_no_provider": True, "edited_confirm_cancel_run_once": True}), flush=True)
+
+
+def exercise_unified(driver):
+    """Drive the same live shell through long output, filters and a parked-pane jump."""
+    driver.click("#terminal-unified-mode")
+    cards = "#command-block-list .command-block"
+
+    def run(command):
+        driver.type("#ime-input", command + ENTER)
+        check(driver, """
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+            document.querySelector('#command-block-list .command-block:last-child code')?.textContent === arguments[0]
+        """, "command was not retained", command)
+
+    first = r"printf '\360\237\247\252\346\226\207 first-%s\n' only"
+    run(first)
+    run("echo './work/main.rs:7:2: https://example.test/a_(b)?v=1 ./work/main.rs:7:2'")
+    exercise_quick_select(driver)
+    run(r"printf '\360\237\247\252\346\226\207 Needle needle NEEDLE\n'")
+    exercise_match_preview(driver)
+    run("/bin/sh -c 'exit 143'")
+    run("/bin/sh -c 'exit 148'")
+    check(driver, """document.querySelector('.command-block[data-outcome=interrupted] .command-block-outcome')
+        ?.textContent.includes('143') && document.querySelector('.command-block[data-outcome=suspended] .command-block-outcome')
+        ?.textContent.includes('148')""", "signal outcomes lost the raw exit code")
+    run("false")
+    run("sleep 1.15")
+    run("seq 1 80")
+    check(driver, """
+        ((output) => output && output.clientHeight >= output.scrollHeight - 1 &&
+          output.clientHeight > document.querySelector('#command-block-list').clientHeight)
+          (document.querySelector('#command-block-list .command-block:last-child pre'))
+    """, "long Unified output was clipped by a nested viewport")
+    exercise_line_filter(driver)
+    for number in range(7):
+        run(f"echo retention-{number}")
+    check(driver, """
+        document.querySelectorAll(arguments[0]).length > 8 &&
+        Array.from(document.querySelectorAll(arguments[0] + ' code')).some(node => node.textContent === arguments[1])
+    """, "an older live command was dropped", cards, first)
+    if driver.execute("return !document.querySelector('#block-live').hidden"):
+        driver.click("#block-live")
+    check(driver, "document.querySelector('#block-newer').disabled", "Live incorrectly wrapped to the oldest command")
+    driver.click("#block-older")
+    check(driver, """document.querySelector('.command-block[data-current=true] code')?.textContent === 'echo retention-6'
+        && !document.querySelector('#block-newer').disabled""", "Previous did not select the newest retained command")
+    driver.click("#block-newer")
+    check(driver, """!document.querySelector('.command-block[data-current=true]') &&
+        document.querySelector('#block-newer').disabled && document.activeElement.id === 'ime-input'""",
+        "Next did not return to the same live shell")
+    for kind, expected in (("slow", "sleep 1.15"), ("failed", "false")):
+        driver.click(f'#block-filter option[value="{kind}"]')
+        check(driver, """
+            Array.from(document.querySelectorAll(arguments[0] + ':not([hidden]) code'))
+              .some(item => item.textContent === arguments[1]) &&
+            !Array.from(document.querySelectorAll(arguments[0] + ':not([hidden]) code'))
+              .some(item => item.textContent === arguments[2])
+        """, "outcome or duration filter was not applied", cards, expected, first)
+    assert not driver.execute("""return document.querySelector(
+        '.command-block:is([data-outcome=interrupted],[data-outcome=suspended]):not([hidden])') !== null""")
+    driver.click("#block-live")
+    exercise_command_timeline(driver)
+    exercise_command_regions(driver)
+    driver.click("#terminal-new-jsh")
+    check(driver, """
+        document.querySelector('#workspace-group-tab-list').childElementCount === 2 &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
+    """, "a second integrated tab was not attached")
+    run("echo private-sample")
+    driver.click("#pane-menu > summary")
+    driver.click("#workspace-group-private-title")
+    check(driver, """
+        document.querySelector('#workspace-group-private-title').getAttribute('aria-pressed') === 'true'
+    """, "title privacy was not enabled")
+    if driver.execute("return document.querySelector('#pane-menu').open"):
+        driver.click("#pane-menu > summary")
+    driver.click("#block-workspace")
+    check(driver, """
+        document.querySelector('#workspace-block-status').textContent.includes('1 pane.') &&
+        !document.querySelector('#workspace-block-results').textContent.includes('private-sample')
+    """, "a private tab leaked into the workspace picker")
+    driver.type("#workspace-block-query", "first-only")
+    check(driver, """
+        document.querySelectorAll('#workspace-block-results li').length === 1 &&
+        document.querySelector('#workspace-block-results mark')?.textContent === 'first-only' &&
+        document.querySelector('#workspace-block-results li').textContent.includes('🧪文')
+    """, "the output of the parked shell was not searchable")
+    driver.type("#workspace-block-query", ENTER)
+    check(driver, """
+        !document.querySelector('#workspace-block-search').open &&
+        document.querySelector('#active-pane').dataset.presentation === 'unified' &&
+        document.querySelector('.command-block[data-current=true] code')?.textContent === arguments[0] &&
+        getSelection().toString() === 'first-only' && document.activeElement.tagName === 'PRE'
+    """, "the exact parked output and UTF-16 selection were not restored", first)
+    driver.click("#block-live")
+    palette(driver, "!retention-6")
+    check(driver, """
+        document.querySelector('#workspace-block-results mark')?.textContent === 'retention-6'
+    """, "the palette did not open workspace command search")
+    driver.type("#workspace-block-query", "\ue00c")
+    driver.click("#workspace-group-tab-list button:last-child")
+    check(driver, """
+        document.querySelector('#workspace-group-private-title').getAttribute('aria-pressed') === 'true' &&
+        !document.querySelector('#terminal-close-tab').disabled
+    """, "the temporary tab did not reactivate")
+    driver.click("#terminal-close-tab")
+    check(driver, """
+        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
+        document.querySelector('#active-pane').dataset.presentation === 'unified'
+    """, "closing the temporary tab lost the original shell")
+    exercise_command_rerun(driver)
+    exercise_command_correction(driver)
+    driver.click("#terminal-block-mode")
+    check(driver, """
+        document.querySelector('#active-pane').dataset.presentation === 'block' &&
+        document.querySelector('#command-block-list textarea') && document.activeElement.id === 'ime-input'
+    """, "the Block view did not recover its original output controls")
+    print(json.dumps({"unified_history": True, "live_retention_over_eight": True, "elapsed_filter": True,
+                      "workspace_search_privacy": True, "parked_utf16_output_jump": True}), flush=True)
+
+
+def exercise_line_filter(driver):
+    """Keep / invert a line subset with context and preserve the original capture."""
+    selector = "#command-block-list .command-block:last-child"
+    original = driver.execute("return document.querySelector(arguments[0]+' pre').textContent", [selector])
+    driver.click(selector + " summary")
+    chord = "\ue00a\ue008f\ue000"
+    driver.type(selector + " summary", chord)
+    check(driver, """document.activeElement.id === 'block-lines-query' &&
+        document.querySelector('#block-lines-status').textContent.includes('80 of 80')""",
+        "Alt+Shift+F did not filter the current output")
+    driver.click("#block-lines-regex")
+    driver.type("#block-lines-query", "^1[0-2]$")
+    check(driver, """document.querySelector('#block-lines-result').textContent === arguments[0]""",
+          "the output regex matched the wrong lines", "10\n11\n12\n")
+    driver.click("#block-lines-drop")
+    check(driver, """document.querySelector('#block-lines-status').textContent.includes('77 of 80')""",
+          "inverting the output filter failed")
+    driver.click("#block-lines-drop")
+    driver.click('#block-lines-context option[value="1"]')
+    expected = "9\n10\n11\n12\n13\n"
+    check(driver, """document.querySelector('#block-lines-result').textContent === arguments[0] &&
+        !document.querySelector('#block-lines-copy').disabled""", "line context was duplicated", expected)
+    driver.click("#block-lines-copy")
+    check(driver, """document.querySelector('#block-lines-status').textContent === 'Copied 5 lines.'""",
+          "the filtered clipboard write did not finish")
+    if shutil.which("xclip"):
+        assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == expected.encode()
+    driver.type("#block-lines-query", "\ue00c")
+    check(driver, """document.activeElement.id === 'ime-input' &&
+        document.querySelector('#block-lines-form').hidden &&
+        document.querySelector(arguments[0]+' pre').textContent === arguments[1]""",
+        "Escape failed to return focus and the exact original output", selector, original)
+    driver.type("#ime-input", chord)
+    check(driver, """document.querySelector('#block-lines-result').textContent === arguments[0]""",
+          "the pane lost its filter draft", expected)
+    driver.type("#block-lines-query", "[")
+    check(driver, """document.querySelector('#block-lines-status').textContent.includes('Invalid regular expression')
+        && document.querySelector('#block-lines-copy').disabled""", "invalid regex retained a stale copy action")
+    driver.type("#block-lines-query", chord)
+    check(driver, "document.activeElement.id === 'ime-input'", "Alt+Shift+F did not close the filter")
+    driver.click("#block-live")
+    print(json.dumps({"command_line_filter": True, "regex_invert_context_and_clipboard": True}), flush=True)
+
+
+def exercise_match_preview(driver):
+    driver.click("#block-find")
+    check(driver, "document.activeElement.id === 'command-block-query'", "command search did not open")
+    driver.click("#command-block-scope option[value=output]")
+    driver.type("#command-block-query", "needle")
+    check(driver, """document.querySelectorAll('#command-block-matches .command-block-match').length === 3 &&
+          !document.querySelector('#command-block-preview').disabled""", "repeated matches were reduced")
+    driver.click("#command-block-preview")
+    for i, word in enumerate(("Needle", "needle", "NEEDLE")):
+        if i:
+            driver.click("#block-preview-next")
+        check(driver, """
+            document.querySelector('#block-preview').open &&
+            document.querySelectorAll('#block-preview-text mark').length === 3 &&
+            document.querySelector('#block-preview-text mark[aria-current]')?.textContent === arguments[0] &&
+            document.querySelector('#block-preview-status').textContent.includes('Column '+arguments[1]) &&
+            document.getSelection().isCollapsed
+        """, "preview did not isolate the exact occurrence", word, 4 + 7*i)
+    driver.click("#block-preview-show")
+    check(driver, """!document.querySelector('#block-preview').open &&
+          document.getSelection().toString() === 'NEEDLE'""", "revealing a preview selected the wrong occurrence")
+    driver.click("#block-find")
+    check(driver, "document.activeElement.id === 'ime-input'", "search retained the keyboard")
+    print(json.dumps({"same_line_preview": True}), flush=True)
+
+
+def exercise_quick_select(driver):
+    """Use a frozen, local snapshot. Filtering never invokes a provider or the shell."""
+    before = driver.execute("return document.querySelectorAll('#command-block-list .command-block').length")
+    driver.type("#ime-input", "\ue009\ue008 \ue000")
+    check(driver, """document.activeElement.id === 'quick-select-query' &&
+          [...document.querySelectorAll('#quick-select-items code')].filter(row =>
+            row.textContent === './work/main.rs:7:2').length === 1""", "Quick Select did not open or deduplicate")
+    driver.type("#quick-select-query", "?v")
+    check(driver, """document.querySelectorAll('#quick-select-items li').length === 1 &&
+          document.querySelector('#quick-select-detail').textContent === 'https://example.test/a_(b)?v=1'""",
+          "the local URL filter changed the matched value")
+    driver.type("#quick-select-query", "\ue00a1\ue000")
+    check(driver, """!document.querySelector('#quick-select').open && document.activeElement.id === 'ime-input' &&
+          document.querySelectorAll('#command-block-list .command-block').length === arguments[0] &&
+          document.querySelector('#status').textContent.toLowerCase().includes('copied url')""",
+          "the Quick Select copy did not restore the unchanged shell", before)
+    if shutil.which("xclip"):
+        assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == \
+            b"https://example.test/a_(b)?v=1"
+    print(json.dumps({"quick_select": True}), flush=True)
+
+
+def exercise_command_timeline(driver):
+    """Reverse-drag the latest pair and compare exactly those retained outputs."""
+    check(driver, """
+        document.querySelectorAll('#block-timeline span').length > 8 &&
+        document.querySelector('#block-timeline [data-outcome=failed]') &&
+        document.querySelector('#block-timeline [data-slow=true]')
+    """, "the timeline lost command outcomes or elapsed times")
+    start, end = driver.execute("""
+        const nodes = document.querySelectorAll('#block-timeline span');
+        return [nodes[nodes.length-1], nodes[nodes.length-2]].map(node => {
+            const r = node.getBoundingClientRect();
+            return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};
+        });
+    """)
+    driver.command("POST", "/actions", {"actions": [{
+        "type": "pointer", "id": "timeline", "parameters": {"pointerType": "mouse"},
+        "actions": [
+            {"type": "pointerMove", "duration": 0, **start}, {"type": "pointerDown", "button": 0},
+            {"type": "pointerMove", "duration": 80, **end}, {"type": "pointerUp", "button": 0},
+        ],
+    }]})
+    check(driver, """
+        document.querySelectorAll('#block-timeline [data-included=true]').length === 2 &&
+        !document.querySelector('#block-compare').disabled &&
+        !document.querySelector('#block-copy-command').disabled
+    """, "a reverse drag did not select both retained commands")
+    driver.click("#block-copy-command")
+    check(driver, "document.querySelector('#status').textContent.includes('2 commands copied.')",
+          "the copy receipt did not confirm both commands")
+    if shutil.which("xclip"):
+        assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == \
+            b"echo retention-5\necho retention-6"
+    driver.click("#block-compare")
+    check(driver, """
+        document.activeElement.id === 'command-review-diff' &&
+        document.querySelector('.diff-removed')?.textContent.trim() === '-retention-5' &&
+        document.querySelector('.diff-added')?.textContent.trim() === '+retention-6' &&
+        document.querySelector('#command-review-diff').getBoundingClientRect().bottom <=
+          document.querySelector('#ime-input').getBoundingClientRect().top
+    """, "the quick comparison was obscured, reversed or incomplete")
+    driver.click("#command-review-source")
+    check(driver, """
+        !document.querySelector('#command-review-outputs').hidden &&
+        document.querySelector('#command-review-left').textContent.trim() === 'retention-5' &&
+        document.querySelector('#command-review-right').textContent.trim() === 'retention-6'
+    """, "the original retained output pair changed")
+    driver.click("#command-review-close")
+    driver.click("#block-remove")
+    check(driver, """document.activeElement.id === 'block-clear-cancel' &&
+        document.querySelector('#block-clear-preview').textContent.includes('echo retention-5') &&
+        document.querySelector('#block-clear-preview').textContent.includes('echo retention-6')""",
+        "removal did not show both selected commands before confirmation")
+    driver.click("#block-clear-cancel")
+    driver.click("#block-remove")
+    driver.click("#block-clear-confirm")
+    check(driver, """!document.querySelector('#block-undo').disabled &&
+        document.querySelector('#command-block-list .command-block:last-child code')?.textContent === 'echo retention-4'""",
+        "removing a range affected an adjacent record")
+    driver.click("#block-undo")
+    check(driver, """document.querySelector('#command-block-list .command-block:last-child code')?.textContent ===
+        'echo retention-6' && document.querySelector('#block-undo').hidden""",
+        "undo did not restore the removed records")
+    if driver.execute("return !document.querySelector('#block-live').hidden"):
+        driver.click("#block-live")
+    check(driver, "document.activeElement.id === 'ime-input' && !document.querySelector('#command-block-tools').open",
+          "the live prompt did not recover after comparing output")
+    print(json.dumps({"timeline_select_copy_compare": True, "remove_and_undo": True}), flush=True)
+
+
+def exercise_replace_selection(driver):
+    """Only explicit Copy and Insert may affect the clipboard or original prompt."""
+    original = "echo retention-5\nretention-5\necho retention-6\nretention-6\n"
+    expected = original.replace("retention-", "中文-")
+    driver.type("#block-copy-regions", "\ue009\ue00ar\ue000")
+    check(driver, """document.activeElement.id === 'replace-find' &&
+        document.querySelector('#replace-original').textContent === arguments[0]""",
+        "selection shortcut did not freeze the exact regions", original)
+    driver.click("#replace-regex")
+    driver.type("#replace-find", "retention-([56])")
+    driver.type("#replace-value", "中文-$1")
+    check(driver, """document.querySelector('#replace-result').textContent === arguments[0] &&
+        document.querySelectorAll('#replace-result mark').length === 4 &&
+        document.querySelector('#replace-insert').disabled""", "invalid multiline preview", expected)
+    driver.click("#replace-next")
+    check(driver, "document.querySelector('#replace-status').textContent.includes('2 / 4')",
+          "change navigation did not advance")
+    driver.click("#replace-copy")
+    check(driver, "document.querySelector('#replace-status').textContent.includes('copied')", "no copy receipt")
+    if shutil.which("xclip"):
+        assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == expected.encode()
+    driver.clear("#replace-find")
+    driver.type("#replace-find", "(")
+    check(driver, """document.querySelector('#replace-copy').disabled &&
+        document.querySelector('#replace-status').textContent.includes('Invalid regular expression')""",
+        "an invalid expression retained a usable result")
+    driver.clear("#replace-find")
+    driver.type("#replace-find", r"(?s)\A.+\z")
+    driver.clear("#replace-value")
+    driver.type("#replace-value", "echo local")
+    check(driver, """document.querySelector('#replace-result').textContent === 'echo local' &&
+        !document.querySelector('#replace-insert').disabled""", "the clean prompt cannot accept the reviewed line")
+    driver.click("#replace-insert")
+    check(driver, """!document.querySelector('#selection-replace').open && document.activeElement.id === 'ime-input' &&
+        document.querySelector('.command-block:last-child code').textContent === 'echo retention-6'""",
+        "insertion submitted a command or changed the source")
+    driver.type("#ime-input", "-edit" + ENTER)
+    check(driver, """document.querySelector('.command-block:last-child code')?.textContent === 'echo local-edit' &&
+        document.querySelector('.command-block:nth-last-child(2) code')?.textContent === 'echo retention-6' &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt'""",
+        "insertion did not remain editable")
+    print(json.dumps({"replace_frozen_selection": True, "multiline_copy_only": True, "editable_result": True}), flush=True)
+
+
+def exercise_command_regions(driver):
+    """Keep structural copy independent of the earlier timeline selection."""
+    for mode, output in (("unified", "pre"), ("block", "textarea")):
+        if mode == "block":
+            driver.click("#terminal-block-mode")
+        check(driver, """document.querySelector('#active-pane').dataset.presentation === arguments[0] &&
+              document.querySelector('.command-block:last-child ' + arguments[1])""",
+              "the command output changed surface", mode, output)
+        start, end = driver.execute("""
+            const nodes = [document.querySelector('.command-block:last-child ' + arguments[0]),
+                           document.querySelector('.command-block:nth-last-child(2) code')];
+            return nodes.map(node => {
+                const r = node.getBoundingClientRect();
+                return {x:Math.round(r.left+25),y:Math.round(r.top+r.height/2)};
+            });
+        """, [output])
+        driver.command("POST", "/actions", {"actions": [{
+            "type": "pointer", "id": "regions", "parameters": {"pointerType": "mouse"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, **start}, {"type": "pointerDown", "button": 0},
+                {"type": "pointerMove", "duration": 120, **end}, {"type": "pointerUp", "button": 0},
+            ],
+        }]})
+        check(driver, """
+            document.querySelectorAll('[data-region-selected]').length === 4 &&
+            !document.querySelector('#block-region-controls').hidden &&
+            document.activeElement.id === 'command-block-list'
+        """, "a reverse drag did not select the four text surfaces")
+        driver.click("#block-copy-regions")
+        check(driver, """document.querySelector('#status').textContent.includes('4 regions copied.') &&
+              !document.querySelector('#block-copy-regions').disabled""", "region copy was not confirmed")
+        if shutil.which("xclip"):
+            assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == \
+                b"echo retention-5\nretention-5\necho retention-6\nretention-6\n"
+        if mode == "block":
+            exercise_replace_selection(driver)
+        else:
+            driver.click("#block-clear-regions")
+        check(driver, "!document.querySelector('[data-region-selected]')", "region selection was not cleared")
+    driver.click("#terminal-unified-mode")
+    print(json.dumps({"command_region_copy": ["unified", "block"]}), flush=True)
+
+
+def exercise_pane_drag(driver, owned):
+    """Reorder, preview, cancel, merge and park the same running PTYs."""
+    first = "#workspace-group-tab-list button:first-child"
+    last = "#workspace-group-tab-list button:last-child"
+    down, up = ({"type": kind, "button": 0} for kind in ("pointerDown", "pointerUp"))
+
+    def point(selector, x=.5, duration=0):
+        coords = driver.execute("""
+            const r = document.querySelector(arguments[0]).getBoundingClientRect();
+            return {x:Math.round(r.left+r.width*arguments[1]), y:Math.round(r.top+r.height/2)};
+        """, [selector, x])
+        return {"type": "pointerMove", "duration": duration, **coords}
+
+    def drag(*actions):
+        driver.command("POST", "/actions", {"actions": [{
+            "type": "pointer", "id": "pane-drag", "parameters": {"pointerType": "mouse"},
+            "actions": actions,
+        }]})
+
+    def current(selector):
+        check(driver, """
+            document.querySelectorAll('#workspace-group-tab-list button').length === 2 &&
+            document.querySelector(arguments[0]).getAttribute('aria-current') === 'true' &&
+            !document.querySelector(arguments[0]).disabled &&
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+            !document.querySelector('#pane-drag-preview')
+        """, "drag disturbed the active group", selector)
+
+    def preview(source, target):
+        drag(point(source), down, point(target, .45, 80))
+        check(driver, """
+            !!document.querySelector('#pane-drag-preview > div') &&
+            document.querySelector(arguments[0]).getAttribute('aria-current') === 'true' &&
+            document.querySelector(arguments[1]).dataset.previewGroup === 'shown'
+        """, "hover failed or silently switched terminals", source, target)
+
+    def identity(name):
+        pid = owned / name
+        driver.type("#ime-input", f"echo $$ > {name}" + ENTER)
+        wait_for(lambda: pid.exists() and pid.stat().st_size, "no PID from the active shell")
+        check(driver, """
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+            document.querySelector('#command-block-list .command-block:last-child code')?.textContent === arguments[0]
+        """, "command did not complete", "echo $$ > " + name)
+        return NATIVE["shell_identity"](pid)
+
+    original = NATIVE["shell_identity"](owned / "pid-0")
+    driver.click("#terminal-new-jsh")
+    current(last)
+    other = identity("drag-before")
+    assert other != original
+    preview(last, first)
+    drag(point("#pane-drag-preview", .5, 80), up)
+    current(last)
+    check(driver, "document.activeElement.id === 'ime-input'", "drag cancellation stole terminal input focus")
+    drag(point(last), down, point(first, .2, 80), up)
+    current(first)
+    preview(first, last)
+    drag(point("#pane-drag-preview", .07, 80), up)
+    check(driver, """
+        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
+        document.querySelector('#terminal-panes').dataset.nested === 'true' &&
+        !document.querySelector('#focus-preview-pane-1').disabled &&
+        document.querySelector('#preview-pane-1').getBoundingClientRect().right <=
+          document.querySelector('#active-pane').getBoundingClientRect().left + 1
+    """, "a left-edge drop did not retain both running panes in the requested order")
+    assert identity("drag-destination") == original
+    drag(point("#focus-preview-pane-1"), down, point("#workspace-group-tabs", .8, 100), up)
+    current(first)
+    driver.click(last)
+    current(last)
+    assert identity("drag-after") == other
+    driver.click("#terminal-close-tab")
+    check(driver, """
+        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+        document.activeElement.id === 'ime-input'
+    """, "closing the promoted tab did not return to the original shell")
+    print(json.dumps({"drag_reorder": True, "dwell_cancel_merge_park": True, "same_pty_after_drag": True}), flush=True)
 
 
 @contextlib.contextmanager
@@ -313,8 +948,12 @@ def exercise_shell_agent(driver, owned, turns):
             !document.querySelector('#shell-agent-turns').childElementCount
         """, "New task retained the previous task")
 
-    open_agent()
-    driver.type("#shell-agent-input", task.replace("\n", ENTER))
+    heading, rest = task.split("\n", 1)
+    palette(driver, "=" + heading)
+    check(driver, """
+        document.activeElement.id === 'shell-agent-input' && document.activeElement.value === arguments[0]
+    """, "the palette did not open an editable, unsent agent request", heading)
+    driver.type("#shell-agent-input", ENTER + rest)
     check(driver, "document.querySelector('#shell-agent-input').value === arguments[0]",
           "plain Enter submitted the Shell Agent draft instead of inserting a newline", task)
     assert not turns, "opening or drafting sent a request"
@@ -348,6 +987,8 @@ def exercise_shell_agent(driver, owned, turns):
     """, "the edited command did not finish in one terminal block", edited + suffix)
 
     open_agent()
+    assert driver.execute("return document.querySelector('#shell-agent-result').hidden"), \
+        "a command edited at the shell was incorrectly treated as a matching insertion"
     driver.type("#shell-agent-input", "Hold this reply")
     driver.click("#shell-agent-send")
     pending, transcript = request(3, "Hold this reply")
@@ -377,11 +1018,119 @@ def exercise_shell_agent(driver, owned, turns):
         !document.querySelector('#shell-agent-turns').textContent.includes('Stale reply')
     """, "closing Shell Agent did not cancel its pending request")
     reset()
+    driver.type("#shell-agent-input", "Try a local output example")
+    driver.click("#shell-agent-send")
+    reply, _ = request(6, "Try a local output example")
+    example = r"printf 'answer-%s\ntoken=private-%s\n' sample sample"
+    review(reply, example)
+    driver.click("#shell-agent-insert")
+    closed()
+    driver.type("#ime-input", ENTER)
+    check(driver, """
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+        document.querySelector('#command-block-list .command-block:last-child code')?.textContent === arguments[0]
+    """, "the reviewed insertion did not complete", example)
+    open_agent()
+    check(driver, """
+        !document.querySelector('#shell-agent-result').hidden &&
+        document.querySelector('#shell-agent-outcome').textContent.includes('Exit 0') &&
+        !document.querySelector('#shell-agent-output').textContent && !document.querySelector('#shell-agent-include').checked
+    """, "the exact insertion was not linked to its shell outcome")
+    driver.click("#shell-agent-preview")
+    check(driver, """
+        document.querySelector('#shell-agent-output').textContent.includes('answer-sample') &&
+        document.querySelector('#shell-agent-output').textContent.includes('[redacted]') &&
+        !document.querySelector('#shell-agent-output').textContent.includes('private-sample') &&
+        !document.querySelector('#shell-agent-include').checked
+    """, "preview did not filter the output or opted in automatically")
+    driver.click("#shell-agent-include")
     driver.click("#shell-agent-close")
     closed()
-    assert len(turns) == 5
+    assert len(turns) == 6, "preview or dismissal sent an unsolicited message"
+    open_agent()
+    check(driver, """
+        document.querySelector('#shell-agent-excerpt').hidden && !document.querySelector('#shell-agent-include').checked
+    """, "a closed preview carried over its sharing permission")
+    driver.click("#shell-agent-preview")
+    check(driver, "!document.querySelector('#shell-agent-include').disabled", "preview was stale after reopening")
+    driver.click("#shell-agent-include")
+    driver.type("#shell-agent-input", "Interpret the selected output")
+    driver.click("#shell-agent-send")
+    reply, transcript = request(7, "Interpret the selected output")
+    assert "answer-sample" in transcript and "private-sample" not in transcript
+    reply.put({"action": "say", "message": "First pane response"})
+    check(driver, "document.querySelector('#shell-agent-turns').textContent.includes('First pane response')",
+          "the reviewed turn did not finish")
+    driver.click("#shell-agent-close")
+    driver.click("#terminal-new-jsh")
+    check(driver, """
+        document.querySelector('#workspace-group-tab-list').childElementCount === 2 &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
+    """, "second local task shell was not ready")
+    open_agent()
+    assert not driver.execute("return document.querySelector('#shell-agent-turns').childElementCount"), \
+        "a new PTY inherited the original conversation"
+    driver.click("#shell-agent-close")
+    driver.click("#terminal-close-tab")
+    check(driver, """
+        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
+    """, "the first pane did not return")
+    open_agent()
+    check(driver, "document.querySelector('#shell-agent-turns').textContent.includes('First pane response')",
+          "the previous conversation was lost on a tab switch")
+    driver.type("#shell-agent-input", "Follow up without evidence")
+    driver.click("#shell-agent-send")
+    reply, transcript = request(8, "Follow up without evidence")
+    assert "First pane response" in transcript and "answer-sample" not in transcript and "private-sample" not in transcript
+    reply.put({"action": "say", "message": "No repeated output"})
+    check(driver, "document.querySelector('#shell-agent-turns').textContent.includes('No repeated output')",
+          "the resumed task did not finish")
+    reset()
+    driver.click("#shell-agent-close")
+    closed()
+    assert len(turns) == 8
+    if shutil.which("xdotool"):
+        open_agent()
+        driver.type("#shell-agent-input", "One more local example")
+        driver.click("#shell-agent-send")
+        reply, _ = request(9, "One more local example")
+        review(reply, "echo original-example")
+        confirmed = "echo reviewed-example"
+        driver.clear("#shell-agent-draft")
+        driver.type("#shell-agent-draft", confirmed)
+        check(driver, "!document.querySelector('#shell-agent-confirm').disabled",
+              "the reviewed draft was not eligible for native confirmation")
+
+        def native_review(*keys):
+            driver.click("#shell-agent-confirm")
+            answer_command_review(driver, *keys)
+
+        native_review("Return")
+        check(driver, """document.querySelector('#shell-agent').open &&
+              document.activeElement.id === 'shell-agent-draft' && document.activeElement.value === arguments[0] &&
+              document.querySelector('#shell-agent-status').textContent.includes('Cancelled')""",
+              "the native default action did not preserve the draft", confirmed)
+        native_review("Tab", "space")
+        closed()
+        check(driver, """
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+            [...document.querySelectorAll('#command-block-list code')].filter(n => n.textContent === arguments[0]).length === 1 &&
+            ![...document.querySelectorAll('#command-block-list code')].some(n => n.textContent === 'echo original-example')
+        """, "one confirmation must submit exactly the reviewed line", confirmed)
+        open_agent()
+        check(driver, """document.querySelector('#shell-agent-outcome').textContent.includes('Confirmed run') &&
+              document.querySelector('#shell-agent-outcome').textContent.includes('Exit 0') &&
+              !document.querySelector('#shell-agent-include').checked""",
+              "the confirmed line did not resolve locally to its exact result")
+        assert len(turns) == 9, "confirmation sent a provider request"
+        reset()
+        driver.click("#shell-agent-close")
+        closed()
+        print(json.dumps({"shell_agent_confirm_cancel_default_and_run_once": True}), flush=True)
     print(json.dumps({"shell_agent_review_before_execution": True, "shell_agent_feedback_and_edit": True,
                       "shell_agent_private_edits_and_reset": True,
+                      "shell_agent_per_pty": True, "shell_agent_reviewed_one_turn_output": True,
                       "shell_agent_stop_retry_and_close": True, "shell_agent_requests": len(turns)}), flush=True)
 
 
@@ -516,6 +1265,382 @@ def exercise_shortcuts(driver, env):
     """, "the original shortcut settings and input focus did not return")
     print(json.dumps({"shortcut_action_ids": len(expected), "shortcut_alias_and_diagnostics": True,
                       "remote_shortcut_review_and_cancel": True, "remote_stale_review_refused": True}), flush=True)
+
+
+def exercise_theme_preview(driver, owned):
+    def background():
+        return driver.execute("""
+            const canvas = document.querySelector('main canvas');
+            return Array.from(canvas.getContext('2d').getImageData(canvas.width-4,2,1,1).data);
+        """)
+
+    driver.click("#settings-open")
+    check(driver, """!document.querySelector('#appearance-theme').disabled &&
+        document.querySelector('#appearance-swatches').children.length === 16 &&
+        !document.querySelector('#appearance-preview').hidden""", "native theme previews are missing")
+    original = background()
+    driver.click('#appearance-theme option[value="light"]')
+    check(driver, """document.querySelector('#appearance-contrast').textContent.startsWith('Preview') &&
+        getComputedStyle(document.documentElement).colorScheme === 'dark' &&
+        getComputedStyle(document.querySelector('#appearance-sample')).backgroundColor === 'rgb(250, 250, 250)'""",
+        "light preview leaked to the workbench")
+    assert background() == original
+    driver.click("#appearance-apply")
+    check(driver, """getComputedStyle(document.documentElement).colorScheme === 'light' &&
+        !document.querySelector('#appearance-theme').disabled""", "light interface was not applied")
+    wait_for(lambda: background() == [250, 250, 250, 255], "the live shell did not adopt its new colors")
+    driver.click("#appearance-close")
+    driver.click("#settings-open")
+    check(driver, """document.querySelector('#appearance-theme').value === 'light' &&
+        !document.querySelector('#appearance-theme').disabled""", "saved theme was not reloaded")
+    theme_name = "Paper 雪"
+    config = owned / "XDG_CONFIG_HOME/aether"
+    target = config / "themes" / (theme_name + ".toml")
+    before = (config / "appearance.json").read_bytes()
+
+    def customize():
+        driver.click("#appearance-customize")
+        check(driver, """document.querySelector('#theme-editor').open &&
+            document.querySelectorAll('#theme-editor input[type=color]').length === 19 &&
+            document.activeElement.id === 'theme-editor-name'""", "theme editor did not open")
+        driver.type("#theme-editor-name", theme_name)
+
+    customize()
+    driver.clear("#theme-color-1")
+    driver.type("#theme-color-1", "#12zz45")
+    assert driver.execute("""return document.querySelector('#theme-editor-save').disabled &&
+        document.querySelector('#theme-color-1').getAttribute('aria-invalid') === 'true'""")
+    driver.click("#theme-editor-reset")
+    assert driver.execute("return document.querySelector('#theme-color-1').value") == "#FAFAFA"
+    driver.click("#theme-editor-cancel")
+    assert not target.exists() and (config / "appearance.json").read_bytes() == before
+    customize()
+    for selector, color in (("#theme-color-1", "f4e3d2"), ("#theme-color-18", "#123abc")):
+        driver.clear(selector)
+        driver.type(selector, color)
+    check(driver, """getComputedStyle(document.querySelector('#theme-editor-sample')).backgroundColor === 'rgb(244, 227, 210)' &&
+        getComputedStyle(document.querySelector('#theme-editor-swatches span:last-child')).backgroundColor === 'rgb(18, 58, 188)'""",
+        "edited palette is not reflected in the preview")
+    driver.click("#theme-editor-save")
+    check(driver, """!document.querySelector('#theme-editor').open &&
+        document.querySelector('#appearance-theme').value === arguments[0] &&
+        document.querySelector('#appearance-contrast').textContent.startsWith('Preview')""",
+        "saved copy did not remain a preview", theme_name)
+    saved = target.read_bytes()
+    assert saved and target.stat().st_mode & 0o777 == 0o600
+    assert (config / "appearance.json").read_bytes() == before and background() == [250, 250, 250, 255]
+    customize()
+    driver.click("#theme-editor-save")
+    check(driver, """document.querySelector('#theme-editor-status').textContent.includes('already exists') &&
+        !document.querySelector('#theme-editor-cancel').disabled""", "duplicate theme was not refused")
+    assert target.read_bytes() == saved
+    driver.click("#theme-editor-cancel")
+    driver.click("#appearance-apply")
+    wait_for(lambda: background() == [244, 227, 210, 255], "the saved theme was not applied to the live shell")
+    driver.click("#appearance-refresh")
+    check(driver, """document.querySelector('#appearance-theme').value === arguments[0] &&
+        !document.querySelector('#appearance-theme').disabled &&
+        document.querySelector('#appearance-contrast').textContent.startsWith('Applied')""",
+        "saved custom theme could not be reloaded", theme_name)
+    print(json.dumps({"theme_editor_cancel": True, "private_copy": True, "no_overwrite": True,
+                      "nineteen_colors": True, "explicit_apply": True}), flush=True)
+    driver.click('#appearance-theme option[value="aether-default"]')
+    driver.click("#appearance-apply")
+    check(driver, """getComputedStyle(document.documentElement).colorScheme === 'dark' &&
+        !document.documentElement.style.getPropertyValue('--accent')""", "theme reset left overrides")
+    wait_for(lambda: background() == original, "the live shell did not recover its original palette")
+    driver.click("#appearance-close")
+    print(json.dumps({"isolated_theme_preview": True, "live_shell_palette_apply_and_reset": True}), flush=True)
+
+
+def exercise_local_companion(driver):
+    """Verify mutually exclusive surfaces without renting any PTY rows."""
+    hidden = "document.querySelector('#organism-full').hidden && document.querySelector('#organism-compact').hidden"
+    large = """!document.querySelector('#organism-full').hidden &&
+        document.querySelector('#organism-compact').hidden &&
+        document.querySelector('#organism-full').textContent.split('\\n').length >= 3 &&
+        document.querySelector('#organism-full').getBoundingClientRect().bottom <
+        document.querySelector('#command-block-list').getBoundingClientRect().bottom"""
+    prompt = "document.querySelector('#active-pane').dataset.chatSurface === 'prompt'"
+    check(driver, prompt + " && " + hidden, "a fresh profile should have no active companion")
+    size = driver.execute("return document.querySelector('#terminal-size').textContent")
+    driver.click('#settings-open')
+    check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "preferences unavailable")
+    driver.click('#organism-settings summary')
+    assert driver.execute("""return !document.querySelector('#organism-enabled').checked &&
+        !document.querySelector('#organism-care').checked && !document.querySelector('#organism-options').disabled &&
+        document.querySelector('#terminal-preferences-apply').getBoundingClientRect().bottom <=
+          document.querySelector('#appearance').getBoundingClientRect().bottom""")
+    driver.click('#organism-enabled')
+    driver.click('#organism-motion option[value="static"]')
+    driver.click('#terminal-preferences-apply')
+    check(driver, "document.querySelector('#appearance-status').textContent.startsWith('Saved.')",
+          "companion settings were not saved")
+    driver.click('#appearance-close')
+    check(driver, large, "the only full pose was not in free space below the transcript")
+    assert size == driver.execute("return document.querySelector('#terminal-size').textContent")
+    driver.click('#organism-full')
+    check(driver, """
+        document.querySelector('#organism-inspector').open &&
+        document.querySelector('#organism-profile').textContent.includes('Static motion') &&
+        !!document.querySelector('#organism-description').textContent
+    """, "companion has no motion profile or explanation")
+    stories = []
+    for _ in range(2):
+        old = driver.execute("return document.querySelector('#organism-reply').textContent")
+        driver.click('#organism-story')
+        check(driver, "document.querySelector('#organism-reply').textContent !== arguments[0]",
+              "offline story did not advance", old)
+        stories.append(driver.execute("return document.querySelector('#organism-reply').textContent"))
+    assert stories[0] != stories[1]
+    driver.click('#organism-care-toggle')
+    check(driver, """!document.querySelector('#organism-care-toggle').disabled &&
+        !document.querySelector('#organism-snooze').hidden""", "reminder opt-in did not persist")
+    driver.click('#organism-snooze')
+    check(driver, "document.querySelector('#organism-reply').textContent.includes('20 minutes')",
+          "snoozing the reminder did not report the delay")
+    driver.click('#organism-close')
+    driver.click('#terminal-shell-mode')
+    check(driver, """document.querySelector('#organism-full').hidden &&
+        !document.querySelector('#organism-compact').hidden &&
+        document.querySelector('#organism-compact').textContent.length === 5""", "no exclusive compact pose")
+    driver.click('#terminal-block-mode')
+    check(driver, large, "the transcript did not regain the full pose")
+    for private in (True, False):
+        if not driver.execute("return document.querySelector('#pane-menu').open"):
+            driver.click('#pane-menu > summary')
+        driver.click('#workspace-group-private-title')
+        check(driver, "document.querySelector('#workspace-group-private-title').getAttribute('aria-pressed') === arguments[0]",
+              "tab privacy did not change", str(private).lower())
+        if driver.execute("return document.querySelector('#pane-menu').open"):
+            driver.click('#pane-menu > summary')
+        check(driver, hidden if private else large, "companion did not follow tab privacy")
+    assert not driver.execute("return document.querySelector('#command-block-list').childElementCount")
+    assert size == driver.execute("return document.querySelector('#terminal-size').textContent")
+    print(json.dumps({"volatile_local_companion": True, "exclusive_body_and_glyph": True,
+                      "privacy_retreat": True, "offline_stories": True, "same_grid": True}), flush=True)
+
+
+def exercise_ai_settings(driver, owned, port, turns):
+    config = owned / "XDG_CONFIG_HOME/aether/ai.json"
+    driver.click("#settings-open")
+    check(driver, """!document.querySelector('#appearance-theme').disabled &&
+        !document.querySelector('#settings-ai').disabled""", "AI settings not ready")
+    driver.click("#settings-ai")
+    answer_native_dialog(driver, "AI provider", "Down", "Escape")
+    check(driver, "!document.querySelector('#settings-ai').disabled", "settings cancel did not return")
+    assert not config.exists() and not turns
+    driver.click("#settings-ai")
+    answer_native_dialog(driver, "AI provider", "Down", "Tab", *"fixture", "Tab", "ctrl+a", *port,
+                         "Tab", "ctrl+a", "6", "4", "Tab", "0", "period", "2", "5", "Tab", "Tab", "space")
+    check(driver, "document.querySelector('#appearance-status').textContent.includes('Ollama (local)')",
+          "the local destination was not confirmed")
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert json.loads(config.read_text()) == dict(backend="ollama", model="fixture",
+                                                 port=int(port), max_tokens=64, temperature=0.25)
+    assert not turns
+    driver.click("#appearance-close")
+    print(json.dumps({"native_provider_settings": True, "cancel_is_inert": True,
+                      "no_request_on_save": True, "private_metadata_only": True}), flush=True)
+
+
+def exercise_saved_agent_restart(driver, binary, owned, turns):
+    folder = owned / "XDG_STATE_HOME/aether/shell-agent"
+    marker = owned / "old-proposal"
+    command = "echo example > old-proposal"
+
+    def open_agent():
+        driver.type("#ime-input", "\ue009\ue00ag\ue000")
+        check(driver, "document.activeElement.id === 'shell-agent-input'", "missing fresh Shell Agent composer")
+        if shutil.which("xdotool"):
+            assert driver.execute("return document.querySelector('#shell-agent-provider').textContent") == "Ollama (local)"
+
+    def saved_list(count):
+        driver.click("#shell-agent-saved-toggle")
+        check(driver, """!document.querySelector('#shell-agent-saved').hidden &&
+            !document.querySelector('#shell-agent-saved-refresh').disabled &&
+            document.querySelector('#shell-agent-saved-items').children.length === arguments[0]""",
+            "unexpected number of saved tasks", count)
+
+    open_agent()
+    driver.type("#shell-agent-input", "Save this discussion 你好")
+    driver.click("#shell-agent-send")
+    wait_for(lambda: len(turns) == 1, "missing explicit model request")
+    if shutil.which("xdotool"):
+        assert turns[0][0]["model"] == "fixture"
+        assert turns[0][0]["options"]["temperature"] == 0.25
+        assert turns[0][0]["options"]["num_predict"] == 64
+    turns[0][1].put({"action": "run", "command": command})
+    check(driver, "document.querySelector('#shell-agent-draft').value === arguments[0]", "no proposal", command)
+    assert not list(folder.glob("*.json")), "conversation was automatically persisted"
+    driver.type("#shell-agent-draft", " private-edit")
+    saved_list(0)
+    assert driver.execute("return document.querySelector('#shell-agent-shelve').disabled")
+    driver.clear("#shell-agent-draft")
+    driver.type("#shell-agent-draft", command)
+    check(driver, "!document.querySelector('#shell-agent-shelve').disabled", "save blocked after edit was undone")
+    driver.click("#shell-agent-shelve")
+    check(driver, """document.querySelector('#shell-agent-status').textContent.includes('Saved locally') &&
+        !document.querySelector('#shell-agent-turns').childElementCount""", "explicit save did not clear the task")
+    checkpoint, = folder.glob("*.json")
+    assert checkpoint.stat().st_mode & 0o777 == 0o600
+    raw = checkpoint.read_text()
+    assert command in raw and "private-edit" not in raw and str(owned) not in raw
+    driver.click("#shell-agent-close")
+    driver.close_terminal()
+    driver.close()
+    config = owned / "XDG_CONFIG_HOME/aether"
+    settings = json.loads((config / "appearance.json").read_text())["preferences"]
+    assert set(settings) == {"font_family", "font_size", "local_shell", "scrollback_rows"}
+    extra = config / "workbench.json"
+    assert extra.stat().st_mode & 0o777 == 0o600
+    flags = json.loads(extra.read_text())["organism"]
+    assert flags["enabled"] and flags["care"] and flags["motion"] == "static"
+    driver.open(binary, automatic=True)
+    check(driver, """!document.querySelector('#organism-full').hidden &&
+        document.querySelector('#organism-care').checked &&
+        document.querySelector('#organism-motion').value === 'static'""",
+        "companion settings did not survive a fresh process")
+    driver.click('#organism-full')
+    check(driver, "document.querySelector('#organism-reply').textContent.includes('Ask for a story')",
+          "volatile companion replies leaked into a different process")
+    driver.click('#organism-close')
+    open_agent()
+    assert driver.execute("return document.querySelector('#shell-agent-turns').hidden")
+    saved_list(1)
+    check(driver, "document.querySelector('#shell-agent-saved-items bdi').textContent.includes('你好')",
+          "saved task lost its Unicode label")
+    driver.click("#shell-agent-saved-items li button:first-of-type")
+    check(driver, """document.querySelector('#shell-agent-draft').value === arguments[0] &&
+        document.querySelector('#shell-agent-insert').disabled && document.querySelector('#shell-agent-confirm').disabled &&
+        !document.querySelector('#shell-agent-copy').disabled && !document.querySelector('#shell-agent-reject').disabled""",
+        "previous proposal acquired new delivery rights", command)
+    assert not checkpoint.exists() and not marker.exists() and len(turns) == 1
+    saved_list(0)
+    driver.click("#shell-agent-shelve")
+    check(driver, "document.querySelector('#shell-agent-saved').hidden", "resumed task was not saved again")
+    saved_list(1)
+    driver.click("#shell-agent-saved-items li button:nth-of-type(2)")
+    check(driver, "document.activeElement.textContent === 'Cancel'", "delete confirmation should default to Cancel")
+    driver.click("#shell-agent-saved-items li .saved-delete")
+    check(driver, "document.querySelector('#shell-agent-saved-items').childElementCount === 0",
+          "confirmed deletion did not refresh the list")
+    assert not list(folder.glob("*.json")) and not marker.exists() and len(turns) == 1
+    driver.click("#shell-agent-close")
+    driver.close_terminal()
+    print(json.dumps({"agent_resume_after_process_restart": True, "stale_proposal_copy_only": True,
+                      "no_provider_or_pty_replay": True, "explicit_local_removal": True}), flush=True)
+
+
+def exercise_interactive_vim(driver, owned):
+    """Prove that the original shell remains blocked until its own editor exits."""
+    def prompt():
+        return driver.execute("""return document.activeElement.id === 'ime-input' &&
+            !document.querySelector('#terminal-tools').dataset.center &&
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt'""")
+
+    def send(text):
+        wait_for(prompt, "no local shell prompt for Vim")
+        driver.type("#ime-input", text + ENTER)
+
+    def edited():
+        return driver.execute("""return document.activeElement.id === 'vim9-input' &&
+            document.querySelector('#vim9-screen').dataset.source === 'vim9' &&
+            document.querySelector('#vim9-status').textContent.includes('native 中文.txt')""")
+
+    def receipt(name, expected=None):
+        file = owned / name
+        wait_for(lambda: file.exists() and file.stat().st_size and prompt(), "missing " + name)
+        if expected is not None:
+            assert file.read_text().strip() == expected
+        return file
+
+    driver.click("#settings-open")
+    check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "settings not ready")
+    assert not driver.execute("return document.querySelector('#terminal-vim-workbench').checked")
+    driver.click("#terminal-vim-workbench")
+    driver.click("#terminal-preferences-apply")
+    check(driver, "document.querySelector('#appearance-status').textContent.startsWith('Saved.')",
+          "Vim shell preference did not persist")
+    driver.click("#appearance-close")
+    driver.click("#open")
+    send("echo $$ > vim-shell-start")
+    pid = NATIVE["shell_identity"](receipt("vim-shell-start"))
+    send("vim --version > vim-version")
+    assert "VIM" in receipt("vim-version").read_text()
+    command = "vim -Nu NONE -n -i NONE -X -- 'native 中文.txt'"
+    file = owned / "native 中文.txt"
+    file.write_text("note\n")
+    send(command + "; echo $? > vim-saved")
+    wait_for(edited, "the native editor did not own the original filename and focus")
+    driver.type("#vim9-input", "iChange \ue00c:q" + ENTER)
+    check(driver, """document.querySelector('#vim9-status').textContent.includes('Modified') &&
+        !document.querySelector('#vim9-input').disabled""", "unsaved quit lost the active editor")
+    assert not (owned / "vim-saved").exists()
+    driver.type("#vim9-input", ":wq" + ENTER)
+    receipt("vim-saved", "0")
+    assert file.read_text() == "Change note\n"
+    # No prompt between editors. The next invocation can arrive before the
+    # previous WebView receives the PTY's drained notification.
+    following = "vim -Nu NONE -n -i NONE -X -- follow.txt"
+    send(command + "; echo $? > vim-cancelled; " + following + "; echo $? > vim-follow")
+    wait_for(edited, "second Vim shell entry was not accepted")
+    driver.type("#vim9-input", ":cq 7" + ENTER)
+    check(driver, """document.activeElement.id === 'vim9-input' &&
+        document.querySelector('#vim9-screen').dataset.source === 'vim9' &&
+        document.querySelector('#vim9-status').textContent.includes('follow.txt')""",
+        "consecutive Vim shell invocations lost focus or returned busy")
+    assert (owned / "vim-cancelled").read_text().strip() == "7"
+    assert not (owned / "vim-follow").exists()
+    driver.type("#vim9-input", "inext\ue00c:wq" + ENTER)
+    receipt("vim-follow", "0")
+    assert (owned / "follow.txt").read_text() == "next\n"
+    send("echo $$ > vim-shell-end")
+    assert NATIVE["shell_identity"](receipt("vim-shell-end")) == pid
+    driver.close_terminal()
+    print(json.dumps({"shell_vim_exact_argv": True, "shell_vim_refused_quit": True,
+                      "shell_vim_exit_codes": [0, 7, 0], "shell_vim_same_pty": True,
+                      "shell_vim_consecutive": True}), flush=True)
+
+
+def exercise_shared_eva_startup(driver, binary, owned):
+    """A saved choice only changes the native slot in a new window."""
+    prefs = owned / "XDG_CONFIG_HOME/aether/workbench.json"
+
+    def choose(enabled):
+        driver.click("#settings-open")
+        check(driver, """!document.querySelector('#terminal-preferences-apply').disabled &&
+            !document.querySelector('#shared-eva-enabled').disabled""", "Eva settings not ready")
+        if not driver.execute("return document.querySelector('#organism-settings').open"):
+            driver.click("#organism-settings summary")
+        assert driver.execute("return document.querySelector('#shared-eva-enabled').checked") != enabled
+        driver.click("#shared-eva-enabled")
+        driver.click("#terminal-preferences-apply")
+        check(driver, "document.querySelector('#appearance-status').textContent.includes('Saved. Restart')",
+              "settings did not explain that the active companion stays until restart")
+        stored = json.loads(prefs.read_text())
+        assert stored.get("shared_eva", False) == enabled
+        assert stored["organism"]["enabled"] and stored["organism"]["care"] and stored["vim_workbench"]
+        driver.click("#appearance-close")
+
+    choose(True)
+    assert driver.execute("return document.querySelector('#eva-open').hidden")
+    driver.close()
+    driver.open(binary, automatic=True)
+    check(driver, """!document.querySelector('#eva-open').hidden &&
+        document.querySelector('#organism-options').disabled &&
+        document.querySelector('#organism-full').hidden && document.querySelector('#organism-compact').hidden""",
+        "Shared Eva did not replace the offline surface")
+    choose(False)
+    assert not driver.execute("return document.querySelector('#eva-open').hidden")
+    driver.close_terminal()
+    driver.close()
+    driver.open(binary, automatic=True)
+    check(driver, """document.querySelector('#eva-open').hidden &&
+        !document.querySelector('#organism-options').disabled && !document.querySelector('#organism-full').hidden""",
+        "the offline companion did not return after disabling Shared Eva")
+    driver.close_terminal()
+    print(json.dumps({"shared_eva_startup": "off/on/off", "offline_preferences_preserved": True}), flush=True)
 
 
 def exercise_layout(driver):
@@ -1072,7 +2197,7 @@ def exercise_chat_reload(driver, fixture):
                       "cancel_updates_sidebar": True}), flush=True)
 
 
-def run(binary, jsh):
+def run(binary, jsh, *, restart_only=False):
     executable = shutil.which("WebKitWebDriver")
     if not executable or not os.environ.get("DISPLAY") or not os.environ.get("XAUTHORITY"):
         raise RuntimeError("run in authenticated Xvfb with WebKitWebDriver on PATH")
@@ -1098,6 +2223,15 @@ def run(binary, jsh):
         profiles = NATIVE["prepare_workspace"](owned, env, launch)
         prepare_remote_hosts(env, launch)
         provider, agent_turns = cleanup.enter_context(workbench_provider(env))
+        desktop_port = None
+        if restart_only and shutil.which("xdotool"):
+            desktop_port = env["AETHER_AI_BASE_URL"].rsplit(":", 1)[1]
+            for name in list(env):
+                if name.startswith("AETHER_AI_"):
+                    del env[name]
+            # The loopback fixture rejects Authorization. A desktop profile
+            # must not silently pick up credentials from the environment.
+            env["AETHER_AI_API_KEY"] = "unused-synthetic-fixture-value"
         with socket.socket() as slot:
             slot.bind(("127.0.0.1", 0))
             port = slot.getsockname()[1]
@@ -1134,12 +2268,25 @@ def run(binary, jsh):
         wait_for(ready, "loopback WebKitWebDriver not ready")
         cleanup.callback(driver.close)
         driver.open(binary, automatic=True)
+        if restart_only:
+            exercise_theme_preview(driver, owned)
+            if desktop_port:
+                exercise_ai_settings(driver, owned, desktop_port, agent_turns)
+                assert not provider[0]
+            exercise_local_companion(driver)
+            exercise_saved_agent_restart(driver, binary, owned, agent_turns)
+            exercise_interactive_vim(driver, owned)
+            exercise_shared_eva_startup(driver, binary, owned)
+            return
         pid, started = exercise_shell(driver, owned)
         # Compare with the settled grid from the last stty probe, before
         # exercise_layout starts changing the window and tab strip size.
         exercise_bundled_workflows(driver)
         exercise_commands(driver)
+        exercise_unified(driver)
         exercise_shell_agent(driver, owned, agent_turns)
+        exercise_pane_drag(driver, owned)
+        exercise_early_input(driver, owned)
         assert not provider[0], "Shell Agent unexpectedly triggered streaming Chat"
         exercise_shortcuts(driver, env)
         exercise_layout(driver)
@@ -1181,5 +2328,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--jsh", type=Path, required=True)
+    parser.add_argument("--restart-only", action="store_true", help="theme preview and explicitly saved agent tasks across app restarts")
     args = parser.parse_args()
-    run(args.binary.resolve(strict=True), args.jsh.resolve(strict=True))
+    run(args.binary.resolve(strict=True), args.jsh.resolve(strict=True), restart_only=args.restart_only)

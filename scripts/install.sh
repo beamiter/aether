@@ -85,16 +85,15 @@ write_desktop_entry() {
             *) exec_value+="$character" ;;
         esac
     done
-    cat >"$destination" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Aether Terminal
-Comment=Open a local or SSH terminal
-Exec=${exec_prefix}"$exec_value"
-Icon=$app_id
-Terminal=false
-Categories=System;TerminalEmulator;
-EOF
+    while IFS= read -r line; do
+        case "$line" in
+            Exec=tauri-terminal-lab*)
+                printf 'Exec=%s"%s"%s\n' "$exec_prefix" "$exec_value" "${line#Exec=tauri-terminal-lab}" ;;
+            Icon=tauri-terminal-lab) printf 'Icon=%s\n' "$app_id" ;;
+            StartupWMClass=tauri-terminal-lab) printf 'StartupWMClass=aether\n' ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < "$repo/packaging/aether.desktop" > "$destination"
     chmod 0644 -- "$destination"
 }
 
@@ -213,6 +212,7 @@ if ((desktop == 1)); then
         # packages reject all such paths in validate_staged_directory above.
         printf 'Skipping workflow examples to preserve the linked directory %q\n' "$workflow_dir" >&2
     else
+        # shellcheck source=scripts/workflow-assets.sh
         source "$repo/scripts/workflow-assets.sh"
         read_workflow_assets "$repo/scripts/workflows"
     fi

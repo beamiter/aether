@@ -1,10 +1,18 @@
-import {installBlockSearch} from './command-block-search.js';
-import {installCommandBlockBatchReview} from './command-block-batch-review.js';
-import {blockNavTarget,commandBlockRange} from './command-block-navigation.js';
+import {commandOutcome,commandExitLabel,commandFailed} from './command-outcome.js';
+import {comparisonTarget,comparisonDetails} from './command-comparison.js';
+import {installBlockSearch,openBlockHit} from './command-block-search.js';
+import {installCommandBlockBatchReview,validBatchText} from './command-block-batch-review.js';
+import {installCommandTimeline} from './command-timeline.js';
+import {installCommandRegions} from './command-regions.js';
+import {installOutputFilter} from './command-output-filter.js';
+import {commandDuration,blockNavTarget,commandBlockRange,MAX_COMMAND_BLOCKS as MAX_BLOCKS} from './command-block-navigation.js';
 import {annotatedOutput,decodeOutputAnnotations} from './command-output-annotations.js';
 import {completedReferenceRanges} from './file-preview.js';
 
-const MAX_BLOCKS=8;
+export {commandDuration};
+
+const filterLabels={failed:'Failed',slow:'Slow',bookmarked:'Bookmarked'};
+const emptyLabels={failed:'No failed commands in this pane.',slow:'No commands with an observed duration of at least one second.',bookmarked:'No bookmarked commands in this session.'};
 const MAX_OUTPUT_BYTES=16*1024;
 const encoder=new TextEncoder();
 const decimal=value=>typeof value==='string'&&/^[0-9]{1,20}$/.test(value);
@@ -27,9 +35,38 @@ function validOutputSource(source){
       (source.resized||source.start_size.every((dimension,index)=>dimension===source.end_size[index]));
 }
 
+// A response may reuse only revisions offered in this request, newest first.
+// The server still supplies the entire set of bookmarks, durations, recovery
+// flags and visibility revision. Missing entries are evicted, never unioned.
+export function materializeCommandWindow(reply,owner,previous=[]){
+  if(reply?.reused===undefined){validateCommandBlockSnapshot(reply,owner);return reply;}
+  const {reused,blocks:changed,...metadata}=reply;
+  const invalid=()=>{throw Error('Invalid retained command window.');};
+  if(!Array.isArray(reused)||!Array.isArray(changed)||reused.length>previous.length||
+      changed.length+reused.length>MAX_BLOCKS)invalid();
+  const known=new Map(previous.map(record=>[record.sequence,record]));
+  const blocks=[];
+  let next=0;
+  for(const sequence of reused){
+    const record=known.get(sequence);
+    if(!record||!decimal(sequence))invalid();
+    while(next<changed.length){
+      if(!decimal(changed[next]?.sequence))invalid();
+      if(BigInt(changed[next].sequence)<=BigInt(sequence))break;
+      blocks.push(changed[next++]);
+    }
+    blocks.push(record);
+    known.delete(sequence);
+  }
+  blocks.push(...changed.slice(next));
+  const snapshot={...metadata,blocks};
+  validateCommandBlockSnapshot(snapshot,owner);
+  return snapshot;
+}
+
 export function validateCommandBlockSnapshot(snapshot,owner){
   const identity=snapshot?.owner;
-  if(!sameOwner(identity,owner)||typeof snapshot.enabled!=='boolean'||
+  if(!sameOwner(identity,owner)||snapshot.reused!==undefined||typeof snapshot.enabled!=='boolean'||
       !Array.isArray(snapshot.blocks)||snapshot.blocks.length>MAX_BLOCKS||
       !Array.isArray(snapshot.bookmarked)||snapshot.bookmarked.length>snapshot.blocks.length||
       (!snapshot.enabled&&snapshot.blocks.length)){
@@ -38,7 +75,7 @@ export function validateCommandBlockSnapshot(snapshot,owner){
   let previous=null;
   for(const block of snapshot.blocks){
     const output=block?.output;
-    if(!decimal(block?.sequence)||BigInt(block.sequence)===0n||
+    if(!decimal(block?.sequence)||block.sequence.startsWith('0')||BigInt(block.sequence)>0xffffffffffffffffn||
         (previous!==null&&BigInt(block.sequence)>=previous)||
         !sha256(block.revision)||block.provenance!=='shell_reported'||!bounded(block.execution_id,1024)||!block.execution_id||
         !bounded(block.command,16*1024)||!block.command.trim()||
@@ -66,6 +103,12 @@ export function validateCommandBlockSnapshot(snapshot,owner){
       new Set(restored).size!==restored.length||
       restored.some(sequence=>!snapshot.blocks.some(block=>block.sequence===sequence))){
     throw new Error('Invalid restored command blocks.');
+  }
+  const durations=snapshot.durations_ms;
+  if(durations!==undefined&&(!durations||typeof durations!=='object'||Array.isArray(durations)||
+      Object.entries(durations).some(([sequence,ms])=>!commandDuration(ms)||restored.includes(sequence)||
+        !snapshot.blocks.some(block=>block.sequence===sequence)))){
+    throw new Error('Invalid command durations.');
   }
   if((snapshot.visibility_revision!==undefined||snapshot.can_undo_clear!==undefined)&&
       (!decimal(snapshot.visibility_revision)||BigInt(snapshot.visibility_revision)>0xffffffffffffffffn||
@@ -151,7 +194,7 @@ export function setSelectedOutputOpen(owner,currentOwner,selected,cards,open){
   return targets.length;
 }
 
-export function installCommandBlocks(document,{getOwner,read,changeVisibility,bookmark,find,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,previewOutput,prepareBatch,insertBatch,analyzeFailure,canAnalyzeFailure=()=>true,askBlock,canAskBlock=()=>true,announce}){
+export function installCommandBlocks(document,{getOwner,read,changeVisibility,bookmark,find,filterOutput,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,grid,previewOutput,prepareBatch,insertBatch,reviewRerun,canRerun=()=>true,typeAtPrompt,analyzeFailure,canAnalyzeFailure=()=>true,askBlock,canAskBlock=()=>true,announce}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
   const panel=document.querySelector('#command-block-panel');
@@ -170,14 +213,20 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   const older=document.querySelector('#block-older'),newer=document.querySelector('#block-newer');
   const findButton=document.querySelector('#block-find');
   const quickReview=document.querySelector('#block-review'),quickUndo=document.querySelector('#block-undo');
+  const removeSelected=document.querySelector('#block-remove');
+  const quickCompare=document.querySelector('#block-compare'),quickCopy=document.querySelector('#block-copy-command');
   const clearDialog=document.querySelector('#block-clear-review');
   const bookmarkFilter=document.querySelector('#command-block-bookmarked');
+  const filterControl=document.querySelector('#block-filter');
   const noBookmarks=document.querySelector('#command-block-no-bookmarks');
   const reviewForm=document.querySelector('#command-review-form');
   const beforeSelect=document.querySelector('#command-review-before');
   const afterSelect=document.querySelector('#command-review-after');
   const compareButton=document.querySelector('#command-review-compare');
   const reviewPanel=document.querySelector('#command-review');
+  const reviewDiff=document.querySelector('#command-review-diff'),reviewOutputs=document.querySelector('#command-review-outputs');
+  const reviewSource=document.querySelector('#command-review-source'),reviewCopy=document.querySelector('#command-review-copy');
+  const reviewDetails=document.querySelector('#command-review-details'),reviewReport=document.querySelector('#command-review-report');
   const reviewStatus=document.querySelector('#command-review-status');
   const reviewMarkdown=document.querySelector('#command-review-markdown');
   const reviewJson=document.querySelector('#command-review-json');
@@ -197,16 +246,23 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     action=>[action,document.querySelector(`#command-block-${action}`)]));
   const cards=new Map();
   const failureControls=new WeakMap();
+  const renderPlainOutput=new WeakMap();
   const searchCard=record=>{
     const card=cards.get(record.sequence);
     return card?.dataset.revision===record.revision?card:null;
   };
+  const lines=filterOutput&&installOutputFilter(document,{
+    panel,getOwner,cardFor:searchCard,scan:filterOutput,copy:copyText,returnToTerminal,
+  });
   const search=installBlockSearch(document,{
     getOwner:()=>controls.hidden||panel.hidden?null:getOwner(),
     scan:find,
+    copyText,
+    recordFor:record=>navigationRows.find(row=>sameRecord(row,record))?.record,
     cardFor:record=>{
+      lines?.close();
       const card=searchCard(record);
-      if(card?.hidden){bookmarkedOnly=false;applyBookmarkFilter();}
+      if(card?.hidden)setFilter('all');
       return card;
     },
     onRefresh:()=>refreshList(),
@@ -220,7 +276,8 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     },
   });
   let owner=null,request=null;
-  let bookmarkedOnly=false,bookmarkOperation=null;
+  let filter='all',bookmarkOperation=null,unified=false;
+  const sessionFilters=new Map();
   let chat=false,chatVisible=false,manuallyOpen=false,commandSearchOpen=false,searchDismissed=false;
   let desiredSequence=null,displayedSequence,attemptedSequence;
   let choices=new Map(),frozen=null,reviewOperation=null;
@@ -229,6 +286,18 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   let navigationRows=[],rangeStart=null;
   const navigationAnchors=new Map();
   const selectedRecords=new Map();
+  const timeline=installCommandTimeline(document,{choose:chooseTimelineRecord,review:reviewCommandBatch,goLive});
+  const regions=installCommandRegions(document,{
+    list,grid,copyText,feedback,getOwner,
+    available:()=>chat&&chatVisible&&!lines?.isOpen()&&canBrowseBlocks(),
+    lookup:card=>navigationRows.find(row=>searchCard(row)===card)?.record,
+    read:async attachment=>{
+      const snapshot=await read(attachment);
+      validateCommandBlockSnapshot(snapshot,attachment);
+      return snapshot.blocks;
+    },
+  });
+  let copyingCommands=null;
   let batchPreparation=null;
   const batch=prepareBatch&&insertBatch&&installCommandBlockBatchReview(document,{
     getOwner:()=>controls.hidden||panel.hidden?null:getOwner(),
@@ -243,32 +312,110 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   });
 
   const sameRecord=(left,right)=>!!left&&!!right&&left.sequence===right.sequence&&left.revision===right.revision;
-  const visibleNavigationRows=()=>bookmarkedOnly?navigationRows.filter(row=>row.bookmarked):navigationRows;
+  const visibleNavigationRows=()=>filter==='all'?navigationRows:navigationRows.filter(row=>row[filter]);
   function currentCommandBlock(){
     const remembered=navigationAnchors.get(owner?.session);
     return visibleNavigationRows().find(row=>sameRecord(row,remembered))??null;
   }
 
-  function batchRecords(){
+  function batchRecords(currentOnly=false){
     const current=currentCommandBlock();
-    const records=selectedRecords.size?[...selectedRecords.values()]:current?[current.record]:[];
-    if(!records.length||records.some(record=>!searchCard(record)))return [];
+    const records=!currentOnly&&selectedRecords.size?[...selectedRecords.values()]:current?[current.record]:[];
+    if(!records.length||records.some(record=>!searchCard(record)||searchCard(record).hidden))return [];
     return records.sort((left,right)=>BigInt(left.sequence)<BigInt(right.sequence)?-1:1);
   }
 
-  function batchIsCurrent(records,attachment){
+  function batchIsCurrent(records,attachment,currentOnly=false){
     if(!attachment||owner!==attachment||getOwner()!==attachment||controls.hidden||panel.hidden||request)return false;
-    const chosen=batchRecords();
+    const chosen=batchRecords(currentOnly);
     return chosen.length===records.length&&chosen.every((record,index)=>sameRecord(record,records[index]));
   }
 
   async function verifyBatchCopy(view){
     const {owner:attachment,records,text}=view;
     const snapshot=await read(attachment);
-    if(!batchIsCurrent(records,attachment))return false;
+    if(!batchIsCurrent(records,attachment,view.currentOnly))return false;
     validateCommandBlockSnapshot(snapshot,attachment);
     const matches=records.map(record=>snapshot.blocks.find(block=>sameRecord(block,record)));
     return matches.every(Boolean)&&matches.map(block=>block.command).join('\n')===text;
+  }
+
+  let rerunOperation=null;
+  function rerunTarget(){
+    if(!reviewRerun||rerunOperation||!canBrowseBlocks()||!canRerun())return;
+    const records=batchRecords();
+    if(records.length===1&&searchCard(records[0])?.querySelector('.command-block-rerun'))return records[0];
+  }
+  async function reviewSelectedRerun(record=rerunTarget()){
+    if(!record||!sameRecord(record,rerunTarget()))return;
+    const operation=rerunOperation={},attachment=owner;
+    const button=searchCard(record).querySelector('.command-block-rerun');
+    button.disabled=true;
+    const current=()=>rerunOperation===operation&&attachment===getOwner()&&owner===attachment&&!panel.hidden;
+    try{
+      const submitted=await reviewRerun(attachment,{sequence:record.sequence,revision:record.revision});
+      if(!current())return;
+      if(submitted===true){
+        goLive();
+        feedback('Submitted command #'+record.sequence+' once.');
+      }else if(submitted===false)feedback('Cancelled. Nothing was submitted.');
+      else feedback('Could not verify the submission. Check the terminal before retrying.');
+    }catch(error){
+      if(current())feedback(String(error?.message??error));
+    }finally{
+      button.disabled=false;
+      if(rerunOperation===operation)rerunOperation=null;
+    }
+  }
+
+  function canCopyCommands(currentOnly=false){
+    return !!copyText&&!copyingCommands&&canBrowseBlocks()&&batchRecords(currentOnly).length>0;
+  }
+  async function copyCommands(currentOnly=false){
+    if(!canCopyCommands(currentOnly))return;
+    const records=batchRecords(currentOnly),attachment=owner,text=records.map(record=>record.command).join('\n');
+    if(!validBatchText(text)){feedback('Select fewer commands to fit the clipboard limit.');return;}
+    const operation=copyingCommands={};
+    updateNavigationControls();
+    try{
+      const verified=await verifyBatchCopy({owner:attachment,records,text,currentOnly});
+      if(copyingCommands!==operation||getOwner()!==attachment||panel.hidden||controls.hidden)return;
+      if(!verified||!batchIsCurrent(records,attachment,currentOnly)){feedback('The command selection changed. Select it again.');return;}
+      await copyText(text);
+      if(copyingCommands===operation&&getOwner()===attachment)feedback(records.length===1?'Command copied.':records.length+' commands copied.');
+    }catch{
+      if(copyingCommands===operation&&getOwner()===attachment)feedback('Could not verify or copy the selected commands.');
+    }finally{
+      if(copyingCommands===operation){copyingCommands=null;updateNavigationControls();}
+    }
+  }
+
+  function resolveComparison(){
+    const current=currentCommandBlock();
+    const selected=selectedRecords.size?[...selectedRecords.values()]:current?[current.record]:[];
+    return comparisonTarget(navigationRows,selected,record=>searchCard(record)?.hidden===false);
+  }
+
+  function sameComparison(target,attachment){
+    if(!canBrowseBlocks()||owner!==attachment)return false;
+    const next=resolveComparison();
+    return next.previous===target.previous&&next.records?.every((record,i)=>sameRecord(record,target.records[i]));
+  }
+
+  async function comparePair(){
+    if(!compare||!canBrowseBlocks()||reviewOperation)return;
+    const target=resolveComparison();
+    if(!target.records){feedback(target.reason);return;}
+    const [before,after]=target.records;
+    commandSearchOpen=false;delete tools.dataset.search;
+    tools.open=true;
+    beforeSelect.value=before.revision;afterSelect.value=after.revision;
+    reviewControls();
+    const review=await freezeSelection(null,target);
+    if(review&&review===frozen&&tools.open){
+      tools.dataset.comparison='true';
+      tools.scrollTop=0;reviewDiff.focus({preventScroll:true});
+    }
   }
 
   function canReviewBatch(){
@@ -303,14 +450,42 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     return !!owner&&getOwner()===owner&&!controls.hidden&&!panel.hidden&&!request&&!bookmarkOperation&&!recordExport;
   }
 
+  function filterTarget(){
+    if(!lines||!canBrowseBlocks())return;
+    const records=batchRecords();
+    if(records.length===1)return records[0].output.text?records[0]:null;
+    if(selectedRecords.size)return;
+    return visibleNavigationRows().findLast(row=>row.record.output.text)?.record;
+  }
+  function showOutputFilter(record){
+    const card=record&&searchCard(record);
+    if(!card||card.hidden||!record.output.text||!rememberCommandBlock(record))return;
+    regions.invalidate();
+    if(commandSearchOpen){search.suspend();commandSearchOpen=false;delete tools.dataset.search;}
+    if(chat)tools.open=false;
+    lines.open(record,card);
+  }
+  function toggleOutputFilter(){
+    if(lines?.isOpen())lines.close(true);
+    else showOutputFilter(filterTarget());
+  }
+
   let unread=0;
   let clearIntent=null;
   function canClear(){return canBrowseBlocks()&&!clearBlocks.disabled&&!clearDialog.open;}
-  function askClear(){
-    if(!canClear())return;
-    clearIntent={owner,rows:navigationRows};
-    document.querySelector('#block-clear-count').textContent='This removes all '+cards.size+
-      (cards.size===1?' command':' commands')+' from this pane, including any hidden by filters.';
+  function canRemove(){return canClear()&&(!chat||chatVisible)&&!!batchRecords().length;}
+  function askClear(selected=false){
+    if(selected?!canRemove():!canClear())return;
+    const records=selected?batchRecords():null;
+    clearIntent={owner,rows:navigationRows,records};
+    document.querySelector('#block-clear-title').textContent=selected?'Remove selected commands?':'Clear completed commands?';
+    document.querySelector('#block-clear-confirm').textContent=selected?'Remove selected':'Clear completed commands';
+    const preview=document.querySelector('#block-clear-preview');
+    preview.hidden=!selected;
+    preview.textContent=records?.map(record=>'#'+record.sequence+'  '+record.command).join('\n')??'';
+    const n=records?.length??cards.size;
+    document.querySelector('#block-clear-count').textContent='This removes '+(selected?'':'all ')+n+
+      (n===1?' command':' commands')+' from this pane'+(selected?'.':', including any hidden by filters.');
     clearDialog.showModal();
   }
   document.querySelector('#block-clear-cancel').addEventListener('click',()=>clearDialog.close());
@@ -318,9 +493,16 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     const intent=clearIntent;
     if(!intent||!clearDialog.open)return;
     clearDialog.close();
-    if(canClear()&&owner===intent.owner&&intent.rows===navigationRows)void refreshList('clear');
+    if(!canClear()||owner!==intent.owner||intent.rows!==navigationRows)return;
+    if(!intent.records)void refreshList('clear');
+    else if(canRemove()&&batchIsCurrent(intent.records,intent.owner)){
+      returnToTerminal();
+      void refreshList('remove',intent.records.map(({sequence,revision})=>({sequence,revision})));
+    }
   });
-  clearDialog.addEventListener('close',()=>{if(!clearDialog.open)clearIntent=null;});
+  clearDialog.addEventListener('close',()=>{
+    if(!clearDialog.open){clearIntent=null;document.querySelector('#block-clear-preview').textContent='';}
+  });
   function outputTarget(){
     if(!canBrowseBlocks())return;
     const records=batchRecords();
@@ -352,7 +534,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     if(!target||records.length>1)return;
     const card=searchCard(target);
     if(!card||card.hidden)return;
-    if(action!=='ask'&&(!Number.isInteger(target.exit)||target.exit===0||target.exit===130))return;
+    if(action!=='ask'&&!commandFailed(target.exit))return;
     if(action==='correct'){
       const button=card.querySelector('.command-block-correction');
       if(button)return ()=>button.click();
@@ -367,25 +549,54 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     if(!chat||!chatVisible||!canBrowseBlocks()||!navigationRows.length||event.metaKey||
         event.altKey||event.shiftKey||event.isComposing||event.keyCode===229||event.defaultPrevented)return false;
     if(event.ctrlKey){
-      if(event.key==='Home')list.scrollTop=0;
+      if(event.key==='Home'){releaseNavigation();list.scrollTop=0;}
       else if(event.key==='End')goLive();
+      else if(event.key==='ArrowUp')return runNavigation('previous');
+      else if(event.key==='ArrowDown'&&currentCommandBlock())return runNavigation('next');
       else return false;
     }else{
       if(!['PageUp','PageDown'].includes(event.key)||!list.clientHeight||list.scrollHeight<=list.clientHeight)return false;
       const step=Math.max(1,list.clientHeight-32);
+      releaseNavigation();
       list.scrollTop+=event.key==='PageUp'?-step:step;
     }
     showLiveState();
     return true;
   }
+  // A fresh command typed at the live prompt should not disappear behind
+  // an old unread marker. Keep deliberate filters and open reviews intact.
+  function followOnSubmit(){
+    if(!chat||!chatVisible||!owner||filter!=='all'||controls.hidden||panel.hidden||
+        tools.open||lines?.isOpen()||clearDialog.open)return;
+    if(!atBottom()||currentCommandBlock()||selectedRecords.size||unread)goLive();
+  }
   const positions=new Map();
-  const atBottom=()=>list.scrollHeight-list.clientHeight-list.scrollTop<4;
+  const atBottom=()=>!list.clientHeight||list.scrollHeight-list.clientHeight-list.scrollTop<4;
+  const followsLive=()=>atBottom()&&!(unified&&(currentCommandBlock()||selectedRecords.size));
+  function releaseNavigation(){
+    if(!unified||!owner||!navigationAnchors.delete(owner.session))return;
+    if(!selectedRecords.size)rangeStart=null;
+    updateRecordControls();
+  }
+  // Use only the freshly measured, revision-bound card headings. After a
+  // reflow or eviction a numeric sequence is not a scroll position.
+  function viewportTarget(rows,direction){
+    if(atBottom())return direction<0?rows.at(-1):null;
+    const top=list.getBoundingClientRect().top;
+    const placed=rows.map(row=>{
+      const card=searchCard(row);
+      const heading=card&&!card.hidden&&card.querySelector('summary')?.getBoundingClientRect?.();
+      return heading?.height?{row,y:heading.top}:null;
+    }).filter(Boolean);
+    if(direction<0)return (placed.findLast(item=>item.y<top-1)??placed[0])?.row;
+    return placed.find(item=>item.y>top+1)?.row;
+  }
   // Keep only the identity and offset of a visible record. A full-screen
   // application temporarily takes all the space and WebKit resets scrollTop.
   function rememberPosition(){
-    if(!chat||!owner||!list.clientHeight||!cards.size||bookmarkedOnly)return;
+    if(!chat||!owner||!list.clientHeight||!cards.size||filter!=='all')return;
     const top=list.getBoundingClientRect().top;
-    const anchor=!atBottom()&&[...list.children].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>top);
+    const anchor=!followsLive()&&[...list.children].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>top);
     positions.delete(owner.session);
     if(!anchor)return;
     positions.set(owner.session,{sequence:anchor.dataset.sequence,revision:anchor.dataset.revision,
@@ -393,7 +604,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     if(positions.size>32)positions.delete(positions.keys().next().value);
   }
   function restorePosition(){
-    if(!chat||!owner||!list.clientHeight||!cards.size||bookmarkedOnly)return;
+    if(!chat||!owner||!list.clientHeight||!cards.size||filter!=='all')return;
     const saved=positions.get(owner.session);
     const card=saved&&searchCard(saved);
     if(card&&!card.hidden){
@@ -406,21 +617,26 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   function showLiveState(){
     if(!chat||controls.hidden||panel.hidden||list.clientHeight===0)return;
     const total=visibleNavigationRows().length;
-    const following=!total||atBottom();
+    const following=!total||followsLive();
     if(following)unread=0;
-    const label=bookmarkedOnly?'Bookmarked':following?'Live':'History';
+    const label=filterLabels[filter]??(following?'Live':'History');
     const text=label+' · '+total+(total===1?' command':' commands')+
       (selectedRecords.size?' · '+selectedRecords.size+' selected':'');
     if(count.textContent!==text)count.textContent=text;
-    live.hidden=following&&!currentCommandBlock()&&!bookmarkedOnly&&!selectedRecords.size;
+    live.hidden=following&&!currentCommandBlock()&&filter==='all'&&!selectedRecords.size;
     const button=unread?unread+' new ↓':'Live ↓';
     if(live.textContent!==button)live.textContent=button;
-    empty.hidden=!!total||!!bookmarkedOnly||!!request;
+    if(unified&&!currentCommandBlock()){
+      navigationButtons.next.disabled=newer.disabled=!canBrowseBlocks()||!total||atBottom();
+    }
+    empty.hidden=!!total||filter!=='all'||!!request;
   }
 
   function goLive(){
+    lines?.close();
+    regions.invalidate();
     if(chat){
-      if(bookmarkedOnly){bookmarkedOnly=false;applyBookmarkFilter();}
+      if(filter!=='all')setFilter('all');
       navigationAnchors.delete(owner?.session);
       positions.delete(owner?.session);
       selectNavigationRecords([]);
@@ -440,9 +656,20 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     for(const [action,[direction,filter]] of Object.entries(moves)){
       navigationButtons[action].disabled=!available||!blockNavTarget(rows,current,direction,filter);
     }
+    if(unified)navigationButtons.next.disabled=!available||!rows.length||(!current&&atBottom());
     older.disabled=navigationButtons.previous.disabled;
     newer.disabled=navigationButtons.next.disabled;
     findButton.disabled=!find||!available;
+    quickCopy.hidden=!copyText||!selectedRecords.size&&!current;
+    quickCopy.disabled=!canCopyCommands();
+    removeSelected.hidden=!changeVisibility||!visibility?.enabled||!selectedRecords.size&&!current;
+    removeSelected.disabled=!canRemove();
+    const target=resolveComparison();
+    quickCompare.hidden=!compare||selectedRecords.size!==2&&!target.records;
+    quickCompare.disabled=!available||!!reviewOperation||!target.records;
+    quickCompare.title=target.label??target.reason;
+    quickCompare.setAttribute('aria-label',quickCompare.title);
+    timeline.update(unified&&chatVisible&&!controls.hidden&&!panel.hidden?rows:[],current,selectedRecords,available);
     showLiveState();
     navigationButtons.top.disabled=navigationButtons.bottom.disabled=!available||!current;
     navigationButtons['select-all'].disabled=!available||!rows.length;
@@ -494,7 +721,24 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     return true;
   }
 
+  function chooseTimelineRecord(target,anchor,extend,keepFocus){
+    if(!unified||!canBrowseBlocks())return;
+    const rows=visibleNavigationRows();
+    if(!rows.includes(target)||anchor&&!rows.includes(anchor))return;
+    if(anchor||extend){
+      if(anchor)rangeStart=anchor;
+      if(!selectNavigationRange(target))return;
+    }else{
+      if(!rememberCommandBlock(target))return;
+      selectNavigationRecords([]);
+    }
+    const card=searchCard(target);
+    if(keepFocus){card.open=true;card.querySelector('summary').scrollIntoView?.({block:'nearest'});}
+    else revealBlock(card);
+  }
+
   function revealBlock(card,edge){
+    lines?.close();
     card.open=true;
     const summary=card.querySelector('summary');
     summary.focus({preventScroll:true});
@@ -515,7 +759,11 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       return true;
     }
     const move=moves[action];
-    const target=action==='oldest'?rows[0]:action==='newest'?rows.at(-1):move?blockNavTarget(rows,current,...move):current;
+    const step=unified&&(action==='previous'||action==='next')&&!extend;
+    if(chat&&!extend&&action==='next'&&current===rows.at(-1)&&current){goLive();return true;}
+    const target=step&&!current?viewportTarget(rows,move[0]):
+      action==='oldest'?rows[0]:action==='newest'?rows.at(-1):move?blockNavTarget(rows,current,...move):current;
+    if(step&&action==='next'&&!target&&!atBottom()){goLive();return true;}
     if(!target){
       if(move)status.textContent=move[1]==='bookmarked'?'No bookmarked commands in this pane.':
         move[1]==='failed'?'No further failed commands.':'No further completed commands.';
@@ -542,6 +790,10 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     panel.hidden=!open;
     toggle.setAttribute('aria-expanded',String(open));
     if(!open){
+      lines?.close();
+      regions.invalidate();
+      copyingCommands=null;
+      rerunOperation=null;
       batchPreparation=null;batch?.close?.({restoreFocus:false});
       request=null;pendingCommandAction=null;attemptedSequence=undefined;refresh.disabled=!!bookmarkOperation;
       commandSearchOpen=false;searchDismissed=false;search.setAvailable(false);
@@ -564,7 +816,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     if(chat)tools.open=false;
     delete tools.dataset.search;
     bookmarkOperation=null;
-    bookmarkedOnly=false;
+    filter=sessionFilters.get(owner?.session)??'all';
     bookmarkFilter.hidden=true;
     setOpen(false);
     desiredSequence=null;
@@ -573,19 +825,29 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     status.textContent='';
     cards.clear();
     list.replaceChildren();
-    applyBookmarkFilter();
     resetRecordActions();
     setChoices([]);
     showRecordOptions([]);
+    applyFilter();
     updateVisibilityControls();
   }
 
   function resetRecordActions(){
+    copyingCommands=null;
     batchPreparation=null;batch?.invalidate?.();
     reviewOperation=null;
     frozen=null;
+    delete tools.dataset.comparison;
+    setReviewSource(false);
+    for(const side of ['left','right']){
+      document.querySelector('#command-review-'+side+'-name').textContent='';
+      document.querySelector('#command-review-'+side).textContent='';
+    }
     reviewPanel.hidden=true;
     delete reviewPanel.dataset.reviewId;
+    reviewDetails.open=false;
+    document.querySelector('#command-review-metadata').textContent='';
+    document.querySelector('#command-review-outcomes').textContent='';
     document.querySelector('#command-review-diff').textContent='';
     document.querySelector('#command-review-summary').textContent='';
     reviewStatus.textContent='';
@@ -608,7 +870,13 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     updateNavigationControls();
   }
 
-  function setChatPresentation(enabled,visible,newestCompleted){
+  function setChatPresentation(enabled,visible,newestCompleted,mode){
+    const changed=unified!==(mode==='unified')||chatVisible!==visible||chat!==enabled;
+    if(changed){lines?.close();regions.invalidate();}
+    if(unified!==(mode==='unified')){
+      unified=mode==='unified';
+      for(const card of cards.values())renderPlainOutput.get(card)?.();
+    }
     if(chat!==enabled){
       tools.open=!enabled;
       const displayed=[...list.children].reverse();
@@ -624,10 +892,18 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     toggle.hidden=chat||!owner;
     const wasHidden=controls.hidden;
     const hide=!owner||(chat&&!chatVisible);
-    if(hide&&!wasHidden)search.suspend();
+    if(hide&&!wasHidden){
+      search.suspend();
+      if(clearDialog.open)clearDialog.close();
+      navigationAnchors.delete(owner?.session);
+      if(selectedRecords.size)selectNavigationRecords([]);
+      rangeStart=null;
+      batch?.close?.({restoreFocus:false});
+    }
     controls.hidden=hide;
     const open=chat||manuallyOpen;
     if(panel.hidden===open)setOpen(open);
+    else if(changed)updateNavigationControls();
     refreshChat();
     if(wasHidden&&!hide&&!panel.hidden&&!request&&!searchForm.hidden)void search.refresh();
   }
@@ -658,18 +934,32 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     updateVisibilityControls();
   }
 
+  function reconcileOptions(container,nodes){
+    if(!container.firstElementChild){container.replaceChildren(...nodes);return;}
+    const keep=new Set(nodes);
+    for(const child of [...container.children])if(!keep.has(child))child.remove();
+    let before=container.firstElementChild;
+    for(const node of nodes){
+      if(before===node)before=before.nextElementSibling;
+      else container.insertBefore(node,before);
+    }
+  }
+
   function setChoices(blocks){
     choices=new Map(blocks.filter(block=>block.output.kind==='text').map(block=>[block.revision,block]));
     const keys=[...choices.keys()];
     const previous=[beforeSelect.value,afterSelect.value];
     for(const [index,select] of [beforeSelect,afterSelect].entries()){
-      select.replaceChildren();
+      const options=new Map([...select.children].map(node=>[node.value,node]));
+      const ordered=[];
       for(const [key,block] of choices){
+        if(options.has(key)){ordered.push(options.get(key));continue;}
         const command=block.command.replace(/[\r\n\t]/g,' ');
         const option=element('option',`#${block.sequence} · ${command.slice(0,110)}${command.length>110?'…':''}`);
         option.value=key;
-        select.append(option);
+        ordered.push(option);
       }
+      reconcileOptions(select,ordered);
       select.value=choices.has(previous[index])?previous[index]:keys[index===0?1:0]??'';
     }
     reviewControls();
@@ -708,8 +998,14 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     const byRevision=new Set(blocks.map(block=>block.revision));
     const retired=[...selectedRecords.values()].filter(block=>!byRevision.has(block.revision));
     const attachment=owner;
+    const previous=new Map(recordOptions.map(option=>[option.record.revision,option]));
     recordOptions=[...retired,...blocks].map(record=>{
       const available=byRevision.has(record.revision);
+      const prior=previous.get(record.revision);
+      if(prior?.available===available&&sameRecord(prior.record,record)){
+        prior.checkbox.checked=selectedRecords.has(record.revision);
+        return prior;
+      }
       const command=record.command.replace(/[\r\n\t]/g,' ');
       const text=element('bdi',`#${record.sequence} · ${command.slice(0,130)}${command.length>130?'…':''}${available?'':' · no longer retained'}`);
       const checkbox=element('input');
@@ -732,7 +1028,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       });
       return {record,available,checkbox,label};
     });
-    recordsOptions.replaceChildren(...recordOptions.map(option=>option.label));
+    reconcileOptions(recordsOptions,recordOptions.map(option=>option.label));
     updateRecordControls();
   }
 
@@ -767,9 +1063,17 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   function openFromCommand(action,detail){
     const attachment=getOwner();
     if(!attachment||controls.hidden)return;
-    if(action==='search'){commandSearchOpen=true;searchDismissed=false;tools.dataset.search='true';}
+    lines?.close();
+    if(action==='compare'&&canBrowseBlocks()&&(selectedRecords.size||currentCommandBlock()))return comparePair();
+    delete tools.dataset.comparison;
+    if(action==='reveal'){
+      search.suspend();
+      searchDismissed=true;
+      tools.open=false;
+    }
+    if(action==='search'){releaseNavigation();commandSearchOpen=true;searchDismissed=false;tools.dataset.search='true';}
     else if(action!=='navigate'){commandSearchOpen=false;delete tools.dataset.search;}
-    if(action!=='navigate')tools.open=true;
+    if(action!=='navigate'&&action!=='reveal')tools.open=true;
     manuallyOpen=true;
     setOpen(true);
     pendingCommandAction={action,attachment,detail};
@@ -783,14 +1087,26 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     const {action}=pending;
     if(action==='search'&&!searchForm.hidden){
       document.querySelector('#command-block-query').focus();
+    }else if(action==='reveal'){
+      const {hit,current}=pending.detail;
+      if(!current())return;
+      const card=searchCard(hit.record);
+      if(card){
+        if(card.hidden)setFilter('all');
+        if(selectedRecords.size)selectNavigationRecords([]);
+        if(openBlockHit(document,card,hit)&&rememberCommandBlock(hit.record))return;
+      }
+      feedback('This match is no longer retained. Search the workspace again.');
     }else if(action==='navigate'){
       runNavigation(pending.detail);
     }else if(action==='clear'||action==='undo-clear'){
       const control=action==='clear'?clearBlocks:undoClear;
       if(!control.disabled)return refreshList(action);
       status.textContent=action==='clear'?'There are no completed blocks to clear.':'There is no previous clear to undo.';
-    }else if(action==='compare'&&!reviewForm.hidden){
-      beforeSelect.focus();
+    }else if(action==='compare'){
+      if(selectedRecords.size||currentCommandBlock())return comparePair();
+      if(!reviewForm.hidden)beforeSelect.focus();
+      else feedback('At least two commands with retained text are needed for comparison.');
     }else if(action==='collapse'||action==='expand'){
       if(recordsPanel.hidden)return;
       recordsPanel.open=true;
@@ -818,23 +1134,88 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     else openFromCommand('search');
   }
 
-  async function freezeSelection(event){
-    event.preventDefault();
+  function setReviewSource(shown){
+    reviewDiff.hidden=shown;
+    reviewOutputs.hidden=!shown;
+    reviewSource.setAttribute('aria-pressed',String(shown));
+  }
+  function closeComparison(){
+    if(tools.dataset.comparison){
+      delete tools.dataset.comparison;
+      tools.open=false;
+      if(!quickCompare.hidden&&!quickCompare.disabled)quickCompare.focus({preventScroll:true});
+      else returnToTerminal();
+    }else{
+      reviewPanel.hidden=true;
+      compareButton.focus({preventScroll:true});
+    }
+  }
+  reviewSource.addEventListener('click',()=>setReviewSource(reviewOutputs.hidden));
+  document.querySelector('#command-review-close').addEventListener('click',closeComparison);
+  reviewPanel.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&!event.isComposing&&!event.defaultPrevented){
+      event.preventDefault();event.stopPropagation();closeComparison();
+    }
+  });
+  async function copyReview(report){
+    const receipt=frozen;
+    if(!receipt||reviewPanel.hidden||!copyText||getOwner()!==owner)return;
+    try{
+      await copyText(report?receipt.details.report:receipt.comparison);
+      if(receipt===frozen)reviewStatus.textContent=report?'Report copied.':'Comparison copied.';
+    }catch{if(receipt===frozen)reviewStatus.textContent='Could not copy the comparison.';}
+  }
+  reviewCopy.addEventListener('click',()=>copyReview(false));
+  reviewReport.addEventListener('click',()=>copyReview(true));
+
+  function renderComparison(text,earlier,later){
+    reviewReport.hidden=reviewCopy.hidden=!copyText;
+    reviewCopy.disabled=!text;
+    setReviewSource(false);
+    reviewDiff.scrollTop=0;
+    // Keep a very large comparison as one literal text node. The exact
+    // receipt remains the source for clipboard and export in both cases.
+    const lines=text.split(/(?<=\n)/,2049);
+    if(lines.length>2048)reviewDiff.textContent=text;
+    else reviewDiff.replaceChildren(...lines.map((line,i)=>{
+      const kind=line.startsWith('@@')||i<2&&/^(---|\+\+\+) /.test(line)?'diff-meta':
+        line.startsWith('+')?'diff-added':line.startsWith('-')?'diff-removed':'diff-context';
+      return element('span',line,kind);
+    }));
+    for(const [side,record] of [['left',earlier],['right',later]]){
+      const name=document.querySelector('#command-review-'+side+'-name'),body=document.querySelector('#command-review-'+side);
+      name.textContent='#'+record.sequence+' · '+record.command.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,160);
+      body.textContent=record.output.text;
+      body.scrollTop=0;
+    }
+  }
+
+  async function freezeSelection(event,pair=null){
+    event?.preventDefault();
     const attachment=getOwner(),before=selection(beforeSelect),after=selection(afterSelect);
     if(!attachment||!before||!after||before.sequence===after.sequence||reviewOperation)return;
+    const earlier=choices.get(before.revision),later=choices.get(after.revision);
     const action={};
     reviewOperation=action;
     reviewControls();
     try{
       const receipt=await compare(attachment,before,after);
       if(getOwner()!==attachment||reviewOperation!==action||panel.hidden)return;
+      if(pair&&!sameComparison(pair,attachment)){
+        reviewStatus.textContent='The selected commands changed. Compare the new selection again.';return;
+      }
       validateFrozenReview(receipt,attachment);
-      frozen=receipt;
+      const details=comparisonDetails(navigationRows,[earlier,later],receipt);
+      frozen={...receipt,details};
       reviewPanel.hidden=false;
       reviewPanel.dataset.reviewId=receipt.reviewId;
-      document.querySelector('#command-review-summary').textContent=receipt.summary;
-      document.querySelector('#command-review-diff').textContent=receipt.comparison;
+      reviewDetails.open=false;
+      document.querySelector('#command-review-metadata').textContent=details.body;
+      document.querySelector('#command-review-outcomes').textContent=details.title;
+      document.querySelector('#command-review-summary').textContent='#'+before.sequence+' → #'+after.sequence+' · '+details.summary;
+      renderComparison(receipt.comparison,earlier,later);
       reviewStatus.textContent='';
+      return frozen;
     }catch(error){
       if(reviewOperation===action&&getOwner()===attachment&&!panel.hidden)reviewStatus.textContent=String(error);
     }finally{
@@ -868,14 +1249,34 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     }
   }
 
-  function applyBookmarkFilter(){
-    bookmarkFilter.setAttribute('aria-pressed',String(bookmarkedOnly));
-    let anyVisible=false;
-    for(const card of cards.values()){
-      card.hidden=bookmarkedOnly&&card.dataset.bookmarked!=='true';
-      anyVisible ||= !card.hidden;
+  function setFilter(next){
+    filter=Object.hasOwn(filterLabels,next)?next:'all';
+    if(owner){
+      sessionFilters.delete(owner.session);
+      if(filter!=='all')sessionFilters.set(owner.session,filter);
+      if(sessionFilters.size>32)sessionFilters.delete(sessionFilters.keys().next().value);
     }
-    noBookmarks.hidden=!bookmarkedOnly||anyVisible;
+    applyFilter();
+  }
+
+  function applyFilter(){
+    regions.invalidate();
+    bookmarkFilter.setAttribute('aria-pressed',String(filter==='bookmarked'));
+    filterControl.value=filter;
+    filterControl.dataset.filtered=String(filter!=='all');
+    const visible=new Set(visibleNavigationRows().map(row=>row.revision));
+    for(const card of cards.values())card.hidden=!visible.has(card.dataset.revision);
+    lines?.sync();
+    for(const {record,available,label} of recordOptions)label.hidden=available&&!visible.has(record.revision);
+    // A range must never turn into a smaller, different batch silently.
+    if(recordOptions.some(({record,available})=>available&&selectedRecords.has(record.revision)&&!visible.has(record.revision))){
+      batch?.invalidate?.();
+      selectNavigationRecords([]);
+      rangeStart=null;
+      feedback('Selection cleared because the filter hid selected commands.');
+    }
+    noBookmarks.hidden=filter==='all'||!!visible.size;
+    if(!noBookmarks.hidden)noBookmarks.textContent=emptyLabels[filter];
     updateNavigationControls();
   }
 
@@ -901,8 +1302,8 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       await bookmark(attachment,{sequence,revision},bookmarked);
       if(bookmarkOperation!==operation||getOwner()!==attachment)return false;
       showBookmark(card,bookmarked);
-      if(bookmarkedOnly&&!bookmarked&&document.activeElement===button)bookmarkFilter.focus();
-      applyBookmarkFilter();
+      if(filter==='bookmarked'&&!bookmarked&&document.activeElement===button)(chat?filterControl:bookmarkFilter).focus();
+      applyFilter();
       if(!panel.hidden)feedback(bookmarked?'Command bookmarked.':'Bookmark removed.');
       return true;
     }catch(error){
@@ -922,19 +1323,22 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     }
   }
 
-  function makeCard(block,attachment,restored){
+  function makeCard(block,attachment,restored,duration){
     const card=element('details',undefined,'command-block');
     card.dataset.sequence=block.sequence;
     card.dataset.revision=block.revision;
-    card.dataset.outcome=block.exit===0?'success':block.exit===null?'unknown':'failure';
+    card.dataset.outcome=commandOutcome(block.exit);
     card.open=chat;
     const actions=element('div',undefined,'command-block-actions');
     const summary=element('summary');
     const command=element('code',block.command,'command-block-command');
-    const outcomeLabel=block.exit===null?'Exit status unavailable':`Exit ${block.exit}`;
+    command.dataset.copyRegion='command';
+    const outcomeLabel=commandExitLabel(block.exit);
     const outcome=element('span',block.exit===null?'—':outcomeLabel,'command-block-outcome');
-    outcome.setAttribute('aria-label',outcomeLabel);
-    outcome.title=outcomeLabel;
+    const elapsed=commandDuration(duration);
+    if(elapsed)outcome.dataset.duration=elapsed;
+    outcome.title=outcomeLabel+(elapsed?' · Observed running time ≈ '+elapsed:'');
+    outcome.setAttribute('aria-label',outcome.title);
     summary.append(outcome,command);
     summary.addEventListener('click',event=>{
       const row=visibleNavigationRows().find(item=>sameRecord(item,block));
@@ -952,7 +1356,23 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       rememberCommandBlock(row);
     });
     summary.addEventListener('keydown',event=>{
-      if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||event.metaKey)return;
+      if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+      if(event.ctrlKey){
+        if(event.shiftKey)return;
+        if(event.key==='Enter'&&reviewRerun){
+          event.preventDefault();
+          if(!event.repeat){
+            if(sameRecord(rerunTarget(),block))void reviewSelectedRerun(block);
+            else feedback('Select one live command at an idle local jsh prompt.');
+          }
+        }else if(['ArrowUp','ArrowDown','Home','End'].includes(event.key)&&pageTranscript(event))event.preventDefault();
+        return;
+      }
+      if(chat&&typeAtPrompt&&event.key&&event.key!==' '&&[...event.key].length===1&&!event.repeat&&
+          !selectedRecords.size&&sameRecord(currentCommandBlock(),block)&&canBrowseBlocks()&&
+          typeAtPrompt(attachment,event)){
+        event.preventDefault();goLive();return;
+      }
       if(event.key==='Enter'&&!event.shiftKey&&sameRecord(currentCommandBlock(),block)&&canReviewBatch()){
         event.preventDefault();if(!event.repeat)void reviewCommandBatch();return;
       }
@@ -994,9 +1414,11 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     }
     if(block.cwd)inspection.append(element('p',block.cwd,'command-block-meta'));
     if(block.output.kind!=='text'){
-      card.append(element('p',block.output.kind==='byte_limit'
+      const absent=element('p',block.output.kind==='byte_limit'
         ?'Output exceeds the command block size limit.'
-        :'The command output used live terminal screen operations.'));
+        :'The command output used live terminal screen operations.');
+      absent.dataset.copyRegion='missing';
+      card.append(absent);
     }else if(!block.output.text){
       card.append(element('p','No output.','command-block-empty-output'));
     }else{
@@ -1004,16 +1426,43 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       const references=previewOutput?capturedFileReferences(block,restored):[];
       const current=()=>getOwner()===attachment&&!controls.hidden&&!panel.hidden&&
         card.isConnected&&card.open&&!card.hidden&&cards.get(block.sequence)===card&&card.dataset.revision===block.revision;
-      const output=styled?annotatedOutput(document,block.output.text,block.output_annotations)
+      let output=styled?annotatedOutput(document,block.output.text,block.output_annotations)
         :references.length?capturedOutput(document,block.output.text,references,current,
-          (text,at,source)=>previewOutput(attachment,text,at,source)):element('textarea');
-      if(!styled&&!references.length){
-        output.value=block.output.text;
-        output.readOnly=true;
-        output.rows=Math.min(10,block.output.text.replace(/\n$/,'').split('\n').length);
-        output.spellcheck=false;
+          (text,at,source)=>previewOutput(attachment,text,at,source)):null;
+      if(!output){
+        // A pre participates in the outer scroll and text selection. Only
+        // replace the plain output node, leaving card identity and actions intact.
+        const render=()=>{
+          const previous=output;
+          if(unified){
+            output=element('pre',block.output.text,'command-block-annotated-output');
+            output.tabIndex=0;
+          }else{
+            output=element('textarea');
+            output.value=block.output.text;
+            output.readOnly=true;
+            output.rows=Math.min(10,block.output.text.replace(/\n$/,'').split('\n').length);
+            output.spellcheck=false;
+          }
+          output.setAttribute('aria-label','Command output');
+          output.dataset.copyRegion='output';
+          previous?.replaceWith(output);
+        };
+        renderPlainOutput.set(card,render);
+        render();
       }
       output.setAttribute('aria-label','Command output');
+      output.dataset.copyRegion='output';
+      if(lines){
+        const filterButton=element('button','Filter output','command-block-filter-lines');
+        filterButton.type='button';
+        filterButton.addEventListener('click',()=>showOutputFilter(block));
+        actions.append(filterButton);
+      }
+      card.addEventListener('toggle',()=>{
+        if(!card.open)lines?.sync();
+        regions.visibilityChanged();
+      });
       const copy=element('button','Copy output','command-block-copy');
       copy.type='button';
       copy.addEventListener('click',async()=>{
@@ -1028,7 +1477,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
         }catch{
           if(getOwner()!==attachment||panel.hidden||!output.isConnected)return;
           output.focus();
-          if(styled||references.length){
+          if(styled||references.length||unified){
             const range=document.createRange();
             range.selectNodeContents(output);
             const selection=document.getSelection();
@@ -1061,7 +1510,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       });
       actions.append(copy);
     }
-    if(correct&&!restored&&Number.isInteger(block.exit)&&block.exit!==0&&block.output.kind==='text'){
+    if(correct&&!restored&&commandFailed(block.exit)&&block.output.kind==='text'){
       const correction=element('button','Suggest correction');
       correction.type='button';correction.className='command-block-correction';
       correction.addEventListener('click',()=>{
@@ -1089,7 +1538,22 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       });
       actions.append(insert);
     }
-    if(analyzeFailure&&!restored&&block.provenance==='shell_reported'&&Number.isInteger(block.exit)&&block.exit!==0&&
+    if(reviewRerun&&!restored&&block.provenance==='shell_reported'&&block.command.trim()&&
+        !/[\u0000-\u001f\u007f-\u009f]/.test(block.command)){
+      const rerun=element('button','Run again…','command-block-rerun');
+      rerun.type='button';
+      rerun.title='Review and run this command once in the current shell directory (Ctrl+Enter)';
+      rerun.addEventListener('click',()=>{
+        if(owner!==attachment||searchCard(block)!==card||card.hidden||!canBrowseBlocks())return;
+        if(!canRerun()){feedback('Return to an idle local jsh prompt to run a command.');return;}
+        if(selectedRecords.size&&!sameRecord(rerunTarget(),block)){
+          feedback('Select only this command before running it again.');return;
+        }
+        if(rememberCommandBlock(block))void reviewSelectedRerun(block);
+      });
+      actions.append(rerun);
+    }
+    if(analyzeFailure&&!restored&&block.provenance==='shell_reported'&&commandFailed(block.exit)&&
         block.output.kind==='text'&&block.output.text.trim()){
       const button=element('button','Analyze failure with Eva','command-block-eva-failure');
       button.type='button';
@@ -1119,10 +1583,10 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     return card;
   }
 
-  async function refreshList(action=null){
+  async function refreshList(action=null,selected=null){
     const attachment=getOwner();
     if(!attachment||panel.hidden||request||bookmarkOperation)return;
-    if(action&&(action==='clear'?clearBlocks.disabled:undoClear.disabled))return;
+    if(action&&(action==='undo-clear'?undoClear.disabled:clearBlocks.disabled))return;
     const previousDesired=desiredSequence;
     const reading={};
     request=reading;
@@ -1131,9 +1595,11 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
     updateRecordControls();
     search.invalidateForRefresh();
     try{
-      const snapshot=await (action?changeVisibility(attachment,action):read(attachment));
+      const previous=action?[]:navigationRows.map(row=>row.record);
+      const known=previous.length?previous.map(({sequence,revision})=>({sequence,revision})):undefined;
+      const reply=await (action?changeVisibility(attachment,action,selected):read(attachment,known));
       if(request!==reading||getOwner()!==attachment)return;
-      validateCommandBlockSnapshot(snapshot,attachment);
+      const snapshot=materializeCommandWindow(reply,attachment,previous);
       const revision=snapshot.visibility_revision;
       if(visibility&&(!decimal(revision)||BigInt(revision)<BigInt(visibility.revision))){
         throw Error('A newer command block view is already displayed.');
@@ -1143,7 +1609,10 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       if(changed){
         resetRecordActions();
         positions.delete(attachment.session);
-        bookmarkedOnly=false;
+        if(action!=='remove'){
+          filter='all';
+          sessionFilters.delete(attachment.session);
+        }
       }
       setChoices(snapshot.blocks);
       showRecordOptions(snapshot.blocks);
@@ -1152,14 +1621,17 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       const bookmarked=new Set(snapshot.bookmarked);
       const restored=new Set(snapshot.restored);
       navigationRows=[...snapshot.blocks].reverse().map(record=>({record,sequence:record.sequence,revision:record.revision,
-        bookmarked:bookmarked.has(record.sequence),failed:Number.isInteger(record.exit)&&record.exit!==0&&record.exit!==130}));
+        restored:restored.has(record.sequence),
+        elapsed:commandDuration(snapshot.durations_ms?.[record.sequence]),
+        slow:snapshot.durations_ms?.[record.sequence]>=1000,
+        bookmarked:bookmarked.has(record.sequence),failed:commandFailed(record.exit)}));
       const saved=navigationAnchors.get(attachment.session);
       if(saved&&retained.get(saved.sequence)!==saved.revision)navigationAnchors.delete(attachment.session);
       if(rangeStart&&retained.get(rangeStart.sequence)!==rangeStart.revision)rangeStart=null;
       let anchor,anchorTop;
       const initial=chat&&!cards.size;
-      const follow=chat&&(initial||atBottom());
-      if(chat&&!follow&&displayedSequence&&!bookmarkedOnly&&!action){
+      const follow=chat&&(initial||followsLive());
+      if(chat&&!follow&&displayedSequence&&filter==='all'&&!action){
         unread+=snapshot.blocks.filter(block=>BigInt(block.sequence)>BigInt(displayedSequence)).length;
       }
       if(chat&&!follow){
@@ -1175,20 +1647,20 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       for(const block of chat?snapshot.blocks:[...snapshot.blocks].reverse()){
         let card=cards.get(block.sequence);
         if(!card){
-          card=makeCard(block,attachment,restored.has(block.sequence));
+          card=makeCard(block,attachment,restored.has(block.sequence),snapshot.durations_ms?.[block.sequence]);
           cards.set(block.sequence,card);list.insertBefore(card,following);
         }
         showBookmark(card,bookmarked.has(block.sequence));
         following=card;
       }
       bookmarkFilter.hidden=!snapshot.enabled;
-      applyBookmarkFilter();
+      applyFilter();
       if(initial)restorePosition();
       else if(follow)list.scrollTop=list.scrollHeight;
       else if(anchor&&!anchor.hidden)list.scrollTop+=anchor.getBoundingClientRect().top-anchorTop;
       displayedSequence=snapshot.blocks[0]?.sequence??null;
       status.textContent=changed&&action
-        ?action==='clear'?'Completed blocks cleared.':'Restored cleared completed blocks.'
+        ?action==='clear'?'Completed blocks cleared.':action==='remove'?'Selected commands removed.':'Restored cleared completed blocks.'
         :!snapshot.enabled
         ?'Command blocks are available for local sessions opened with jsh.'
         :snapshot.blocks.length
@@ -1198,7 +1670,7 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       loaded=true;
     }catch(error){
       if(request===reading&&getOwner()===attachment){
-        navigationRows=[];
+        if(!action)navigationRows=[];
         status.textContent=String(error?.message??error);
       }
     }finally{
@@ -1227,7 +1699,8 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   refresh.addEventListener('click',()=>refreshList());
   clearBlocks.addEventListener('click',()=>refreshList('clear'));
   undoClear.addEventListener('click',()=>refreshList('undo-clear'));
-  bookmarkFilter.addEventListener('click',()=>{bookmarkedOnly=!bookmarkedOnly;applyBookmarkFilter();});
+  bookmarkFilter.addEventListener('click',()=>setFilter(filter==='bookmarked'?'all':'bookmarked'));
+  filterControl.addEventListener('change',()=>setFilter(filterControl.value));
   for(const [action,control] of Object.entries(navigationButtons)){
     control.addEventListener('click',()=>{if(!control.disabled)runNavigation(action);});
   }
@@ -1249,10 +1722,26 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   });
   document.querySelector('#command-block-return').addEventListener('click',goLive);
   list.addEventListener('scroll',showLiveState,{passive:true});
+  list.addEventListener('wheel',event=>{
+    if(event.deltaY&&!event.defaultPrevented&&!event.ctrlKey&&!event.metaKey&&list.scrollHeight>list.clientHeight)
+      releaseNavigation();
+  },{passive:true});
+  list.addEventListener('touchmove',releaseNavigation,{passive:true});
   live.addEventListener('click',goLive);
   older.addEventListener('click',()=>navigateCommandBlocks('previous'));
   newer.addEventListener('click',()=>navigateCommandBlocks('next'));
   findButton.addEventListener('click',toggleSearch);
+  quickCopy.addEventListener('click',()=>copyCommands());
+  removeSelected.addEventListener('click',()=>askClear(true));
+  list.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.metaKey||
+        event.shiftKey||event.altKey||event.key!=='Delete'||!canRemove())return;
+    const card=event.target?.closest?.('.command-block');
+    if(!card||!batchRecords().some(record=>searchCard(record)===card))return;
+    event.preventDefault();
+    if(!event.repeat)askClear(true);
+  });
+  quickCompare.addEventListener('click',comparePair);
   options.addEventListener('click',()=>{
     tools.open=!!tools.dataset.search||!tools.open;
     delete tools.dataset.search;
@@ -1260,11 +1749,17 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
   });
   tools.addEventListener('toggle',()=>{
     options.setAttribute('aria-expanded',String(tools.open));
-    if(!tools.open){commandSearchOpen=false;delete tools.dataset.search;}
+    if(!tools.open){commandSearchOpen=false;delete tools.dataset.search;delete tools.dataset.comparison;}
   });
   return {updateOwner,setChatPresentation,openFromCommand,toggleSearch,navigateCommandBlocks,rememberPosition,restorePosition,
-    canClear,askClear,canCopyOutput:()=>!!outputTarget(),copyOutput:()=>outputTarget()?.click(),
-    canReviewBatch,reviewCommandBatch,refreshFailureControls,pageTranscript,
+    regions,goLive,followOnSubmit,forget:search.forget,
+    canFilterOutput:()=>!!lines?.isOpen()||!!filterTarget(),toggleOutputFilter,
+    filterOwns:target=>!!lines?.contains(target),
+    filterBy:kind=>{if(canBrowseBlocks())setFilter(kind);},
+    canFilter:()=>canBrowseBlocks()&&navigationRows.length>0,
+    canClear,askClear,canRemove,canCopyOutput:()=>!!outputTarget(),copyOutput:()=>outputTarget()?.click(),
+    canReviewBatch,reviewCommandBatch,refreshFailureControls,pageTranscript,canCopyCommands,copyCommands,
+    canReviewRerun:()=>!!rerunTarget(),reviewRerun:reviewSelectedRerun,
     canAct:action=>!!commandAction(action),act:action=>commandAction(action)?.(),
     hasCurrentCommandBlock:()=>canBrowseBlocks()&&!!currentCommandBlock(),
     searchOwnsBookmark:target=>search.ownsBookmarkShortcut(target),

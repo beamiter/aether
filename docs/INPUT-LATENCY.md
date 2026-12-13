@@ -1,0 +1,104 @@
+# Aether 输入时延与空闲开销
+
+2026-12-12 的本地对照测试。Linux，Core Ultra 7 270K Plus，24 个逻辑 CPU，WebKitGTK 2.52.6，Xvfb，软件绘制。下表均为毫秒，数值越低越好。
+
+**在这台机器的直连 PTY 测试中，Aether 的中位数最低，Anvil 的 P95 最低。** Aether 通过 jsh 和 JWM 软件合成显示时，P95 从 154.14 增至 170.29。不同后端、显示器或工作负载下的表现需要独立测量。
+
+[原始样本和二进制 SHA-256](input-samples.json) 包含每次成功采样的纳秒值、时间、前一分钟系统负载、窗口像素尺寸或合成阶段统计，以及空闲 CPU 计数。原版由 `ba0f4541d8027efb02b55d4ab8ba495152cc4e6e` 单独构建。优化版是本次开发过程中的 release 快照 `2fdb2d09c31e`，已包含输入和空闲优化，早于桌面 AI 设置和选区替换。其它四端为同机已有 release 文件，以各自的哈希标识。
+
+## 相同键盘探针，直接启动 PTY
+
+| 桌面程序 | 次数 | 中位数 | P95 | P99 |
+| --- | ---: | ---: | ---: | ---: |
+| Aether 原版 | 200 | 45.80 | 70.85 | 104.50 |
+| Aether 优化版 | 200 | 11.03 | 22.49 | 29.77 |
+| Anvil | 200 | 13.15 | 19.43 | 24.52 |
+| Ember | 200 | 204.21 | 345.59 | 388.64 |
+| Forge | 200 | 13.11 | 24.16 | 28.55 |
+| Frost | 200 | 51.40 | 98.16 | 144.91 |
+
+- 五端共用 `jterm_core` 的 `terminal-key-to-pixel.py`。每次启动独立宿主、临时用户目录和 Xvfb。校验窗口 PID、文件哈希和前台 PTY 的实际行列。先等待 120 列 × 40 行稳定。各端字体、窗口像素面积及绘制引擎各异。
+- 选中窗口后，XTEST 发送一次 `x` 的按下和释放。前台进程在 raw 模式收到精确字节后，用真彩色转义序列切换色块。观察端用 `XGetImage` 轮询 X11 根窗口，间隔约 0.5 毫秒，首次观察到预期颜色时停止计时。每次间隔 20 毫秒，先预热 5 次，再记录 100 次。
+- 第一轮依次为 Forge、Anvil、Aether、Ember、Aether 原版、Frost，第二轮顺序相反。统计合并两轮样本。中位数取中间两项的平均值，P95 和 P99 取排序后相应比例向上取整的名次。
+- 这里没有窗口管理器和合成器。GTK 使用 Cairo，Ember 选择 glow，Frost 使用 tiny-skia。限制软件 OpenGL 的并行线程为 2。测量包括客户端事件分发、PTY 往返、绘制及 X11 可读像素，不含物理键盘延迟、刷新扫描和显示器响应。
+- 共享主机负载较高，五端测试前一分钟的负载均值为 40 至 49。一次早期试跑因 PTY 几何不匹配中止，修正等待逻辑后重跑整组。此处比较的是两轮完整样本，不能由此推断硬件加速、Wayland 或长时间高吞吐表现。
+
+## Aether 在 jsh 中运行探针
+
+| 显示路径 | 版本 | 次数 | 中位数 | P95 | P99 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 关闭合成及帧同步 | 原版 | 300 | 47.75 | 76.81 | 93.09 |
+| 关闭合成及帧同步 | 优化版 | 300 | 15.13 | 32.02 | 64.28 |
+| JWM 合成及帧同步 | 原版 | 200 | 146.64 | 154.14 | 193.37 |
+| JWM 合成及帧同步 | 优化版 | 200 | 87.52 | 170.29 | 229.35 |
+
+这一组由正常的 jsh 启动前台进程，并开启阶段追踪。未合成时按原、新、新、原、原、新顺序运行。JWM 采用 GLX 和 llvmpipe 软件合成，先前一次原版窗口启动超时，没有得到有效记录。重新按原、新、新、原顺序跑完四轮。
+
+JWM 下，优化版两轮从 Canvas 绘制到客户端像素可读的中位数分别为 2.77 和 2.85 毫秒，P95 分别为 59.28 和 101.75 毫秒。客户端像素到根窗口的中位数约为 80 毫秒。阶段追踪涉及不同进程的时钟校准，误差上界随轮次记录。分段分位数不能直接相加。合成环境中的尾延迟仍需改善。
+
+## 空闲占用和命令记录传输
+
+在 JWM 下保持一个本地 jsh 空闲，关闭 Eva，每次测量 20 秒。进程身份在测量前后均一致。累计桌面进程、WebKit Web、WebKit Network 和 jsh 的 CPU ticks，除以系统时钟频率及墙钟时间，结果按单个逻辑 CPU 的百分比表示。Xvfb、窗口管理器及测试驱动均不计入。
+
+| 版本 | 第一轮 | 第二轮 | 平均 |
+| --- | ---: | ---: | ---: |
+| 原版 | 6.35% | 8.35% | 7.35% |
+| 优化版 | 1.75% | 2.35% | 2.05% |
+
+空闲均值下降约 72%。在线状态灯保留静态高亮，避免空闲时持续重绘。普通字符输入只在可信、可取消的 `beforeinput` 与同一按键文本和归属一致时提前交给 PTY。输入法、组合键和不可取消事件保留原来的提交路径。
+
+独立的 Rust 回归用例 `a_refresh_reuses_only_exact_visible_revisions_and_avoids_retransmitting_output` 构造 64 条各含 12 KiB 输出的记录。一条发生变化并移除另一条时，完整快照为 804,187 字节，按序号和版本复用后为 13,053 字节。该数据仅描述序列化体积。
+
+## 复算和复测
+
+在 Aether 根目录执行。以下命令使用 Bash 和 Python 3。复算只需要仓库中的样本。
+
+```sh
+python3 - <<'PY'
+import json
+from collections import defaultdict
+from statistics import median, mean
+
+with open("docs/input-samples.json") as f:
+    data = json.load(f)
+groups = defaultdict(list)
+for row in data["samples"]:
+    groups[row["case"], row["app"]].extend(row["elapsed_ns"])
+for key, xs in groups.items():
+    xs.sort()
+    percentiles = [xs[(p * len(xs) + 99) // 100 - 1] for p in (95, 99)]
+    print(*key, len(xs), *(round(x / 1e6, 2) for x in [median(xs), *percentiles]))
+for app in ("aether-old", "aether"):
+    runs = [sum(r["ticks"].values()) * 100 / r["elapsed_s"] / r["hz"]
+            for r in data["idle"] if r["app"] == app]
+    print(app, "idle %", round(mean(runs), 2))
+PY
+```
+
+复测需要已构建的 release 文件、锁定的共享核心源码、Xvfb、D-Bus、xdotool 和 XTEST。每次用新的输出目录，并在没有其它测试及构建并发运行时按顺序启动。脚本默认用 Cargo 元数据定位核心，也可指定 `--core`。将目标名和路径换成对应程序即可对照。
+
+```sh
+scripts/build-release.sh
+out="$(mktemp -d)"
+app="$PWD/target/release/tauri-terminal-lab"
+xvfb-run -a -s '-screen 0 2560x1600x24 -nolisten tcp' dbus-run-session -- \
+  python3 -B scripts/test-x11-family-input.py aether "$app" "$out/direct" --samples 100
+```
+
+jsh 复测另需 WebKitWebDriver、jwm、jcompaniond 和相邻的 jcompanion 测试目录。以下分别跑一次关闭合成、开启合成、空闲采样。复测时需要按上文顺序交替原版和优化版，每一次都更换输出目录。
+
+```sh
+core=../jterm_core
+common=(--daemon "$(command -v jcompaniond)" --jwm "$(command -v jwm)"
+        --jsh "$(command -v jsh)" --companion-tests ../jcompanion/tests)
+timing=(--binary "$app" --samples 100
+        --probe "$core/scripts/terminal-performance/terminal-key-to-pixel.py")
+display=(xvfb-run -a -s '-screen 0 1600x1080x24 -nolisten tcp' dbus-run-session -- python3 -B)
+export XDG_SESSION_ID=aether-x11-qa
+"${display[@]}" scripts/test-x11-terminal-stage-timing.py "${common[@]}" "${timing[@]}" \
+  --output "$out/plain" --frame-sync off --compositor off
+"${display[@]}" scripts/test-x11-terminal-stage-timing.py "${common[@]}" "${timing[@]}" \
+  --output "$out/jwm" --client-pixel-stage
+"${display[@]}" scripts/test-x11-companion.py "$app" "${common[@]}" \
+  --output "$out/idle" --idle-sample 20 --without-eva
+```

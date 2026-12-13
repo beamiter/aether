@@ -1,5 +1,6 @@
 import {CELL_HEIGHT, CELL_WIDTH} from './frames.js';
 import {admittedRows,rowCell} from './channel-rows.js';
+import {CELL_CONCEALED} from './frames-v4.js';
 
 function sameSurface(a, b) {
   return a?.session === b.session && a.epoch === b.epoch &&
@@ -70,6 +71,36 @@ export function wrappedCopyEnd(frame, row) {
 
 const joinsNextRow = (frame,row,cells,enabled) => Boolean(enabled && (frame.row_wrapped?.[row] ?? cells.wrapped));
 const copyEnd = (frame,row,joined) => joined ? wrappedCopyEnd(frame,row) : frame.hard_copy_ends?.[row];
+
+// A transcript can expose just the last two rows of a much larger canvas.
+// Capture only completely visible cells. Never copy a hidden draft, the
+// clipped half of a wide glyph, or padding introduced at a soft wrap.
+export function visibleGridText(frame,canvas,viewport,join=true){
+  if(!frame||!frame.cols||!frame.rows.length||!canvas.width||!canvas.height||
+      !viewport.width||!viewport.height)return null;
+  const rows=admittedRows(frame.rows);
+  const w=canvas.width/frame.cols,h=canvas.height/rows.length;
+  const left=Math.max(0,Math.ceil((viewport.left-canvas.left-.5)/w));
+  const top=Math.max(0,Math.ceil((viewport.top-canvas.top-.5)/h));
+  const right=Math.min(frame.cols,Math.floor((viewport.left+viewport.width-canvas.left+.5)/w));
+  const bottom=Math.min(rows.length,Math.floor((viewport.top+viewport.height-canvas.top+.5)/h));
+  if(left>=right||top>=bottom)return null;
+  let text='';
+  for(let i=top;i<bottom;i++){
+    const cells=rows[i];
+    const wrapped=join&&joinsNextRow(frame,i,cells,true);
+    const end=Math.min(right,copyEnd(frame,i,wrapped)??frame.cols);
+    let line='';
+    for(let x=left;x<end;x++){
+      const cell=rowCell(cells,x);
+      if(cell.style&CELL_CONCEALED)return null;
+      if(cell.width&&x+cell.width<=end)line+=cell.text;
+    }
+    if(wrapped&&left===0&&right===frame.cols&&i+1<bottom)text+=line;
+    else text+=line.replace(/ +$/,'')+(i+1<bottom?'\n':'');
+  }
+  return {text:text.replace(/\n+$/,''),top,bottom,left,right};
+}
 
 function sameSelectionSource(previous,next,range,previousWraps,nextWraps) {
   if (!Object.isFrozen(previous) || !Object.isFrozen(next)) return false;
@@ -258,6 +289,21 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       revision: String(visible.revision), anchor: selection.range.anchor, active: selection.range.active,
     }),
     cancelDrag: () => finish(false, true),
+    clearSelection(){
+      finish(false,true);
+      if(!selection)return;
+      selection=null;
+      drawSelection();
+      onSelection(false);
+    },
+    visibleText(viewport) {
+      if(!visible||!viewport)return null;
+      const box=viewport.getBoundingClientRect();
+      return visibleGridText(visible,canvas.getBoundingClientRect(),{
+        left:box.left+viewport.clientLeft,top:box.top+viewport.clientTop,
+        width:viewport.clientWidth,height:viewport.clientHeight,
+      },joinWrappedRows(visible));
+    },
     refreshGeometry() {
       renderedSelection = undefined;
       drawSelection();

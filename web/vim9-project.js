@@ -1,10 +1,44 @@
-export function installProjectTools(document, command) {
+const shiftedCommands = new Map([
+  ['p','find'],['g','goto'],['f','search'],['b','build'],['s','save_all'],['o','open'],
+  ['pageup','previous_buffer'],['pagedown','next_buffer'],['w','close_buffer']
+]);
+
+// Match only the IDE's explicit chords. Vim keeps Ctrl+P, Ctrl+G, Ctrl+O,
+// Ctrl+W and all ordinary editing keys, including in its terminal fallback.
+export function vimShortcut(event) {
+  if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.metaKey||
+      event.getModifierState?.('AltGraph')||event.key==='Process'||event.key==='Dead')return null;
+  const key=event.key.toLowerCase();
+  if(event.ctrlKey&&!event.altKey){
+    if(!event.shiftKey)return key==='s'?'save':null;
+    return shiftedCommands.get(key)??null;
+  }
+  if(event.ctrlKey)return null;
+  if(event.altKey&&!event.shiftKey)return key==='arrowleft'?'back':key==='arrowright'?'forward':null;
+  if(event.altKey)return null;
+  if(key==='f8')return event.shiftKey?'previous_problem':'next_problem';
+  return key==='f5'&&!event.shiftKey?'run':null;
+}
+
+export function installProjectTools(document, command, focusVim) {
   const root = document.getElementById('vim9-project'), el = key => document.getElementById('vproject-' + key);
   const query = el('query'), status = el('status'), choices = el('choices');
+  const buffers=el('buffers'),search=el('search-query'),build=el('build-command');
   let entry = null, folder = '', activity = null, intent = 0, scanning = null, sending = false;
+  let items=[],selected=-1,shortcutPicker=false;
+
+  function setPicker(enabled) {
+    shortcutPicker = enabled;
+    if(enabled) root.dataset.picker = '';
+    else delete root.dataset.picker;
+    el('expand').hidden = !enabled;
+  }
 
   function retireMenu() {
     ++intent; clearTimeout(scanning); scanning = null; choices.replaceChildren();
+    items=[]; selected=-1;
+    query.setAttribute('aria-expanded','false');
+    query.removeAttribute('aria-activedescendant');
   }
   function controls() {
     el('parent').disabled = !entry || !folder || sending;
@@ -13,11 +47,31 @@ export function installProjectTools(document, command) {
     el('stop-build').disabled = sending || !jobs?.build.running;
     el('prev').disabled = el('next').disabled = sending || !jobs?.quickfix.count;
     el('build').querySelector('button').disabled = sending || !!jobs?.build.running;
+    el('save-build').disabled=el('build').querySelector('button').disabled||!build.value.trim();
     el('search').querySelector('button').disabled = sending || !!jobs?.search.running;
+    for (const id of ['save-all','find','back','forward','reopen','close-buffer'])el(id).disabled=!entry||sending;
   }
   function describe() {
     const data = activity?.value;
     el('root').textContent = data ? [data.root, folder].filter(Boolean).join('/') : '';
+    const snapshot=activity;
+    buffers.hidden=!data?.buffers?.length;
+    buffers.replaceChildren(...(data?.buffers??[]).map((buffer,index)=>{
+      const tab=document.createElement('button');
+      tab.type='button';
+      tab.textContent=(buffer.modified?'● ':'')+(buffer.name.split('/').pop()||'[No name]');
+      tab.title=buffer.name||'[No name]';
+      if(buffer.current)tab.setAttribute('aria-current','page');
+      tab.addEventListener('click',()=>{
+        if(activity!==snapshot)return;
+        if(buffer.current)focusVim();
+        else void runJob({kind:'buffer',index,revision:snapshot.revision},true);
+      });
+      return tab;
+    }));
+    if(data?.buffers_truncated){
+      const more=document.createElement('span');more.textContent='Additional buffers in Vim';buffers.append(more);
+    }
     if (!data) {
       el('jobs').textContent = el('output').textContent = '';
       el('diagnostics').replaceChildren();
@@ -32,15 +86,24 @@ export function installProjectTools(document, command) {
     if (search.query) {
       const result = search.running ? 'searching' : search.cancelled ? 'stopped' :
         search.exit_code > 1 || search.exit_code < 0 ? 'exit ' + search.exit_code : search.count + ' matches';
-      summaries.push(search.query + ' · ' + result);
+      const options=search.options??{};
+      const scope=[options.case,options.regex?'regex':'literal',options.whole_word?'whole word':'',options.glob].filter(Boolean);
+      summaries.push(search.query + ' · ' + result+' · '+scope.join(', ')+(search.truncated?' · some matches omitted':''));
       if (search.errors.length) summaries.push(search.errors.join('\n'));
     }
     if (quickfix.count) summaries.push(quickfix.title + ' · ' + quickfix.index + '/' + quickfix.count);
     el('jobs').textContent = summaries.join(' · ');
     el('output').textContent = build.output.join('\n');
-    el('diagnostics').replaceChildren(...diagnostics.map(diagnostic => {
+    el('diagnostics').replaceChildren(...diagnostics.map((diagnostic,index) => {
       const item = document.createElement('li');
-      item.textContent = diagnostic.filename + ':' + diagnostic.line + ':' + diagnostic.column + ' · ' + diagnostic.text;
+      const button=document.createElement('button');
+      button.type='button';
+      button.disabled=!diagnostic.filename||!diagnostic.line;
+      button.textContent = diagnostic.filename + ':' + diagnostic.line + ':' + diagnostic.column + ' · ' + diagnostic.text;
+      button.addEventListener('click',()=>{
+        if(activity===snapshot)void runJob({kind:'problem',revision:snapshot.revision,index},true);
+      });
+      item.append(button);
       return item;
     }));
     if (data.diagnostics_truncated) {
@@ -57,10 +120,26 @@ export function installProjectTools(document, command) {
       if (entry !== target) return;
       if (response.kind !== 'accepted') throw Error('Unexpected Vim command receipt.');
       status.textContent = done;
-    } catch (error) { if (entry === target) status.textContent = String(error?.message ?? error); }
+      return true;
+    } catch (error) { if (entry === target) {
+      status.textContent = String(error?.message ?? error);
+      if(!root.open)document.getElementById('vim9-error').textContent=status.textContent;
+    } }
     finally { if (entry === target) { sending = false; controls(); } }
   }
 
+  async function runJob(job,focus=false){
+    const target=entry;
+    if(await send('job',{job},'Sent to Vim.')&&entry===target&&focus)focusVim();
+  }
+  function highlight(index,scroll=true) {
+    if(!items.length)return;
+    selected=Math.max(0,Math.min(index,items.length-1));
+    const button=items[selected];
+    for(const node of items)node.setAttribute('aria-selected',String(node===button));
+    query.setAttribute('aria-activedescendant',button.id);
+    if(scroll)button.scrollIntoView({block:'nearest'});
+  }
   async function lookup(refresh = false) {
     retireMenu();
     if (!entry || !root.open) return;
@@ -74,45 +153,145 @@ export function installProjectTools(document, command) {
       if (page.scanning) {
         status.textContent = 'Reading project files…'; scanning = setTimeout(() => void lookup(), 180); return;
       }
-      choices.replaceChildren(...page.entries.map(item => {
+      choices.replaceChildren(...page.entries.map((item,index) => {
         const button = document.createElement('button');
+        button.id='vproject-choice-'+index;
+        button.setAttribute('role','option');button.setAttribute('aria-selected','false');
         button.type = 'button'; button.textContent = item.title; button.disabled = !!item.unavailable;
         if (item.unavailable) button.title = item.unavailable;
-        button.addEventListener('click', () => {
-          if (ticket !== intent || sending || entry !== target) return;
-          if (item.directory) { folder = item.key; describe(); void lookup(); return; }
-          retireMenu(); void send('choose', {menu: page.id, key: item.key}, 'Sent to Vim.');
+        else items.push(button);
+        button.addEventListener('click', async () => {
+          if (ticket !== intent || sending || entry !== target||!root.open||query.value!==filter||button.disabled) return;
+          if (item.directory) { folder = item.key; query.value=''; describe(); query.focus();void lookup(); return; }
+          const closeAfter=shortcutPicker;
+          retireMenu();
+          const current=intent;
+          if(await send('choose', {menu:page.id,key:item.key},'Sent to Vim.')&&entry===target&&current===intent){
+            if(closeAfter)root.open=false;
+            focusVim();
+          }
         });
         return button;
       }));
+      query.setAttribute('aria-expanded',String(!!page.entries.length));
+      highlight(0,false);
       status.textContent = page.truncated ? 'Showing a limited list. Narrow the file or command query.' :
         (page.entries.length ? '' : 'No matching project entries.');
       controls();
     } catch (error) { if (ticket === intent) status.textContent = String(error?.message ?? error); }
   }
-  root.addEventListener('toggle', () => { if (root.open) void lookup(); else retireMenu(); });
-  query.addEventListener('input', () => { retireMenu(); status.textContent = ''; });
+  function showField(name) {
+    if(!entry)return;
+    const opening=!root.open;
+    if(opening)root.open=true;
+    setPicker(name==='find'||name==='goto');
+    const field=shortcutPicker?query:name==='search'?search:build;
+    if(shortcutPicker){
+      retireMenu();
+      query.value=name==='goto'?':':'';
+      if(!opening)void lookup();
+    }
+    field.focus();
+    if(name==='goto')query.setSelectionRange(1,1);
+    else field.select();
+    field.scrollIntoView({block:'nearest'});
+  }
+  function runBuild(save=false){
+    if(sending||activity?.value.build.running)return;
+    if(!build.value.trim()||!root.open||shortcutPicker){showField('build');return;}
+    return runJob({kind:save?'save_and_build':'build',command:build.value});
+  }
+  function shortcut(name){
+    if(!entry||sending)return;
+    if(['find','goto','build','search'].includes(name))showField(name);
+    else if(name==='run'){
+      const field=build.getBoundingClientRect(),panel=root.getBoundingClientRect();
+      if(!root.open || shortcutPicker || !field.height || field.top<Math.max(0,panel.top) ||
+          field.bottom>panel.bottom || field.bottom>globalThis.innerHeight)showField('build');
+      else void runBuild();
+    }
+    else void runJob({kind:name},true);
+  }
+  function leaveTools(){
+    retireMenu();root.open=false;setPicker(false);focusVim();
+  }
+  root.addEventListener('toggle', () => {
+    if (root.open)void lookup();
+    else{setPicker(false);retireMenu();}
+  });
+  root.addEventListener('keydown',event=>{
+    if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||event.keyCode===229)return;
+    event.preventDefault();event.stopPropagation();
+    if(!event.repeat)leaveTools();
+  });
+  function scheduleLookup(){
+    retireMenu();status.textContent='';
+    if(entry&&root.open)scanning=setTimeout(()=>void lookup(),140);
+  }
+  query.addEventListener('input', event=>{
+    if(event.isComposing)retireMenu();else scheduleLookup();
+  });
+  query.addEventListener('compositionend',scheduleLookup);
+  query.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.shiftKey)return;
+    const key=event.key;
+    if(key==='Enter'&&!event.ctrlKey){
+      event.preventDefault();
+      if(event.repeat||sending)return;
+      if(selected>=0)items[selected].click();
+      else void lookup();
+      return;
+    }
+    const destination=event.ctrlKey?
+      ({Home:0,End:items.length-1,n:selected+1,p:selected-1})[key]:
+      ({ArrowUp:selected-1,ArrowDown:selected+1,PageUp:selected-8,PageDown:selected+8})[key];
+    if(Number.isInteger(destination)){event.preventDefault();highlight(destination);}
+  });
+  build.addEventListener('input',controls);
+  el('return').addEventListener('click',leaveTools);
+  el('expand').addEventListener('click',()=>showField('search'));
+  for(const [id,kind] of [['find','find'],['save-all','save_all'],['back','back'],['forward','forward'],
+      ['reopen','reopen_buffer'],['close-buffer','close_buffer']]){
+    el(id).addEventListener('click',()=>shortcut(kind));
+  }
   el('lookup').addEventListener('submit', e => { e.preventDefault(); void lookup(); });
   el('parent').addEventListener('click', () => { folder = folder.split('/').slice(0,-1).join('/'); query.value = ''; describe(); void lookup(); });
   el('refresh').addEventListener('click', () => { folder = query.value = ''; describe(); void lookup(true); });
-  el('search').addEventListener('submit', e => { e.preventDefault(); void send('job', {job: {kind:'search', query:el('search-query').value}}, 'Project search requested.'); });
-  el('build').addEventListener('submit', e => { e.preventDefault(); void send('job', {job: {kind:'build', command:el('build-command').value}}, 'Vim build requested.'); });
+  el('search').addEventListener('submit', e => {
+    e.preventDefault();
+    if(activity?.value.search.running)return;
+    void runJob({kind:'search',query:search.value,case:el('case').value,regex:el('regex').checked,
+      whole_word:el('word').checked,glob:el('glob').value});
+  });
+  el('build').addEventListener('submit', e => { e.preventDefault(); void runBuild(); });
+  el('save-build').addEventListener('click',()=>void runBuild(true));
   for (const [key, kind] of [['prev','previous_problem'], ['next','next_problem'], ['stop-search','cancel_search'], ['stop-build','cancel_build']]) {
     el(key).addEventListener('click', () => send('job', {job:{kind}}, 'Sent to Vim.'));
   }
   return {
-    revision: () => root.open && entry ? activity?.revision ?? 0 : null,
+    revision: () => entry ? activity?.revision ?? 0 : null,
+    shortcut,
     update(view) {
       const target = view?.connected && view.ptyLive ? view.entryId : null;
       if (target !== entry) {
-        retireMenu(); folder = query.value = ''; sending = false; entry = target; activity = null;
+        retireMenu(); folder = query.value = ''; sending = false; entry = target; activity = null;setPicker(false);
         el('search-query').value = el('build-command').value = status.textContent = '';
+        el('case').value='smart';el('glob').value='';el('regex').checked=el('word').checked=false;
         root.hidden = !entry;
         if (!entry) root.open = false;
         describe();
       }
       if (entry && view.activity && (!activity || view.activity.revision > activity.revision)) {
+        const previous=activity?.value;
         activity = view.activity; describe();
+        const {search,build}=activity.value;
+        const done=(job,old,key)=>job[key]&&!job.running&&(old?.running||old?.[key]!==job[key]);
+        if(root.open&&el('search').contains?.(document.activeElement)&&done(search,previous?.search,'query')){
+          const first=el('diagnostics').querySelector('button');
+          (first??el('jobs')).scrollIntoView({block:'nearest'});
+        }else if(root.open&&el('build').contains?.(document.activeElement)&&done(build,previous?.build,'command')){
+          el('jobs').scrollIntoView({block:'nearest'});
+        }
       }
       if (entry) {
         root.dataset.line = String(view.line);

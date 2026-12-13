@@ -2,7 +2,6 @@
 """Verify isolated safe-mode config, storage, shell environment and real PTY."""
 import argparse
 import contextlib
-import ctypes
 import json
 import os
 import runpy
@@ -75,13 +74,19 @@ def run(binary, output=None):
         hosts.write_text('[[remote_hosts]]\nhost = "safe-mode.invalid"\n')
         original_hosts = hosts.read_bytes()
         appearance=config.parent/'appearance.json'
-        appearance.write_text(json.dumps({'theme':'aether-default','preferences':{'font_family':'serif','font_size':30,'local_shell':'/bin/false','scrollback_rows':0}}))
+        appearance.write_text(json.dumps({'theme':'aether-default','preferences':{'font_family':'serif',
+            'font_size':30,'local_shell':'/bin/false','scrollback_rows':0}}))
         appearance.chmod(0o600)
         original_appearance=appearance.read_bytes()
+        workbench=config.parent/'workbench.json'
+        workbench.write_text(json.dumps({'vim_workbench':True,'organism':{'enabled':True,'motion':'full','care':True}}))
+        workbench.chmod(0o600)
+        original_workbench=workbench.read_bytes()
         forbidden=root/'startup-must-not-run'
         rc=root/'home/untrusted-startup'
         rc.write_text('touch '+shlex.quote(str(forbidden))+'\n')
-        env.update(ENV=str(rc),BASH_ENV=str(rc),ZDOTDIR=str(rc.parent),AETHER_CONFIG=str(config))
+        env.update(ENV=str(rc),BASH_ENV=str(rc),ZDOTDIR=str(rc.parent),AETHER_CONFIG=str(config),
+                   EVA_COMPANION_MODE="shared",EVA_COMPANION_SOCKET=str(root/'isolated-eva.sock'))
         project=root/'project'
         project.mkdir()
         with socket.socket() as slot:
@@ -103,6 +108,7 @@ def run(binary, output=None):
             wait(lambda:driver.execute("return document.readyState==='complete'&&!!globalThis.__TAURI__?.core?.invoke"),'native page')
         state["phase"] = "normal-startup"
         launch([])
+        wait(lambda:driver.execute("return !document.querySelector('#eva-open').hidden"),'explicit Shared Eva launcher')
         driver.execute("localStorage.setItem('safe-original-sentinel','original');localStorage.setItem('aether.local-shell-layout',JSON.stringify({version:1,count:2,active:0}));")
         driver.close()
         state['phase'] = 'safe-startup'
@@ -119,8 +125,29 @@ def run(binary, output=None):
                 .then(()=>false, error=>String(error).includes('disabled in safe mode'))
         """)
         assert driver.execute("""
+            return document.querySelector('#settings-ai').disabled &&
+                __TAURI__.core.invoke('edit_ai_settings')
+                    .then(()=>false, error=>String(error).includes('disabled in safe mode'))
+        """)
+        assert driver.execute("""
             return __TAURI__.core.invoke('shell_agent', {
                 owner:{session:'a'.repeat(32),epoch:1,generation:1},action:{kind:'open'}
+            }).then(()=>false, error=>String(error).includes('disabled in safe mode'))
+        """)
+        assert driver.execute("""
+            return __TAURI__.core.invoke('review_local_rerun', {
+                owner:{session:'a'.repeat(32),epoch:1,generation:1},
+                selection:{sequence:'1',revision:'a'.repeat(64)}
+            }).then(()=>false, error=>String(error).includes('disabled in safe mode'))
+        """)
+        assert driver.execute("""
+            return __TAURI__.core.invoke('configure_command_corrections', {enabled:true,share:true})
+                .then(()=>false, error=>String(error).includes('disabled in safe mode'))
+        """)
+        assert driver.execute("""
+            return __TAURI__.core.invoke('review_command_correction', {
+                owner:{session:'a'.repeat(32),epoch:1,generation:1},
+                id:'87dea754-7433-48a5-9c44-bcaf5137a207',draft:'echo safe'
             }).then(()=>false, error=>String(error).includes('disabled in safe mode'))
         """)
         assert hosts.read_bytes() == original_hosts
@@ -129,8 +156,21 @@ def run(binary, output=None):
         settings=driver.execute("return __TAURI__.core.invoke('read_shortcut_settings')")
         assert not settings['diagnostics'] and settings['path']!=str(config),settings
         defaults=driver.execute("return __TAURI__.core.invoke('read_appearance')")
-        assert defaults['preferences']=={'font_family':'monospace','font_size':18,'local_shell':None,'scrollback_rows':1024},defaults
-        assert appearance.read_bytes()==original_appearance
+        assert defaults['organism_available'] is False
+        assert defaults['eva_startup']=='safe_mode'
+        assert driver.execute("""
+            return __TAURI__.core.invoke('eva_work_card',{action:{operation:'snapshot'}})
+                .then(view=>!view.available && document.querySelector('#eva-open').hidden)
+        """)
+        assert defaults['editable_colors']==[]
+        assert driver.execute("""
+            return __TAURI__.core.invoke('create_terminal_theme', {
+                draft:{name:'Forbidden',base:'light',colors:Array(19).fill('#336699')}
+            }).then(()=>false, error=>String(error).includes('disabled in safe mode'))
+        """)
+        assert defaults['preferences']=={'font_family':'monospace','font_size':18,
+            'local_shell':None,'scrollback_rows':1024,'vim_workbench':False},defaults['preferences']
+        assert appearance.read_bytes()==original_appearance and workbench.read_bytes()==original_workbench
         receipt=root/'safe-environment.json'
         code="import os,json;open("+repr(str(receipt))+",'w').write(json.dumps({'cwd':os.getcwd(),'env':{k:os.environ.get(k) for k in ['HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME','ENV','BASH_ENV','ZDOTDIR','AETHER_CONFIG']}}))"
         driver.type('#input','/usr/bin/python3 -c '+shlex.quote(code))
@@ -153,35 +193,7 @@ def run(binary, output=None):
             ['xdotool', 'getwindowpid', window[0]], env=env, text=True).strip())
         state['application_identity'] = (application_pid, native['birth'](application_pid))
         assert state['application_identity'][1] is not None
-        class Data(ctypes.Union):
-            _fields_=[('longs',ctypes.c_long*5)]
-        class Client(ctypes.Structure):
-            _fields_=[('type',ctypes.c_int),('serial',ctypes.c_ulong),('send_event',ctypes.c_int),
-                      ('display',ctypes.c_void_p),('window',ctypes.c_ulong),('message_type',ctypes.c_ulong),('format',ctypes.c_int),('data',Data)]
-        class Event(ctypes.Union):
-            _fields_=[('client',Client),('pad',ctypes.c_long*24)]
-        xlib=ctypes.CDLL('libX11.so.6')
-        xlib.XOpenDisplay.argtypes=[ctypes.c_char_p]
-        xlib.XOpenDisplay.restype=ctypes.c_void_p
-        xlib.XInternAtom.argtypes=[ctypes.c_void_p,ctypes.c_char_p,ctypes.c_int]
-        xlib.XInternAtom.restype=ctypes.c_ulong
-        xlib.XSendEvent.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_int,ctypes.c_long,ctypes.POINTER(Event)]
-        xlib.XSync.argtypes=[ctypes.c_void_p,ctypes.c_int]
-        xlib.XCloseDisplay.argtypes=[ctypes.c_void_p]
-        display=xlib.XOpenDisplay(env['DISPLAY'].encode())
-        assert display
-        try:
-            event=Event()
-            event.client.type=33
-            event.client.display=display
-            event.client.window=int(window[0])
-            event.client.message_type=xlib.XInternAtom(display,b'WM_PROTOCOLS',0)
-            event.client.format=32
-            event.client.data.longs[0]=xlib.XInternAtom(display,b'WM_DELETE_WINDOW',0)
-            assert xlib.XSendEvent(display,int(window[0]),0,0,ctypes.byref(event))
-            xlib.XSync(display,0)
-        finally:
-            xlib.XCloseDisplay(display)
+        native['request_window_close'](window[0], env)
         state['phase'] = 'private-state-cleanup'
         wait(lambda:not safe_root.exists(),'private safe-mode state cleanup')
         with contextlib.suppress(Exception):
@@ -190,7 +202,11 @@ def run(binary, output=None):
         launch([])
         assert driver.execute("return localStorage.getItem('safe-original-sentinel')")=='original'
         assert config.read_text()=='broken = [' and not forbidden.exists()
-        print(json.dumps({'case':'PRODUCT.CLI.SAFE.MODE.NATIVE.001','result':'passed','checks':['fresh plain PTY','original cwd retained','native config defaults','saved hosts disabled','Shell Agent disabled','WebKit localStorage isolated','user startup env scrubbed','real config unchanged','private state removed on exit','normal storage preserved']}),flush=True)
+        print(json.dumps({'case':'PRODUCT.CLI.SAFE.MODE.NATIVE.001','result':'passed','checks':[
+            'fresh plain PTY','original cwd retained','native config defaults','saved hosts disabled',
+            'Shell Agent disabled','command replay and corrections disabled','local and launcher-enabled Shared Eva disabled',
+            'interactive Vim off','AI preferences disabled','theme editor disabled','WebKit localStorage isolated','user startup env scrubbed','real config unchanged',
+            'private state removed on exit','normal storage preserved']}),flush=True)
 
 
 if __name__=='__main__':

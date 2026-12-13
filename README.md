@@ -5,7 +5,7 @@ Aether is an experimental Linux terminal built with Tauri 2 and the shared Rust
 WebView renders validated frames on Canvas. There is no xterm.js or JavaScript
 ANSI parser. **This is not a daily-use terminal.**
 
-[工作区使用说明与四端对齐范围](docs/WORKSPACE-PARITY.md)
+[工作区使用说明与四端对齐范围](docs/WORKSPACE-PARITY.md) · [五端输入时延与空闲开销](docs/INPUT-LATENCY.md) · [五端彩色文本滚动测试](docs/OUTPUT-THROUGHPUT.md)
 
 ## Shared core
 
@@ -33,6 +33,18 @@ Aether opens the configured shell. A saved layout takes precedence and is
 offered for explicit restoration. **Settings → New terminals** controls the
 default for new tabs and future launches. Select **Welcome** for the session
 chooser. A new tab never submits a command from a previous session.
+
+You can type your first line while a new local jsh finishes starting.
+Aether waits for the editor to enter raw mode before forwarding keys or
+the **Send line** action. Startup scripts that read the terminal can still
+receive input after five seconds. See [input routing](docs/INPUT-EDIT-ROUTING.md).
+
+Try `aether --mode unified` for one continuous transcript, or
+`aether --ide ./project` to open a project directly in the Vim9 workbench.
+Switch views from the header to keep using the same shell and working directory.
+Saved groups record Unified as a preference on the local view ID. The previous
+grouped release can open those views in Block and retain their geometry.
+Switching back to the new version restores Unified for matching views.
 
 The left rail opens the workspace, Files, the live terminal, API conversations,
 search, Remote Desktop, Vim9 and Notebook. Drag either sidebar separator, or
@@ -62,7 +74,9 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset terminal font size |
 | `Ctrl+Alt+=` / `Ctrl+Alt+-` | Increase / decrease native window opacity |
 | `Ctrl+Shift+F` | Search retained history in the active local or compatible SSH shell |
-| `Ctrl+Shift+C` | Copy the selected live terminal text |
+| `Up` / `Down` in history search | Recall a query and its matching options or restore the original draft |
+| `Ctrl+Shift+C` | Copy selected text or a contiguous range of command, output and visible terminal regions |
+| `Ctrl+Alt+R` | Find and replace in a frozen selection, then copy or insert for editing |
 | `Ctrl+Shift+P` | Open the searchable command palette |
 | `Ctrl+\` / `Ctrl+Alt+B` | Toggle the sidebar / tab strip |
 | `Ctrl+Shift+O` / `Ctrl+Shift+R` | Open Settings / reload keyboard shortcuts |
@@ -71,7 +85,13 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Alt+G` | Review Shell Agent suggestions in local jsh |
 | `Ctrl+Shift+Alt+G` | Find CLI agent sessions |
 | `Ctrl+Shift+H` / `Ctrl+Shift+M` | Command history / workflows at a writable jsh prompt |
-| `Ctrl+Shift+G` / `Alt+Shift+F` | Find in completed commands |
+| `Ctrl+Shift+G` / `Ctrl+Alt+F` | Find in completed commands and output |
+| `Alt+Up` / `Alt+Down` in command search | Recall queries with their scope and filters, keeping plain arrows for hits |
+| `Ctrl+Shift+Alt+F` | Search across non-private local jsh panes |
+| `Alt+Shift+F` | Filter lines in one captured output |
+| `Ctrl+Shift+Space` | Quick Select paths, links, IDs and other values for copying |
+| `Ctrl+Up` / `Ctrl+Down` | Select adjacent commands at an idle integrated prompt |
+| `Ctrl+Enter` on a selected heading | Review one live command in a native dialog before running it again |
 | `Ctrl+Shift+N` / `Ctrl+Shift+A` | Jump to the oldest retained command / select all visible commands |
 | `Ctrl+Shift+Alt+C` | Copy the output of one selected command |
 | `Ctrl+Shift+Q` / `Ctrl+Alt+Z` | Ask about the selected command / fold or expand selected outputs |
@@ -80,7 +100,9 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 
 The palette matches command names, shortcuts and visible tab titles. Use
 `>` for actions, `#` for tabs, `@` for command history, `:` for workflows,
-`?` for conversations and `/` to filter entries in the current Files folder.
+`?` for conversations, `/` for entries in the current Files folder,
+`!` for workspace command search and `=` to draft a Shell Agent request.
+Opening a draft leaves it unsent.
 Press Enter to open the selected search. History and workflows still require
 an explicit insertion and a separate Enter at the shell.
 
@@ -93,7 +115,9 @@ overrides to `$XDG_CONFIG_HOME/aether/keybindings.toml` (usually
 reloads edits while running and keeps the previous bindings if the file cannot
 be read or parsed. Shortcut chords use the same aliases as the other terminals.
 The dialog, `--check-config`, `--doctor` and backup recovery validate action
-names and reserve Ctrl+V, Super+V and Shift+Insert for paste. Invalid entries
+names and reserve Ctrl+V, Ctrl+Shift+V, Super+V and Shift+Insert for paste.
+Ctrl+Alt+V stays available to terminal applications. Vim keeps plain Ctrl+V
+for block selection inside the workbench. Invalid entries
 are skipped during live reload. A backup with any invalid entry is rejected.
 The following action names also work in existing family configurations.
 
@@ -109,6 +133,12 @@ The following action names also work in existing family configurations.
 | `block:expand_selected` | `expand_selected_blocks` |
 
 ### Tab and pane actions
+
+Drag a tab to reorder its pinned or unpinned group. To move a pane, drag
+its handle over another tab and pause briefly to preview that tab’s panes.
+Drop at an edge to split. Escape cancels the gesture. Previewing a tab
+leaves focus and PTY ownership in place. A tab with hidden title details
+cannot be merged into a public tab.
 
 **Find tab** searches local names and SSH destinations in one list. The
 command palette also offers **Equalize pane sizes** for every divider in the
@@ -260,7 +290,32 @@ Right-click a card header or choose **Actions** to copy its command or output.
 the selected retained revision into the active jsh line for editing. Press
 Enter to execute it. A foreground program or a retired record cannot receive
 the insertion. **Back to live terminal** returns keyboard
-focus to the same PTY. Command blocks are kept in memory for that shell.
+focus to the same PTY. Aether keeps up to **64 completed records** per
+observed shell. The live cache has a 1 MiB budget for serialized records.
+The output limit is 16 KiB per command. Opt-in checkpoints keep at most
+eight records per pane. The prompt, raw scrollback and command recall have
+independent lifetimes.
+
+**Unified** uses the outer transcript scroll for long text. Its timeline
+shows failures, slow commands and bookmarks. Click to navigate or drag to
+select a range. Select two text outputs to compare them in execution order.
+Use the command filter for failures, bookmarks or commands observed running
+for at least one second. A duration is available only when Aether saw both
+ends of the command. Interrupted and suspended jobs retain their numeric
+result and have separate labels.
+
+Press `Alt+Shift+F` to keep or invert matching lines in a single output.
+Case, whole words, regular expressions and up to ten lines of context are
+supported. **Copy lines** rechecks the original capture. Escape restores
+the full text. In command search, press `Ctrl+P` to inspect a frozen preview
+and `F3` or `Shift+F3` to step between exact occurrences. Workspace search
+returns one match per record, up to 200 hits. Choosing a match rechecks
+its pane and revision before selecting text.
+
+**Quick Select** (`Ctrl+Shift+Space`) extracts up to 128 distinct values
+from visible terminal text and eligible recent output. Filter with the
+keyboard and press Enter to copy, Alt+1 through Alt+9 to choose a visible
+item, or Ctrl+Enter to copy the filtered list. It sends nothing to the shell.
 [Shell integration contract](SHELL-INTEGRATION-CONTRACT.md)
 
 **Ask about command** opens a fresh API conversation with a preview. Review the
@@ -291,7 +346,7 @@ shows saved cards from the current shell in both the command panel and Terminal
 Chat. A bookmark follows its live PTY until its command leaves the bounded
 history or the shell closes.
 
-The command navigation controls work in both presentations. Use
+The command navigation controls work in all integrated presentations. Use
 `Ctrl+Shift+[` / `Ctrl+Shift+]` for older and newer completed commands,
 `Ctrl+Shift+,` / `Ctrl+Shift+.` for failed commands, or `Ctrl+,` / `Ctrl+.` to
 cycle through bookmarks. `Ctrl+Shift+Up` / `Ctrl+Shift+Down` moves to the top
@@ -306,16 +361,24 @@ the first command at a fresh jsh prompt for editing. The review keeps Insert
 disabled when the shell prompt or its draft is unavailable. Enter inside the
 review leaves the shell untouched.
 
-The header switches the current local PTY between **Shell**, **Block** and
-**Chat**. Block uses compact command cards and Chat places commands and
-responses on separate lines. Both use a live terminal editor. At a ready
+For a single selected live command, choose **Run again…** or press
+`Ctrl+Enter` on its heading. A native dialog shows the exact line and
+defaults to **Cancel**. **Run once** uses the current shell directory and
+environment. Changed input, recovered records and multiline commands cannot
+be submitted this way. Typing text on a single highlighted heading returns
+to the prompt and keeps the first character.
+
+The header switches the current local PTY between **Shell**, **Block**,
+**Unified** and **Chat**. Block uses compact cards, Unified uses continuous
+output and Chat places commands and responses on separate lines. Each uses
+the live terminal editor. At a ready
 jsh prompt, **Send command** presses Enter in
 the existing shell editor. Foreground programs keep receiving keyboard input
 through the same terminal. Fullscreen programs occupy the pane, and ordinary
 shells retain the live terminal. The selected presentation follows the local
 tab while its PTY remains open.
 
-In Block and Chat, **Live** returns to the running command's cursor. When a
+In Block, Unified and Chat, **Live** returns to the running command's cursor. When a
 local Linux jsh reports a foreground process that Aether can verify, the
 running bar shows its name, elapsed time and a **Stop** button. Stop rechecks
 the terminal and foreground process before sending one Ctrl+C through the PTY.
@@ -340,10 +403,29 @@ install locations outside the XDG data path, point `AETHER_WORKFLOW_DIR` at
 the installed workflow folder. **Add workflows** shows your configuration
 folder. **Reload** rescans files and retains the current search.
 
+### Local ASCII companion
+
+In **Settings → Local companion and Shared Eva**, select **Local ASCII companion**
+and save. One window-local companion uses spare space below the transcript
+or a compact glyph in the status bar. It retreats during typing, selection,
+full-screen applications, private tabs and remote sessions. Shared Eva and
+safe mode take precedence. The local companion is off by default.
+
+Click the companion for a pose explanation, a greeting or a rotating offline
+story. **Automatic** follows the system motion preference. **Full**, **Calm**
+and **Static** override it. Optional break reminders count only foreground
+time with recent input, wait for a quiet moment after 45 minutes, and can be
+snoozed for 20 minutes. Settings persist. The conversation and life state stay
+in memory for this window. No terminal output is stored or sent to a service.
+
 ### Eva Companion
 
-Launch Aether with `EVA_COMPANION_MODE=shared` in the graphical session that
-runs `jcompaniond` with host feature negotiation. Use `scripts/install.sh --shared-eva`
+In a graphical session running `jcompaniond`, choose **Settings → Local
+companion and Shared Eva → Shared Eva on startup**, save and restart Aether.
+It is off by default. An explicit `EVA_COMPANION_MODE` takes precedence over
+the saved choice. Use `shared` to enable it and `off` to disable it for
+the launch. Safe mode always disables both companions.
+Use `scripts/install.sh --shared-eva`
 to enable Shared Eva in the desktop launcher. Reinstalling preserves this
 choice, and `--no-shared-eva` clears it. The **Eva** control shows
 or hides its native slot in this window. Eva follows the selected local shell.
@@ -361,8 +443,16 @@ the coordinator supports that option. The same card provides memory review
 and local task watches. Approved repair suggestions open the existing native
 task composer, where you can choose a repository and save a task draft.
 
-The native slot shows a compact 16 × 6 body and switches to the 40 × 22
-body when both dimensions fit. With a supporting coordinator, Eva can show `RUN`, `REVIEW?`,
+The native slot starts with a compact 16 × 6 body. Choose **Expand Eva**
+in a window at least 760 × 640 to use the 40 × 22 body. A smaller window
+temporarily restores the compact view. Below 480 pixels wide the body
+steps aside while the work card stays available. The card docks beside
+the terminal when there is room for 80 columns. Otherwise it covers
+the terminal and keeps the navigation rail accessible. **Shift+Enter**
+inserts a newline. Change the send shortcut to **Ctrl+Enter** under
+**Conversation and memory** to use **Enter** for newlines.
+
+With a supporting coordinator, Eva can show `RUN`, `REVIEW?`,
 `FAIL` or a brief `OK` for the current task. The animated dots indicate
 running work and do not estimate completion. Earlier coordinators keep
 the ordinary poses.
@@ -627,25 +717,39 @@ replaces a result, run the search again to select the new revision.
 ## Shell Agent
 
 At a fresh local jsh prompt, press **Ctrl+Alt+G** or choose **Pane → Shell
-Agent**. Configure `AETHER_AI_PROVIDER` as for [API chat](#agent-workspace).
+Agent**. Choose a provider as for [API chat](#agent-workspace).
 Opening the panel sends nothing. Type a task and choose **Send** or press
 **Ctrl+Enter**. Enter alone adds a line. Each request shares the conversation
 with the configured provider, including your feedback and earlier proposals.
-Aether does not attach working directories, shell output or local edits.
+Working directories, terminal output and local edits stay local by default.
 
-Review each proposed command. **Copy** copies the current draft. **Reject
-and ask again** sends optional feedback to request an alternative. **Insert
-for review** pastes one editable line at the original prompt. Run it yourself
-with Enter in the terminal. Results stay in the terminal unless you choose
-to include them in a follow-up. If the prompt changed, copy the suggestion
-or ask for a replacement. A prompt that received input may need a fresh line
-even after the text was erased.
+**Copy** copies the draft. **Reject and ask again** requests a revision.
+**Insert for review** pastes one editable line at the original prompt.
+Press Enter in the terminal to run it. **Review & run…** opens a native
+dialog for the exact edited draft. Cancel is the default. A warning may
+require an extra acknowledgement before **Run once** is available. If
+the prompt received input, start a fresh line with Ctrl+C and request
+a new proposal. Safe mode, hidden tab details and remote shells disable
+the panel.
 
-**Stop** and closing the panel cancel pending requests. **Retry** is explicit.
-The task lives in memory for the active attachment. Switching terminals,
-reloading the window or choosing **New task** clears it. The default budget
-is 20 model turns. Set `AETHER_AGENT_MAX_TURNS` to a number from 1 to 100 to
-adjust it. Safe mode, hidden tab details and remote shells disable the panel.
+Reopen the panel after running a proposed line. Aether links the exit
+status only when the next captured command matches that exact draft and
+prompt. Choose **Preview output**, read the filtered excerpt (up to 4 KiB),
+and explicitly enable it for **one** follow-up to share it. Check for
+sensitive data before sending. The excerpt is excluded from automatic
+history and retries. The provider may quote it in a reply.
+
+Tasks stay with their live local PTYs. Switching panes cancels pending
+work and parks the task. Unsent edits stay out of parked tasks. Use
+**Saved tasks → Save for later** for explicit cross-restart storage. Up to
+eight private local files in `$XDG_STATE_HOME/aether/shell-agent` contain
+the messages, provider notes and original proposals. Saving starts an
+empty task. Resuming moves a saved conversation into an empty task and
+consumes the saved file. Old approvals, output attachments and prompt
+leases never transfer. Review prior suggestions as text or request a new
+one. **Stop** and closing the panel cancel pending requests. **Retry** is
+explicit. Set `AETHER_AGENT_MAX_TURNS` from 1 to 100 to adjust the default
+budget of 20 model turns.
 
 ## Agent Workspace
 
@@ -712,11 +816,30 @@ or cancelled request, **Review retry** brings the question back to the
 composer without replacing a different draft. Review it and send explicitly.
 One-time command attachments are omitted on retry.
 
-Set `AETHER_AI_PROVIDER` in Aether's native launch environment to enable
-submission. Rust uses the shared family loader for `AETHER_AI_MODEL`,
-`AETHER_AI_BASE_URL` and any configured provider credential or
-`AETHER_AI_API_KEY_FILE`. Drafts and existing conversations remain available
-when provider settings are absent.
+**Settings → AI provider** selects the destination for new requests from
+API chat, Shell Agent and opted-in corrections. AI starts disabled. Drafts,
+previous conversations and local corrections remain available. Saving sends
+nothing. Check the destination before sending an existing conversation,
+since a follow-up can include earlier messages.
+
+- For local Ollama or an OpenAI-compatible server, select the model and
+  port on 127.0.0.1. Desktop loopback profiles never attach an API key.
+- For OpenAI or Anthropic, select an owner-only file containing one key
+  for that service. Desktop cloud profiles use their standard endpoints.
+  The native dialog also accepts an absolute path on minimal desktops.
+  The private file at `$XDG_CONFIG_HOME/aether/ai.json` stores the path
+  and preferences. Key contents stay out of the webview and settings file.
+- Saving applies to the current process and new launches. Other open
+  windows keep their original destination. Select **Disabled** to remove
+  the profile's key reference and stop new requests. This leaves the
+  original file and requests already in progress alone.
+
+An explicit `AETHER_AI_PROVIDER` at launch takes precedence. Use this
+mode for custom remote endpoints. The shared family loader handles
+`AETHER_AI_MODEL`, `AETHER_AI_BASE_URL`, `AETHER_AI_MAX_TOKENS`,
+`AETHER_AI_TEMPERATURE` and provider credentials, including
+`AETHER_AI_API_KEY_FILE`. Unset the provider override and restart to edit
+the desktop profile. Safe mode disables both sources.
 
 **Native tasks** starts a Codex task from an explicit goal and a committed
 local Git repository. The shared worktree service creates an isolated
@@ -979,6 +1102,9 @@ The installed `aether` executable supports native launch options and headless di
 aether --help
 aether --version
 aether --mode chat --no-restore
+aether --mode unified
+aether --ide ~/project
+aether --ide -- ./src/main.rs
 aether --title 'Build' -d ~/project -e /usr/bin/make
 aether --doctor --json
 aether --config ~/.config/aether/custom-keys.toml --init-config
@@ -992,13 +1118,13 @@ aether --generate-completion bash
 `-d` / `--working-directory` opens the initial interactive shell in the requested
 directory.
 
-`-e` / `--execute` passes the remaining arguments directly to the initial terminal process. Its working directory comes from `-d` / `--working-directory`, and arguments retain their boundaries. Opening another tab or reloading the WebView keeps the existing command process. `--mode block` opens an integrated jsh session with the command reader visible, and completed commands appear as cards as they finish. `--mode chat` opens its prompt and transcript presentation. `--title`, `--fullscreen` and `--maximized` configure the native window.
+`-e` / `--execute` passes the remaining arguments directly to the initial terminal process. Its working directory comes from `-d` / `--working-directory`, and arguments retain their boundaries. Opening another tab or reloading the WebView keeps the existing command process. `--mode block` opens an integrated jsh session with the command reader visible, and completed commands appear as cards as they finish. `--mode unified` opens the continuous transcript. `--mode chat` opens its prompt and transcript presentation. `--title`, `--fullscreen` and `--maximized` configure the native window.
 
 `--no-restore` hides the saved-layout offer for this launch and preserves the previous layout on disk. An explicit command launch also enables this behavior.
 
 `--safe-mode` starts a fresh plain shell with default settings and private temporary configuration and WebKit storage. `--restore-config-backup` validates a `keybindings.toml.bak` alongside the effective config, restores it atomically, and preserves an existing config under a `.before-restore-…` name.
 
-`AETHER_STARTUP=welcome|terminal|block|chat` overrides the new-terminal
+`AETHER_STARTUP=welcome|terminal|block|unified|chat` overrides the new-terminal
 preference for one launch. Explicit launch arguments take precedence.
 `AETHER_AGENT_WORKSPACE=0` disables the automatic sidebar catalog for this
 launch. Safe mode always disables this catalog. Manual tools remain available.
@@ -1056,11 +1182,18 @@ custom location, or `--dry-run` to preview the commands. For a prebuilt
 pair, pass `--binary PATH` with `aether-terminal-host` beside that binary
 or specify the helper with `--host-binary PATH`.
 
+On desktops that display launcher actions, right-click the icon to open a
+fresh window, Unified terminal, terminal Chat or safe mode. The fresh-window
+and integrated-view actions preserve the saved layout. Unified and terminal
+Chat require jsh. The user installer preserves the Shared Eva preference
+across upgrades and applies it to the launcher actions.
+
 ### Debian candidate package
 
 On a Debian or Ubuntu build host with the same prerequisites, build the desktop
-and SSH host from the same checkout. The package installs `tauri-terminal-lab`,
-`aether-terminal-host` and an Aether Terminal desktop entry.
+and SSH host from the same checkout. The package installs the `aether` command,
+its `tauri-terminal-lab` desktop executable, `aether-terminal-host`, a terminal
+description, example workflows and the Aether Terminal desktop entry.
 
 ```sh
 npm ci --ignore-scripts
@@ -1132,9 +1265,20 @@ The bounded recent tail and any skipped completion windows show diagnostics.
 Open **Appearance** to select **Aether Default**, a shared built-in theme, or a
 custom theme from `$XDG_CONFIG_HOME/aether/themes` (normally
 `~/.config/aether/themes`). Custom files use the shared theme TOML format.
-**Refresh themes** reloads the available files. **Apply theme** saves the
+**Refresh themes** reloads the available files. Selecting a theme previews
+the prompt, ANSI swatches and default foreground/background contrast.
+**Customize…** opens a private copy of that palette. Edit the foreground,
+background, cursor and 16 ANSI colors with the swatches or six-digit hex
+fields. **Reset colors** restores the starting palette. **Save copy**
+creates a new TOML file without overwriting existing files or changing the
+live terminal. Choose **Apply theme** separately. Safe mode disables creation.
+**Apply theme** adapts the interface for light or dark colors and saves the
 selection in `aether/appearance.json` in the user configuration directory and
 updates every retained local terminal. New local shells inherit the selection.
+The optional shell-to-Vim bridge and companion preferences have a private
+`aether/workbench.json` file. This keeps the original terminal preferences
+readable by releases that predate these options. If that optional file cannot
+be read, Aether ignores those opt-ins and keeps its basic terminal settings.
 Applications' OSC palette overrides keep their own values until reset.
 Aether Default restores the original terminal palette and application colors.
 
@@ -1165,7 +1309,41 @@ opened notebook. Relative paths refer to that directory. The file picker
 supplies only the selected bytes and basename.
 [Native Notebook check](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md)
 
+## Correct a failed command
+
+Use `Ctrl+Alt+X` at a local jsh prompt to review a selected failure or the
+latest visible failure. Corrections are opt-in. The local resolver runs first.
+Using a configured AI provider as a fallback requires a separate choice to
+share the failed command, folder and output. This choice expires when you
+close the review or change providers. Edit the suggestion and press
+Enter to insert it at the prompt. **Review and run once…** opens a native
+dialog with Cancel selected. A confirmed submission rechecks the exact
+record, directory, prompt and input revision. No correction runs on arrival.
+
+## Find and replace in a selection
+
+Select terminal text, a range in History, or a command and its output.
+Press `Ctrl+Alt+R` or choose **Replace…** in the region toolbar. The two
+columns show a frozen original and the proposed result. Toggle case,
+whole-word, regex or replace-all matching. In regex mode use `$1`,
+`$name` or `$$` for a literal dollar sign. F3 and Shift+F3 step through
+the first 200 highlighted changes. Replacement covers the full selection.
+
+`Ctrl+Enter` copies the result. **Insert for editing** pastes one visible
+line of at most 16 KiB at the original clean local jsh prompt and leaves
+submission to you. Multiline or remote selections are copy-only. Originals
+stay unchanged. The selection and result each have a 256 KiB UTF-8 limit.
+An over-limit expansion fails in full.
+
 ## Frozen command output
+
+Choose **Compare** on a selected command to see changes from the nearest
+earlier run of the identical command in the same known folder. The palette
+action **Compare command output** explains a missing or filtered capture.
+Select two retained cards to compare a specific pair in terminal order.
+Expand the exit statuses to check command and folder, provenance, observed
+duration when available, and content revision. **Copy report** includes
+that context and comparison limits. **Copy comparison** copies the diff.
 
 In a local **jsh with Blocks** session, open **Command blocks**, select two
 completed commands under **Before** and **After**, and click **Compare
@@ -1189,13 +1367,21 @@ output**. These change only the retained cards in the current pane; captured
 output and shell input stay intact. Refresh and select again if a selected
 record is no longer retained.
 
-**Clear completed blocks** removes the current pane's completed cards while
+Select commands and press Delete on a selected card, or choose **Remove
+selected commands**. Review the list before confirming. **Clear completed
+blocks** removes the current pane's completed cards while
 keeping terminal scrollback and command recall. **Undo clear** restores the
-most recent clear and retains newer completions up to the normal card limit.
+most recent removal or clear and retains newer completions up to the normal card limit.
 When completed output persistence is enabled, the resulting card list is
 saved at once. The undo action is available for the lifetime of that pane.
 
 ## Vim9 Workbench
+
+Use `aether --ide [--] [PROJECT_OR_FILE]` as a standalone launch form.
+A directory starts project search. A file opens directly, including a new
+file in an existing directory. With no path, the project is the current
+directory. Reloading the WebView reconnects the active editor.
+**Open project…** also opens a directory in a running Aether window.
 
 Choose **Open local file in Vim9** and select a file in the native Linux
 chooser. The workbench uses a dedicated Vim 9 PTY and paints Vim's authenticated
@@ -1212,6 +1398,18 @@ fills Vim's quickfix list. A build shows its output and exit status and can
 be stopped while running. The Canvas paints Vim's completion menu and
 supported plugin popups in Vim's stacking order. Vim handles selection and
 dismissal. Unsupported frames switch to the live terminal.
+
+Inside the editor, use Ctrl+Shift+P for the project picker, Ctrl+Shift+G
+to jump, Ctrl+Shift+F for project search, Ctrl+S to save, F5 to run the
+visible build command, and F8 or Shift+F8 for diagnostics. Choose **Save all & build** to write first. The buffer picker rechecks
+the file and buffer number. A click on either half of a wide character
+targets the same character. Scroll gestures operate on Vim's view.
+
+For new interactive local shells, enable **Open interactive vim in Vim9
+Workbench** in Settings. Supported file opens wait for the real Vim exit
+status. Unsupported invocations such as `vim --version` continue in the
+terminal. Safe mode, remote launches and explicit `--execute` commands
+are excluded. The option starts off.
 
 ## Experimental local source preview
 

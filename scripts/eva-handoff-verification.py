@@ -115,6 +115,8 @@ def exercise(driver, wait_for, root, profile, saved_record, fixture, restart_gui
         assert read_operation()['receipt'] is None
         restarted['saved_draft_reopened_by_new_gui'] = True
 
+    if driver.execute("return document.querySelector('#terminal-tools').dataset.center === 'workspace-native'"):
+        driver.click('#center-all')
     driver.click('#workspace-queue > summary')
     wait_for(lambda: enabled('#queue-save'), 'The queue did not open for the bound draft')
     driver.click('#queue-save')

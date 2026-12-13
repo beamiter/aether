@@ -1,4 +1,7 @@
 //! Search immutable captured command records without holding the PTY registry.
+pub(crate) mod lines;
+pub(crate) mod replace;
+pub(crate) mod workspace;
 use crate::local_sessions::LocalSessions;
 use jterm_core::cross_block_search::{utf8_prefix, FindScanBudget, CROSS_BLOCK_REGEX_SIZE_LIMIT};
 use regex::{Regex, RegexBuilder};
@@ -196,15 +199,39 @@ fn search_records(
     // Compilation has its own size limit. Start the shared cooperative scan
     // clock afterwards, so valid Unicode automata do not consume scan time.
     budget.started = std::time::Instant::now();
+    Ok(scan_records(
+        records,
+        bookmarked,
+        expression.as_ref(),
+        options,
+        &mut budget,
+        hit_limit,
+        false,
+    ))
+}
+
+// Per-pane search lists every occurrence. The workspace picker chooses a
+// representative hit for each record so one verbose command cannot fill it.
+fn scan_records(
+    records: &[RetainedBlock],
+    bookmarked: impl Fn(&str) -> bool,
+    expression: Option<&Regex>,
+    options: SearchOptions,
+    budget: &mut FindScanBudget,
+    hit_limit: usize,
+    first_per_record: bool,
+) -> BlockMatches {
     let mut result = BlockMatches {
         hit_limit,
         ..BlockMatches::default()
     };
-    for block in records {
+    'records: for block in records {
         let is_bookmarked = bookmarked(&block.sequence);
-        // Only real OSC-reported outcome is available; unknown exit is not a
-        // failure, and shell SIGINT convention 130 is an interrupted command.
-        if options.failed && !block.exit.is_some_and(|exit| exit != 0 && exit != 130)
+        // The failure filter uses the same shell convention as corrections.
+        if options.failed
+            && !block
+                .exit
+                .is_some_and(tauri_terminal_frame_bridge::live::is_command_failure)
             || options.bookmarked && !is_bookmarked
         {
             continue;
@@ -241,7 +268,7 @@ fn search_records(
             if budget.time_exhausted() || text.len() > budget.remaining_bytes() {
                 result.scan_limited = true;
                 result.scan_incomplete = true;
-                return Ok(result);
+                return result;
             }
             budget.consume_bytes(text.len());
             result.scanned_bytes += text.len();
@@ -257,11 +284,11 @@ fn search_records(
                 text: matched.into(),
                 bookmarked: is_bookmarked,
             };
-            let Some(expression) = &expression else {
+            let Some(expression) = expression else {
                 if let Some(range) = representative(text) {
                     if result.hits.len() == hit_limit {
                         result.capped = true;
-                        return Ok(result);
+                        return result;
                     }
                     let start = text[..range.start].encode_utf16().count();
                     let matched = &text[range];
@@ -279,14 +306,14 @@ fn search_records(
                 if budget.time_exhausted() {
                     result.scan_limited = true;
                     result.scan_incomplete = true;
-                    return Ok(result);
+                    return result;
                 }
                 if found.is_empty() {
                     continue;
                 }
                 if result.hits.len() == hit_limit {
                     result.capped = true;
-                    return Ok(result);
+                    return result;
                 }
                 utf16_cursor += text[byte_cursor..found.start()].encode_utf16().count();
                 let start = utf16_cursor;
@@ -295,10 +322,13 @@ fn search_records(
                 result
                     .hits
                     .push(make_hit(start, utf16_cursor, found.as_str()));
+                if first_per_record {
+                    continue 'records;
+                }
             }
         }
     }
-    Ok(result)
+    result
 }
 
 #[cfg(test)]
@@ -456,6 +486,12 @@ mod tests {
     #[test]
     fn scopes_and_real_metadata_filters_apply_before_budget_and_hit_caps() {
         let rows = [
+            record(10, "foo", Some("foo"), Some(150)),
+            record(9, "foo", Some("foo"), Some(149)),
+            record(8, "foo", Some("foo"), Some(148)),
+            record(7, "foo", Some("foo"), Some(147)),
+            record(6, "foo", Some("foo"), Some(143)),
+            record(5, "foo", Some("foo"), Some(141)),
             record(4, "foo", Some("foo"), Some(0)),
             record(3, "foo", Some("foo"), Some(130)),
             record(2, "foo foo", Some("foo foo"), Some(2)),

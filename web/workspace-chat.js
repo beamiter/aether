@@ -1,3 +1,4 @@
+import {commandFailed} from './command-outcome.js';
 import {installSendShortcut, notifyWorkspaceChange, registerWorkspaceView} from './workspace-views.js';
 
 const decimal=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
@@ -80,6 +81,8 @@ export function validateChatView(chat,expected=null){
      !bounded(chat.title,8192)||typeof chat.archived!=='boolean'||
      typeof chat.background_supported!=='boolean'||typeof chat.terminal_context!=='boolean'||typeof chat.has_older!=='boolean'||
      (chat.terminal_context?!validSharedContext(chat.shared_context):chat.shared_context!=null)||
+     (chat.provider!=null&&!bounded(chat.provider,128))||
+     (chat.provider_version!==undefined&&!bounded(chat.provider_version,64))||
      (chat.provider_configured!==undefined&&typeof chat.provider_configured!=='boolean')||!validTurns(chat.turns)){
     throw new Error('Invalid API conversation view.');
   }
@@ -153,7 +156,7 @@ export function installWorkspaceChat(document,invoke){
       block.truncated?'Showing the first 8 KiB.':'',block.redacted?'Likely secrets were masked.':'',
       'Check for sensitive text. The attachment is dropped when you switch chats or detach.',
     ].filter(Boolean).join(' '):'';
-    suggest.textContent=block?(block.exit===0?'Explain this command.':'Why did this command fail?'):'';
+    suggest.textContent=block?(commandFailed(block.exit)?'Why did this command fail?':'Explain this command.'):'';
     thread.scrollTop=0;
   }
 
@@ -466,9 +469,16 @@ export function installWorkspaceChat(document,invoke){
        !confirmed&&previous&&chat.draft_revision!==previous.draft_revision))showBlock(null);
     provider.textContent=chat.archived?'Archived conversation. Restore it to resume editing.':
       !chat.background_supported?'Update the Workspace host before sending.':
-      chat.provider_configured===false?'Drafts only. Set AETHER_AI_PROVIDER before launching Aether to send messages.':'';
+      chat.provider_configured===false?'Drafts only. Choose an AI provider in Settings or set AETHER_AI_PROVIDER at launch.':'';
     provider.hidden=!provider.textContent;
     draft.placeholder=provider.hidden?'Write a message…  Ctrl+Enter to send':'Write a draft…';
+    send.title=chat.provider?'Send to '+chat.provider:'';
+    if(chat.provider&&!chat.archived&&chat.background_supported){
+      provider.hidden=false;
+      provider.textContent='Send to '+chat.provider;
+      provider.className='configured';
+    }else provider.className='';
+    if(previous&&previous.provider_version!==chat.provider_version)include.checked=false;
     const changed=!equalTurns(previous?.turns,chat.turns);
     view.server=chat;
     view.job=chat.job;
@@ -559,7 +569,12 @@ export function installWorkspaceChat(document,invoke){
   }
 
   async function submit(view,text,edited,block,context,job){
+    const destination=view.server.provider_version;
     if(view.edited===edited&&view.edited!==view.saved)await acknowledgeDraft(view,text,edited);
+    if(destination!==view.server.provider_version){
+      status.textContent='AI settings changed. Review the selected provider before sending again.';
+      return;
+    }
     if(!sameContext(context,view.server.shared_context)||view.block!==block?.review_id){
       status.textContent='Terminal context changed. Review the conversation before sending again.';
       return;
@@ -580,6 +595,7 @@ export function installWorkspaceChat(document,invoke){
     view.refreshPending=true;
     const reply=await call({
       operation:'send',identity:view.identity,text,...(block?{block}:{}),
+      ...(destination?{provider_version:destination}:{}),
       revision:view.server.revision,draft_revision:view.server.draft_revision,
     });
     if(active!==view)return;
@@ -658,6 +674,14 @@ export function installWorkspaceChat(document,invoke){
     notifyWorkspaceChange(document);
   }
 
+  document.addEventListener?.('aether-ai-settings',()=>{
+    if(!active)return;
+    include.checked=false;
+    active.retry=false;
+    active.readVersion++;
+    active.refreshPending=true;
+    syncPolling(active);
+  });
   registerWorkspaceView(document,'Api',{
     current:()=>active?.identity.conversation,
     renamed(id){

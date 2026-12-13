@@ -17,7 +17,7 @@ use std::{
 use tauri_terminal_frame_bridge::{protocol_v4::Counter, semantic::Attachment};
 use uuid::Uuid;
 
-pub(crate) fn history_path() -> Result<PathBuf, String> {
+pub(crate) fn state_directory() -> Result<PathBuf, String> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -27,8 +27,12 @@ pub(crate) fn history_path() -> Result<PathBuf, String> {
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join(".local/state"))
         })
-        .ok_or("Cannot locate the user state directory for command history.")?;
-    Ok(state.join("aether/history.jsonl"))
+        .ok_or("Cannot locate the user state directory.")?;
+    Ok(state.join("aether"))
+}
+
+pub(crate) fn history_path() -> Result<PathBuf, String> {
+    Ok(state_directory()?.join("history.jsonl"))
 }
 
 // Keep the pinned core's read and validation limits. Its recent reader drops

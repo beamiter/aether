@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installWorkspaceBlockSearch,workspaceResults} from '../web/workspace-block-search.js';
+import {openBlockHit} from '../web/command-block-search.js';
+
+const panes=[{session:'a',epoch:9,label:'First'},{session:'b',epoch:12,label:'Second'}];
+const hit=(index=0)=>({target:{session:panes[index].session,epoch:panes[index].epoch},record:{sequence:'1',revision:'a'.repeat(64)},
+  surface:'output',before:'🧪文 ',after:' 😃',label:'printf',text:'ok',start:4,end:6,bookmarked:false,exit:0,durationMs:151});
+const reply=(hits=[hit(),hit(1)])=>({hits,scannedPanes:2,scanLimited:false,capped:false,unavailableOutputs:0});
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('workspace results bind a revision to an explicitly requested session, epoch and UTF-16 range',()=>{
+  assert.deepEqual(workspaceResults(reply(),panes).map(row=>[row.pane.label,row.elapsed]),[['First','151 ms'],['Second','151 ms']]);
+  assert.throws(()=>workspaceResults(reply([hit(),hit()]),panes));
+  assert.throws(()=>workspaceResults({...reply(),scannedPanes:1,scanLimited:true},panes));
+  assert.throws(()=>workspaceResults({...reply(),scannedPanes:3},panes));
+  for(const patch of [{target:{session:'a',epoch:12}},{exit:NaN},{durationMs:-1},{before:'x'.repeat(89)},
+    {after:'x'.repeat(145)},{text:'nope'},{start:4,end:7},{surface:'clipboard'},{label:1},{record:{sequence:'0',revision:'a'.repeat(64)}}]){
+    assert.throws(()=>workspaceResults(reply([{...hit(),...patch}]),panes));
+  }
+});
+
+test('opening a workspace hit never selects a changed projection or splits a surrogate pair',()=>{
+  const calls=[];
+  const textarea={value:'🧪文 ok 😃',focus(){calls.push('focus');},setSelectionRange(a,b){calls.push([a,b]);},scrollIntoView(){calls.push('scroll');}};
+  const card={open:false,querySelector:()=>textarea};
+  assert.equal(openBlockHit({},card,{...hit(),text:'ab'}),null);
+  assert.equal(openBlockHit({},card,{...hit(),start:1,end:2,text:textarea.value[1]}),null);
+  assert.equal(card.open,false);
+  assert.deepEqual(calls,[]);
+  assert.equal(openBlockHit({},card,hit()),textarea);
+  assert.deepEqual(calls,['focus',[4,6],'scroll']);
+});
+
+function harness(){
+  const nodes=new Map(),scans=[],jumps=[],reports=[];
+  let visible=panes;
+  function node(){
+    return {events:{},attributes:{},dataset:{},children:[],value:'',open:false,
+      setAttribute(key,value){this.attributes[key]=value;},getAttribute(key){return this.attributes[key];},
+      removeAttribute(key){delete this.attributes[key];},addEventListener(key,fn){this.events[key]=fn;},
+      append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},
+      focus(){},scrollIntoView(){},showModal(){this.open=true;},close(){this.open=false;this.events.close();},
+      click(){this.events.click();}};
+  }
+  const document={...node(),createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+  const control=name=>document.querySelector('#workspace-block-'+name);
+  const search=installWorkspaceBlockSearch(document,{getPanes:()=>visible,
+    scan:(targets,query,settings)=>new Promise((resolve,reject)=>scans.push({targets,query,settings,resolve,reject})),
+    activate:(pane,hit,current)=>jumps.push({pane,hit,current}),report:message=>reports.push(message)});
+  function key(key,extra={}){
+    const event={key,target:control('query'),preventDefault(){this.defaultPrevented=true;},...extra};
+    control('search').events.keydown(event);
+    return event;
+  }
+  return {control,search,scans,jumps,reports,key,document,change:next=>{visible=next;}};
+}
+
+test('search coalesces rapid changes, discards late results, handles errors and never activates retired nodes',async()=>{
+  const h=harness(),list=h.control('results');
+  h.search.open('ok');
+  assert.deepEqual(h.scans[0].targets,panes.map(({session,epoch})=>({session,epoch})));
+  h.control('failed').click();h.control('regex').click();
+  assert.equal(h.scans.length,1);
+  h.scans[0].resolve(reply());await tick();
+  assert.equal(list.children.length,0);
+  assert.equal(h.scans.length,2);
+  assert.equal(h.scans[1].settings.failed,true);
+  assert.equal(h.scans[1].settings.regex,true);
+  h.scans[1].reject(Error('Invalid regular expression'));await tick();
+  assert.match(h.control('status').textContent,/Invalid regular expression/);
+  h.key('F5');h.scans[2].resolve(reply());await tick();
+  const old=list.children[0];
+  assert.equal(old.getAttribute('aria-selected'),'true');
+  h.key('Escape');
+  assert.equal(h.control('query').value,'');
+  assert.equal(list.children.length,0);
+  old.click();await tick();
+  assert.equal(h.jumps.length,0);
+});
+
+test('workspace Enter is explicit, IME-safe and guarded against repeats after switching panes',async()=>{
+  const h=harness();
+  h.search.open('ok');
+  h.scans[0].resolve(reply());await tick();
+  h.key('ArrowDown');h.key('Enter',{isComposing:true});h.key('Enter',{repeat:true});
+  assert.equal(h.jumps.length,0);
+  assert.ok(h.key('Enter').defaultPrevented);
+  await tick();
+  assert.equal(h.jumps.length,1);
+  assert.equal(h.jumps[0].pane,panes[1]);
+  assert.ok(h.jumps[0].current());
+  const event={key:'Enter',repeat:true,preventDefault(){this.prevented=true;}};
+  h.document.events.keydown(event);
+  assert.ok(event.prevented);
+  h.document.events.keyup(event);
+  event.prevented=false;h.document.events.keydown(event);assert.equal(event.prevented,false);
+  h.change([panes[0]]);
+  assert.equal(h.jumps[0].current(),false);
+});
+
+test('changed privacy and replaced sessions clear results even with pending native work',async()=>{
+  const h=harness();
+  h.search.open('private');
+  h.change([panes[1]]);
+  h.scans[0].resolve(reply());await tick();
+  assert.equal(h.control('results').children.length,0);
+  h.document.events['aether-tab-privacy-changed']();
+  assert.deepEqual(h.scans[1].targets,[{session:'b',epoch:12}]);
+  h.scans[1].resolve({...reply([hit(1)]),scannedPanes:1});await tick();
+  assert.equal(h.control('results').children.length,1);
+  h.change([]);
+  h.key('Enter');await tick();
+  assert.equal(h.jumps.length,0);
+  assert.equal(h.control('results').children.length,0);
+  assert.equal(h.search.available(),false);
+});

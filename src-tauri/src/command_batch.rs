@@ -1,5 +1,5 @@
 //! One in-memory exact review; a matching insertion attempt spends its ticket.
-use crate::local_sessions::LocalSessions;
+use crate::{command_confirmation, local_sessions::LocalSessions};
 use serde::Serialize;
 use std::{
     sync::{Arc, Mutex},
@@ -10,6 +10,55 @@ use tauri_terminal_frame_bridge::{
     semantic::Attachment,
 };
 use uuid::Uuid;
+
+/// No command text or approval can be supplied by the renderer. Resolve the
+/// exact visible revision twice, without holding the terminal lock over GTK.
+#[tauri::command]
+pub(crate) async fn review_local_rerun<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    selection: BlockSelection,
+    sessions: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<bool, String> {
+    crate::require_terminal_window(&window)?;
+    if crate::cli::launch_options().safe_mode {
+        return Err("Command replay is disabled in safe mode.".into());
+    }
+    let guard = command_confirmation::Guard::claim()?;
+    let target = owner.clone();
+    let record = selection.clone();
+    let (prompt, revision, line) = crate::run_bridge(sessions.inner().clone(), move |terminals| {
+        let (prompt, revision) = terminals.agent_prompt(&target)?;
+        let line = terminals.input(&target, |bridge, epoch| {
+            bridge.live_command_line(epoch, &record)
+        })?;
+        jterm_core::agent::validate_command_text(&line).map_err(|error| error.to_string())?;
+        Ok((prompt, revision, line))
+    })
+    .await?;
+    let Some(approval) = command_confirmation::ask(
+        &guard,
+        window,
+        owner.epoch,
+        command_confirmation::Purpose::History(selection.sequence.clone()),
+        line,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    crate::run_bridge(sessions.inner().clone(), move |terminals| {
+        terminals.input(&owner, |bridge, epoch| {
+            if bridge.live_command_line(epoch, &selection)? != approval.line() {
+                return Err("The selected command changed during review.".into());
+            }
+            bridge.submit_confirmed_line(&owner, prompt, revision, approval.line())?;
+            Ok(true)
+        })
+    })
+    .await
+}
+
 #[derive(Default)]
 pub(crate) struct Reviews {
     review: Option<Review>,

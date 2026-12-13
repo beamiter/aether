@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Real old/new WebKit storage round trip in one private HOME/data profile.
 
-Old application support remains limited to its own <=2-tab legacy snapshot.
+Use a genuine two-tab build for the legacy case. With --grouped-jsh, use
+the preceding grouped workspace build that knows Block but predates Unified.
 """
 import argparse
 import contextlib
@@ -35,6 +36,11 @@ def run(args):
         owned = Path(temporary)
         env = {key: os.environ[key] for key in ["PATH", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "XAUTHORITY"] if key in os.environ}
         env.update(GDK_BACKEND=args.backend, LC_ALL="C.UTF-8", LIBGL_ALWAYS_SOFTWARE="1", AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true")
+        if args.grouped_jsh:
+            fixture = owned / "bin"
+            fixture.mkdir()
+            (fixture / "jsh").symlink_to(args.grouped_jsh.resolve(strict=True))
+            env["PATH"] = f"{fixture}:{env['PATH']}"
         for key in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]:
             directory = owned / key
             directory.mkdir(mode=0o700)
@@ -102,8 +108,12 @@ def run(args):
 
         def identify(label):
             path = owned / (label + ".pid")
-            driver.type("#input", f"printf '%s' \"$$\" > {shlex.quote(str(path))}")
-            driver.click("#send")
+            command = f"printf '%s' \"$$\" > {shlex.quote(str(path))}"
+            if args.grouped_jsh and driver.execute("return document.querySelector('#command').hidden"):
+                driver.type("#ime-input", command + "\ue007")
+            else:
+                driver.type("#input", command)
+                driver.click("#send")
             wait(lambda: path.is_file() and path.read_text().isdigit(), "real restored shell did not answer")
             identity = F["shell_identity"](path)
             require(identity[1], "missing real process identity")
@@ -131,7 +141,55 @@ def run(args):
                 wait(lambda: F["birth"](pid) != birth, "clear did not reap its PTY")
             identities.clear()
 
+        def grouped_roundtrip():
+            def presentation(mode):
+                wait(lambda: driver.execute("""
+                    const pane=document.querySelector('#active-pane');
+                    return pane.dataset.presentation===arguments[0] &&
+                           pane.dataset.chatSurface==='prompt';
+                """, [mode]), f"the active jsh prompt was not restored as {mode}")
+
+            open_app(new, "unified-initial")
+            for count, button in enumerate(["#open", "#new-local-tab", "#new-jsh-tab"], 1):
+                driver.click(button)
+                wait(lambda: state()["writable"] and len(state()["tabs"]) == count, "cannot start grouped fixture")
+                identify(f"initial-{count}")
+            driver.click("#terminal-unified-mode")
+            presentation("unified")
+            driver.click("#split-local")
+            wait(lambda: bool(state()["split"]), "the new split did not open")
+            wait(lambda: driver.execute("""
+                const ids=JSON.parse(localStorage.getItem('aether.workspace-unified-views.v1')||'[]');
+                const group=JSON.parse(localStorage.getItem('aether.workspace-tab-groups.v2'));
+                return ids.length===1 && group?.layout.views[2].id===ids[0] &&
+                       group.layout.local.tabs[2].presentation==='block';
+            """), "missing compatible checkpoint and display preference")
+            close_app()
+
+            for binary, mode in [(old, "block"), (new, "unified")]:
+                open_app(binary, f"restore-{mode}")
+                if binary == old:
+                    require(driver.execute("return !document.querySelector('#terminal-unified-mode')"),
+                            "this case requires the actual pre-Unified grouped binary")
+                wait(lambda: state()["restore_layout"], "the older reader rejected the grouped layout")
+                require(not state()["tabs"], "a shell was launched before explicit restore")
+                driver.click("#restore-local-layout")
+                wait(lambda: state()["status"].startswith("Opened 3 fresh shells") and
+                     len(state()["tabs"]) == 3 and state()["split"], "split or parked tab lost on restore")
+                presentation(mode)
+                identify("restored-" + mode)
+                close_app()
+            require(digest(old) == args.previous_sha256 and digest(new) == args.candidate_sha256,
+                    "old/new binary changed")
+            result = {"case_id": "LAYOUT.UNIFIED.ROLLBACK.001", "result": "passed", "backend": args.backend,
+                      "previous_sha256": args.previous_sha256, "candidate_sha256": args.candidate_sha256,
+                      "three_shells_and_split": True, "old_block": True, "restored_unified": True}
+            (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(json.dumps(result), flush=True)
+
         try:
+            if args.grouped_jsh:
+                return grouped_roundtrip()
             # Original supported two-tab state from the ACTUAL older executable.
             open_app(old, "old-initial")
             for count in [1, 2]:
@@ -222,5 +280,6 @@ if __name__ == "__main__":
     parser.add_argument("--previous-sha256", required=True)
     parser.add_argument("--candidate-sha256", required=True)
     parser.add_argument("--backend", choices=["x11", "wayland"], default="x11")
+    parser.add_argument("--grouped-jsh", type=Path, help="test grouped Block/Unified rollback with this jsh")
     parser.add_argument("--output", type=Path, required=True)
     run(parser.parse_args())

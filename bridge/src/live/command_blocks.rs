@@ -1,7 +1,7 @@
 mod failed_capture;
 pub use failed_capture::{FailedCommandCapture, MAX_FAILED_COMMAND_REVIEW_BYTES};
 
-use super::LiveBridge;
+use super::{is_command_failure, LiveBridge};
 use crate::{protocol_v4::Counter, semantic::Attachment};
 use jterm_engine::{
     command_blocks::{CommandBlock, CommandOutputSource, OutputUnavailable},
@@ -9,8 +9,16 @@ use jterm_engine::{
 };
 use jterm_protocol::finished_output::OutputAnnotations;
 use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    time::Instant,
+};
 
-const MAX_BLOCKS: usize = 8;
+const MAX_BLOCKS: usize = 64;
+const CHECKPOINT_BLOCKS: usize = 8;
+const MAX_CACHED_BYTES: usize = 1024 * 1024;
+const MAX_BATCH_BYTES: usize = 8 * shell_markers::MAX_OSC133_COMMAND_BYTES + 7;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
 #[derive(serde::Serialize)]
@@ -19,10 +27,23 @@ pub struct CommandBlockSnapshot {
     enabled: bool,
     blocks: Vec<RetainedBlock>,
     bookmarked: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    durations_ms: BTreeMap<String, u32>,
     can_undo_clear: bool,
     visibility_revision: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     restored: Vec<String>,
+}
+
+/// Display-only delta. Consumers of commands (copy, review, persistence)
+/// continue to request a complete authoritative snapshot. Omitted records
+/// are reusable only for the exact sequence and revision sent on this read.
+#[derive(serde::Serialize)]
+pub struct CommandBlockRefresh {
+    #[serde(flatten)]
+    changes: CommandBlockSnapshot,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reused: Vec<String>,
 }
 
 pub struct CommandHistoryMetadata {
@@ -114,6 +135,12 @@ pub struct BlockSelection {
     pub revision: String,
 }
 
+pub enum CompletedEdit<'a> {
+    Clear,
+    Remove(&'a [BlockSelection]),
+    Undo,
+}
+
 /// Immutable exact review text. Native baseline insertion is deliberately the
 /// first command only until the runtime can preserve LF in bracketed paste.
 pub struct CommandBatch {
@@ -157,7 +184,7 @@ fn command_batch_payload(
         return Err("A selected command exceeds the review byte limit.".into());
     }
     let text = commands.join("\n");
-    if text.len() > MAX_BLOCKS * shell_markers::MAX_OSC133_COMMAND_BYTES + MAX_BLOCKS - 1 {
+    if text.len() > MAX_BATCH_BYTES {
         return Err("Selected commands exceed the batch review byte limit.".into());
     }
     let choices = records
@@ -197,6 +224,10 @@ impl From<&CommandBlock> for RetainedBlock {
 
 impl RetainedBlock {
     fn project(record: &CommandBlock, sequence: u64, stream: Option<&str>) -> Self {
+        Self::project_sized(record, sequence, stream).0
+    }
+
+    fn project_sized(record: &CommandBlock, sequence: u64, stream: Option<&str>) -> (Self, usize) {
         let output = match &record.output {
             Ok(text) => Output::Text { text: text.clone() },
             Err(OutputUnavailable::ScreenOperation) => Output::ScreenOperation,
@@ -229,14 +260,20 @@ impl RetainedBlock {
         };
         // Include every retained field, including capture availability.
         // The empty revision is omitted from this stable wire projection.
-        block.revision = block.digest_without_revision();
-        block
+        let (revision, bytes) = block.digest_and_size();
+        let bytes = bytes + r#","revision":"""#.len() + revision.len();
+        block.revision = revision;
+        (block, bytes)
     }
 
     fn digest_without_revision(&self) -> String {
+        self.digest_and_size().0
+    }
+
+    fn digest_and_size(&self) -> (String, usize) {
         debug_assert!(self.revision.is_empty());
         let wire = serde_json::to_vec(self).expect("command block projection is JSON");
-        format!("{:x}", Sha256::digest(wire))
+        (format!("{:x}", Sha256::digest(&wire)), wire.len())
     }
 
     fn valid_revision(&self) -> bool {
@@ -305,7 +342,9 @@ impl CompletedPaneHistory {
     pub fn validate(&self) -> Result<(), String> {
         let mut previous = self.next_sequence;
         let mut executions = std::collections::HashSet::new();
-        if previous == 0 || self.records.len() > MAX_BLOCKS || self.visibility_revision == u64::MAX
+        if previous == 0
+            || self.records.len() > CHECKPOINT_BLOCKS
+            || self.visibility_revision == u64::MAX
         {
             return Err("Invalid completed command history.".into());
         }
@@ -390,12 +429,14 @@ impl RetainedBlock {
 pub(super) struct CompletedVisibility {
     revision: u64,
     hidden_through: u64,
+    hidden: BTreeSet<u64>,
     recovered: Vec<RetainedBlock>,
     undo: Option<ClearUndo>,
 }
 #[derive(Clone)]
 struct ClearUndo {
     hidden_through: u64,
+    hidden: BTreeSet<u64>,
     records: Vec<RetainedBlock>,
 }
 
@@ -406,6 +447,71 @@ pub(super) struct RestoredCommands {
     records: Vec<RetainedBlock>,
 }
 
+// jterm_engine owns the most recent eight marker captures. Keep an additional
+// bounded window per *local* PTY, projecting each immutable completion once.
+// Neither the execution journal nor persisted checkpoints inherit this limit.
+#[derive(Default)]
+pub(super) struct RecentCommands {
+    records: VecDeque<CachedCommand>,
+    bytes: usize,
+    newest: u64,
+    started: Option<Instant>,
+}
+
+struct CachedCommand {
+    sequence: u64,
+    block: RetainedBlock,
+    bytes: usize,
+    duration_ms: Option<u32>,
+}
+
+impl RecentCommands {
+    fn observe(
+        &mut self,
+        blocks: &VecDeque<CommandBlock>,
+        running: bool,
+        stream: &str,
+        offset: u64,
+        now: Instant,
+    ) {
+        let latest = blocks.back().map_or(0, |block| block.sequence);
+        if latest > self.newest {
+            let since = self.newest;
+            for record in blocks.iter().filter(|block| block.sequence > since) {
+                let Some(sequence) = offset.checked_add(record.sequence) else {
+                    break;
+                };
+                // Duration is a local monotonic observation. Do not assign a
+                // skipped command's timer to a later completion or trust OSC time.
+                let duration_ms = self
+                    .started
+                    .take()
+                    .filter(|_| since.checked_add(1) == Some(record.sequence))
+                    .and_then(|start| {
+                        u32::try_from(now.saturating_duration_since(start).as_millis()).ok()
+                    });
+                let (block, bytes) = RetainedBlock::project_sized(record, sequence, Some(stream));
+                self.bytes += bytes;
+                self.records.push_back(CachedCommand {
+                    sequence,
+                    block,
+                    bytes,
+                    duration_ms,
+                });
+                while self.records.len() > MAX_BLOCKS || self.bytes > MAX_CACHED_BYTES {
+                    self.bytes -= self.records.pop_front().unwrap().bytes;
+                }
+            }
+            self.newest = latest;
+        }
+        if running {
+            self.started.get_or_insert(now);
+        } else {
+            self.started = None;
+        }
+    }
+}
+
 impl CommandBlockSnapshot {
     pub fn retained_blocks(&self) -> &[RetainedBlock] {
         &self.blocks
@@ -413,6 +519,10 @@ impl CommandBlockSnapshot {
 
     pub fn bookmarked(&self, sequence: &str) -> bool {
         self.bookmarked.iter().any(|entry| entry == sequence)
+    }
+
+    pub fn duration_ms(&self, sequence: &str) -> Option<u32> {
+        self.durations_ms.get(sequence).copied()
     }
 
     /// Project exactly the selected revisions, oldest first, from one attachment.
@@ -460,6 +570,24 @@ impl CommandBlockSnapshot {
 }
 
 impl LiveBridge {
+    pub(super) fn retain_completions(&mut self) {
+        let (Some(stream), Some(session)) =
+            (self.command_source_stream.as_deref(), self.session.as_ref())
+        else {
+            return;
+        };
+        let terminal = session.terminal();
+        if let Some(blocks) = terminal.completed_command_blocks() {
+            self.recent_commands.observe(
+                blocks,
+                terminal.command_running(),
+                stream,
+                self.restored_commands.offset,
+                Instant::now(),
+            );
+        }
+    }
+
     pub fn restore_completed_pane(
         &mut self,
         epoch: u32,
@@ -529,7 +657,7 @@ impl LiveBridge {
             .checked_add(1)
             .ok_or("Completed history sequence exhausted.")?;
         let records = self
-            .command_blocks(epoch)?
+            .command_snapshot(epoch, CHECKPOINT_BLOCKS)?
             .blocks
             .into_iter()
             .filter(|block| {
@@ -586,7 +714,7 @@ impl LiveBridge {
                 selection.matches(block)
                     && !snapshot.restored.contains(&block.sequence)
                     && block.provenance == "shell_reported"
-                    && block.exit.is_some_and(|exit| exit != 0)
+                    && block.exit.is_some_and(is_command_failure)
             })
             .ok_or(
                 "The selected live failed command revision has expired. Refresh the commands.",
@@ -787,6 +915,17 @@ impl LiveBridge {
         input_revision: u64,
         command: &str,
     ) -> Result<(), String> {
+        self.check_reviewed_line(owner, prompt, input_revision, command)?;
+        self.insert_prompt_workflow(owner.epoch, prompt, command)
+    }
+
+    fn check_reviewed_line(
+        &mut self,
+        owner: &Attachment,
+        prompt: Counter,
+        input_revision: u64,
+        command: &str,
+    ) -> Result<(), String> {
         if command.len() > shell_markers::MAX_OSC133_COMMAND_BYTES
             || command.trim().is_empty()
             || ambiguous_editor_text(command)
@@ -796,7 +935,43 @@ impl LiveBridge {
         if self.agent_prompt(owner)? != (prompt, input_revision) {
             return Err("The original prompt or input changed. Review the proposal again.".into());
         }
-        self.insert_prompt_workflow(owner.epoch, prompt, command)
+        Ok(())
+    }
+
+    /// Only the desktop's native confirmation callback can request this.
+    /// Admit the exact bracketed line and Enter as one logical input event.
+    /// A queue refusal cannot leave a draft or a deferred Enter behind.
+    pub fn submit_confirmed_line(
+        &mut self,
+        owner: &Attachment,
+        prompt: Counter,
+        input_revision: u64,
+        command: &str,
+    ) -> Result<(), String> {
+        self.check_reviewed_line(owner, prompt, input_revision, command)?;
+        let terminal = self
+            .session
+            .as_ref()
+            .expect("verified local PTY")
+            .terminal();
+        let framing = terminal
+            .bracketed_paste_framing()
+            .ok_or("Bracketed paste is no longer available.")?;
+        let mut bytes = terminal.encode_paste(command)?;
+        let contents = bytes
+            .strip_prefix(framing.opening())
+            .and_then(|line| line.strip_suffix(framing.closing()));
+        if contents != Some(command.as_bytes()) {
+            return Err("The approved line could not be encoded exactly.".into());
+        }
+        let enter = terminal.encode_key("Enter", false, false, false)?;
+        if enter.is_empty() {
+            return Err("The shell cannot receive Enter.".into());
+        }
+        bytes.extend(enter);
+        self.enqueue(owner.epoch, bytes)?;
+        self.submitted_chat_prompt = Some(prompt);
+        Ok(())
     }
 
     pub fn prepare_command_batch(
@@ -953,7 +1128,7 @@ impl LiveBridge {
     pub fn edit_completed_history(
         &mut self,
         owner: &Attachment,
-        undo: bool,
+        edit: CompletedEdit<'_>,
         persist: impl FnOnce(CompletedPaneHistory) -> Result<(), String>,
     ) -> Result<CommandBlockSnapshot, String> {
         let epoch = self.validate_attachment(owner)?;
@@ -967,35 +1142,87 @@ impl LiveBridge {
             return Err("Completed command observation is unavailable for this pane.".into());
         }
         let before = self.completed_visibility.clone();
-        if undo {
+        if matches!(edit, CompletedEdit::Undo) {
             let saved = self
                 .completed_visibility
                 .undo
                 .take()
                 .ok_or("No completed-output clear is available to undo.")?;
             self.completed_visibility.hidden_through = saved.hidden_through;
+            self.completed_visibility.hidden = saved.hidden;
             self.completed_visibility.recovered = saved.records;
         } else {
-            let visible = self.command_blocks(epoch)?.blocks;
+            let snapshot = self.command_blocks(epoch)?;
+            // Validate the entire requested set before changing visibility.
+            // The sequence alone is never authority to remove a command.
+            let remove = if let CompletedEdit::Remove(selected) = edit {
+                if selected.is_empty() || selected.len() > MAX_BLOCKS {
+                    return Err("Select retained commands to remove.".into());
+                }
+                let sequences: BTreeSet<u64> = snapshot
+                    .blocks
+                    .iter()
+                    .filter(|record| selected.iter().any(|selection| selection.matches(record)))
+                    .filter_map(|record| canonical_number(&record.sequence))
+                    .collect();
+                if sequences.len() != selected.len() {
+                    return Err(
+                        "A selected command changed or expired. Refresh and select it again."
+                            .into(),
+                    );
+                }
+                Some(sequences)
+            } else {
+                None
+            };
+            let visible = snapshot.blocks;
             if visible.is_empty() {
                 return self.command_blocks(epoch);
             }
-            let through = self
-                .completed_pane_cursor(epoch)?
-                .map_or(0, Counter::get)
-                .max(
-                    visible
-                        .iter()
-                        .filter_map(|record| canonical_number(&record.sequence))
-                        .max()
-                        .unwrap_or(0),
-                );
+            let cursor = self.completed_pane_cursor(epoch)?.map_or(0, Counter::get);
             self.completed_visibility.undo = Some(ClearUndo {
                 hidden_through: self.completed_visibility.hidden_through,
+                hidden: self.completed_visibility.hidden.clone(),
                 records: visible,
             });
-            self.completed_visibility.hidden_through = through;
-            self.completed_visibility.recovered.clear();
+            if let Some(remove) = remove {
+                let hidden = &mut self.completed_visibility.hidden;
+                hidden.extend(remove);
+                // Only a live cache entry, an engine record, or the immutable
+                // startup checkpoint can reappear. Recovered records are
+                // trimmed below. Tombstones cannot grow with shell lifetime.
+                let offset = self.restored_commands.offset;
+                let retained = self
+                    .recent_commands
+                    .records
+                    .iter()
+                    .map(|r| r.sequence)
+                    .chain(
+                        terminal
+                            .completed_command_blocks()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|record| offset.checked_add(record.sequence)),
+                    )
+                    .chain(
+                        self.restored_commands
+                            .records
+                            .iter()
+                            .filter_map(|r| canonical_number(&r.sequence)),
+                    )
+                    .chain(
+                        self.completed_visibility
+                            .recovered
+                            .iter()
+                            .filter_map(|r| canonical_number(&r.sequence)),
+                    )
+                    .collect::<BTreeSet<_>>();
+                hidden.retain(|number| retained.contains(number));
+            } else {
+                self.completed_visibility.hidden_through = cursor;
+                self.completed_visibility.hidden.clear();
+                self.completed_visibility.recovered.clear();
+            }
         }
         let result = (|| {
             self.completed_visibility.revision = self
@@ -1023,6 +1250,78 @@ impl LiveBridge {
     }
 
     pub fn command_blocks(&self, epoch: u32) -> Result<CommandBlockSnapshot, String> {
+        self.command_snapshot(epoch, MAX_BLOCKS)
+    }
+
+    pub fn refresh_commands(
+        &self,
+        epoch: u32,
+        known: &[BlockSelection],
+    ) -> Result<CommandBlockRefresh, String> {
+        let mut revisions = BTreeMap::new();
+        if known.len() > MAX_BLOCKS
+            || known.iter().any(|entry| {
+                entry.sequence.len() > 20
+                    || canonical_number(&entry.sequence).is_none_or(|n| n == 0)
+                    || !lowercase_hex(&entry.revision, 64)
+                    || revisions
+                        .insert(entry.sequence.as_str(), entry.revision.as_str())
+                        .is_some()
+            })
+        {
+            return Err("Invalid retained command window.".into());
+        }
+        let mut reused = Vec::with_capacity(known.len());
+        let changes = self.command_window(epoch, MAX_BLOCKS, |record| {
+            if revisions.get(record.sequence.as_str()).copied() == Some(record.revision.as_str()) {
+                reused.push(record.sequence.clone());
+                return false;
+            }
+            true
+        })?;
+        Ok(CommandBlockRefresh { changes, reused })
+    }
+
+    pub fn retained_command(
+        &self,
+        epoch: u32,
+        selection: &BlockSelection,
+    ) -> Result<RetainedBlock, String> {
+        self.command_window(epoch, MAX_BLOCKS, |record| selection.matches(record))?
+            .blocks
+            .pop()
+            .ok_or_else(|| "The selected command revision is no longer retained.".into())
+    }
+
+    /// Resolve a single, live shell record. Recovered records are fine to
+    /// inspect and copy, but never a source for one-step submission.
+    pub fn live_command_line(
+        &self,
+        epoch: u32,
+        selection: &BlockSelection,
+    ) -> Result<String, String> {
+        let snapshot =
+            self.command_window(epoch, MAX_BLOCKS, |record| selection.matches(record))?;
+        if snapshot.restored.contains(&selection.sequence) {
+            return Err("Restored commands are available for inspection and copying only.".into());
+        }
+        let (_, _, command) = command_batch_payload(snapshot, std::slice::from_ref(selection))?;
+        if ambiguous_editor_text(&command) {
+            return Err("Review a single visible command line.".into());
+        }
+        Ok(command)
+    }
+
+    fn command_snapshot(&self, epoch: u32, limit: usize) -> Result<CommandBlockSnapshot, String> {
+        self.command_window(epoch, limit, |_| true)
+    }
+
+    fn command_window(
+        &self,
+        epoch: u32,
+        limit: usize,
+        mut include: impl FnMut(&RetainedBlock) -> bool,
+    ) -> Result<CommandBlockSnapshot, String> {
         let owner = self.attachment(epoch)?;
         let records = self
             .session
@@ -1033,54 +1332,80 @@ impl LiveBridge {
         let stream = self.command_source_stream.as_deref();
         let offset = self.restored_commands.offset;
         let hidden = self.completed_visibility.hidden_through;
-        let mut entries: Vec<(RetainedBlock, bool)> = records
-            .into_iter()
-            .flat_map(|blocks| {
-                blocks.iter().rev().filter_map(|record| {
-                    offset
-                        .checked_add(record.sequence)
-                        .filter(|sequence| *sequence > hidden)
-                        .map(|sequence| (RetainedBlock::project(record, sequence, stream), false))
-                })
-            })
-            .take(MAX_BLOCKS)
-            .collect();
-        let mut seen: std::collections::HashSet<_> = entries
+        let removed = &self.completed_visibility.hidden;
+        let mut entries = BTreeMap::new();
+        // Prefer live revisions. Borrow candidates so checkpointing eight
+        // records never duplicates the larger interactive window.
+        for item in self
+            .recent_commands
+            .records
             .iter()
-            .map(|(record, _)| record.sequence.clone())
-            .collect();
+            .rev()
+            .take_while(|r| r.sequence > hidden)
+            .take((limit + removed.len()).min(MAX_BLOCKS))
+        {
+            entries.insert(
+                item.sequence,
+                (Cow::Borrowed(&item.block), false, item.duration_ms),
+            );
+        }
+        // The engine remains authoritative if a capture was too large to
+        // cache, or if the caller drove the PTY outside the desktop pump.
+        for record in records.into_iter().flatten().rev() {
+            if let Some(sequence) = offset.checked_add(record.sequence).filter(|n| *n > hidden) {
+                entries.entry(sequence).or_insert_with(|| {
+                    (
+                        Cow::Owned(RetainedBlock::project(record, sequence, stream)),
+                        false,
+                        None,
+                    )
+                });
+            }
+        }
         for record in self
             .completed_visibility
             .recovered
             .iter()
             .chain(self.restored_commands.records.iter())
         {
-            if canonical_number(&record.sequence).is_some_and(|sequence| sequence > hidden)
-                && seen.insert(record.sequence.clone())
-            {
-                entries.push((record.clone(), true));
+            if let Some(sequence) = canonical_number(&record.sequence).filter(|n| *n > hidden) {
+                entries
+                    .entry(sequence)
+                    .or_insert((Cow::Borrowed(record), true, None));
             }
         }
-        entries.sort_by_key(|(record, _)| {
-            std::cmp::Reverse(canonical_number(&record.sequence).unwrap_or(0))
-        });
-        entries.truncate(MAX_BLOCKS);
-        let restored = entries
-            .iter()
-            .filter(|(_, restored)| *restored)
-            .map(|(record, _)| record.sequence.clone())
-            .collect();
-        let blocks: Vec<_> = entries.into_iter().map(|(record, _)| record).collect();
-        let bookmarked = blocks
-            .iter()
-            .filter(|block| self.command_bookmarks.get(&block.sequence) == Some(&block.revision))
-            .map(|block| block.sequence.clone())
-            .collect();
+        let mut blocks = Vec::with_capacity(entries.len().min(limit));
+        let mut durations_ms = BTreeMap::new();
+        let mut restored = Vec::new();
+        let mut bookmarked = Vec::new();
+        // Truncate before filtering so deleting a card never resurrects an
+        // older record outside the interactive retention window.
+        for (_, (block, recovered, duration)) in entries
+            .into_iter()
+            .rev()
+            .take(MAX_BLOCKS)
+            .filter(|(sequence, _)| !removed.contains(sequence))
+            .take(limit)
+        {
+            if recovered {
+                restored.push(block.sequence.clone());
+            }
+            if let Some(duration) = duration {
+                durations_ms.insert(block.sequence.clone(), duration);
+            }
+            if self.command_bookmarks.get(&block.sequence) == Some(&block.revision) {
+                bookmarked.push(block.sequence.clone());
+            }
+            if include(&block) {
+                blocks.push(block.into_owned());
+            }
+        }
         Ok(CommandBlockSnapshot {
             owner,
             enabled: records.is_some(),
             blocks,
             bookmarked,
+            durations_ms,
             restored,
             can_undo_clear: self.completed_visibility.undo.is_some(),
             visibility_revision: (self.completed_visibility.revision + 1).to_string(),
@@ -1090,10 +1415,17 @@ impl LiveBridge {
     /// Captured output of the currently observed failure, excluding restored records.
     pub fn failed_command_output(&self, epoch: u32, sequence: u64) -> Result<&str, String> {
         let activity = self.command_activity(epoch)?;
+        let displayed = self
+            .restored_commands
+            .offset
+            .checked_add(sequence)
+            .ok_or("The failed command sequence is exhausted.")?;
         if activity.running
             || activity.alternate_screen
+            || displayed <= self.completed_visibility.hidden_through
+            || self.completed_visibility.hidden.contains(&displayed)
             || activity.newest_completed.map(Counter::get) != Some(sequence)
-            || !activity.newest_exit.is_some_and(|exit| exit != 0)
+            || !activity.newest_exit.is_some_and(is_command_failure)
         {
             return Err("The failed command changed. Choose a new source.".into());
         }
@@ -1119,7 +1451,11 @@ mod tests {
     use jterm_engine::block_contract::{CompletedBlockOutcome, CompletionProvenance};
 
     fn record(sequence: u64, output: Result<&str, OutputUnavailable>) -> RetainedBlock {
-        RetainedBlock::from(&CommandBlock {
+        RetainedBlock::from(&raw_record(sequence, output))
+    }
+
+    fn raw_record(sequence: u64, output: Result<&str, OutputUnavailable>) -> CommandBlock {
+        CommandBlock {
             sequence,
             execution_id: format!("run-{sequence}"),
             shell_session: None,
@@ -1132,7 +1468,68 @@ mod tests {
             output: output.map(ToOwned::to_owned),
             output_annotations: None,
             output_source: None,
-        })
+        }
+    }
+
+    #[test]
+    fn recent_commands_follow_exact_offsets_and_bound_both_count_and_bytes() {
+        let now = Instant::now();
+        let mut recent = RecentCommands::default();
+        let mut window = VecDeque::new();
+        let stream = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for number in 1..=76 {
+            window.push_back(raw_record(number, Ok("a\n")));
+            if window.len() > CHECKPOINT_BLOCKS {
+                window.pop_front();
+            }
+            recent.observe(&window, false, stream, 8, now);
+            recent.observe(&window, false, stream, 8, now);
+        }
+        assert_eq!(recent.records.len(), MAX_BLOCKS);
+        assert_eq!(recent.records[0].sequence, 21);
+        assert_eq!(recent.records.back().unwrap().sequence, 84);
+        // Escapes count against the wire size even for a valid plain capture.
+        let large = "\t".repeat(MAX_OUTPUT_BYTES);
+        for number in 77..=120 {
+            window.pop_front();
+            window.push_back(raw_record(number, Ok(&large)));
+            recent.observe(&window, false, stream, 8, now);
+        }
+        assert!(recent.records.len() < MAX_BLOCKS);
+        assert_eq!(recent.records.back().unwrap().sequence, 128);
+        assert!(recent.bytes <= MAX_CACHED_BYTES);
+        assert!(recent.bytes + recent.records[0].bytes > MAX_CACHED_BYTES);
+        assert_eq!(
+            recent.bytes,
+            recent
+                .records
+                .iter()
+                .map(|r| {
+                    assert!(r.block.valid_revision());
+                    serde_json::to_vec(&r.block).unwrap().len()
+                })
+                .sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn command_duration_requires_a_matching_observed_start_and_never_moves_to_a_later_record() {
+        let now = Instant::now();
+        let mut recent = RecentCommands::default();
+        let stream = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut window = VecDeque::new();
+        recent.observe(&window, true, stream, 0, now);
+        let later = now + std::time::Duration::from_millis(1543);
+        recent.observe(&window, true, stream, 0, later);
+        window.push_back(raw_record(1, Ok("")));
+        window.push_back(raw_record(2, Ok("")));
+        recent.observe(&window, true, stream, 0, later);
+        assert_eq!(recent.records[0].duration_ms, Some(1543));
+        assert_eq!(recent.records[1].duration_ms, None);
+        window.push_back(raw_record(11, Ok("")));
+        recent.observe(&window, false, stream, 0, later);
+        assert_eq!(recent.records[2].duration_ms, None);
+        assert!(recent.started.is_none());
     }
 
     fn checkpoint_record(sequence: u64) -> RetainedBlock {
@@ -1162,6 +1559,126 @@ mod tests {
             assert!(std::time::Instant::now() < until, "jsh prompt timeout");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_refresh_reuses_only_exact_visible_revisions_and_avoids_retransmitting_output() {
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(5, 50, false, None, "test")
+            .unwrap();
+        let output = "x".repeat(12 * 1024);
+        let window = (1..=64).map(|id| raw_record(id, Ok(&output))).collect();
+        bridge
+            .recent_commands
+            .observe(&window, false, &"a".repeat(32), 0, Instant::now());
+        let initial = bridge.command_blocks(epoch).unwrap();
+        let full = serde_json::to_vec(&initial).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&bridge.refresh_commands(epoch, &[]).unwrap()).unwrap(),
+            full
+        );
+        let mut known = initial
+            .blocks
+            .iter()
+            .map(|block| BlockSelection {
+                sequence: block.sequence.clone(),
+                revision: block.revision.clone(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(known.len(), 64);
+        assert!(bridge
+            .refresh_commands(epoch, &[known[0].clone(), known[0].clone()])
+            .is_err());
+        assert_eq!(
+            bridge
+                .retained_command(epoch, &known[3])
+                .unwrap()
+                .captured_output(),
+            Some(output.as_str())
+        );
+        bridge.completed_visibility.hidden.insert(1);
+        assert!(bridge
+            .retained_command(epoch, known.last().unwrap())
+            .is_err());
+        bridge
+            .command_bookmarks
+            .insert(known[3].sequence.clone(), known[3].revision.clone());
+        known[1].revision = "d".repeat(64);
+        let delta = bridge.refresh_commands(epoch, &known).unwrap();
+        assert_eq!(delta.changes.blocks.len(), 1);
+        assert_eq!(delta.changes.blocks[0].sequence, "63");
+        assert_eq!(delta.changes.bookmarked, ["61"]);
+        assert_eq!(delta.reused.len(), 62);
+        assert_eq!(delta.reused.last().unwrap(), "2");
+        let bytes = serde_json::to_vec(&delta).unwrap().len();
+        eprintln!(
+            "retained window: {} bytes, one changed block and one removal: {} bytes",
+            full.len(),
+            bytes
+        );
+        assert!(bytes * 50 < full.len());
+        bridge.close(epoch).unwrap();
+    }
+
+    fn jsh_available() -> bool {
+        std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("jsh").is_file()))
+    }
+
+    #[test]
+    fn a_confirmed_line_is_spent_once_and_never_admits_a_partial_edit() {
+        if !jsh_available() {
+            return;
+        }
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(12, 160, true, None, "test")
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        wait_prompt(&mut bridge, epoch, 0);
+        let frame = bridge.recover_frame(epoch).unwrap();
+        bridge.acknowledge(epoch, frame.revision).unwrap();
+        let (prompt, revision) = bridge.agent_prompt(&owner).unwrap();
+        let line = "echo 确认_once";
+        for invalid in ["", "false\ntrue", "one\ttwo", "\u{202e}echo", "a\x1b[201~"] {
+            assert!(bridge
+                .submit_confirmed_line(&owner, prompt, revision, invalid)
+                .is_err());
+        }
+        let mut stale = owner.clone();
+        stale.generation += 1;
+        assert!(bridge
+            .submit_confirmed_line(&stale, prompt, revision, line)
+            .is_err());
+        assert!(bridge
+            .submit_confirmed_line(&owner, prompt, revision + 1, line)
+            .is_err());
+        assert_eq!(bridge.agent_prompt(&owner).unwrap(), (prompt, revision));
+        bridge
+            .submit_confirmed_line(&owner, prompt, revision, line)
+            .unwrap();
+        assert!(bridge
+            .submit_confirmed_line(&owner, prompt, revision, line)
+            .is_err());
+        wait_prompt(&mut bridge, epoch, 1);
+        let snapshot = bridge.command_blocks(epoch).unwrap();
+        let blocks = snapshot.retained_blocks();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].command, line);
+        assert_eq!(blocks[0].exit, Some(0));
+        assert_eq!(blocks[0].captured_output(), Some("确认_once\n"));
+        let mut selected = BlockSelection {
+            sequence: blocks[0].sequence.clone(),
+            revision: blocks[0].revision.clone(),
+        };
+        assert_eq!(bridge.live_command_line(epoch, &selected).unwrap(), line);
+        selected.revision.push('0');
+        assert!(bridge.live_command_line(epoch, &selected).is_err());
+        assert!(bridge
+            .submit_confirmed_line(&owner, prompt, revision, line)
+            .is_err());
+        bridge.close_guarded(&owner, true).unwrap();
     }
 
     #[test]
@@ -1300,6 +1817,11 @@ mod tests {
                 .is_err());
         }
         assert!(bridge.review_chat_block(&owner, &select(2), true).is_err());
+        assert!(bridge.live_command_line(epoch, &select(2)).is_err());
+        assert_eq!(
+            bridge.live_command_line(epoch, &select(1)).unwrap(),
+            "printf chat-review"
+        );
         assert!(bridge.review_chat_block(&owner, &select(0), false).is_err());
         let mut stale = owner.clone();
         stale.generation += 1;
@@ -1309,9 +1831,106 @@ mod tests {
         assert!(bridge.review_chat_block(&owner, &changed, true).is_err());
         assert_eq!(bridge.command_activity(epoch).unwrap().prompt, prompt);
         bridge
-            .edit_completed_history(&owner, false, |_| Ok(()))
+            .edit_completed_history(&owner, CompletedEdit::Clear, |_| Ok(()))
             .unwrap();
+        assert!(bridge.live_command_line(epoch, &select(1)).is_err());
         assert!(bridge.review_chat_block(&owner, &select(0), true).is_err());
+        bridge.close_guarded(&owner, true).unwrap();
+    }
+
+    #[test]
+    fn remove_is_atomic_across_mixed_records_checkpoints_and_undo() {
+        if !jsh_available() {
+            return;
+        }
+        fn revisions(records: &[RetainedBlock]) -> Vec<&str> {
+            records
+                .iter()
+                .map(|record| record.revision.as_str())
+                .collect()
+        }
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(12, 72, true, None, "test")
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        bridge
+            .restore_completed_pane(
+                epoch,
+                "c".repeat(32),
+                Some(CompletedPaneHistory {
+                    next_sequence: 9,
+                    records: (1..=8).rev().map(checkpoint_record).collect(),
+                    visibility_revision: 0,
+                }),
+            )
+            .unwrap();
+        wait_prompt(&mut bridge, epoch, 0);
+        bridge.text(epoch, "echo keep; false").unwrap();
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        wait_prompt(&mut bridge, epoch, 1);
+        let original = bridge.command_blocks(epoch).unwrap();
+        let choose = |index: usize| BlockSelection {
+            sequence: original.blocks[index].sequence.clone(),
+            revision: original.blocks[index].revision.clone(),
+        };
+        assert_eq!(choose(0).sequence, "9");
+        let prompt = bridge.command_activity(epoch).unwrap().prompt;
+        let mut stale = choose(0);
+        stale.revision = choose(1).revision;
+        for invalid in [vec![], vec![choose(3), choose(3)], vec![choose(1), stale]] {
+            assert!(bridge
+                .edit_completed_history(&owner, CompletedEdit::Remove(&invalid), |_| panic!(
+                    "invalid persist"
+                ))
+                .is_err());
+        }
+        let selected = [choose(2), choose(0)];
+        assert!(bridge
+            .edit_completed_history(&owner, CompletedEdit::Remove(&selected), |_| Err(
+                "disk full".into()
+            ))
+            .is_err());
+        assert_eq!(
+            revisions(&bridge.command_blocks(epoch).unwrap().blocks),
+            revisions(&original.blocks)
+        );
+        assert!(!bridge.command_blocks(epoch).unwrap().can_undo_clear);
+        let removed = bridge
+            .edit_completed_history(&owner, CompletedEdit::Remove(&selected), |history| {
+                history.validate()?;
+                assert_eq!(history.cursor(), 9);
+                assert_eq!(
+                    history
+                        .records
+                        .iter()
+                        .map(|b| b.sequence.as_str())
+                        .collect::<Vec<_>>(),
+                    ["8", "6", "5", "4", "3", "2", "1"]
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(removed.blocks.len(), 7);
+        assert!(bridge.failed_command_output(epoch, 1).is_err());
+        assert_eq!(bridge.command_activity(epoch).unwrap().prompt, prompt);
+        bridge
+            .edit_completed_history(&owner, CompletedEdit::Remove(&[choose(1)]), |_| Ok(()))
+            .unwrap();
+        let undone = bridge
+            .edit_completed_history(&owner, CompletedEdit::Undo, |_| Ok(()))
+            .unwrap();
+        assert_eq!(revisions(&undone.blocks), revisions(&removed.blocks));
+        assert!(!undone.can_undo_clear);
+        bridge.text(epoch, "echo next").unwrap();
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        wait_prompt(&mut bridge, epoch, 2);
+        let final_view = bridge.command_blocks(epoch).unwrap();
+        assert_eq!(final_view.blocks[0].sequence, "10");
+        assert_eq!(
+            revisions(&final_view.blocks[1..]),
+            revisions(&removed.blocks)
+        );
         bridge.close_guarded(&owner, true).unwrap();
     }
 
@@ -1348,7 +1967,7 @@ mod tests {
         assert_eq!(original.blocks.len(), 8);
         let mut saved = None;
         let cleared = bridge
-            .edit_completed_history(&owner, false, |history| {
+            .edit_completed_history(&owner, CompletedEdit::Clear, |history| {
                 assert_eq!(history.cursor(), 8);
                 saved = Some(history);
                 Ok(())
@@ -1361,7 +1980,7 @@ mod tests {
         assert_eq!(bridge.command_activity(epoch).unwrap().prompt, prompt);
         assert_eq!(bridge.session.as_ref().unwrap().child_pid(), pid);
         let repeated = bridge
-            .edit_completed_history(&owner, false, |_| {
+            .edit_completed_history(&owner, CompletedEdit::Clear, |_| {
                 panic!("empty clear must not replace undo")
             })
             .unwrap();
@@ -1378,13 +1997,17 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(bridge.command_blocks(epoch).unwrap().blocks.len(), 1);
         let restored = bridge
-            .edit_completed_history(&owner, true, |history| {
+            .edit_completed_history(&owner, CompletedEdit::Undo, |history| {
                 assert_eq!(history.cursor(), 9);
                 assert_eq!(history.visibility_revision(), 2);
                 Ok(())
             })
             .unwrap();
-        assert_eq!(restored.blocks.len(), 8);
+        assert_eq!(restored.blocks.len(), 9);
+        assert_eq!(
+            bridge.completed_pane_history(epoch).unwrap().records.len(),
+            CHECKPOINT_BLOCKS
+        );
         assert_eq!(restored.blocks[0].sequence, "9");
         assert!(!restored.can_undo_clear);
         assert_eq!(restored.blocks[1].revision, revision8);
@@ -1404,7 +2027,7 @@ mod tests {
         );
         let before = serde_json::to_value(bridge.command_blocks(epoch).unwrap()).unwrap();
         assert!(bridge
-            .edit_completed_history(&owner, false, |_| Err("disk full".into()))
+            .edit_completed_history(&owner, CompletedEdit::Clear, |_| Err("disk full".into()))
             .is_err());
         assert_eq!(
             serde_json::to_value(bridge.command_blocks(epoch).unwrap()).unwrap(),
@@ -1415,7 +2038,7 @@ mod tests {
             ..owner.clone()
         };
         assert!(bridge
-            .edit_completed_history(&stale, false, |_| panic!("stale persist"))
+            .edit_completed_history(&stale, CompletedEdit::Clear, |_| panic!("stale persist"))
             .is_err());
         bridge.text(epoch, "printf '\\033[?1049h'").unwrap();
         bridge.key(epoch, "Enter", false, false, false).unwrap();
@@ -1432,7 +2055,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(bridge
-            .edit_completed_history(&owner, false, |_| panic!("alternate persist"))
+            .edit_completed_history(&owner, CompletedEdit::Clear, |_| panic!(
+                "alternate persist"
+            ))
             .err()
             .unwrap()
             .contains("alternate screen"));
@@ -1566,6 +2191,7 @@ mod tests {
                 record(1, Ok("before\n")),
             ],
             bookmarked: Vec::new(),
+            durations_ms: BTreeMap::new(),
             restored: Vec::new(),
             can_undo_clear: false,
             visibility_revision: "1".into(),
@@ -1634,6 +2260,7 @@ mod tests {
             enabled: true,
             blocks: records.clone(),
             bookmarked: vec![],
+            durations_ms: BTreeMap::new(),
             can_undo_clear: false,
             visibility_revision: "1".into(),
             restored: vec![],

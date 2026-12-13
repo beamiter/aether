@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installCommandCorrection} from '../web/command-correction.js';
 
-function fixture(invoke) {
+function fixture(invoke, storage = {getItem: () => null, setItem() {}}) {
   const elements = new Map();
   const document = {querySelector(selector) {
     if (!elements.has(selector)) elements.set(selector, {
@@ -13,7 +13,7 @@ function fixture(invoke) {
     return elements.get(selector);
   }};
   let owner = {session: 'one', epoch: 1, generation: 1};
-  const ui = installCommandCorrection(document, {invoke, getOwner: () => owner}, {getItem: () => null, setItem() {}});
+  const ui = installCommandCorrection(document, {invoke, getOwner: () => owner}, storage);
   return {ui, document, owner, setOwner: next => { owner = next; }, el: selector => document.querySelector(selector)};
 }
 const block = {sequence: '1', revision: 'a'.repeat(64), command: 'git statsu'};
@@ -25,6 +25,35 @@ async function enable(h) {
   h.el('#command-correction-enabled').handlers.change();
   await tick();
 }
+
+test('permission to share a failure is scoped to the current review and displayed provider',async()=>{
+  const calls=[],writes=[];
+  const storage={
+    getItem:()=>JSON.stringify({enabled:true,share:true}),
+    setItem:(_key,value)=>writes.push(JSON.parse(value)),
+  };
+  const h=fixture(async(name,args)=>{
+    assert.equal(name,'configure_command_corrections');
+    calls.push(args);
+    return {provider:'Ollama (local)',provider_version:'a-unique-provider'};
+  },storage);
+  h.ui.offer(block,h.owner);
+  await tick();
+  const share=h.el('#command-correction-share');
+  assert.equal(share.checked,false);
+  assert.equal(share.disabled,false);
+  assert.equal(h.el('#command-correction-provider').textContent,'Ollama (local)');
+  share.checked=true;
+  share.handlers.change();
+  await tick();
+  assert.deepEqual(calls.at(-1),{enabled:true,share:true,providerVersion:'a-unique-provider'});
+  h.el('#command-correction-close').handlers.click();
+  h.ui.offer(block,h.owner);
+  await tick();
+  assert.equal(share.checked,false);
+  assert.deepEqual(calls.at(-1),{enabled:true,share:false});
+  assert.ok(writes.length && writes.every(write=>Object.keys(write).join()==='enabled'));
+});
 
 test('corrections require opt-in, bind to source, and only insert after explicit review', async () => {
   const calls = [];
@@ -68,6 +97,43 @@ test('late results from a previous pane cannot supply a draft or insert into the
   assert.equal(h.el('#command-correction-insert').disabled, true);
   await h.el('#command-correction-form').handlers.submit({preventDefault() {}});
   assert.ok(!calls.includes('insert_command_correction'));
+});
+
+test('a cancelled native correction keeps the inspected edit and another review submits once', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const requests=[];
+  let answer;
+  const h=fixture(async(name,args)=>{
+    if(name==='request_command_correction')return proposal;
+    if(name==='inspect_correction_draft')return {risk:null};
+    if(name==='review_command_correction'){
+      requests.push(args);
+      return new Promise(resolve=>{answer=resolve;});
+    }
+    assert.equal(name,'configure_command_corrections');
+  });
+  await enable(h);
+  h.ui.offer(block,h.owner);
+  await h.el('#command-correction-request').handlers.click();
+  await tick();
+  const draft=h.el('#command-correction-draft'),confirm=h.el('#command-correction-confirm');
+  draft.value='git --version';draft.handlers.input();
+  assert.ok(confirm.disabled);
+  await confirm.handlers.click();
+  assert.equal(requests.length,0);
+  t.mock.timers.tick(200);await tick();
+  const first=confirm.handlers.click();await confirm.handlers.click();
+  assert.equal(requests.length,1);
+  assert.ok(confirm.disabled&&draft.disabled&&h.el('#command-correction-insert').disabled);
+  answer(false);await first;
+  assert.match(h.el('#command-correction-status').textContent,/Cancelled/);
+  assert.equal(draft.value,'git --version');
+  const second=confirm.handlers.click();
+  answer(true);await second;await confirm.handlers.click();
+  assert.equal(requests.length,2);
+  for(const args of requests)assert.deepEqual(args,{owner:h.owner,id:proposal.id,draft:'git --version'});
+  assert.equal(draft.value,'');
+  assert.ok(confirm.disabled);
 });
 
 test('edited drafts receive shared validation and refreshed destructive warnings', async t => {

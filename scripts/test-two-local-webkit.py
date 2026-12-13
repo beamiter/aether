@@ -58,7 +58,9 @@ return {
   active_x: document.querySelector('#active-pane').getBoundingClientRect().left,
   peer_x: document.querySelector('#peer-pane').getBoundingClientRect().left,
   focused: document.activeElement?.id,
-  restore_layout: !document.querySelector('#restore-local-layout').hidden &&
+  // The earlier two-tab binary hides the enclosing panel, newer builds
+  // hide the button itself. A hidden ancestor cannot offer a restore.
+  restore_layout: !document.querySelector('#restore-local-layout').closest('[hidden]') &&
                   !document.querySelector('#restore-local-layout').disabled,
   dump: history.value,
   find_status: document.querySelector('#history-find-status').textContent,
@@ -94,10 +96,13 @@ class Driver:
                 raise ProtocolError(f"{method} {path}", code)
             return value
 
-    def open(self, binary, *, fit=False, automatic=False):
+    def open(self, binary, *, fit=False, automatic=False, arguments=()):
+        options = {"binary": str(binary)}
+        if arguments:
+            options["args"] = list(arguments)
         result = self.request("POST", "/session", {
             "capabilities": {
-                "alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(binary)}},
+                "alwaysMatch": {"webkitgtk:browserOptions": options},
                 "firstMatch": [{}],
             },
         }, timeout=25)
@@ -161,11 +166,16 @@ class Driver:
         # click point falls outside its independently scrolling panel.
         self.execute("""
             const node = document.querySelector(arguments[0]);
-            const panel = node?.closest('#terminal-tools .panel-content, #session-tools .panel-content');
+            const panel = node?.closest('#terminal-tools .panel-content, #session-tools .panel-content, #command-block-home');
             if (!panel) return;
-            const r = node.getBoundingClientRect(), box = panel.getBoundingClientRect();
-            if (r.height && (r.top < box.top || r.bottom > box.bottom)) {
-                node.scrollIntoView({block:'nearest', inline:'nearest'});
+            const r = node.getBoundingClientRect();
+            for (const host of [panel,node.closest('#vim9-project'),node.closest('#vproject-choices')]) {
+                if (!host) continue;
+                const box = host.getBoundingClientRect();
+                if (r.height && (r.top < box.top || r.bottom > box.bottom)) {
+                    node.scrollIntoView({block:'nearest', inline:'nearest'});
+                    break;
+                }
             }
         """, [selector])
         return self.find_element_path(selector)
@@ -920,6 +930,36 @@ def exercise(driver, owned):
     driver.click("#history-find-older")
     wait_for(lambda: state()["selected_history"] == archive_query and state()["selection_context"] == "older ",
              "native find did not cross the archive page boundary")
+    # The same query searched as a literal and a regex keeps two distinct
+    # entries. Browsing them must leave the current snapshot undisturbed.
+    field = "#history-find-query"
+
+    def search_options():
+        return driver.execute("""
+            return [document.querySelector('#history-find-query').value,
+                    document.querySelector('#history-find-case').checked,
+                    document.querySelector('#history-find-regex').checked];
+        """)
+
+    driver.click("#history-find-case")
+    driver.click("#history-find-regex")
+    driver.click("#history-find")
+    wait_for(lambda: "Match selected" in state()["find_status"] and state()["selection_context"] == "later ",
+             "the second search did not see newly archived text")
+    snapshot = state()["dump"]
+    driver.click("#history-find-regex")
+    driver.clear(field)
+    driver.type(field, "unfinished 草稿")
+    for key, expected in (("\ue013", [archive_query, False, True]),
+                          ("\ue013", [archive_query, True, False]),
+                          ("\ue015", [archive_query, False, True]),
+                          ("\ue015", ["unfinished 草稿", False, False])):
+        driver.type(field, key)
+        assert search_options() == expected, (search_options(), expected)
+        assert state()["dump"] == snapshot and "Press Enter" in state()["find_status"]
+    driver.clear(field)
+    driver.click("#history-find-case")
+    print(json.dumps({"history_recall_exact_flags": True, "history_recall_draft": True}), flush=True)
     a, b = "AETHER_NATIVE_LOCAL_A", "AETHER_NATIVE_LOCAL_B"
     red, blue = [206, 48, 70, 255], [31, 96, 208, 255]
     a_pid_path, b_pid_path = owned / "a.pid", owned / "b.pid"
@@ -2162,6 +2202,19 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     wait_for(lambda: state()["tabs"] == [first] and not state()["current_tab"], "close affected the wrong shell")
     click_tab(driver, first)
     assert report_size("survivor-size")
+    if family_probe:
+        # The narrow-window checks above can leave fewer than the 40 columns
+        # required by the family TUI probe. Let the real fit/PTY path settle
+        # before switching transports and starting any full-screen programs.
+        driver.command("POST", "/window/rect", {"width": 1280, "height": 900})
+
+        def wide_grid():
+            grid = displayed_size()
+            return grid and all(n >= limit for n, limit in zip(map(int, grid.split()), (20, 72)))
+
+        wait_for(wide_grid, "the native TUI grid did not expand")
+        rows, columns = map(int, report_size("tui-size").split())
+        assert rows >= 10 and columns >= 40, (rows, columns)
     # Corrupt one real Channel envelope on resubscription so the existing
     # Recover control negotiates compatibility polling on the same live PTY.
     identity = owned / "v3-drag.pid"
@@ -2196,6 +2249,7 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
         driver.type("#input", f"{invocation}; printf '%s' \"$?\" > {shlex.quote(str(receipt))}")
         driver.click("#send")
         code = wait_for(lambda: receipt.exists() and receipt.read_text(), "the TUI probe did not exit", timeout=240)
+        assert report.is_file(), ("missing TUI report", code, state()["dump"][-1024:])
         evidence = json.loads(report.read_text())
         print(json.dumps(evidence, ensure_ascii=False), flush=True)
         assert code == "0" and evidence["host"] == "aether", evidence
@@ -2378,7 +2432,7 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     assert first["output"] == "AETHER_BLOCK_ONE\n" and "Exit 1" in first["body"], first
     assert "PTY-reported OSC 133 · jsh-" in first["body"], first
     driver.click("#command-block-list details summary")
-    driver.click("#command-block-list details button")
+    driver.click("#command-block-list details button.command-block-copy")
 
     def copy_status():
         return driver.execute("""
@@ -3016,8 +3070,8 @@ def exercise_bookmark_retention(driver, card, evidence=None):
         raise AssertionError(f"could not click the original bookmark again: {card_state()}") from error
     wait_for(bookmarked, "the original record could not be bookmarked again")
     driver.click(filter_button)
-    for index in range(8):
-        command = f"printf 'BOOKMARK_EVICT_{index}\\n'"
+    for index in range(64):
+        command = f"echo E{index}"
         driver.type("#ime-input", command + "\ue007")
         wait_for(lambda: driver.execute(f"""
             return Array.from(document.querySelectorAll('#command-block-list details summary code'))
@@ -3052,7 +3106,7 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
         return driver.execute("""
             const view=document.querySelector('#command-review');
             return !view.hidden && {id:view.dataset.reviewId,
-                diff:view.querySelector('pre').textContent};
+                diff:view.querySelector('#command-review-diff').textContent};
         """)
 
     frozen = wait_for(current, "frozen output comparison did not render")
@@ -3081,10 +3135,14 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
             assert content.index(before_revision) < content.index(after_revision)
             assert content.count("PTY bytes `[") == 2
     driver.click("#command-record-export > summary")
-    for index in range(8):
-        replacement = f"printf 'REVIEW_REPLACEMENT_{index}\\n'"
+    for index in range(64):
+        replacement = f"echo REVIEW_REPLACEMENT_{index}"
         send(replacement)
         refresh_for(replacement)
+        if index == 7:
+            assert {before, "pwd"}.issubset(record["command"] for record in blocks()), \
+                "in-memory review records were limited to the checkpoint size"
+    assert len(blocks()) == 64, "unexpected live retention limit for small records"
     assert not any(record["command"] in (before, "pwd") for record in blocks()), "old records were not evicted"
     assert current() == frozen, "live updates changed the frozen comparison"
     assert driver.execute("""
@@ -4625,6 +4683,111 @@ def exercise_notebook(driver, owned):
                       "notebook_stop_kept_partial_output_and_no_group_child_write": True}), flush=True)
 
 
+def request_window_close(window, env=os.environ):
+    """Send the same X11 close request as a window manager in a private Xvfb."""
+    import ctypes
+
+    class Data(ctypes.Union):
+        _fields_=[('longs',ctypes.c_long*5)]
+    class Client(ctypes.Structure):
+        _fields_=[('type',ctypes.c_int),('serial',ctypes.c_ulong),('send_event',ctypes.c_int),
+                  ('display',ctypes.c_void_p),('window',ctypes.c_ulong),('message_type',ctypes.c_ulong),('format',ctypes.c_int),('data',Data)]
+    class Event(ctypes.Union):
+        _fields_=[('client',Client),('pad',ctypes.c_long*24)]
+    xlib=ctypes.CDLL('libX11.so.6')
+    xlib.XOpenDisplay.argtypes=[ctypes.c_char_p]
+    xlib.XOpenDisplay.restype=ctypes.c_void_p
+    xlib.XInternAtom.argtypes=[ctypes.c_void_p,ctypes.c_char_p,ctypes.c_int]
+    xlib.XInternAtom.restype=ctypes.c_ulong
+    xlib.XSendEvent.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_int,ctypes.c_long,ctypes.POINTER(Event)]
+    xlib.XSync.argtypes=[ctypes.c_void_p,ctypes.c_int]
+    xlib.XCloseDisplay.argtypes=[ctypes.c_void_p]
+    display=xlib.XOpenDisplay(env['DISPLAY'].encode())
+    assert display
+    try:
+        event=Event()
+        event.client.type=33
+        event.client.display=display
+        event.client.window=int(window)
+        event.client.message_type=xlib.XInternAtom(display,b'WM_PROTOCOLS',0)
+        event.client.format=32
+        event.client.data.longs[0]=xlib.XInternAtom(display,b'WM_DELETE_WINDOW',0)
+        assert xlib.XSendEvent(display,int(window),0,0,ctypes.byref(event))
+        xlib.XSync(display,0)
+    finally:
+        xlib.XCloseDisplay(display)
+
+
+def exercise_ide_launch(driver, target):
+    def ready():
+        return driver.execute("""
+            const get = id => document.getElementById(id);
+            return get('terminal-tools').dataset.center === 'vim9-workbench' &&
+                get('vim9-screen').dataset.source === 'vim9' &&
+                get('vim9-project').dataset.line && !get('vim9-input').disabled &&
+                !get('local-tab-list').childElementCount;
+        """)
+
+    def editing(filename):
+        return driver.execute("""
+            const get = id => document.getElementById(id);
+            const viewport = get('vim9-viewport'), grid = get('vim9-screen');
+            return document.activeElement === get('vim9-input') &&
+                get('vim9-status').textContent.includes(arguments[0]) &&
+                !get('vim9-project').open && viewport.clientHeight >= innerHeight * 0.4 &&
+                grid.clientHeight <= viewport.clientHeight && grid.clientWidth <= viewport.clientWidth;
+        """, [filename])
+
+    wait_for(ready, "IDE launch did not open a single live editor")
+    if target.is_dir():
+        wait_for(lambda: driver.execute("""
+            return document.activeElement.id === 'vproject-query' &&
+                document.querySelector('#vproject-root').textContent === arguments[0] &&
+                document.querySelector('#vim9-project').hasAttribute('data-picker');
+        """, [str(target)]), "project launch did not focus the file picker")
+        driver.type("#vproject-query", "first")
+        wait_for(lambda: driver.execute("""
+            return document.querySelector('#vproject-choices button[aria-selected=true]')?.textContent === 'first.rs';
+        """), "missing project file")
+        driver.type("#vproject-query", "\ue007")
+        wait_for(lambda: editing("first.rs"), "project choice did not return to a fitted Vim grid")
+    else:
+        wait_for(lambda: editing(target.name), "new file did not receive focus and a fitted grid")
+        assert not target.exists(), "opening a new file wrote to disk"
+        driver.type("#vim9-input", "itest\ue00c")
+        wait_for(lambda: driver.execute("return document.querySelector('#vim9-status').textContent.includes('Modified')"),
+                 "Vim did not receive the edit")
+        # A standalone IDE has no local shell in the window-close roster.
+        # GTK still needs to ask before terminating the live editor.
+        def windows(pattern):
+            return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", pattern],
+                                  capture_output=True, text=True, timeout=5).stdout.split()
+        owner, = windows("^Aether")
+        request_window_close(owner)
+        wait_for(lambda: windows("^Close Aether$"), "missing native confirmation for unsaved Vim")
+        dialog, = windows("^Close Aether$")
+        subprocess.run(["xdotool", "windowfocus", "--sync", dialog, "key", "Return"], check=True, timeout=5)
+        wait_for(lambda: not windows("^Close Aether$"), "Vim window close was not cancelled")
+        subprocess.run(["xdotool", "windowfocus", "--sync", owner], check=True, timeout=5)
+        assert ready() and not target.exists(), "cancelling the close saved or lost the editor"
+        driver.command("POST", "/refresh", {})
+        wait_for(lambda: ready() and editing(target.name), "reload did not reattach the editor")
+        assert not target.exists(), "reloading saved an unsaved file"
+        driver.type("#vim9-input", "\ue009s\ue000")
+        wait_for(lambda: target.exists() and target.read_text() == "test\n",
+                 "saving after reload lost the edited buffer")
+    driver.click("#vim9-quit")
+    wait_for(lambda: driver.execute("return !document.querySelector('#vim9-release').disabled"),
+             "IDE launch did not shut down cleanly")
+    driver.click("#vim9-release")
+    driver.command("POST", "/refresh", {})
+    wait_for(lambda: opened_page(driver) and driver.execute("""
+        return !document.querySelector('#vim9-open').disabled && document.querySelector('#vim9-viewport').hidden;
+    """), "reloading replayed a closed IDE launch")
+    print(json.dumps({"vim9_ide_launch": "project" if target.is_dir() else "new_file",
+                      "no_launch_replay": True, "fitted_grid": True}), flush=True)
+
+
 def exercise_vim9_project(driver, source):
     def view():
         return driver.execute("""
@@ -4657,9 +4820,17 @@ def exercise_vim9_project(driver, source):
         find(">split vertically")
         pick("Split editor vertically")
         wait_for(lambda: view()["windows"] == "2", "Vim command palette did not create a split")
-        driver.type("#vproject-search-query", "PROJECT_EVIDENCE")
+        driver.type("#vproject-search-query", "project_evi.*")
+        driver.click("#vproject-regex")
+        driver.click("#vproject-case option[value='ignore']")
+        driver.type("#vproject-glob", "src/*.txt")
         driver.click("#vproject-search button")
         wait_for(lambda: "1 matches" in view()["jobs"] and "note.txt" in view()["diagnostics"], "Vim project search with quickfix evidence")
+        driver.type("#vim9-input", "gg0")
+        wait_for(lambda: view()["line"] == "1", "Vim did not move to the first line")
+        driver.click("#vproject-diagnostics button")
+        wait_for(lambda: (view()["line"], view()["col"]) == ("2", "4"),
+                 "the retained diagnostic did not resolve to the original UTF-8 byte column")
         driver.type("#vproject-build-command", "printf 'AETHER_BUILD_OUTPUT\\n'; exit 7")
         driver.click("#vproject-build button")
         wait_for(lambda: "Build exit 7" in view()["jobs"] and "AETHER_BUILD_OUTPUT" in view()["output"], "Vim build output and exit code")
@@ -4679,7 +4850,93 @@ def exercise_vim9_project(driver, source):
         print("Vim project:", view(), flush=True)
         raise
     driver.click("#vim9-project > summary")
-    print(json.dumps({"native_vim9_project": ["tree", "file:line:byte-column", "palette", "quickfix search", "build exit/output", "cancel"]}), flush=True)
+    print(json.dumps({"native_vim9_project": ["tree", "file:line:byte-column", "palette", "regex and glob",
+                                               "diagnostic byte column", "build exit/output", "cancel"]}), flush=True)
+
+
+def exercise_vim9_surface(driver, source, owned, choose):
+    """Use Vim's real cursor, visual selection and scroll state as witnesses."""
+    sheet = source.parent / "gesture.txt"
+    sheet.write_text("First\n中XYZ\n" + "".join(f"line {i}\n" for i in range(3, 150)))
+    output = owned / "vim-selection"
+    top = owned / "vim-topline"
+    chord = "\ue009\ue008"
+    enter = "\ue007"
+
+    def view():
+        return driver.execute("""
+            const current = document.querySelector('#vim9-project'), canvas = document.querySelector('#vim9-render');
+            const viewport = document.querySelector('#vim9-viewport');
+            return {file:document.querySelector('#vim9-status').textContent, line:current.dataset.line,
+                    col:current.dataset.byteColumn, focus:document.activeElement.id, tools: current.open,
+                    active:document.querySelector('#vproject-query').getAttribute('aria-activedescendant'),
+                    selected:document.querySelector('#vproject-choices [aria-selected=true]')?.textContent,
+                    native:!canvas.hidden, buffers:document.querySelector('#vproject-buffers').childElementCount,
+                    fits:canvas.clientWidth<=viewport.clientWidth && canvas.clientHeight<=viewport.clientHeight,
+                    error:document.querySelector('#vim9-error').textContent};
+        """)
+
+    def cell(col, row):
+        return driver.execute("""
+            const canvas = document.querySelector('#vim9-render');
+            canvas.scrollIntoView({block:'center'});
+            const r = canvas.getBoundingClientRect(), input = document.querySelector('#vim9-input').getBoundingClientRect();
+            return {x:Math.floor(r.x+(arguments[0]+.5)*input.width/6),
+                    y:Math.floor(r.y+(arguments[1]+.5)*input.height)};
+        """, [col, row])
+
+    def gesture(start, end=None):
+        actions = [{"type":"pointerMove", "duration":0, **start}, {"type":"pointerDown", "button":0}]
+        if end:
+            actions.append({"type":"pointerMove", "duration":100, **end})
+        actions.append({"type":"pointerUp", "button":0})
+        driver.command("POST", "/actions", {"actions": [{
+            "type":"pointer", "id":"vim-grid", "parameters":{"pointerType":"mouse"}, "actions":actions,
+        }]})
+
+    try:
+        choose(path=sheet)
+        wait_for(lambda: sheet.name in view()["file"] and view()["buffers"] >= 2 and view()["native"],
+                 "a second native chooser did not open a buffer in the current Vim")
+        driver.type("#vim9-input", ":set mouse=a nowrap nonumber norelativenumber signcolumn=no foldcolumn=0" + enter + "gg0")
+        driver.type("#vim9-input", chord + "g\ue000")
+        wait_for(lambda: view()["focus"] == "vproject-query", "Go to line did not open the project picker")
+        driver.type("#vproject-query", "3:3")
+        wait_for(lambda: view()["selected"] == ":3:3", "Vim quick line lookup did not refresh")
+        driver.type("#vproject-query", enter)
+        wait_for(lambda: (view()["line"], view()["col"]) == ("3", "3") and view()["focus"] == "vim9-input"
+                 and not view()["tools"] and view()["native"] and view()["fits"],
+                 "quick-open did not restore focus and a fitted editor grid")
+        gesture(cell(1, 1))
+        wait_for(lambda: (view()["line"], view()["col"]) == ("2", "1"), "second cell of a wide glyph missed")
+        gesture(cell(2, 1))
+        wait_for(lambda: (view()["line"], view()["col"]) == ("2", "4"), "UTF-8 pointer column was not byte based")
+        gesture(cell(0, 1), cell(2, 1))
+        wait_for(lambda: " · v" in view()["file"], "drag did not enter Vim visual mode")
+        driver.type("#vim9-input", "y:call writefile([getreg('\"')], '" + str(output) + "')" + enter)
+        wait_for(lambda: output.exists() and output.read_text() == "中X\n", "a character drag selected the wrong bytes")
+        wait_for(lambda: view()["native"] and " · n" in view()["file"], "Vim did not return to normal mode")
+        point = cell(2, 1)
+        window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "Aether"],
+                                         timeout=4, text=True).splitlines()[-1]
+        subprocess.run(["xdotool", "windowfocus", "--sync", window, "mousemove", "--window", window,
+                        str(point["x"]), str(point["y"]), "click", "--repeat", "3", "--delay", "120", "5"],
+                       timeout=4, check=True)
+        driver.type("#vim9-input", ":call writefile([string(line('w0'))], '" + str(top) + "')" + enter)
+        wait_for(lambda: top.exists() and top.read_text().strip().isdigit() and int(top.read_text()) > 1,
+                 "wheel did not move the pointed Vim window")
+        driver.type("#vim9-input", chord + "p\ue000")
+        wait_for(lambda: view()["focus"] == "vproject-query", "global palette consumed Vim quick-open")
+        driver.type("#vproject-query", source.name)
+        wait_for(lambda: view()["selected"] == source.name, "quick file query did not locate the original file")
+        driver.type("#vproject-query", enter)
+        wait_for(lambda: source.name in view()["file"] and view()["native"] and not view()["tools"],
+                 "keyboard quick-open did not restore the first buffer")
+    except Exception:
+        print("Vim interaction failure", view(), flush=True)
+        raise
+    print(json.dumps({"vim9_buffer_picker": True, "vim9_keyboard_goto": True,
+                      "vim9_wide_glyph_drag": True, "vim9_native_scroll": True}), flush=True)
 
 
 def exercise_vim9_overlays(driver, owned):
@@ -4917,6 +5174,7 @@ def exercise_vim9_workbench(driver, owned):
         final = first_edit + "AETHER_VIM9_PTY_你\n"
         wait_for(lambda: source.read_text() == final, "Vim did not save both edits to the chosen local file")
         exercise_vim9_project(driver, source)
+        exercise_vim9_surface(driver, source, owned, choose)
         exercise_vim9_overlays(driver, owned)
         wait_for(renderer_ready, "Vim did not restore the chosen file after closing the scratch window")
         driver.click("#vim9-quit")
@@ -5625,7 +5883,7 @@ def select_vim9(launch, env, explicit=None, caller_path=None):
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
         inline_graphics_only=False, history_graphics_only=False, workspace_only=False, backend="x11",
         vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False, family_probe=None,
-        channel_drag_only=False, native_task_only=False, native_device_runner=None):
+        channel_drag_only=False, native_task_only=False, native_device_runner=None, ide_launch=None):
     executable = shutil.which("WebKitWebDriver")
     if not executable:
         raise RuntimeError("run with official WebKitWebDriver")
@@ -5649,10 +5907,25 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
         env.update({"HOME": scratch, "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
                     "GDK_BACKEND": backend, "LIBGL_ALWAYS_SOFTWARE": "1",
                     "AETHER_AGENT_WORKSPACE": "0", "AETHER_STARTUP": "welcome", "TAURI_WEBVIEW_AUTOMATION": "true"})
-        if jsh or workspace or workspace_only or native or vim9:
+        if jsh or workspace or workspace_only or native or vim9 or family_probe:
             launch = owned / "bin"
             launch.mkdir()
             env["PATH"] = f"{launch}:/usr/bin:/bin"
+        if family_probe:
+            # Neovim needs a file-backed terminfo entry. Exercise the exact
+            # sibling helper without modifying the runner's system database.
+            helper = binary.resolve().with_name("aether-terminal-host")
+            if helper.is_file():
+                entry = owned / "terminfo/j/jterm-256color"
+                entry.parent.mkdir(parents=True)
+                data = subprocess.check_output([helper, "terminfo"], timeout=10)
+                if not data:
+                    raise RuntimeError("empty terminal description from the test helper")
+                entry.write_bytes(data)
+                env["TERMINFO_DIRS"] = f"{entry.parent.parent}:"
+            for name in ("less", "nvim", "htop", "tmux"):
+                if not shutil.which(name, path=env["PATH"]) and (tool := shutil.which(name)):
+                    (launch / name).symlink_to(Path(tool).absolute())
         if jsh:
             (launch / "jsh").symlink_to(jsh)
         if jsh and not vim9:
@@ -5679,6 +5952,12 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
         prepare_hyperlink_handler(owned, env)
         if vim9:
             select_vim9(launch, env, vim_binary)
+        if ide_launch:
+            project = owned / "Vim Project 文"
+            project.mkdir()
+            (project / "Makefile").touch()
+            (project / "first.rs").write_text("fn main() {}\n")
+            target = project if ide_launch == "project" else project / "sample 中文.txt"
         with socket.socket() as slot:
             slot.bind(("127.0.0.1", 0))
             port = slot.getsockname()[1]
@@ -5698,6 +5977,10 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
                     except OSError:
                         return False
                 wait_for(ready, "loopback WebKitWebDriver not ready")
+                if ide_launch:
+                    driver.open(binary, fit=True, arguments=["--ide", str(target.relative_to(owned))])
+                    exercise_ide_launch(driver, target)
+                    return
                 driver.open(binary, fit=shell_chrome_only)
                 wait_for(lambda: opened_page(driver), "embedded Aether tauri: page did not load")
                 if channel_drag_only:
@@ -5778,6 +6061,7 @@ if __name__ == "__main__":
     parser.add_argument("--notebook", action="store_true", help="include native file selection and a supervised notebook run/stop")
     parser.add_argument("--output-review", action="store_true", help="compare and export actual local jsh outputs after eviction")
     parser.add_argument("--vim9", action="store_true", help="open an actual local workbench and edit/save through Vim and its fallback PTY")
+    parser.add_argument("--ide-only", action="store_true", help="test explicit project and file startup, edits and reload")
     parser.add_argument("--vim-binary", type=Path, help="exact Vim executable for an isolated native fixture")
     parser.add_argument("--inline-graphics-only", action="store_true", help="exercise real PTY image rendering and reconnect")
     parser.add_argument("--history-graphics-only", action="store_true", help="exercise projected history rendering and selection")
@@ -5807,12 +6091,17 @@ if __name__ == "__main__":
     if args.vim_binary and (not args.vim_binary.is_absolute() or not args.vim_binary.is_file()
                             or not os.access(args.vim_binary, os.X_OK)):
         parser.error("--vim-binary requires an absolute executable path")
-    if args.vim9 and (not (args.vim_binary or shutil.which("vim"))
+    if (args.vim9 or args.ide_only) and (not (args.vim_binary or shutil.which("vim"))
                       or any(not shutil.which(tool) for tool in ("rg", "xdotool"))):
         parser.error("--vim9 requires Vim 9, ripgrep and xdotool")
     if args.backend == "wayland" and not (args.workspace_only or args.workflow_only or args.three_shells_only or args.native_task_only):
         parser.error("--backend wayland requires a standalone journey")
     signal.signal(signal.SIGTERM, interrupted)
+    if args.ide_only:
+        for target in ("project", "file"):
+            run(args.binary, None, False, False, False, vim9=True, ide_launch=target,
+                vim_binary=args.vim_binary.resolve() if args.vim_binary else None)
+        raise SystemExit(0)
     run(args.binary, args.jsh, args.workspace, args.api_chat, args.native_task or args.native_task_only, args.notebook,
         args.output_review, args.vim9, args.inline_graphics_only, args.history_graphics_only,
         workspace_only=args.workspace_only, backend=args.backend,

@@ -45,6 +45,7 @@ function fixture(t, ...replies) {
   };
   h.panel = installShellAgent(document,{
     getOwner:() => h.owner,copy:async text => copies.push(text),
+    canPark:target=>h.parkable===target,
     matchesToggle:event => event.ctrlKey && event.altKey && event.key === (h.toggleKey || 'g'),
     focusTerminal:() => { document.activeElement = 'terminal'; },
     invoke:async (name,args) => {
@@ -57,6 +58,183 @@ function fixture(t, ...replies) {
   });
   return h;
 }
+
+const record={slot:'test-slot',revision:'checked-revision'};
+const saved={saved:[{record,title:'git\u202estatus',modified:1,used:1,limit:5}],capacity:8,unavailable:0};
+const emptyCatalog={...saved,saved:[]};
+
+test('saving for later requires an explicit action and cannot silently drop a local edit',async t=>{
+  const h=fixture(t,review,emptyCatalog,next);
+  await h.panel.toggle();
+  h.edit('draft','git status --short');
+  await h.click('saved-toggle');
+  assert.equal(h.get('shelve').disabled,true);
+  h.edit('draft',review.proposal.command);
+  h.edit('feedback','pending feedback');
+  assert.equal(h.get('shelve').disabled,true);
+  h.edit('feedback','');
+  await h.click('shelve');
+  assert.deepEqual(h.kinds(),['open','saved','shelve']);
+  assert.deepEqual(h.calls.at(-1).action,{kind:'shelve',...version});
+  assert.equal(h.get('saved').hidden,true);
+  assert.equal(h.get('draft').value,'');
+  assert.equal(h.get('turns').hidden,true);
+});
+
+test('resuming a saved proposal never reauthorizes insert, confirmation or provider input',async t=>{
+  const resumed={...review,task:'resumed',proposal:{...review.proposal,stale:true}};
+  const h=fixture(t,ready,saved,resumed);
+  await h.panel.toggle('unsent');
+  await h.click('saved-toggle');
+  const [body,resume]=h.get('saved-items').children[0].children;
+  assert.equal(body.children[0].textContent,'git\ufffdstatus');
+  assert.equal(resume.disabled,true);
+  h.edit('input','');
+  assert.equal(resume.disabled,false);
+  await resume.emit('click');
+  assert.deepEqual(h.kinds(),['open','saved','resume']);
+  assert.deepEqual(h.calls.at(-1).action,{kind:'resume',record,task:ready.task,version:0});
+  assert.equal(h.get('draft').value,'git status');
+  assert.equal(h.get('insert').disabled,true);
+  assert.equal(h.get('confirm').disabled,true);
+  assert.equal(h.get('copy').disabled,false);
+});
+
+test('saved task removal requires a second click and stale list rows cannot affect a new catalog',async t=>{
+  const h=fixture(t,ready,saved,{...saved},emptyCatalog);
+  await h.panel.toggle();
+  await h.click('saved-toggle');
+  const [,,old,undo,oldConfirm]=h.get('saved-items').children[0].children;
+  old.emit('click');
+  assert.equal(h.document.activeElement,undo);
+  undo.emit('click');
+  oldConfirm.emit('click');
+  assert.deepEqual(h.kinds(),['open','saved']);
+  await h.click('saved-refresh');
+  old.emit('click');oldConfirm.emit('click');
+  assert.deepEqual(h.kinds(),['open','saved','saved']);
+  const [,,remove,,confirm]=h.get('saved-items').children[0].children;
+  remove.emit('click');
+  await confirm.emit('click');
+  assert.deepEqual(h.calls.at(-1).action,{kind:'delete',record,task:ready.task,version:0});
+  assert.deepEqual(h.get('saved-items').children,[]);
+  h.key('Escape');
+  assert.equal(h.dialog.open,true);
+  assert.equal(h.get('saved').hidden,true);
+});
+
+test('late saved task catalogs are cleared when the owner changes',async t=>{
+  let resolve;
+  const h=fixture(t,ready,new Promise(done=>{resolve=done;}));
+  await h.panel.toggle();
+  const pending=h.click('saved-toggle');
+  h.owner=null;
+  h.panel.updateOwner();
+  resolve(saved);
+  await pending;
+  assert.equal(h.dialog.open,false);
+  assert.deepEqual(h.get('saved-items').children,[]);
+});
+
+test('a palette request stays unsent, preserves an existing draft, and cannot overwrite a proposal',async t=>{
+  const h=fixture(t,ready,ready,review);
+  await h.panel.toggle('  list modified files  ');
+  assert.equal(h.get('input').value,'list modified files');
+  assert.equal(h.get('offer').hidden,true);
+  h.panel.close();
+  await h.panel.toggle('只读');
+  assert.equal(h.get('input').value,'list modified files');
+  assert.equal(h.get('query').textContent,'只读');
+  assert.equal(h.get('offer').hidden,false);
+  h.click('append');
+  assert.equal(h.get('input').value,'list modified files\n只读');
+  h.panel.close();
+  await h.panel.toggle('other instructions');
+  assert.equal(h.get('draft').value,'git status');
+  assert.equal(h.get('append').disabled,true);
+  assert.deepEqual(h.kinds(),['open','open','open']);
+  h.panel.close();
+  assert.equal(h.get('query').textContent,'');
+});
+
+test('a late open never applies the previous palette request to a replacement PTY',async t=>{
+  let release;
+  const h=fixture(t,new Promise(resolve=>{release=resolve;}),next,ready);
+  const opening=h.panel.toggle('previous private draft');
+  h.owner={session:'B',epoch:9};
+  h.panel.updateOwner();
+  await h.panel.toggle('new request');
+  release(ready);await opening;
+  assert.equal(h.get('input').value,'new request');
+  assert.equal(h.get('query').textContent,'');
+  assert.equal(h.kinds().includes('send'),false);
+});
+
+test('switching a retained local PTY parks only its task identity and discards private or closed panes',async t=>{
+  const h=fixture(t,review,null,next,null,null);
+  const first=h.owner;
+  h.parkable=first;
+  await h.panel.toggle();
+  h.edit('draft','unsent local edit');
+  h.owner={session:'B',epoch:9};
+  await h.panel.updateOwner();
+  assert.deepEqual(h.calls.at(-1),{owner:first,action:{kind:'park',...version}});
+  assert.equal(h.get('draft').value,'');
+  await h.panel.toggle();
+  assert.equal(h.get('turns').children.length,0);
+  h.parkable=null;
+  await h.panel.updateOwner();await tick();
+  assert.deepEqual(h.calls.at(-1),{owner:first,action:{kind:'discard',...version}});
+  assert(!JSON.stringify(h.calls).includes('unsent local edit'));
+});
+
+const selection={sequence:'1',revision:'a'.repeat(64)};
+const outcome={...ready,result:{selection,exit:1,duration_ms:1300,preview:true}};
+const preview={selection,review_id:'review-1',redacted:true,truncated:false,text:'Local-only preview\n'};
+for(const optIn of [false,true])test('result preview requires explicit one-message permission · '+optIn,async t=>{
+  const h=fixture(t,outcome,preview,pending);
+  await h.panel.toggle();
+  assert.equal(h.get('result').hidden,false);
+  assert.match(h.get('outcome').textContent,/Exit 1.*1\.3 s/);
+  assert.equal(h.get('output').textContent,'');
+  await h.click('preview');
+  assert.equal(h.get('output').textContent,preview.text);
+  assert.equal(h.get('include').checked,false);
+  h.get('include').checked=optIn;
+  h.edit('input','Follow up');
+  await h.click('send');
+  assert.deepEqual(h.calls.at(-1).action,{kind:'send',task:'first',version:0,text:'Follow up',...(optIn?{review:'review-1'}:{})});
+  assert.equal(h.get('output').textContent,'');
+  assert.equal(h.get('include').checked,false);
+  assert(!JSON.stringify(h.calls).includes('Local-only'));
+});
+
+test('closing or changing an owner always retires late result previews and permission',async t=>{
+  let finish;
+  const h=fixture(t,outcome,new Promise(resolve=>{finish=resolve;}),outcome,{...preview,selection:{...selection,sequence:'2'}});
+  await h.panel.toggle();
+  const pending=h.click('preview');
+  h.panel.close();
+  finish(preview);
+  await pending;
+  assert.equal(h.get('output').textContent,'');
+  await h.panel.toggle();
+  await h.click('preview');
+  assert.equal(h.get('include').disabled,true);
+  assert.equal(h.get('output').textContent,'');
+  assert.match(h.get('status').textContent,/changed/);
+});
+
+test('a model request is bound to the displayed provider revision',async t=>{
+  const h=fixture(t,{...ready,provider_version:'first-provider'},Error('AI settings changed.'));
+  await h.panel.toggle();
+  h.edit('input','What changed?');
+  await h.click('send');
+  assert.deepEqual(h.kinds(),['open','send']);
+  assert.equal(h.calls.at(-1).action.provider_version,'first-provider');
+  assert.equal(h.get('input').value,'What changed?');
+  assert.match(h.get('status').textContent,/settings changed/);
+});
 
 test('opening only reads local state and explains an unavailable provider or prompt',async t => {
   const h = fixture(t,{...ready,provider:null},Error('Start at a fresh prompt.'));
@@ -105,6 +283,25 @@ test('only an explicit send starts a request and pending refresh never submits a
   h.key('Enter',{target:h.get('draft'),ctrlKey:true});
   await h.advance(900);
   assert.deepEqual(h.kinds(),['open','send','refresh','refresh']);
+});
+
+test('native review cancellation keeps the exact edit and confirmation sends no execute flag',async t=>{
+  const h=fixture(t,review,{risk:null},{cancelled:true},{...ready,version:3});
+  await h.panel.toggle();
+  h.edit('draft','echo local');
+  h.click('confirm');
+  assert.deepEqual(h.kinds(),['open']);
+  await h.advance(180);
+  assert.equal(h.get('confirm').disabled,false);
+  await h.click('confirm');
+  assert.deepEqual(h.calls.at(-1).action,{kind:'confirm',...version,draft:'echo local'});
+  assert.equal(h.get('draft').value,'echo local');
+  assert.equal(h.dialog.open,true);
+  assert.match(h.get('status').textContent,/Cancelled/);
+  assert.equal(h.get('confirm').disabled,false);
+  await h.click('confirm');
+  assert.equal(h.dialog.open,false);
+  assert.deepEqual(h.kinds(),['open','inspect','confirm','confirm']);
 });
 
 test('edited drafts require the latest inspection, copy is local and insertion returns focus',async t => {

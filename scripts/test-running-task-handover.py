@@ -21,6 +21,8 @@ import time
 import traceback
 from types import SimpleNamespace
 
+from eva_fixture import prepare_aether_host
+
 SCHEMA = "jterm-running-task-handover/v1"
 
 
@@ -295,6 +297,7 @@ def exercise(args, provenance):
             "daemon", [str(session.binaries["jcompaniond"]), str(requests.parent)]
         )
         wait("coordinator", (session.root / "eva.sock").is_socket)
+        prepare_aether_host(session)
         session.launch_host(0, instance="forge")
         ui = gtk_ui.GtkCreationUI(session, "forge", instance="forge")
         event(

@@ -1,3 +1,13 @@
+export const MAX_COMMAND_BLOCKS=64;
+
+export function commandDuration(ms){
+  if(!Number.isInteger(ms)||ms<0||ms>0xffffffff)return '';
+  if(ms<1000)return ms===0?'<1 ms':ms+' ms';
+  if(ms<60_000)return (Math.floor(ms/100)/10).toFixed(1)+' s';
+  if(ms<3_600_000)return Math.floor(ms/60_000)+'m '+Math.floor(ms/1000)%60+'s';
+  return Math.floor(ms/3_600_000)+'h '+Math.floor(ms/60_000)%60+'m';
+}
+
 // Completed cards are an immutable native snapshot, ordered oldest -> newest.
 // Geometry/prompt anchors and PTY input authority deliberately do not live here.
 const sequence=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;

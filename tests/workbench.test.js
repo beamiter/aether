@@ -241,6 +241,55 @@ test('a sync during a click preserves exact CLI identity, duplicate labels and s
   assert.equal(h.document.activeElement,h.entry());
 });
 
+test('a pending CLI click cannot follow a different runtime under the same source ID',async()=>{
+  const h=sidebar();
+  const cli=row('',{kind:'Cli',provider:'Codex',id:'jterm:cli:v1:fixture',running:true,
+    live_epoch:'11111111-2222-4333-8444-555555555555'});
+  await h.calls[0].reply(page([cli]));
+  h.document.emit('aether-workspace-catalog-changed');
+  h.entry().click();
+  await h.calls[1].reply(page([{...cli,live_epoch:'21111111-2222-4333-8444-555555555555'}],2));
+  assert.deepEqual(h.opens,[]);
+  assert.match(h.get('library-status').textContent,/runtime changed/);
+  h.entry().click();await tick();
+  assert.equal(h.opens[0].id,cli.id);
+});
+
+test('failed rename drafts stay with their source through sync, reordering and external edits',async()=>{
+  const h=sidebar(),first=row('first'),other=row('other');
+  const name=h.get('conversation-name');
+  await h.calls[0].reply(page([first,other]));
+  h.more().click();
+  name.value='Local draft';name.emit('input');
+  h.get('conversation-rename').emit('submit');
+  h.calls[1].reject(Error('receipt unavailable'));await tick();
+  h.get('library-refresh').click();
+  await h.calls[2].reply(page([other,{...first,title:'Remote name'}],2));
+  h.more().click();
+  assert.equal(name.value,other.title);
+  assert.equal(h.get('conversation-revert').hidden,true);
+  h.get('conversation-close').click();await tick();
+  h.more(1).click();
+  assert.equal(name.value,'Local draft');
+  assert.match(h.get('conversation-draft').textContent,/changed elsewhere/);
+  h.get('conversation-revert').click();
+  assert.equal(name.value,'Remote name');
+  assert.equal(h.get('conversation-draft').textContent,'');
+  assert.equal(h.calls.length,3);
+});
+
+test('workspace supports keyboard navigation to first, last and the exact row menu',async()=>{
+  const h=sidebar();
+  await h.calls[0].reply(page([row('1'),row('2'),row('3',{title:'Last'})]));
+  h.key('End',{target:h.entry()});
+  assert.equal(h.document.activeElement,h.entry(2));
+  h.key('Home',{target:h.entry(2)});
+  assert.equal(h.document.activeElement,h.entry());
+  h.key('ContextMenu',{target:h.entry(2)});
+  assert.equal(h.get('conversation-name').value,'Last');
+  assert.equal(h.get('conversation-actions').open,true);
+});
+
 test('pin and rename use exact IDs and archive is blocked while a session is attached',async () => {
   const h = sidebar();
   const active = row('a'), peer = row('b');

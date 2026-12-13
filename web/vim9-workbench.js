@@ -4,7 +4,8 @@ import {CELL_WIDTH,CELL_HEIGHT,TERMINAL_FONT,clearPaint,paint} from './frames.js
 import {installIme} from './ime.js';
 import {installPasteReview} from './paste.js';
 import {canPaintVim9, paintVim9} from './vim9-canvas.js';
-import {installProjectTools} from './vim9-project.js';
+import {installProjectTools,vimShortcut} from './vim9-project.js';
+import {installVimSurface} from './vim9-surface.js';
 
 const POLL_MS = 96;
 const VIM9_PAINT_OPTIONS=Object.freeze({ownedOpaqueContext:true});
@@ -14,6 +15,7 @@ function installVim9(document, invoke) {
   const byId = id => document.getElementById(id);
   const root = byId('vim9-workbench');
   const open = byId('vim9-open');
+  const openProject = byId('vim9-open-project');
   const save = byId('vim9-save');
   const quit = byId('vim9-quit');
   const release = byId('vim9-release');
@@ -26,15 +28,19 @@ function installVim9(document, invoke) {
   const preedit = byId('vim9-preedit');
   const report = byId('vim9-status');
   let current = null, terminal = null, native = null, timer = null, busy = false;
+  let projectPicker = false, shellChanged = false;
+  const shellNotice = detail => document.dispatchEvent(new CustomEvent('aether-shell-editor',{detail}));
   let paintedRender = null, paintedScale = null, paintedFont = null;
+  let paintedTerminal = null, terminalScale = null, terminalFont = null;
   let inputQueue = Promise.resolve(), inputPending = 0;
+  let polling=null,activeUntil=0;
   const command = (action, fields = {}) => invoke('local_vim9', {request: {action, ...fields}});
   const inputEntry = () => current?.ptyLive ? current.entryId : null;
   const project = installProjectTools(document, async (name, fields) => {
     await inputQueue;
     if (!current?.connected || inputEntry() !== fields.entryId) throw Error('The Vim project changed.');
     return command(name, fields);
-  });
+  },()=>{if(inputEntry()&&root.open)input.focus();});
   const error = message => { byId('vim9-error').textContent = message; };
   function sendText(text,entryId) {
     if (text.length > 4096 || utf8.encode(text).length > 4096) {
@@ -62,6 +68,22 @@ function installVim9(document, invoke) {
     confirm: byId('vim9-paste-confirm'), cancel: byId('vim9-paste-cancel'),
     getEpoch: inputEntry, send: (text, entryId) => enqueue('paste', {text}, entryId), onError: error,
   });
+  const surface=installVimSurface({
+    viewport,canvas:terminalCanvas,getEntry:inputEntry,report:error,
+    focus:()=>input.focus({preventScroll:true}),
+    getSurface:()=>current?.connected&&inputEntry()&&!guiCanvas.hidden&&!fallback.checked&&
+        paintedRender===native?.frame&&!ime.isComposing()&&byId('vim9-paste-review').hidden?
+      {native,terminal,canvas:guiCanvas,entry:inputEntry()}:null,
+    send:enqueue,
+  });
+
+  function wake(){
+    const entry=inputEntry();
+    if(!entry)return;
+    const now=performance.now(),idle=now>=activeUntil;
+    activeUntil=now+240;
+    if(!polling&&idle){clearTimeout(timer);timer=setTimeout(()=>void poll(entry),8);}
+  }
 
   function enqueue(action, fields, entryId = inputEntry(), receipt, permit) {
     if (!entryId || inputEntry() !== entryId) return;
@@ -71,6 +93,7 @@ function installVim9(document, invoke) {
       if (inputEntry() !== entryId || (permit && !permit())) return;
       const result = await command(action, {entryId, ...fields});
       receipt?.(result.kind === 'keyReport' && result.value === true);
+      if(entryId===inputEntry())wake();
     }).catch(reason => {
       if (inputEntry() === entryId) error(String(reason));
     }).finally(() => { inputPending--; });
@@ -78,9 +101,14 @@ function installVim9(document, invoke) {
   }
 
   function controls() {
-    open.disabled = busy || !!current;
+    open.disabled = busy || (!!current&&(!current.connected||!current.ptyLive));
+    openProject.disabled = busy || !!current;
+    openProject.hidden = !!current;
+    const label=current?'Open file':'Open local file in Vim9';
+    if(open.textContent!==label)open.textContent=label;
     save.disabled = quit.disabled = busy || !current?.connected || !current?.ptyLive;
     release.disabled = busy || !current?.drained;
+    release.hidden = !current?.exited;
     fallback.disabled = !current;
     input.disabled = !inputEntry();
     viewport.hidden = !current;
@@ -90,9 +118,12 @@ function installVim9(document, invoke) {
     const frame = native?.frame;
     const nativeMetrics = native?.metrics && {...native.metrics,cell_width:CELL_WIDTH,line_height:CELL_HEIGHT};
     const showNative = current?.connected && current.ptyLive && !fallback.checked && canPaintVim9(frame, nativeMetrics, terminal);
-    if (terminal) paint(terminalCanvas, terminal);
-    guiCanvas.hidden = !showNative;
     const scale = globalThis.devicePixelRatio || 1;
+    if (terminal&&(paintedTerminal!==terminal||terminalScale!==scale||terminalFont!==TERMINAL_FONT)){
+      paint(terminalCanvas, terminal);
+      paintedTerminal=terminal;terminalScale=scale;terminalFont=TERMINAL_FONT;
+    }
+    guiCanvas.hidden = !showNative;
     if (showNative && (paintedRender !== frame || paintedScale !== scale || paintedFont !== TERMINAL_FONT)) {
       paintVim9(guiCanvas, frame, nativeMetrics, scale, {...VIM9_PAINT_OPTIONS,font:TERMINAL_FONT});
       paintedRender = frame;
@@ -103,7 +134,8 @@ function installVim9(document, invoke) {
     const liveLabel = showNative ? 'Vim buffer' : current?.ptyLive ? 'Live terminal' :
       current?.exited ? 'Vim exited · retained terminal image' : 'Vim PTY unavailable · retained terminal image';
     if (current) {
-      report.textContent = `${liveLabel}${current.file ? ` · ${current.file}` : ''}${current.mode ? ` · ${current.mode}` : ''}${current.modified ? ' · Modified' : ''}`;
+      const label = liveLabel+(current.file?' · '+current.file:'')+(current.mode?' · '+current.mode:'')+(current.modified?' · Modified':'');
+      if(report.textContent!==label)report.textContent=label;
     }
     const cursor = showNative ? frame.cursor : terminal && {row: terminal.cursor_row, column: terminal.cursor_col};
     if (cursor) {
@@ -118,16 +150,19 @@ function installVim9(document, invoke) {
   function apply(response) {
     if (response.kind === 'idle') {
       clearTimeout(timer);
+      surface.reset();polling=null;
       current = terminal = native = null;
+      projectPicker = false;
       project.update(null);
       paintedRender = null;
+      paintedTerminal = null;
       fallback.checked = false;
       ime.reset();
       keyboard.reset();
       paste.reset();
       clearPaint(terminalCanvas);
       guiCanvas.hidden = true;
-      report.textContent = 'Choose a local file to open in Vim9.';
+      report.textContent = 'Choose a local file or project to open in Vim9.';
       controls();
       return;
     }
@@ -142,16 +177,40 @@ function installVim9(document, invoke) {
       const generation = channelCounter(view.render.generation);
       if (!native || generation > channelCounter(native.generation)) native = view.render;
     }
+    const opened=!current?.ptyLive&&view.ptyLive;
+    if(opened)projectPicker=!!view.projectEntry&&root.open;
     current = view;
     project.update(view);
     if (view.error) error(view.error);
     controls();
     paintView();
+    if(opened)surface.fit();
+    if(opened && view.shellSession && !view.drained) {
+      shellNotice({session:view.shellSession,opened:true});
+    }
+    if(projectPicker && view.connected) {
+      projectPicker = false;
+      if(root.open && (document.activeElement===input || opened)) project.shortcut('find');
+    }
     clearTimeout(timer);
-    if (!view.drained) timer = setTimeout(() => void poll(view.entryId), POLL_MS);
+    const interval=document.hidden?480:performance.now()<activeUntil?16:POLL_MS;
+    if (!view.drained) timer = setTimeout(() => void poll(view.entryId), interval);
+    else if(view.shellSession) timer = setTimeout(() => void finishShell(view),0);
+  }
+
+  async function finishShell(view) {
+    if(current!==view || !view.drained || !view.shellSession)return;
+    if(busy) {
+      timer=setTimeout(()=>void finishShell(view),POLL_MS);
+      return;
+    }
+    await action('release',view.entryId);
+    if(!current)shellNotice({session:view.shellSession,opened:false});
   }
 
   async function poll(entryId) {
+    if(polling||current?.entryId!==entryId)return;
+    polling=entryId;
     try {
       const receipt = await command('poll', {entryId, terminalRevision: terminal?.revision ?? null, renderGeneration: native?.generation ?? null,
         toolsRevision: project.revision()});
@@ -160,7 +219,7 @@ function installVim9(document, invoke) {
       if (current?.entryId !== entryId) return;
       error(String(reason));
       timer = setTimeout(() => void poll(entryId), POLL_MS);
-    }
+    } finally { if(polling===entryId)polling=null; }
   }
 
   async function action(name, expected = null) {
@@ -172,27 +231,69 @@ function installVim9(document, invoke) {
       if (expected) await inputQueue;
       if (expected && current?.entryId !== expected) return;
       const response = await command(name, expected ? {entryId: expected} : {});
+      // Only a fresh native inspection may replace a shell entry. An old
+      // poll or an input receipt must never switch the target of an edit.
+      const replaced = name==='inspect' && current?.shellSession && response.kind==='state' &&
+        response.value.shellSession && current.entryId!==response.value.entryId;
+      const refocus = replaced && root.open && (document.activeElement===input || document.activeElement===document.body);
+      if(replaced)apply({kind:'idle'});
       if (response.kind !== 'accepted') apply(response);
-      if (name === 'open' && inputEntry()) input.focus();
+      if(refocus && inputEntry() && !document.querySelector('dialog[open]'))input.focus();
+      if (name.startsWith('open') && inputEntry() && !byId('vim9-project').open) input.focus();
     } catch (reason) { error(String(reason)); }
-    finally { busy = false; controls(); }
+    finally {
+      busy = false;
+      controls();
+      if(shellChanged)inspectShell();
+    }
   }
 
-  open.addEventListener('click', () => void action('open'));
+  function inspectShell() {
+    shellChanged=busy;
+    if(!busy)void action('inspect');
+  }
+
+  open.addEventListener('click', () => void action(current?'openBuffer':'open',current?.entryId));
+  openProject.addEventListener('click', () => void action('openProject'));
   save.addEventListener('click', () => void action('save', current?.entryId));
   quit.addEventListener('click', () => void action('quit', current?.entryId));
   release.addEventListener('click', () => void action('release', current?.entryId));
-  fallback.addEventListener('change', paintView);
-  document.addEventListener('aether-terminal-font', paintView);
+  fallback.addEventListener('change',()=>{surface.cancel();paintView();});
+  document.addEventListener('aether-terminal-font',()=>{paintView();surface.fit();});
   terminalCanvas.addEventListener('click', () => { if (inputEntry()) input.focus(); });
+  // A picker activation can return focus before the physical key is released.
+  // Do not feed autorepeat from that same key press into a different buffer.
+  let toolKey=null;
+  root.addEventListener('keyup',event=>{
+    if(toolKey===event.key)toolKey=null;
+  },true);
+  root.addEventListener('keydown',event=>{
+    if(!event.repeat && ['Enter','Escape',' '].includes(event.key))toolKey=event.target===input?null:event.key;
+    if(event.target===input && event.repeat && event.key===toolKey){
+      event.preventDefault();event.stopPropagation();return;
+    }
+    if(ime.isComposing()||!byId('vim9-paste-review').hidden||!root.open||
+       event.target!==input&&event.target.closest?.('input,textarea,select,[contenteditable]'))return;
+    const shortcut=vimShortcut(event);
+    if(!shortcut||shortcut!=='open'&&(!current?.connected||!inputEntry())||shortcut==='open'&&open.disabled)return;
+    event.preventDefault();event.stopPropagation();
+    if(event.repeat||busy)return;
+    error('');
+    if(shortcut==='open')open.click();
+    else if(shortcut==='save')save.click();
+    else project.shortcut(shortcut);
+  },true);
   input.addEventListener('keydown', event => {
     keyboard.clearText();
     if (event.defaultPrevented || !inputEntry() || ime.isComposing() || event.isComposing || event.keyCode === 229 ||
         event.getModifierState?.('AltGraph') || event.key === 'Dead' || event.key === 'Process' ||
         paste.handleOriginKey(event)) return;
     // Ctrl+V is Vim's block-visual key. The desktop paste shortcut is distinct.
-    if ((event.key === 'Insert' && event.shiftKey && !event.ctrlKey && !event.altKey) ||
-        (event.metaKey && event.key.toLowerCase() === 'v')) return;
+    if (!event.altKey && ((event.key === 'Insert' && event.shiftKey && !event.ctrlKey && !event.metaKey) ||
+        (event.key.toLowerCase() === 'v' && (event.metaKey || event.ctrlKey && event.shiftKey)))) {
+      paste.guardSubmit();
+      return;
+    }
     if (keyboard.down(event,true)) event.preventDefault();
   });
   input.addEventListener('keyup',keyboard.up);
@@ -204,8 +305,35 @@ function installVim9(document, invoke) {
     paste.offer(event.clipboardData?.getData('text/plain') || '', input);
   });
   root.hidden = false;
-  void action('inspect');
-  return async (reference, line, column) => {
+  const ready = action('inspect');
+  const Channel=globalThis.window?.__TAURI__?.core?.Channel;
+  if(typeof Channel==='function') {
+    const stream=new Channel();
+    stream.onmessage=async notice=>{
+      if(notice.error){shellNotice(notice);return;}
+      await ready;
+      inspectShell();
+    };
+    void invoke('watch_vim9_shell',{stream}).catch(()=>error('Shell Vim integration unavailable.'));
+  }
+  byId('terminal-tools').addEventListener('aether-center-change',()=>{
+    if(inputEntry() && byId('terminal-tools').dataset.center==='vim9-workbench'){
+      requestAnimationFrame(()=>{
+        if(inputEntry()&&root.open&&byId('terminal-tools').dataset.center==='vim9-workbench'&&
+           document.activeElement===byId('center-heading'))input.focus();
+      });
+    }
+  });
+  async function fromLaunch(apply) {
+    await ready;
+    if (!current && !apply) return;
+    document.dispatchEvent?.(new CustomEvent('aether-open-tool', {detail:'vim9-workbench'}));
+    root.open = true;
+    if (!current) await action('openLaunch');
+    else if (inputEntry()) input.focus();
+  }
+  async function fromSnapshot(reference, line, column) {
+    await ready;
     if (busy || current) throw Error('Finish the current Vim9 workbench before opening a preview.');
     busy = true;
     controls();
@@ -218,8 +346,11 @@ function installVim9(document, invoke) {
       input.focus();
       return true;
     } finally { busy = false; controls(); }
-  };
+  }
+  return {fromLaunch, fromSnapshot};
 }
 
 const invoke = globalThis.window?.__TAURI__?.core?.invoke;
-export const openVim9Snapshot = invoke ? installVim9(document, invoke) : null;
+const workbench = invoke ? installVim9(document, invoke) : null;
+export const openVim9Snapshot = workbench?.fromSnapshot ?? null;
+export const openVim9Launch = workbench?.fromLaunch ?? null;

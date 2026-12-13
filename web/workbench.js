@@ -255,7 +255,7 @@ export function installWorkbench(document, options) {
   const size = get('ui-font-size'), showTabs = get('tabs-enabled'), startup = get('startup-view');
   const info = get('workspace-preferences-status');
   const storedStartup = read('aether.startup');
-  startup.value = ['auto','block','chat','terminal','welcome'].includes(storedStartup) ? storedStartup : 'auto';
+  startup.value = ['auto','block','unified','chat','terminal','welcome'].includes(storedStartup) ? storedStartup : 'auto';
   startup.addEventListener('change',() => {
     write('aether.startup',startup.value);
     changeDefault(startup.value);

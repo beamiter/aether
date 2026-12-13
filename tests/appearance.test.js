@@ -79,10 +79,69 @@ test('terminal preferences apply only after native persistence and an invalid ed
   el('local-shell').value='/bin/sh';
   await submit();
   assert.equal(calls[1][0],'set_terminal_preferences');
-  assert.deepEqual(applied.at(-1),{font_family:'DejaVu Sans Mono',font_size:25,local_shell:'/bin/sh',scrollback_rows:0});
+  assert.deepEqual(applied.at(-1),{font_family:'DejaVu Sans Mono',font_size:25,local_shell:'/bin/sh',scrollback_rows:0,vim_workbench:false});
 });
 
 const preferences=()=>({font_family:'DejaVu Sans Mono',font_size:18,local_shell:'/bin/bash',scrollback_rows:4096});
+
+test('Shared Eva is opt-in and reports a pending restart without changing this window',async()=>{
+  let stored=preferences(),startup='disabled';
+  const h=setup(async(command,args)=>{
+    if(command==='set_terminal_preferences')stored=args.preferences;
+    return {...defaultSettings,preferences:stored,eva_startup:startup,organism_available:startup==='disabled'};
+  });
+  const el=id=>h.document.querySelector('#'+id);
+  const save=()=>el('terminal-preferences-form').handlers.submit({preventDefault(){}});
+  await h.appearance.ready;
+  assert.equal(el('shared-eva-enabled').checked,false);
+  el('shared-eva-enabled').checked=true;
+  el('shared-eva-enabled').handlers.change();
+  assert.match(el('shared-eva-status').textContent,/Restart/);
+  await save();
+  assert.equal(stored.shared_eva,true);
+  assert.equal(el('organism-options').disabled,false);
+  assert.match(el('appearance-status').textContent,/Saved.*Restart/);
+  startup='launcher_off';
+  await h.appearance.zoomIn();
+  assert.equal(stored.shared_eva,true);
+  assert.match(el('shared-eva-status').textContent,/overrides.*off/);
+  startup='enabled';
+  await h.appearance.zoomOut();
+  assert.equal(el('organism-options').disabled,true);
+  el('shared-eva-enabled').checked=false;
+  await save();
+  assert.equal('shared_eva' in stored,false);
+  assert.match(el('appearance-status').textContent,/Restart/);
+  startup='safe_mode';
+  await h.appearance.zoomIn();
+  assert.equal(el('shared-eva-startup').hidden,true);
+});
+
+test('local companion preferences round-trip and toggling care keeps saved font, shell and motion', async()=>{
+  let stored=preferences(),available=true;
+  const h=setup(async(command,args)=>{
+    if(command==='set_terminal_preferences')stored=args.preferences;
+    return {...defaultSettings,preferences:stored,organism_available:available};
+  });
+  const el=id=>h.document.querySelector('#organism-'+id);
+  const save=()=>h.document.querySelector('#terminal-preferences-form').handlers.submit({preventDefault(){}});
+  await h.appearance.ready;
+  assert.equal(el('enabled').checked,false);
+  assert.equal(el('motion').value,'automatic');
+  el('motion').value='static';el('enabled').checked=true;
+  await save();
+  assert.deepEqual(stored.organism,{enabled:true,expanded:true,motion:'static',care:false});
+  h.document.querySelector('#terminal-font-size').value='26';
+  assert.equal(await h.appearance.toggleCare(),true);
+  assert.equal(stored.font_size,18);
+  assert.equal(stored.local_shell,'/bin/bash');
+  await h.appearance.zoomIn();
+  assert.equal(stored.font_size,19);
+  assert.deepEqual(stored.organism,{enabled:true,expanded:true,motion:'static',care:true});
+  available=false;
+  await assert.rejects(h.appearance.toggleCare(),/unavailable/);
+  assert.equal(stored.organism.care,true);
+});
 const deferred=()=>{let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};};
 
 test('zoom reads saved preferences rather than unsaved form edits and changes only font size',async()=>{
@@ -136,7 +195,7 @@ test('zoom queues behind initial appearance load and a previously accepted prefe
  const save=el('preferences-form').handlers.submit({preventDefault(){}});
  const zoom=h.appearance.zoomIn();await save;assert.equal(await zoom,true);
  assert.deepEqual(writes.map(value=>value.font_size),[17,24,25]);
- assert.deepEqual(writes.at(-1),{font_family:'monospace',font_size:25,local_shell:'/bin/sh',scrollback_rows:0});
+ assert.deepEqual(writes.at(-1),{font_family:'monospace',font_size:25,local_shell:'/bin/sh',scrollback_rows:0,vim_workbench:false});
 });
 
 test('zoom clamps at native bounds, skips writes at a bound and resets to18',async()=>{

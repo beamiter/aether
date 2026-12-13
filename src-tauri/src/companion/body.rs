@@ -4,6 +4,10 @@ use gtk::{cairo, glib, pango, prelude::*};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
+// A scene owns the palette. Keep a few repeated poses, bounded even when
+// a long animation has a different drawing for every frame.
+const LAYOUT_LIMIT: usize = 8;
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Scene {
     pub token: Token,
@@ -21,10 +25,12 @@ pub(super) struct Paint {
     frame: atlas::Frame,
     next: Option<Instant>,
     full: bool,
-    layout: Option<CachedLayout>,
+    layouts: Vec<CachedLayout>,
 }
 
 struct CachedLayout {
+    cells: Vec<atlas::Cell>,
+    columns: usize,
     context: pango::Context,
     serial: u32,
     scale: i32,
@@ -43,7 +49,7 @@ impl Paint {
             frame,
             next,
             full: false,
-            layout: None,
+            layouts: Vec::new(),
         }
     }
 
@@ -86,10 +92,11 @@ impl Paint {
         );
         self.next = Self::next_frame(&frame, now);
         if frame.cells == self.frame.cells {
+            // The trace index describes the last changed image.
+            self.frame.accessible_label = frame.accessible_label;
             return false;
         }
         self.frame = frame;
-        self.layout = None;
         true
     }
 
@@ -105,7 +112,6 @@ impl Paint {
             full,
         );
         self.next = Self::next_frame(&self.frame, now);
-        self.layout = None;
         true
     }
 
@@ -140,9 +146,16 @@ impl Paint {
         let context = area.pango_context();
         let serial = context.serial();
         let scale = area.scale_factor();
-        if self.layout.as_ref().is_none_or(|cached| {
+        if self.layouts.last().is_some_and(|cached| {
             cached.context != context || cached.serial != serial || cached.scale != scale
         }) {
+            self.layouts.clear();
+        }
+        if let Some(hit) = self.layouts.iter().rposition(|cached| {
+            cached.columns == self.frame.width && cached.cells == self.frame.cells
+        }) {
+            self.layouts[hit..].rotate_left(1);
+        } else {
             let layout = area.create_pango_layout(None);
             layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 9")));
             let mut markup = String::new();
@@ -171,7 +184,12 @@ impl Paint {
             }
             layout.set_markup(&markup);
             let (width, height) = layout.pixel_size();
-            self.layout = Some(CachedLayout {
+            if self.layouts.len() == LAYOUT_LIMIT {
+                self.layouts.remove(0);
+            }
+            self.layouts.push(CachedLayout {
+                columns: self.frame.width,
+                cells: self.frame.cells.clone(),
                 context,
                 serial,
                 scale,
@@ -180,7 +198,7 @@ impl Paint {
                 height,
             });
         }
-        let cached = self.layout.as_ref().expect("body layout was prepared");
+        let cached = self.layouts.last().expect("body layout was prepared");
         let scale = ((width - 8.0) / f64::from(cached.width.max(1)))
             .min((height - 8.0) / f64::from(cached.height.max(1)))
             .min(1.0);
@@ -250,7 +268,7 @@ mod tests {
         assert_ne!(idle.accessible_label(), running.accessible_label());
         assert_ne!(running.accessible_label(), failed.accessible_label());
         assert_eq!(running.started, now);
-        assert!(running.layout.is_none());
+        assert!(running.layouts.is_empty());
     }
     #[test]
     fn resident_size_selects_fixed_grid_without_restarting_the_pose() {
@@ -268,7 +286,7 @@ mod tests {
         assert!(paint.resize(152.0, 70.0, now + Duration::from_millis(200)));
         assert_eq!((paint.frame.width, paint.frame.height), (16, 6));
         assert_eq!(paint.started, now);
-        assert!(paint.layout.is_none());
+        assert!(paint.layouts.is_empty());
     }
     #[test]
     fn negotiated_calm_idle_uses_local_deadlines_without_restarting_the_clock() {

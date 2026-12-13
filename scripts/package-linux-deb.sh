@@ -30,9 +30,12 @@ install -m 0755 -- "$host" "$stage/release/aether-terminal-host"
 terminfo=
 workflow_files=()
 if ! "$legacy"; then
+    install -m 0755 -- "$project/packaging/aether" "$stage/release/aether"
+    install -m 0644 -- "$project/packaging/aether.desktop" "$stage/aether.desktop"
     terminfo="$stage/jterm-256color"
     "$host" terminfo > "$terminfo"
     test -s "$terminfo"
+    # shellcheck source=scripts/workflow-assets.sh
     source "$project/scripts/workflow-assets.sh"
     read_workflow_assets "$project/scripts/workflows"
     for source in "${workflow_sources[@]}"; do
@@ -51,9 +54,12 @@ host, terminfo, version, *workflows = sys.argv[1:]
 files = {"/usr/bin/aether-terminal-host": host}
 if terminfo:
     files["/usr/share/terminfo/j/jterm-256color"] = terminfo
+    files["/usr/bin/aether"] = str(Path(host).with_name("aether"))
 for source in workflows:
     files["/usr/share/aether/workflows/" + Path(source).name] = source
 config = {"bundle": {"linux": {"deb": {"files": files}}}}
+if terminfo:
+    config["bundle"]["linux"]["deb"]["desktopTemplate"] = str(Path(terminfo).with_name("aether.desktop"))
 if version:
     config["version"] = version
 print(json.dumps(config))

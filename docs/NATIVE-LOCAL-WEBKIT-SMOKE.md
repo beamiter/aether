@@ -15,6 +15,42 @@ config changes, proxies, elevated browser privileges, or sandbox overrides.
 Authenticated Xvfb and a private D-Bus session isolate the test, and the app
 has an empty HOME, XDG directories and fixed shell fixture paths.
 
+## Native keyboard oracle
+
+After building the desktop, keep the real `jsh` on PATH. The adapter finds
+`tests/terminal-family/native_keyboard.py` in the pinned Cargo checkout
+using offline metadata. `--core PATH` overrides the checkout for local
+development. Each invocation needs a fresh output directory and starts a
+private Xvfb or headless Sway. The unmodified witness checks the bytes
+delivered through the actual PTY. It records binary, driver and vector
+digests along with the completed cases in `report.json`. The adapter uses
+a new HOME, state host and clipboard on that private display.
+
+```bash
+app="$PWD/target/release/tauri-terminal-lab"
+evidence=$(mktemp -d)
+python3 -B scripts/test-native-keyboard.py "$app" "$evidence/x11-block"
+python3 -B scripts/test-native-keyboard.py "$app" "$evidence/x11-layout" --mode unified --suite layout
+python3 -B scripts/test-native-keyboard.py "$app" "$evidence/x11-paste" --mode chat --suite paste
+python3 -B scripts/test-native-keyboard.py "$app" "$evidence/x11-refusal" --mode terminal --suite paste-refusal
+```
+
+The default suites exercise function keys, system keys and printable key
+releases. The layout suite uses X11 `setxkbmap`. The paste suites verify
+ordering and the adjacent Return after a clipboard refusal. X11 needs
+Xvfb, xdotool, xmodmap, setxkbmap, libXtst and xclip. For Wayland use the
+`native-keyboard` and `native-ime-client` built by the **Prepare Wayland
+compositor clients** CI step. Set `clients` to their containing directory.
+
+```bash
+python3 -B scripts/test-native-keyboard.py "$app" "$evidence/wl-chat" --mode chat \
+  --wayland-keyboard "$clients/native-keyboard"
+python3 -B scripts/test-native-keyboard.py "$app" "$evidence/wl-ime" --mode unified \
+  --wayland-keyboard "$clients/native-keyboard" --wayland-ime "$clients/native-ime-client"
+```
+
+## Local workbench and IDE
+
 The [default workbench smoke](../scripts/test-workbench-webkit.py) starts
 from the Cargo build directory with a real jsh on PATH. It isolates the
 system data search path so an installed workflow cannot hide a missing
@@ -42,6 +78,43 @@ releases it. The test rejects a proposal with feedback, edits a replacement,
 checks that the command stays idle until Enter in jsh, then verifies the
 original shell PID. A follow-up checks that local edits stay private. It
 also checks cancellation, explicit retry, reset and closing a pending task.
+The local output excerpt must reach exactly one opted-in request. A separate
+test lets the native dialog cancel by default, then explicitly submits the
+edited line once. The same dialog protects single-record replay and edited
+corrections. The harness checks a local Git typo, an edited suggestion,
+default cancellation and one confirmed delivery. A repeated command is
+also compared with its predecessor, including the report on the clipboard.
+A reverse drag across four regions exercises selection replacement with
+Unicode captures. The test checks the exact copied multiline result, invalid
+pattern recovery, a single-line insertion and a further edit before Enter.
+
+The startup case holds a second private jsh behind a gate until WebDriver
+has sent 105 keystrokes, including Return, then waits a further 1.25 seconds
+before starting the real editor. It requires the complete command card
+and exactly one expected line in a new file. A native test separately
+detaches the owner while a key is waiting and checks the raw Return byte.
+
+With `--restart-only` the workbench test opens new processes on the same
+isolated HOME. It checks theme preview and reset against actual canvas
+pixels, ASCII companion placement, tab privacy, opt-in reminders and
+volatile replies, manually saved Shell Agent tasks, missing prompt authority on
+resume, and consecutive interactive Vim exits on the same jsh PID.
+With xdotool it also cancels and then saves the native AI settings dialog.
+The mock checks the saved loopback address, model, temperature, token limit
+and absence of Authorization on the one explicitly submitted turn. The
+test verifies that the metadata is private and the choice survives restart.
+`test-two-local-webkit.py --ide-only` covers standalone project and file
+launch, canceling close with unsaved edits, WebView reload and saving
+through the original Vim. The full `--vim9` path also checks wide glyph
+pointer placement, scrolling, search, diagnostics and the native chooser.
+
+The Unified journey selects real outputs across pane switches. It checks
+signal outcomes, slow commands, filtering with context, multiple matches
+on one Unicode line, a private tab excluded from workspace search,
+dragging a range on the timeline, comparing, removing and undoing,
+copying across command and output regions, Quick Select, and the original
+process identity after a cross-tab drag. The long output journey exercises
+the 64-record limit and verifies that frozen exports survive eviction.
 
 The smoke clicks the actual local shell controls, then types fixed commands
 through WebDriver. Each owned local shell must show its own structured marker
@@ -89,6 +162,11 @@ per-case results, including the `less -X` control. The X11 workflow uploads
 the JSON receipt as `aether-x11-v3-tui-cases`. It installs the exact terminfo bytes exported
 by the built `aether-terminal-host terminfo` at
 `/usr/share/terminfo/j/jterm-256color`, matching the Debian package.
+The driver also creates a private terminfo directory from the sibling helper
+when available. It looks up any missing TUI executables on the caller's PATH
+before constructing the private PATH. After the narrow-window gestures it
+expands the window and verifies the PTY grid with `stty size` before running
+the probe.
 Unpackaged and standalone SSH launches fall back to inline terminfo for
 ncurses. Neovim also needs a file-backed entry. A private install can place
 the helper's bytes at `$dir/j/jterm-256color` and include `$dir` in the
@@ -98,6 +176,14 @@ the system defaults.
 The history journey searches text produced by a real PTY and selects the
 newest matching text in the native textarea. **Older match** reaches a prior
 history window, and searching the same term in the other shell finds no match.
+Up and Down recall distinct case and regex settings for the same query and
+return to an unfinished Unicode draft without changing the displayed snapshot.
+The completed-command fixture checks Alt+Up and Alt+Down for scope and flags,
+using the native virtual keyboard on Wayland.
+
+The workbench restart journey also edits a palette under a new Unicode name.
+It checks the 19 colors, invalid hex rejection, cancellation, private file mode,
+duplicate refusal and that live Canvas pixels change only on explicit Apply.
 
 `scripts/test-ssh-history-webkit.py` runs the history journey against two
 independent SSH PTYs. It verifies projected rows and Unicode search in the
@@ -507,6 +593,34 @@ The desktop workflow runs both displays against the same build. Its X11 local
 journey also exercises Notebook and the Vim9 workbench.
 
 ## Workspace upgrade and backup rollback
+
+The layout checks start real old and new WebKit processes with a single
+private profile. Use the actual two-tab binary for the legacy case and the
+last pre-Unified grouped binary for the other two. The grouped probe verifies
+that a parked tab and live split reopen in Block on downgrade and in Unified
+on the return trip. The preferences probe checks the previous release can
+still launch the selected shell after a workbench setting is enabled.
+
+```sh
+candidate="$PWD/target/release/tauri-terminal-lab"
+check_layout() {
+  previous=$1
+  run_dir=$2
+  shift 2
+  xvfb-run -a -s '-screen 0 1600x1080x24 -nolisten tcp' dbus-run-session -- \
+    python3 -B scripts/test-layout-storage-rollback.py "$previous" "$candidate" \
+    --previous-sha256 "$(sha256sum "$previous" | cut -d' ' -f1)" \
+    --candidate-sha256 "$(sha256sum "$candidate" | cut -d' ' -f1)" --output "$run_dir" "$@"
+}
+out=$(mktemp -d)
+check_layout "$two_tab_desktop" "$out/legacy"
+check_layout "$grouped_desktop" "$out/grouped" --grouped-jsh "$(command -v jsh)"
+xvfb-run -a -s '-screen 0 1600x1080x24 -nolisten tcp' dbus-run-session -- \
+  python3 -B scripts/test-terminal-preferences-webkit.py --binary "$candidate" \
+  --sha256 "$(sha256sum "$candidate" | cut -d' ' -f1)" --previous "$grouped_desktop" --output "$out/preferences"
+```
+
+Add `--backend wayland` to a fresh run for a private headless Sway instance.
 
 Run the two built desktop executables through their embedded Workspace hosts.
 The rehearsal creates a disposable state root with the previous build, saves a

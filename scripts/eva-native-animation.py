@@ -87,7 +87,7 @@ def measure(driver, fixtures, command, jwm_command, root, endpoint, binary, comp
 
     Atspi.init()
 
-    def eva_toggle():
+    def eva_toggle(name="Eva"):
         pending = [Atspi.get_desktop(0)]
         while pending:
             widget = pending.pop()
@@ -95,7 +95,7 @@ def measure(driver, fixtures, command, jwm_command, root, endpoint, binary, comp
                 continue
             role = widget.get_role()
             if (role == Atspi.Role.TOGGLE_BUTTON and widget.get_process_id() == pid
-                    and widget.get_name() == "Eva"
+                    and widget.get_name() == name
                     and widget.get_state_set().contains(Atspi.StateType.SHOWING)):
                 return widget
             if role not in (Atspi.Role.DOCUMENT_WEB, Atspi.Role.DOCUMENT_FRAME):
@@ -130,10 +130,39 @@ def measure(driver, fixtures, command, jwm_command, root, endpoint, binary, comp
         moving_after = observe(lambda row: row["mode"] == "animated" and row["submissions"] > shown["submissions"],
                                "Full motion did not resume native animation after showing the body")
 
+        def resize(width, expect_height):
+            driver.command("POST", "/window/rect", {"width": width, "height": 720})
+            wait(lambda: driver.execute(
+                "return Math.abs(innerWidth-arguments[0])<18 && Math.abs(innerHeight-arguments[1])<4",
+                [width, expect_height]), "the native body did not adapt to the available space")
+
+        def expand():
+            action = wait(lambda: eva_toggle("Expand Eva"), "missing native size control")
+            assert Atspi.Action.do_action(action.get_action_iface(), 0)
+
+        pane = driver.execute(fixtures["READ"])["current_tab"]
+        assert pane, "resizing Eva must start from a live local tab"
+        compact = driver.execute("return innerHeight")
+        expand()
+        large = wait(lambda: driver.execute("return innerHeight<=arguments[0]-170 && innerHeight", [compact]),
+                     "the full character did not receive enough space")
+        command("import", "-window", active, str(root / "expanded-body.png"))
+        resize(620, compact)
+        wait(lambda: eva_toggle("Expand Eva") is None, "small windows retained the expansion control")
+        resize(880, large)
+        driver.command("POST", "/window/rect", {"width": 360, "height": 720})
+        wait(lambda: driver.execute("return Math.abs(innerWidth-360)<18 && innerHeight>arguments[0]+50", [compact]),
+             "an expanded character prevented the native narrow window layout")
+        resize(880, large)
+        expand()
+        resize(880, compact)
+        assert driver.execute(fixtures["READ"])["current_tab"] == pane
+
     assert process_start() == started
     samples = [interval("static", static, resumed, dwell), interval("hidden", hidden, shown, dwell)]
     passed = all(sample["submissions_before"] == sample["submissions_after"] for sample in samples)
     return dict(result="passed" if passed else "failed", animation_intervals=samples,
+                webview_heights=dict(compact=compact, expanded=large),
                 trace_observations=trace_events(log, window), active_control=[initial, moving, shown, moving_after],
                 x11_window=window, x11_window_pid=pid, x11_window_process_start_ticks=started)
 

@@ -135,6 +135,7 @@ def run(args):
         appearance()
         for selector,value in [('#terminal-font-family','DejaVu Sans Mono'),('#terminal-font-size','22'),('#terminal-local-shell',str(shell)),('#terminal-scrollback','0')]:
             driver.clear(selector);driver.type(selector,value)
+        driver.click('#terminal-vim-workbench')
         driver.click('#terminal-preferences-apply')
         wait(lambda:driver.execute(METRICS)['status'].startswith('Saved.'),'preferences failed to save')
         after=driver.execute(METRICS)
@@ -156,9 +157,32 @@ def run(args):
         evidence['checks'].append('future_local_pty_selected_shell_and_scrollback_zero')
         saved=Path(env['XDG_CONFIG_HOME'])/'aether/appearance.json'
         evidence['persisted']=json.loads(saved.read_text())
+        require(set(evidence['persisted']['preferences'])=={'font_family','font_size','local_shell','scrollback_rows'},
+                'the previous version cannot read this appearance file')
+        extra=saved.with_name('workbench.json')
+        require(extra.stat().st_mode & 0o777==0o600 and json.loads(extra.read_text())['vim_workbench'] is True,
+                'missing private workbench preferences')
         driver.close()
+        if args.previous:
+            previous=args.previous.resolve(strict=True)
+            evidence['previous_sha256']=sha(previous)
+            require(evidence['previous_sha256']!=args.sha256,'two different builds required')
+            driver.open(previous)
+            appearance()
+            require(driver.execute("return !document.querySelector('#terminal-vim-workbench')"),
+                    'supply a build preceding Vim integration')
+            require(driver.execute(METRICS)['values']==after['values'],'previous release lost basic appearance settings')
+            driver.click('#appearance-close')
+            count=proof.read_text().count('launched')
+            open_shell()
+            wait(lambda:proof.read_text().count('launched')>count,'previous release ignored the custom shell')
+            driver.close()
+            require(sha(previous)==evidence['previous_sha256'],'previous binary changed during native smoke')
+            evidence['checks'].append('previous_release_preserves_preferences_and_starts_saved_shell')
         driver.open(binary)
         appearance()
+        require(driver.execute("return document.querySelector('#terminal-vim-workbench').checked"),
+                'Vim integration preference did not survive restart')
         restarted=driver.execute(METRICS)
         require(restarted['values']['family']=='DejaVu Sans Mono' and restarted['values']['size']=='22' and restarted['values']['local-shell']==str(shell) and restarted['values']['scrollback']=='0','preferences failed real process restart')
         require(restarted['size']=='22px','startup IME metrics stale after restart')
@@ -176,6 +200,7 @@ def run(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary',type=Path,required=True)
+    parser.add_argument('--previous',type=Path,help='also open a real pre-Vim-workbench preferences reader')
     parser.add_argument('--sha256',required=True)
     parser.add_argument('--backend',choices=['x11','wayland'],default='x11')
     parser.add_argument('--output',type=Path,required=True)

@@ -3,6 +3,7 @@ import {CELL_WIDTH,CELL_HEIGHT,clearPaint,paint} from './frames.js';
 import {terminalCellAt} from './viewport.js';
 import {rectangleRange,rectangleRow,rectangleText} from './terminal-selection.js';
 import {MAX_LOCAL_SHELLS} from './local-layout.js';
+import {searchRecall} from './search-recall.js';
 
 // Bounded immutable text snapshots. No ANSI parsing or clipboard privilege.
 // UTF-16 length is a lower bound on UTF-8 bytes. Reject oversized strings
@@ -372,6 +373,29 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   let nativeMatch=null;
   const parkedPages=new Map();
   const shellKey=owner=>JSON.stringify([owner.session,owner.epoch]);
+  const queries=new Map();
+  let queryOwner=null,queryState=null;
+  const flags=()=>({match_case:searchControls.matchCase?.checked??true,regex:searchControls.regex?.checked??false});
+  function showQuery({query,options}){
+    searchControls.query.value=query;
+    if(searchControls.matchCase)searchControls.matchCase.checked=options.match_case;
+    if(searchControls.regex)searchControls.regex.checked=options.regex;
+  }
+  function bindQuery(owner){
+    if(queryOwner===owner)return;
+    const before=queryOwner&&shellKey(queryOwner),key=owner&&shellKey(owner);
+    queryOwner=owner;
+    if(before===key)return;
+    if(queryState)queryState.shown={query:searchControls.query.value,options:flags()};
+    queryState=null;
+    if(key){
+      queryState=queries.get(key)??{recall:searchRecall()};
+      queries.delete(key);queries.set(key,queryState);
+      if(queries.size>MAX_LOCAL_SHELLS*2)queries.delete(queries.keys().next().value);
+    }
+    showQuery(queryState?.shown??{query:'',options:{match_case:true,regex:false}});
+    searchControls.status.textContent='';
+  }
   const grid=visual?historyGrid(visual,output,updateCopy):null;
   const format=owner=>grid&&enableProjection?.(owner)?{frameVersion:CHANNEL_RENDITION_VERSION,compactOffsets:true}:{};
   const sameSource=(a,b)=>a?.row===b?.row&&a?.column===b?.column;
@@ -385,10 +409,13 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   }
 
   function updateCopy(){
-    if(copyControls)copyControls.button.disabled=!(getOwner()&&hasSelection());
+    if(!copyControls)return;
+    copyControls.button.disabled=!(getOwner()&&hasSelection());
+    if(copyControls.replace)copyControls.replace.disabled=copyControls.button.disabled;
   }
 
-  async function copySelection(){
+  const copySelection=()=>readSelection(true);
+  async function readSelection(write){
     const owner=getOwner(),current=group;
     const {selectionStart:start,selectionEnd:end}=output;
     const rectangle=grid?.selectedRectangle();
@@ -429,9 +456,16 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
             receipt.owner.generation!==owner.generation||receipt.text!==expected||receipt.text.slice(from,to)!==text)
           throw Error('History selection changed. Refresh to copy its current text.');
       }
+      if(!write){
+        if(!isCurrent()||grid?.selectedRectangle()!==rectangle||
+           !rectangle&&(output.selectionStart!==start||output.selectionEnd!==end||output.value.slice(start,end)!==text))
+          throw Error('History selection changed. Select the text again.');
+        return text;
+      }
       await copyControls.write(text);
       if(isCurrent())copyControls.status.textContent='Selection copied.';
     }catch(error){
+      if(!write)throw error;
       if(isCurrent())copyControls.status.textContent=String(error?.message??error);
     }
   }
@@ -450,6 +484,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   function updateSearchControls(){
     if(!searchControls)return;
     const owner=getOwner(),enabled=owner!==null&&searchControls.enabled(owner);
+    bindQuery(owner);
     if(activeSearch&&(!enabled||activeSearch.owner!==owner)){
       activeSearch=null;
       searchControls.status.textContent='Search again in the current view.';
@@ -478,12 +513,15 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         stopSearch('Enter a history query of 1–128 UTF-8 bytes without control characters.');
         return;
       }
-      activeSearch={id:++searchId,owner,query,match_case:searchControls.matchCase?.checked??true,regex:searchControls.regex?.checked??false,busy:false,hasHit:false,position:0,found:0,complete:false};
+      activeSearch={id:++searchId,owner,query,...flags(),busy:false,hasHit:false,position:0,found:0,complete:false};
     }
     const current=activeSearch;
     if(!current||current.owner!==owner||(!restart&&!current.hasHit))return;
     if(!restart&&(direction==='newer'&&current.position<=1||direction==='older'&&current.complete&&current.position>=current.found))return;
     const isCurrent=()=>activeSearch===current&&getOwner()===owner;
+    const remember=()=>{
+      if(!current.hasHit)queryState?.recall.remember(current.query,{match_case:current.match_case,regex:current.regex});
+    };
     const document=output.ownerDocument;
     const panel=searchControls.form.closest?.('details');
     const focusAtStart=document?.activeElement;
@@ -515,6 +553,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           if(result.complete!==undefined&&typeof result.complete!=='boolean')throw new Error('invalid history search count');
           current.found=result.found??current.found;
           current.complete=result.complete??direction==='older';
+          remember();
           if(previousMatch?.id===current.id)nativeMatch=previousMatch;
           searchControls.status.textContent=current.hasHit
             ? `No ${direction} match in retained history. Match ${current.position} of ${current.found}${current.complete?'':'+'}.`
@@ -555,6 +594,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         searchControls.status.textContent=`Match selected in retained history. Match ${position} of ${found}${current.complete?'':'+'}.`;
         nativeMatch={id:current.id,position};
         group={owner,offset:page.offset,total:page.total_rows,rows:snapshot.row_count??HISTORY_PAGE_ROWS,desired:page.offset,pending:null,promise:null,projection,search:nativeMatch};
+        remember();
         current.hasHit=true;
         return;
       }
@@ -682,13 +722,24 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     searchControls.older.addEventListener('click',()=>find(false));
     searchControls.newer?.addEventListener('click',()=>find(false,'newer'));
     searchControls.cancel.addEventListener('click',()=>stopSearch('Search canceled.'));
-    searchControls.query.addEventListener('input',()=>stopSearch());
-    searchControls.matchCase?.addEventListener('change',()=>stopSearch());
-    searchControls.regex?.addEventListener('change',()=>stopSearch());
+    const edited=()=>{queryState?.recall.edit();stopSearch();};
+    searchControls.query.addEventListener('input',edited);
+    searchControls.matchCase?.addEventListener('change',edited);
+    searchControls.regex?.addEventListener('change',edited);
     const navigateKey=event=>{
       const panel=searchControls.form.closest?.('details');
       if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||event.metaKey||
-          searchControls.form.hidden||panel&&!panel.open||!['Enter','F3'].includes(event.key))return;
+          searchControls.form.hidden||panel&&!panel.open)return;
+      if(event.target===searchControls.query&&!event.shiftKey&&['ArrowUp','ArrowDown'].includes(event.key)){
+        if(!queryState||getOwner()!==queryOwner)return;
+        const row=queryState.recall.step(event.key==='ArrowUp',searchControls.query.value,flags());
+        if(!row)return;
+        event.preventDefault();
+        showQuery(row);
+        stopSearch('Press Enter to search with these options.');
+        return;
+      }
+      if(!['Enter','F3'].includes(event.key))return;
       if(event.key==='Enter'&&event.target?.closest?.('button'))return;
       event.preventDefault();
       if(event.repeat)return;
@@ -701,6 +752,8 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     updateSearchControls();
   }
   return {
+    hasSelection,
+    selectionText:()=>readSelection(false),
     park(){
       const owner=getOwner(),page=group?.projection;
       if(owner&&group?.owner===owner&&page?.sources.length){
@@ -729,7 +782,12 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
              desired:bookmark.offset,pending:null,promise:null,projection:bookmark.projection,bookmark};
       return load(0);
     },
-    forget(owner){if(owner)parkedPages.delete(shellKey(owner));},
+    forget(owner){
+      if(!owner)return;
+      const key=shellKey(owner);
+      parkedPages.delete(key);queries.delete(key);
+      if(queryOwner&&shellKey(queryOwner)===key){activeSearch=null;bindQuery(null);}
+    },
     previewPoint(event){
       return group?.owner===getOwner() ? grid?.previewPoint(event) : null;
     },

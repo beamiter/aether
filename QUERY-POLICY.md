@@ -1,4 +1,17 @@
-# Query policy checkpoint
+# Terminal query policy
+
+## Hosted profile · 2026-12-12
+
+Aether, Anvil and Forge share the Hosted parser in `jterm_core@7012bef0`. Aether keeps its own title, clipboard permission and input ownership rules.
+
+- A primary DA query receives VT220 with color text (62, 22). Secondary DA reports model 1 with zero firmware and cartridge fields. DA3 returns the anonymous unit ID `00000000`. Query parameters must be empty or zero and contain no intermediate bytes.
+- [Session tests](session/tests/archive_margin_copy.rs) check exact reply bytes across every input partition, malformed requests, response order and screen preservation. A reset on its own still sends no identity.
+- XTGETTCAP answers the supported Hosted terminal name, color and keyboard queries in order. Unsupported leading requests receive a negative response. The shared reducer bounds query names to 1024 bytes total, 32 names, 64 hex bytes per name and 4096 reply bytes.
+- [Clipboard policy](README.md#terminal-session-synchronization) applies independently to OSC 52. Both directions start disabled.
+
+## Historical spike
+
+The notes below describe the earlier core and its original probe results.
 
 This experimental host does not inherit Ember's identity or advertise its unimplemented capabilities.
 

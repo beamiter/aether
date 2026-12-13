@@ -1,5 +1,55 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {installIme} from '../web/ime.js';
 function setup(){const events=new Map(),sent=[];let epoch=1;const el={value:'',addEventListener(n,f){if(!events.has(n))events.set(n,[]);events.get(n).push(f)}};const ime=installIme(el,{getEpoch:()=>epoch,commit:(text,owner)=>sent.push([owner,text])});return {el,ime,sent,setEpoch:n=>epoch=n,event:(n,e={})=>{for(const fn of events.get(n)||[])fn(e)}};}
+function before(h,data,patch={}){
+ const e={isTrusted:true,cancelable:true,inputType:'insertText',data,
+   preventDefault(){this.defaultPrevented=true;},...patch};
+ h.event('beforeinput',e);
+ return !!e.defaultPrevented;
+}
+test('ordinary trusted text commits at beforeinput without a textarea edit, including repeats',()=>{
+ const h=setup();
+ Object.defineProperty(h.el,'value',{get:()=>'',set:()=>assert.fail('unnecessary WebKit edit')});
+ for(const [index,key] of ['x','x','A','文','🧪',' '].entries()){
+   const press={key,code:'KeyX',isTrusted:true,shiftKey:key==='A',repeat:index===1};
+   h.event('keydown',press);assert.equal(before(h,key),true);
+   assert.equal(h.sent.length,index+1);
+   h.event('input',{data:key,inputType:'insertText'});
+   h.event('keyup',press);
+ }
+ assert.deepEqual(h.sent.map(([,text])=>text),['x','x','A','文','🧪',' ']);
+});
+test('beforeinput never grants text authority to clipboard, IME, shortcuts or unrelated edits',()=>{
+ for(const patch of [{isTrusted:false},{cancelable:false},{data:'other'},{inputType:'insertFromPaste'},
+     {isComposing:true},{inputType:'insertCompositionText'},{inputType:'insertFromDrop'},
+     {inputType:'insertReplacementText'},{preventDefault(){}}]){
+   const h=setup();h.event('keydown',{key:'a',isTrusted:true});
+   assert.equal(before(h,'a',patch),false);assert.deepEqual(h.sent,[]);
+ }
+ for(const patch of [{isTrusted:false},{ctrlKey:true},{metaKey:true},{altKey:true},{keyCode:229},
+     {getModifierState:()=>true},{isComposing:true},{defaultPrevented:true}]){
+   const h=setup();h.event('keydown',{key:'a',isTrusted:true,...patch});
+   assert.equal(before(h,'a'),false);assert.deepEqual(h.sent,[]);
+ }
+ const h=setup();
+ h.event('keydown',{key:'a',isTrusted:true});
+ assert.equal(before(h,'a',{cancelable:false}),false);
+ h.el.value='a';h.event('input',{data:'a',inputType:'insertText'});
+ assert.deepEqual(h.sent,[[1,'a']]);assert.equal(h.el.value,'');
+ h.event('keydown',{key:'n',isTrusted:true});h.event('compositionstart');
+ assert.equal(before(h,'n'),false);
+ h.event('compositionend',{data:'你'});
+ assert.deepEqual(h.sent,[[1,'a'],[1,'你']]);
+});
+test('a replaced owner, cancelled key or lost focus cannot receive the earlier beforeinput',()=>{
+ const h=setup(),key={key:'a',code:'KeyA',isTrusted:true};
+ h.event('keydown',key);h.setEpoch(2);
+ assert.equal(before(h,'a'),true);assert.deepEqual(h.sent,[]);
+ h.event('input',{data:'a',inputType:'insertText'});assert.deepEqual(h.sent,[]);
+ h.event('keydown',key);h.event('keyup',key);assert.equal(before(h,'a'),false);
+ h.event('keydown',key);h.event('blur');assert.equal(before(h,'a'),false);
+ h.event('keydown',key);key.defaultPrevented=true;assert.equal(before(h,'a'),false);
+ assert.deepEqual(h.sent,[]);
+});
 test('Chinese preedit never submits; end then final input commits exactly once',()=>{
  const h=setup();h.event('compositionstart');h.el.value='zhong';h.event('input',{data:'zhong',isComposing:true});assert.deepEqual(h.sent,[]);
  h.event('compositionend',{data:'中文'});h.event('input',{data:'中文',inputType:'insertText'});assert.deepEqual(h.sent,[[1,'中文']]);assert.equal(h.el.value,'');
@@ -157,4 +207,29 @@ test('explicit fresh lease re-arm preserves blur and retired composition quarant
  assert.equal(h.ime.beginLease(3),false);
  h.event('compositionend',{data:'stale'});h.event('input',{data:'stale',inputType:'insertText'});
  assert.equal(h.sent.length,1);
+});
+
+test('GTK dead keys commit once with a trusted 229, insertFromComposition and compositionend triplet',()=>{
+ const h=setup();
+ for (const data of ['é','Á','ñ']){
+  h.event('keydown',{isTrusted:true,key:'Unidentified',keyCode:229});
+  h.event('input',{isTrusted:true,inputType:'insertFromComposition',data});
+  assert.equal(h.ime.isComposing(),false);
+  h.event('compositionend',{isTrusted:true,data});
+  h.event('input',{isTrusted:true,inputType:'insertText',data});
+ }
+ assert.deepEqual(h.sent,[[1,'é'],[1,'Á'],[1,'ñ']]);
+});
+
+test('an anonymous commit cannot cross a lease, blur, mismatched input or untrusted event',()=>{
+ for (const change of ['blur','replace','other','untrusted','late','unpaired','preedit']){
+  const h=setup();
+  h.event('keydown',{isTrusted:change!=='untrusted',key:'Unidentified',keyCode:229});
+  if(change!=='unpaired')h.event('input',{isTrusted:true,inputType:change==='preedit'?'insertCompositionText':'insertFromComposition',data:'é'});
+  if(change==='replace')h.setEpoch(2);
+  if(change==='blur')h.event('blur');
+  if(change==='late')h.event('keydown',{key:'a'});
+  h.event('compositionend',{isTrusted:true,data:change==='other'?'e':'é'});
+  assert.deepEqual(h.sent,[],change);
+ }
 });

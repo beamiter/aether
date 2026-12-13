@@ -1,9 +1,11 @@
 use super::KeypadReport;
 use jterm_engine::{
     input::{
-        encode_kitty_text_press, kitty_keypad_report, kitty_modifier_report, kitty_named_report,
-        kitty_text_report, Key, KeyboardLocks, KittyEventType, KittyKeyReport, KittyModifierKey,
-        KittyTextKey, Modifiers, KITTY_REPORT_ALL_KEYS, KITTY_REPORT_EVENT_TYPES,
+        encode_kitty_text_press, kitty_extended_function_report, kitty_keypad_report,
+        kitty_modifier_report, kitty_named_report_with_locks, kitty_system_report,
+        kitty_text_release_report, kitty_text_report_with_locks, Key, KeyboardLocks,
+        KittyEventType, KittyKeyReport, KittyModifierKey, KittySystemKey, KittyTextKey, Modifiers,
+        KITTY_REPORT_ALL_KEYS, KITTY_REPORT_EVENT_TYPES,
     },
     terminal::Terminal,
 };
@@ -42,6 +44,11 @@ pub struct NativeKeyState {
 }
 
 impl KeyEvent {
+    /// Helpers predating these symbols reject them as unknown key names.
+    pub fn requires_extended_keys(&self) -> bool {
+        extended_function(&self.name).is_some() || system_key(&self.name).is_some()
+    }
+
     pub fn hardware_code(&self) -> Option<u16> {
         position(&self.code).map(|(code, _)| code)
     }
@@ -159,25 +166,11 @@ impl Keyboard {
             },
             |state| state.locks,
         );
-        let report_locks = if flags & KITTY_REPORT_ALL_KEYS != 0 {
-            locks
-        } else {
-            KeyboardLocks {
-                caps_lock: false,
-                num_lock: locks.num_lock && KeypadReport::position_from_code(&event.code).is_some(),
-            }
-        };
         if event.phase == KeyPhase::Release {
             let previous = physical.and_then(|code| self.retire(code));
             let bytes = previous
                 .and_then(|report| {
-                    report.encode(
-                        KittyEventType::Release,
-                        modifiers,
-                        report_locks,
-                        flags,
-                        None,
-                    )
+                    report.encode(KittyEventType::Release, modifiers, locks, flags, None)
                 })
                 .unwrap_or_default();
             return Ok(PreparedKey::ordinary(bytes));
@@ -189,7 +182,28 @@ impl Keyboard {
         }
         let base = base_character(event, native, locks.caps_lock);
         let text = event.text.as_deref();
-        if let Some(report) = select_report(event, modifiers, base, flags)? {
+        let text_key = base.map(|base| KittyTextKey {
+            base,
+            shifted: modifiers.shift.then(|| event.character()).flatten(),
+            base_layout: position(&event.code).and_then(|(_, base)| base),
+        });
+        let selected = select_report(event, modifiers, text_key, locks, flags)?;
+        // A matched direct commit still writes ordinary UTF-8 in event-only
+        // mode. Keep its physical identity solely for the eventual release.
+        // IME commits go through text(), outside this physical event path.
+        let direct = text.filter(|_| {
+            selected.is_none()
+                && flags & KITTY_REPORT_ALL_KEYS == 0
+                && physical.is_some()
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.super_key
+                && KeypadReport::position_from_code(&event.code).is_none()
+                && (modifiers.shift || locks.caps_lock || base == event.character())
+        });
+        let report =
+            selected.or_else(|| direct.and_then(|_| kitty_text_release_report(text_key?, flags)));
+        if let Some(report) = report {
             let track = if flags & KITTY_REPORT_EVENT_TYPES != 0 {
                 physical
             } else {
@@ -212,19 +226,22 @@ impl Keyboard {
             } else {
                 (report, KittyEventType::Press, None)
             };
-            let bytes = report
-                .encode(phase, modifiers, report_locks, flags, text)
-                .unwrap_or_default();
+            let bytes = match direct {
+                Some(committed) => terminal.encode_text(committed)?,
+                None => report
+                    .encode(phase, modifiers, locks, flags, text)
+                    .unwrap_or_default(),
+            };
             return Ok(PreparedKey {
                 bytes,
                 tracks_release: track.is_some(),
                 hold,
             });
         }
-        if event.modifier().is_some() || modifiers.super_key {
+        if event.modifier().is_some() || modifiers.super_key || event.requires_extended_keys() {
             return Ok(PreparedKey::ordinary(Vec::new()));
         }
-        if let Some(bytes) = encode_kitty_text_press(None, modifiers, report_locks, flags, text) {
+        if let Some(bytes) = encode_kitty_text_press(None, modifiers, locks, flags, text) {
             return Ok(PreparedKey::ordinary(bytes));
         }
         let bytes = if let Some(position) = KeypadReport::position_from_code(&event.code) {
@@ -263,14 +280,38 @@ impl Keyboard {
     }
 }
 
+fn extended_function(name: &str) -> Option<u8> {
+    let [b'F', tens @ b'1'..=b'3', units @ b'0'..=b'9'] = name.as_bytes() else {
+        return None;
+    };
+    let n = (tens - b'0') * 10 + units - b'0';
+    (13..=35).contains(&n).then_some(n)
+}
+
+fn system_key(name: &str) -> Option<KittySystemKey> {
+    match name {
+        "PrintScreen" => Some(KittySystemKey::PrintScreen),
+        "Pause" => Some(KittySystemKey::Pause),
+        "ContextMenu" => Some(KittySystemKey::Menu),
+        _ => None,
+    }
+}
+
 fn select_report(
     event: &KeyEvent,
     mods: Modifiers,
-    base: Option<char>,
+    text_key: Option<KittyTextKey>,
+    locks: KeyboardLocks,
     flags: u16,
 ) -> Result<Option<KittyKeyReport>, String> {
     if let Some(modifier) = event.modifier() {
         return Ok(kitty_modifier_report(modifier, flags));
+    }
+    if let Some(number) = extended_function(&event.name) {
+        return Ok(kitty_extended_function_report(number, flags));
+    }
+    if let Some(key) = system_key(&event.name) {
+        return Ok(kitty_system_report(key, flags));
     }
     let key = if event.name == "Unidentified" || (event.code == "Numpad5" && event.name == "Clear")
     {
@@ -281,19 +322,10 @@ fn select_report(
     if let Some(keypad) = KeypadReport::position_from_code(&event.code) {
         return Ok(kitty_keypad_report(keypad, key, mods, flags));
     }
-    if let Key::Character(actual) = key {
-        let Some(base) = base else { return Ok(None) };
-        return Ok(kitty_text_report(
-            KittyTextKey {
-                base,
-                shifted: mods.shift.then_some(actual),
-                base_layout: position(&event.code).and_then(|(_, base)| base),
-            },
-            mods,
-            flags,
-        ));
+    if let Key::Character(_) = key {
+        return Ok(text_key.and_then(|key| kitty_text_report_with_locks(key, mods, locks, flags)));
     }
-    Ok(kitty_named_report(key, mods, flags))
+    Ok(kitty_named_report_with_locks(key, mods, locks, flags))
 }
 
 fn base_character(
@@ -412,6 +444,7 @@ fn position(code: &str) -> Option<(u16, Option<char>)> {
         "NumpadEnter" => 104,
         "ControlRight" => 105,
         "NumpadDivide" => 106,
+        "PrintScreen" => 107,
         "AltRight" => 108,
         "Home" => 110,
         "ArrowUp" => 111,
@@ -424,9 +457,14 @@ fn position(code: &str) -> Option<(u16, Option<char>)> {
         "Insert" => 118,
         "Delete" => 119,
         "NumpadEqual" => 125,
+        "Pause" => 127,
         "NumpadComma" => 129,
         "MetaLeft" | "OSLeft" => 133,
         "MetaRight" | "OSRight" => 134,
+        "ContextMenu" => 135,
+        // Extended functions need stable, noncolliding release slots. F25+
+        // have no standard physical XKB position, so use a separate range.
+        name if name.starts_with('F') => 0x100 + u16::from(extended_function(name)?),
         _ => return None,
     };
     Some((hardware, None))
@@ -450,6 +488,98 @@ mod tests {
             focus_generation: 1,
             text: (phase != KeyPhase::Release).then(|| "a".into()),
             native_time: None,
+        }
+    }
+
+    #[test]
+    fn plain_text_repeats_and_releases_follow_admission_without_encoding_an_ime_commit() {
+        let mut terminal = Terminal::new(6, 16).unwrap();
+        terminal.enable_native_keyboard_reporting();
+        terminal.feed(b"\x1b[=6u").unwrap();
+        let mut keyboard = Keyboard::default();
+        let mut down = event(KeyPhase::Press);
+        down.name = "A".into();
+        down.text = Some("A".into());
+        down.shift = true;
+        let key = keyboard.prepare(&terminal, &down, None).unwrap();
+        assert!(key.tracks_release);
+        assert_eq!(key.bytes, b"A");
+        keyboard.admit(key);
+        down.phase = KeyPhase::Repeat;
+        assert_eq!(
+            keyboard.prepare(&terminal, &down, None).unwrap().bytes,
+            b"A"
+        );
+        down.phase = KeyPhase::Release;
+        down.text = None;
+        assert_eq!(
+            keyboard.prepare(&terminal, &down, None).unwrap().bytes,
+            b"\x1b[97:65;2:3u"
+        );
+        assert!(keyboard
+            .prepare(&terminal, &down, None)
+            .unwrap()
+            .bytes
+            .is_empty());
+        let mut caps = event(KeyPhase::Press);
+        caps.caps_lock = true;
+        caps.name = "A".into();
+        caps.text = Some("A".into());
+        let key = keyboard.prepare(&terminal, &caps, None).unwrap();
+        keyboard.admit(key);
+        caps.phase = KeyPhase::Release;
+        caps.text = None;
+        assert_eq!(
+            keyboard.prepare(&terminal, &caps, None).unwrap().bytes,
+            b"\x1b[97;65:3u"
+        );
+        assert_eq!(terminal.encode_text("你").unwrap(), "你".as_bytes());
+    }
+
+    #[test]
+    fn extended_and_system_symbols_are_negotiated_and_hold_independent_slots() {
+        let mut terminal = Terminal::new(6, 16).unwrap();
+        terminal.enable_native_keyboard_reporting();
+        let mut keyboard = Keyboard::default();
+        let symbols: Vec<_> = (13..=35)
+            .map(|n| (format!("F{n}"), 57363 + n))
+            .chain([
+                ("PrintScreen".into(), 57361),
+                ("Pause".into(), 57362),
+                ("ContextMenu".into(), 57363),
+            ])
+            .collect();
+        let key = |name: &str, phase| KeyEvent {
+            name: name.into(),
+            code: name.into(),
+            text: None,
+            ..event(phase)
+        };
+        for (name, _) in &symbols {
+            let down = key(name, KeyPhase::Press);
+            assert!(down.requires_extended_keys());
+            assert!(keyboard
+                .prepare(&terminal, &down, None)
+                .unwrap()
+                .bytes
+                .is_empty());
+        }
+        terminal.feed(b"\x1b[=3u").unwrap();
+        for (name, number) in &symbols {
+            let press = keyboard
+                .prepare(&terminal, &key(name, KeyPhase::Press), None)
+                .unwrap();
+            assert_eq!(press.bytes, format!("\x1b[{number}u").as_bytes());
+            keyboard.admit(press);
+        }
+        for (name, number) in symbols.iter().rev() {
+            let release = keyboard
+                .prepare(&terminal, &key(name, KeyPhase::Release), None)
+                .unwrap();
+            assert_eq!(release.bytes, format!("\x1b[{number};1:3u").as_bytes());
+        }
+        for invalid in ["F12", "F36", "F00", "F013", "F-1", "F99"] {
+            assert!(!key(invalid, KeyPhase::Press).requires_extended_keys());
         }
     }
 

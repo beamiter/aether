@@ -385,6 +385,7 @@ fn terminal_status(bridge: &LiveBridge, epoch: u32) -> Result<Value, String> {
     status["mouse_reporting"] = Value::Bool(true);
     status["keypad_reporting"] = Value::Bool(true);
     status["keyboard_events_supported"] = Value::Bool(true);
+    status["extended_keys_supported"] = Value::Bool(true);
     status["poll_with_status"] = Value::Bool(true);
     status["packed_frame_version"] = RENDITION_VERSION.into();
     status["dense_frame_version"] = SSH_DENSE_FRAME_VERSION.into();

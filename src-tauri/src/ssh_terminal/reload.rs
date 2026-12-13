@@ -117,10 +117,9 @@ impl View {
                     && tab.cwd.as_ref().is_none_or(|cwd| {
                         cwd.starts_with('/') && cwd.len() <= 4096 && !cwd.contains('\0')
                     })
-                    && tab
-                        .presentation
-                        .as_deref()
-                        .is_none_or(|mode| matches!(mode, "terminal" | "block" | "chat"))
+                    && tab.presentation.as_deref().is_none_or(|mode| {
+                        matches!(mode, "terminal" | "block" | "unified" | "chat")
+                    })
                     && valid_owner(&tab.owner)
                     && epochs.insert(tab.owner.epoch)
                     && sessions.insert(tab.owner.session.as_str())

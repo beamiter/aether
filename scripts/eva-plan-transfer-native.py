@@ -170,11 +170,30 @@ def exercise(session, driver, project, plan, checked, args, output, wait):
 
     if not driver.execute("return document.querySelector('#eva-plans').open"):
         click("#eva-plans > summary")
+
+    def coordinator_frames():
+        wire = (output / "coordinator-ipc.strace").read_text(errors="replace").splitlines()
+        return [frame for _, _, frame in wire_frames(wire)]
+
+    # The source already has a catalog. Its old Review button can still be
+    # enabled when the click is queued behind a focus-change snapshot.
+    before_refresh = len(coordinator_frames())
     click("#eva-plans-refresh")
+    wait(
+        "fresh plan catalog returned to the original source",
+        lambda: any(
+            frame.get("type") == "plan_catalog"
+            and frame.get("context", {}).get("host_id") == checked["receipt"]["executor"]
+            and any(row["plan_id"] == plan for row in frame.get("plans", []))
+            for frame in coordinator_frames()[before_refresh:]
+        ),
+    )
     wait(
         "source saved plan available",
         lambda: driver.execute(
-            "return !document.querySelector('#eva-plans-review').disabled"
+            "return document.hasFocus() && document.querySelector('#eva-plans-list').value === arguments[0] && "
+            "!document.querySelector('#eva-plans-review').disabled",
+            [plan],
         ),
     )
     click("#eva-plans-review")
@@ -196,10 +215,6 @@ def exercise(session, driver, project, plan, checked, args, output, wait):
     )
     session.focus("plan-receiver")
     claim(offer)
-
-    def coordinator_frames():
-        wire = (output / "coordinator-ipc.strace").read_text(errors="replace").splitlines()
-        return [frame for _, _, frame in wire_frames(wire)]
 
     def receiver_catalog():
         return next(
@@ -226,10 +241,14 @@ def exercise(session, driver, project, plan, checked, args, output, wait):
     )
     assert len((session.root / "native-provider-starts").read_text().splitlines()) == 1
 
+    # A coordinator negotiating plan_repair_v1 returns the same node proof
+    # plus repair evidence. Bind either response to the exact receiving
+    # context and transferred plan before checking task and operation IDs.
     proof = wait(
         "receiver proof page for the exact plan",
         lambda: next((f for f in coordinator_frames()
-                      if f.get("type") == "plan_proof_page" and f.get("context") == receiver
+                      if f.get("type") in ("plan_proof_page", "plan_repair_proof_page")
+                      and f.get("context") == receiver
                       and f.get("plan_id") == plan), None),
     )
     built = next(n for n in proof["nodes"] if n["node_id"] == "build")

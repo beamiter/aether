@@ -1,0 +1,34 @@
+[Desktop Entry]
+Type=Application
+Name=Aether Terminal
+Name[zh_CN]=Aether 终端
+Comment=Open a local or SSH terminal
+Comment[zh_CN]=打开本地或 SSH 终端
+Exec=tauri-terminal-lab
+Icon=tauri-terminal-lab
+StartupWMClass=tauri-terminal-lab
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=Shell;SSH;Vim;Console;
+Keywords[zh_CN]=终端;命令行;SSH;Vim;控制台;
+Actions=NewWindow;Unified;Chat;SafeMode;
+
+[Desktop Action NewWindow]
+Name=New window
+Name[zh_CN]=新建窗口
+Exec=tauri-terminal-lab --no-restore
+
+[Desktop Action Unified]
+Name=Unified terminal
+Name[zh_CN]=连续视图
+Exec=tauri-terminal-lab --no-restore --mode unified
+
+[Desktop Action Chat]
+Name=Terminal chat
+Name[zh_CN]=终端对话视图
+Exec=tauri-terminal-lab --no-restore --mode chat
+
+[Desktop Action SafeMode]
+Name=Safe mode
+Name[zh_CN]=安全模式
+Exec=tauri-terminal-lab --safe-mode

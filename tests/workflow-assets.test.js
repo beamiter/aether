@@ -96,6 +96,21 @@ test('binary-only installs skip workflows and staged symlinks never redirect sam
   assert.deepEqual(readdirSync(unrelated), []);
 });
 
+test('desktop actions honor the selected install path and preserve the Shared Eva opt-in across upgrades', t => {
+  const {root, data, install} = fixture(t);
+  const bin = join(root, 'my tools & labs');
+  const commands = () => readFileSync(join(data, 'applications/io.github.beamiter.aether.desktop'), 'utf8')
+    .split('\n').filter(line => line.startsWith('Exec='));
+  const args = ['--bin-dir', bin];
+  const expected = ['', ' --no-restore', ' --no-restore --mode unified', ' --no-restore --mode chat', ' --safe-mode'];
+  for (const [extra, shared] of [['--shared-eva', true], [null, true], ['--no-shared-eva', false]]) {
+    const result = install(...args, ...(extra ? [extra] : []));
+    assert.equal(result.status, 0, result.stderr);
+    const prefix = shared ? 'Exec=env EVA_COMPANION_MODE=shared ' : 'Exec=';
+    assert.deepEqual(commands(), expected.map(suffix => prefix + '"' + join(bin, 'aether') + '"' + suffix));
+  }
+});
+
 test('a personal upgrade skips a linked workflow library and installs the desktop', t => {
   const {root, env, install} = fixture(t);
   delete env.DESTDIR;

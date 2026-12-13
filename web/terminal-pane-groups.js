@@ -135,7 +135,8 @@ export function createTerminalPaneGroups({createId}={}){
         if(remaining===group.tree&&source!==next)continue;
         if(remaining){
           const survivorId=source===next?allocate():source;
-          state.groups.set(survivorId,{id:survivorId,tree:remaining,selected:nearestSurvivor(group.tree,group.selected,remaining),shares:sharesFor(remaining,undefined,group.shares),metadata:source===next?{}:checkedMetadata(group.metadata??{})});
+          const survivorMetadata=source===next?(group.metadata?.privateTitle?{privateTitle:true}:{}):checkedMetadata(group.metadata??{});
+          state.groups.set(survivorId,{id:survivorId,tree:remaining,selected:nearestSurvivor(group.tree,group.selected,remaining),shares:sharesFor(remaining,undefined,group.shares),metadata:survivorMetadata});
         }else if(source!==next)state.groups.delete(source);
       }
       state.groups.set(next,{id:next,tree,selected:chosen,shares:settings,metadata:groupMetadata});
@@ -153,7 +154,9 @@ export function createTerminalPaneGroups({createId}={}){
     }
     if(id!==undefined&&groups.has(id)&&id!==current)throw Error('Pane group ID already exists.');
     if(id===current&&current&&!leaf(groups.get(current).tree))throw Error('Promotion requires a new group ID.');
-    return adopt({epoch:pane},{id,selected:pane,metadata:metadata===undefined?{}:metadata,shares:sharesFor({epoch:pane},undefined,groups.get(current)?.shares)},true,true);
+    const original=groups.get(current);
+    const inherited=original?.metadata?.privateTitle?{privateTitle:true}:{};
+    return adopt({epoch:pane},{id,selected:pane,metadata:metadata===undefined?inherited:metadata,shares:sharesFor({epoch:pane},undefined,original?.shares)},true,true);
   }
   function removeFrom(state,pane){
     const entry=[...state.groups].find(([,group])=>paneRectangles(group.tree).has(pane));
@@ -207,5 +210,15 @@ export function createTerminalPaneGroups({createId}={}){
     [entries[index],entries[other]]=[entries[other],entries[index]];
     transaction(state=>{state.groups=new Map(entries.map(([key])=>[key,state.groups.get(key)]));});return true;
   }
-  return {ensure,groupOf,snapshot,list,active,activate,adopt,promote,remove,reconcile,restore,setMetadata,move};
+  function reorder(id,target,before){
+    if(id===target||!groups.has(id)||!groups.has(target)||pinned(groups.get(id))!==pinned(groups.get(target)))return false;
+    const order=[...groups.keys()],index=order.indexOf(id);
+    order.splice(index,1);
+    const next=order.indexOf(target)+(before?0:1);
+    if(index===next)return false;
+    order.splice(next,0,id);
+    transaction(state=>{state.groups=new Map(order.map(key=>[key,state.groups.get(key)]));});
+    return true;
+  }
+  return {ensure,groupOf,snapshot,list,active,activate,adopt,promote,remove,reconcile,restore,setMetadata,move,reorder};
 }

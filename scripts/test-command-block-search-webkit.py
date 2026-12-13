@@ -28,12 +28,20 @@ def exercise(driver,owned,args):
           selected,start:active?.selectionStart??null,end:active?.selectionEnd??null,
           cards:Array.from(document.querySelectorAll('#command-block-list details'),c=>({sequence:c.dataset.sequence,revision:c.dataset.revision,command:c.querySelector('code').textContent,output:c.querySelector('textarea')?.value??null}))};
         ''')
+    def wayland_keys(*keys):
+        runtime=owned/'runtime';display=next(p.name for p in runtime.glob('wayland-*') if p.is_socket())
+        subprocess.run(['wtype',*keys],check=True,timeout=5,
+            env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY=display))
+    def recall(older):
+        if args.backend=='wayland':
+            # The WebKitGTK Wayland driver reports Alt+arrow as Unidentified.
+            wayland_keys('-M','alt','-k','Up' if older else 'Down','-m','alt')
+        else:
+            driver.type('#command-block-query','\ue00a'+('\ue013' if older else '\ue015')+'\ue000')
     def open_search():
         driver.execute("document.querySelector('#ime-input').focus()")
         if args.backend=='wayland':
-            runtime=owned/'runtime';display=next(p.name for p in runtime.glob('wayland-*') if p.is_socket())
-            subprocess.run(['wtype','-M','ctrl','-M','shift','-k','g','-m','shift','-m','ctrl'],check=True,timeout=5,
-                env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY=display))
+            wayland_keys('-M','ctrl','-M','shift','-k','g','-m','shift','-m','ctrl')
         else:
             driver.command('POST','/actions',{'actions':[{'type':'key','id':'block-search-opener','actions':[
                 {'type':'keyDown','value':'\ue009'},{'type':'keyDown','value':'\ue008'},{'type':'keyDown','value':'g'},
@@ -132,6 +140,13 @@ def exercise(driver,owned,args):
         wanted={'query':'needle','case':True,'scope':'output'};assert intent()==wanted,intent()
         driver.click('#command-block-refresh');wait(lambda:len(state()['hits'])==1,'refresh preserved exact search')
         assert intent()==wanted,intent()
+        toggle('case',False);scope('command')
+        driver.clear('#command-block-query');driver.type('#command-block-query','unsent 草稿')
+        recall(True)
+        wait(lambda:intent()==wanted and len(state()['hits'])==1,'Alt+Up restored the submitted search and options')
+        recall(False)
+        wait(lambda:intent()=={'query':'unsent 草稿','case':False,'scope':'command'},'Alt+Down restored the draft')
+        evidence['checks'].append('Alt_arrows_recall_exact_options_keep_unsubmitted_draft')
         driver.click('#command-block-search-reset');wait(lambda:len(state()['hits'])>=4,'empty-query completed-command browse')
         assert intent()=={'query':'','case':False,'scope':'all'},intent()
         evidence['checks'].append('Escape_reopen_refresh_preserve_intent_explicit_reset_browses')

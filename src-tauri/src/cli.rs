@@ -17,13 +17,14 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --mode block|chat         Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check shortcut syntax, chords and actions\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
+pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n  aether --ide [--] [PROJECT_OR_FILE]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --ide [PATH]              Start Vim9 in a project or file (default current directory)\n      --mode block|unified|chat Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check shortcut syntax, chords and actions\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
 
 const DEFAULT_CONFIG: &str = "# Aether shortcut overrides, merged with the built-in shortcuts.\n# Keep entries commented to use defaults.\n# Set an action to 'none' to unbind a shortcut.\n# \"ctrl+shift+t\" = \"session:new\"\n# \"ctrl+shift+p\" = \"ui:command_palette\"\n";
 
 #[derive(Default, Debug)]
 pub(crate) struct LaunchOptions {
     pub execute: Option<Vec<OsString>>,
+    pub ide: Option<PathBuf>,
     pub mode: Option<LaunchMode>,
     pub no_restore: bool,
     pub safe_mode: bool,
@@ -38,6 +39,7 @@ pub(crate) struct LaunchOptions {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum LaunchMode {
     Block,
+    Unified,
     Chat,
 }
 
@@ -89,8 +91,16 @@ fn set_path(target: &mut Option<PathBuf>, value: OsString, label: &str) -> Resul
     Ok(())
 }
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
-    let mut args = args.into_iter().peekable();
+    let args: Vec<_> = args.into_iter().collect();
     let mut parsed = Parsed::default();
+    // IDE intent has its own standalone grammar. In particular, --ide
+    // following --execute belongs to the child, never to the host.
+    if let Some(target) = jterm_core::vim9::explicit_ide_target(&args)? {
+        parsed.launch.ide = Some(target);
+        parsed.launch.no_restore = true;
+        return Ok(parsed);
+    }
+    let mut args = args.into_iter().peekable();
     while let Some(value) = args.next() {
         match value.to_str() {
             Some("-h" | "--help") => utility(&mut parsed, Utility::Help)?,
@@ -158,11 +168,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             }
             Some("--mode") => {
                 let value = argument(&mut args, "--mode")?;
-                parsed.launch.mode = Some(match value.to_str() {
-                    Some("block") => LaunchMode::Block,
-                    Some("chat") => LaunchMode::Chat,
-                    _ => return Err("--mode accepts block or chat.".into()),
-                });
+                parsed.launch.mode = Some(
+                    match value.to_str().map(str::to_ascii_lowercase).as_deref() {
+                        Some("block") => LaunchMode::Block,
+                        Some("unified") => LaunchMode::Unified,
+                        Some("chat") => LaunchMode::Chat,
+                        _ => return Err("--mode accepts block, unified or chat.".into()),
+                    },
+                );
             }
             Some("--no-restore") => parsed.launch.no_restore = true,
             Some("--fullscreen") => parsed.launch.fullscreen = true,
@@ -256,6 +269,30 @@ fn absolute(path: PathBuf) -> Result<PathBuf, String> {
             .map(|cwd| cwd.join(path))
             .map_err(|error| error.to_string())
     }
+}
+fn ide_path(path: PathBuf) -> Result<PathBuf, String> {
+    let path = absolute(path)?;
+    if path
+        .to_str()
+        .is_none_or(|value| value.chars().any(char::is_control))
+    {
+        return Err("Vim9 needs a printable UTF-8 project or file path.".into());
+    }
+    if path.is_file() || path.is_dir() {
+        return path.canonicalize().map_err(|error| error.to_string());
+    }
+    // Vim can create an unsaved file inside an existing directory.
+    if matches!(path.symlink_metadata(),Err(error) if error.kind()==std::io::ErrorKind::NotFound) {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            if parent.is_dir() {
+                return parent
+                    .canonicalize()
+                    .map(|directory| directory.join(name))
+                    .map_err(|error| error.to_string());
+            }
+        }
+    }
+    Err("Choose a local project directory or a file in an existing directory.".into())
 }
 fn config_path(override_path: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = override_path {
@@ -480,6 +517,7 @@ pub(crate) fn prepare() -> Result<Option<i32>, String> {
     if parsed.launch.safe_mode {
         safe_mode::isolate()?;
     }
+    parsed.launch.ide = parsed.launch.ide.take().map(ide_path).transpose()?;
     let path = config_path(parsed.launch.config.as_deref())?;
     parsed.launch.config = Some(path);
     if let Some(directory) = parsed.launch.working_directory.take() {
@@ -501,6 +539,7 @@ pub(crate) fn prepare() -> Result<Option<i32>, String> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StartupOptions {
     apply: bool,
+    ide: bool,
     start: bool,
     no_restore: bool,
     execute: bool,
@@ -527,11 +566,15 @@ pub(crate) fn claim_startup_options<R: tauri::Runtime>(
     let startup_override = if launch.safe_mode {
         Some("terminal".to_owned())
     } else {
-        std::env::var("AETHER_STARTUP")
-            .ok()
-            .filter(|value| matches!(value.as_str(), "welcome" | "terminal" | "block" | "chat"))
+        std::env::var("AETHER_STARTUP").ok().filter(|value| {
+            matches!(
+                value.as_str(),
+                "welcome" | "terminal" | "block" | "unified" | "chat"
+            )
+        })
     };
     Ok(StartupOptions {
+        ide: launch.ide.is_some(),
         default_view: if use_jsh { "block" } else { "terminal" },
         jsh_available,
         startup_override,
@@ -554,6 +597,51 @@ mod tests {
     use super::*;
     fn args(values: &[&str]) -> Result<Parsed, String> {
         parse(values.iter().map(OsString::from))
+    }
+    #[test]
+    fn ide_is_explicit_and_never_steals_shell_arguments() {
+        assert_eq!(args(&["--ide"]).unwrap().launch.ide, Some(".".into()));
+        assert_eq!(
+            args(&["--ide", "--", "-file with spaces"])
+                .unwrap()
+                .launch
+                .ide,
+            Some("-file with spaces".into())
+        );
+        assert!(args(&["--ide", "--safe-mode"]).is_err());
+        assert!(args(&["--safe-mode", "--ide", "."]).is_err());
+        assert!(args(&["--ide", "one", "two"]).is_err());
+        assert_eq!(
+            args(&["-e", "echo", "--ide"])
+                .unwrap()
+                .launch
+                .execute
+                .unwrap(),
+            ["echo", "--ide"].map(OsString::from)
+        );
+        assert_eq!(
+            ide_path(PathBuf::from(".")).unwrap(),
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+        assert!(ide_path(PathBuf::from("new-file-文.rs"))
+            .unwrap()
+            .ends_with("new-file-文.rs"));
+        assert!(ide_path(PathBuf::from("not\na-name")).is_err());
+        assert!(ide_path(PathBuf::from("/dev/null")).is_err());
+    }
+    #[test]
+    fn unified_launch_is_an_explicit_integrated_shell() {
+        let parsed = args(&["--mode", "unified"]).unwrap();
+        assert_eq!(parsed.launch.mode, Some(LaunchMode::Unified));
+        assert_eq!(serde_json::to_value(parsed.launch.mode).unwrap(), "unified");
+        for (name, expected) in [
+            ("Block", LaunchMode::Block),
+            ("UniFied", LaunchMode::Unified),
+            ("CHAT", LaunchMode::Chat),
+        ] {
+            assert_eq!(args(&["--mode", name]).unwrap().launch.mode, Some(expected));
+        }
+        assert!(args(&["--safe-mode", "--mode", "unified"]).is_err());
     }
     #[test]
     fn execute_preserves_command_arguments_including_flags_and_spaces() {

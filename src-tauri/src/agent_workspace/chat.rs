@@ -7,8 +7,8 @@ use jterm_core::{
         HostedApiClient, StoredChat, WorkspaceClient, WorkspaceCommand as Command, WorkspaceReply,
     },
     ai::{
-        build_system_prompt, user_prompt_with_block_context, AiClient, ConversationSnapshot, Role,
-        Turn, DEFAULT_CHAT_TITLE,
+        build_system_prompt, user_prompt_with_block_context, ConversationSnapshot, Role, Turn,
+        DEFAULT_CHAT_TITLE,
     },
 };
 use std::sync::Mutex;
@@ -50,6 +50,7 @@ pub(crate) enum Action {
         draft_revision: String,
         text: String,
         block: Option<block::Choice>,
+        provider_version: uuid::Uuid,
     },
     Observe {
         identity: Identity,
@@ -97,6 +98,8 @@ pub(crate) struct Chat {
     archived: bool,
     background_supported: bool,
     provider_configured: bool,
+    #[serde(flatten)]
+    target: crate::ai_settings::Target,
     terminal_context: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_context: Option<jterm_core::ai::BlockContext>,
@@ -214,6 +217,7 @@ impl Chats {
                 draft_revision,
                 text,
                 block,
+                provider_version,
             } => {
                 let view = self.view(&identity)?;
                 let context = block
@@ -230,6 +234,7 @@ impl Chats {
                     number(&draft_revision)?,
                     text,
                     context,
+                    provider_version,
                 )
             }
             Action::Observe { identity } => {
@@ -337,6 +342,7 @@ impl Chats {
         draft_revision: u64,
         text: String,
         evidence: Option<jterm_core::ai::BlockContext>,
+        provider_version: uuid::Uuid,
     ) -> Result<Reply, String> {
         let current = self.load(&identity.conversation)?;
         if !current.background_api_supported {
@@ -350,11 +356,7 @@ impl Chats {
                 "The exact draft revision has not been acknowledged by the Workspace host".into(),
             );
         }
-        if !provider_configured() {
-            return Err("Configure AETHER_AI_PROVIDER before sending an API conversation".into());
-        }
-        let client = AiClient::from_env()
-            .map_err(|_| "Aether API provider configuration is unavailable or invalid")?;
+        let client = crate::ai_settings::client(provider_version)?;
         let mut turns = request_history(snapshot.turns());
         if evidence.is_some()
             && (snapshot.block_context().is_some() || !snapshot.turns().is_empty())
@@ -436,13 +438,15 @@ impl Chats {
             .active_chat()
             .map(|chat| chat.draft().to_owned())
             .unwrap_or_default();
+        let target = crate::ai_settings::target();
         Reply::Chat {
             chat: Box::new(Chat {
                 identity: view.identity.clone(),
                 title: chat.row.title,
                 archived: chat.row.archived,
                 background_supported: chat.background_api_supported,
-                provider_configured: provider_configured(),
+                provider_configured: target.provider.is_some(),
+                target,
                 terminal_context: decoded.block_context().is_some(),
                 shared_context: decoded.block_context().cloned(),
                 block_preview: None,
@@ -540,10 +544,6 @@ impl View {
                 && matches!(snapshot.state, ApiState::Starting | ApiState::Running),
         })
     }
-}
-
-fn provider_configured() -> bool {
-    std::env::var_os("AETHER_AI_PROVIDER").is_some_and(|provider| !provider.is_empty())
 }
 
 // Keep older pages separate from the bounded snapshot used by submit(). The

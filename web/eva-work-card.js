@@ -121,8 +121,14 @@ export function installEvaWorkCard(document, {
     return element;
   };
   const label = (id, text) => { if (byId(id).textContent !== text) byId(id).textContent = text; };
-  const show = (id, visible) => { byId(id).hidden = !visible; };
-  const control = (id, disabled) => { byId(id).disabled = !!disabled; };
+  const show = (id, visible) => {
+    const node=byId(id);
+    if(node.hidden!==!visible)node.hidden=!visible;
+  };
+  const control = (id, disabled) => {
+    const node=byId(id);
+    if(node.disabled!==!!disabled)node.disabled=!!disabled;
+  };
   const button = (text, onClick) => {
     const element = node('button', text);
     element.type = 'button';
@@ -162,6 +168,10 @@ export function installEvaWorkCard(document, {
       !view.project_conversation_pending && !view.lines.some(line => line.pending);
   }
 
+  function updateSelectionControl() {
+    control('eva-review-selection', !view?.connected || busy || view.selection_pending || !getSelection());
+  }
+
   function updateControls() {
     const pending = view?.lines.some(line => line.pending);
     const resetting = view?.conversation_reset_pending;
@@ -182,7 +192,7 @@ export function installEvaWorkCard(document, {
     control('eva-locate-previous-owner', busy || !view?.owner_wait?.can_locate);
     control('eva-transfer-export', busy || resetting || returning || !view?.transfer_available);
     control('eva-transfer-revoke', busy || resetting || returning || !view?.transfer_code);
-    control('eva-review-selection', !view?.connected || busy || view.selection_pending || !getSelection());
+    updateSelectionControl();
     control('eva-review-failed-command', !view?.connected || busy || projectBusy || view.selection_pending ||
       view.conversation_reset_pending || view.project_conversation_pending || pending ||
       !(view.failed_command_available || (view.failed_output_available && view.workspace_context_supported)));
@@ -383,7 +393,7 @@ export function installEvaWorkCard(document, {
       ...(view.notice ? [{...view.notice, kind: 'notice'}] : []),
     ];
     label('eva-attention-heading', pending.length ? `Needs your attention (${pending.length})` : 'Needs your attention');
-    label('eva-open', pending.length ? `Ask Eva (${pending.length})` : 'Ask Eva');
+    label('eva-badge-count', pending.length ? ` (${pending.length})` : '');
     if (!active) return;
     label('eva-proposal-status', view.proposal_status);
     const suggestions = view.proactivity;
@@ -883,6 +893,17 @@ export function installEvaWorkCard(document, {
   }
 
   toggle.addEventListener('click', () => active ? close() : void open());
+  // The navigation rail is outside the covered terminal. Release the
+  // full-width card before the destination tries to focus an inert child.
+  document.addEventListener('click', event => {
+    if (!active || !coveredScroll || event.defaultPrevented) return;
+    const target = event.target.closest?.('button');
+    if (!target || target.disabled || target.getAttribute('aria-haspopup') === 'dialog') return;
+    if (target.closest('#workspace-nav, #terminal-modes, #show-session-tools')) close(false);
+  }, true);
+  tools.addEventListener('aether-center-change', () => {
+    if (active && coveredScroll && tools.dataset.center) close(false);
+  });
   const layoutObserver = document.defaultView?.ResizeObserver;
   if (invoke && layoutObserver) {
     const observer = new layoutObserver(updateLayout);
@@ -907,7 +928,11 @@ export function installEvaWorkCard(document, {
   document.defaultView?.addEventListener('focus', () => {
     if (active) void refresh();
   });
-  for (const event of ['pointerup', 'keyup']) terminal.addEventListener(event, updateControls);
+  // Only selection availability depends on terminal gestures. Updating plans
+  // and task controls on every key release also invalidates the hidden panel.
+  for (const event of ['pointerup', 'keyup']) terminal.addEventListener(event, () => {
+    if (active) updateSelectionControl();
+  });
   byId('eva-review-selection').addEventListener('click', () => void reviewSelection());
   byId('eva-review-failed-command').addEventListener('click', async () => {
     updateControls();

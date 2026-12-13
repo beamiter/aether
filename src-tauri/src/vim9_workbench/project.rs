@@ -2,7 +2,7 @@
 use jterm_core::vim9::{
     vim9_palette_matches, vim9_palette_query, Vim9Build, Vim9Command, Vim9Diagnostic,
     Vim9PaletteCommand, Vim9ProjectIndex, Vim9ProjectSnapshot, Vim9Quickfix, Vim9Search,
-    Vim9Session, Vim9Snapshot,
+    Vim9SearchCase, Vim9SearchOptions, Vim9Session, Vim9Snapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, mem, path::Path, sync::Arc};
@@ -67,11 +67,22 @@ struct Choice {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Activity {
     root: String,
+    buffers: Vec<Buffer>,
+    buffers_truncated: bool,
     build: Vim9Build,
     search: Vim9Search,
     quickfix: Vim9Quickfix,
     diagnostics: Vec<Vim9Diagnostic>,
     diagnostics_truncated: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+struct Buffer {
+    #[serde(skip)]
+    id: i64,
+    name: String,
+    current: bool,
+    modified: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -83,31 +94,139 @@ pub(crate) struct ActivityUpdate {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Job {
-    Search { query: String },
-    Build { command: String },
+    Search {
+        query: String,
+        #[serde(default)]
+        case: Vim9SearchCase,
+        #[serde(default)]
+        regex: bool,
+        #[serde(default)]
+        whole_word: bool,
+        #[serde(default)]
+        glob: String,
+    },
+    Build {
+        command: String,
+    },
+    SaveAndBuild {
+        command: String,
+    },
     CancelBuild,
     CancelSearch,
     NextProblem,
     PreviousProblem,
+    Problem {
+        revision: u32,
+        index: usize,
+    },
+    Buffer {
+        revision: u32,
+        index: usize,
+    },
+    SaveAll,
+    NextBuffer,
+    PreviousBuffer,
+    CloseBuffer,
+    ReopenBuffer,
+    Back,
+    Forward,
 }
 
 impl Job {
-    pub(super) fn command(self, state: &Vim9Snapshot) -> Result<Vim9Command, String> {
+    pub(super) fn command(
+        self,
+        state: &Vim9Snapshot,
+        tools: &Tools,
+        root: &Path,
+    ) -> Result<Vim9Command, String> {
         let palette = match self {
-            Self::Search { query } => {
+            Self::Search {
+                query,
+                case,
+                regex,
+                whole_word,
+                glob,
+            } => {
                 valid_input(&query)?;
+                if glob.len() > 4096 || glob.contains(['\0', '\r', '\n']) {
+                    return Err("Enter a single file glob up to 4096 bytes.".into());
+                }
                 if state.search.running {
                     return Err("A project search is already running.".into());
                 }
-                return Ok(Vim9Command::Search { query });
+                return Ok(Vim9Command::SearchWithOptions {
+                    query,
+                    options: Vim9SearchOptions {
+                        case,
+                        regex,
+                        whole_word,
+                        glob,
+                    },
+                });
             }
-            Self::Build { command } => {
-                valid_input(&command)?;
+            Self::Build { ref command } | Self::SaveAndBuild { ref command } => {
+                valid_input(command)?;
                 if state.build.running {
                     return Err("A Vim build is already running.".into());
                 }
-                return Ok(Vim9Command::Build { command });
+                return Ok(if matches!(self, Self::SaveAndBuild { .. }) {
+                    Vim9Command::SaveAndBuild {
+                        command: command.clone(),
+                    }
+                } else {
+                    Vim9Command::Build {
+                        command: command.clone(),
+                    }
+                });
             }
+            Self::Problem { revision, index } => {
+                let old = tools.seen(revision)?;
+                if old.diagnostics != state.diagnostics || old.quickfix != state.quickfix {
+                    return Err("Vim's diagnostic list changed. Select the result again.".into());
+                }
+                let row = old
+                    .diagnostics
+                    .get(index)
+                    .ok_or("Choose a current diagnostic.")?;
+                let file = root
+                    .join(&row.filename)
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?;
+                if !file.starts_with(root) || !file.is_file() || row.line == 0 {
+                    return Err("Use Vim to open diagnostics outside this project.".into());
+                }
+                return Ok(Vim9Command::Open {
+                    path: file
+                        .to_str()
+                        .ok_or("The diagnostic path is not UTF-8.")?
+                        .into(),
+                    line: Some(row.line),
+                    column: (row.column > 0).then_some(row.column),
+                });
+            }
+            Self::Buffer { revision, index } => {
+                let old = tools
+                    .seen(revision)?
+                    .buffers
+                    .get(index)
+                    .ok_or("Choose a listed buffer.")?;
+                if old.id <= 0
+                    || !state
+                        .buffers
+                        .iter()
+                        .any(|b| b.id == old.id && b.name == old.name)
+                {
+                    return Err("Vim's buffer list changed. Select the buffer again.".into());
+                }
+                return Ok(Vim9Command::Buffer { buffer: old.id });
+            }
+            Self::SaveAll => Vim9PaletteCommand::SaveAll,
+            Self::PreviousBuffer => Vim9PaletteCommand::PreviousBuffer,
+            Self::NextBuffer => Vim9PaletteCommand::NextBuffer,
+            Self::CloseBuffer => Vim9PaletteCommand::CloseCurrentBuffer,
+            Self::ReopenBuffer => Vim9PaletteCommand::ReopenBuffer,
+            Self::Back => Vim9PaletteCommand::NavigateBack,
+            Self::Forward => Vim9PaletteCommand::NavigateForward,
             Self::CancelBuild => Vim9PaletteCommand::CancelBuild,
             Self::CancelSearch => Vim9PaletteCommand::CancelSearch,
             Self::NextProblem => Vim9PaletteCommand::NextDiagnostic,
@@ -126,6 +245,14 @@ fn valid_input(value: &str) -> Result<(), String> {
 }
 
 impl Tools {
+    fn seen(&self, revision: u32) -> Result<&Activity, String> {
+        self.activity
+            .as_ref()
+            .filter(|snapshot| snapshot.revision == revision)
+            .map(|snapshot| snapshot.value.as_ref())
+            .ok_or_else(|| "Vim's project view changed. Select the result again.".into())
+    }
+
     pub(super) fn lookup(
         &mut self,
         vim: &Vim9Session,
@@ -240,6 +367,16 @@ impl Tools {
     ) -> Result<Option<ActivityUpdate>, String> {
         let value = Activity {
             root: root.to_string_lossy().into_owned(),
+            buffers: mem::take(&mut state.buffers)
+                .into_iter()
+                .map(|b| Buffer {
+                    id: b.id,
+                    name: b.name,
+                    current: b.current,
+                    modified: b.modified,
+                })
+                .collect(),
+            buffers_truncated: state.buffers_truncated,
             build: mem::take(&mut state.build),
             search: mem::take(&mut state.search),
             quickfix: mem::take(&mut state.quickfix),
@@ -323,5 +460,109 @@ impl Menu {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jterm_core::vim9::Vim9Buffer;
+
+    #[test]
+    fn search_settings_and_build_intent_are_passed_literally() {
+        let tools = Tools::default();
+        let state = Vim9Snapshot::default();
+        let root = Path::new(".");
+        let job=serde_json::from_value::<Job>(serde_json::json!({
+            "kind":"search","query":"Vim.*", "case":"sensitive","regex":true,"whole_word":true,"glob":"src/**/*.rs"
+        })).unwrap();
+        assert!(matches!(job.command(&state,&tools,root).unwrap(),
+            Vim9Command::SearchWithOptions{query,options} if query=="Vim.*"&&
+            options.case==Vim9SearchCase::Sensitive&&options.regex&&options.whole_word&&options.glob=="src/**/*.rs"));
+        let invalid = serde_json::from_value::<Job>(serde_json::json!({
+            "kind":"search","query":"ok","glob":"**\n*.rs"
+        }))
+        .unwrap();
+        assert!(invalid.command(&state, &tools, root).is_err());
+        let build = Job::SaveAndBuild {
+            command: "cargo check".into(),
+        };
+        assert!(
+            matches!(build.command(&state,&tools,root).unwrap(),Vim9Command::SaveAndBuild{command} if command=="cargo check")
+        );
+    }
+
+    #[test]
+    fn stale_buffer_list_and_diagnostic_coordinates_cannot_retarget_a_click() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(root.join("note.txt"), "中x\n").unwrap();
+        let mut state = Vim9Snapshot::default();
+        state.buffers.push(Vim9Buffer {
+            id: 44,
+            name: "note.txt".into(),
+            ..Default::default()
+        });
+        state.diagnostics.push(Vim9Diagnostic {
+            filename: "note.txt".into(),
+            line: 1,
+            column: 4,
+            ..Default::default()
+        });
+        let mut tools = Tools::default();
+        let revision = tools
+            .activity(root, &mut state.clone(), 0)
+            .unwrap()
+            .unwrap()
+            .revision;
+        let problem = || Job::Problem { index: 0, revision };
+        let buffer = || Job::Buffer { index: 0, revision };
+        assert!(matches!(
+            problem().command(&state, &tools, root).unwrap(),
+            Vim9Command::Open {
+                line: Some(1),
+                column: Some(4),
+                ..
+            }
+        ));
+        assert!(matches!(
+            buffer().command(&state, &tools, root).unwrap(),
+            Vim9Command::Buffer { buffer: 44 }
+        ));
+        state.diagnostics[0].column = 1;
+        state.buffers[0].name = "elsewhere.txt".into();
+        assert!(problem().command(&state, &tools, root).is_err());
+        assert!(buffer().command(&state, &tools, root).is_err());
+        let changed = tools
+            .activity(root, &mut state.clone(), revision)
+            .unwrap()
+            .unwrap();
+        assert_ne!(revision, changed.revision);
+        assert!(problem().command(&state, &tools, root).is_err());
+        assert!(buffer().command(&state, &tools, root).is_err());
+    }
+
+    #[test]
+    fn diagnostic_click_never_opens_a_file_outside_the_selected_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(directory.path().join("other"), "outside").unwrap();
+        let mut state = Vim9Snapshot::default();
+        state.diagnostics.push(Vim9Diagnostic {
+            filename: "../other".into(),
+            line: 1,
+            column: 1,
+            ..Default::default()
+        });
+        let mut tools = Tools::default();
+        let revision = tools
+            .activity(&root, &mut state.clone(), 0)
+            .unwrap()
+            .unwrap()
+            .revision;
+        assert!(Job::Problem { index: 0, revision }
+            .command(&state, &tools, &root)
+            .is_err());
     }
 }

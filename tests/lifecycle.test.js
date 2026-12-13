@@ -5,7 +5,7 @@ import {EVA_ACTIONS} from '../web/eva-actions-generated.js';
 import {acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget} from '../web/terminal-close-review.js';
 import {mixedPaneKeys,mixedTree,passiveMixedFrames} from '../web/mixed-pane-layout.js';
 import {readMixedWorkspaceLayout,saveMixedWorkspaceLayout} from '../web/mixed-workspace-layout.js';
-import {migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,readWorkspaceTabGroups,readWorkspaceTabGroupsState,saveWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint} from '../web/workspace-tab-groups.js';
+import {compatibleLocalPresentation,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,readWorkspaceTabGroups,readWorkspaceTabGroupsState,saveWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint} from '../web/workspace-tab-groups.js';
 import {createTerminalPaneGroups,validPaneGroupMetadata} from '../web/terminal-pane-groups.js';
 import {installTerminalCursor} from '../web/terminal-cursor.js';
 import {admittedRows,rowCell,DenseChannelRow} from '../web/channel-rows.js';
@@ -26,6 +26,9 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {installHistory} from '../web/history.js';
 import {installInlineHistory} from '../web/inline-history.js';
 import {installCommandBlocks} from '../web/command-blocks.js';
+import {installQuickSelect,quickSelectGrid} from '../web/quick-select.js';
+import {installSelectionReplace} from '../web/selection-replace.js';
+import {installWorkspaceBlockSearch} from '../web/workspace-block-search.js';
 import {installTerminalChat,validateChatStatus} from '../web/terminal-chat.js';
 import {installWorkflows} from '../web/workflows.js';
 import {plainLocalTab,readLocalShellLayout,saveLocalShellLayout,readThreePaneLayout,saveThreePaneLayout,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair} from '../web/local-layout.js';
@@ -83,10 +86,11 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}};
  el('#terminal-content').clientWidth=1000;
  let workspaceId=0;
- const context={installWorkbench,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
- installInlineHistory,wrappedCopyEnd,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
+ const context={installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
+ installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
- crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
+ crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
@@ -2114,6 +2118,11 @@ for (const newTab of [false,true]) for (const cancel of [null,'new input','focus
    down(chord);
    assert.equal(chord.defaultPrevented,true);
    ime.handlers.keyup(chord);
+   if(newTab&&!cancel){
+    const reset={ctrlKey:true,shiftKey:true,isTrusted:true,keyCode:0};
+    down(event('Unidentified','Unidentified',reset));
+    ime.handlers.keyup(event('Unidentified','Unidentified',reset));
+   }
    if(reverse)ime.handlers.keyup(event('Shift','ShiftLeft',{ctrlKey:true}));
    ime.handlers.keyup(event('Control','ControlLeft'));
   }
@@ -2144,7 +2153,8 @@ for (const newTab of [false,true]) for (const cancel of [null,'new input','focus
    return;
   }
   if(newTab){
-   assert.deepEqual(log,[...initial,['Shift','press',2],['Shift','release',2],['Control','release',2],['activate',3,2]]);
+   assert.deepEqual(log,[...initial,['Shift','press',2],['Unidentified','press',2],['Unidentified','release',2],
+    ['Shift','release',2],['Control','release',2],['activate',3,2]]);
    return;
   }
   initial.push(['Control','release',2],['activate',1,2]);
@@ -2165,6 +2175,44 @@ test('logical key events are serialized and never ANSI encoded in JS',async()=>{
  for(const key of ['ArrowUp','a'])h.el('canvas').handlers.keydown({key,shiftKey:false,altKey:false,ctrlKey:false,preventDefault(){}});
  await tick();assert.deepEqual(seen.map(x=>x.event.name),['ArrowUp','a']);assert.equal(seen[0].epoch,1);
 });
+test('a pending first press leaves room for 128 keys and their ordered releases',async()=>{
+ for(const tracks of [false,true]){
+  const first=deferred(),seen=[];
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='key_event_shell'){
+    seen.push(args.event.phase);
+    if(seen.length===1)return first.promise;
+    return tracks;
+   }
+   return null;
+  });
+  await h.click('#open');
+  const canvas=h.el('canvas');
+  for(let i=0;i<128;i++){
+   const event={key:'a',code:'KeyA',currentTarget:canvas,preventDefault(){}};
+   canvas.handlers.keydown(event);
+   canvas.handlers.keyup(event);
+  }
+  await tick();
+  assert.equal(h.el('#input').disabled,false);
+  assert.deepEqual(seen,['press']);
+  first.resolve(tracks);
+  await tick();
+  assert.deepEqual(seen,Array.from({length:128},()=>tracks?['press','release']:['press']).flat());
+ }
+});
+
+test('release capacity cannot be borrowed by a 129th pending key press',async()=>{
+ const h=harness(async name=>name==='open_shell'?1:null);
+ await h.click('#open');
+ const canvas=h.el('canvas');
+ for(let i=0;i<129;i++)canvas.handlers.keydown({key:'a',code:'KeyA',currentTarget:canvas,preventDefault(){}});
+ assert.equal(h.el('#input').disabled,true);
+ assert.match(h.el('#status').textContent,/Keyboard queue full/);
+ await tick();
+});
+
 test('keypad presses keep physical identity and Num Lock through local key input',async()=>{
  const seen=[];const h=harness(async(name,args)=>{if(name==='open_shell')return 1;if(name==='key_event_shell'||name==='text_shell')seen.push([name,args]);return null;});
  await h.click('#open');

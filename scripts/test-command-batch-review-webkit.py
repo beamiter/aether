@@ -142,6 +142,9 @@ def exercise(driver,owned,args):
             driver.type('#copy-visible','\ue007')
             return 'BATCH_LIVE_DRAFT_MUST_NOT_RUN' in driver.execute("return document.querySelector('#history-output').value")
         wait(typed_editor_visible,'real typed editor text observed after native input lease changed')
+        # Snapshot visible text opens the history drawer above command tools.
+        driver.click('#history-back-live')
+        wait(lambda:not driver.execute("return document.querySelector('#terminal-history').open"),'dismiss history snapshot')
         edited_result=commit(edited_receipt)
         assert edited_result.get('ok',{}).get('inserted') is False,edited_result
         assert cursors()==before and state()['draft']=='';unchanged()

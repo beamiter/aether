@@ -242,7 +242,7 @@ fn verified_source<'a>(
     // digest of every field, including the output and its availability.
     if !record.valid_checkpoint_fields()
         || record.exit.is_none()
-        || (matches!(review, Review::Failure) && record.exit == Some(0))
+        || (matches!(review, Review::Failure) && !record.exit.is_some_and(is_command_failure))
     {
         return Err(format!("{command} has no exact completed source."));
     }

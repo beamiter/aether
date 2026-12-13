@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import runpy
 import shlex
 import shutil
@@ -109,7 +110,20 @@ def window_controls(owned, backend):
             return None
 
         def key(window, sequence):
+            # Metacity publishes _NET_SUPPORTING_WM_CHECK before it has
+            # taken over pre-existing windows or installed Alt+F4.
+            def managed():
+                if process.poll() is not None:
+                    raise RuntimeError("The disposable X11 window manager exited")
+                clients = subprocess.check_output(
+                    ["xprop", "-root", "_NET_CLIENT_LIST"], text=True, timeout=5)
+                return int(window) in {int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", clients)}
+
+            wait(managed, "The window manager did not adopt the target window")
             subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True, timeout=5)
+            wait(lambda: subprocess.run(["xdotool", "getactivewindow"], capture_output=True,
+                                         text=True, timeout=5).stdout.strip() == window,
+                 "The target window never received focus")
             subprocess.run(["xdotool", "key", "--clearmodifiers", sequence], check=True, timeout=5)
 
         yield named, lambda window: key(window, "alt+F4"), lambda window, accept: key(window, "alt+c" if accept else "Return")

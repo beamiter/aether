@@ -92,7 +92,28 @@ test('closing a material review queues cancellation of its original packet witho
   assert.ok(document.getElementById('eva-workspace-body').textContent.includes('Current packet'));
 });
 
-function fixture({activateConversationPane, onAction} = {}) {
+test('terminal gestures update only the selection control while Eva is open',async()=>{
+  let selected=null,reads=0;
+  const {card,document}=fixture({getSelection(){reads++;return selected;}});
+  const terminal=document.getElementById('terminal-content');
+  const review=document.getElementById('eva-review-selection');
+  let writes=0,disabled=false;
+  Object.defineProperty(document.getElementById('eva-send'),'disabled',{
+    get:()=>disabled,set(value){disabled=value;writes++;},
+  });
+  terminal.fire('keyup');terminal.fire('pointerup');
+  assert.equal(writes,0);assert.equal(reads,0);
+  await card.open();
+  assert.equal(review.disabled,true);
+  const baseline=writes;
+  selected={text:'example'};terminal.fire('pointerup');assert.equal(review.disabled,false);
+  selected=null;terminal.fire('keyup');assert.equal(review.disabled,true);
+  assert.equal(writes,baseline);
+  card.close();const count=reads;
+  terminal.fire('keyup');assert.equal(reads,count);
+});
+
+function fixture({activateConversationPane, onAction, getSelection=()=>null} = {}) {
   const elements = new Map(), actions = [], expressions = [];
   let current = initialView, acceptEdit;
   const document = {createElement: element, addEventListener() {}};
@@ -138,7 +159,7 @@ function fixture({activateConversationPane, onAction} = {}) {
       if (response) return response;
       return current;
     },
-    getSelection: () => null,
+    getSelection,
     activateConversationPane,
     onAvailability() {},
     fallbackFocus() {},

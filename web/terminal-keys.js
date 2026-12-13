@@ -1,5 +1,5 @@
 // Pair ordinary insertText with its keydown. Composition commits stay with IME.
-const named = /^(Arrow(Up|Down|Left|Right)|Home|End|Insert|Delete|PageUp|PageDown|F([1-9]|1[0-2])|Enter|Escape|Backspace|Tab)$/;
+const named = /^(Arrow(Up|Down|Left|Right)|Home|End|Insert|Delete|PageUp|PageDown|F([1-9]|[12]\d|3[0-5])|PrintScreen|Pause|ContextMenu|Enter|Escape|Backspace|Tab)$/;
 const keypad = /^Numpad([0-9]|Decimal|Divide|Multiply|Subtract|Add|Enter|Equal|Comma)$/;
 const modifiers = new Set(['Shift','Control','Alt','AltGraph','Meta','Super','CapsLock','NumLock','ScrollLock']);
 const modifierSides = {
@@ -15,8 +15,16 @@ export function modifierKey(name) {
 }
 
 export function terminalKeyName(event) {
-  // WebKitGTK may leave Shift+Tab unidentified while reporting its physical key.
-  return event.key === 'Unidentified' && event.code === 'Tab' ? 'Tab' : event.key;
+  // WebKitGTK leaves Shift+Tab and some function keys unnamed.
+  return event.key === 'Unidentified' && /^(Tab|F(1[3-9]|2[0-4]))$/.test(event.code) ? event.code : event.key;
+}
+
+// WebKitGTK has no DOM names or physical codes for higher functions. Only
+// the native layer can match one of these events to a GDK function symbol.
+function needsNativeName(event) {
+  return event.isTrusted === true && event.keyCode === 0 &&
+    event.key === 'Unidentified' && terminalKeyName(event) === 'Unidentified' &&
+    !keypad.test(event.code) && !event.isComposing;
 }
 
 function printable(name) {
@@ -87,7 +95,7 @@ export function installTerminalKeys({getOwner,send,sendText}) {
     const physicalPad = keypad.test(event.code || '');
     const hasText = printable(key) && !event.ctrlKey && !event.altKey && !event.metaKey;
     if (modifierKey(key) && (!event.code || event.code === 'Unidentified')) return false;
-    if (!physicalPad && !named.test(key) && !modifierKey(key) && !printable(key)) return false;
+    if (!physicalPad && !named.test(key) && !modifierKey(key) && !printable(key) && !needsNativeName(event)) return false;
     const keyEvent = snapshot(event, event.repeat ? 'repeat' : 'press');
     if (textInput && hasText && !physicalPad) {
       pending = {event: keyEvent, attachment};
@@ -114,6 +122,12 @@ export function installTerminalKeys({getOwner,send,sendText}) {
     const slot = held.get(event.code);
     held.delete(event.code);
     const keyEvent = snapshot(event, 'release');
+    if (attachment && !event.defaultPrevented && needsNativeName(event)) {
+      // These symbols must not share one DOM held slot. Rust pairs the exact
+      // native symbol with an admitted press in the same focus generation.
+      send(keyEvent, undefined, () => keyEvent.focus_generation === focusGeneration && getOwner() === attachment);
+      return;
+    }
     if (!attachment || !slot || slot.tracks === false || event.defaultPrevented) return;
     // The press receipt can arrive after the DOM keyup. Reserve the release's
     // order in the same queue, and skip its IPC when no wire release is due.

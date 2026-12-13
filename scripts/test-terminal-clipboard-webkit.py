@@ -239,6 +239,12 @@ def run(args):
             driver.type("#open-ssh", "\ue007")
 
         def select_shell(view):
+            # The second window can tile the test app below the sidebar
+            # breakpoint. Reveal the real drawer before choosing a writer.
+            if driver.execute("return document.querySelector('#terminal-sidebar').hidden"):
+                driver.click("#terminal-sidebar-toggle")
+                wait(lambda: driver.execute("return !document.querySelector('#terminal-sidebar').hidden"),
+                     "retained session drawer unavailable")
             if ssh:
                 require(view and view.replace("-", "").isalnum(), "invalid test SSH view identity")
                 selector = f'#ssh-view-tab-list [data-ssh-view="{view}"]'

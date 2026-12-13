@@ -47,6 +47,9 @@ impl Stage {
         state: &Rc<RefCell<Companion>>,
     ) -> Rc<Self> {
         let overlay = gtk::Overlay::new();
+        // Reparenting clears GTK's focus widget even when WebKit still
+        // reports a focused text area. Keep the first key in the terminal.
+        let focused = native.focused_widget();
         native.remove(container);
         overlay.add(container);
         native.add(&overlay);
@@ -76,6 +79,11 @@ impl Stage {
         overlay.add_overlay(&cover);
         overlay.set_overlay_pass_through(&cover, false);
         overlay.show();
+        if let Some(widget) = focused {
+            widget.grab_focus();
+        } else {
+            container.child_focus(gtk::DirectionType::TabForward);
+        }
         content.show_all();
         let stage = Rc::new(Self {
             native: native.downgrade(),

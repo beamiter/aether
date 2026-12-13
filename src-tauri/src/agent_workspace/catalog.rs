@@ -40,7 +40,7 @@ struct Row {
 struct Availability {
     reopenable: bool,
     removable: bool,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     live_epoch: Option<uuid::Uuid>,
 }
 
@@ -159,6 +159,7 @@ impl Catalog {
         let live_epoch = live.get(&row.id).copied();
         let availability = Availability {
             reopenable: !row.archived
+                && row.runtime != RuntimeState::Conflict
                 && (live_epoch.is_some() || (local && !row.runtime.is_live())),
             removable: local
                 && live_epoch.is_none()
@@ -183,6 +184,10 @@ impl Catalog {
 
     pub(super) fn can_resume(&self, id: &ConversationId) -> bool {
         self.shown.get(id).is_some_and(|entry| entry.reopenable)
+    }
+
+    pub(super) fn live_epoch(&self, id: &ConversationId) -> Option<uuid::Uuid> {
+        self.shown.get(id)?.live_epoch
     }
 
     pub(super) fn source(

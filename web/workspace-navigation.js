@@ -8,6 +8,7 @@ const idLimits = {Api:4096, Cli:32768, Task:16384};
 const text = (value, limit) => typeof value === 'string' && value.length <= limit;
 const label = (value, limit) => text(value,limit) && !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
 const count = n => Number.isInteger(n) && n >= 0 && n <= 4096;
+const sameSource = (a,b) => a.id === b.id && a.kind === b.kind && a.provider === b.provider;
 
 export function navigationPage(page) {
   const ids = new Set();
@@ -22,6 +23,8 @@ export function navigationPage(page) {
   }
   for (const row of page.rows) {
     if (!panels.has(row?.kind) || !text(row.id,32768) || !row.id || ids.has(row.id) ||
+        (row.live_epoch !== undefined && (row.kind !== 'Cli' || typeof row.live_epoch !== 'string' ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(row.live_epoch))) ||
         (row.available && (!row.id.startsWith(prefix[row.kind]) || row.id.length <= prefix[row.kind].length ||
           row.id.length > idLimits[row.kind] || row.archived)) ||
         !label(row.title,512) || !label(row.directory,512) || !label(row.provider,128) || !label(row.status,160) ||
@@ -77,10 +80,12 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   const list = get('library-rows'), status = get('library-status'), enabled = get('agent-enabled');
   const dialog = get('conversation-actions'), name = get('conversation-name'), note = get('conversation-note');
   const pin = get('conversation-pin'), move = get('conversation-archive');
+  const revert = get('conversation-revert'), draftNote = get('conversation-draft');
   let activity = 'all', offset = 0, onlyPinned = false, page = null;
   let operation = null, busy = false, selection = null, timer = null, ready = false, lastSync = 0;
   let items = [], afterResults = null, opening = null;
   const entries = new Map();
+  const nameDrafts = new Map();
   let entryNumber = 0;
   const visible = () => ready && !library.hidden;
   const active = row => workspaceView(document,row.kind)?.current() === row.id;
@@ -149,17 +154,52 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   function choose(row, manage) {
     if (!page?.rows.includes(row)) return;
     whenSettled(() => {
-      const current = items.find(item => item.row.id === row.id && item.row.kind === row.kind);
+      const current = items.find(item => sameSource(item.row,row));
       if (!current) return;
+      if (!manage && row.kind === 'Cli' && (row.live_epoch !== current.row.live_epoch || row.running !== current.row.running)) {
+        status.textContent = 'This CLI runtime changed. Select it again to open the current session.';
+        return;
+      }
       if (manage) details(current.row,current.label);
       else void open(current.row.kind,current.row);
     });
   }
 
+  // A rename belongs to a canonical source. Keep a bounded, local draft
+  // across a sync, a failed receipt or a different organization operation.
+  function showDraft(row) {
+    const saved = nameDrafts.get(row.id);
+    const draft = saved && sameSource(saved,row) && saved.value !== row.title ? saved : null;
+    if (!draft) nameDrafts.delete(row.id);
+    revert.hidden = !draft;
+    draftNote.textContent = !draft ? '' : draft.base !== row.title
+      ? 'This name changed elsewhere. Review your draft or use the current name.'
+      : 'Unsaved name · kept for this conversation in this window.';
+    return draft?.value ?? row.title;
+  }
+  function rememberDraft() {
+    if (!selection || !dialog.open) return;
+    const {row} = selection;
+    const previous = nameDrafts.get(row.id);
+    nameDrafts.delete(row.id);
+    if (name.value !== row.title) {
+      nameDrafts.set(row.id,{id:row.id,kind:row.kind,provider:row.provider,
+        base:previous?.base ?? row.title,value:name.value});
+      if (nameDrafts.size > 64) nameDrafts.delete(nameDrafts.keys().next().value);
+    }
+    showDraft(row);
+  }
+  name.addEventListener('input',rememberDraft);
+  revert.addEventListener('click',() => {
+    if (!selection || !dialog.open) return;
+    name.value = selection.row.title;
+    rememberDraft();
+    name.focus();
+  });
   function details(row, label) {
     if (!page?.rows.includes(row) || busy || operation || dialog.open) return;
     selection = {row,generation:page.generation};
-    name.value = row.title;
+    name.value = showDraft(row);
     pin.textContent = row.pinned ? 'Unpin' : 'Pin';
     move.textContent = row.archived ? 'Restore' : 'Archive';
     move.disabled = row.running || active(row);
@@ -232,7 +272,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     list.scrollTop = previousOffset;
     markActive();
     if (previouslyFocused) {
-      const next = items.find(({row}) => row.id === previouslyFocused.row.id);
+      const next = items.find(({row}) => sameSource(row,previouslyFocused.row));
       const manage = previouslyFocused.more === focused;
       (next ? manage || next.button.disabled ? next.more : next.button : query).focus({preventScroll:true});
     }
@@ -250,7 +290,13 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       const result = await call(action,filters());
       if (action.operation !== 'filter') lastSync = Date.now();
       if (!operation && visible()) { page = result; render(); }
-      if (rename) workspaceView(document,rename.kind)?.renamed?.(rename.id);
+      if (rename) {
+        const draft = nameDrafts.get(rename.id);
+        const updated = result.rows.find(row=>sameSource(row,rename));
+        if (draft && sameSource(draft,rename) && draft.value.trim() === action.change.value &&
+            (!updated || updated.title === action.change.value)) nameDrafts.delete(rename.id);
+        workspaceView(document,rename.kind)?.renamed?.(rename.id);
+      }
     } catch (error) {
       if (operation || !visible()) return;
       cancelChoice();
@@ -319,6 +365,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       name.focus();
       return;
     }
+    rememberDraft();
     dialog.close();
     schedule({operation:'organize',id:row.id,generation,change:{field,value}});
   }
@@ -380,9 +427,14 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     }
     if (busy || operation || !list.contains(event.target)) return;
     const index = items.findIndex(({item}) => item.contains(event.target));
-    if (['ArrowDown','ArrowUp'].includes(event.key)) {
+    if (event.key === 'ContextMenu' && index >= 0) {
       event.preventDefault();
-      const entry = items[index + (event.key === 'ArrowDown' ? 1 : -1)];
+      choose(items[index].row,true);
+    } else if (['ArrowDown','ArrowUp','Home','End','PageUp','PageDown'].includes(event.key)) {
+      event.preventDefault();
+      const target = {Home:0,End:items.length-1,PageUp:Math.max(0,index-8),PageDown:Math.min(items.length-1,index+8),
+        ArrowDown:index+1,ArrowUp:index-1}[event.key];
+      const entry = items[target];
       if (entry) (entry.button.disabled ? entry.more : entry.button).focus();
       else if (event.key === 'ArrowUp') query.focus();
     }

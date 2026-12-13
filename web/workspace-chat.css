@@ -58,6 +58,7 @@
 #chat-pages {font-size: .9rem;}
 #chat-page, #chat-job-status {flex: 1;}
 #chat-main :is(#chat-provider,#chat-context) {color: var(--warning);}
+#chat-main #chat-provider.configured {color: var(--muted);}
 #chat-conflict {border: 1px solid var(--warning-border); background: var(--warning-soft); border-radius: 6px; padding: 8px;}
 #chat-conflict p {flex: 1 1 12rem;}
 #chat-thread {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {acceptFull, acceptUpdate} from '../web/frames.js';
-import {installTerminalSelection} from '../web/terminal-selection.js';
+import {installTerminalSelection,visibleGridText} from '../web/terminal-selection.js';
 import {acceptChannelFrame} from '../web/frames-v4.js';
 import {admittedRows,DenseChannelRow} from '../web/channel-rows.js';
 import {packedRow} from './fixtures/packed-channel.js';
@@ -29,6 +29,25 @@ const frame = (revision, overrides = {}) => ({
     cells('CDEF'), cells('GHIJ')],
   row_wrapped: [true, false, false],
   ...overrides,
+});
+
+test('a clipped live surface cannot disclose hidden lines, partial wide characters or wrap gaps',()=>{
+  const canvas={left:10,top:10,width:40,height:60};
+  const read=(viewport,source=frame(1))=>visibleGridText(source,canvas,{...canvas,...viewport})?.text;
+  assert.equal(read({}),'A界BCDEF\nGHIJ');
+  assert.equal(read({top:30,height:40}),'CDEF\nGHIJ');
+  assert.equal(read({left:30,width:20}),'B\nEF\nIJ');
+  assert.equal(read({width:20}),'A\nCD\nGH');
+  assert.equal(read({top:11,height:35}),undefined);
+  assert.equal(read({width:9}),undefined);
+  const gap=frame(2,{wrap_copy_ends:[3],hard_copy_ends:[4,3,4]});
+  assert.equal(read({},gap),'A界CDE\nGHIJ');
+  const concealed=frame(4);
+  concealed.rows[0][0].style=256;
+  assert.equal(read({},concealed),undefined);
+  assert.equal(read({top:30,height:40},concealed),'CDEF\nGHIJ');
+  const dense=frame(3,{rows:gap.rows.map((row,i)=>new DenseChannelRow(row,{wrapped:i===0})),row_wrapped:null});
+  assert.equal(read({},dense),'A界BCDEF\nGHIJ');
 });
 
 function harness(bounds={left:0,top:0,width:40,height:60}) {

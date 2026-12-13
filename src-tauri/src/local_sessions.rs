@@ -15,7 +15,7 @@ use std::{
     os::{fd::AsFd, unix::fs::OpenOptionsExt},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Condvar, Mutex, Weak,
     },
     time::{Duration, Instant},
 };
@@ -33,7 +33,7 @@ use tauri_terminal_frame_bridge::{
 };
 use worker::{LocalWorker, TICK};
 
-const MAX_LOCAL_SHELLS: usize = 8;
+pub(crate) const MAX_LOCAL_SHELLS: usize = 8;
 
 #[cfg(target_os = "linux")]
 pub(crate) enum FailedCaptureRequest<'a> {
@@ -207,6 +207,7 @@ impl<T, const LIMIT: usize> Registry<T, LIMIT> {
 
 struct OwnedLocalPty {
     bridge: LiveBridge,
+    vim_shell: bool,
     // The launcher runs locally, but its output and working directory do
     // not belong to a local shell. Keep this identity across view changes.
     remote_shell: bool,
@@ -315,6 +316,7 @@ pub(crate) struct PaneResizeReceipt {
 #[derive(Default)]
 pub(crate) struct LocalSessions {
     registry: Registry<OwnedLocalPty, MAX_LOCAL_SHELLS>,
+    first_input_waiter: Option<Arc<Condvar>>,
     clipboard_scope: Option<(String, u32)>,
     closed_panes: std::collections::VecDeque<Attachment>,
     pending_close_batch: Option<close_batch::Grant>,
@@ -674,6 +676,23 @@ impl LocalSessions {
         source.bridge.validate_attachment(owner).map(|_| ())
     }
 
+    pub(crate) fn vim_shell_source(
+        &self,
+        invocation: &jterm_core::vim9::Vim9ShellInvocation,
+    ) -> Option<String> {
+        self.registry
+            .sessions
+            .values()
+            .find(|pty| {
+                pty.vim_shell
+                    && !pty.remote_shell
+                    && pty
+                        .bridge
+                        .matches_live_child(|pid| invocation.matches_pid(pid))
+            })
+            .map(|pty| pty.target.session.clone())
+    }
+
     pub(crate) fn list_epochs(&self) -> Vec<u32> {
         // Attachment IDs are also needed for close/input. Discovery exposes
         // only local epoch labels and cannot manufacture an attachment.
@@ -792,6 +811,16 @@ impl LocalSessions {
         let mut bridge = LiveBridge::local_desktop_after(prev_epoch);
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
+        let local_shell = preferences.local_shell.as_deref().filter(|_| !integrated);
+        let editor_env = if remote_host.is_none() && execute.is_none() {
+            let program = local_shell.unwrap_or(if integrated { "jsh" } else { "/bin/sh" });
+            crate::vim9_workbench::shell::environment(
+                program,
+                preferences.vim_workbench && !launch.safe_mode,
+            )
+        } else {
+            vec![]
+        };
         let epoch = if let Some(selection) = remote_host {
             let argv = crate::remote_hosts::launch_argv(selection)?;
             bridge.open_remote_command(
@@ -815,23 +844,25 @@ impl LocalSessions {
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
             )?
-        } else if let Some(shell) = preferences.local_shell.as_deref().filter(|_| !integrated) {
-            bridge.open_desktop_custom_shell(
+        } else if let Some(shell) = local_shell {
+            bridge.open_desktop_custom_shell_with_environment(
                 24,
                 80,
                 std::path::Path::new(shell),
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
                 inherited_directory.as_ref().map(AsFd::as_fd),
+                &editor_env,
             )?
         } else {
-            bridge.open_desktop_shell_in_directory(
+            bridge.open_desktop_shell_with_environment(
                 24,
                 80,
                 integrated,
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
                 inherited_directory.as_ref().map(AsFd::as_fd),
+                &editor_env,
             )?
         };
         bridge.set_history_row_limit(preferences.scrollback_rows)?;
@@ -851,6 +882,9 @@ impl LocalSessions {
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {
             bridge,
+            vim_shell: editor_env
+                .iter()
+                .any(|(key, _)| key == "JTERM_VIM9_FRONTEND"),
             remote_shell: remote_host.is_some(),
             history,
             target: SessionSelector {
@@ -1331,6 +1365,9 @@ impl LocalSessions {
 
     fn pump(&mut self) -> (Option<Duration>, Option<Delivery>) {
         let (terminal_wait, delivery) = self.pump_terminals();
+        if let Some(waiter) = self.first_input_waiter.take() {
+            waiter.notify_all();
+        }
         let retry_journal = self.record_execution_outputs();
         self.notify_completed_commands();
         let retry_metadata = self.record_command_metadata();
@@ -1774,6 +1811,21 @@ impl LocalSessions {
         operation(bridge, epoch)
     }
 
+    /// Read one explicitly selected live local PTY without moving the reader
+    /// or issuing a new input lease. A parked view can have a retired generation.
+    pub(crate) fn workspace_commands(
+        &self,
+        target: &SessionSelector,
+    ) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
+        let owned = self
+            .registry
+            .sessions
+            .get(&target.session)
+            .filter(|owned| !owned.remote_shell && owned.target == *target)
+            .ok_or("The selected local command pane changed. Search again.")?;
+        owned.bridge.command_blocks(target.epoch)
+    }
+
     fn agent_bridge(&mut self, owner: &Attachment) -> Result<&mut LiveBridge, String> {
         let owned = self.registry.reader(&owner.session)?;
         if owned.remote_shell {
@@ -1782,23 +1834,95 @@ impl LocalSessions {
         Ok(&mut owned.bridge)
     }
 
+    pub(crate) fn retains_agent_owner(&self, owner: &Attachment) -> bool {
+        self.registry
+            .sessions
+            .get(&owner.session)
+            .is_some_and(|owned| !owned.remote_shell && owned.target.epoch == owner.epoch)
+    }
+
+    pub(crate) fn organism_activity(
+        &mut self,
+        owner: &Attachment,
+        last: Option<u64>,
+    ) -> Option<crate::organism::Activity> {
+        let owned = self.registry.reader(&owner.session).ok()?;
+        if owned.remote_shell || !owned.bridge.has_acknowledged_frame() {
+            return None;
+        }
+        let epoch = owned.bridge.validate_attachment(owner).ok()?;
+        let current = owned.bridge.command_activity(epoch).ok()?;
+        if current.alternate_screen {
+            return None;
+        }
+        let sequence = current.newest_completed.map(Counter::get);
+        // Only classify a newly observed, live shell completion. No command
+        // string, output, folder or retained record enters the window model.
+        let completed = sequence
+            .filter(|&n| last.is_some_and(|old| n > old))
+            .and_then(|n| owned.bridge.notification_completion(epoch, n).ok()?)
+            .map(|(command, exit)| (jterm_core::organism::classify_command(&command), exit));
+        Some(crate::organism::Activity {
+            sequence: sequence.unwrap_or_default(),
+            running: current.running,
+            completed,
+        })
+    }
+
     pub(crate) fn agent_prompt(&mut self, owner: &Attachment) -> Result<(Counter, u64), String> {
         self.agent_bridge(owner)?.agent_prompt(owner)
     }
 
-    pub(crate) fn insert_agent_command(
+    pub(crate) fn deliver_agent_command(
         &mut self,
         owner: &Attachment,
         prompt: Counter,
         input_revision: u64,
-        command: &str,
-    ) -> Result<(), String> {
-        self.agent_bridge(owner)?
-            .insert_agent_command(owner, prompt, input_revision, command)?;
+        delivery: &crate::shell_agent::Delivery<'_>,
+    ) -> Result<Option<u64>, String> {
+        use crate::shell_agent::Delivery;
+        let bridge = self.agent_bridge(owner)?;
+        let sequence = bridge
+            .completed_pane_cursor(owner.epoch)?
+            .map_or(0, Counter::get)
+            .checked_add(1);
+        match delivery {
+            Delivery::Edit(line) => {
+                bridge.insert_agent_command(owner, prompt, input_revision, line)?
+            }
+            Delivery::Confirmed(_) => {
+                bridge.submit_confirmed_line(owner, prompt, input_revision, delivery.line())?
+            }
+        }
         if let Some(worker) = &self.worker {
             worker.wake();
         }
-        Ok(())
+        Ok(sequence)
+    }
+
+    /// Wait on the blocking pool, releasing the registry while the PTY
+    /// worker reads jsh's startup output. The renderer serializes events.
+    /// An owner change during a wait must never redirect the pending key.
+    pub(crate) fn editor_input<R>(
+        shared: &Mutex<Self>,
+        owner: Attachment,
+        operation: impl FnOnce(&mut Self, Attachment) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let mut local = shared.lock().map_err(|_| "session unavailable")?;
+        loop {
+            let owned = local.registry.reader(&owner.session)?;
+            let Some(delay) = owned.bridge.first_editor_wait() else {
+                // Both paths validate their attachment on admission. A raw
+                // line retry may continue an existing partial write, whereas
+                // a logical key must first establish that the writer is idle.
+                return operation(&mut local, owner);
+            };
+            owned.bridge.validate_input(&owner)?;
+            let waiter = local.first_input_waiter.get_or_insert_default().clone();
+            (local, _) = waiter
+                .wait_timeout(local, delay)
+                .map_err(|_| "session unavailable")?;
+        }
     }
 
     pub(crate) fn input<R>(
@@ -2104,7 +2228,12 @@ mod tests {
             .unwrap_err()
             .contains("Remote"));
         assert!(sessions
-            .insert_agent_command(&remote, super::Counter::new(1).unwrap(), 0, "echo test")
+            .deliver_agent_command(
+                &remote,
+                super::Counter::new(1).unwrap(),
+                0,
+                &crate::shell_agent::Delivery::Edit("echo test")
+            )
             .unwrap_err()
             .contains("Remote"));
         let effects = clipboard_probe(&mut sessions, &remote);
@@ -2399,6 +2528,7 @@ mod tests {
                 format!("{epoch:032x}"),
                 super::OwnedLocalPty {
                     bridge: tauri_terminal_frame_bridge::live::LiveBridge::local_desktop(),
+                    vim_shell: false,
                     remote_shell: false,
                     history: None,
                     target: tauri_terminal_frame_bridge::semantic::SessionSelector {
@@ -2523,6 +2653,100 @@ mod tests {
             .retained_reload_owners(vec![owner])
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn first_editor_input_waits_for_raw_mode_and_rechecks_its_attachment() {
+        use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+        const CHILD: &str = "AETHER_TEST_EDITOR_START";
+        let Some(path) = std::env::var_os(CHILD) else {
+            let private = tempfile::tempdir_in("/tmp").unwrap();
+            let shell = private.path().join("jsh");
+            fs::write(
+                &shell,
+                br#"#!/bin/sh
+set -e
+printf '\033]133;A\007prompt \033]133;B\007'
+: > "$HOME/waiting"
+while [ ! -e "$HOME/release" ]; do sleep .01; done
+stty raw -echo
+printf '\033[?2004h'
+head -c 3 > "$HOME/read"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "local_sessions::tests::first_editor_input_waits_for_raw_mode_and_rechecks_its_attachment",
+                    "--nocapture",
+                ])
+                .env(CHILD, private.path())
+                .env("HOME", private.path())
+                .env("XDG_CONFIG_HOME", private.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", private.path().display()))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        let home = PathBuf::from(path);
+        for (detach, raw) in [(true, false), (false, true), (false, false)] {
+            let local = Arc::new(Mutex::new(LocalSessions::default()));
+            let shared = Arc::downgrade(&local);
+            let owner = local
+                .lock()
+                .unwrap()
+                .open(
+                    true,
+                    SnapshotFormat::Channel.into(),
+                    None,
+                    None,
+                    shared.clone(),
+                )
+                .unwrap()
+                .owner;
+            let keyboard = local.clone();
+            let target = owner.clone();
+            let queued = thread::spawn(move || {
+                LocalSessions::editor_input(&keyboard, target, |sessions, owner| {
+                    if raw {
+                        assert_eq!(sessions.write_raw(owner, b"ab\r".to_vec())?, 3);
+                        return Ok(());
+                    }
+                    sessions.input(&owner, |bridge, epoch| {
+                        bridge.text(epoch, "ab")?;
+                        bridge.key(epoch, "Enter", false, false, false)
+                    })
+                })
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            while !home.join("waiting").exists()
+                || local.lock().unwrap().first_input_waiter.is_none()
+            {
+                assert!(Instant::now() < until && !queued.is_finished());
+                thread::sleep(Duration::from_millis(2));
+            }
+            if detach {
+                local.lock().unwrap().detach(&owner, shared).unwrap();
+                assert_eq!(
+                    queued.join().unwrap().unwrap_err(),
+                    "stale terminal attachment"
+                );
+            } else {
+                fs::write(home.join("release"), b"").unwrap();
+                queued.join().unwrap().unwrap();
+                // A premature Return would have become a line feed.
+                while fs::read(home.join("read")).unwrap_or_default() != b"ab\r" {
+                    assert!(Instant::now() < until, "missing or translated input");
+                    thread::sleep(Duration::from_millis(2));
+                }
+                fs::remove_file(home.join("read")).unwrap();
+                fs::remove_file(home.join("release")).unwrap();
+            }
+            fs::remove_file(home.join("waiting")).unwrap();
+        }
     }
 
     #[test]

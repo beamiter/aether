@@ -1,6 +1,7 @@
 import {channelCounter} from './frames-v4.js';
 import {installRunningCommand, validateRunningCommand} from './terminal-running.js';
 
+const requiresIntegration = mode => mode === 'block' || mode === 'unified';
 const surfaces = new Set(['prompt', 'running', 'fullscreen', 'passthrough']);
 const labels = {prompt: 'Shell prompt', running: 'Command running', passthrough: 'Live terminal'};
 
@@ -28,6 +29,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
   const modes = new Map([
     ['terminal', document.querySelector('#terminal-shell-mode')],
     ['block', document.querySelector('#terminal-block-mode')],
+    ['unified', document.querySelector('#terminal-unified-mode')],
     ['chat', toggle],
   ]);
   const selectedSessions = new Map();
@@ -68,7 +70,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     if (pane.dataset.presentation !== mode) pane.dataset.presentation = mode;
     const supportsBlocks = !!owner && integrated();
     for (const [value, button] of modes) {
-      const disabled = !owner || (value === 'block' && !supportsBlocks);
+      const disabled = !owner || (requiresIntegration(value) && !supportsBlocks);
       if (button.disabled !== disabled) button.disabled = disabled;
       const pressed = String(mode === value);
       if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
@@ -83,7 +85,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     if (send.hidden !== sendHidden) send.hidden = sendHidden;
     const sendDisabled = sendHidden || !!sending || sent === chat?.prompt || !canSend();
     if (send.disabled !== sendDisabled) send.disabled = sendDisabled;
-    blocks.setChatPresentation(selected, showTranscript, shellStatus?.chat?.newest_completed ?? null);
+    blocks.setChatPresentation(selected, showTranscript, shellStatus?.chat?.newest_completed ?? null, mode);
     if (changed && surface === 'prompt') blocks.restorePosition?.();
     if (surface === 'prompt' && surface !== previousSurface) revealCursor();
   }
@@ -93,7 +95,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     if (next !== owner) {
       owner = next;
       mode = owner ? selection(owner.session) : 'terminal';
-      if (mode === 'block' && !integrated()) mode = 'terminal';
+      if (requiresIntegration(mode) && !integrated()) mode = 'terminal';
       sent = null;
       sending = null;
     }
@@ -101,7 +103,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
   }
 
   function switchMode(value) {
-    if (!owner || getOwner() !== owner || !modes.has(value) || (value === 'block' && !integrated())) return;
+    if (!owner || getOwner() !== owner || !modes.has(value) || (requiresIntegration(value) && !integrated())) return;
     if (mode !== value) {
       mode = value;
       setSelection(owner.session, mode);

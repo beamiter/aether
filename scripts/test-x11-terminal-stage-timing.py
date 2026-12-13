@@ -226,7 +226,7 @@ def main():
         binary=options.binary, daemon=options.daemon, jwm=options.jwm, jsh=options.jsh,
         output=options.output, companion_tests=options.companion_tests,
         key_to_pixel=Path(__file__).resolve(), input_samples=options.samples, input_stage_timing=True,
-        without_eva=True, without_frame_feedback=options.frame_sync == 'off',
+        without_eva=True, saved_eva=False, without_frame_feedback=options.frame_sync == 'off',
         work_card=False, work_card_handoff=False, work_card_handoff_verify=False,
         work_card_project=False, work_card_code=False, work_card_pending_badge=False,
         peer_forge=None, compact_body=False, compact_peer_forge=None, native_animation=False,

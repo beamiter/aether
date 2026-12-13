@@ -98,24 +98,36 @@ fn edited_and_styled_margin_spaces_still_copy_as_literal_spaces() {
 }
 
 #[test]
-fn engine_repin_does_not_inherit_another_terminals_da_identity() {
-    let input = "\x1b[c\x1b[>0c\x1b[?0c\x1b[0$c\x1b[5n";
+fn hosted_device_identity_is_stable_and_never_uses_legacy_firmware_or_unit_ids() {
+    let input = "\x1b[c\x1b[>0c\x1b[=c\x1b[?0c\x1b[0$c\x1b[5n";
     for cut in 0..=input.len() {
         let mut t = Terminal::new(2, 8).unwrap();
         t.feed(b"persist").unwrap();
-        assert_eq!(feed_at_cut(&mut t, input, cut), b"\x1b[0n");
+        assert_eq!(
+            feed_at_cut(&mut t, input, cut),
+            b"\x1b[?62;22c\x1b[>1;0;0c\x1bP!|00000000\x1b\\\x1b[0n"
+        );
         assert!(t.visible_text().starts_with("persist"));
-        assert_eq!(t.unsupported_count(), 4);
-        assert_eq!(t.unsupported_events().len(), 4);
-        for (event, prefix) in t.unsupported_events().iter().zip([
-            "CSI prefix=None ",
-            "CSI prefix=Some(62) ",
-            "CSI prefix=Some(63) ",
-            "CSI prefix=None ",
-        ]) {
+        assert_eq!(t.unsupported_count(), 2);
+        assert_eq!(t.unsupported_events().len(), 2);
+        for (event, prefix) in t
+            .unsupported_events()
+            .iter()
+            .zip(["CSI prefix=Some(63) ", "CSI prefix=None "])
+        {
             assert!(event.starts_with(prefix), "{event}");
             assert!(event.contains(" final=99 "), "{event}");
         }
+    }
+}
+
+#[test]
+fn malformed_device_queries_cannot_elicit_valid_responses() {
+    let input = "\x1b[1c\x1b[>0;0c\x1b[=9c\x1b[>0$c\x1b[=0$c\x1b[?6n";
+    for cut in 0..=input.len() {
+        let mut t = Terminal::new(2, 8).unwrap();
+        assert_eq!(feed_at_cut(&mut t, input, cut), b"\x1b[?1;1;1R");
+        assert_eq!(t.unsupported_count(), 5);
     }
 }
 

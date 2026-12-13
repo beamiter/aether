@@ -1,0 +1,28 @@
+box {
+    background-color: #0b1118;
+    border-top: 1px solid #293853;
+}
+label {
+    color: #b7c9e2;
+}
+button {
+    padding: 5px 8px;
+    background-color: #19263a;
+    background-image: none;
+    color: #dce8f9;
+    border: 1px solid #3c516f;
+    border-radius: 6px;
+    box-shadow: none;
+    text-shadow: none;
+}
+button:checked {
+    background-color: #25415c;
+    border-color: #638eae;
+    color: #a7f5e1;
+}
+button:hover {
+    background-color: #304b6a;
+}
+button:focus {
+    outline-color: #83abff;
+}

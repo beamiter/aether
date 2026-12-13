@@ -221,6 +221,28 @@ test('sending from an older page uses only the acknowledged draft and the active
   assert.equal(h.draft.value,'');
 });
 
+test('a provider change during draft acknowledgement requires a fresh Send with that destination',async t=>{
+  const h=await fixture(t,action=>{
+    if(action.operation==='save')return reply({draft:action.text,draft_revision:'2',revision:'2',
+      provider:'Ollama (local)',provider_version:'new'});
+    if(action.operation==='send')return {kind:'job',identity,job:{
+      epoch:'10',sequence:'2',state:'Running',user_text:action.text,preview:'in progress',can_cancel:true,
+    }};
+    assert.fail(action.operation);
+  },{provider:'Other provider',provider_version:'old'});
+  h.edit('keep this draft');
+  h.get('chat-form').fire('submit');
+  await settle();
+  assert.equal(h.actions.at(-1).operation,'save');
+  assert.match(h.status(),/settings changed/);
+  assert.equal(h.draft.value,'keep this draft');
+  assert.equal(h.get('chat-provider').textContent,'Send to Ollama (local)');
+  h.get('chat-form').fire('submit');
+  await settle();
+  assert.equal(h.actions.at(-1).operation,'send');
+  assert.equal(h.actions.at(-1).provider_version,'new');
+});
+
 test('direct detach refreshes the API catalog after opening from the sidebar and preserves the exact draft',async t=>{
   const h=await fixture(t,action=>{
     switch(action.operation){

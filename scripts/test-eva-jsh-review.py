@@ -13,6 +13,8 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+from eva_fixture import allow_long_fixture_context, prepare_eva_fixture
+
 p = argparse.ArgumentParser(description=__doc__)
 for name in (
     "binary",
@@ -132,6 +134,7 @@ def exercise_selected_old_failure(ui, request_log):
     driver.click("#eva-project-bind")
     wait("Mission bound to Eva", lambda: "Project · Selected failure GUI fixture" in text("#eva-sources"))
     driver.click("#eva-close")
+    driver.click("#terminal-tab")
     assert not provider_requests(), "Mission setup called the Provider"
 
     journal = Path(session.env["XDG_STATE_HOME"]) / "jsh/executions.jsonl"
@@ -435,11 +438,14 @@ report = dict(passed=False, scope=__doc__, binaries=session.binary_hashes)
 try:
     configure_session(session, "aether")
     request_log = configure_provider(session)
+    if a.archived_after_close:
+        allow_long_fixture_context(session, request_log)
     session.start_display()
     session.daemon = session.launch(
         "daemon", [str(session.binaries["jcompaniond"]), str(request_log.parent)]
     )
     wait("coordinator socket", (session.root / "eva.sock").is_socket)
+    prepare_eva_fixture(session, wait)
     session.launch_host(0, instance="original")
     ui = AetherCreationUI(session, "aether", instance="original")
     if a.selected_old_failure or a.archived_after_close:

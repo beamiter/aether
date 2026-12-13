@@ -13,6 +13,8 @@ import subprocess
 import sqlite3
 from types import SimpleNamespace
 
+from eva_fixture import prepare_eva_fixture
+
 p = argparse.ArgumentParser(description=__doc__)
 for name in (
     "binary",
@@ -126,6 +128,7 @@ try:
         ],
     )
     wait("coordinator listener", (session.root / "eva.sock").is_socket)
+    prepare_eva_fixture(session, wait)
     session.launch_host(0, instance="original")
     ui = AetherCreationUI(session, "aether", instance="original")
     repo = native_repo
@@ -238,6 +241,7 @@ try:
     )
     assert not requests.exists() or not requests.read_text().strip()
     click("#eva-close")
+    click("#terminal-tab")
     d.type("#ime-input", "false\ue007")
 
     def project_failure():

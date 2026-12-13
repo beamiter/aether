@@ -16,7 +16,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, TryLockError,
+        Arc, Mutex, OnceLock, TryLockError,
     },
     time::{Duration, Instant},
 };
@@ -24,6 +24,59 @@ use tauri::{ipc::Channel, Manager, WebviewWindow, Window, WindowEvent};
 
 const FEEDBACK_DURATION: Duration = Duration::from_secs(2);
 const COMPACT_EVA_WIDTH: i32 = 480;
+const SMALL_BODY: (i32, i32) = (152, 70);
+
+// Installing the GTK surface is part of window creation. Freeze this choice
+// for the window lifetime so a later settings write cannot also wake the
+// offline companion or make its current surface disappear.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Startup {
+    SafeMode,
+    LauncherOn,
+    LauncherOff,
+    Enabled,
+    Disabled,
+}
+
+impl Startup {
+    fn resolve(safe: bool, launcher: Option<bool>, saved: impl FnOnce() -> bool) -> Self {
+        match (safe, launcher) {
+            (true, _) => Self::SafeMode,
+            (_, Some(true)) => Self::LauncherOn,
+            (_, Some(false)) => Self::LauncherOff,
+            (_, None) if saved() => Self::Enabled,
+            (_, None) => Self::Disabled,
+        }
+    }
+
+    pub(crate) fn enabled(self) -> bool {
+        matches!(self, Self::LauncherOn | Self::Enabled)
+    }
+}
+
+pub(crate) fn startup() -> Startup {
+    static STARTUP: OnceLock<Startup> = OnceLock::new();
+    *STARTUP.get_or_init(|| {
+        Startup::resolve(
+            crate::cli::launch_options().safe_mode,
+            std::env::var_os("EVA_COMPANION_MODE").map(|_| companion_host::shared_mode_requested()),
+            || crate::appearance::saved_preferences().shared_eva,
+        )
+    })
+}
+
+// Keep the full atlas out of the way of short windows and leave at least
+// 398 logical pixels for the terminal. The user's choice survives resizes.
+fn expanded_body(width: i32, height: i32) -> Option<(i32, i32)> {
+    if width < 760 || height < 640 {
+        return None;
+    }
+    let height = (height / 3).clamp(242, 338);
+    // A wide minimum here would prevent the window manager from ever
+    // shrinking past this breakpoint. Distribute spare width in the row.
+    Some((SMALL_BODY.0, height))
+}
 
 thread_local! {
     static MAIN_SLOT: RefCell<Weak<RefCell<Companion>>> = const { RefCell::new(Weak::new()) };
@@ -250,12 +303,9 @@ impl Companion {
                 self.advertised = Some(next);
             }
         }
-        let token = client
-            .gate
-            .token()
-            .filter(|token| {
-                !covered && self.feedback.session.is_some() && self.presentation.can_draw(token)
-            });
+        let token = client.gate.token().filter(|token| {
+            !covered && self.feedback.session.is_some() && self.presentation.can_draw(token)
+        });
         let next_scene =
             token
                 .zip(atlas::Pose::from_key(client.gate.pose()))
@@ -266,7 +316,9 @@ impl Companion {
                     work_pose: client.gate.work_pose(),
                     local_calm_idle: client.gate.local_calm_idle(),
                     motion: match client.gate.motion() {
-                        "full" if !client.gate.quiet() && !client.gate.night() => atlas::Motion::Full,
+                        "full" if !client.gate.quiet() && !client.gate.night() => {
+                            atlas::Motion::Full
+                        }
                         "static" => atlas::Motion::Static,
                         _ => atlas::Motion::Calm,
                     },
@@ -274,13 +326,13 @@ impl Companion {
                         .settings()
                         .is_some_and(|settings| !settings.is_gtk_enable_animations()),
                 });
-        let mut paint_changed = if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref()
-        {
-            self.scene = next_scene.map(|scene| Paint::new(scene, now));
-            true
-        } else {
-            self.scene.as_mut().is_some_and(|paint| paint.advance(now))
-        };
+        let mut paint_changed =
+            if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref() {
+                self.scene = next_scene.map(|scene| Paint::new(scene, now));
+                true
+            } else {
+                self.scene.as_mut().is_some_and(|paint| paint.advance(now))
+            };
         if let Some(paint) = self.scene.as_mut() {
             paint_changed |= paint.resize(
                 f64::from(area.allocated_width()),
@@ -392,6 +444,7 @@ struct Driver {
     row: glib::WeakRef<gtk::Box>,
     area: glib::WeakRef<gtk::DrawingArea>,
     toggle: glib::WeakRef<gtk::ToggleButton>,
+    expand: glib::WeakRef<gtk::ToggleButton>,
     status: glib::WeakRef<gtk::Label>,
     cancel: glib::WeakRef<gtk::Button>,
     state: Rc<RefCell<Companion>>,
@@ -416,14 +469,24 @@ impl Drop for Driver {
 
 impl Driver {
     fn update(self: &Rc<Self>) {
-        let (Some(native), Some(row), Some(area), Some(toggle), Some(status), Some(cancel)) = (
+        let (
+            Some(native),
+            Some(row),
+            Some(area),
+            Some(toggle),
+            Some(expand),
+            Some(status),
+            Some(cancel),
+        ) = (
             self.native.upgrade(),
             self.row.upgrade(),
             self.area.upgrade(),
             self.toggle.upgrade(),
+            self.expand.upgrade(),
             self.status.upgrade(),
             self.cancel.upgrade(),
-        ) else {
+        )
+        else {
             return;
         };
         let view = match self.sessions.try_lock() {
@@ -442,6 +505,16 @@ impl Driver {
         let mut state = self.state.borrow_mut();
         let enabled = toggle.is_active();
         let compact = native.allocated_width() < COMPACT_EVA_WIDTH;
+        let large = expanded_body(native.allocated_width(), native.allocated_height())
+            .filter(|_| enabled && !state.closing);
+        if expand.is_visible() != large.is_some() {
+            expand.set_visible(large.is_some());
+        }
+        let body = large.filter(|_| expand.is_active()).unwrap_or(SMALL_BODY);
+        if area.size_request() != body {
+            row.set_child_expand(&area, body != SMALL_BODY);
+            area.set_size_request(body.0, body.1);
+        }
         let card_changed = state.update(
             &area,
             enabled && native.is_active() && !compact,
@@ -489,6 +562,7 @@ impl Driver {
         let status_changed = status.text().as_str() != message;
         if status_changed {
             status.set_text(&message);
+            status.set_tooltip_text((!message.is_empty()).then_some(&message));
         }
         if cancel.is_visible() != state.closing {
             cancel.set_visible(state.closing);
@@ -589,18 +663,52 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     MAIN_SLOT.with_borrow_mut(|slot| *slot = Rc::downgrade(&state));
     let expression_stage = expression_stage::Stage::install(&native, &container, &state);
 
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let toggle = gtk::ToggleButton::with_label("Eva");
     toggle.set_active(true);
+    toggle.set_valign(gtk::Align::Center);
+    toggle.set_focus_on_click(false);
+    let expand = gtk::ToggleButton::with_label("Expand Eva");
+    expand.set_tooltip_text(Some("Show the full character when the window has room"));
+    expand.set_valign(gtk::Align::Center);
+    expand.set_focus_on_click(false);
+    expand.set_no_show_all(true);
     let area = gtk::DrawingArea::new();
     area.set_has_window(false);
-    area.set_size_request(152, 70);
+    area.set_size_request(SMALL_BODY.0, SMALL_BODY.1);
     let status = gtk::Label::new(None);
     status.set_line_wrap(true);
+    // The width hint is computed before the resize hides the footer. A
+    // long status word must not raise the window's minimum above 360px.
+    status.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+    status.set_width_chars(1);
+    status.set_max_width_chars(28);
+    status.set_lines(3);
+    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let cancel = gtk::Button::with_label("Cancel close");
+    // The slot and stage have a dark Cairo backing even under a light GTK
+    // theme. Scope matching, readable chrome to this footer only.
+    let style = gtk::CssProvider::new();
+    if style
+        .load_from_data(include_bytes!("companion/footer.css"))
+        .is_ok()
+    {
+        for widget in [
+            row.upcast_ref::<gtk::Widget>(),
+            status.upcast_ref(),
+            toggle.upcast_ref(),
+            expand.upcast_ref(),
+            cancel.upcast_ref(),
+        ] {
+            widget
+                .style_context()
+                .add_provider(&style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+    }
     row.pack_start(&toggle, false, false, 4);
     row.pack_start(&area, false, false, 0);
     row.pack_start(&status, true, true, 0);
+    row.pack_end(&expand, false, false, 4);
     row.pack_end(&cancel, false, false, 4);
     container.pack_end(&row, false, false, 0);
     row.show_all();
@@ -613,6 +721,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         row: row.downgrade(),
         area: area.downgrade(),
         toggle: toggle.downgrade(),
+        expand: expand.downgrade(),
         status: status.downgrade(),
         cancel: cancel.downgrade(),
         state: state.clone(),
@@ -652,6 +761,8 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
 
     let toggled = wake.clone();
     toggle.connect_toggled(move |_| toggled.notify());
+    let expanded = wake.clone();
+    expand.connect_toggled(move |_| expanded.notify());
     let focus = wake.clone();
     native.connect_is_active_notify(move |_| focus.notify());
     let mapped = wake.clone();
@@ -755,6 +866,30 @@ pub(crate) fn window_event<R: tauri::Runtime>(window: &Window<R>, event: &Window
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn safe_mode_and_explicit_launchers_take_precedence_over_shared_eva_settings() {
+        let unread = || panic!("settings must not override this startup");
+        for launcher in [None, Some(true), Some(false)] {
+            assert_eq!(Startup::resolve(true, launcher, unread), Startup::SafeMode);
+        }
+        assert!(!Startup::SafeMode.enabled());
+        assert!(Startup::resolve(false, Some(true), unread).enabled());
+        assert!(!Startup::resolve(false, Some(false), unread).enabled());
+        assert!(Startup::resolve(false, None, || true).enabled());
+        assert!(!Startup::resolve(false, None, || false).enabled());
+    }
+
+    #[test]
+    fn full_body_respects_terminal_space_and_atlas_bounds() {
+        assert_eq!(super::expanded_body(759, 900), None);
+        assert_eq!(super::expanded_body(1080, 639), None);
+        for height in [640, 720, 780, 960, 1200, 2160] {
+            let (w, h) = super::expanded_body(760, height).unwrap();
+            assert!((242..=338).contains(&h));
+            assert_eq!(w, super::SMALL_BODY.0);
+            assert!(height - h >= 398);
+        }
+    }
     use super::*;
 
     fn view(session: &str, completed: u64, exit: Option<i32>) -> Option<ShellView> {

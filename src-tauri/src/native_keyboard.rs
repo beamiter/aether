@@ -12,6 +12,7 @@ pub(crate) struct Samples {
 
 struct Sample {
     hardware: u16,
+    function: Option<u8>,
     down: bool,
     character: Option<char>,
     shift: bool,
@@ -27,19 +28,34 @@ impl Samples {
         self.recent.push_back(sample);
     }
 
-    pub(crate) fn take(&mut self, event: &KeyEvent) -> Option<NativeKeyState> {
+    pub(crate) fn take(&mut self, event: &mut KeyEvent) -> Option<NativeKeyState> {
         let at_ms = event.native_time?;
-        let hardware = event.hardware_code()?;
+        let hardware = event.hardware_code();
+        // WebKitGTK exposes neither key nor code for F25–F35. Keep press
+        // and release in the WebView's input queue, resolving only matching
+        // native function symbols. Never turn arbitrary unknown keys into text.
+        // A remapped key can retain an unrelated code such as BrowserSearch.
+        let unidentified = event.name == "Unidentified" && hardware.is_none();
         let down = event.phase != KeyPhase::Release;
         let character = event.character();
         let best = self.recent.iter().position(|sample| {
-            sample.hardware == hardware
-                && sample.down == down
+            (if unidentified {
+                sample.function.is_some_and(|number| number >= 25) && sample.shift == event.shift
+            } else if let Some(number) = sample.function {
+                event.name.strip_prefix('F').and_then(|n| n.parse().ok()) == Some(number)
+            } else {
+                Some(sample.hardware) == hardware
+            }) && sample.down == down
                 && sample.character == character
                 && (character.is_none() || sample.shift == event.shift)
                 && at_ms.abs_diff(sample.at_ms) <= MATCH_WINDOW_MS
         })?;
-        self.recent.remove(best).map(|sample| sample.state)
+        let sample = self.recent.remove(best)?;
+        if unidentified {
+            event.name = format!("F{}", sample.function?);
+            event.code.clone_from(&event.name);
+        }
+        Some(sample.state)
     }
 }
 
@@ -70,7 +86,13 @@ pub(crate) fn install(
 
 #[cfg(target_os = "linux")]
 fn snapshot(event: &gtk::gdk::EventKey, keymap: &gtk::gdk::Keymap, down: bool) -> Option<Sample> {
-    use gtk::gdk::{keys::Key, ModifierType};
+    use gtk::gdk::{
+        keys::{
+            constants::{F13, F35},
+            Key,
+        },
+        ModifierType,
+    };
     use jterm_engine::input::KeyboardLocks;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -101,6 +123,9 @@ fn snapshot(event: &gtk::gdk::EventKey, keymap: &gtk::gdk::Keymap, down: bool) -
     });
     Some(Sample {
         hardware,
+        function: (F13..=F35)
+            .contains(&event.keyval())
+            .then(|| (13 + *event.keyval() - *F13) as u8),
         down,
         character,
         shift: modifiers.contains(ModifierType::SHIFT_MASK),
@@ -134,6 +159,7 @@ mod tests {
         ] {
             samples.remember(Sample {
                 hardware,
+                function: None,
                 down,
                 character,
                 shift,
@@ -144,7 +170,7 @@ mod tests {
                 },
             });
         }
-        let event = KeyEvent {
+        let mut event = KeyEvent {
             phase: KeyPhase::Press,
             name: "#".into(),
             code: "Digit3".into(),
@@ -158,8 +184,8 @@ mod tests {
             text: Some("#".into()),
             native_time: Some(500),
         };
-        assert_eq!(samples.take(&event).unwrap().base, Some('3'));
-        assert_eq!(samples.take(&event).unwrap().base, Some('2'));
-        assert!(samples.take(&event).is_none());
+        assert_eq!(samples.take(&mut event).unwrap().base, Some('3'));
+        assert_eq!(samples.take(&mut event).unwrap().base, Some('2'));
+        assert!(samples.take(&mut event).is_none());
     }
 }

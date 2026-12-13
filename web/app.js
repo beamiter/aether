@@ -1,9 +1,13 @@
 import {EVA_ACTIONS} from './eva-actions-generated.js';
+import {installWorkspaceBlockSearch} from './workspace-block-search.js';
+import {installQuickSelect,quickSelectGrid} from './quick-select.js';
+import {installSelectionReplace} from './selection-replace.js';
+import {installOrganism} from './organism.js';
 import {imeCaretGeometry} from './ime-geometry.js';
 import {acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget} from './terminal-close-review.js';
 import {mixedPaneKeys,mixedTree,passiveMixedFrames} from './mixed-pane-layout.js';
 import {readMixedWorkspaceLayout,saveMixedWorkspaceLayout} from './mixed-workspace-layout.js';
-import {migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,readWorkspaceTabGroupsState,saveWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint} from './workspace-tab-groups.js';
+import {compatibleLocalPresentation,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,readWorkspaceTabGroupsState,saveWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint} from './workspace-tab-groups.js';
 import {createTerminalPaneGroups,validPaneGroupMetadata} from './terminal-pane-groups.js';
 import {installLayoutDirectories} from './layout-directories.js';
 import {installTerminalClipboard} from './terminal-clipboard.js';
@@ -35,7 +39,7 @@ import {installEvaWorkCard} from './eva-work-card.js';
 import {openEvaTaskAttention, openEvaTaskComposer, setWorkspaceEvaReviewer} from './workspace-native.js';
 import {acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
 import {installFilePreviewPanel} from './file-preview-panel.js';
-import {openVim9Snapshot} from './vim9-workbench.js';
+import {openVim9Snapshot,openVim9Launch} from './vim9-workbench.js';
 import {installPasteReview} from './paste.js';
 import {dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue} from './viewport.js';
 import {installHistory} from './history.js';
@@ -235,6 +239,7 @@ const copySelection = document.querySelector('#copy-selection');
 // Dense SSH frames carry the live row boundaries and copy proofs used locally.
 const joinLiveWraps = frame => frame.session !== sshSession || frame.version === CHANNEL_DENSE_VERSION;
 let liveFramePaintDepth=0;
+let gridChanged=()=>{};
 const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'function'
   ? installTerminalSelection({
     canvas, overlay: selectionOverlay, document,
@@ -245,6 +250,7 @@ const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'f
       // Stream callers describe after committing their frame/owner. Direct
       // selection gestures still refresh the newly visible frozen frame here.
       if(!liveFramePaintDepth)describeCursor(frame);
+      gridChanged();
     },
     onSelection(available) {
       if (copySelection) copySelection.disabled = !available;
@@ -312,9 +318,10 @@ const terminalMouse = typeof canvas.setPointerCapture === 'function'
   : null;
 const terminalChatSend=document.querySelector('#terminal-chat-send');
 const inputOwner=()=>!input.disabled?owner:null;
-let shellAgent=null;
+let shellAgent=null,organism=null;
 function refreshTerminalControls(){
   terminalChat.updateOwner();
+  organism?.updateOwner();
   workflows.updateOwner();
   commandHistory.updateOwner();
   if(shellAgent)updateShellAgent();
@@ -514,7 +521,7 @@ function renderTerminalStage(){
   if(historyPanel.open&&(historyOrigin!==owner||changingTab||recovery))closeHistory(false);
   if(exitedOwner!==owner)exitedOwner=null;
   const phase=owner?(exitedOwner?'exited':keyQueue.locked?'read-only':'live'):state?'preview':'idle';
-  sessionIndicator.dataset.state=phase;
+  if(sessionIndicator.dataset.state!==phase)sessionIndicator.dataset.state=phase;
   const title=phase==='idle'?'No session':phase==='preview'?'Frame preview':
     (owner.session===sshSession?'SSH':remoteLabel(epoch)||'Local')+' · '+ownerPhaseLabel[phase];
   if(sessionState.textContent!==title)sessionState.textContent=title;
@@ -642,13 +649,13 @@ function persistLocalLayout(deliberate){
     const triple=tripleEpochs.map(number=>epochs.indexOf(number));
     if(triple.some(index=>index<0))return false;
     const preview={tabs:next.tabs,active,triple};
-    if(!saveCurrentWorkspace(next,epochs,true,()=>saveThreePaneLayout(preview)))return false;
+    if(!saveCurrentWorkspace(next,epochs,true,()=>saveThreePaneLayout(compatibleLocalPresentation(preview))))return false;
     savedLayout=preview;
     if(deliberate)protectSavedLayout=false;
     renderSavedLayout();return true;
   }
   const stored=saveCurrentWorkspace(next,epochs,complete,
-    ()=>saveLocalShellLayout(next)&&(!threePanePreview||saveThreePaneLayout(null)));
+    ()=>saveLocalShellLayout(compatibleLocalPresentation(next))&&(!threePanePreview||saveThreePaneLayout(null)));
   if(!stored)return false;
   savedLayout=next;
   if(deliberate)protectSavedLayout=false;
@@ -1019,7 +1026,11 @@ splitStackBalance.addEventListener('change',()=>{
 let localTabButtons=[];
 let terminalClipboard=null;
 let terminalFiles=null;
+let quickSelect=null;
+let selectionReplace=null;
 function renderLocalTabs(focusActive=false) {
+  quickSelect?.updateOwner();
+  selectionReplace?.updateOwner();
   terminalCloseReview?.refresh();
   terminalClipboard?.updateOwner();
   terminalFiles?.updateOwner();
@@ -1392,6 +1403,7 @@ const history=installHistory({older:document.querySelector('#history-older'),new
  getOwner:()=>changingTab?null:owner,
  visual:{viewport:document.querySelector('#history-viewport'),spacer:document.querySelector('#history-grid-size'),canvas:document.querySelector('#history-canvas'),overlay:document.querySelector('#history-selection')},
  copyControls:{button:document.querySelector('#history-copy'),status:document.querySelector('#history-copy-status'),
+  replace:document.querySelector('#history-replace'),
   verify:attachment=>attachment.session===sshSession&&attachment===sshHistoryOwner,
   write:text=>invoke('copy_terminal_text',{text})},
  enableProjection:historyProjection,
@@ -1402,7 +1414,11 @@ const history=installHistory({older:document.querySelector('#history-older'),new
   enabled:attachment=>!restoringLocalLayout&&!recovery&&(attachment.session!==sshSession||attachment===sshHistoryOwner)}});
 const localView=()=>owner&&owner.session!==sshSession&&!changingTab&&!recovery&&!restoringLocalLayout?owner:null;
 const keyboardView=()=>localView()??(!recovery&&owner===sshKeyboardOwner?owner:null);
-const corrections=installCommandCorrection(document,{invoke,getOwner:localView});
+function correctionOwner(){
+  const target=localView();
+  return target&&!remoteShellTabs.has(target.epoch)&&!startupSettings?.safeMode&&!privatePane(target.epoch)?target:null;
+}
+const corrections=installCommandCorrection(document,{invoke,withInput:withReviewedInput,getOwner:correctionOwner});
 function commandBatchInputProblem(attachment){
   if(localView()!==attachment||inputOwner()!==attachment||keyQueue.locked||!ime.isSettled()||pendingTerminalClose){
     return 'The selected shell is unavailable for input.';
@@ -1417,18 +1433,24 @@ async function prepareReviewedBatch(attachment,selections){
   return review&&reason?{...review,canInsert:false,reason}:review;
 }
 function insertReviewedBatch({owner:attachment,ticket}){
+  return withReviewedInput(attachment,async()=>{
+    if(!commandBatchDialog.open)throw Error('The batch review closed.');
+    const receipt=await invokeAttached('insert_local_command_batch',{epoch:attachment.epoch,ticket},attachment);
+    if(receipt?.inserted!==true)throw Error(receipt?.reason||'The shell declined the reviewed insertion.');
+    return true;
+  });
+}
+function withReviewedInput(attachment,deliver){
   const denied=commandBatchInputProblem(attachment);
   if(denied)return Promise.reject(Error(denied));
   const queue=keyQueue;
-  if(queue.pending)return Promise.reject(Error('Wait for the pending shell input and review the selection again.'));
+  if(queue.pending>(queue.advisoryKeys??0))return Promise.reject(Error('Wait for the pending shell input and review the selection again.'));
   paneIntent.cancel();inlineHistory.reset();
   queue.pending++;
   const result=queue.chain.then(async()=>{
     const reason=commandBatchInputProblem(attachment);
-    if(reason||!ownsInput(attachment,queue)||!commandBatchDialog.open)throw Error(reason||'The batch review closed.');
-    const receipt=await invokeAttached('insert_local_command_batch',{epoch:attachment.epoch,ticket},attachment);
-    if(receipt?.inserted!==true)throw Error(receipt?.reason||'The shell declined the reviewed insertion.');
-    return true;
+    if(reason||!ownsInput(attachment,queue))throw Error(reason||'The selected terminal changed.');
+    return deliver();
   }).finally(()=>{
     queue.pending--;
     if(ownsInput(attachment,queue))finishQueuedInput(queue);
@@ -1439,8 +1461,20 @@ function insertReviewedBatch({owner:attachment,ticket}){
 }
 let failedOutputReviewer=null;
 const blocks=installCommandBlocks(document,{
+  grid:{
+    canvas,
+    available:()=>!!liveSelection&&['prompt','running'].includes(terminalChat.currentSurface()),
+    snapshot:viewport=>liveSelection?.visibleText(viewport),
+    clear:()=>liveSelection?.clearSelection(),
+  },
   announce:message=>{status.textContent=message;},
-  correct:(block,attachment)=>corrections.offer(block,attachment),
+  correct:(block,attachment)=>{
+    if(correctionOwner()!==attachment){
+      status.textContent='Corrections require a local terminal with visible tab details outside safe mode.';
+      return;
+    }
+    corrections.offer(block,attachment);
+  },
   canAskBlock:()=>!!invoke&&!document.querySelector('#workspace-api').hidden&&
     terminalChat.currentSurface()==='prompt'&&!pendingTerminalClose&&!input.disabled&&!keyQueue.locked&&
     keyQueue.pending===(keyQueue.advisoryKeys??0)&&ime.isSettled(),
@@ -1448,13 +1482,16 @@ const blocks=installCommandBlocks(document,{
   copyText:text=>invoke('copy_terminal_text',{text}),
   getOwner:localView,
   previewOutput:(attachment,text,at,source)=>localView()===attachment&&filePreview.offerCompletedReference(text,at,source),
-  read:attachment=>invokeAttached('local_command_blocks',{epoch:attachment.epoch},attachment),
-  changeVisibility:(attachment,action)=>invokeAttached(action==='clear'?'clear_local_completed':'undo_local_completed',
-    {epoch:attachment.epoch},attachment),
+  read:(attachment,known)=>invokeAttached('local_command_blocks',{epoch:attachment.epoch,known},attachment),
+  changeVisibility:(attachment,action,selected)=>invokeAttached({
+    clear:'clear_local_completed',remove:'remove_local_completed','undo-clear':'undo_local_completed',
+  }[action],{epoch:attachment.epoch,...(selected?{selected}:{})},attachment),
   bookmark:(attachment,selection,bookmarked)=>invokeAttached('set_local_command_bookmark',{
     epoch:attachment.epoch,selection,bookmarked,
   },attachment),
   find:(attachment,query,options)=>invokeAttached('search_local_blocks',{epoch:attachment.epoch,query,options},attachment),
+  filterOutput:(attachment,selection,query,options)=>invokeAttached('filter_local_block_output',
+    {epoch:attachment.epoch,selection,query,options},attachment),
   compare:(attachment,before,after)=>invokeAttached('compare_local_output',{epoch:attachment.epoch,before,after},attachment),
   exportReview:(reviewId,format)=>invoke('export_local_output',{reviewId,format}),
   exportRecords:(attachment,selected,format)=>invoke('export_selected_local_commands',{owner:attachment,selected,format}),
@@ -1467,6 +1504,16 @@ const blocks=installCommandBlocks(document,{
   },
   prepareBatch:invoke?prepareReviewedBatch:undefined,
   insertBatch:invoke?insertReviewedBatch:undefined,
+  canRerun:()=>!startupSettings?.safeMode&&!remoteShellTabs.has(epoch)&&sshSession===null&&
+    localShellKinds.get(owner?.session)==='jsh'&&terminalChat.currentSurface()==='prompt',
+  reviewRerun:invoke?(attachment,selection)=>withReviewedInput(attachment,()=>
+    invokeAttached('review_local_rerun',{epoch:attachment.epoch,selection},attachment)):undefined,
+  typeAtPrompt:(attachment,event)=>{
+    if(!event.isTrusted||event.defaultPrevented||attachment!==keyboardView()||commandBatchInputProblem(attachment)||
+        terminalChat.currentSurface()!=='prompt')return false;
+    focusTerminal();
+    return document.activeElement===imeInput&&inputOwner()===attachment&&terminalKeys.down(event,false);
+  },
   recall:(block,attachment,origin,report)=>{
     if(inputOwner()!==attachment){report('The selected terminal is read-only.');return;}
     pasteReview.offer(block.command,origin,(_text,expected)=>{
@@ -1479,6 +1526,7 @@ const blocks=installCommandBlocks(document,{
   },
   returnToTerminal:()=>{(input.disabled?canvas:imeInput).focus();},
 });
+gridChanged=blocks.regions.gridChanged;
 const terminalChat=installTerminalChat(document,{
   getOwner:localView, blocks,
   integrated:()=>!!owner&&localShellKinds.get(owner.session)==='jsh',
@@ -1492,6 +1540,7 @@ const terminalChat=installTerminalChat(document,{
   },
   sendEnter:(prompt,receipt)=>{
     if(!pasteReviewPanel.hidden)return;
+    blocks.followOnSubmit();
     return enqueueLogical('submit_local_chat',{prompt},accepted=>{
       receipt(accepted===true);
       if(accepted!==true)status.textContent='The shell prompt changed. Continue typing in the live terminal.';
@@ -1646,6 +1695,7 @@ function showShellStatus(info,mode){
     ? {...info.alternate_scroll, tracking: 'alternate_scroll'} : null);
   mouseView = canReportMouse(owner) && mouse ? {owner, mouse} : null;
   terminalMouse?.frameChanged();
+  organism?.status(info);
   workflows.updateOwner();
   commandHistory.updateOwner();
   if(document.activeElement===imeInput||document.activeElement===canvas)terminalChat.followCursor();
@@ -2566,7 +2616,7 @@ async function detachView(){
 detach.addEventListener('click',detachView);
 function forgetClosedLocalTab(attachment){
   const {session,epoch:number}=attachment;
-  history.forget(attachment);terminalChat.forget(session);
+  history.forget(attachment);blocks.forget(attachment);terminalChat.forget(session);
   localTabEpochs.delete(number);localTabOwners.delete(number);localTabMetadata.delete(number);remoteShellTabs.delete(number);
   localTabGeometry.delete(number);localTabDirectories.delete(number);localDrafts.delete(session);
   viewportPositions.delete(session);
@@ -2969,7 +3019,7 @@ if (fitSize && fitViewport) {
   fitViewports.forEach(viewport=>viewport.classList.toggle('fit-terminal',fitSize.checked));
   fitSize.addEventListener('change',()=>setFit(fitSize.checked));
   if(invoke&&typeof ResizeObserver==='function'){
-    const observer=new ResizeObserver(requestFit);
+    const observer=new ResizeObserver(()=>{gridChanged();requestFit();});
     fitViewports.forEach(viewport=>observer.observe(viewport));
     observer.observe(fittedTranscript);
   }
@@ -3140,12 +3190,25 @@ function enqueueLogical(command,payload,onReceipt,permit){
   if(epoch===null||input.disabled)return;
   const queue=keyQueue;
   const mouse=command==='mouse_shell';
+  // WebKit can deliver a nameless reset between a shortcut and the
+  // modifier keyups. It still goes through native function-key resolution
+  // in order, but must not cancel the pending switch as if it were text.
   const advisoryKey=command==='key_event_shell' &&
-    (payload.event.phase==='release'||modifierKey(payload.event.name));
+    (payload.event.phase==='release'||modifierKey(payload.event.name)||
+      payload.event.name==='Unidentified'&&!payload.event.code.startsWith('Numpad'));
   if(!advisoryKey)paneIntent.cancel();
   if(!mouse&&!advisoryKey)inlineHistory.reset();
   if (mouse && (!canReportMouse(owner) || queue.pending >= (payload.report.kind === 'release' ? 128 : 126))) return;
-  if(queue.pending>=128){pasteReview.reset();queue.locked=true;status.textContent='Keyboard queue full; input locked. Close/reopen before retrying.';input.disabled=send.disabled=true;return;}
+  // A fast keyup can arrive before its press is acknowledged. Reserve
+  // release slots separately so 128 physical strokes still fit while the
+  // first prompt is starting. Both use the same ordered promise chain.
+  const release=command==='key_event_shell'&&payload.event.phase==='release';
+  const releases=queue.releases??0;
+  if((release?releases:queue.pending-releases)>=128){
+    pasteReview.reset();queue.locked=true;status.textContent='Keyboard queue full; input locked. Close/reopen before retrying.';
+    input.disabled=send.disabled=true;return;
+  }
+  if(release)queue.releases=releases+1;
   const current=epoch,attachment=owner;queue.pending++;
   // Ctrl, Alt and Shift can still be in flight when the shortcut arrives.
   // Keep their PTY ordering without treating them as unsent command text.
@@ -3162,6 +3225,7 @@ function enqueueLogical(command,payload,onReceipt,permit){
     catch(e){if(!mouse&&ownsInput(attachment,queue)){pasteReview.reset();queue.locked=true;input.disabled=send.disabled=true;renderTerminalStage();status.textContent=`Input not accepted: ${String(e?.message??e)}. Close/reopen before retrying.`;}}
   }).finally(()=>{
     queue.pending--;
+    if(release)queue.releases--;
     if(advisoryKey)queue.advisoryKeys--;
     if(ownsInput(attachment,queue))finishQueuedInput(queue);
     if (queue.pending === 125) terminalFocus.refresh();
@@ -3175,13 +3239,16 @@ function keydown(event){
   if(epoch===null||input.disabled||ime.isComposing()||event.isComposing||event.keyCode===229||event.getModifierState?.('AltGraph')||event.key==='Dead'||event.key==='Process')return;
   if(pasteReview.handleOriginKey(event))return;
   if(workflows.consumeEnterRepeat(event)){event.preventDefault();return;}
+  if(event.key==='Enter'&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
+      terminalChat.currentSurface()==='prompt')blocks.followOnSubmit();
   if(terminalChat.currentSurface()==='prompt'&&blocks.pageTranscript(event)){event.preventDefault();return;}
   if(inlineHistory.page(event)){event.preventDefault();return;}
-  // Leave browser paste shortcut alone; the paste event carries clipboard text.
-  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='v')return;
-  // Linux browser paste must reach the same review path as Ctrl+V.
-  // Preserve plain Insert and modified Insert combinations for terminal apps.
-  if(event.key==='Insert'&&event.shiftKey&&!event.ctrlKey&&!event.altKey)return;
+  // Reserve only desktop paste chords. Ctrl+Alt+V belongs to the PTY.
+  if(!event.altKey&&((!!event.ctrlKey!==!!event.metaKey&&event.key.toLowerCase()==='v')||
+      (event.key==='Insert'&&event.shiftKey&&!event.ctrlKey&&!event.metaKey))){
+    pasteReview.guardSubmit();
+    return;
+  }
   if(keyboardView()){
     if(terminalKeys.down(event,event.currentTarget===imeInput))event.preventDefault();
     return;
@@ -3676,6 +3743,7 @@ function renderWorkspaceGroupTabs(){
     button.dataset.pinned=String(entry.pinned);button.dataset.marked=String(entry.marked);
     button.dataset.kind=entry.kind;
     button.dataset.paneKey=String(entry.key);button.disabled=!entry.available;
+    button.dataset.paneDragSource=String(entry.key);button.dataset.paneDragKind='tab';
     if(entry.current){button.setAttribute('aria-current','true');currentButton=button;}
     else button.removeAttribute('aria-current');
   });
@@ -3706,7 +3774,9 @@ function moveWorkspaceGroup(direction){
   recordLocalLayout();renderLocalTabs();
 }
 function toggleWorkspaceTitlePrivacy(id){
-  if(!canNavigateTabs()||localTabInputPending())return;
+  // This is a local metadata change. In particular a pending key release
+  // must not silently eat a click on "Hide title details" after typing.
+  if(!canNavigateTabs())return;
   const group=paneGroups.snapshot(id);
   if(!group)return;
   const privateTitle=!group.metadata.privateTitle;
@@ -3801,6 +3871,11 @@ titlePrivacyMenu.addEventListener('focusout',event=>{
 titlePrivacyMenu.addEventListener('keydown',event=>{
   if(event.isComposing||event.keyCode===229)return;
   if(event.key==='Escape'){event.preventDefault();closeTitlePrivacyMenu(true);return;}
+  if(event.key==='Tab'&&!event.ctrlKey&&!event.metaKey&&!event.altKey){
+    // Let the browser continue its tab order from the original tab button.
+    closeTitlePrivacyMenu(true);
+    return;
+  }
   if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
   const items=[...titlePrivacyMenu.querySelectorAll('button:enabled:not([hidden])')];
   if(!items.length)return;
@@ -3825,7 +3900,11 @@ function renderWorkspaceGroupActions(){
   document.querySelector('#workspace-group-rename-open').disabled=!editable||privateGroup(group);
   document.querySelector('#workspace-group-duplicate').disabled=!editable||!canLaunchLocalTab();
   const privacy=document.querySelector('#workspace-group-private-title');
-  privacy.disabled=!editable;privacy.textContent=privateGroup(group)?'Show title details':'Hide title details';
+  privacy.disabled=!group||!canNavigateTabs();
+  const privateLabel=privateGroup(group)?'Show title details':'Hide title details';
+  // A key acknowledgement can refresh these controls between pointerdown
+  // and pointerup. Preserve the hit-tested text node while its label is stable.
+  if(privacy.textContent!==privateLabel)privacy.textContent=privateLabel;
   privacy.setAttribute('aria-pressed',String(privateGroup(group)));
   for(const [direction,id] of [[-1,'#workspace-group-left'],[1,'#workspace-group-right']]){
     const neighbor=groups[index+direction];
@@ -3863,7 +3942,29 @@ const workbench=installWorkbench(document,{
     return owner?launchLocalTab(configuration):openShell({configuration});
   },
 });
-for(const id of ['#command-palette','#conversation-actions','#terminal-tab-picker','#shortcut-settings','#appearance','#command-history','#terminal-clipboard-settings','#notification-settings']){
+document.addEventListener('aether-shell-editor',event=>{
+  const {session,opened,error}=event.detail;
+  const source=session===owner?.session&&sshSession===null&&!changingTab;
+  if(error){
+    if(source)status.textContent=error;
+    return;
+  }
+  const center=document.querySelector('#terminal-tools').dataset.center;
+  const rail=document.querySelector('#rail-vim');
+  rail.classList.toggle('editor-running',opened);
+  rail.title=opened?'Vim9 Workbench · Editor running':'Vim9 Workbench';
+  if(document.querySelector('dialog[open]'))return;
+  if(opened){
+    if(source&&!center&&!ime.isComposing()&&
+        [imeInput,canvas,input].includes(document.activeElement)){
+      workbench.showTool('vim9-workbench');
+    }else if(!center)status.textContent='Vim9 is waiting in the workbench.';
+  }else if(center==='vim9-workbench'){
+    workbench.closeCenter(false);
+    focusTerminal();
+  }
+});
+for(const id of ['#command-palette','#workspace-block-search','#conversation-actions','#terminal-tab-picker','#shortcut-settings','#appearance','#command-history','#terminal-clipboard-settings','#notification-settings']){
   const dialog=document.querySelector(id);
   dialog?.addEventListener('click',event=>{
     if(event.target!==dialog||!dialog.open||typeof dialog.getBoundingClientRect!=='function')return;
@@ -3952,7 +4053,52 @@ function clickAction(label,id){
   const target=document.querySelector(id);
   return {label,enabled:()=>!target.hidden&&!target.disabled,run:()=>target.click()};
 }
+function quickSelectOwner(){
+  return invoke&&owner&&!changingTab&&!recovery&&!terminalPanel.hidden&&!inlineHistory.active()&&visibleLiveFrame()?owner:null;
+}
+quickSelect=installQuickSelect(document,{
+  getOwner:quickSelectOwner,
+  capture:()=>{
+    const frame=visibleLiveFrame(),box=fitViewport.getBoundingClientRect();
+    const {grid,limited,exhausted}=quickSelectGrid(frame,canvas.getBoundingClientRect(),{
+      left:box.left+fitViewport.clientLeft,top:box.top+fitViewport.clientTop,
+      width:fitViewport.clientWidth,height:fitViewport.clientHeight,
+    });
+    const history=!exhausted&&frame.screen!=='alternate'&&localView()&&localShellKinds.get(owner.session)==='jsh';
+    return {grid,limited,owner:history?owner:null};
+  },
+  scan:request=>invoke('quick_select',request),
+  copy:text=>invoke('copy_terminal_text',{text}),
+  report:message=>{status.textContent=message;},restore:focusTerminal,
+});
+function replacementSource(){
+  if(!invoke||!owner||terminalPanel.hidden||changingTab||recovery||!pasteReviewPanel.hidden)return null;
+  if(historyPanel.open&&historyPanel.contains(document.activeElement))return history.hasSelection()?history:null;
+  if(blocks.regions.hasSelection())return blocks.regions;
+  if(!copySelection.disabled)return liveSelection;
+  return historyPanel.open&&history.hasSelection()?history:null;
+}
+selectionReplace=installSelectionReplace(document,{
+  getOwner:()=>!changingTab&&!recovery&&!terminalPanel.hidden?owner:null,
+  read:()=>{
+    const source=replacementSource();
+    return source===liveSelection?source?.snapshot()?.text:source?.selectionText();
+  },
+  stamp:target=>localView()===target&&!startupSettings?.safeMode&&!remoteShellTabs.has(target.epoch)&&
+    localShellKinds.get(target.session)==='jsh'&&!commandBatchInputProblem(target)?
+    invoke('selection_prompt',{owner:target}):null,
+  preview:request=>invoke('replace_selection',{request}),
+  copy:text=>invoke('copy_terminal_text',{text}),
+  insert:(target,prompt,text,current)=>withReviewedInput(target,()=>{
+    if(!current())throw Error('The review closed before insertion.');
+    return invoke('insert_selection',{owner:target,prompt,text});
+  }),
+  report:message=>{status.textContent=message;},restore:focusTerminal,
+});
+document.querySelector('#history-replace').addEventListener('click',selectionReplace.open);
+document.querySelector('#block-replace-regions').addEventListener('click',selectionReplace.open);
 async function copyTerminalSelection(){
+  if(blocks.regions.hasSelection())return blocks.regions.copySelection();
   const attachment=owner, selection=liveSelection?.snapshot();
   if(!attachment||!selection?.text)return;
   try{
@@ -4085,6 +4231,8 @@ function updateShellAgent(){
 }
 shellAgent=installShellAgent(document,{
   invoke,getOwner:agentOwner,focusTerminal,
+  canPark:target=>!!target&&localTabOwners.get(target.epoch)?.session===target.session&&
+    !remoteShellTabs.has(target.epoch)&&!privatePane(target.epoch)&&!startupSettings?.safeMode,
   copy:text=>invoke('copy_terminal_text',{text}),
   matchesToggle:event=>commandPalette.matchesShortcut('agent:toggle',event),
 });
@@ -4094,8 +4242,61 @@ shellAgentButton.addEventListener('click',()=>{
   shellAgent.toggle();
 });
 document.addEventListener('aether-tab-privacy-changed',updateShellAgent);
+organism=installOrganism(document,{
+  invoke,focusTerminal,report:message=>{status.textContent=message;},
+  getOwner:()=>{
+    const active=localView();
+    return active&&!startupSettings?.safeMode&&!terminalPanel.hidden&&!pendingTerminalClose&&!input.disabled&&
+      !remoteShellTabs.has(active.epoch)&&!privatePane(active.epoch)&&mouseView?.owner!==active&&
+      visibleLiveFrame()?.screen==='primary'&&terminalChat.currentSurface()!=='fullscreen'?active:null;
+  },
+  protectedInput:()=>ime.isComposing()||!!liveSelection?.snapshot()||!pasteReviewPanel.hidden||
+    !document.querySelector('#block-region-controls').hidden,
+  toggleCare:()=>appearance.toggleCare(),
+});
 const canBrowseCompletedCommands=()=>!!localView()&&localShellKinds.get(owner.session)==='jsh'&&
   !document.querySelector('#command-blocks').hidden;
+function searchablePanes(){
+  if(!invoke||startupSettings?.safeMode||restoringPrivateTitles)return [];
+  const panes=[];
+  for(const group of paneGroups.list()){
+    if(privateGroup(group))continue;
+    for(const [index,key] of group.panes.entries()){
+      const target=localTabOwners.get(key);
+      if(!target||target.epoch!==key||remoteShellTabs.has(key)||localShellKinds.get(target.session)!=='jsh')continue;
+      const label=workspaceGroupName(group)+(group.panes.length>1?' · Pane '+(index+1):'');
+      panes.push({session:target.session,epoch:key,label});
+    }
+  }
+  return panes.sort((a,b)=>Number(b.session===owner?.session)-Number(a.session===owner?.session));
+}
+const workspaceSearch=installWorkspaceBlockSearch(document,{
+  getPanes:searchablePanes,
+  scan:(targets,query,options)=>invoke('search_workspace_blocks',{targets,query,options}),
+  report:message=>{status.textContent=message;},
+  async activate(pane,hit,current){
+    if(!current()||!canNavigateTabs()||localTabInputPending())throw Error('The active pane is busy. Search again when it is ready.');
+    workbench.closeCenter(false);
+    if(activePaneKey()!==pane.epoch)await selectWorkspacePane(pane.epoch);
+    const target=localView();
+    if(!target||target.session!==pane.session||target.epoch!==pane.epoch||!current())
+      throw Error('The selected command pane changed. Search again.');
+    const attached=()=>localView()===target&&current();
+    // A channel subscription can resolve before its first shell status.
+    if(!terminalChat.currentSurface()){
+      const info=await invokeAttached('shell_status',{epoch:target.epoch},target);
+      if(!attached())return;
+      validateShellStatus(info,target.epoch);
+      if(!terminalChat.currentSurface())terminalChat.showStatus(info,target);
+    }
+    if(!attached())return;
+    if(['fullscreen','running'].includes(terminalChat.currentSurface()))
+      throw Error('Return to the shell prompt to open this command.');
+    if(terminalChat.modeFor(target.session)==='terminal')terminalChat.switchMode('unified');
+    if(!canBrowseCompletedCommands())throw Error('This command view is no longer available.');
+    blocks.openFromCommand('reveal',{hit,current:attached});
+  },
+});
 const completedCommandShortcuts=[
   ['previous','Previous completed command',[['ctrl+shift+[','Ctrl+Shift+['],['ctrl+shift+{','Ctrl+Shift+{']]],
   ['next','Next completed command',[['ctrl+shift+]','Ctrl+Shift+]'],['ctrl+shift+}','Ctrl+Shift+}']]],
@@ -4155,15 +4356,45 @@ const actions=[
   {id:'opacity:increase',label:'Increase window opacity',shortcuts:[['ctrl+alt+=','Ctrl+Alt+=']],enabled:()=>!!invoke,run:()=>appearance.opacityIncrease()},
   {id:'opacity:decrease',label:'Decrease window opacity',shortcuts:[['ctrl+alt+-','Ctrl+Alt+-']],enabled:()=>!!invoke,run:()=>appearance.opacityDecrease()},
   {id:'opacity:reset',label:'Reset window opacity',enabled:()=>!!invoke,run:()=>appearance.resetOpacity()},
+  ...[
+    ['inspect','Inspect ASCII companion'],['hello','Say hello to ASCII companion'],
+    ['company','ASCII companion · keep me company'],['story','ASCII companion · tell a story'],
+    ['rest','ASCII companion · take a break'],['care_toggle','Toggle gentle break reminders'],
+    ['care_snooze','Pause break reminders for 20 minutes'],
+  ].map(([mode,label])=>({id:'organism:'+mode,label,
+    enabled:mode==='care_snooze'?organism.reminders:organism.available,
+    unavailableReason:()=> 'Enable the local ASCII companion in Settings and focus a local terminal.',
+    run:()=>organism.act(mode==='care_snooze'?'snooze':mode),
+  })),
   {label:'Return to one pane',enabled:()=>(nestedTree||splitEnabled||tripleIsVisible())&&!splitToggle.disabled,run:()=>setSplit(null)},
   {id:'search:open',label:'Search terminal history',shortcuts:[['ctrl+shift+f','Ctrl+Shift+F']],enabled:canUseHistory,unavailableReason:()=> 'The active terminal does not support history search.',run:()=>showHistory(true)},
   {id:'edit:copy',label:'Copy terminal selection',shortcuts:[['ctrl+shift+c','Ctrl+Shift+C']],
-    enabled:()=>!!owner&&!copySelection.disabled,unavailableReason:()=> 'Select text in the attached terminal first.',run:copyTerminalSelection},
-  {id:'block:search',label:'Find in completed commands',shortcuts:[['ctrl+shift+g','Ctrl+Shift+G'],['ctrl+alt+f','Ctrl+Alt+F'],['shift+alt+f','Shift+Alt+F']],
+    enabled:()=>!!owner&&(blocks.regions.hasSelection()||!copySelection.disabled),unavailableReason:()=> 'Select terminal text or drag across command and output regions first.',run:copyTerminalSelection},
+  {id:'edit:quick_select',label:'Quick Select · Copy paths, URLs, addresses, hashes and UUIDs',
+    shortcuts:[['ctrl+shift+space','Ctrl+Shift+Space']],captureRepeats:true,
+    enabled:()=>!!quickSelectOwner(),unavailableReason:()=> 'Return to a live terminal to extract values.',run:quickSelect.open},
+  {id:'edit:replace_selection',label:'Find and replace in selection',shortcuts:[['ctrl+alt+r','Ctrl+Alt+R']],
+    shortcutTargets:[document.querySelector('#history-replace'),document.querySelector('#block-replace-regions')],
+    captureRepeats:true,enabled:()=>!!replacementSource(),shortcutEnabled:()=>!!replacementSource(),
+    unavailableReason:()=> 'Select text in the terminal, command output or history first.',run:selectionReplace.open},
+  {id:'block:search',label:'Find in completed commands',shortcuts:[['ctrl+shift+g','Ctrl+Shift+G'],['ctrl+alt+f','Ctrl+Alt+F']],
     shortcutTargets:[document.querySelector('#command-block-toggle')],captureRepeats:true,
     enabled:canBrowseCompletedCommands,
     shortcutEnabled:()=>!['running','fullscreen'].includes(terminalChat.currentSurface()),
     unavailableReason:()=> 'Requires a visible local jsh command-block view.',run:()=>blocks.toggleSearch()},
+  {id:'block:filter_output',label:'Filter lines in command output',shortcuts:[['shift+alt+f','Alt+Shift+F']],
+    commandBlockNavigation:'filter-output',captureRepeats:true,
+    enabled:()=>canBrowseCompletedCommands()&&blocks.canFilterOutput(),
+    shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',
+    unavailableReason:()=> 'Choose a retained command with text output.',run:()=>blocks.toggleOutputFilter()},
+  ...[['failed','Show failed commands'],['slow','Show slow commands'],['bookmarked','Show bookmarked commands'],
+    ['all','Clear command filters']].map(([kind,label])=>({id:'block:filter_'+kind,label,
+      commandBlockNavigation:'filter',enabled:()=>canBrowseCompletedCommands()&&blocks.canFilter(),
+      shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',run:()=>blocks.filterBy(kind)})),
+  {id:'block:search_workspace',label:'Search commands and output across panes',shortcuts:[['ctrl+shift+alt+f','Ctrl+Shift+Alt+F']],
+    shortcutTargets:[document.querySelector('#block-workspace')],captureRepeats:true,
+    enabled:workspaceSearch.available,shortcutEnabled:()=>terminalChat.currentSurface()!=='fullscreen',
+    unavailableReason:()=> 'Open a non-private local jsh pane to search.',run:()=>workspaceSearch.open()},
   {id:'block:review_selected',label:'Review selected commands',shortcuts:[['ctrl+shift+i','Ctrl+Shift+I']],
     shortcutTargets:[document.querySelector('#command-record-batch-review')],commandBlockNavigation:'review-batch',captureRepeats:true,
     enabled:()=>canBrowseCompletedCommands()&&blocks.canReviewBatch(),
@@ -4173,6 +4404,20 @@ const actions=[
   {id:'block:oldest',label:'Jump to oldest completed command',shortcuts:[['ctrl+shift+n','Ctrl+Shift+N']],
     commandBlockNavigation:'oldest',enabled:canBrowseCompletedCommands,
     shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',run:()=>blocks.navigateCommandBlocks('oldest')},
+  {id:'block:copy_command',label:'Copy selected commands',shortcuts:[],commandBlockNavigation:'copy-command',
+    enabled:()=>canBrowseCompletedCommands()&&blocks.canCopyCommands(),shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',
+    run:()=>blocks.copyCommands()},
+  {id:'block:copy_current',label:'Copy current command',shortcuts:[],commandBlockNavigation:'copy-current',
+    enabled:()=>canBrowseCompletedCommands()&&blocks.canCopyCommands(true),shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',
+    run:()=>blocks.copyCommands(true)},
+  {id:'block:live',label:'Return to live terminal',shortcuts:[],commandBlockNavigation:'live',
+    enabled:()=>canBrowseCompletedCommands()&&terminalChat.currentSurface()==='prompt',
+    run:()=>blocks.goLive()},
+  {id:'block:remove_selected',label:'Remove selected commands…',shortcuts:[],commandBlockNavigation:'remove',
+    enabled:()=>canBrowseCompletedCommands()&&terminalChat.currentSurface()==='prompt'&&blocks.canRemove(),
+    run:()=>blocks.askClear(true)},
+  {id:'block:rerun_selected',label:'Review and run selected command again…',shortcuts:[],commandBlockNavigation:'rerun',
+    enabled:()=>canBrowseCompletedCommands()&&blocks.canReviewRerun(),run:()=>blocks.reviewRerun()},
   {id:'block:copy_output',label:'Copy selected command output',shortcuts:[['ctrl+shift+alt+c','Ctrl+Shift+Alt+C']],
     enabled:()=>canBrowseCompletedCommands()&&blocks.canCopyOutput(),commandBlockNavigation:'copy-output',
     shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',run:()=>blocks.copyOutput()},
@@ -4189,13 +4434,13 @@ const actions=[
     shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',run:()=>blocks.act(mode),
   })),
   ...[
-    ['compare','block:compare_selected','Review and compare command output'],
+    ['compare','block:compare_selected','Compare command output · previous run or two selected'],
     ['markdown','block:export_selected_markdown','Export selected command records as Markdown'],
     ['json','block:export_selected_json','Export selected command records as JSON'],
     ['collapse','block:collapse_selected','Collapse selected command outputs'],
     ['expand','block:expand_selected','Expand selected command outputs'],
     ['clear','block:clear_completed','Clear completed command blocks'],
-    ['undo-clear','block:undo_clear','Undo clear completed command blocks'],
+    ['undo-clear','block:undo_clear','Undo removal or clear of completed commands'],
   ].map(([mode,id,label])=>({id,label,
     ...(mode==='clear'?{shortcuts:[['ctrl+shift+k','Ctrl+Shift+K']],captureRepeats:true,
       shortcutEnabled:()=>terminalChat.currentSurface()==='prompt'&&blocks.canClear()}:{}),
@@ -4211,6 +4456,7 @@ const actions=[
   clickAction('Detach terminal view','#detach'),
   clickAction('Recover output snapshot','#recover'),
   {id:'terminal:shell_mode',...clickAction('Show live terminal','#terminal-shell-mode')},
+  {id:'terminal:unified_mode',...clickAction('Terminal Unified view · continuous history','#terminal-unified-mode')},
   {id:'terminal:block_mode',...clickAction('Terminal Block view','#terminal-block-mode')},
   {id:'terminal:chat_mode',...clickAction('Terminal Chat','#terminal-chat-toggle')},
   {id:'agent:toggle',shortcuts:[['ctrl+alt+g','Ctrl+Alt+G']],shortcutTargets:[shellAgentButton],
@@ -4275,6 +4521,8 @@ availableActions.push(
   {id:'ui:toggle_tabs',label:'Toggle tab bar',shortcuts:[['ctrl+alt+b','Ctrl+Alt+B']],run:workbench.toggleTabs},
   {id:'ui:settings',shortcuts:[['ctrl+shift+o','Ctrl+Shift+O']],shortcutTargets:[document.querySelector('#settings-open')],
     ...clickAction('Appearance and terminal settings','#settings-open')},
+  {id:'ai:settings',label:'AI provider and model settings',enabled:()=>!document.querySelector('#settings-ai').disabled,
+    unavailableReason:()=> 'AI settings are unavailable in safe mode.',run:()=>editAiSettings()},
   {id:'ui:reload_shortcuts',label:'Reload keyboard shortcuts',shortcuts:[['ctrl+shift+r','Ctrl+Shift+R']],
     enabled:()=>!!invoke,run:async()=>{
       await shortcutSettings.reload();
@@ -4317,6 +4565,15 @@ const commandPalette=installTerminalShell(document,{
   actions:availableActions,
   sources:{
     '#':paletteTabs,
+    '=':query=>{
+      const attachment=agentOwner();
+      const enabled=()=>!!attachment&&agentOwner()===attachment&&!shellAgentButton.disabled&&!terminalPanel.hidden;
+      return [{label:query?'Draft in Shell Agent · '+query:'Open Shell Agent',enabled,
+        unavailableReason:()=> 'Requires a writable local jsh prompt with visible tab details.',
+        run:()=>{if(enabled()){workbench.closeCenter(false);shellAgent.toggle(query);}}}];
+    },
+    '!':scopedSearch('Search commands and output across panes',workspaceSearch.available,
+      workspaceSearch.open,'Open a non-private local jsh pane to search.'),
     '@':scopedSearch('Search command history',()=>!terminalPanel.hidden&&!document.querySelector('#command-history-open').disabled,
       term=>commandHistory.open(term),'Requires an active writable jsh prompt.'),
     ':':scopedSearch('Find workflows',()=>!terminalPanel.hidden&&workflows.canSearch(),
@@ -4330,7 +4587,7 @@ const commandPalette=installTerminalShell(document,{
     if(action.id&&/^(session|pane|terminal|block|workflow|search):/.test(action.id))workbench.closeCenter(false);
   },
   isComposing:()=>ime.isComposing(),
-  paletteScope:target=>!commandBatchDialog.open&&pasteReviewPanel.hidden&&(target===document.body||
+  paletteScope:target=>!target?.closest?.('#vim9-workbench')&&!commandBatchDialog.open&&pasteReviewPanel.hidden&&(target===document.body||
     !!target?.closest?.('#app-header, #workspace-nav, #terminal-main, #remote-panel, #terminal-tools')),
   keyboardScope:(target,action,event)=>{
     if(terminalPanel.hidden||!pasteReviewPanel.hidden||commandBatchDialog.open)return false;
@@ -4343,7 +4600,8 @@ const commandPalette=installTerminalShell(document,{
     }
     const inBlocks=!!target?.closest?.('#command-block-panel');
     const mode=action.commandBlockNavigation;
-    if(!mode)return inTerminal||(action.id==='block:search'&&inBlocks);
+    if(mode==='filter-output'&&blocks.filterOwns(target))return true;
+    if(!mode)return inTerminal||(['block:search','block:search_workspace','edit:replace_selection'].includes(action.id)&&inBlocks);
     if(mode==='select-all'&&!inBlocks&&(!event.shiftKey||terminalChat.currentSurface()!=='prompt'))return false;
     if(mode==='toggle-bookmark'&&blocks.searchOwnsBookmark(target))return false;
     const editing=target?.closest?.('input, textarea, select, [contenteditable]');
@@ -4386,32 +4644,88 @@ const appearance=installAppearance(document,invoke,preferences=>{
   history.refreshGeometry(oldHeight,oldWidth);
   document.dispatchEvent(new Event('aether-terminal-font'));
   requestFit();
-},message=>{status.textContent=message;});
+},message=>{status.textContent=message;},organism.configure);
 document.querySelector('#remote-tab').addEventListener('click',()=>{terminalTabPicker.close();eva.close(false);});
 document.querySelector('#settings-open').addEventListener('click',()=>{
   document.querySelector('#appearance-open').click();
   document.querySelector('#terminal-font-family').focus();
 });
+async function editAiSettings(){
+  const button=document.querySelector('#settings-ai');
+  if(!invoke||startupSettings?.safeMode||button.disabled)return;
+  button.disabled=true;
+  const message=document.querySelector('#appearance').open?document.querySelector('#appearance-status'):status;
+  try{
+    const updated=await invoke('edit_ai_settings');
+    if(!updated)return;
+    document.dispatchEvent(new Event('aether-ai-settings'));
+    message.textContent=updated.provider?'New AI requests will use '+updated.provider+'.':'AI requests disabled. Drafts are still available.';
+  }catch(error){message.textContent=String(error?.message??error);}
+  finally{button.disabled=false;}
+}
+document.querySelector('#settings-ai').addEventListener('click',editAiSettings);
 eva.start();
-function paneDragCapture(number,kind){
+function paneDragStamp(group){
+  return group&&JSON.stringify([group.id,group.selected,group.tree,group.metadata]);
+}
+function paneDragCapture(number,kind,groupId){
   const mixed=isMixedTree()||workspacePaneKeys.remoteKey(number)||sshSession!==null;
   if((mixed?(!owner||!canSwitchSshView()||localTabInputPending()):(!canEditLocalTab()||!localStream?.ready))||settingSplit||ime.isComposing()||maximizedPane)return null;
-  const binding=paneBinding(number),retained=binding?.owner;
-  if(!retained||!['tab','pane'].includes(kind))return null;
-  return {epoch:number,session:retained.session,targetOwner:retained,owner,layout:splitLayout,kind};
+  const binding=paneBinding(number),retained=binding?.owner,source=paneGroup(number);
+  if(!source||!retained||!['tab','pane'].includes(kind)||!canNavigateTabs()||
+     groupId&&(groupId!==source.id||number!==source.selected))return null;
+  return {epoch:number,session:retained.session,targetOwner:retained,owner,layout:splitLayout,kind,
+    sourceId:source.id,stamp:paneDragStamp(source),privateTitle:privateGroup(source),
+    groupId,pinned:!!source.metadata.pinned,groupOnly:!!groupId&&source.panes.length>1};
 }
 function paneDragValid(snapshot){
-  return !!snapshot&&snapshot.owner===owner&&snapshot.layout===splitLayout&&
-    snapshot.session===paneBinding(snapshot.epoch)?.owner.session&&snapshot.targetOwner===paneBinding(snapshot.epoch)?.owner&&!!paneDragCapture(snapshot.epoch,snapshot.kind);
+  if(!snapshot||snapshot.owner!==owner||snapshot.layout!==splitLayout)return false;
+  const current=paneDragCapture(snapshot.epoch,snapshot.kind,snapshot.groupId);
+  return !!current&&current.session===snapshot.session&&current.targetOwner===snapshot.targetOwner&&current.stamp===snapshot.stamp;
 }
-async function applyDraggedTree(snapshot,next,parked=false){
+function previewDragGroup(snapshot,id){
+  const group=paneGroups.snapshot(id),rectangles=paneRectangles(group?.tree);
+  if(!group||!rectangles||rectangles.size>=8||id===displayedPaneGroup||id===snapshot.sourceId||
+     snapshot.privateTitle&&!privateGroup(group))return null;
+  const stamp=paneDragStamp(group),bindings=group.panes.map(paneBinding);
+  if(bindings.some(binding=>!binding||binding.viewId&&sshTabsById.get(binding.viewId)?.disconnected))return null;
+  const valid=(activated=false)=>paneDragStamp(paneGroups.snapshot(id))===stamp&&bindings.every(binding=>{
+    const current=paneBinding(binding.key);
+    return current&&current.owner.session===binding.owner.session&&
+      (activated&&binding.key===group.selected?current.owner===owner:current.owner===binding.owner);
+  });
+  const overlay=document.createElement('div');
+  overlay.id='pane-drag-preview';overlay.setAttribute('aria-hidden','true');
+  const name=workspaceGroupName(group);
+  const targets=bindings.map(({key:epoch,label})=>{
+    const {x,y,width,height}=rectangles.get(epoch),element=document.createElement('div');
+    element.style.left=x*100+'%';element.style.top=y*100+'%';
+    element.style.width=width*100+'%';element.style.height=height*100+'%';
+    const title=document.createElement('strong'),hint=document.createElement('span');
+    title.textContent=bindings.length===1?name:label;
+    hint.textContent='Drop on an edge to split · Esc to cancel';
+    element.append(title,hint);overlay.append(element);
+    return {element,epoch};
+  });
+  panes.append(overlay);
+  return {targets,group:{...group,valid},valid,close:()=>overlay.remove()};
+}
+async function applyDraggedTree(snapshot,next,parked=false,destination=null){
   const remaining=paneRectangles(next);
-  if(!paneDragValid(snapshot)||!remaining)return;
-  const group=displayedPaneGroup,wasActive=parked&&snapshot.epoch===activePaneKey();
+  if(!paneDragValid(snapshot)||!remaining||destination&&!destination.valid())return;
+  const group=destination?.id??displayedPaneGroup,wasActive=parked&&snapshot.epoch===activePaneKey();
   let attachment=owner,layout=null;
   settingSplit=true;renderSplit();
   try{
-    if(wasActive){
+    if(destination){
+      await selectWorkspacePane(destination.selected,{layoutMove:true});
+      attachment=owner;
+      if(changingTab||activePaneKey()!==destination.selected||displayedPaneGroup!==group||
+         !destination.valid(true)||snapshot.session!==paneBinding(snapshot.epoch)?.owner.session||
+         paneDragStamp(paneGroup(snapshot.epoch))!==snapshot.stamp){
+        throw new Error('The pane layout changed during the move.');
+      }
+    }else if(wasActive){
       const survivor=remaining.keys().next().value,binding=paneBinding(survivor);
       await selectWorkspacePane(survivor,{layoutMove:true});
       if(changingTab||activePaneKey()!==survivor||owner?.session!==binding?.owner.session||displayedPaneGroup!==group){
@@ -4425,7 +4739,7 @@ async function applyDraggedTree(snapshot,next,parked=false){
     if(localStream)await syncObserver(localStream);
     if(parked&&owner===attachment&&splitLayout===layout&&displayedPaneGroup===group)paneGroups.promote(snapshot.epoch);
   }catch(error){
-    if(owner===attachment&&displayedPaneGroup===group&&(layout===null||splitLayout===layout)){
+    if(!changingTab&&owner===attachment&&displayedPaneGroup===group&&(layout===null||splitLayout===layout)){
       showPaneGroup(activePaneKey(),true);renderSplit();
       if(localStream)await syncObserver(localStream).catch(()=>{});
       status.textContent=`Pane move unavailable: ${String(error?.message??error)}`;
@@ -4434,17 +4748,30 @@ async function applyDraggedTree(snapshot,next,parked=false){
 }
 const paneDrag=installPaneDrag(document,{
   capture:paneDragCapture,valid:paneDragValid,tabBars:[groupTabs,tabList,sshTabList],
+  groupTabs:()=>workspaceGroupButtons,previewGroup:previewDragGroup,
+  restoreFocus:source=>{
+    if(canNavigateTabs()&&document.hasFocus?.()&&
+       (document.activeElement===source||document.activeElement===document.body))focusTerminal();
+  },
+  reorder:(snapshot,target,before)=>{
+    if(paneDragValid(snapshot)&&paneGroups.reorder(snapshot.groupId,target,before)){
+      recordLocalLayout();renderLocalTabs();
+    }
+  },
   targets:()=>[
     {element:activePane,epoch:activePaneKey()},
     ...(observerTarget()?[{element:peerPane,epoch:observerTarget().epoch}]:[]),
     ...passivePanes.flatMap(({section},index)=>section.hidden?[]:[{element:section,epoch:passiveTargets[index]?.epoch}]),
   ].filter(target=>!target.element.hidden&&Number.isInteger(target.epoch)),
-  move:(snapshot,target,edge)=>{
-    const tree=currentPaneTree();
+  move:(snapshot,target,edge,destination)=>{
+    const tree=destination?.tree??currentPaneTree();
     if(!paneRectangles(tree)?.has(target)||snapshot.epoch===target)return;
+    if(snapshot.privateTitle&&!privatePane(target)){
+      status.textContent='Hide title details on the destination tab to move a private pane there.';return;
+    }
     const pruned=removePaneTree(tree,snapshot.epoch);
     const next=splitPaneTree(pruned,target,snapshot.epoch,['left','right'].includes(edge)?'columns':'rows',['left','top'].includes(edge));
-    return next&&applyDraggedTree(snapshot,next);
+    return next&&applyDraggedTree(snapshot,next,false,destination);
   },
   park:snapshot=>{
     const tree=currentPaneTree();
@@ -4457,6 +4784,7 @@ renderTerminalStage();
 if(storedWorkspaceGroups?.warning)restoreLayout.title=storedWorkspaceGroups.warning;
 void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initializeStartup({
   invoke,
+  openIde:apply=>openVim9Launch(apply),
   canOpen:()=>!owner&&epoch===null&&!changingTab&&!restoringLocalLayout&&!open.disabled,
   noRestore:()=>{
     if(savedLayout||savedWorkspace||savedGroupLayout)protectSavedLayout=true;
@@ -4468,6 +4796,7 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
   preference:()=>readPreference('aether.startup')??'auto',
   configure:settings=>{
     startupSettings=settings;
+    document.querySelector('#settings-ai').disabled=!invoke||settings.safeMode;
     remoteHosts.setSafeMode(settings.safeMode);
     changeDefault(settings.preference);
     workbench.start(settings.workspace);
@@ -4548,7 +4877,8 @@ function saveCurrentWorkspace(local,epochs,complete,writeLocal){
     legacy={version:1,local,views,order:views.map(view=>view.id),active,...(mixed?{tree:encodeWorkspaceTree(mixed.tree,viewIds)}:{})};
   }
   const next=views.length?{version:2,local,views,groups,activeGroup:activeGroup?.id}:null;
-  if(!writeWorkspaceTabGroupCheckpoint(()=>writeLocal()&&saveMixedWorkspaceLayout(legacy)&&
+  const mirror=legacy?{...legacy,local:compatibleLocalPresentation(local)}:null;
+  if(!writeWorkspaceTabGroupCheckpoint(()=>writeLocal()&&saveMixedWorkspaceLayout(mirror)&&
       (!complete||saveWorkspaceTabGroups(next))))return false;
   savedWorkspace=legacy;
   if(complete)savedGroupLayout=next;
@@ -4662,6 +4992,9 @@ async function splitWorkspaceTab(arrangement){
   const select=document.querySelector('#split-pane-source'),added=Number(select.value);
   if(select.disabled||!paneBinding(added)||localTabInputPending())return;
   const tree=currentPaneTree(),active=activePaneKey();
+  if(privatePane(added)&&!privatePane(active)){
+    status.textContent='Hide title details on this tab to add a private pane.';return;
+  }
   const next=splitPaneTree(tree,active,added,arrangement);
   if(!next)return;
   nestedTree=next;splitEnabled=false;splitEpochs=[];tripleEpochs=[];splitLayout=allocateLayoutToken();

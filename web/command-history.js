@@ -1,3 +1,4 @@
+import {commandOutcome} from './command-outcome.js';
 // History records stay owned by the native catalog. Only its opaque row ID is
 // sent back for insertion, and the original attachment/prompt must still match.
 function matchRank(text, needle) {
@@ -114,7 +115,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
     const seen = new Map(), matches = [];
     for (const row of view.rows) {
       if (directory && row.cwd !== directory) continue;
-      if (result !== 'all' && (result === 'success') !== (row.exitCode === 0)) continue;
+      if (result !== 'all' && result !== commandOutcome(row.exitCode)) continue;
       // The newest success must not hide an older failure in Failed mode.
       if (view.unique) {
         if (!seen.has(row.command)) seen.set(row.command, new Set());
@@ -163,10 +164,11 @@ export function installCommandHistory(document, {context, invoke, insert, return
       button.addEventListener('click', () => recall(view, entry));
       const metadata = document.createElement('span');
       metadata.id = 'command-history-meta-' + row.id;
-      metadata.className = row.exitCode === 0 ? 'succeeded' : 'failed';
+      const kind = commandOutcome(row.exitCode);
+      metadata.className = kind === 'success' ? 'succeeded' : kind === 'failure' ? 'failed' : kind;
       const time = row.endTimeMs == null ? null : new Date(row.endTimeMs);
       metadata.textContent = [
-        row.exitCode === 0 ? 'Succeeded · exit 0' : 'Failed · exit ' + row.exitCode,
+        ({success:'Succeeded',failure:'Failed',interrupted:'Interrupted',suspended:'Suspended'})[kind] + ' · exit ' + row.exitCode,
         time && Number.isFinite(time.getTime()) ? date.format(time) : '',
         row.cwd ? preview(row.cwd, 512) : '',
       ].filter(Boolean).join(' · ');

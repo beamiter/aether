@@ -8,20 +8,28 @@ function quotedOriginal(text) {
     character.split('').map(unit => '\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0')).join(''));
 }
 
-export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoch,send,onError}) {
-  let pending=null;
-  function reset(){pending=null;preview.value='';escaped.textContent='';panel.hidden=true;confirm.disabled=true;}
+export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoch,send,onError,now=()=>performance.now()}) {
+  let pending=null, rejected=null, blockedReturn=null;
+  function reset(){pending=null;rejected=null;blockedReturn=null;preview.value='';escaped.textContent='';panel.hidden=true;confirm.disabled=true;}
   reset();
+  function guardSubmit(){
+    const epoch=getEpoch();
+    if(epoch!==null)rejected={epoch,until:now()+750};
+  }
+  function refuse(message){
+    guardSubmit();
+    onError(message);
+  }
   function offer(text,returnFocus=null,deliver=send){
     // A new clipboard event supersedes an earlier review, including invalid data.
     reset();
     const epoch=getEpoch();if(epoch===null)return;
     // UTF-8 needs at least one byte per UTF-16 code unit, including lone
     // surrogates. Reject oversized strings before allocating an encoded copy.
-    if(typeof text!=='string'||text.length>4096||new TextEncoder().encode(text).length>4096){onError('Paste exceeds 4096-byte limit; nothing sent.');return;}
+    if(typeof text!=='string'||text.length>4096||new TextEncoder().encode(text).length>4096){refuse('Paste exceeds 4096-byte limit; nothing sent.');return;}
     // Reject controls early without locking an otherwise healthy terminal.
-    if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)){onError('Paste contains unsupported control characters; nothing sent.');return;}
-    if(!text)return;
+    if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)){refuse('Paste contains unsupported control characters; nothing sent.');return;}
+    if(!text){refuse('Clipboard has no text. Nothing pasted.');return;}
     if(!/[\r\n]/.test(text)){deliver(text,epoch);return;}
     // Textarea value normalizes CR/CRLF. Keep an escaped original separately,
     // using textContent (never HTML), and never send either rendered preview.
@@ -42,6 +50,20 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
   confirm.addEventListener('click',()=>finish(true));
   cancel.addEventListener('click',()=>finish(false));
   function reviewKey(event,fromOrigin=false){
+    // WebKit dispatches paste in key order. Refusal must not let an adjacent
+    // Return run the old draft. Modifier keyups still belong to the PTY.
+    if(fromOrigin&&!event.defaultPrevented&&!event.isComposing&&event.keyCode!==229){
+      const epoch=getEpoch();
+      if(event.key==='Enter'&&epoch!==null){
+        if(pending?.epoch===epoch || (rejected?.epoch===epoch&&now()<=rejected.until) ||
+            (event.repeat&&blockedReturn===epoch)){
+          blockedReturn=epoch;rejected=null;event.preventDefault();return true;
+        }
+        blockedReturn=null;
+      }else if(!['Control','Shift','Alt','Meta','Super'].includes(event.key)){
+        rejected=null;
+      }
+    }
     // WebKitGTK can report Shift+Tab as an unidentified key with code Tab.
     const enterReview=fromOrigin&&(event.key==='Tab'||event.key==='Unidentified'&&event.code==='Tab');
     const cancelReview=event.key==='Escape'&&!event.shiftKey;
@@ -63,6 +85,6 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));
-  return {offer,reset,handleOriginKey:event=>reviewKey(event,true)};
+  return {offer,reset,guardSubmit,handleOriginKey:event=>reviewKey(event,true)};
 }
 

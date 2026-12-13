@@ -16,7 +16,7 @@ use std::{
     thread::{self, Thread},
     time::{Duration, Instant},
 };
-use tauri_terminal_frame_bridge::live::{CompletedPaneHistory, LiveBridge};
+use tauri_terminal_frame_bridge::live::{CompletedEdit, CompletedPaneHistory, LiveBridge};
 
 const TEXT_VERSION: u32 = 1;
 const STYLED_VERSION: u32 = 2;
@@ -354,13 +354,13 @@ impl super::LocalSessions {
     pub(crate) fn edit_completed_output(
         &mut self,
         owner: &tauri_terminal_frame_bridge::semantic::Attachment,
-        undo: bool,
+        edit: CompletedEdit<'_>,
     ) -> Result<tauri_terminal_frame_bridge::live::CommandBlockSnapshot, String> {
         let owned = self.registry.reader(&owner.session)?;
         let history = &mut owned.history;
         owned
             .bridge
-            .edit_completed_history(owner, undo, |checkpoint| {
+            .edit_completed_history(owner, edit, |checkpoint| {
                 if let Some(history) = history {
                     history.save_explicit(checkpoint)
                 } else {

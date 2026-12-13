@@ -159,7 +159,10 @@ fn parse_config(contents: &str) -> Result<(Vec<Binding>, Vec<String>), toml::de:
         let Some(action) = &binding.action else {
             return true;
         };
-        if matches!(binding.key.as_str(), "ctrl+v" | "super+v" | "shift+insert") {
+        if matches!(
+            binding.key.as_str(),
+            "ctrl+v" | "ctrl+shift+v" | "super+v" | "shift+insert"
+        ) {
             diagnostics.push(format!(
                 "{} belongs to the terminal clipboard.",
                 binding.display
