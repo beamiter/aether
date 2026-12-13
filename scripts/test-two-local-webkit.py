@@ -5267,7 +5267,7 @@ def pty_size(identity):
         os.close(fd)
 
 
-def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identities, parked_id):
+def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identities, parked_id, *, data_home):
     """Restart while fitted; read PTY sizes without changing pane focus."""
     def state():
         return driver.execute(READ)
@@ -5321,12 +5321,21 @@ def exercise_three_restore_fit_x11(driver, owned, binary, tabs, parked, identiti
                                 f"{label} did not settle after the PID witness")
         raise AssertionError("the fitted viewport kept changing during the PTY witness", observations)
 
+    def fit_persisted():
+        # WebKitGTK batches localStorage writes. A matching canvas and PTY
+        # can still precede the commit in this fixture's private profile.
+        database = data_home / "local.jterm.frame-lab" / "localstorage" / "tauri_localhost_0.localstorage"
+        with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT value FROM ItemTable WHERE key=?", ("aether.fit-terminal",)).fetchone()
+        return row and row[0] in ("on", b"on", "on".encode("utf-16-le"))
+
     # Retain a non-default real viewport on the old process and another on
     # the new process. Do not simulate ResizeObserver or change canvas CSS.
     driver.command("POST", "/window/rect", {"width": 1200, "height": 850})
     driver.click("#fit-size")
     before_size = wait_for(lambda: (size if (size := fitted()) == pty_size(identities[2]) else None),
                            "old active pane did not settle before fitted restart")
+    wait_for(fit_persisted, "WebKit did not persist Fit before the desktop restart")
     before_window = geometry_receipt(driver, "#active-pane canvas")["inner"]
     prior = [*identities, parked_id]
     passive_sizes = [pty_size(identity) for identity in (identities[0], identities[1], parked_id)]
@@ -5836,7 +5845,7 @@ def exercise_three_shells(driver, owned, backend, binary, *, data_home):
 
     if backend == "x11":
         tabs, parked, identities, parked_id = exercise_three_restore_fit_x11(
-            driver, owned, binary, tabs, parked, identities, parked_id)
+            driver, owned, binary, tabs, parked, identities, parked_id, data_home=data_home)
 
     driver.close_terminal()
     wait_for(lambda: state()["current_tab"] == tabs[1] and state()["writable"] and
