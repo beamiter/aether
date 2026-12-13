@@ -10,23 +10,20 @@ function quotedOriginal(text) {
 
 export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoch,send,onError,now=()=>performance.now()}) {
   let pending=null, rejected=null, blockedReturn=null;
-  function reset(){pending=null;rejected=null;blockedReturn=null;preview.value='';escaped.textContent='';panel.hidden=true;confirm.disabled=true;}
+  let generation=0, latestRead=null;
+  function cancelReads(){generation++;latestRead=null;}
+  function clearReview(){pending=null;rejected=null;blockedReturn=null;preview.value='';escaped.textContent='';panel.hidden=true;confirm.disabled=true;}
+  function reset(){cancelReads();clearReview();}
   reset();
   function guardSubmit(){
     const epoch=getEpoch();
     if(epoch!==null)rejected={epoch,until:now()+750};
   }
-  function clearGuard(){
-    rejected=null;
-    blockedReturn=null;
-  }
   function refuse(message){
     guardSubmit();
     onError(message);
   }
-  function offer(text,returnFocus=null,deliver=send){
-    // A new clipboard event supersedes an earlier review, including invalid data.
-    reset();
+  function prepare(text,returnFocus,deliver){
     const epoch=getEpoch();if(epoch===null)return;
     // UTF-8 needs at least one byte per UTF-16 code unit, including lone
     // surrogates. Reject oversized strings before allocating an encoded copy.
@@ -34,11 +31,45 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     // Reject controls early without locking an otherwise healthy terminal.
     if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)){refuse('Paste contains unsupported control characters; nothing sent.');return;}
     if(!text){refuse('Clipboard has no text. Nothing pasted.');return;}
-    if(!/[\r\n]/.test(text)){deliver(text,epoch);return;}
+    if(!/[\r\n]/.test(text))return text;
     // Textarea value normalizes CR/CRLF. Keep an escaped original separately,
     // using textContent (never HTML), and never send either rendered preview.
     // The original has already passed the 4096-byte guard above.
     pending={text,epoch,returnFocus,deliver};preview.value=text;escaped.textContent=quotedOriginal(text);panel.hidden=false;confirm.disabled=false;
+  }
+  function offer(text,returnFocus=null,deliver=send){
+    // A new clipboard event supersedes an earlier review, including invalid data.
+    reset();
+    const direct=prepare(text,returnFocus,deliver);
+    if(direct)deliver(direct,getEpoch());
+  }
+  // Start the read at keydown, but consume it in the same queue slot as V.
+  // A later key, modifier release or second paste must not overtake this one.
+  function readNative(promise,origin){
+    const epoch=getEpoch(), started=generation;
+    const result=promise.catch(()=>({kind:'empty'}));
+    const read=latestRead={accepted:false};
+    clearReview();
+    return async()=>{
+      const value=await result;
+      if(latestRead===read)latestRead=null;
+      if(started!==generation||epoch===null||epoch!==getEpoch())return null;
+      clearReview();
+      if(value?.kind==='image'||value?.kind==='empty'){
+        read.accepted=true;
+        return value;
+      }
+      if(value?.kind==='too_large')refuse('Paste exceeds 4096-byte limit; nothing sent.');
+      if(value?.kind!=='text'||!prepare(value.text,origin,send))return null;
+      read.accepted=true;
+      return value;
+    };
+  }
+  // Return can arrive before GTK replies. Only let it follow a delivered
+  // single line or a forwarded shortcut, never an unreviewed or refused paste.
+  function submitPermit(){
+    const read=latestRead;
+    return read&&(()=>read.accepted);
   }
   function finish(deliver){
     const item=pending;
@@ -89,6 +120,6 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));
-  return {offer,reset,guardSubmit,clearGuard,handleOriginKey:event=>reviewKey(event,true)};
+  return {offer,reset,guardSubmit,readNative,cancelReads,submitPermit,handleOriginKey:event=>reviewKey(event,true)};
 }
 

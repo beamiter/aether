@@ -1,5 +1,6 @@
 import {admittedRows,rowCell} from './channel-rows.js';
-import {CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP,TERMINAL_FONT,backingGeometry} from './frames.js';
+import {CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP,TERMINAL_FONT,backingGeometry,paintCursorGlyph} from './frames.js';
+import {cssColor} from './cell-colors.js';
 import {CELL_CONCEALED,CELL_OVERLINE} from './frames-v4.js';
 
 const BLINK_IDLE_MS=550;
@@ -28,6 +29,7 @@ function contrastRatio(lumA,lumB){
 }
 
 export function contrastCursorInk(cursorColor,cellBackground){
+  cellBackground=cssColor(cellBackground);
   const cursorRgb=parseHexRgb(cursorColor);
   if(!cursorRgb)return '#0b1017';
   const cursorLum=relativeLuminance(cursorRgb);
@@ -95,9 +97,8 @@ export function installTerminalCursor({
       return;
     }
     const text=cell?.text??' ';
-    const hasGlyph=text!==' ' && !(cell.style&CELL_CONCEALED);
-    const hasDecorations=Boolean((cell.style&(4|8|CELL_OVERLINE)) || cell.underline);
-    if(!hasGlyph && !hasDecorations){
+    const hasDecorations=Boolean((cell.style&(4|8|CELL_OVERLINE)) || cell.underline || cell.hyperlink_id);
+    if((cell.style&CELL_CONCEALED) || (text===' ' && !hasDecorations)){
       hideGlyph();
       return;
     }
@@ -109,7 +110,7 @@ export function installTerminalCursor({
       layer.appendChild(glyphCanvas);
     }
     const ink=contrastCursorInk(color,cell.background);
-    const key=`${text}|${pixelWidth}|${CELL_HEIGHT}|${CELL_TEXT_TOP}|${cell.style}|${cell.underline??''}|${ink}|${scale}|${fontRevision}|${TERMINAL_FONT}`;
+    const key=`${text}|${pixelWidth}|${CELL_HEIGHT}|${CELL_TEXT_TOP}|${cell.style}|${cell.underline??''}|${!!cell.hyperlink_id}|${ink}|${scale}|${fontRevision}|${TERMINAL_FONT}`;
     if(key!==drawnGlyphKey){
       const backingW=Math.max(1,Math.round(pixelWidth*scale));
       const backingH=Math.max(1,Math.round(CELL_HEIGHT*scale));
@@ -121,15 +122,8 @@ export function installTerminalCursor({
       if(ctx){
         ctx.setTransform(scale,0,0,scale,0,0);
         ctx.clearRect(0,0,pixelWidth,CELL_HEIGHT);
-        ctx.fillStyle=ink;
-        if(hasGlyph){
-          ctx.font=`${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}${TERMINAL_FONT}`;
-          ctx.textBaseline='top';
-          ctx.fillText(text,0,CELL_TEXT_TOP);
-        }
-        if(cell.style&CELL_OVERLINE)ctx.fillRect(0,1,pixelWidth,1);
-        if(cell.style&8)ctx.fillRect(0,CELL_HEIGHT/2,pixelWidth,1);
-        if((cell.style&4) || cell.underline)ctx.fillRect(0,CELL_HEIGHT-3,pixelWidth,1);
+        ctx.textBaseline='top';
+        paintCursorGlyph(ctx,cell,0,0,ink);
       }
       drawnGlyphKey=key;
     }
@@ -197,7 +191,8 @@ export function installTerminalCursor({
     if(focused && (resetIdle || moved || wasHidden))scheduleBlink();
     else if(!focused)stopBlink();
   }
-  function render(frame,scale=getScale()) {
+  function render(frame,scale=getScale(),active=isFocused()) {
+    focused=Boolean(active);
     const context=document?canvas.getContext('2d'):null;
     const geometry=readGeometry();
     const rect=geometry?.rect??null;
@@ -209,24 +204,35 @@ export function installTerminalCursor({
       rect.height===(Number.parseFloat(canvas.style.height)||canvas.height) &&
       context.globalAlpha===1 && context.globalCompositeOperation==='source-over' && context.lineWidth===1 &&
       (!context.filter||context.filter==='none') && !context.shadowBlur && !context.shadowOffsetX && !context.shadowOffsetY);
+    // Fractional scaling and clamped grids keep their cursor on the Canvas.
+    let cursorInk=null;
+    if(!eligible && focused && frame.cursor_visible && frame.cursor_shape==='block'){
+      const row=admittedRows(frame.rows)[frame.cursor_row];
+      const cell=rowCell(row,frame.cursor_col);
+      if(cell.width!==0 && !cellOverImage(row,frame.cursor_col,frame.images))
+        cursorInk=contrastCursorInk(frame.cursor_color??'#9ac6ff',cell.background);
+    }
     const current=document?[fontRevision,geometry.lang,document.documentElement?.dir??'',context.direction,context.textAlign].join(':'):null;
     if(current!==appearance){appearance=current;revision++;}
-    if(!options || options.cursorLayer!==eligible || options.cursorLayerRevision!==revision)
-      options=Object.freeze({ownedOpaqueContext:true,cursorLayer:eligible,cursorLayerRevision:revision});
+    if(!options || options.cursorLayer!==eligible || options.cursorLayerRevision!==revision || options.cursorInk!==cursorInk)
+      options=Object.freeze({ownedOpaqueContext:true,cursorLayer:eligible,cursorLayerRevision:revision,cursorInk});
     try {
       // Pass the original frame. The renderer retains its exact row-move key.
       paint(canvas,frame,scale,undefined,options);
       lastFrame=frame;
       lastScale=scale;
       if(!eligible || !frame.cursor_visible){hide();return;}
-      focused=Boolean(isFocused());
       applyOverlay(frame,geometry,scale,false);
     } catch(error){clear();throw error;}
   }
   function setFocused(next){
     const value=Boolean(next);
-    if(value===focused && (!layer?.dataset || layer.dataset.focused===(value?'true':'false')))return;
+    if(value===focused)return;
     focused=value;
+    if(lastFrame?.cursor_visible && !options.cursorLayer && lastFrame.cursor_shape==='block'){
+      render(lastFrame,lastScale,value);
+      return;
+    }
     if(!lastFrame || !layer || layer.hidden){
       if(!focused)stopBlink();
       return;

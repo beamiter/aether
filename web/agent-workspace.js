@@ -362,17 +362,23 @@ export function installWorkspace(document,invoke){
     }finally{view.polling=false;controls();}
   }
 
-  function enqueue(view,operation){
+  function enqueue(view,operation,readPaste){
     if(!view||active!==view||input.disabled)return;
     if(view.pending>=128){
       view.writable=false;view.locked=true;paste.reset();controls();
       status.textContent='Workspace keyboard queue is full. Detach and attach to recover.';
       return;
     }
+    const permit=operation.name==='Enter'&&paste.submitPermit();
     view.pending++;
     view.chain=view.chain.then(async()=>{
-      if(active!==view||!view.writable||detaching)return;
+      if(active!==view||!view.writable||detaching||permit&&!permit())return;
       try{
+        if(readPaste){
+          const value=await readPaste();
+          if(!value||active!==view||!view.writable||detaching)return;
+          if(value.kind==='text')operation={operation:'paste',text:value.text};
+        }
         const result=await operate(view,operation);
         if(result?.kind!=='receipt')throw new Error('Invalid Workspace input receipt.');
       }catch(error){
@@ -467,6 +473,7 @@ export function installWorkspace(document,invoke){
   removeConfirm.addEventListener('click',confirmRemoval);
   removeCancel.addEventListener('click',()=>{dismissRemoval();controls();remove.focus();});
   canvas.addEventListener('click',()=>input.focus());
+  input.addEventListener('blur',paste.cancelReads);
   input.addEventListener('paste',event=>{
     event.preventDefault();
     if(!input.disabled)paste.offer(event.clipboardData?.getData('text/plain')||'',input);
@@ -475,6 +482,12 @@ export function installWorkspace(document,invoke){
     if(event.defaultPrevented||input.disabled||ime.isComposing()||event.isComposing||
         event.keyCode===229||event.metaKey||event.getModifierState?.('AltGraph')||
         event.key==='Dead'||event.key==='Process'||paste.handleOriginKey(event))return;
+    if(event.ctrlKey&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='v'){
+      event.preventDefault();
+      if(!event.repeat)enqueue(active,{operation:'key',name:event.key,ctrl:true,shift:false,alt:false},
+        paste.readNative(invoke('read_terminal_paste'),input));
+      return;
+    }
     const desktopPaste=event.shiftKey&&!event.altKey&&(
       (event.ctrlKey&&event.key.toLowerCase()==='v')||(!event.ctrlKey&&event.key==='Insert'));
     if(desktopPaste){paste.guardSubmit();return;}

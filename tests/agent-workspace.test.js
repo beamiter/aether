@@ -64,6 +64,7 @@ function catalogHarness(handle){
   get('agent-workspace').open=true;
   const calls=[];
   const controller=installWorkspace(document,async(command,args)=>{
+    if(command==='read_terminal_paste')return handle(command);
     calls.push([command,args]);
     return {request:args.request,value:await handle(command,args)};
   });
@@ -281,6 +282,39 @@ test('Workspace attach cannot steal focus after the user moves away before first
       await h.act('detach');
     }
   }
+});
+
+test('Workspace Ctrl+V pastes text in order and leaves image handling to the attached CLI',async()=>{
+  const owner={session:'b'.repeat(32),epoch:4,generation:4};
+  const identity={conversation:first,owner};
+  const frame={version:3,session:owner.session,epoch:owner.epoch,revision:1,layout:1,cols:1,
+    rows:[[{text:' ',foreground:'#ffffff',background:'#000000',width:1,style:0}]],
+    cursor_row:0,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+  const values=[{kind:'text',text:'中文'},{kind:'image'},{kind:'text',text:'a\nb'}];
+  const sent=[];
+  const h=catalogHarness((command,args)=>{
+    if(command==='workspace_catalog')return {generation:1,rows:[row(first)],next_before:null};
+    if(command==='workspace_attach')return {identity,frame};
+    if(command==='read_terminal_paste')return values.shift();
+    const op=args.operation;
+    if(op.operation==='poll')return {kind:'polled',update:{frame:null,writable:true,status:'Ready'}};
+    if(['key','paste'].includes(op.operation))sent.push(op);
+    return {kind:'receipt'};
+  });
+  await h.act('refresh');
+  await h.act('attach');
+  try{
+    for(const key of ['v','Enter','v','v','Enter']){
+      h.button('input').fire('keydown',{key,ctrlKey:key==='v',shiftKey:false,altKey:false,preventDefault(){}});
+    }
+    await new Promise(setImmediate);
+    assert.deepEqual(sent,[{operation:'paste',text:'中文'},
+      {operation:'key',name:'Enter',ctrl:false,shift:false,alt:false},
+      {operation:'key',name:'v',ctrl:true,shift:false,alt:false}]);
+    assert.equal(h.button('paste-review').hidden,false);
+    await h.act('paste-confirm');
+    assert.deepEqual(sent.at(-1),{operation:'paste',text:'a\nb'});
+  }finally{await h.act('detach');}
 });
 
 test('Workspace multiline paste needs confirmation and expires on detach',async()=>{

@@ -281,6 +281,12 @@ function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = fal
   }
 }
 
+// Keep the glyph readable over a solid block, including dim prompt suggestions.
+// The same clipping, concealed text and decorations apply on both cursor paths.
+export function paintCursorGlyph(g,cell,x,y,ink) {
+  paintCellInk(g,{...cell,foreground:ink,underline_color:null,style:cell.style & ~16},x,y);
+}
+
 // Only literal blanks with one identical opaque underline can share ink.
 // The caller supplies the same owned/aligned/neutral proof as bounded spaces.
 function paintPlainUnderlineSpan(g, row, first, last, y) {
@@ -688,6 +694,7 @@ function paintBackgrounds(g, frame, damage, merge) {
 export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows, options) {
   const sourceFrame = frame;
   const cursorLayer=options?.cursorLayer===true,cursorLayerRevision=options?.cursorLayerRevision??0;
+  const cursorInk=options?.cursorInk;
   if(cursorLayer)frame={...frame,cursor_visible:false};
   const rows = admittedRows(frame.rows);
   if (rows !== frame.rows) frame = {...frame,rows};
@@ -708,7 +715,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     previous.rows.length !== frame.rows.length || previous.selection !== frame.selection;
   const cursorMoved = !full && (previous.cursor_row !== frame.cursor_row ||
     previous.cursor_col !== frame.cursor_col || previous.cursor_shape !== frame.cursor_shape ||
-    previous.cursor_visible !== frame.cursor_visible || previous.cursor_color !== frame.cursor_color);
+    previous.cursor_visible !== frame.cursor_visible || previous.cursor_color !== frame.cursor_color ||
+    last.cursorInk !== cursorInk);
   const oldCursorRow = cursorMoved && previous.cursor_visible ? previous.cursor_row : -1;
   const newCursorRow = cursorMoved && frame.cursor_visible ? frame.cursor_row : -1;
   const canPaintCells = !full && !frame.selection && Number.isInteger(cellPixels);
@@ -764,7 +772,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     }
   }
   if (!damage.length && !copy) {
-    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision,fontRevision});
+    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision,cursorInk,fontRevision});
     return;
   }
   // Canvas mutations after this point can fail partway. A recovery must
@@ -897,10 +905,14 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     const x=frame.cursor_col*cw,y=frame.cursor_row*ch,width=cw*cursorWidth(frame);g.fillStyle=g.strokeStyle=frame.cursor_color ?? '#9ac6ff';
     if(frame.cursor_shape==='beam')g.fillRect(x,y,2,ch);
     else if(frame.cursor_shape==='underline')g.fillRect(x,y+ch-2,width,2);
+    else if(cursorInk){
+      g.fillRect(x,y,width,ch);
+      paintCursorGlyph(g,frame.rows[frame.cursor_row][frame.cursor_col],x,y,cursorInk);
+    }
     else g.strokeRect(x+.5,y+.5,width-1,ch-1);
     cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
   }
-  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision,fontRevision});
+  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision,cursorInk,fontRevision});
   } finally {
     if (materializedRows) {
       for (const {y} of damage) scratchRasterRows[y] = undefined;

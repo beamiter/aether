@@ -2303,10 +2303,65 @@ test('plain Ctrl+V forwards key events to the PTY when clipboard holds an image 
   preventDefault(){},
  });
  await tick();
- assert.equal(seen.length,beforeFallback+1);
+ assert.equal(seen.length,beforeFallback+2);
+ assert.deepEqual(seen.slice(beforeFallback).map(([,args])=>args.event.phase),['press','release']);
  assert.equal(seen.at(-1)[0],'key_event_shell');
  assert.equal(seen.at(-1)[1].event.name,'v');
  assert.equal(seen.at(-1)[1].event.ctrl,true);
+});
+test('slow Ctrl+V keeps Kitty modifiers, two paste decisions, typing and Return in physical order',async()=>{
+ const first=deferred(),second=deferred(),reads=[first,second],seen=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='read_terminal_paste')return reads.shift().promise;
+  if(name==='paste_shell')seen.push(args.text);
+  if(name==='key_event_shell'){seen.push(args.event.phase+' '+args.event.name);return true;}
+ });
+ await h.click('#open');
+ const canvas=h.el('canvas');
+ const fire=(phase,key,code,ctrlKey=false)=>canvas.handlers[phase]({key,code,ctrlKey,currentTarget:canvas,preventDefault(){}});
+ function stroke(key,code,ctrl=false){fire('keydown',key,code,ctrl);fire('keyup',key,code,ctrl);}
+ fire('keydown','Control','ControlLeft',true);
+ stroke('v','KeyV',true);
+ fire('keyup','Control','ControlLeft');
+ stroke('z','KeyZ');
+ stroke('v','KeyV',true);
+ stroke('Enter','Enter');
+ second.resolve({kind:'text',text:'中文'});
+ await tick();
+ assert.deepEqual(seen,['press Control']);
+ first.resolve({kind:'image'});
+ await tick();
+ assert.deepEqual(seen,['press Control','press v','release v','release Control','press z','release z',
+   '中文','press Enter','release Enter']);
+});
+test('Ctrl+V cannot submit an earlier draft on refusal, multiline review or focus loss',async()=>{
+ for(const value of [{kind:'too_large'},{kind:'text',text:'\x1b'},{kind:'text',text:'a\nb'},
+   {kind:'image',blur:true},{kind:'text',text:'not for another view',blur:true}]){
+  const clipboard=deferred(),seen=[];
+  const h=harness(async name=>{
+   if(name==='open_shell')return 1;
+   if(name==='read_terminal_paste')return clipboard.promise;
+   if(name==='key_event_shell'||name==='paste_shell')seen.push(name);
+  });
+  await h.click('#open');
+  const input=h.el('#ime-input');
+  for(const [key,code] of [['v','KeyV'],['Enter','Enter']]){
+   input.handlers.keydown({key,code,ctrlKey:key==='v',currentTarget:input,preventDefault(){}});
+   input.handlers.keyup({key,code});
+  }
+  await tick();
+  if(value.blur){h.windowFocus(false);h.windowFocus(true);}
+  clipboard.resolve(value);
+  await tick();
+  assert.deepEqual(seen,[]);
+  assert.equal(h.el('#paste-review').hidden,value.text!=='a\nb');
+  if(value.kind==='too_large')assert.match(h.el('#status').textContent,/4096-byte/);
+  if(value.text==='a\nb'){
+   await h.click('#paste-confirm');await tick();
+   assert.deepEqual(seen,['paste_shell']);
+  }
+ }
 });
 test('a stuck old keyboard queue does not block a new session',async()=>{
  let epoch=0;const old=deferred(),seen=[];const h=harness(async(name,args)=>{if(name==='open_shell')return ++epoch;if(name==='key_event_shell'){seen.push(args.epoch);if(args.epoch===1)return old.promise;}return null;});

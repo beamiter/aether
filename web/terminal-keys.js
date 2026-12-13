@@ -76,18 +76,18 @@ export function installTerminalKeys({getOwner,send,sendText}) {
     }
     return keyEvent;
   }
-  function submit(event, attachment) {
+  function submit(event, attachment, dispatch=send) {
     if (!attachment || attachment !== current()) return;
     const code = event.code;
     const slot = event.phase === 'repeat' && held.get(code) || {tracks: null};
-    const scheduled = send(event, tracks => {
+    const scheduled = dispatch(event, tracks => {
       slot.tracks = tracks === true;
       if (!slot.tracks && held.get(code) === slot) held.delete(code);
     });
     if (code && code !== 'Unidentified' && scheduled && slot.tracks !== false) held.set(code, slot);
   }
 
-  function down(event, textInput) {
+  function down(event, textInput, dispatch=send) {
     clearText();
     const attachment = current();
     if (!attachment) return false;
@@ -102,7 +102,7 @@ export function installTerminalKeys({getOwner,send,sendText}) {
       return false;
     }
     if (hasText) keyEvent.text = key;
-    submit(keyEvent, attachment);
+    submit(keyEvent, attachment, dispatch);
     return true;
   }
 

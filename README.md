@@ -116,6 +116,10 @@ reloads edits while running and keeps the previous bindings if the file cannot
 be read or parsed. Shortcut chords use the same aliases as the other terminals.
 The dialog, `--check-config`, `--doctor` and backup recovery validate action
 names and reserve Ctrl+V, Ctrl+Shift+V, Super+V and Shift+Insert for paste.
+In the terminal, Ctrl+V pastes a single line directly and opens a review for
+multiline text. When the clipboard contains an image, Aether forwards Ctrl+V
+so a CLI such as Codex can read the image from the same desktop clipboard.
+This shortcut does not transfer image data to a remote host.
 Ctrl+Alt+V stays available to terminal applications. Vim keeps plain Ctrl+V
 for block selection inside the workbench. Invalid entries
 are skipped during live reload. A backup with any invalid entry is rejected.
@@ -795,7 +799,7 @@ remove its catalog entry and indexed evidence. The original transcript belongs
 to the CLI provider.
 The Session Host publishes the viewport and encodes input against the live
 terminal modes. It also answers supported terminal queries between attachments.
-Use **Ctrl+Shift+V** or **Shift+Insert** to paste into the terminal input.
+Use **Ctrl+V**, **Ctrl+Shift+V** or **Shift+Insert** to paste text into the terminal input.
 Multiline clipboard text opens a review before it can be sent.
 [Native Workspace validation](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md)
 

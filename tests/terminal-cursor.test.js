@@ -54,6 +54,32 @@ test('owned alignment, DPR, context and font transitions retain baked fallback a
  h.cursor.clear();h.reset();h.fontEvents.get('loadingdone')();await Promise.resolve();assert.equal(h.work(),0,'retired owner cannot repaint from font callback');
 });
 
+test('Canvas fallback keeps a solid readable block on dim suggestions and updates focus without a new frame',()=>{
+ for(const scale of [1,1.25,1.5]){
+  const h=fixture(),before=frame({cursor_col:2});
+  h.scale(scale);
+  if(scale===1)h.left(10.5);
+  before.rows[1][2]={...cell('p'),background:0x173859,style:16};
+  const marks=[];
+  h.g.fillRect=function(...rect){if(this.fillStyle==='#9ac6ff')marks.push(['block',...rect]);};
+  h.g.fillText=function(text){if(text==='p')marks.push([text,this.fillStyle,this.globalAlpha]);};
+  h.g.strokeRect=()=>marks.push(['outline']);
+  h.cursor.paint(before);
+  assert.equal(h.layer.hidden,true);
+  assert.deepEqual(marks.slice(-2),[['block',24,24,12,24],['p','#173859',1]]);
+  marks.length=0;
+  h.cursor.setFocused(false);
+  assert.deepEqual(marks,[['p','#ffffff',.5],['outline']]);
+  h.cursor.setFocused(true);
+  assert.deepEqual(marks.slice(-2),[['block',24,24,12,24],['p','#173859',1]]);
+  assert.equal(before.rows[1][2].style,16);
+  h.cursor.paint({...before,cursor_visible:false});
+  marks.length=0;
+  h.cursor.setFocused(false);
+  assert.deepEqual(marks,[]);
+ }
+});
+
 test('private cursor suppression preserves the exact v9 frame row-move identity',()=>{
  const owner={session:'cursor',epoch:1},stamp={version:9,session:'cursor',epoch:'1',resource_generation:'1',revision:'1',layout:'1',screen:'primary',cursor_row:2,cursor_col:3,cursor_shape:'beam',cursor_visible:true,pending_wrap:false};
  const rows=Array.from({length:3},(_,row)=>packedRow({wrapped:false,cells:Array.from({length:8},()=>cell(String.fromCharCode(65+row)))}));
@@ -99,7 +125,7 @@ test('focused block cursor fills solid with inverted glyph, turns hollow on blur
   createElement(tag){
    assert.equal(tag,'canvas');
    const ctx={
-    setTransform(){},clearRect(){},fillRect(){},
+    setTransform(){},clearRect(){},fillRect(){},save(){},restore(){},beginPath(){},rect(){},clip(){},
     fillText(text,x,y){glyphDraws.push({text,x,y,fillStyle:this.fillStyle,font:this.font});},
    };
    return {className:'',width:0,height:0,style:{},hidden:true,setAttribute(){},getContext:()=>ctx};

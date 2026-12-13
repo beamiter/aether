@@ -1145,7 +1145,7 @@ dialog .buttons {
 .terminal-surface > canvas {cursor: text;}
 @keyframes aether-cursor-blink {
   0%, 46% {opacity: 1;}
-  66%, 82% {opacity: .16;}
+  66%, 82% {opacity: .55;}
   100% {opacity: 1;}
 }
 #terminal-cursor {
@@ -1170,9 +1170,7 @@ dialog .buttons {
 #terminal-cursor[data-focused="true"]:is([data-shape="beam"], [data-shape="underline"]) {
   box-shadow: 0 0 7px color-mix(in srgb, var(--cursor-color, #9ac6ff) 48%, transparent);
 }
-#terminal-cursor[data-focused="false"] {box-shadow: none;}
-#terminal-cursor[data-focused="false"][data-shape="block"] {opacity: .68;}
-#terminal-cursor[data-focused="false"]:is([data-shape="beam"], [data-shape="underline"]) {opacity: .42;}
+#terminal-cursor[data-focused="false"] {box-shadow: none; opacity: .85;}
 #terminal-cursor[data-focused="true"][data-idle="true"] {
   animation: aether-cursor-blink 1.15s ease-in-out infinite;
 }
