@@ -41,16 +41,16 @@ test('local expressions remain available while Eva is disconnected and send only
   const {card, document, actions, expressions, setView} = fixture();
   setView({...initialView, connected: false});
   await card.open();
-  for (const expression of ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy']) {
+  for (const expression of ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy', 'paper_plane', 'rain_shelter']) {
     const button = document.getElementById(`eva-expression-${expression}`);
     assert.equal(button.disabled, false);
     await button.fire('click');
   }
-  assert.deepEqual(expressions, ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy']);
+  assert.deepEqual(expressions, ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy', 'paper_plane', 'rain_shelter']);
   assert.deepEqual(actions, [{operation: 'snapshot'}]);
   card.close();
   await document.getElementById('eva-expression-happy').fire('click');
-  assert.equal(expressions.length, 8);
+  assert.equal(expressions.length, 10);
 });
 
 test('saved context opens Eva and requests review with only the task identity and saved revision', async () => {
@@ -785,4 +785,89 @@ test('a retained failure retired while another native read is pending is never d
   await snapshot;
   assert.equal(await review, false);
   assert.equal(actions.some(action => action.operation === 'review_failed_output'), false);
+});
+
+const sharedLook = {skin: 'cat', motion: 'calm', quiet: false, night: false};
+test('appearance is an explicit shared action, preserves typing and waits for the coordinator', async () => {
+  const {card, document, input, actions, setView} = fixture();
+  const get = document.getElementById;
+  setView({...initialView, appearance: sharedLook});
+  await card.open();
+  assert.equal(get('eva-appearance').hidden, false);
+  assert.equal(get('eva-skin').value, 'cat');
+  assert.equal(get('eva-motion').value, 'calm');
+  assert.equal(get('eva-look-apply').disabled, true);
+  input.value = 'unfinished question';
+  get('eva-skin').value = 'fox';
+  get('eva-skin').fire('change');
+  get('eva-motion').value = 'static';
+  get('eva-motion').fire('change');
+  assert.equal(get('eva-look-apply').disabled, false);
+  assert.deepEqual(actions, [{operation: 'snapshot'}]);
+  await card.act({operation: 'snapshot'});
+  assert.equal(get('eva-skin').value, 'fox');
+  await get('eva-look-apply').fire('click');
+  assert.deepEqual(actions.at(-1), {operation: 'appearance', expected: sharedLook, skin: 'fox', motion: 'static'});
+  assert.match(get('eva-look-current').textContent, /Cat · Calm/);
+  assert.match(get('eva-look-status').textContent, /Waiting/);
+  assert.equal(get('eva-look-apply').disabled, true);
+  await get('eva-look-apply').fire('click');
+  assert.equal(actions.filter(action => action.operation === 'appearance').length, 1);
+  setView({...initialView, appearance: {...sharedLook, skin: 'fox', motion: 'static'}});
+  await card.act({operation: 'snapshot'});
+  assert.equal(get('eva-look-current').textContent, 'Fox · Static');
+  assert.equal(get('eva-look-apply').disabled, true);
+  assert.equal(input.value, 'unfinished question');
+  assert.equal(actions.some(a => a.operation === 'send'), false);
+});
+
+test('appearance handles night mode, remote updates, reset, disconnection and reopening', async () => {
+  const {card, document, actions, setView} = fixture();
+  const get = document.getElementById;
+  setView({...initialView, appearance: {...sharedLook, night: true, skin: 'night'}});
+  await card.open();
+  assert.match(get('eva-look-status').textContent, /exits night/);
+  get('eva-skin').value = 'stardust';
+  get('eva-skin').fire('change');
+  get('eva-look-reset').fire('click');
+  assert.equal(get('eva-skin').value, 'night');
+  get('eva-skin').value = 'robot';
+  get('eva-skin').fire('change');
+  setView({...initialView, appearance: {...sharedLook, skin: 'cursor', quiet: true}});
+  await card.act({operation: 'snapshot'});
+  assert.equal(get('eva-skin').value, 'cursor');
+  assert.match(get('eva-look-status').textContent, /Quiet/);
+  await get('eva-look-apply').fire('click');
+  get('eva-motion').value = 'fast';
+  await get('eva-look-apply').fire('click');
+  setView({...initialView, connected: false, appearance: sharedLook});
+  await card.act({operation: 'snapshot'});
+  assert.equal(get('eva-appearance').hidden, true);
+  assert.equal(get('eva-skin').disabled, true);
+  card.close();
+  setView({...initialView, appearance: sharedLook});
+  await card.open();
+  assert.equal(get('eva-skin').value, 'cat');
+  get('eva-skin').value = 'night';
+  get('eva-skin').fire('change');
+  card.close();
+  await get('eva-look-apply').fire('click');
+  assert.equal(actions.some(a => a.operation === 'appearance'), false);
+});
+
+test('a rejected appearance update stays editable and never reports success', async () => {
+  const {card, document, setView} = fixture({
+    onAction(action) {
+      if (action.operation === 'appearance') throw new Error('Choose again');
+    },
+  });
+  const get = document.getElementById;
+  setView({...initialView, appearance: sharedLook});
+  await card.open();
+  get('eva-skin').value = 'ghost';
+  get('eva-skin').fire('change');
+  await get('eva-look-apply').fire('click');
+  assert.equal(get('eva-status').textContent, 'Choose again');
+  assert.equal(get('eva-look-apply').disabled, false);
+  assert.equal(get('eva-look-current').textContent, 'Cat · Calm');
 });

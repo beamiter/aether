@@ -799,7 +799,21 @@
     <button id="eva-expression-affectionate" type="button" disabled>Send love</button>
     <button id="eva-expression-surprised" type="button" disabled>Star shower</button>
     <button id="eva-expression-shy" type="button" disabled>Peekaboo</button>
+    <button id="eva-expression-paper_plane" type="button" disabled>Paper plane</button>
+    <button id="eva-expression-rain_shelter" type="button" disabled>Rain shelter</button>
   </div>
+  <details id="eva-appearance" hidden>
+    <summary>Shared appearance <span id="eva-look-current"></span></summary>
+    <div class="eva-look-picker">
+      <label>Skin <select id="eva-skin" disabled></select></label>
+      <label>Motion <select id="eva-motion" disabled></select></label>
+    </div>
+    <p id="eva-look-status" role="status"></p>
+    <div class="eva-buttons">
+      <button id="eva-look-apply" type="button" aria-describedby="eva-look-status" disabled>Apply to all terminals</button>
+      <button id="eva-look-reset" type="button" disabled>Use current</button>
+    </div>
+  </details>
   <details id="eva-owner-details" hidden>
     <summary>Previous Eva window</summary>
     <button id="eva-locate-previous-owner" type="button">Locate previous window</button>

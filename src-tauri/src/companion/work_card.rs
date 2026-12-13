@@ -97,6 +97,11 @@ pub enum Action {
     Presence {
         mode: PresenceMode,
     },
+    Appearance {
+        expected: SharedAppearance,
+        skin: String,
+        motion: String,
+    },
     ReviewSelection {
         selection: Selection,
     },
@@ -390,9 +395,55 @@ struct ProviderView {
     connection_test_label: Option<String>,
 }
 
+/// Only public display choices cross the WebView boundary. Compare
+/// against the latest native view before sending a global preference.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SharedAppearance {
+    skin: String,
+    motion: String,
+    quiet: bool,
+    night: bool,
+}
+
+impl SharedAppearance {
+    fn current(host: &SharedHost) -> Self {
+        Self {
+            skin: host.gate.skin().to_owned(),
+            motion: host.gate.motion().to_owned(),
+            quiet: host.gate.quiet(),
+            night: host.gate.night(),
+        }
+    }
+
+    fn change(
+        &self,
+        expected: &Self,
+        skin: String,
+        motion: String,
+    ) -> Result<Option<Request>, String> {
+        if self != expected {
+            return Err("Eva's appearance changed in another window. Review it again.".into());
+        }
+        if !companion_host::atlas::Skin::ALL
+            .iter()
+            .any(|s| s.key() == skin)
+            || !matches!(motion.as_str(), "full" | "calm" | "static")
+        {
+            return Err("Choose an available Eva skin and motion setting.".into());
+        }
+        if self.skin == skin && self.motion == motion {
+            return Ok(None);
+        }
+        Ok(Some(Request::Appearance { skin, motion }))
+    }
+}
+
 #[derive(Default, Serialize)]
 pub struct View {
     available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    appearance: Option<SharedAppearance>,
     connected: bool,
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1125,6 +1176,7 @@ impl Card {
         View {
             available: true,
             connected: true,
+            appearance: Some(SharedAppearance::current(host)),
             owner_wait,
             status: self
                 .conversation
@@ -1670,6 +1722,17 @@ impl Card {
                 self.plan_draft = Some(PlanDraft::pending(context, turn_id.clone()));
                 self.remember_send(turn_id, goal);
                 host.send(request);
+            }
+            Action::Appearance {
+                expected,
+                skin,
+                motion,
+            } => {
+                if let Some(request) =
+                    SharedAppearance::current(host).change(&expected, skin, motion)?
+                {
+                    host.send(request);
+                }
             }
             Action::Presence { mode } => host.send(Request::Presence {
                 mode: match mode {
@@ -2944,6 +3007,49 @@ mod tests {
         assert_eq!(card.activity_status(), None);
         card.context = None;
         assert_eq!(card.activity_status(), None);
+    }
+
+    #[test]
+    fn appearance_changes_are_explicit_validated_and_reject_stale_controls() {
+        let view = SharedAppearance {
+            skin: "cat".into(),
+            motion: "calm".into(),
+            quiet: false,
+            night: false,
+        };
+        assert!(view
+            .change(&view, "cat".into(), "calm".into())
+            .unwrap()
+            .is_none());
+        for skin in companion_host::atlas::Skin::ALL {
+            for motion in ["static", "calm", "full"] {
+                let request = view
+                    .change(&view, skin.key().into(), motion.into())
+                    .unwrap();
+                if skin.key() == "cat" && motion == "calm" {
+                    continue;
+                }
+                assert!(
+                    matches!(request, Some(Request::Appearance { skin:s,motion:m }) if s==skin.key() && m==motion)
+                );
+            }
+        }
+        for (skin, motion) in [
+            ("dog", "calm"),
+            ("cat", "fast"),
+            ("night_cat", "full"),
+            ("fox", ""),
+        ] {
+            assert!(view.change(&view, skin.into(), motion.into()).is_err());
+        }
+        let mut previous: SharedAppearance =
+            serde_json::from_value(serde_json::to_value(&view).unwrap()).unwrap();
+        previous.night = true;
+        assert!(view.change(&previous, "fox".into(), "full".into()).is_err());
+        let mut value = serde_json::json!({"operation":"appearance","expected":view,"skin":"ghost","motion":"static"});
+        assert!(serde_json::from_value::<Action>(value.clone()).is_ok());
+        value["expected"]["pane"] = serde_json::json!("not allowed");
+        assert!(serde_json::from_value::<Action>(value).is_err());
     }
 
     #[test]

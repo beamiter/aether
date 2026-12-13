@@ -78,6 +78,14 @@ fn expanded_body(width: i32, height: i32) -> Option<(i32, i32)> {
     Some((SMALL_BODY.0, height))
 }
 
+fn resident_slot_width(window_width: i32) -> i32 {
+    if window_width < 720 {
+        88
+    } else {
+        SMALL_BODY.0
+    }
+}
+
 thread_local! {
     static MAIN_SLOT: RefCell<Weak<RefCell<Companion>>> = const { RefCell::new(Weak::new()) };
     static MAIN_DRIVER: RefCell<Weak<Driver>> = const { RefCell::new(Weak::new()) };
@@ -510,9 +518,11 @@ impl Driver {
         if expand.is_visible() != large.is_some() {
             expand.set_visible(large.is_some());
         }
-        let body = large.filter(|_| expand.is_active()).unwrap_or(SMALL_BODY);
+        let expanded = large.filter(|_| expand.is_active());
+        let body = expanded
+            .unwrap_or_else(|| (resident_slot_width(native.allocated_width()), SMALL_BODY.1));
         if area.size_request() != body {
-            row.set_child_expand(&area, body != SMALL_BODY);
+            row.set_child_expand(&area, expanded.is_some());
             area.set_size_request(body.0, body.1);
         }
         let card_changed = state.update(
@@ -705,6 +715,8 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
                 .add_provider(&style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
     }
+    cancel.set_valign(gtk::Align::Center);
+    status.set_xalign(0.0);
     row.pack_start(&toggle, false, false, 4);
     row.pack_start(&area, false, false, 0);
     row.pack_start(&status, true, true, 0);
@@ -877,6 +889,13 @@ mod tests {
         assert!(!Startup::resolve(false, Some(false), unread).enabled());
         assert!(Startup::resolve(false, None, || true).enabled());
         assert!(!Startup::resolve(false, None, || false).enabled());
+    }
+
+    #[test]
+    fn resident_body_shrinks_before_the_footer_parks() {
+        assert_eq!(resident_slot_width(COMPACT_EVA_WIDTH), 88);
+        assert_eq!(resident_slot_width(719), 88);
+        assert_eq!(resident_slot_width(720), SMALL_BODY.0);
     }
 
     #[test]

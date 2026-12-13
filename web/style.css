@@ -1977,6 +1977,11 @@ dialog .buttons {
   border-color: var(--accent-border);
   color: var(--accent);
 }
+#eva-look-current {font-size: .92em; font-weight: 400; color: var(--muted);}
+#eva-card .eva-look-picker {display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;}
+#eva-card .eva-look-picker label {display: grid; gap: 4px; min-width: 0; flex: 1 1 108px;}
+#eva-card .eva-look-picker select {width: 100%; min-width: 0;}
+#eva-card #eva-look-status {font-size: .88rem; color: var(--muted);}
 #eva-transfer-code {font-family: ui-monospace, monospace; overflow-wrap: anywhere;}
 #eva-card pre {
   white-space: pre-wrap;
@@ -2044,11 +2049,14 @@ dialog .buttons {
 #eva-card summary:hover {color: inherit;}
 #terminal-main.eva-open:not(.eva-docked) > #terminal-content,
 #terminal-panel:has(#terminal-main.eva-open:not(.eva-docked)) > #terminal-tools {visibility: hidden;}
+/* Fixed cards do not inherit the panel's flow margin. Leave the live
+   navigation rail clickable at both regular and narrow rail widths. */
+#workspace-nav:not([hidden]) ~ #terminal-panel {--eva-rail-offset: var(--rail-width);}
 #terminal-main.eva-open:not(.eva-docked) > #eva-card {
   position: fixed;
   z-index: 6;
   top: var(--eva-card-top, 56px);
-  left: 12px;
+  left: calc(12px + var(--eva-rail-offset, 0px));
   right: 12px;
   margin: 0;
   height: calc(100vh - var(--eva-card-top, 56px) - 16px);

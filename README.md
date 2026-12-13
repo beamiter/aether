@@ -443,23 +443,31 @@ the coordinator supports that option. The same card provides memory review
 and local task watches. Approved repair suggestions open the existing native
 task composer, where you can choose a repository and save a task draft.
 
-The native slot starts with a compact 16 × 6 body. Choose **Expand Eva**
-in a window at least 760 × 640 to use the 40 × 22 body. A smaller window
-temporarily restores the compact view. Below 480 pixels wide the body
-steps aside while the work card stays available. The card docks beside
-the terminal when there is room for 80 columns. Otherwise it covers
-the terminal and keeps the navigation rail accessible. **Shift+Enter**
-inserts a newline. Change the send shortcut to **Ctrl+Enter** under
-**Conversation and memory** to use **Enter** for newlines.
+By default the native footer shows a 16 × 6 body at window widths of
+720 logical pixels or more and a 9 × 4 portrait from 480 to 719. Below
+480 the body steps aside while the work card stays available. Choose
+**Expand Eva** in a window at least 760 × 640 to use the 40 × 22 body.
+A smaller window temporarily restores the default size.
 
-With a supporting coordinator, Eva can show `RUN`, `REVIEW?`,
-`FAIL` or a brief `OK` for the current task. The animated dots indicate
-running work and do not estimate completion. Earlier coordinators keep
-the ordinary poses.
+The card docks beside the terminal when there is room for 80 columns.
+Otherwise it covers the terminal and keeps the navigation rail accessible.
+**Shift+Enter** inserts a newline. Change the send shortcut to **Ctrl+Enter**
+under **Conversation and memory** to use **Enter** for newlines.
 
-Choose an expression in the Eva work card to play a short full-window ASCII
-scene with the current skin. Try **Firefly chase**, **Send love**, **Star shower**
-or **Peekaboo**. Press **Esc** to return early. Small windows use a compact
+With a supporting coordinator, Eva can show `RUN`, `REVIEW?`, `FAIL`
+or a brief `OK`. Dots indicate activity. The rain stops after a failure
+while the marker stays visible until the task or context changes.
+Older coordinators keep ordinary poses.
+
+Open **Shared appearance** in **Ask Eva** to choose one of eight skins and
+Full, Calm or Static motion. **Use current** resets the local selection.
+**Apply to all terminals** saves the choice with the shared coordinator.
+The summary updates on confirmation. Applying a choice exits night mode
+and leaves Quiet unchanged. Your message draft stays in the editor.
+
+Choose one of ten full-window ASCII scenes in the Eva work card. Try
+**Paper plane** or **Rain shelter** with the current skin. Press **Esc** to
+return early. Small windows use a compact
 layout. Enabling reduced motion during playback holds the current pose until
 the scene ends. Playing a scene stays local and sends no message or terminal input.
 

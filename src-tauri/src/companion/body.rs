@@ -1,5 +1,5 @@
 use super::animation_trace::BodyFrame;
-use companion_host::{atlas, TaskStatus, Token};
+use companion_host::{atlas, expressions::BodyGrid, TaskStatus, Token};
 use gtk::{cairo, glib, pango, prelude::*};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ pub(super) struct Paint {
     started: Instant,
     frame: atlas::Frame,
     next: Option<Instant>,
-    full: bool,
+    grid: BodyGrid,
     layouts: Vec<CachedLayout>,
 }
 
@@ -41,20 +41,20 @@ struct CachedLayout {
 
 impl Paint {
     pub fn new(scene: Scene, now: Instant) -> Self {
-        let frame = Self::sample(&scene, Duration::ZERO, false);
+        let frame = Self::sample(&scene, Duration::ZERO, BodyGrid::Compact);
         let next = Self::next_frame(&frame, now);
         Self {
             scene,
             started: now,
             frame,
             next,
-            full: false,
+            grid: BodyGrid::Compact,
             layouts: Vec::new(),
         }
     }
 
     pub fn accessible_label(&self) -> &str {
-        &self.frame.accessible_label
+        companion_host::expressions::display_label(&self.frame)
     }
 
     pub fn sync_label(area: &gtk::DrawingArea, paint: Option<&Self>) {
@@ -88,7 +88,7 @@ impl Paint {
         let frame = Self::sample(
             &self.scene,
             now.saturating_duration_since(self.started),
-            self.full,
+            self.grid,
         );
         self.next = Self::next_frame(&frame, now);
         if frame.cells == self.frame.cells {
@@ -101,29 +101,35 @@ impl Paint {
     }
 
     pub fn resize(&mut self, width: f64, height: f64, now: Instant) -> bool {
-        let full = width >= 240.0 && height >= 242.0;
-        if self.full == full {
+        let grid = if width >= 240. && height >= 242. {
+            BodyGrid::Full
+        } else if width >= 106. && height >= 66. {
+            BodyGrid::Compact
+        } else {
+            BodyGrid::Mini
+        };
+        if self.grid == grid {
             return false;
         }
-        self.full = full;
+        self.grid = grid;
         self.frame = Self::sample(
             &self.scene,
             now.saturating_duration_since(self.started),
-            full,
+            grid,
         );
         self.next = Self::next_frame(&self.frame, now);
         true
     }
 
-    fn sample(scene: &Scene, elapsed: Duration, full: bool) -> atlas::Frame {
+    fn sample(scene: &Scene, elapsed: Duration, grid: BodyGrid) -> atlas::Frame {
         let mut request = atlas::Request::new(scene.skin, scene.pose);
         request.motion = scene.motion;
         request.elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
         request.reduced_motion = scene.reduced_motion;
-        companion_host::expressions::sample_body(
+        companion_host::expressions::sample_grid(
             request,
             scene.work_pose,
-            !full,
+            grid,
             scene.local_calm_idle,
         )
         .expect("visible native body frame")
@@ -277,6 +283,9 @@ mod tests {
         assert_eq!((paint.frame.width, paint.frame.height), (16, 6));
         assert!(!paint.resize(152.0, 70.0, now));
         assert!(!paint.resize(400.0, 70.0, now));
+        assert!(paint.resize(88., 70., now + Duration::from_millis(75)));
+        assert_eq!((paint.frame.width, paint.frame.height), (9, 4));
+        assert_eq!(paint.started, now);
         assert!(paint.resize(300.0, 260.0, now + Duration::from_millis(100)));
         assert_eq!(
             (paint.frame.width, paint.frame.height),

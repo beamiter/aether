@@ -4,7 +4,12 @@ import {installEvaWorkspaceContext} from './eva-workspace-context.js';
 
 const utf8 = new TextEncoder();
 const MIN_TERMINAL_COLS = 80;
-const EXPRESSIONS = ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy'];
+const SKINS = new Map([
+  ['cat', 'Cat'], ['fox', 'Fox'], ['robot', 'Capsule robot'], ['ghost', 'Ghost'],
+  ['cursor', 'Cursor'], ['beetle', 'Beetle'], ['night', 'Night cat'], ['stardust', 'Stardust'],
+]);
+const MOTION = new Map([['full', 'Full'], ['calm', 'Calm'], ['static', 'Static']]);
+const EXPRESSIONS = ['happy', 'angry', 'quiet', 'sleepy', 'curious', 'affectionate', 'surprised', 'shy', 'paper_plane', 'rain_shelter'];
 
 function editScopeOf(view) {
   if (!view?.connected || !Number.isSafeInteger(view.scope_revision) || !view.conversation_id) return null;
@@ -172,7 +177,58 @@ export function installEvaWorkCard(document, {
     control('eva-review-selection', !view?.connected || busy || view.selection_pending || !getSelection());
   }
 
+  // An unchanged snapshot can arrive while the user is choosing a skin.
+  // Keep that draft local until Apply. Publish the readout only from a
+  // confirmed host view, including changes made by another terminal.
+  let currentLook = null, requestedLook = null;
+  const validLook = look => SKINS.has(look?.skin) && MOTION.has(look.motion) &&
+    typeof look.quiet === 'boolean' && typeof look.night === 'boolean';
+  const sameLook = (a, b) => a && b && a.skin === b.skin && a.motion === b.motion;
+  const pickedLook = () => ({skin: byId('eva-skin').value, motion: byId('eva-motion').value});
+  function resetLook() {
+    requestedLook = null;
+    byId('eva-skin').value = currentLook?.skin ?? '';
+    byId('eva-motion').value = currentLook?.motion ?? '';
+  }
+  function syncLook() {
+    const value = active && view?.connected && view.appearance;
+    const valid = validLook(value);
+    show('eva-appearance', valid);
+    if (!valid) {
+      currentLook = null;
+      resetLook();
+      byId('eva-appearance').open = false;
+      label('eva-look-current', '');
+      label('eva-look-status', '');
+      return;
+    }
+    if (sameLook(value, currentLook) && currentLook.quiet === value.quiet && currentLook.night === value.night) return;
+    const {skin, motion, quiet, night} = value;
+    currentLook = {skin, motion, quiet, night};
+    selectOptions('eva-skin', [...SKINS], skin);
+    selectOptions('eva-motion', [...MOTION], motion);
+    resetLook();
+    label('eva-look-current', SKINS.get(skin) + ' · ' + MOTION.get(motion));
+  }
+  function updateLook() {
+    const inactive = !active || !currentLook || busy || !view?.connected;
+    control('eva-skin', inactive);
+    control('eva-motion', inactive);
+    const picked = pickedLook();
+    const unchanged = sameLook(picked, currentLook);
+    const pending = sameLook(picked, requestedLook);
+    control('eva-look-apply', inactive || unchanged || pending || !SKINS.has(picked.skin) || !MOTION.has(picked.motion));
+    control('eva-look-reset', inactive || unchanged);
+    if (!currentLook) return;
+    const status = pending ? 'Waiting for the shared settings to update.' :
+      currentLook.night ? 'Applying a skin exits night mode. Quiet mode stays unchanged.' :
+      currentLook.quiet ? 'Quiet mode limits Full motion to Calm.' :
+      'Applies across connected terminals. System settings can reduce motion.';
+    label('eva-look-status', status);
+  }
+
   function updateControls() {
+    updateLook();
     const pending = view?.lines.some(line => line.pending);
     const resetting = view?.conversation_reset_pending;
     const returning = view?.project_conversation_pending;
@@ -453,6 +509,7 @@ export function installEvaWorkCard(document, {
   function render(viewFromHost) {
     const previous = view;
     view = viewFromHost;
+    syncLook();
     if (previous?.scope_revision !== view.scope_revision || !view.connected || !view.workspace_context_supported || !view.project_scope) byId('eva-failed-execution-id').value = '';
     toggle.hidden = !view.available;
     if (previous?.available !== view.available) onAvailability();
@@ -831,6 +888,7 @@ export function installEvaWorkCard(document, {
       controlQueue = retirement.catch(() => {});
     }
     active = false;
+    syncLook();
     openGeneration++;
     saveDraft();
     main.classList.remove('eva-open', 'eva-docked');
@@ -910,6 +968,25 @@ export function installEvaWorkCard(document, {
     for (const element of [main, header, viewport]) observer.observe(element);
   }
   byId('eva-close').addEventListener('click', () => close());
+  for (const id of ['eva-skin', 'eva-motion']) byId(id).addEventListener('change', updateLook);
+  byId('eva-look-reset').addEventListener('click', () => {
+    if (!active || !currentLook || busy) return;
+    resetLook();
+    updateLook();
+  });
+  byId('eva-look-apply').addEventListener('click', async () => {
+    updateLook();
+    if (byId('eva-look-apply').disabled) return;
+    const expected = currentLook, picked = pickedLook();
+    requestedLook = picked;
+    updateLook();
+    const sent = await act({operation: 'appearance', expected, ...picked},
+      undefined, () => active && currentLook === expected);
+    if (!sent && requestedLook === picked) {
+      requestedLook = null;
+      updateLook();
+    }
+  });
   for (const expression of EXPRESSIONS) {
     byId(`eva-expression-${expression}`).addEventListener('click', async () => {
       if (!active || !view?.available || busy) return;
