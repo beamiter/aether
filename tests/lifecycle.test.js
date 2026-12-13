@@ -2240,6 +2240,74 @@ test('composition and browser paste shortcut are not double sent',async()=>{
  h.el('canvas').handlers.keydown({key:'a',isComposing:true});h.el('canvas').handlers.keydown({key:'v',ctrlKey:true});
  h.el('canvas').handlers.paste({clipboardData:{getData:()=> 'hello'},preventDefault(){}});await tick();assert.equal(seen.length,1);assert.equal(seen[0][0],'paste_shell');assert.equal(seen[0][1].text,'hello');
 });
+test('plain Ctrl+V forwards key events to the PTY when clipboard holds an image or is empty, and keeps text paste review',async()=>{
+ let clipboard={kind:'image'};
+ const seen=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='read_terminal_paste')return clipboard;
+  if(name==='key_event_shell'||name==='paste_shell'){seen.push([name,args]);return name==='key_event_shell';}
+  return null;
+ });
+ await h.click('#open');
+ let prevented=0;
+ h.el('#ime-input').handlers.keydown({
+  key:'v',code:'KeyV',ctrlKey:true,shiftKey:false,altKey:false,metaKey:false,
+  currentTarget:h.el('#ime-input'),preventDefault(){prevented++;},
+ });
+ // Releasing V before the native clipboard reply arrives still keeps Kitty press/release ordered.
+ h.el('#ime-input').handlers.keyup({key:'v',code:'KeyV',ctrlKey:true});
+ await tick();
+ assert.equal(prevented,1);
+ assert.equal(seen.length,2);
+ assert.equal(seen[0][0],'key_event_shell');
+ assert.equal(seen[0][1].event.phase,'press');
+ assert.equal(seen[0][1].event.name,'v');
+ assert.equal(seen[0][1].event.code,'KeyV');
+ assert.equal(seen[0][1].event.ctrl,true);
+ assert.equal(seen[1][0],'key_event_shell');
+ assert.equal(seen[1][1].event.phase,'release');
+
+ // Immediate Enter after an image Ctrl+V is not swallowed by the refused-paste Return guard.
+ let enterPrevented=0;
+ h.el('#ime-input').handlers.keydown({
+  key:'Enter',code:'Enter',currentTarget:h.el('#ime-input'),preventDefault(){enterPrevented++;},
+ });
+ await tick();
+ assert.equal(seen.length,3);
+ assert.equal(seen[2][1].event.name,'Enter');
+ assert.equal(enterPrevented,1);
+
+ // Plain text clipboard still routes through paste review (single-line direct, multiline reviewed).
+ clipboard={kind:'text',text:'hello world'};
+ h.el('#ime-input').handlers.keydown({
+  key:'v',code:'KeyV',ctrlKey:true,currentTarget:h.el('#ime-input'),preventDefault(){},
+ });
+ await tick();
+ assert.equal(seen.at(-1)[0],'paste_shell');
+ assert.equal(seen.at(-1)[1].text,'hello world');
+
+ clipboard={kind:'text',text:'line1\nline2'};
+ h.el('#ime-input').handlers.keydown({
+  key:'v',code:'KeyV',ctrlKey:true,currentTarget:h.el('#ime-input'),preventDefault(){},
+ });
+ await tick();
+ assert.equal(h.el('#paste-review').hidden,false);
+ await h.click('#paste-cancel');
+
+ // DOM paste fallback with an image item and no text also forwards Ctrl+V instead of refusing.
+ const beforeFallback=seen.length;
+ h.el('#ime-input').handlers.paste({
+  currentTarget:h.el('#ime-input'),
+  clipboardData:{getData:()=>'',items:[{kind:'file',type:'image/png'}]},
+  preventDefault(){},
+ });
+ await tick();
+ assert.equal(seen.length,beforeFallback+1);
+ assert.equal(seen.at(-1)[0],'key_event_shell');
+ assert.equal(seen.at(-1)[1].event.name,'v');
+ assert.equal(seen.at(-1)[1].event.ctrl,true);
+});
 test('a stuck old keyboard queue does not block a new session',async()=>{
  let epoch=0;const old=deferred(),seen=[];const h=harness(async(name,args)=>{if(name==='open_shell')return ++epoch;if(name==='key_event_shell'){seen.push(args.epoch);if(args.epoch===1)return old.promise;}return null;});
  const key=()=>h.el('canvas').handlers.keydown({key:'a',preventDefault(){}});

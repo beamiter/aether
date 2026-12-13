@@ -6,7 +6,8 @@ import {createPalettePainter} from './palette-raster.js';
 import {canRasterizeInk, createTruecolorPainter} from './truecolor-raster.js';
 
 export let CELL_WIDTH = 12, CELL_HEIGHT = 24, TERMINAL_FONT = '18px monospace';
-let CELL_TEXT_TOP = 2, fontRevision = 0;
+export let CELL_TEXT_TOP = 2;
+let fontRevision = 0;
 
 export function configureTerminalFont(document, {font_family: family, font_size: size}) {
   if (typeof family !== 'string' || !family || family.length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(family) ||

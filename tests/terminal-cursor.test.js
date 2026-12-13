@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {installTerminalCursor} from '../web/terminal-cursor.js';
+import {contrastCursorInk,installTerminalCursor} from '../web/terminal-cursor.js';
 import {paint} from '../web/frames.js';
 import {acceptChannelFrame} from '../web/frames-v4.js';
 import {packedRow} from './fixtures/packed-channel.js';
@@ -81,4 +81,88 @@ test('2x rejects clamped grids and stale device-scale claims without changing ba
  h.cursor.paint(large);assert.equal(h.layer.hidden,true);assert.ok(h.canvas.width*h.canvas.height<=16777216);
  const small=frame();h.cursor.paint(small);assert.equal(h.layer.hidden,false);h.reset();
  h.cursor.paint({...small,cursor_col:1},1);assert.equal(h.layer.hidden,true,'reported1x cannot use overlay while real device is2x');assert.ok(h.work()>0);
+});
+
+test('focused block cursor fills solid with inverted glyph, turns hollow on blur, and blinks only when idle',()=>{
+ let focused=true,nextTimer=1;
+ const timers=new Map(),glyphDraws=[];
+ const parent={};
+ const view={
+  setTimeout(fn,ms){const id=nextTimer++;timers.set(id,{fn,ms});return id;},
+  clearTimeout(id){timers.delete(id);},
+ };
+ const document={
+  hidden:false,
+  defaultView:view,
+  documentElement:{lang:'en',dir:'ltr'},
+  fonts:{status:'loaded',addEventListener(){}},
+  createElement(tag){
+   assert.equal(tag,'canvas');
+   const ctx={
+    setTransform(){},clearRect(){},fillRect(){},
+    fillText(text,x,y){glyphDraws.push({text,x,y,fillStyle:this.fillStyle,font:this.font});},
+   };
+   return {className:'',width:0,height:0,style:{},hidden:true,setAttribute(){},getContext:()=>ctx};
+  },
+ };
+ const g={globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1,filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,direction:'ltr',textAlign:'start',
+  setTransform(){},clearRect(){},fillRect(){},strokeRect(){},fillText(){},save(){},restore(){},beginPath(){},rect(){},clip(){}};
+ const canvas={width:300,height:150,style:{},ownerDocument:document,parentElement:parent,offsetLeft:0,offsetTop:0,getContext:()=>g,addEventListener(){},
+  getBoundingClientRect(){return{left:10,top:20,width:Number.parseFloat(this.style.width)||this.width,height:Number.parseFloat(this.style.height)||this.height};}};
+ const children=[];
+ const props=new Map();
+ const layer={style:{setProperty(k,v){props.set(k,v);}},dataset:{},hidden:true,ownerDocument:document,parentElement:parent,appendChild(node){children.push(node);}};
+ const cursor=installTerminalCursor({canvas,layer,paint,getScale:()=>1,isFocused:()=>focused});
+
+ const initial=frame({cursor_shape:'block',cursor_color:'#9ac6ff'});
+ cursor.paint(initial);
+ assert.equal(layer.hidden,false);
+ assert.equal(layer.style.backgroundColor,'#9ac6ff');
+ assert.equal(layer.dataset.focused,'true');
+ assert.equal(layer.dataset.filled,'true');
+ assert.equal(props.get('--cursor-color'),'#9ac6ff');
+ assert.equal(children.length,1);
+ assert.equal(children[0].hidden,false);
+ assert.equal(glyphDraws.at(-1).text,'A');
+ assert.equal(glyphDraws.at(-1).fillStyle,'#173859');
+ assert.equal(layer.dataset.idle,undefined);
+ assert.equal(timers.size,1);
+
+ // Firing the idle timer enables smooth blink.
+ const [timerEntry]=[...timers.values()];
+ timers.clear();
+ timerEntry.fn();
+ assert.equal(layer.dataset.idle,'true');
+
+ // Moving the cursor resets blink immediately and hides glyph on blank spaces.
+ const rows=initial.rows.map(r=>r.slice());
+ rows[1][1]=cell(' ');
+ cursor.paint({...initial,revision:2,rows,cursor_col:1});
+ assert.equal(layer.dataset.idle,undefined);
+ assert.equal(children[0].hidden,true);
+ assert.equal(layer.style.backgroundColor,'#9ac6ff');
+
+ // Blurring switches block cursor to hollow outline and cancels idle timer.
+ focused=false;
+ cursor.setFocused(false);
+ assert.equal(layer.dataset.focused,'false');
+ assert.equal(layer.dataset.filled,'false');
+ assert.equal(layer.style.backgroundColor,'transparent');
+ assert.equal(layer.style.borderColor,'#9ac6ff');
+ assert.equal(timers.size,0);
+
+ // Refocusing restores solid block cursor and reschedules idle timer.
+ focused=true;
+ cursor.setFocused(true);
+ assert.equal(layer.dataset.focused,'true');
+ assert.equal(layer.dataset.filled,'true');
+ assert.equal(layer.style.backgroundColor,'#9ac6ff');
+ assert.equal(timers.size,1);
+
+ // Contrast helper picks readable ink even when cursor and background match.
+ assert.equal(contrastCursorInk('#9ac6ff','#173859'),'#173859');
+ assert.equal(contrastCursorInk('#9ac6ff','#9ac6ff'),'#0b1017');
+ assert.equal(contrastCursorInk('#101820','#101820'),'#f8fafc');
+ cursor.clear();
+ assert.equal(timers.size,0);
 });

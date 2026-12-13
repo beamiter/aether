@@ -16,6 +16,10 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     const epoch=getEpoch();
     if(epoch!==null)rejected={epoch,until:now()+750};
   }
+  function clearGuard(){
+    rejected=null;
+    blockedReturn=null;
+  }
   function refuse(message){
     guardSubmit();
     onError(message);
@@ -85,6 +89,6 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));
-  return {offer,reset,guardSubmit,handleOriginKey:event=>reviewKey(event,true)};
+  return {offer,reset,guardSubmit,clearGuard,handleOriginKey:event=>reviewKey(event,true)};
 }
 

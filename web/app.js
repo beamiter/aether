@@ -391,10 +391,11 @@ terminalChatSend.addEventListener('mousedown',event=>event.preventDefault());
 document.addEventListener?.('keydown',event=>{
   if(event.key==='Tab'&&!event.isComposing&&event.keyCode!==229&&ime.isComposing())ime.reset();
 },true);
-globalThis.addEventListener?.('blur',()=>{ime.reset();terminalKeys.reset();paneIntent.cancel();});
-imeInput.addEventListener('blur',terminalKeys.reset);
-canvas.addEventListener('blur',terminalKeys.reset);
-document.addEventListener?.('visibilitychange',()=>{if(document.hidden){terminalKeys.reset();paneIntent.cancel();}});
+let pendingCtrlV=null;
+globalThis.addEventListener?.('blur',()=>{pendingCtrlV=null;ime.reset();terminalKeys.reset();paneIntent.cancel();});
+imeInput.addEventListener('blur',()=>{pendingCtrlV=null;terminalKeys.reset();});
+canvas.addEventListener('blur',()=>{pendingCtrlV=null;terminalKeys.reset();});
+document.addEventListener?.('visibilitychange',()=>{if(document.hidden){pendingCtrlV=null;terminalKeys.reset();paneIntent.cancel();}});
 canvas.addEventListener('click',event=>{
   if(!event.defaultPrevented&&!event.ctrlKey)focusTerminalSurface(!!owner&&!keyQueue.locked);
 });
@@ -408,7 +409,23 @@ const reportWindowPixels = windowPixelQueue({
   getOwner: windowPixelOwner,
   update: (attachment, geometry) => invoke('set_shell_window_pixels', {owner:attachment, ...geometry}),
 });
-const terminalCursor=installTerminalCursor({canvas,layer:document.querySelector('#terminal-cursor'),paint});
+let cursorWindowActive=true;
+function terminalCursorFocused(){
+  const active=document.activeElement;
+  const docFocused=typeof document.hasFocus==='function'?document.hasFocus():true;
+  return cursorWindowActive && !document.hidden && docFocused && (active===canvas || active===imeInput);
+}
+const terminalCursor=installTerminalCursor({
+  canvas,layer:document.querySelector('#terminal-cursor'),paint,isFocused:terminalCursorFocused,
+});
+function syncTerminalCursorFocus(){
+  terminalCursor.setFocused(terminalCursorFocused());
+}
+document.addEventListener?.('focusin',syncTerminalCursorFocus);
+document.addEventListener?.('focusout',()=>{void Promise.resolve().then(syncTerminalCursorFocus);});
+document.addEventListener?.('visibilitychange',syncTerminalCursorFocus);
+globalThis.addEventListener?.('focus',()=>{cursorWindowActive=true;syncTerminalCursorFocus();});
+globalThis.addEventListener?.('blur',()=>{cursorWindowActive=false;syncTerminalCursorFocus();});
 let lastPaintScale = null;
 function reportPaintedWindowPixels(frame) {
   const active = windowPixelOwner();
@@ -3249,6 +3266,46 @@ function enqueueLogical(command,payload,onReceipt,permit){
   });
   return queue.chain;
 }
+function forwardPlainCtrlV(captured){
+  if(keyboardView()){
+    terminalKeys.down(captured.downEvent,false);
+    if(captured.upEvent)terminalKeys.up(captured.upEvent);
+    return;
+  }
+  enqueueLogical('key_shell',{name:captured.name,shift:false,alt:false,ctrl:true});
+}
+function clipboardHasImage(data){
+  if(!data)return false;
+  if(Array.from(data.items??[]).some(item=>typeof item?.type==='string'&&item.type.toLowerCase().startsWith('image/')))return true;
+  if(Array.from(data.files??[]).some(file=>typeof file?.type==='string'&&file.type.toLowerCase().startsWith('image/')))return true;
+  if(Array.from(data.types??[]).some(type=>typeof type==='string'&&type.toLowerCase().startsWith('image/')))return true;
+  return false;
+}
+function captureCtrlVEvent(event){
+  const capsLock=event.getModifierState?.('CapsLock')===true;
+  const numLock=event.getModifierState?.('NumLock')===true;
+  const name=terminalKeyName(event)||'v';
+  return {
+    name,
+    code:event.code||'KeyV',
+    origin:event.currentTarget,
+    attachment:inputOwner(),
+    downEvent:{
+      key:event.key,
+      code:event.code||'KeyV',
+      shiftKey:false,
+      altKey:false,
+      ctrlKey:true,
+      metaKey:false,
+      repeat:false,
+      isTrusted:event.isTrusted===true,
+      keyCode:event.keyCode??0,
+      isComposing:false,
+      getModifierState:flag=>flag==='CapsLock'?capsLock:flag==='NumLock'?numLock:false,
+    },
+    upEvent:null,
+  };
+}
 function keydown(event){
   terminalKeys.clearText();
   // Respect an earlier control or capture handler that already owns this key.
@@ -3260,8 +3317,43 @@ function keydown(event){
       terminalChat.currentSurface()==='prompt')blocks.followOnSubmit();
   if(terminalChat.currentSurface()==='prompt'&&blocks.pageTranscript(event)){event.preventDefault();return;}
   if(inlineHistory.page(event)){event.preventDefault();return;}
-  // Reserve only desktop paste chords. Ctrl+Alt+V belongs to the PTY.
-  if(!event.altKey&&((!!event.ctrlKey!==!!event.metaKey&&event.key.toLowerCase()==='v')||
+  // Plain Ctrl+V checks the native clipboard so image pastes forward Ctrl+V
+  // to CLI tools (agy, codex, claude, etc.) while text keeps paste review.
+  const plainCtrlV=event.ctrlKey&&!event.shiftKey&&!event.altKey&&!event.metaKey&&event.key.toLowerCase()==='v';
+  if(plainCtrlV){
+    if(event.repeat){event.preventDefault?.();return;}
+    pasteReview.guardSubmit();
+    if(typeof invoke==='function'){
+      const captured=captureCtrlVEvent(event);
+      event.preventDefault?.();
+      pendingCtrlV=captured;
+      void invoke('read_terminal_paste').then(result=>{
+        if(pendingCtrlV===captured)pendingCtrlV=null;
+        if(!result?.kind || inputOwner()!==captured.attachment || input.disabled || keyQueue.locked)return;
+        if(result.kind==='image'||result.kind==='empty'){
+          pasteReview.clearGuard();
+          forwardPlainCtrlV(captured);
+          return;
+        }
+        if(result.kind==='too_large'){
+          pasteReview.offer('x'.repeat(4097),captured.origin);
+          return;
+        }
+        if(result.kind==='text'){
+          pasteReview.offer(result.text,captured.origin);
+        }
+      }).catch(()=>{
+        if(pendingCtrlV===captured)pendingCtrlV=null;
+        if(inputOwner()!==captured.attachment || input.disabled || keyQueue.locked)return;
+        pasteReview.clearGuard();
+        forwardPlainCtrlV(captured);
+      });
+    }
+    return;
+  }
+  // Reserve remaining desktop paste chords. Ctrl+Alt+V belongs to the PTY.
+  if(!event.altKey&&((event.ctrlKey&&event.shiftKey&&!event.metaKey&&event.key.toLowerCase()==='v')||
+      (event.metaKey&&!event.ctrlKey&&event.key.toLowerCase()==='v')||
       (event.key==='Insert'&&event.shiftKey&&!event.ctrlKey&&!event.metaKey))){
     pasteReview.guardSubmit();
     return;
@@ -3281,11 +3373,41 @@ function keydown(event){
   if(event.currentTarget===imeInput&&!namedKey&&!keypad&&!event.ctrlKey&&!event.altKey)return;
   event.preventDefault();enqueueLogical('key_shell',{name,shift:event.shiftKey,alt:event.altKey,ctrl:event.ctrlKey,...(keypad?{keypad}:{})});
 }
+function keyup(event){
+  if(pendingCtrlV&&(event.code===pendingCtrlV.code||event.key?.toLowerCase()==='v')){
+    const capsLock=event.getModifierState?.('CapsLock')===true;
+    const numLock=event.getModifierState?.('NumLock')===true;
+    pendingCtrlV.upEvent={
+      key:event.key,
+      code:event.code||pendingCtrlV.code,
+      shiftKey:!!event.shiftKey,
+      altKey:!!event.altKey,
+      ctrlKey:!!event.ctrlKey,
+      metaKey:!!event.metaKey,
+      defaultPrevented:false,
+      isTrusted:event.isTrusted===true,
+      keyCode:event.keyCode??0,
+      isComposing:false,
+      getModifierState:flag=>flag==='CapsLock'?capsLock:flag==='NumLock'?numLock:false,
+    };
+    return;
+  }
+  terminalKeys.up(event);
+}
 canvas.addEventListener('keydown',keydown);imeInput.addEventListener('keydown',keydown);
-canvas.addEventListener('keyup',terminalKeys.up);imeInput.addEventListener('keyup',terminalKeys.up);
+canvas.addEventListener('keyup',keyup);imeInput.addEventListener('keyup',keyup);
 function paste(event){
   if(epoch===null||input.disabled)return;
   event.preventDefault();const text=event.clipboardData?.getData('text/plain')||'';
+  if(!text&&clipboardHasImage(event.clipboardData)){
+    pasteReview.clearGuard();
+    forwardPlainCtrlV({
+      name:'v',code:'KeyV',origin:event.currentTarget,attachment:inputOwner(),
+      downEvent:{key:'v',code:'KeyV',shiftKey:false,altKey:false,ctrlKey:true,metaKey:false,repeat:false,isTrusted:false,keyCode:0,isComposing:false,getModifierState:()=>false},
+      upEvent:null,
+    });
+    return;
+  }
   pasteReview.offer(text,event.currentTarget);
 }
 canvas.addEventListener('paste',paste);imeInput.addEventListener('paste',paste);

@@ -1142,7 +1142,50 @@ dialog .buttons {
 #vproject-output:empty, #vproject-diagnostics:empty {display: none;}
 
 .terminal-surface {position: relative; width: max-content;}
-#terminal-cursor {position: absolute; pointer-events: none; box-sizing: border-box; forced-color-adjust: none;}
+.terminal-surface > canvas {cursor: text;}
+@keyframes aether-cursor-blink {
+  0%, 46% {opacity: 1;}
+  66%, 82% {opacity: .16;}
+  100% {opacity: 1;}
+}
+#terminal-cursor {
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+  forced-color-adjust: none;
+  border-radius: 1.5px;
+  transition: opacity 110ms ease, box-shadow 110ms ease;
+  will-change: opacity;
+}
+#terminal-cursor[data-shape="block"] {border-radius: 2px;}
+#terminal-cursor[data-shape="beam"],
+#terminal-cursor[data-shape="underline"] {border-radius: 1px;}
+#terminal-cursor[data-focused="true"][data-shape="block"][data-filled="true"] {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--cursor-color, #9ac6ff) 32%, transparent);
+}
+#terminal-cursor[data-focused="true"][data-shape="block"][data-filled="translucent"] {
+  background-color: color-mix(in srgb, var(--cursor-color, #9ac6ff) 24%, transparent) !important;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--cursor-color, #9ac6ff) 28%, transparent);
+}
+#terminal-cursor[data-focused="true"]:is([data-shape="beam"], [data-shape="underline"]) {
+  box-shadow: 0 0 7px color-mix(in srgb, var(--cursor-color, #9ac6ff) 48%, transparent);
+}
+#terminal-cursor[data-focused="false"] {box-shadow: none;}
+#terminal-cursor[data-focused="false"][data-shape="block"] {opacity: .68;}
+#terminal-cursor[data-focused="false"]:is([data-shape="beam"], [data-shape="underline"]) {opacity: .42;}
+#terminal-cursor[data-focused="true"][data-idle="true"] {
+  animation: aether-cursor-blink 1.15s ease-in-out infinite;
+}
+.terminal-cursor-glyph {
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  pointer-events: none;
+  display: block;
+}
+@media (prefers-reduced-motion: reduce) {
+  #terminal-cursor[data-focused="true"][data-idle="true"] {animation: none;}
+}
 #terminal-selection {position: absolute; inset: 0; pointer-events: none;}
 #terminal-selection span {position: absolute; background: #9ac6ff55; box-shadow: inset 0 0 0 1px #9ac6ff99;}
 

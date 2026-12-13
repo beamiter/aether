@@ -386,9 +386,149 @@ pub(crate) async fn tick_terminal_clipboard<R: tauri::Runtime>(
         .ok_or_else(|| "Terminal clipboard callback was cancelled.".to_owned())?
 }
 
+const MAX_TERMINAL_PASTE_BYTES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasteTargetKind {
+    Image,
+    Text,
+    Empty,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum TerminalPaste {
+    Image,
+    Text { text: String },
+    TooLarge,
+    Empty,
+}
+
+fn classify_clipboard_targets<S: AsRef<str>>(targets: &[S]) -> PasteTargetKind {
+    let mut has_text = false;
+    for target in targets {
+        let lower = target.as_ref().trim().to_ascii_lowercase();
+        if lower.starts_with("image/") {
+            return PasteTargetKind::Image;
+        }
+        if matches!(
+            lower.as_str(),
+            "utf8_string" | "string" | "text" | "compound_text" | "text/plain"
+        ) || lower.starts_with("text/plain;")
+        {
+            has_text = true;
+        }
+    }
+    if has_text {
+        PasteTargetKind::Text
+    } else {
+        PasteTargetKind::Empty
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+) -> Result<TerminalPaste, String> {
+    crate::require_terminal_window(&window)?;
+    let target = window.clone();
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    window
+        .run_on_main_thread(move || {
+            let Ok(native) = target.gtk_window() else {
+                let _ = sender.try_send(Ok(TerminalPaste::Empty));
+                return;
+            };
+            let Some(clipboard) = gtk::Clipboard::default(&native.display()) else {
+                let _ = sender.try_send(Ok(TerminalPaste::Empty));
+                return;
+            };
+            let finished = std::rc::Rc::new(std::cell::Cell::new(false));
+            let finish = {
+                let finished = finished.clone();
+                let sender = sender.clone();
+                move |value: TerminalPaste| {
+                    if !finished.replace(true) {
+                        let _ = sender.try_send(Ok(value));
+                    }
+                }
+            };
+            let timeout_finish = finish.clone();
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                timeout_finish(TerminalPaste::Empty);
+            });
+            let target_finish = finish.clone();
+            clipboard.request_contents(&gtk::gdk::Atom::intern("TARGETS"), move |clipboard, selection| {
+                if finished.get() {
+                    return;
+                }
+                let names: Vec<String> = selection
+                    .targets()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|atom| atom.name().to_string())
+                    .collect();
+                match classify_clipboard_targets(&names) {
+                    PasteTargetKind::Image => target_finish(TerminalPaste::Image),
+                    PasteTargetKind::Empty => target_finish(TerminalPaste::Empty),
+                    PasteTargetKind::Text => {
+                        let text_finish = target_finish.clone();
+                        clipboard.request_text(move |_, text| {
+                            let paste = match text {
+                                Some(text) if !text.is_empty() => {
+                                    let text = text.to_string();
+                                    if text.len() > MAX_TERMINAL_PASTE_BYTES {
+                                        TerminalPaste::TooLarge
+                                    } else {
+                                        TerminalPaste::Text { text }
+                                    }
+                                }
+                                _ => TerminalPaste::Empty,
+                            };
+                            text_finish(paste);
+                        });
+                    }
+                }
+            });
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .recv()
+        .await
+        .ok_or_else(|| "Terminal paste callback was cancelled.".to_owned())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_target_classification_prioritizes_images_over_text() {
+        assert_eq!(
+            classify_clipboard_targets(&["TARGETS", "image/png"]),
+            PasteTargetKind::Image
+        );
+        assert_eq!(
+            classify_clipboard_targets(&["text/html", "IMAGE/JPEG", "UTF8_STRING"]),
+            PasteTargetKind::Image
+        );
+        assert_eq!(
+            classify_clipboard_targets(&["UTF8_STRING", "text/plain;charset=utf-8"]),
+            PasteTargetKind::Text
+        );
+        assert_eq!(
+            classify_clipboard_targets(&["text/plain"]),
+            PasteTargetKind::Text
+        );
+        assert_eq!(
+            classify_clipboard_targets(&["text/uri-list", "x-special/gnome-copied-files"]),
+            PasteTargetKind::Empty
+        );
+        assert_eq!(
+            classify_clipboard_targets::<&str>(&[]),
+            PasteTargetKind::Empty
+        );
+    }
     #[test]
     fn read_fences_survive_ordinary_ticks_but_not_owner_or_document_boundaries() {
         let authorization = Authorization {

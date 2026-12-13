@@ -1263,6 +1263,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             pane_git::local_pane_directories,
             terminal_notifications::configure_terminal_notifications,
             terminal_clipboard::begin_terminal_clipboard_scope,
+            terminal_clipboard::read_terminal_paste,
             terminal_clipboard::tick_terminal_clipboard,
             cli::claim_startup_options,
             command_correction::configure_command_corrections,
