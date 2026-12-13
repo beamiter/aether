@@ -40,6 +40,7 @@ import {openEvaTaskAttention, openEvaTaskComposer, setWorkspaceEvaReviewer} from
 import {acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
 import {createSshPollController} from './ssh-poll-controller.js';
 import {dividerOffsetCss,dividerShare,splitShareAriaText} from './split-divider.js';
+import {decodeWorkspaceTree,encodeWorkspaceTree} from './workspace-persistence.js';
 import {installFilePreviewPanel} from './file-preview-panel.js';
 import {openVim9Snapshot,openVim9Launch} from './vim9-workbench.js';
 import {installPasteReview} from './paste.js';
@@ -4858,14 +4859,6 @@ if(invoke)terminalFiles=installSshFiles(document,invoke,{canLaunchFolder:()=>ssh
 }});
 
 
-function encodeWorkspaceTree(node,ids){
-  return Object.hasOwn(node,'epoch')?{viewId:ids.get(node.epoch)}:
-    {arrangement:node.arrangement,share:node.share,first:encodeWorkspaceTree(node.first,ids),second:encodeWorkspaceTree(node.second,ids)};
-}
-function decodeWorkspaceTree(node,runtime){
-  return Object.hasOwn(node,'viewId')?{epoch:runtime.get(node.viewId)}:
-    {arrangement:node.arrangement,share:node.share,first:decodeWorkspaceTree(node.first,runtime),second:decodeWorkspaceTree(node.second,runtime)};
-}
 function saveCurrentWorkspace(local,epochs,complete,writeLocal){
   if(!complete&&savedGroupLayout)return false;
   const viewIds=new Map();

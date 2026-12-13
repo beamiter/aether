@@ -1,6 +1,16 @@
 import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
 
+function paletteScore(action, lowerTerm, words, keysFor) {
+  const label = action.label.toLowerCase();
+  if (label === lowerTerm || keysFor(action).some(key => key.toLowerCase() === lowerTerm)) return 0;
+  if (label.startsWith(lowerTerm)) return 1;
+  const labelWords = label.split(/[\s:/-]+/);
+  if (words.every(word => labelWords.some(token => token.startsWith(word)))) return 2;
+  if (words.every(word => label.includes(word))) return 3;
+  return 4;
+}
+
 // Prefer exact words in labels and active bindings. Only fall back to a
 // subsequence when a normal search produced no results.
 export function paletteMatches(value, actions, keysFor, sources = {}) {
@@ -11,12 +21,17 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
   const rows = prefix === '#' ? [] : [...actions];
   if (sources['#'] && (prefix === '#' || !prefix && term)) rows.push(...sources['#']());
   if (!term) return rows;
-  const words = term.toLowerCase().split(/\s+/);
+  const lowerTerm = term.toLowerCase();
+  const words = lowerTerm.split(/\s+/);
   const strict = rows.filter(action => {
     const text = [action.label, ...keysFor(action)].join(' ').toLowerCase();
     return words.every(word => text.includes(word));
   });
-  if (strict.length || term.length < 3) return strict;
+  if (strict.length) {
+    // Stable sort promotes exact, prefix, and word-boundary hits above loose matches.
+    return strict.sort((a, b) => paletteScore(a, lowerTerm, words, keysFor) - paletteScore(b, lowerTerm, words, keysFor));
+  }
+  if (term.length < 3) return strict;
   return rows.filter(action => words.every(word => fuzzyHistoryMatch(action.label, word)));
 }
 

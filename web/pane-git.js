@@ -83,9 +83,10 @@ export function installPaneGit(document, {invoke, getOwner, getPanes,
     if (busy) again = true;
     void refresh();
   }
-  const timer = interval(refresh, 1500);
+  const timer = interval(refresh, 3000);
   document.addEventListener('visibilitychange', refreshAfterViewChange);
   document.addEventListener('aether-tab-privacy-changed', refreshAfterViewChange);
+  document.defaultView?.addEventListener?.('focus', refresh);
   void refresh();
   return () => {
     disposed = true;
@@ -93,6 +94,7 @@ export function installPaneGit(document, {invoke, getOwner, getPanes,
     cancelInterval(timer);
     document.removeEventListener('visibilitychange', refreshAfterViewChange);
     document.removeEventListener('aether-tab-privacy-changed', refreshAfterViewChange);
+    document.defaultView?.removeEventListener?.('focus', refresh);
     for (const entry of labels.values()) entry.label.remove();
     labels.clear();
   };

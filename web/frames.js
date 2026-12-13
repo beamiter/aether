@@ -155,6 +155,7 @@ const paintPalette = createPalettePainter();
 let paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
 let scratchSlots = new Uint16Array(0);
 let scratchIndices = new Uint32Array(0);
+const scratchRasterRows = [];
 
 function rentSlots(length) {
   if (scratchSlots.length < length) scratchSlots = new Uint16Array(length);
@@ -769,22 +770,25 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // perform a full repaint even if it has the same grid and row references.
   painted.delete(canvas);
   const admittedFrame = frame;
-  if (rows !== sourceFrame.rows && damage.length) {
+  const materializedRows = rows !== sourceFrame.rows && damage.length > 0;
+  if (materializedRows) {
     // Drawing helpers read only damaged spans, including complete wide pairs.
-    // Keep full-row copies native; sparse edits need only their visited cells.
-    const rasterRows = new Array(rows.length);
+    // Reuse a transient row array and clear touched entries in finally so no
+    // cell references outlive this synchronous paint.
+    scratchRasterRows.length = rows.length;
     for (const {y,first,last} of damage) {
       const row = rows[y];
-      if (Array.isArray(row)) rasterRows[y] = row;
+      if (Array.isArray(row)) scratchRasterRows[y] = row;
       else if (first === 0 && last === row.length) {
-        rasterRows[y] = Object.assign(row.slice(), {imageSlices:row.imageSlices});
+        scratchRasterRows[y] = Object.assign(row.slice(), {imageSlices:row.imageSlices});
       } else {
-        const raster = rasterRows[y] ??= Object.assign(new Array(row.length), {imageSlices:row.imageSlices});
+        const raster = scratchRasterRows[y] ??= Object.assign(new Array(row.length), {imageSlices:row.imageSlices});
         for (let x=first; x<last; x++) raster[x] = row.cell(x);
       }
     }
-    frame = {...frame,rows:rasterRows};
+    frame = {...frame,rows:scratchRasterRows};
   }
+  try {
   // Assigning a dimension clears and resets Canvas even if the value is unchanged.
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
@@ -896,4 +900,9 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
   }
   painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision,fontRevision});
+  } finally {
+    if (materializedRows) {
+      for (const {y} of damage) scratchRasterRows[y] = undefined;
+    }
+  }
 }

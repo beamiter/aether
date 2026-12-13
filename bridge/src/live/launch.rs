@@ -1,0 +1,416 @@
+//! Session creation and shell/command launching for `LiveBridge`.
+use super::{close_work, LiveBridge, RawSuffix, ViewportPixels, CELL_PIXELS, EDITOR_START_LIMIT};
+use crate::semantic;
+use jterm_headless_session_spike::Session;
+use std::{collections::BTreeMap, time::Instant};
+
+impl LiveBridge {
+    pub fn open(&mut self, rows: usize, cols: usize) -> Result<u32, String> {
+        self.open_with_window_pixels(rows, cols, false, None)
+    }
+
+    // Legacy SSH clients can encode disambiguated presses. Lift this limit
+    // when the writer has selected physical key events.
+    pub(crate) fn open_remote(&mut self, rows: usize, cols: usize) -> Result<u32, String> {
+        let epoch = self.open(rows, cols)?;
+        let session = self.session.as_mut().unwrap();
+        session.enable_keyboard_disambiguation();
+        session.enable_grapheme_clusters();
+        session.enable_underline_colors();
+        session.enable_history_preserving_resize();
+        Ok(epoch)
+    }
+
+    pub(crate) fn enable_remote_keyboard_events(&mut self, epoch: u32) -> Result<(), String> {
+        self.check(epoch)?;
+        if !self.remote_keyboard_events {
+            self.session
+                .as_mut()
+                .unwrap()
+                .enable_native_keyboard_reporting();
+            self.remote_keyboard_events = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remote_keyboard_events_enabled(&self) -> bool {
+        self.remote_keyboard_events
+    }
+
+    pub fn open_integrated(&mut self, rows: usize, cols: usize) -> Result<u32, String> {
+        self.open_with_window_pixels(rows, cols, true, None)
+    }
+
+    pub fn open_with_window_pixels(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+    ) -> Result<u32, String> {
+        let env = self
+            .inline_graphics
+            .then_some([("TERM_PROGRAM", "aether-kitty")]);
+        self.open_shell(
+            rows,
+            cols,
+            integrated,
+            pixels,
+            env.as_slice().as_flattened(),
+        )
+    }
+
+    /// Start a shell owned by the Aether desktop with its own PTY identity.
+    pub fn open_desktop_shell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        self.open_desktop_shell_in_directory(rows, cols, integrated, pixels, version, None)
+    }
+
+    /// Inherit a host-pinned directory without changing the shell environment.
+    pub fn open_desktop_shell_in_directory(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+    ) -> Result<u32, String> {
+        self.open_desktop_shell_with_environment(
+            rows,
+            cols,
+            integrated,
+            pixels,
+            version,
+            directory,
+            &[],
+        )
+    }
+
+    /// Host-only interactive overrides. Explicit commands and remote
+    /// transports do not use this entry point.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_desktop_shell_with_environment(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+        extra: &[(String, String)],
+    ) -> Result<u32, String> {
+        let program = if self.inline_graphics {
+            "aether-kitty"
+        } else {
+            "aether"
+        };
+        let journal_bound = integrated && self.local_desktop;
+        let epoch =
+            self.open_session(close_work::Profile::interactive(integrated), |epoch, id| {
+                let mut environment =
+                    vec![("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)];
+                environment.extend(
+                    extra
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                );
+                if journal_bound {
+                    environment.push(("JSH_SESSION_ID", id));
+                }
+                Session::spawn_family_with_environment_in_directory(
+                    rows,
+                    cols,
+                    epoch,
+                    integrated,
+                    pixels.map(ViewportPixels::native),
+                    &environment,
+                    directory,
+                )
+            })?;
+        self.journal_session_id = journal_bound.then(|| self.id.clone());
+        if journal_bound {
+            // Until jsh has put its slave in raw mode the line discipline
+            // echoes keys and turns Enter into LF. A startup script which
+            // reads from the tty must still be able to receive input.
+            self.first_editor_deadline = Some(Instant::now() + EDITOR_START_LIMIT);
+        }
+        Ok(epoch)
+    }
+
+    pub(super) fn open_shell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        integrated: bool,
+        pixels: Option<ViewportPixels>,
+        env: &[(&str, &str)],
+    ) -> Result<u32, String> {
+        let pixels = pixels.map(ViewportPixels::native);
+        let journal_bound = integrated && self.local_desktop;
+        let epoch = self.open_session(
+            close_work::Profile::interactive(integrated),
+            move |epoch, id| {
+                let mut environment = env
+                    .iter()
+                    .copied()
+                    .filter(|(key, _)| !journal_bound || *key != "JSH_SESSION_ID")
+                    .collect::<Vec<_>>();
+                if journal_bound {
+                    environment.push(("JSH_SESSION_ID", id));
+                }
+                Session::spawn_family_with_environment(
+                    rows,
+                    cols,
+                    epoch,
+                    integrated,
+                    pixels,
+                    &environment,
+                )
+            },
+        )?;
+        self.journal_session_id = journal_bound.then(|| self.id.clone());
+        Ok(epoch)
+    }
+
+    /// Launch a dedicated local editor from a host-authorized argv and cwd.
+    /// A fresh bridge's first epoch matches the prepared Session's epoch.
+    pub fn open_prepared_editor(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        cwd: &std::path::Path,
+        env: &[(std::ffi::OsString, std::ffi::OsString)],
+    ) -> Result<u32, String> {
+        if self.epoch != 0 {
+            return Err("A prepared editor requires a fresh terminal owner.".into());
+        }
+        self.open_session(close_work::Profile::Explicit, |_, _| {
+            Session::spawn_command(rows, cols, argv, Some(cwd), env)
+        })
+    }
+
+    /// Start one explicit desktop command with the ordinary process environment.
+    /// A fresh owner keeps the prepared command's first engine epoch aligned.
+    pub fn open_desktop_command(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        cwd: &std::path::Path,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        if self.epoch != 0 {
+            return Err("A startup command requires a fresh terminal owner.".into());
+        }
+        self.open_explicit_command(rows, cols, argv, Some(cwd), pixels, version)
+    }
+
+    /// Start a native-resolved remote launcher in a new local desktop tab.
+    /// Its PTY carries untrusted output and has no local shell integration.
+    pub fn open_remote_command(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        if !self.local_desktop {
+            return Err("Remote launch requires a local desktop terminal.".into());
+        }
+        self.open_explicit_command(rows, cols, argv, None, pixels, version)
+    }
+
+    fn open_explicit_command(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        startup_directory: Option<&std::path::Path>,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        let mut environment: BTreeMap<std::ffi::OsString, std::ffi::OsString> =
+            std::env::vars_os().collect();
+        environment.extend(
+            jterm_headless_session_spike::terminal_profile::environment()
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into())),
+        );
+        environment.insert(
+            "TERM_PROGRAM".into(),
+            if self.inline_graphics {
+                "aether-kitty"
+            } else {
+                "aether"
+            }
+            .into(),
+        );
+        environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
+        let cwd = startup_directory.unwrap_or_else(|| {
+            // A remote tab has no local project or inherited journal identity.
+            // The deploy launcher otherwise prepends unreviewed SSH options
+            // from the parent process to those validated by the host editor.
+            environment.remove(std::ffi::OsStr::new("JSH_REMOTE_SSH_ARGS"));
+            environment.remove(std::ffi::OsStr::new("JSH_SESSION_ID"));
+            environment.remove(std::ffi::OsStr::new("OLDPWD"));
+            environment.insert("PWD".into(), "/".into());
+            std::path::Path::new("/")
+        });
+        let environment: Vec<_> = environment.into_iter().collect();
+        self.open_session(close_work::Profile::Explicit, |_, _| {
+            let mut session = Session::spawn_command(rows, cols, argv, Some(cwd), &environment)?;
+            if let Some(pixels) = pixels {
+                session.set_window_pixels(rows, cols, pixels.native())?;
+            }
+            Ok(session)
+        })
+    }
+
+    /// Launch a selected interactive executable without shell interpolation,
+    /// entering the native caller's inherited cwd descriptor before exec.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_desktop_custom_shell(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        shell: &std::path::Path,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+    ) -> Result<u32, String> {
+        self.open_desktop_custom_shell_with_environment(
+            rows,
+            cols,
+            shell,
+            pixels,
+            version,
+            directory,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_desktop_custom_shell_with_environment(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        shell: &std::path::Path,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+        extra: &[(String, String)],
+    ) -> Result<u32, String> {
+        use std::os::fd::AsFd;
+        if !shell.is_absolute() {
+            return Err("Select an absolute shell executable.".into());
+        }
+        let directory_file = if directory.is_none() {
+            Some(std::fs::File::open(".").map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        let directory = directory
+            .or_else(|| directory_file.as_ref().map(AsFd::as_fd))
+            .unwrap();
+        let argv = [shell.as_os_str().to_owned(), "-i".into()];
+        let mut environment: BTreeMap<std::ffi::OsString, std::ffi::OsString> =
+            std::env::vars_os().collect();
+        environment.extend(
+            jterm_headless_session_spike::terminal_profile::environment()
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into())),
+        );
+        environment.insert(
+            "TERM_PROGRAM".into(),
+            if self.inline_graphics {
+                "aether-kitty"
+            } else {
+                "aether"
+            }
+            .into(),
+        );
+        environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
+        environment.insert("SHELL".into(), shell.as_os_str().to_owned());
+        environment.extend(extra.iter().map(|(key, value)| (key.into(), value.into())));
+        let environment: Vec<_> = environment.into_iter().collect();
+        self.open_session(close_work::Profile::custom_interactive(shell), |_, _| {
+            let mut session =
+                Session::spawn_pinned_command(rows, cols, &argv, directory, &environment)?;
+            if let Some(pixels) = pixels {
+                session.set_window_pixels(rows, cols, pixels.native())?;
+            }
+            Ok(session)
+        })
+    }
+
+    fn open_session(
+        &mut self,
+        profile: close_work::Profile,
+        spawn: impl FnOnce(std::num::NonZeroU64, &str) -> Result<Session, String>,
+    ) -> Result<u32, String> {
+        if self.session.is_some() {
+            return Err("close the existing session first".into());
+        }
+        let epoch = self.epoch.checked_add(1).ok_or("epoch exhausted")?;
+        let id = semantic::session_id()?;
+        let command_source_stream = self.local_desktop.then(semantic::session_id).transpose()?;
+        let frame_epoch = std::num::NonZeroU64::new(u64::from(epoch)).ok_or("invalid epoch")?;
+        let mut session = spawn(frame_epoch, &id)?;
+        session.enable_ordered_input();
+        if self.local_desktop {
+            session.set_color_defaults(jterm_protocol::engine_projection::WIRE_COLOR_DEFAULTS);
+            session.enable_underline_colors();
+            session.enable_grapheme_clusters();
+            session.enable_pixel_mouse();
+            session.enable_native_keyboard_reporting();
+            session.enable_history_preserving_resize();
+        }
+        if self.inline_graphics {
+            session.enable_inline_graphics(CELL_PIXELS, crate::inline_png::decode);
+        }
+        if let Some(policy) = self.hyperlink_policy {
+            session.enable_hyperlinks(policy);
+        }
+        self.record_stable(session.terminal().frame()?);
+        self.unpublished_background = false;
+        self.epoch = epoch;
+        self.id = id;
+        self.journal_session_id = None;
+        self.generation = 1;
+        self.input_attached = true;
+        self.input_waits_for_snapshot = false;
+        self.first_editor_deadline = None;
+        self.resumed_from = None;
+        self.close_pid = session.child_pid();
+        self.close_start = session.child_pid().and_then(close_work::start_tick);
+        self.close_profile = profile;
+        self.close_touched = false;
+        self.session = Some(session);
+        self.flight = None;
+        self.accepted = None;
+        self.history_search = None;
+        self.submitted_chat_prompt = None;
+        self.command_batch_edits = Some(0);
+        self.command_batch_dirty_prompt = None;
+        self.command_source_stream = command_source_stream;
+        self.recent_commands = Default::default();
+        self.restored_commands = Default::default();
+        self.completed_visibility = Default::default();
+        self.raw = RawSuffix::default();
+        self.keyboard.clear();
+        self.remote_keyboard_events = false;
+        self.focus_state = None;
+        self.focus_retiring = false;
+        Ok(epoch)
+    }
+}

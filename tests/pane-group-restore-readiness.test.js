@@ -4,13 +4,12 @@ import {readFileSync} from 'node:fs';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
+import {decodeWorkspaceTree} from '../web/workspace-persistence.js';
 
 const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const start = app.indexOf('async function restoreWorkspace(checkpoint){');
 assert.ok(start >= 0);
 const restoreSource = app.slice(start, app.indexOf('\n}\n', start) + 3);
-const decodeStart = app.indexOf('function decodeWorkspaceTree(node,runtime){');
-const decodeSource = app.slice(decodeStart, app.indexOf('\n}\n', decodeStart) + 3);
 const savedLocal = index => 'abcd'[index].repeat(32);
 const savedSsh = 'e'.repeat(32);
 const fixture = fileURLToPath(new URL('../scripts/test-pane-groups-webkit.py', import.meta.url));
@@ -90,7 +89,7 @@ async function restoreAtRemoteReceipt({dropMetadata = false} = {}) {
       {id: 'group-c', active: savedLocal(3), metadata: {}, tree: {viewId: savedLocal(3)}},
     ],
   };
-  context.decodeWorkspaceTree = vm.runInNewContext(`(${decodeSource})`, context);
+  context.decodeWorkspaceTree = decodeWorkspaceTree;
   const restore = vm.runInNewContext(`(${restoreSource})`, context);
   const completed = restore(checkpoint);
   await entered;

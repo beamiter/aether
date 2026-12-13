@@ -3,6 +3,7 @@ use jterm_core::helper::{bounded_command_output, TrustedHelper};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
@@ -11,6 +12,27 @@ use std::{
 use tauri_terminal_frame_bridge::semantic::Attachment;
 
 const GIT: TrustedHelper = TrustedHelper::new("git", &["/usr/bin/git", "/bin/git"]);
+const GIT_IDLE_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GitStamp {
+    git_dir: PathBuf,
+    head: Option<FileStamp>,
+    index: Option<FileStamp>,
+}
+
+struct CachedGit {
+    checked_at: Option<Instant>,
+    stamp: Option<GitStamp>,
+    status: Option<(String, bool)>,
+}
 
 #[derive(Clone, Serialize)]
 pub(crate) struct PaneDirectory {
@@ -22,33 +44,87 @@ pub(crate) struct PaneDirectory {
 
 #[derive(Default)]
 pub(crate) struct PaneGit {
-    cache: BTreeMap<PathBuf, (Instant, Option<(String, bool)>)>,
+    cache: BTreeMap<PathBuf, CachedGit>,
 }
 
 impl PaneGit {
     fn read(&mut self, directories: Vec<(u32, PathBuf)>) -> Vec<PaneDirectory> {
         self.cache
             .retain(|path, _| directories.iter().any(|(_, cwd)| cwd == path));
+        let now = Instant::now();
         directories
             .into_iter()
             .map(|(epoch, path)| {
-                let cached = self
-                    .cache
-                    .entry(path.clone())
-                    .or_insert_with(|| (Instant::now() - Duration::from_secs(4), None));
-                if cached.0.elapsed() >= Duration::from_secs(3) {
-                    cached.1 = probe(&path);
-                    cached.0 = Instant::now();
+                let current_stamp = git_stamp(&path);
+                let cached = self.cache.entry(path.clone()).or_insert_with(|| CachedGit {
+                    checked_at: None,
+                    stamp: None,
+                    status: None,
+                });
+                let needs_probe = match (&current_stamp, &cached.stamp) {
+                    (None, None) => false,
+                    (None, Some(_)) => {
+                        cached.stamp = None;
+                        cached.status = None;
+                        cached.checked_at = Some(now);
+                        false
+                    }
+                    (Some(cur), Some(prev)) if cur == prev => cached
+                        .checked_at
+                        .is_none_or(|at| now.saturating_duration_since(at) >= GIT_IDLE_TTL),
+                    (Some(_), _) => true,
+                };
+                if needs_probe {
+                    cached.status = probe(&path);
+                    cached.stamp = current_stamp;
+                    cached.checked_at = Some(now);
                 }
                 PaneDirectory {
                     epoch,
                     cwd: visible(&path.to_string_lossy()),
-                    branch: cached.1.as_ref().map(|(branch, _)| branch.clone()),
-                    dirty: cached.1.as_ref().map(|(_, dirty)| *dirty),
+                    branch: cached.status.as_ref().map(|(branch, _)| branch.clone()),
+                    dirty: cached.status.as_ref().map(|(_, dirty)| *dirty),
                 }
             })
             .collect()
     }
+}
+
+fn stat_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+    })
+}
+
+fn find_git_dir(path: &Path) -> Option<PathBuf> {
+    let mut current = Some(path);
+    let mut depth = 0usize;
+    while let Some(dir) = current {
+        let candidate = dir.join(".git");
+        if candidate.exists() {
+            return Some(candidate);
+        }
+        depth += 1;
+        if depth >= 64 {
+            break;
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+fn git_stamp(path: &Path) -> Option<GitStamp> {
+    let git_dir = find_git_dir(path)?;
+    let head = stat_stamp(&git_dir.join("HEAD"));
+    let index = stat_stamp(&git_dir.join("index"));
+    Some(GitStamp {
+        git_dir,
+        head,
+        index,
+    })
 }
 
 fn visible(value: &str) -> String {
@@ -65,27 +141,8 @@ fn visible(value: &str) -> String {
         .collect()
 }
 
-fn has_git_ancestor(path: &Path) -> bool {
-    // Fast stat walk avoids spawning a git subprocess every 3s for non-repo directories.
-    let mut current = Some(path);
-    let mut depth = 0usize;
-    while let Some(dir) = current {
-        if dir.join(".git").exists() {
-            return true;
-        }
-        depth += 1;
-        if depth >= 64 {
-            break;
-        }
-        current = dir.parent();
-    }
-    false
-}
-
 fn probe(path: &Path) -> Option<(String, bool)> {
-    if !has_git_ancestor(path) {
-        return None;
-    }
+    find_git_dir(path)?;
     let mut command = Command::new(GIT.resolve()?);
     // Git environment can redirect discovery or launch helpers. Observe only
     // this independently verified directory using the system executable.
@@ -180,5 +237,33 @@ mod tests {
             Some(("HEAD (no branch)".into(), true))
         );
         assert_eq!(parse_status("fatal: not a repository"), None);
+    }
+
+    #[test]
+    fn git_stamp_tracks_head_and_index_changes_and_skips_non_git_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(git_stamp(root.path()).is_none());
+
+        let git_dir = root.path().join(".git");
+        std::fs::create_dir(&git_dir).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let nested = root.path().join("src/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        let first = git_stamp(&nested).expect("stamp inside git repo");
+        assert_eq!(first.git_dir, git_dir);
+        assert!(first.head.is_some());
+        assert!(first.index.is_none());
+
+        // Switching HEAD to a different ref length invalidates the stamp immediately.
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/feature/sota\n").unwrap();
+        let second = git_stamp(&nested).expect("updated stamp");
+        assert_ne!(first, second);
+
+        // Creating an index file invalidates the stamp immediately.
+        std::fs::write(git_dir.join("index"), "DIRC").unwrap();
+        let third = git_stamp(&nested).expect("stamp with index");
+        assert_ne!(second, third);
+        assert!(third.index.is_some());
     }
 }

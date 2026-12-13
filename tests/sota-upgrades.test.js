@@ -358,3 +358,32 @@ test('Workspace API chat exposes fenced language tags and secondary command foll
   byId('chat-block-suggest-secondary').handlers.click();
   assert.equal(byId('chat-draft').value, 'Suggest a fix.');
 });
+
+test('command palette ranks exact, prefix, and word-boundary matches ahead of loose matches', async () => {
+  const {paletteMatches} = await import('../web/terminal-shell.js');
+  const actions = [
+    {label: 'Add tab to split'},
+    {label: 'Equalize split sizes'},
+    {label: 'Split right'},
+    {label: 'Split'},
+  ];
+  const ranked = paletteMatches('split', actions, () => []);
+  assert.deepEqual(
+    ranked.map(a => a.label),
+    ['Split', 'Split right', 'Add tab to split', 'Equalize split sizes'],
+  );
+});
+
+test('workspace persistence encodes and decodes nested split trees losslessly', async () => {
+  const {encodeWorkspaceTree, decodeWorkspaceTree} = await import('../web/workspace-persistence.js');
+  const tree = {arrangement: 'columns', share: 600, first: {epoch: 1}, second: {arrangement: 'rows', share: 400, first: {epoch: 2}, second: {epoch: 3}}};
+  const ids = new Map([[1, 'v1'], [2, 'v2'], [3, 'v3']]);
+  const encoded = encodeWorkspaceTree(tree, ids);
+  assert.deepEqual(encoded, {
+    arrangement: 'columns', share: 600,
+    first: {viewId: 'v1'},
+    second: {arrangement: 'rows', share: 400, first: {viewId: 'v2'}, second: {viewId: 'v3'}},
+  });
+  const runtime = new Map([['v1', 1], ['v2', 2], ['v3', 3]]);
+  assert.deepEqual(decodeWorkspaceTree(encoded, runtime), tree);
+});
