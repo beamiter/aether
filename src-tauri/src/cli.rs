@@ -17,7 +17,7 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n  aether --ide [--] [PROJECT_OR_FILE]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --ide [PATH]              Start Vim9 in a project or file (default current directory)\n      --mode block|unified|chat Start an integrated jsh terminal in this mode\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check shortcut syntax, chords and actions\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
+pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n  aether --ide [--] [PROJECT_OR_FILE]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --ide [PATH]              Start Vim9 in a project or file (default current directory)\n      --mode shell|block|unified|chat\n                                Choose the initial terminal presentation\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check shortcut syntax, chords and actions\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
 
 const DEFAULT_CONFIG: &str = "# Aether shortcut overrides, merged with the built-in shortcuts.\n# Keep entries commented to use defaults.\n# Set an action to 'none' to unbind a shortcut.\n# \"ctrl+shift+t\" = \"session:new\"\n# \"ctrl+shift+p\" = \"ui:command_palette\"\n";
 
@@ -38,6 +38,9 @@ pub(crate) struct LaunchOptions {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum LaunchMode {
+    // The WebView and saved layouts use "terminal" for the plain Shell view.
+    #[serde(rename = "terminal")]
+    Shell,
     Block,
     Unified,
     Chat,
@@ -166,14 +169,21 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
                 parsed.launch.execute = Some(command);
                 parsed.launch.no_restore = true;
             }
-            Some("--mode") => {
-                let value = argument(&mut args, "--mode")?;
+            Some(flag) if flag == "--mode" || flag.starts_with("--mode=") => {
+                if parsed.launch.mode.is_some() {
+                    return Err("Specify --mode only once.".into());
+                }
+                let value = match flag.strip_prefix("--mode=") {
+                    Some(name) => OsString::from(name),
+                    None => argument(&mut args, "--mode")?,
+                };
                 parsed.launch.mode = Some(
                     match value.to_str().map(str::to_ascii_lowercase).as_deref() {
+                        Some("shell" | "terminal" | "vte") => LaunchMode::Shell,
                         Some("block") => LaunchMode::Block,
                         Some("unified") => LaunchMode::Unified,
                         Some("chat") => LaunchMode::Chat,
-                        _ => return Err("--mode accepts block, unified or chat.".into()),
+                        _ => return Err("--mode accepts shell, block, unified or chat.".into()),
                     },
                 );
             }
@@ -249,7 +259,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
         return Err("--safe-mode cannot combine with --execute, --mode or --config.".into());
     }
     if parsed.launch.execute.is_some() && parsed.launch.mode.is_some() {
-        return Err("Choose --mode for an integrated shell or --execute for a command.".into());
+        return Err("Choose --mode for a terminal view or --execute for a command.".into());
     }
     if parsed.launch.title.as_ref().is_some_and(|title| {
         title.trim().is_empty()
@@ -566,12 +576,18 @@ pub(crate) fn claim_startup_options<R: tauri::Runtime>(
     let startup_override = if launch.safe_mode {
         Some("terminal".to_owned())
     } else {
-        std::env::var("AETHER_STARTUP").ok().filter(|value| {
-            matches!(
-                value.as_str(),
-                "welcome" | "terminal" | "block" | "unified" | "chat"
-            )
-        })
+        std::env::var("AETHER_STARTUP")
+            .ok()
+            .map(|value| match value.as_str() {
+                "shell" | "vte" => "terminal".to_owned(),
+                _ => value,
+            })
+            .filter(|value| {
+                matches!(
+                    value.as_str(),
+                    "welcome" | "terminal" | "block" | "unified" | "chat"
+                )
+            })
     };
     Ok(StartupOptions {
         ide: launch.ide.is_some(),
@@ -630,6 +646,24 @@ mod tests {
         assert!(ide_path(PathBuf::from("/dev/null")).is_err());
     }
     #[test]
+    fn shell_launch_preserves_the_plain_terminal_profile() {
+        for name in ["shell", "Shell", "terminal", "vte"] {
+            let parsed = args(&["--mode", name]).unwrap();
+            assert_eq!(parsed.launch.mode, Some(LaunchMode::Shell));
+            assert_eq!(
+                serde_json::to_value(parsed.launch.mode).unwrap(),
+                "terminal"
+            );
+        }
+        assert!(args(&["--safe-mode", "--mode", "shell"]).is_err());
+        assert_eq!(
+            args(&["--mode=shell"]).unwrap().launch.mode,
+            Some(LaunchMode::Shell)
+        );
+        assert!(args(&["--mode=shell", "--mode", "chat"]).is_err());
+        assert!(args(&["--mode", "shell", "-e", "true"]).is_err());
+    }
+    #[test]
     fn unified_launch_is_an_explicit_integrated_shell() {
         let parsed = args(&["--mode", "unified"]).unwrap();
         assert_eq!(parsed.launch.mode, Some(LaunchMode::Unified));
@@ -640,6 +674,10 @@ mod tests {
             ("CHAT", LaunchMode::Chat),
         ] {
             assert_eq!(args(&["--mode", name]).unwrap().launch.mode, Some(expected));
+            assert_eq!(
+                args(&[&format!("--mode={name}")]).unwrap().launch.mode,
+                Some(expected)
+            );
         }
         assert!(args(&["--safe-mode", "--mode", "unified"]).is_err());
     }

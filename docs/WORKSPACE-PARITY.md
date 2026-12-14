@@ -8,7 +8,7 @@
 - 上次有已保存的布局时，选择 **Restore shell tabs** 或对应的工作区恢复操作。Aether 不会自动重放旧命令或接管 SSH 输入。
 - 在 **Settings → On startup** 选择启动视图，也可以保留欢迎页。**New tab · Ctrl+Shift+T** 可独立指定 Shell、Block、Unified 或 Chat，同时适用于加号按钮。默认的 **Follow startup** 沿用启动偏好，选择欢迎页时新标签使用普通 Shell。普通标签使用已保存的自定义 Shell。Block、Unified 和 Chat 使用 jsh，找不到 jsh 时回退到普通 Shell。
 - 临时指定模式时，按 `Ctrl+Shift+P` 搜索 **New Shell tab**、**New Block tab**、**New Unified tab** 或 **New Chat tab**。五端都可用这四个动作新建本地标签，原会话和默认模式保持不变。Aether 侧栏的 **New session** 也有相同选项。安全模式或缺少 jsh 时，Aether 会禁用后三项并说明原因。顶部模式按钮仍切换当前终端的视图。
-- `--mode block`、`--mode unified` 与 `--mode chat` 显式请求 jsh。临时覆盖偏好可用 `AETHER_STARTUP=terminal`、`block`、`unified`、`chat` 或 `welcome`。启动参数优先。使用 `--safe-mode` 可进入隔离的普通 Shell。
+- `--mode shell` 单次启动普通终端，不改动新标签页偏好。`--mode block`、`--mode unified` 与 `--mode chat` 显式请求 jsh。临时覆盖偏好可用 `AETHER_STARTUP=terminal`、`block`、`unified`、`chat` 或 `welcome`。启动参数优先。使用 `--safe-mode` 可进入隔离的普通 Shell。
 - `AETHER_AGENT_WORKSPACE=0` 关闭本次启动的会话侧栏自动发现，仍可手动打开工具。设置中的 **Agent Workspace** 控制日常显示。
 - 用户安装和 Debian 包都提供 `aether` 命令。支持桌面快捷操作的启动器可右键选择新窗口、连续视图、终端对话视图或安全模式。连续视图和终端对话视图需要 jsh。
 - 切换到本次更新前的分组版本时，Unified 会以 Block 打开。回到新版后，同一分屏会恢复连续视图。新版只在额外的显示偏好中记录视图 ID，不重复保存命令或目录。Vim 集成和本地伙伴偏好保存在私有的 `$XDG_CONFIG_HOME/aether/workbench.json`，旧版仍能读取原有外观、字体、回滚行数和 Shell 设置。
@@ -53,7 +53,11 @@
 
 Shell、Block、Unified 和 Chat 使用同一套终端配色。已完成的命令、普通输出、彩色输出和过滤结果跟随终端字号与行高。调整 **Interface size** 只改变界面控件。切换主题时，原有命令的 ANSI 色号会重新映射，显式 RGB 颜色保留。
 
+Block 底部输入区按终端行高预留空间。默认字号下可显示三行，内容高 72 像素，工具栏单独计算。长命令自动换行时输入区按整行增高，达到上限后跟随光标滚动。清空命令会恢复初始高度。历史区滚动和调整字号时，输入焦点仍在原来的终端。
+
 双击可选取完整的路径与行号、网址、命令参数或中文词段。实时终端支持按住第二次点击，向左或向右按整词扩展；软换行处的同一条路径仍可一起选中。前台程序接管鼠标时可按住 Shift 本地选择，Alt 拖动仍为矩形选择。
+
+Codex CLI 在主屏内运行时（例如 `codex --no-alt-screen`），向上滚动或按 Page Up 即可查看历史。直接拖动可跨行选择，双击可选中完整路径，按住 Alt 拖动可矩形框选。Ctrl+Shift+C 复制当前选区并保留阅读位置。换页或切换会话时清除旧选区。用 Page Down 或 **Live** 返回实时画面。
 
 启动本地 jsh 时可以先输入第一行。键盘、粘贴和 **Send line** 都会等待行编辑器进入原始模式。启动脚本自身需要读取终端时，等待上限为启动后 5 秒。首个中断组合键可以直接送达。等待期间释放终端控制权后，旧按键会被拒绝。
 

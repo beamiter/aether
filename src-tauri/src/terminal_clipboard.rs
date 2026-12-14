@@ -458,38 +458,41 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
                 timeout_finish(TerminalPaste::Empty);
             });
             let target_finish = finish.clone();
-            clipboard.request_contents(&gtk::gdk::Atom::intern("TARGETS"), move |clipboard, selection| {
-                if finished.get() {
-                    return;
-                }
-                let names: Vec<String> = selection
-                    .targets()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|atom| atom.name().to_string())
-                    .collect();
-                match classify_clipboard_targets(&names) {
-                    PasteTargetKind::Image => target_finish(TerminalPaste::Image),
-                    PasteTargetKind::Empty => target_finish(TerminalPaste::Empty),
-                    PasteTargetKind::Text => {
-                        let text_finish = target_finish.clone();
-                        clipboard.request_text(move |_, text| {
-                            let paste = match text {
-                                Some(text) if !text.is_empty() => {
-                                    let text = text.to_string();
-                                    if text.len() > MAX_TERMINAL_PASTE_BYTES {
-                                        TerminalPaste::TooLarge
-                                    } else {
-                                        TerminalPaste::Text { text }
-                                    }
-                                }
-                                _ => TerminalPaste::Empty,
-                            };
-                            text_finish(paste);
-                        });
+            clipboard.request_contents(
+                &gtk::gdk::Atom::intern("TARGETS"),
+                move |clipboard, selection| {
+                    if finished.get() {
+                        return;
                     }
-                }
-            });
+                    let names: Vec<String> = selection
+                        .targets()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|atom| atom.name().to_string())
+                        .collect();
+                    match classify_clipboard_targets(&names) {
+                        PasteTargetKind::Image => target_finish(TerminalPaste::Image),
+                        PasteTargetKind::Empty => target_finish(TerminalPaste::Empty),
+                        PasteTargetKind::Text => {
+                            let text_finish = target_finish.clone();
+                            clipboard.request_text(move |_, text| {
+                                let paste = match text {
+                                    Some(text) if !text.is_empty() => {
+                                        let text = text.to_string();
+                                        if text.len() > MAX_TERMINAL_PASTE_BYTES {
+                                            TerminalPaste::TooLarge
+                                        } else {
+                                            TerminalPaste::Text { text }
+                                        }
+                                    }
+                                    _ => TerminalPaste::Empty,
+                                };
+                                text_finish(paste);
+                            });
+                        }
+                    }
+                },
+            );
         })
         .map_err(|error| error.to_string())?;
     receiver

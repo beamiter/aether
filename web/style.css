@@ -1205,8 +1205,9 @@ dialog .buttons {
 @media (prefers-reduced-motion: reduce) {
   #terminal-cursor[data-focused="true"][data-idle="true"] {animation: none;}
 }
-#terminal-selection {position: absolute; inset: 0; pointer-events: none;}
-#terminal-selection span {position: absolute; background: var(--terminal-selection);}
+#terminal-selection, #inline-history-selection {position: absolute; inset: 0; pointer-events: none;}
+#inline-history-selection {z-index: 2; overflow: hidden;}
+#terminal-selection span, #inline-history-selection span {position: absolute; background: var(--terminal-selection);}
 
 /* ===================== Window Chrome ===================== */
 .ui-icon-library {position: absolute; width: 0; height: 0; overflow: hidden;}
@@ -1568,9 +1569,13 @@ dialog .buttons {
   padding: 10px 14px;
   background: var(--terminal-canvas-bg);
 }
-.terminal-workbench:has(#terminal-location:not([hidden]))
+/* The single-pane toolbar owns the location. Its asynchronous cwd lookup
+   must never insert a temporary directory row into the application's PTY.
+   Narrow toolbars hide that location, so retain the in-pane label there. */
+@container workbench (width >= 29rem) {
   #terminal-panes:is(:not([data-split]), [data-split=""]):not([data-nested="true"], [data-triple="true"])
-  > #active-pane > .pane-directory {display: none;}
+    > #active-pane > .pane-directory {display: none;}
+}
 #terminal-panes .fit-terminal {scrollbar-gutter: stable;}
 #terminal-chat-transcript {display: flex; min-height: 0; flex-direction: column; overflow: hidden;}
 #terminal-chat-transcript > #command-blocks {flex: 1 1 auto;}

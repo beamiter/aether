@@ -143,7 +143,7 @@ function sameSelectionSource(previous,next,range,previousWraps,nextWraps) {
   return true;
 }
 
-function selectedText(frame, range, joinWrappedRows) {
+function selectedText(frame, range, joinWrappedRows, copyRowText) {
   const rows = admittedRows(frame.rows);
   if (range.rectangle) {
     return rectangleText(rows, frame.cols, rectangleRange(frame.cols, range.anchor, range.active));
@@ -156,16 +156,22 @@ function selectedText(frame, range, joinWrappedRows) {
     // the public array view of a native dense row.
     const joined = row < bottom && joinsNextRow(frame,row,cells,joinWrappedRows);
     const end = Math.min(row === bottom ? right : (copyEnd(frame,row,joined) ?? frame.cols), cells.length);
-    for (let column = first; column < end; column++) {
-      const cell = rowCell(cells,column);
-      if (cell.width !== 0) text += cell.text;
+    // A projected history row carries exact UTF-16 boundaries for its paint
+    // cells. Use them even when the selected span is entirely blank padding.
+    const projected = copyRowText?.(frame, row, first, end);
+    if (projected !== undefined) text += projected;
+    else {
+      for (let column = first; column < end; column++) {
+        const cell = rowCell(cells,column);
+        if (cell.width !== 0) text += cell.text;
+      }
     }
     if (row < bottom && !joined) text += '\n';
   }
   return text;
 }
 
-export function installTerminalSelection({canvas, overlay, document, onFrame, onSelection, joinWrappedRows = () => true}) {
+export function installTerminalSelection({canvas, overlay, document, onFrame, onSelection, copyRowText, joinWrappedRows = () => true}) {
   let latest = null;
   let generation;
   let visible = null;
@@ -226,7 +232,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
           const wraps = joinWrappedRows(latest);
           if (sameSelectionSource(visible,latest,selection.range,selection.wraps,wraps)) {
             if (renderedSelection?.frame === visible) renderedSelection.frame = latest;
-          } else if (selectedText(latest,selection.range,wraps)!==selection.text) selection.range = null;
+          } else if (selectedText(latest,selection.range,wraps,copyRowText)!==selection.text) selection.range = null;
           selection.wraps = wraps;
         }
       }
@@ -245,7 +251,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
     if (keep && moved) {
       const wraps = joinWrappedRows(visible);
-      selection = {range, wraps, text: selectedText(visible,range,wraps), revision: visible.revision};
+      selection = {range, wraps, text: selectedText(visible,range,wraps,copyRowText), revision: visible.revision};
       onSelection(true);
     }
     showLatest();

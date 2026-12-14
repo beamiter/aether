@@ -92,6 +92,17 @@ const block = {shell:'jsh',presentation:'block'};
 const chat = {shell:'jsh',presentation:'chat'};
 const plain = {shell:'plain',presentation:'terminal'};
 
+test('an explicit Shell launch bypasses integrated preferences for the first tab only', async () => {
+  for (const jshAvailable of [true, false]) {
+    const {events, settings, messages} = await startup({
+      saved:'chat', start:true, mode:'terminal', layout:true, jshAvailable,
+    });
+    assert.deepEqual(events, [plain]);
+    assert.equal(settings.preference, 'chat');
+    assert.deepEqual(messages, []);
+  }
+});
+
 test('continuous history follows explicit CLI choice, preferences, restore and missing jsh',async()=>{
   const unified={shell:'jsh',presentation:'unified'};
   assert.deepEqual((await startup({saved:'unified'})).events,[unified]);

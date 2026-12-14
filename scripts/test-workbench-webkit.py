@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import queue
 import runpy
+import shlex
 import shutil
 import signal
 import socket
@@ -2307,6 +2308,61 @@ def exercise_presentations(driver, owned):
 
     dark = ("rgb(17, 24, 32)", "rgb(217, 229, 239)", "rgb(205, 49, 49)")
     modes(18, "monospace", dark)
+    # The dock can grow or shrink without resizing the application PTY.
+    # A presentation switch can briefly paint the saved 80x24 frame before
+    # automatic fitting completes. Measure the new viewport independently.
+    grid = check(driver, """
+        (() => {
+            const view = document.querySelector('#active-pane .viewport');
+            const history = document.querySelector('#terminal-chat-transcript');
+            const style = getComputedStyle(view);
+            const width = view.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            const height = view.clientHeight + history.offsetHeight;
+            const size = Math.floor(width / 12) + ' × ' + Math.floor(height / 24);
+            return document.querySelector('#terminal-size').textContent === size && size;
+        })()
+    """, "Block did not finish fitting the native grid")
+
+    def verify_input_height(content_height, expected_grid=None):
+        check(driver, """
+            (() => {
+                const view = document.querySelector('#active-pane .viewport');
+                const top = view.getBoundingClientRect().top + view.clientTop;
+                const caret = document.querySelector('#ime-input').getBoundingClientRect();
+                return view.clientHeight === arguments[0] &&
+                    caret.top >= top && caret.bottom <= top + view.clientHeight &&
+                    (!arguments[1] || document.querySelector('#terminal-size').textContent === arguments[1]);
+            })()
+        """, "Block prompt clipped the caret or resized the PTY", content_height, expected_grid)
+
+    verify_input_height(72, grid)
+    columns = int(grid.split("×")[0])
+    driver.type("#ime-input", "echo " + "Q" * (2 * columns))
+    verify_input_height(120, grid)
+    driver.type("#ime-input", "\ue009a\ue000")
+    verify_input_height(120, grid)
+    driver.type("#ime-input", "\ue009e\ue000")
+    driver.type("#ime-input", "\ue009u\ue000")
+    verify_input_height(72, grid)
+    # A draft taller than the seven-row cap must follow both cursor ends.
+    # Require a real scroll before checking the caret to avoid reading the
+    # previous layout while the PTY is still processing the shortcut.
+    scroll = "document.querySelector('#active-pane .viewport').scrollTop"
+    home = driver.execute("return " + scroll)
+    # The heading and nine input rows need three more rows than fit. The
+    # height can already be capped while the PTY is echoing the last keys.
+    end = home + 3 * 24
+    driver.type("#ime-input", "echo " + "X" * (8 * columns))
+    check(driver, scroll + " === arguments[0]", "long Block draft did not finish scrolling", end)
+    verify_input_height(168, grid)
+    driver.type("#ime-input", "\ue009a\ue000")
+    check(driver, scroll + " === arguments[0]", "Block did not follow Home", home)
+    verify_input_height(168, grid)
+    driver.type("#ime-input", "\ue009e\ue000")
+    check(driver, scroll + " === arguments[0]", "Block did not follow End", end)
+    verify_input_height(168, grid)
+    driver.type("#ime-input", "\ue009u\ue000")
+    verify_input_height(72, grid)
     # Exercise both a plain textarea and an ANSI span in the actual WebView.
     for selector, expected in [("textarea", "plain-output"), ("pre span", "src/main.rs:42")]:
         point = driver.execute("""
@@ -2331,6 +2387,7 @@ def exercise_presentations(driver, owned):
         """, "double-click did not preserve the full token in " + selector, selector, expected)
     driver.type("#ime-input", "\ue009=\ue000")
     verify(19, "monospace", *dark)
+    verify_input_height(78)
     driver.click("#settings-open")
     check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "settings unavailable")
     driver.type("#ui-font-size", "\ue013\ue013\ue004")
@@ -2347,12 +2404,138 @@ def exercise_presentations(driver, owned):
     check(driver, "getComputedStyle(document.documentElement).colorScheme === 'light'", "light theme missing")
     driver.click("#appearance-close")
     modes(22, "DejaVu Sans Mono", ("rgb(250, 250, 250)", "rgb(20, 20, 20)", "rgb(200, 0, 0)"))
+    verify_input_height(90)
+    driver.type("#ime-input", "seq 1 80" + ENTER)
+    check(driver, """
+        document.querySelectorAll('#command-block-list .command-block').length === 3 &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+        document.querySelector('#active-pane .viewport').scrollTop > 0
+    """, "full grid did not return to the bottom prompt")
+    verify_input_height(90)
     driver.close_terminal()
     print(json.dumps({"terminal_fonts": [18, 19, 22], "themes": ["aether-default", "light"],
+                      "block_input_heights": [72, 120, 72, 168, 72, 78, 90],
                       "retained_ansi_and_plain_output": True}), flush=True)
 
 
-def run(binary, jsh, *, restart_only=False, presentation_only=False):
+def exercise_codex_history(driver, owned, codex):
+    """Use an isolated CLI with no account and real X11 selection ownership."""
+    if not shutil.which("xclip"):
+        raise RuntimeError("the Codex history exercise requires xclip")
+    tool = owned / "bin" / "read-codex-history"
+    node = shutil.which("node")
+    path = (str(Path(node).parent) + ":" if node else "") + "/usr/bin:/bin"
+    # No request is submitted. The CLI's initial screen keeps the foreground
+    # PTY while we select known output in the primary screen's scrollback.
+    tool.write_text(
+        '#!/bin/sh\nset -eu\ncd "$HOME"\nmkdir -p "$HOME/isolated-codex"\n'
+        "i=0\nwhile [ \"$i\" -lt 280 ]; do\n"
+        "  printf 'HISTORY alpha beta src/目录.rs:42 行尾\\n'\n  i=$((i+1))\ndone\n"
+        'echo "$$" > "$HOME/codex-pid"\n'
+        'exec env -i HOME="$HOME" CODEX_HOME="$HOME/isolated-codex" SHELL=/bin/bash '
+        'USER=test LANG=C.UTF-8 TERM=xterm-256color COLORTERM=truecolor '
+        'HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 '
+        f'PATH={shlex.quote(path)} {shlex.quote(str(codex))} --no-alt-screen\n'
+    )
+    tool.chmod(0o700)
+    driver.command("POST", "/window/rect", {"width": 1320, "height": 800})
+    check(driver, "document.querySelector('#terminal-size').textContent === '79 × 26'", "initial grid")
+    driver.type("#ime-input", tool.name + ENTER)
+    pid_file = owned / "codex-pid"
+    wait_for(lambda: pid_file.exists() and pid_file.stat().st_size, "Codex did not start")
+    pid = int(pid_file.read_text())
+    started = NATIVE["birth"](pid)
+    assert started
+    canvas = "document.querySelector('canvas[aria-label=\"Codex terminal history\"]')"
+    copied = []
+    for mode, control in (("block", None), ("unified", "unified-mode"),
+                          ("chat", "chat-toggle"), ("terminal", "shell-mode")):
+        if control:
+            driver.click("#terminal-" + control)
+        # A presentation change can retire the reader while the PTY is being
+        # resized. Wait for the canvas to match the new viewport before paging.
+        check(driver, """
+            (() => {
+                const pane = document.querySelector('#active-pane');
+                const view = pane.querySelector('.viewport');
+                const style = getComputedStyle(view);
+                const rows = Math.floor((view.clientHeight - parseFloat(style.paddingTop)
+                    - parseFloat(style.paddingBottom)) / 24);
+                return pane.dataset.presentation === arguments[0] &&
+                    (arguments[0] === 'terminal' || pane.dataset.chatSurface === 'running') &&
+                    document.querySelector('#terminal-size').textContent === '79 × ' + rows;
+            })()
+        """, "Codex grid did not settle in " + mode, mode)
+
+        def open_reader():
+            if driver.execute(f"return !{canvas}.hidden"):
+                return True
+            driver.type("#ime-input", "\ue00e")
+            return False
+
+        wait_for(open_reader, "Codex inline history did not open", timeout=8)
+        driver.type("#ime-input", "\ue00e")
+        left, top, width, height = driver.execute(f"""
+            const r = {canvas}.getBoundingClientRect();
+            const [cols, rows] = document.querySelector('#terminal-size').textContent.split('×').map(Number);
+            return [r.left, r.top, r.width / cols, r.height / rows];
+        """)
+        assert width > 0 and height > 0
+
+        def point(row, col, duration=0):
+            return {"type": "pointerMove", "duration": duration,
+                    "x": round(left + (col + .45) * width), "y": round(top + (row + .5) * height)}
+
+        def select(start, end, expected, *, rectangle=False):
+            down, up = ({"type": kind, "button": 0} for kind in ("pointerDown", "pointerUp"))
+            actions = [point(*start), down]
+            if end is None:
+                actions.extend([up, {"type": "pause", "duration": 75}, down])
+            else:
+                actions.append(point(*end, 200))
+            actions.append(up)
+            if rectangle:
+                driver.command("POST", "/actions", {"actions": [{"type": "key", "id": "modifier",
+                    "actions": [{"type": "keyDown", "value": "\ue00a"}]}]})
+            driver.command("POST", "/actions", {"actions": [{"type": "pointer", "id": "reader",
+                "parameters": {"pointerType": "mouse"}, "actions": actions}]})
+            if rectangle:
+                driver.command("POST", "/actions", {"actions": [{"type": "key", "id": "modifier",
+                    "actions": [{"type": "keyUp", "value": "\ue00a"}]}]})
+            check(driver, """
+                !document.querySelector('#copy-selection').disabled &&
+                !!document.querySelector('#inline-history-selection span') &&
+                !document.querySelector('#terminal-selection span')
+            """, "missing history selection in " + mode)
+            driver.type("#ime-input", "\ue009\ue008c\ue000")
+            def matches():
+                result = subprocess.run(["xclip", "-selection", "clipboard", "-o"],
+                                        capture_output=True, timeout=4)
+                return result.returncode == 0 and result.stdout == expected.encode()
+            wait_for(matches, f"incorrect history copy in {mode} for {expected!r}", timeout=4)
+            assert driver.execute(f"return !{canvas}.hidden"), "copy returned to the live screen"
+            assert NATIVE["birth"](pid) == started, "copy interrupted Codex"
+            copied.append(expected)
+
+        select((4, 8), (4, 12), "alpha")
+        select((6, 12), (5, 19), "src/目录.rs:42 行尾\nHISTORY alpha")
+        select((7, 24), None, "src/目录.rs:42")
+        select((8, 14), (10, 17), "beta\nbeta\nbeta", rectangle=True)
+        driver.type("#ime-input", "\ue00f")
+        check(driver, """
+            document.querySelector('#copy-selection').disabled &&
+            !document.querySelector('#inline-history-selection span')
+        """, "a page change left a stale history selection")
+        for _ in range(4):
+            if driver.execute(f"return {canvas}.hidden"):
+                break
+            driver.type("#ime-input", "\ue00f")
+        check(driver, f"{canvas}.hidden", "did not return to the live Codex session")
+    print(json.dumps({"codex_history_modes": 4, "verified_copies": len(copied),
+                      "same_foreground_process": True, "page_change_clears_selection": True}), flush=True)
+
+
+def run(binary, jsh, *, restart_only=False, presentation_only=False, codex_history=None):
     executable = shutil.which("WebKitWebDriver")
     if not executable or not os.environ.get("DISPLAY") or not os.environ.get("XAUTHORITY"):
         raise RuntimeError("run in authenticated Xvfb with WebKitWebDriver on PATH")
@@ -2425,6 +2608,9 @@ def run(binary, jsh, *, restart_only=False, presentation_only=False):
         wait_for(ready, "loopback WebKitWebDriver not ready")
         cleanup.callback(driver.close)
         driver.open(binary, automatic=True)
+        if codex_history:
+            exercise_codex_history(driver, owned, codex_history)
+            return
         if presentation_only:
             exercise_presentations(driver, owned)
             return
@@ -2489,8 +2675,10 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--jsh", type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--codex-history", type=Path, help="test inline history with this Codex CLI in a private home")
     selection.add_argument("--presentation-only", action="store_true", help="terminal fonts and themes across four views")
     selection.add_argument("--restart-only", action="store_true", help="theme preview and explicitly saved agent tasks across app restarts")
     args = parser.parse_args()
     run(args.binary.resolve(strict=True), args.jsh.resolve(strict=True), restart_only=args.restart_only,
-        presentation_only=args.presentation_only)
+        presentation_only=args.presentation_only,
+        codex_history=args.codex_history.resolve(strict=True) if args.codex_history else None)

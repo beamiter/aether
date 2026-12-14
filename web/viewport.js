@@ -1,4 +1,5 @@
 import {CELL_WIDTH,CELL_HEIGHT} from './frames.js';
+import {admittedRows} from './channel-rows.js';
 
 const MAX_ROWS = 128, MAX_COLS = 256;
 
@@ -78,6 +79,21 @@ export function windowPixelQueue({getOwner, update}) {
     })().finally(() => { current.promise = null; });
     return current.promise;
   };
+}
+
+// The other four Block editors reserve about 80 logical pixels of native
+// input, excluding their toolbars. Keep whole cells at the user's font size.
+// Include the jsh heading above the editable line and room below a wrap.
+export function blockPromptGeometry(frame, cellHeight = CELL_HEIGHT) {
+  const rows = admittedRows(frame.rows);
+  const wrapped = row => frame.row_wrapped?.[row] ?? rows[row]?.wrapped;
+  let first = frame.cursor_row, last = first;
+  while (first > 0 && wrapped(first - 1)) first--;
+  while (last + 1 < rows.length && wrapped(last)) last++;
+  const minimum = Math.max(2, Math.round(80 / cellHeight));
+  const maximum = Math.max(minimum, Math.floor(180 / cellHeight));
+  const height = Math.min(maximum, Math.max(minimum, last - first + 3)) * cellHeight;
+  return {height, start: Math.max(0, first - 1)};
 }
 
 export function cursorTarget(frame,canvas,viewport) {

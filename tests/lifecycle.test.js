@@ -27,7 +27,7 @@ import {installTerminalMouse} from '../web/terminal-mouse.js';
 import {installTerminalSelection,wrappedCopyEnd} from '../web/terminal-selection.js';
 import {installTerminalShell} from '../web/terminal-shell.js';
 import {installTerminalTabPicker} from '../web/terminal-tab-picker.js';
-import {dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue} from '../web/viewport.js';
+import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from '../web/viewport.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 import {installHistory} from '../web/history.js';
 import {installInlineHistory} from '../web/inline-history.js';
@@ -92,7 +92,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}};
  el('#terminal-content').clientWidth=1000;
  let workspaceId=0;
- const context={newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
@@ -275,17 +275,21 @@ test('Find uses the active pane without scrolling and History keeps its own full
  assert.deepEqual(placement.at(-1),['dock',history]);
 });
 
-test('auto-fit keeps a return to painted geometry while a smaller resize is in flight',async()=>{
+for(const acknowledged of [false,true])test(`auto-fit restores painted size ${acknowledged?'after':'before'} the smaller resize acknowledgement`,async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const owner={session:'a'.repeat(32),epoch:1,generation:1};
  const baseline={...raw,session:owner.session};
+ let firstFrame=baseline;
  const original=[baseline.rows.length,baseline.cols];
  const smaller=[original[0]-1,original[1]-1];
  const outstanding=deferred(),resizes=[];
  let observeFit;
  const h=harness(async(name,args)=>{
   if(name==='open_shell')return owner;
-  if(name==='poll_shell')return baseline;
+  if(name==='poll_shell'){
+   const next=firstFrame;firstFrame=null;
+   return next;
+  }
   if(name==='resize_shell'){
    resizes.push([args.rows,args.cols]);
    if(resizes.length===1)return outstanding.promise;
@@ -307,10 +311,19 @@ test('auto-fit keeps a return to painted geometry while a smaller resize is in f
  assert.deepEqual(resizes,[],'settled paint should not send redundant IPC');
  [rows,cols]=smaller;observeFit();await tick();
  assert.deepEqual(resizes,[smaller]);
+ if(acknowledged){
+   // No new frame has arrived even though the PTY accepted the smaller grid.
+   outstanding.resolve();await tick();await tick();
+ }
  [rows,cols]=original;observeFit();
- assert.deepEqual(resizes,[smaller],'one IPC at a time');
- outstanding.resolve();await tick();await tick();
+ if(!acknowledged){
+   assert.deepEqual(resizes,[smaller],'one IPC at a time');
+   outstanding.resolve();
+ }
+ await tick();await tick();
  assert.deepEqual(resizes,[smaller,original],'restored viewport must become the final size');
+ observeFit();await tick();
+ assert.deepEqual(resizes,[smaller,original],'unchanged sizes stay coalesced');
 });
 
 test('local terminal focus follows the viewport, IME, window and document visibility',async()=>{

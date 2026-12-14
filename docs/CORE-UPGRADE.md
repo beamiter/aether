@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 6608099 · 2026-12-14
+
+The session, bridge and desktop use `66080996d42cf3ef9ea005e9aa93e4ba47185434`.
+This revision accelerates wide scrolling and numbered screen redraws and
+preserves word boundaries across soft wraps. The bundled host adapter
+retains its original source identity.
+
 ## fa340b2 · 2026-12-14
 
 The session, bridge and desktop now use `fa340b281c4f09a49c36a3c3d8b0debb060f4b3b`. This revision aligns the

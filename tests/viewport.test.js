@@ -1,6 +1,6 @@
 import {backingGeometry} from '../web/frames.js';
 import test from 'node:test';import assert from 'node:assert/strict';
-import {dimensions,resizeQueue,cursorTarget,viewportDimensions,windowPixelQueue} from '../web/viewport.js';
+import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,viewportDimensions,windowPixelQueue} from '../web/viewport.js';
 const tick=()=>new Promise(r=>setImmediate(r));
 test('sizes reject zero/fraction/overflow and preserve exact legal endpoints',()=>{for(const [rows,cols] of [[0,1],[1,0],[129,1],[1,257],[2.5,2],[NaN,2],[1,Infinity]])assert.throws(()=>dimensions(rows,cols));assert.deepEqual(dimensions(1,1),{rows:1,cols:1});assert.deepEqual(dimensions(128,256),{rows:128,cols:256});});
 test('resize pressure retains at most active plus newest pending request',async()=>{let resolve;const calls=[],done=[];const queue=resizeQueue({getEpoch:()=>1,invoke:(_,a)=>{calls.push(a);return new Promise(r=>resolve=r);},onDone:s=>done.push(s),onError:assert.fail});const first=queue.request(2,3);for(let n=4;n<100;n++)queue.request(2,n);assert.equal(calls.length,1);resolve();await tick();assert.equal(calls.length,2);assert.equal(calls[1].cols,99);resolve();await first;assert.deepEqual(done,[{rows:2,cols:99}]);});
@@ -109,9 +109,26 @@ test('window pixel updates coalesce per owner and a retired request cannot block
 test('a docked prompt and a running program see the same effective grid', () => {
   const viewport=(width,height,border)=>({offsetWidth:width,clientWidth:width-border,getBoundingClientRect:()=>({width,height})});
   const running=viewportDimensions(viewport(780,536,0),{paddingLeft:14,paddingRight:14,paddingTop:10,paddingBottom:10});
-  const prompt=viewportDimensions(viewport(762,68,2),{
-    borderLeftWidth:1,borderRightWidth:1,borderTopWidth:10,borderBottomWidth:10,paddingLeft:4,paddingRight:4,
-  },undefined,468);
-  assert.deepEqual(prompt,{rows:21,cols:62});
-  assert.deepEqual(prompt,running);
+  for (const height of [48,72,96,120,168]) {
+    const prompt=viewportDimensions(viewport(762,height+20,2),{
+      borderLeftWidth:1,borderRightWidth:1,borderTopWidth:10,borderBottomWidth:10,paddingLeft:4,paddingRight:4,
+    },undefined,516-height);
+    assert.deepEqual(prompt,{rows:21,cols:62});
+    assert.deepEqual(prompt,running);
+  }
+});
+
+test('Block reserves native input height and follows soft wraps without old output',()=>{
+  const rows=Array.from({length:30},()=>({wrapped:false}));
+  const prompt={rows,cursor_row:29};
+  for(const [cell,height] of [[16,80],[19,76],[24,72],[30,90],[64,128]]){
+    assert.deepEqual(blockPromptGeometry(prompt,cell),{height,start:28});
+  }
+  rows[27].wrapped=rows[28].wrapped=true;
+  assert.deepEqual(blockPromptGeometry(prompt),{height:120,start:26});
+  // Moving back into a wrapped draft must not collapse its following rows.
+  assert.deepEqual(blockPromptGeometry({...prompt,cursor_row:27}),{height:120,start:26});
+  const long={rows,cursor_row:17,row_wrapped:rows.map(()=>true)};
+  assert.deepEqual(blockPromptGeometry(long),{height:168,start:0});
+  assert.deepEqual(blockPromptGeometry({rows:[{}],cursor_row:0}),{height:72,start:0});
 });

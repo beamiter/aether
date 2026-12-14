@@ -1544,6 +1544,21 @@ impl LocalSessions {
         }
     }
 
+    /// Stage real, unflushed input under the registry lock for a parking test.
+    /// The normal IPC path tries an immediate write to the PTY.
+    #[cfg(test)]
+    pub(crate) fn queue_input_before_flush(
+        &mut self,
+        owner: &Attachment,
+        text: &str,
+    ) -> Result<(), String> {
+        let bridge = &mut self.registry.reader(&owner.session)?.bridge;
+        let epoch = bridge.validate_logical_input(owner)?;
+        bridge.text(epoch, text)?;
+        assert!(!bridge.can_park_local_input(owner));
+        Ok(())
+    }
+
     pub(crate) fn input<R>(
         &mut self,
         owner: &Attachment,

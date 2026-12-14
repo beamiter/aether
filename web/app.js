@@ -46,7 +46,7 @@ import {decodeWorkspaceTree,encodeWorkspaceTree} from './workspace-persistence.j
 import {installFilePreviewPanel} from './file-preview-panel.js';
 import {openVim9Snapshot,openVim9Launch} from './vim9-workbench.js';
 import {installPasteReview} from './paste.js';
-import {dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue} from './viewport.js';
+import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from './viewport.js';
 import {installHistory} from './history.js';
 import {installInlineHistory} from './inline-history.js';
 import {installCommandBlocks} from './command-blocks.js';
@@ -245,6 +245,11 @@ const copySelection = document.querySelector('#copy-selection');
 const joinLiveWraps = frame => frame.session !== sshSession || frame.version === CHANNEL_DENSE_VERSION;
 let liveFramePaintDepth=0;
 let gridChanged=()=>{};
+function terminalSelectionChanged(available) {
+  if (copySelection) copySelection.disabled = !available;
+  if (available && owner && document.activeElement !== canvas && document.activeElement !== imeInput)
+    (input.disabled ? canvas : imeInput).focus({preventScroll:true});
+}
 const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'function'
   ? installTerminalSelection({
     canvas, overlay: selectionOverlay, document,
@@ -257,11 +262,7 @@ const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'f
       if(!liveFramePaintDepth)describeCursor(frame);
       gridChanged();
     },
-    onSelection(available) {
-      if (copySelection) copySelection.disabled = !available;
-      if (available && owner && document.activeElement !== canvas && document.activeElement !== imeInput)
-        (input.disabled ? canvas : imeInput).focus({preventScroll:true});
-    },
+    onSelection: terminalSelectionChanged,
   })
   : null;
 function paintLiveFrame(frame) {
@@ -278,15 +279,19 @@ const imeInput=document.querySelector('#ime-input');
 const terminalPreedit=document.querySelector('#terminal-preedit');
 let imeLeft,imeTop;
 const historyCanvas=document.createElement('canvas');
+historyCanvas.id='inline-history-canvas';
 historyCanvas.setAttribute('aria-label','Codex terminal history');
 Object.assign(historyCanvas.style,{position:'absolute',top:'0',left:'0',zIndex:'1'});
 canvas.parentElement?.insertBefore(historyCanvas,imeInput);
 const inlineHistory=installInlineHistory({
   canvas:historyCanvas,viewport:document.querySelector('#active-pane .viewport'),
+  document,overlay:document.querySelector('#inline-history-selection'),
+  onSelection:terminalSelectionChanged,clearLiveSelection:()=>liveSelection?.clearSelection(),
   getOwner:()=>changingTab||recovery?null:owner,getFrame:visibleLiveFrame,
   fetchHistory:(attachment,options)=>invokeAttached('history_shell',{epoch:attachment.epoch,...options},attachment),
   focus:()=>focusTerminalSurface(!!owner&&!keyQueue.locked),
 });
+const visibleGridSelection=()=>historyCanvas.hidden ? liveSelection : inlineHistory;
 const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,getEpoch:()=>changingTab?null:epoch,getSession:()=>changingTab?null:owner?.session,
   getOwner:()=>!changingTab&&!recovery&&owner?JSON.stringify([owner.session,owner.epoch,owner.generation]):null,isLocalTerminal:()=>!sshSession&&!remoteShellTabs.has(epoch),
   historySurfaces:[{canvas:historyCanvas,hit:event=>inlineHistory.previewPoint(event)},
@@ -1489,7 +1494,7 @@ const blocks=installCommandBlocks(document,{
   },
   grid:{
     canvas,
-    available:()=>!!liveSelection&&['prompt','running'].includes(terminalChat.currentSurface()),
+    available:()=>!!liveSelection&&!inlineHistory.active()&&['prompt','running'].includes(terminalChat.currentSurface()),
     snapshot:viewport=>liveSelection?.visibleText(viewport),
     clear:()=>liveSelection?.clearSelection(),
   },
@@ -3023,6 +3028,14 @@ colsInput.value ||= '100';rowsInput.value ||= '24';
 const sizes=resizeQueue({getEpoch:()=>changingTab||recovery?null:owner,invoke:(command,{epoch:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),onDone:async()=>{await poll();await history.refreshProjection();},onError:e=>{status.textContent=String(e?.message??e);}});
 const fitSize = document.querySelector('#fit-size');
 const fitViewport = document.querySelector('#active-pane .viewport');
+// At the bottom of the PTY, the spare row below a Block prompt is outside
+// the canvas. Clicking it should still focus the same native input owner.
+fitViewport.addEventListener('click',event=>{
+  if(event.target===fitViewport&&!event.defaultPrevented&&!event.ctrlKey&&
+      activePane.dataset.presentation==='block'&&activePane.dataset.chatSurface==='prompt'){
+    focusTerminalSurface(!!owner&&!keyQueue.locked&&!input.disabled);
+  }
+});
 const fittedTranscript=document.querySelector('#terminal-chat-transcript');
 fitViewport.addEventListener('scroll',trackMaximizedScroll);
 const peerViewport = document.querySelector('#peer-pane .viewport');
@@ -3075,12 +3088,13 @@ function requestFit() {
   requestMixedFit();
   const transcriptHeight=activePane.dataset.chatSurface==='prompt'?fittedTranscript.offsetHeight:0;
   const size = viewportDimensions(fitViewport, globalThis.getComputedStyle?.(fitViewport),undefined,transcriptHeight);
-  if (!size || (lastFit?.owner === owner && lastFit.rows === size.rows && lastFit.cols === size.cols)) return;
+  const sameOwner = lastFit?.owner === owner;
+  if (!size || (sameOwner && lastFit.rows === size.rows && lastFit.cols === size.cols)) return;
   lastFit = {owner, ...size};
   colsInput.value=String(size.cols);rowsInput.value=String(size.rows);
-  // The painted frame can lag an in-flight resize. A restored viewport
-  // still needs to replace the pending intent even if the old paint matches.
-  if (!sizes.busy() && state?.rows.length === size.rows && state.cols === size.cols) return;
+  // A resize can finish before the renderer publishes its frame. Only the
+  // initial fit can use the painted grid to suppress an otherwise new size.
+  if (!sameOwner && !sizes.busy() && state?.rows.length === size.rows && state.cols === size.cols) return;
   void sizes.request(size.rows, size.cols);
 }
 function setFit(enabled){
@@ -3103,7 +3117,12 @@ if (fitSize && fitViewport) {
   fitViewports.forEach(viewport=>viewport.classList.toggle('fit-terminal',fitSize.checked));
   fitSize.addEventListener('change',()=>setFit(fitSize.checked));
   if(invoke&&typeof ResizeObserver==='function'){
-    const observer=new ResizeObserver(()=>{gridChanged();requestFit();});
+    const observer=new ResizeObserver(entries=>{
+      gridChanged();requestFit();
+      if(activePane.dataset.presentation==='block'&&entries.some(entry=>entry.target===fitViewport)){
+        terminalChat.followCursor();
+      }
+    });
     fitViewports.forEach(viewport=>observer.observe(viewport));
     observer.observe(fittedTranscript);
   }
@@ -3199,17 +3218,23 @@ canvas.addEventListener('click',event=>{
     if(owner===attachment)status.textContent=String(error?.message??error);
   });
 },true);
+let blockPromptHeight=0;
 function revealLiveCursor(){
   inlineHistory.reset();
   const frame=visibleLiveFrame();
   if(!frame)return;
   const viewport=document.querySelector('#active-pane .viewport');
+  const prompt=activePane.dataset.chatSurface==='prompt';
+  const block=prompt&&activePane.dataset.presentation==='block' ? blockPromptGeometry(frame) : null;
+  if(block&&block.height!==blockPromptHeight){
+    blockPromptHeight=block.height;
+    viewport.style.setProperty('--block-prompt-height',`${block.height}px`);
+  }
   const target=cursorTarget(frame,selectionOverlay?.parentElement ?? canvas,viewport);
-  if(activePane.dataset.chatSurface==='prompt'){
-    // Keep an integral number of rows above the caret. On a two-line prompt
-    // this leaves its directory visible without duplicating previous output.
-    const above=viewport.clientHeight>=2*CELL_HEIGHT?1:0;
-    target.top=Math.max(0,(frame.cursor_row-above)*CELL_HEIGHT);
+  if(prompt){
+    const visible=Math.max(1,Math.floor(viewport.clientHeight/CELL_HEIGHT));
+    const start=block?.start??Math.max(0,frame.cursor_row-1);
+    target.top=Math.max(start,frame.cursor_row-visible+1)*CELL_HEIGHT;
   }
   viewport.scrollTo(target);
 }
@@ -3411,7 +3436,7 @@ function paste(event){
 canvas.addEventListener('paste',paste);imeInput.addEventListener('paste',paste);
 
 copySelection?.addEventListener('click', () => {
-  const selection = liveSelection?.snapshot();
+  const selection = visibleGridSelection()?.snapshot();
   if (!selection) return;
   history.reset();
   const output = document.querySelector('#history-output');
@@ -3422,7 +3447,7 @@ copySelection?.addEventListener('click', () => {
 });
 
 document.querySelector('#copy-visible').addEventListener('click',()=>{
-  const frame = visibleLiveFrame();
+  const frame = historyCanvas.hidden ? visibleLiveFrame() : inlineHistory.visibleFrame();
   if(!frame)return;
   history.reset();
   const output=document.querySelector('#history-output');
@@ -3430,9 +3455,10 @@ document.querySelector('#copy-visible').addEventListener('click',()=>{
   // Unicode spaces such as NBSP or the wide ideographic space.
   const joinWrappedRows=joinLiveWraps(frame);
   output.value=frame.rows.map((row,index)=>{
-    const wrapped=joinWrappedRows&&row.wrapped;
-    const end=wrapped&&index+1<frame.rows.length?wrappedCopyEnd(frame,index):undefined;
-    const text=(end===undefined?row:row.slice(0,end)).filter(cell=>cell.width!==0).map(cell=>cell.text).join('');
+    const wrapped=joinWrappedRows&&(frame.row_wrapped?.[index]??row.wrapped);
+    const boundary=wrapped&&index+1<frame.rows.length?wrappedCopyEnd(frame,index):undefined;
+    const end=Math.min(frame.cols,boundary??frame.cols);
+    const text=(end>=row.length?row:row.slice(0,end)).filter(cell=>cell.width!==0).map(cell=>cell.text).join('');
     return wrapped
       ? text : text.replace(/ +$/,'')+(index+1<frame.rows.length?'\n':'');
   }).join('');
@@ -3843,7 +3869,10 @@ function terminalTabs(){
     const name=workspaceGroupName(group);
     const directory=directoryForTab(group.selected);
     const title=group.panes.length>1?`${name} · ${group.panes.length} panes`:name;
+    const local=!selected.viewId&&!remoteShellTabs.has(selected.key)&&!privateGroup(group);
+    const mode=local&&selected.owner?terminalChat.modeFor(selected.owner.session):null;
     return [{id:group.id,title,directory,kind:selected.viewId?'ssh':remoteShellTabs.get(selected.key)||'local',key:group.selected,target:selected.owner,
+      presentation:mode==='terminal'?'shell':mode,localNumber:local?group.selected:null,
       pinned:!!group.metadata.pinned,marked:!!group.metadata.marked,
       current:displayedPaneGroup===group.id&&!!owner,available:ready&&(record?!record.disconnected:!!owner||!showLocal.disabled)}];
   }));
@@ -4215,8 +4244,8 @@ quickSelect=installQuickSelect(document,{
 function replacementSource(){
   if(!invoke||!owner||terminalPanel.hidden||changingTab||recovery||!pasteReviewPanel.hidden)return null;
   if(historyPanel.open&&historyPanel.contains(document.activeElement))return history.hasSelection()?history:null;
-  if(blocks.regions.hasSelection())return blocks.regions;
-  if(!copySelection.disabled)return liveSelection;
+  if(historyCanvas.hidden&&blocks.regions.hasSelection())return blocks.regions;
+  if(!copySelection.disabled)return visibleGridSelection();
   return historyPanel.open&&history.hasSelection()?history:null;
 }
 selectionReplace=installSelectionReplace(document,{
@@ -4239,8 +4268,8 @@ selectionReplace=installSelectionReplace(document,{
 document.querySelector('#history-replace').addEventListener('click',selectionReplace.open);
 document.querySelector('#block-replace-regions').addEventListener('click',selectionReplace.open);
 async function copyTerminalSelection(){
-  if(blocks.regions.hasSelection())return blocks.regions.copySelection();
-  const attachment=owner, selection=liveSelection?.snapshot();
+  if(historyCanvas.hidden&&blocks.regions.hasSelection())return blocks.regions.copySelection();
+  const attachment=owner, selection=visibleGridSelection()?.snapshot();
   if(!attachment||!selection?.text)return;
   try{
     await invoke('copy_terminal_text',{text:selection.text});
@@ -4391,7 +4420,7 @@ organism=installOrganism(document,{
       !remoteShellTabs.has(active.epoch)&&!privatePane(active.epoch)&&mouseView?.owner!==active&&
       visibleLiveFrame()?.screen==='primary'&&terminalChat.currentSurface()!=='fullscreen'?active:null;
   },
-  protectedInput:()=>ime.isComposing()||!!liveSelection?.snapshot()||!pasteReviewPanel.hidden||
+  protectedInput:()=>ime.isComposing()||!!visibleGridSelection()?.snapshot()||!pasteReviewPanel.hidden||
     !document.querySelector('#block-region-controls').hidden,
   toggleCare:()=>appearance.toggleCare(),
 });
@@ -4518,7 +4547,7 @@ const actions=[
   {label:'Return to one pane',enabled:()=>(nestedTree||splitEnabled||tripleIsVisible())&&!splitToggle.disabled,run:()=>setSplit(null)},
   {id:'search:open',label:'Search terminal history',shortcuts:[['ctrl+shift+f','Ctrl+Shift+F']],enabled:canUseHistory,unavailableReason:()=> 'The active terminal does not support history search.',run:()=>showHistory(true)},
   {id:'edit:copy',label:'Copy terminal selection',shortcuts:[['ctrl+shift+c','Ctrl+Shift+C']],
-    enabled:()=>!!owner&&(blocks.regions.hasSelection()||!copySelection.disabled),unavailableReason:()=> 'Select terminal text or drag across command and output regions first.',run:copyTerminalSelection},
+    enabled:()=>!!owner&&(!copySelection.disabled||(historyCanvas.hidden&&blocks.regions.hasSelection())),unavailableReason:()=> 'Select terminal text or drag across command and output regions first.',run:copyTerminalSelection},
   {id:'edit:quick_select',label:'Quick Select · Copy paths, URLs, addresses, hashes and UUIDs',
     shortcuts:[['ctrl+shift+space','Ctrl+Shift+Space']],captureRepeats:true,
     enabled:()=>!!quickSelectOwner(),unavailableReason:()=> 'Return to a live terminal to extract values.',run:quickSelect.open},
@@ -4787,10 +4816,12 @@ const appearance=installAppearance(document,invoke,preferences=>{
   if(frame){
     paintTerminalFrame(frame);
     liveSelection?.refreshGeometry();
+    inlineHistory.refreshGeometry();
   }
   for(const surface of [peerCanvas,historyCanvas,...passivePanes.map(pane=>pane.canvas)])repaintTerminalSurface(surface);
   if(readingPosition?.some(Boolean))scrollViewport(readingPosition,metrics.width,metrics.height);
   if(frame)describeCursor(frame);
+  if(frame&&activePane.dataset.presentation==='block')terminalChat.followCursor();
   history.refreshGeometry(oldHeight,oldWidth);
   blocks.restorePosition();
   document.dispatchEvent(new Event('aether-terminal-font'));

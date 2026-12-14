@@ -191,3 +191,111 @@ test('inline history stays open during unrelated eviction and continues across p
  finishReply();await settle();
  assert.equal(canvas.hidden,true,'a stale receipt cannot reopen the expired reader even if part of its page remains retained');
 });
+
+async function selectionReader() {
+  const owner = {session:'reader', epoch:1, generation:2};
+  const values = [
+    ['older', false], ['note', false], ['src/ ', true], ['界.rs', false], ['a b', false],
+  ];
+  const cells = value => [...value].flatMap(ch => ch === '界'
+    ? [{...cell(ch),width:2},{...cell(' '),width:0}] : [cell(ch)]);
+  let frame = {session:owner.session,epoch:owner.epoch,layout:'1',screen:'primary',revision:'33',cols:5,
+    rows:['stu  ','vwxyz','12345','67890'].map(cells),
+    row_wrapped:[true,false,true,false],wrap_copy_ends:[3,null,1,null],hard_copy_ends:[null,4,null,5]};
+  const viewport = {clientHeight:96, addEventListener(_,fn){this.wheel=fn;}};
+  const ctx = {setTransform(){},clearRect(){},save(){},restore(){},beginPath(){},rect(){},clip(){},
+    fillRect(){},fillText(){},drawImage(){}};
+  const handlers = new Map();
+  let captured, available=false, focused=0, cleared=0;
+  const canvas = {style:{},getContext:()=>ctx, getBoundingClientRect:()=>({left:17,top:9,width:60,height:96}),
+    addEventListener(name,fn){handlers.set(name,[...(handlers.get(name)??[]),fn]);},
+    setPointerCapture(id){captured=id;}, hasPointerCapture(id){return id===captured;},
+    releasePointerCapture(){captured=undefined;}};
+  const overlay = {replaceChildren(...spans){this.spans=spans;}};
+  const reader = installInlineHistory({canvas,viewport,overlay,
+    document:{createElement:()=>({style:{}})},getOwner:()=>owner,getFrame:()=>frame,
+    focus(){focused++;},onSelection(value){available=value;},clearLiveSelection(){cleared++;},
+    async fetchHistory(){
+      const rows = values.map(([value,wrapped],index) => ({
+        source:{row:String(index+1),column:0},
+        text_offset_runs:cells(value).map(c=>[1,c.text===' '&&wrapped?0:c.width?c.text.length:0]),
+        paint:packedRow({wrapped,cells:cells(value)}),
+      }));
+      return JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'32',cols:5,
+        total_rows:rows.length,offset:0,text:'older\nnote\nsrc/界.rs\na b',rows});
+    },
+  });
+  const mouse = (name,row,col,attrs={})=>{
+    const event={isPrimary:true,button:0,pointerType:'mouse',pointerId:37,
+      clientX:17+12*col+6,clientY:9+24*row+12,preventDefault(){this.defaultPrevented=true;},...attrs};
+    for(const handler of handlers.get(name)??[])handler(event);
+    return event;
+  };
+  const drag=(a,b,attrs)=>{
+    mouse('pointerdown',...a,attrs);
+    mouse('pointermove',...b,attrs);
+    mouse('pointerup',...b,attrs);
+  };
+  reader.update(owner,true,'1');
+  assert.equal(reader.page({key:'PageUp'}),true);
+  await settle();
+  assert.equal(canvas.hidden,false);
+  return {reader,mouse,drag,overlay,owner,viewport,canvas,
+    change(value){frame={...frame,...value};}, state:()=>({captured,available,focused,cleared})};
+}
+
+test('Codex history selects exact archived text and isolates live updates', async()=>{
+  const {reader,overlay,drag,state,owner,change}=await selectionReader();
+  drag([0,1],[2,4]);
+  assert.equal(reader.snapshot().text,'rc/界.rs\na b');
+  assert.equal(state().available,true);
+  assert.equal(state().focused,1);
+  assert.equal(state().cleared,1);
+  assert.equal(overlay.spans.length,3);
+  change({revision:'34',rows:['ZZZZZ','YYYYY','XXXXX','WWWWW'].map(s=>[...s].map(cell))});
+  reader.update(owner,true,'2');
+  assert.equal(reader.snapshot().text,'rc/界.rs\na b');
+  drag([2,4],[0,1]);
+  assert.equal(reader.selectionText(),'rc/界.rs\na b');
+  reader.update(owner,true,'4');
+  assert.equal(reader.snapshot(),null);
+  assert.equal(state().available,false);
+  assert.equal(overlay.spans.length,0);
+});
+
+test('Codex history double-click joins a wide wrap and Alt keeps a physical rectangle',async()=>{
+  const {reader,mouse,drag,overlay}=await selectionReader();
+  for(const timeStamp of [10,100]){
+    mouse('pointerdown',1,1,{timeStamp});mouse('pointerup',1,1,{timeStamp});
+  }
+  assert.equal(reader.selectionText(),'src/界.rs');
+  assert.equal(overlay.spans.length,2);
+  drag([1,1],[2,2],{altKey:true});
+  assert.equal(reader.selectionText(),'界.\n b');
+  assert.equal(overlay.spans.length,2);
+  reader.clearSelection();
+  assert.equal(reader.snapshot(),null);
+});
+
+test('Codex history remaps live wrap boundaries and retires drag on page or owner change',async()=>{
+  const {reader,mouse,drag,state,viewport,canvas,owner}=await selectionReader();
+  viewport.wheel({deltaX:0,deltaY:48,deltaMode:0,preventDefault(){}});
+  await settle();
+  // After scrolling two rows down only "a b" remains above the frozen grid.
+  drag([0,0],[2,1]);
+  assert.equal(reader.selectionText(),'a b\nstuvw');
+  mouse('pointerdown',0,0);
+  mouse('pointermove',2,2);
+  assert.equal(state().captured,37);
+  reader.page({key:'PageUp'});
+  await settle();
+  assert.equal(state().captured,undefined);
+  mouse('pointerup',2,2);
+  assert.equal(reader.snapshot(),null);
+  drag([0,0],[0,2]);
+  assert.equal(reader.selectionText(),'not');
+  reader.update({...owner,generation:3},true,'1');
+  assert.equal(canvas.hidden,true);
+  assert.equal(reader.snapshot(),null);
+  assert.equal(state().available,false);
+});

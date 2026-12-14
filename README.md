@@ -1127,6 +1127,13 @@ drag in either direction to extend by whole words. Soft wraps preserve the
 token. Use Shift to select locally while an application owns the mouse.
 Alt-drag keeps rectangular selection.
 
+When Codex runs inline, scroll up or press Page Up to read retained output.
+Drag directly on the history, double-click a word, or hold Alt and drag
+to select a rectangle. Ctrl+Shift+C copies the selected text and keeps
+the reader open. Changing pages clears the selection. Page Down or **Live**
+returns to the running program. Codex's alternate screen keeps its own
+scrolling and mouse behavior.
+
 Choose an absolute
 shell executable path to use it for new local terminals, or leave the path
 blank for the default shell. Scrollback capacity accepts 0–65,536 rows and
@@ -1162,7 +1169,7 @@ aether --generate-completion bash
 `-d` / `--working-directory` opens the initial interactive shell in the requested
 directory.
 
-`-e` / `--execute` passes the remaining arguments directly to the initial terminal process. Its working directory comes from `-d` / `--working-directory`, and arguments retain their boundaries. Opening another tab or reloading the WebView keeps the existing command process. `--mode block` opens an integrated jsh session with the command reader visible, and completed commands appear as cards as they finish. `--mode unified` opens the continuous transcript. `--mode chat` opens its prompt and transcript presentation. `--title`, `--fullscreen` and `--maximized` configure the native window.
+`-e` / `--execute` passes the remaining arguments directly to the initial terminal process. Its working directory comes from `-d` / `--working-directory`, and arguments retain their boundaries. Opening another tab or reloading the WebView keeps the existing command process. `--mode shell` starts the configured plain shell, even when the startup preference uses jsh. `--mode block` opens an integrated jsh session with the command reader visible, and completed commands appear as cards as they finish. `--mode unified` opens the continuous transcript. `--mode chat` opens its prompt and transcript presentation. `--title`, `--fullscreen` and `--maximized` configure the native window.
 
 `--no-restore` hides the saved-layout offer for this launch and preserves the previous layout on disk. An explicit command launch also enables this behavior.
 

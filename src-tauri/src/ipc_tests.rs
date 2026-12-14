@@ -270,7 +270,7 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
         let source = serde_json::from_value(second.clone()).unwrap();
         let target_epoch = serde_json::from_value(first["epoch"].clone()).unwrap();
         sessions
-            .input(&source, |bridge, epoch| bridge.text(epoch, "pending"))
+            .queue_input_before_flush(&source, "pending")
             .unwrap();
         let error = sessions
             .activate_tab(

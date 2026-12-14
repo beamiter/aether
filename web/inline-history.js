@@ -1,20 +1,66 @@
 import {cssColor} from './cell-colors.js';
 import {acceptHistoryProjection, channelCounter, CHANNEL_RENDITION_VERSION} from './frames-v4.js';
 import {CELL_HEIGHT, clearPaint, paint} from './frames.js';
+import {installTerminalSelection, wrappedCopyEnd} from './terminal-selection.js';
 import {terminalCellAt} from './viewport.js';
+
+// Scrolling by less than a screen shows an archived prefix and the top of
+// the frozen live frame. Each half has its own row indices and copy proofs.
+function readerFrame(frame, page, start, count) {
+  const rows = [...page.rows.slice(start, start + count), ...frame.rows.slice(0, frame.rows.length - count)];
+  const row_wrapped = [], wrap_copy_ends = [], hard_copy_ends = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (i < count) {
+      const bounds = page.offsets[start + i];
+      let end = Math.min(frame.cols, bounds.length - 1);
+      // A zero advance on a wide continuation still belongs to its head.
+      // Zero-advance spaces are structural padding, including wide wraps.
+      while (end && bounds[end] === bounds[end-1] && row[end-1].width !== 0) end--;
+      row_wrapped[i] = row.wrapped;
+      if (row.wrapped) wrap_copy_ends[i] = end;
+      else hard_copy_ends[i] = end;
+    } else {
+      const live = i - count;
+      row_wrapped[i] = frame.row_wrapped?.[live] ?? row.wrapped;
+      wrap_copy_ends[i] = wrappedCopyEnd(frame, live);
+      hard_copy_ends[i] = frame.hard_copy_ends?.[live];
+    }
+  }
+  return {...frame, rows, revision:page.revision, cursor_visible:false, selection:undefined,
+    images:{...frame.images,...page.images}, row_wrapped, wrap_copy_ends, hard_copy_ends, wrap_margins:undefined};
+}
 
 // Keep the PTY frame live underneath the reader. History requests neither
 // acknowledge that frame nor send input to the foreground application.
-export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetchHistory, focus}) {
+export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetchHistory, focus,
+    overlay, document, onSelection = () => {}, clearLiveSelection}) {
   let owner = null;
   let oldest;
   let reader = null;
   let wheelRemainder = 0;
 
+  const visible = () => !canvas.hidden && reader?.owner === getOwner() ? reader?.painted : null;
+  const selection = overlay && typeof canvas.setPointerCapture === 'function'
+    ? installTerminalSelection({
+      canvas, overlay, document, onFrame() {},
+      onSelection: available => onSelection(available && Boolean(selection.snapshot()?.text)),
+      copyRowText(frame, row, left, right) {
+        const painted = visible();
+        if (!painted || painted.frame !== frame) return '';
+        if (row >= painted.archived) return undefined;
+        const {page, top, first} = painted;
+        const bounds = page.offsets[top - first + row];
+        const limit = Math.min(frame.cols, bounds.length - 1);
+        return page.text.slice(bounds[Math.min(left,limit)], bounds[Math.min(right,limit)]);
+      },
+    }) : null;
+
   const pageStart = page => page.total_rows - page.offset - page.rows.length;
   const retained = source => oldest === undefined || oldest !== null && channelCounter(source.row) >= oldest;
 
   function reset() {
+    if (reader?.painted) selection?.reset();
     reader = null;
     wheelRemainder = 0;
     if (!canvas.hidden) clearPaint(canvas);
@@ -49,13 +95,12 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
           const end = Math.min(current.edge, top + height);
           if (top >= first && top < first + page.rows.length &&
               (end <= first + page.rows.length || current.requestedTop === top)) {
-            const archived = page.rows.slice(top - first, end - first);
-            const rows = [...archived, ...frame.rows.slice(0, height - archived.length)];
+            const previous = current.painted;
+            if (previous?.page === page && previous.top === top) return;
+            const archived = end - top;
+            const shown = readerFrame(frame, page, top - first, archived);
             // Retained rows may still use the width at which they were written.
             canvas.style.backgroundColor = cssColor(frame.rows[0][0].background);
-            const shown = {...frame, rows, cursor_visible: false, selection: undefined,
-              images: {...frame.images, ...page.images}};
-            const previous = current.painted;
             let retained;
             if (previous?.page === page && previous.frame.layout === frame.layout &&
                 previous.frame.cols === frame.cols && previous.frame.rows.length === height) {
@@ -64,10 +109,15 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
                 base:previous.frame, from:Math.max(0,shift), to:Math.max(0,-shift), count,
               };
             }
+            // A different viewport retires the old coordinates, even if its
+            // text happens to match. Background PTY updates do not get here.
+            if (previous) selection?.reset();
+            else clearLiveSelection?.();
             paint(canvas, shown, undefined, retained);
-            current.painted = {page,frame:shown,top,first,archived:archived.length};
+            current.painted = {page,frame:shown,top,first,archived};
             canvas.hidden = false;
             canvas.style.display = 'block';
+            selection?.present(shown, current.owner.generation);
             return;
           }
           if (current.requestedTop === top) {
@@ -153,6 +203,11 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
 
   return {
     active: () => reader !== null,
+    visibleFrame: () => visible()?.frame,
+    snapshot: () => visible() ? selection?.snapshot() : null,
+    selectionText: () => visible() ? selection?.snapshot()?.text : undefined,
+    refreshGeometry: () => selection?.refreshGeometry(),
+    clearSelection: () => selection?.clearSelection(),
     previewPoint(event){
       const painted=reader?.painted;
       if(!painted||canvas.hidden||reader.owner!==getOwner())return null;

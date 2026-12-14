@@ -548,6 +548,17 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   box-shadow: 0 0 0 1px var(--border);
   border-radius: 10px 10px 0 0;
 }
+/* The toolbar is outside the real input clip. Retain space after the last
+   grid row so a low prompt cannot pull previous command output into it. */
+#terminal-panes #active-pane[data-presentation="block"][data-chat-surface="prompt"] > .viewport {
+  height: var(--block-prompt-height, 72px);
+  max-height: max(var(--terminal-cell-height, 24px), 32%);
+}
+#active-pane[data-presentation="block"][data-chat-surface="prompt"] > .viewport::after {
+  content: "";
+  display: block;
+  height: 100%;
+}
 #active-pane[data-chat-surface="prompt"] #terminal-chat-dock {
   margin: 0 9px 10px;
   border: 1px solid var(--border);

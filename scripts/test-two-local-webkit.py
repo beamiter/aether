@@ -457,6 +457,14 @@ def click_tab(driver, number, *, three_pane=False, phase=None):
 
 def _click_tab(driver, number, *, three_pane, note=lambda *_: None, pointer_evidence=lambda: None):
     selector = f'#local-tab-list [data-epoch="{number}"]'
+    # A single local pane has no separate Local panes disclosure. Its visible
+    # workspace tab still identifies that exact shell, even after closing SSH.
+    group = f'#workspace-group-tab-list button[data-kind="local"][data-pane-key="{number}"]'
+    if driver.execute("""
+        return document.querySelectorAll('#local-tab-list [data-epoch]').length === 1 &&
+               document.querySelectorAll(arguments[0]).length === 1;
+    """, [group]):
+        selector = group
     wait_messages = {
         "Wait for the current input request to finish before switching shells.",
         "Wait for the current shell input before switching tabs.",

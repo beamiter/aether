@@ -87,7 +87,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     if (send.disabled !== sendDisabled) send.disabled = sendDisabled;
     blocks.setChatPresentation(selected, showTranscript, shellStatus?.chat?.newest_completed ?? null, mode);
     if (changed && surface === 'prompt') blocks.restorePosition?.();
-    if (surface === 'prompt' && surface !== previousSurface) revealCursor();
+    if (surface === 'prompt' && changed) revealCursor();
   }
 
   function updateOwner() {

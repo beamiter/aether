@@ -35,6 +35,20 @@ test('picker filters case-insensitive title and kind words and labels current/un
  h.query('SSH CAFÉ');assert.equal(h.buttons().length,1);assert.match(h.buttons()[0].textContent,/Production/);
  h.query('unknown');assert.equal(h.buttons().length,0);assert.match(h.control('status').textContent,/No matching tabs/);
 });
+test('picker finds the local shell number and current presentation after a title change',()=>{
+ const tab=descriptor('local','~/projects','local',{localNumber:1,presentation:'unified'});
+ const h=setup([tab, descriptor('other','~/projects','local',{localNumber:10,presentation:'chat'}),
+   descriptor('remote','local shell 1','ssh',{localNumber:1,presentation:'unified'}),
+   descriptor('private','Private tab 2','local')]);
+ h.picker.open();
+ for(const query of ['local shell 1','UNIFIED projects']){
+   h.query(query);assert.equal(h.buttons().length,1);
+   assert.match(h.buttons()[0].textContent,/projects · Unified · Local/);
+ }
+ h.query('local shell 2');assert.equal(h.buttons().length,0);
+ h.query('');tab.presentation='block';h.picker.refresh();
+ assert.match(h.buttons()[0].textContent,/projects · Block · Local/);
+});
 test('arrows skip unavailable rows, wrap, and Enter activates once while repeat is ignored',async()=>{
  const a=descriptor('a','A','local',{current:true}),b=descriptor('b','B','ssh',{available:false}),c=descriptor('c','C','ssh');
  let release,closedWhenFocused=false;

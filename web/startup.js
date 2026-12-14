@@ -33,7 +33,7 @@ export async function initializeStartup({invoke, canOpen, noRestore, open, openI
     if (!options) return;
     if (typeof options.apply !== 'boolean' || typeof options.start !== 'boolean' ||
         typeof options.noRestore !== 'boolean' || typeof options.execute !== 'boolean' ||
-        ![null, ...integratedProfiles].includes(options.mode) ||
+        ![null, ...profiles].includes(options.mode) ||
         (options.defaultView !== undefined && !profiles.includes(options.defaultView)) ||
         (options.startupOverride != null && ![...profiles,'welcome'].includes(options.startupOverride)) ||
         [options.workspaceEnabled,options.jshAvailable,options.safeMode,options.ide].some(flag => flag !== undefined && typeof flag !== 'boolean') ||
