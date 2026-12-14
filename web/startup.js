@@ -13,6 +13,16 @@ export function startupProfile(preference, {defaultView, startupOverride, jshAva
   return jshAvailable === false && integratedProfiles.includes(profile) ? 'terminal' : profile;
 }
 
+// The default tab action has its own preference. Launch overrides and
+// restoration apply to the first window; a chosen tab mode survives both.
+export function newTabConfiguration(preference, startup, options) {
+  if (options.safeMode) return shellConfiguration('terminal');
+  const profile = profiles.includes(preference)
+    ? startupProfile(preference, {jshAvailable:options.jshAvailable})
+    : startupProfile(startup, options);
+  return shellConfiguration(profile);
+}
+
 // The native claim is single-use across reloads. A saved layout takes
 // precedence over the implicit shell unless the user skipped restoration.
 export async function initializeStartup({invoke, canOpen, noRestore, open, openIde, report,

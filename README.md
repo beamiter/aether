@@ -30,9 +30,11 @@ Unicode text, resizing and returning from the alternate screen.
 On a fresh launch, Aether opens a local PTY. When jsh is on the application's
 PATH and no explicit shell is saved, the initial view is **Block**. Otherwise
 Aether opens the configured shell. A saved layout takes precedence and is
-offered for explicit restoration. **Settings → New terminals** controls the
-default for new tabs and future launches. Select **Welcome** for the session
-chooser. A new tab never submits a command from a previous session.
+offered for explicit restoration. **Settings → On startup** controls launch behavior. Select **Welcome** for
+the session chooser. **New tab · Ctrl+Shift+T** chooses Shell, Block, Unified or
+Chat independently for the shortcut and **+** button. **Follow startup** keeps
+the previous behavior. Integrated modes use jsh and fall back to Shell if it
+is unavailable. A new tab never submits a command from a previous session.
 
 You can type your first line while a new local jsh finishes starting.
 Aether waits for the editor to enter raw mode before forwarding keys or

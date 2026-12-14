@@ -6,7 +6,7 @@
 
 - 第一次打开时，若 PATH 中有 jsh 且没有指定本地 Shell，直接进入 Block。找不到 jsh 或已保存其他 Shell 路径时，进入普通 Shell。
 - 上次有已保存的布局时，选择 **Restore shell tabs** 或对应的工作区恢复操作。Aether 不会自动重放旧命令或接管 SSH 输入。
-- 在右上角 **Settings → New terminals** 更改启动和新标签的默认视图。可选自动、Shell、Block、Unified、Chat，或保留欢迎页并使用普通新标签。已保存的自定义 Shell 用于普通标签。显式选择 Block、Unified 或 Chat 时，若 jsh 可用，就为新标签启动 jsh。界面字号和终端字号分别保存。
+- 在 **Settings → On startup** 选择启动视图，也可以保留欢迎页。**New tab · Ctrl+Shift+T** 可独立指定 Shell、Block、Unified 或 Chat，同时适用于加号按钮。默认的 **Follow startup** 沿用启动偏好，选择欢迎页时新标签使用普通 Shell。普通标签使用已保存的自定义 Shell。Block、Unified 和 Chat 使用 jsh，找不到 jsh 时回退到普通 Shell。
 - `--mode block`、`--mode unified` 与 `--mode chat` 显式请求 jsh。临时覆盖偏好可用 `AETHER_STARTUP=terminal`、`block`、`unified`、`chat` 或 `welcome`。启动参数优先。使用 `--safe-mode` 可进入隔离的普通 Shell。
 - `AETHER_AGENT_WORKSPACE=0` 关闭本次启动的会话侧栏自动发现，仍可手动打开工具。设置中的 **Agent Workspace** 控制日常显示。
 - 用户安装和 Debian 包都提供 `aether` 命令。支持桌面快捷操作的启动器可右键选择新窗口、连续视图、终端对话视图或安全模式。连续视图和终端对话视图需要 jsh。

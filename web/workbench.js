@@ -256,10 +256,19 @@ export function installWorkbench(document, options) {
   const info = get('workspace-preferences-status');
   const storedStartup = read('aether.startup');
   startup.value = ['auto','block','unified','chat','terminal','welcome'].includes(storedStartup) ? storedStartup : 'auto';
+  const tabView=get('new-tab-view'), savedTab=read('aether.new-tab-view');
+  tabView.value=['terminal','block','unified','chat'].includes(savedTab)?savedTab:'inherit';
+  tabView.addEventListener('change',() => {
+    write('aether.new-tab-view',tabView.value);
+    const actual=changeDefault(startup.value,tabView.value);
+    info.textContent=actual==='terminal' && ['block','unified','chat'].includes(tabView.value)
+      ? 'Integrated views require jsh outside safe mode. New tabs will use Shell for now.'
+      : 'Applies to Ctrl+Shift+T and the + button. Open terminals keep their current view.';
+  });
   startup.addEventListener('change',() => {
     write('aether.startup',startup.value);
     changeDefault(startup.value);
-    info.textContent = 'Applies to new tabs. Saved layouts are kept on restart.';
+    info.textContent = 'Applies on restart. Saved layouts are kept.';
   });
   function setSize(value,save) {
     const pixels = interfaceSize(value);

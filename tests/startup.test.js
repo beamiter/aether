@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {initializeStartup} from '../web/startup.js';
+import {initializeStartup,newTabConfiguration} from '../web/startup.js';
 
 test('explicit Vim9 launch preserves layouts and only inspects the editor on reload',async()=>{
   const events=[];
@@ -152,4 +152,17 @@ test('malformed startup fields never configure a shell or the sidebar',async () 
     assert.equal(result.settings,undefined);
     assert.match(result.messages[0],/Invalid native startup options/);
   }
+});
+
+test('an explicit new tab profile is independent of startup and respects shell availability',()=>{
+  const launch={startupOverride:'welcome',defaultView:'block',jshAvailable:true};
+  for(const mode of ['terminal','block','unified','chat']){
+    const tab=newTabConfiguration(mode,'chat',launch);
+    assert.deepEqual(tab,{shell:mode==='terminal'?'plain':'jsh',presentation:mode});
+    assert.deepEqual(newTabConfiguration(mode,'auto',{...launch,jshAvailable:false}),plain);
+    assert.deepEqual(newTabConfiguration(mode,'auto',{...launch,safeMode:true}),plain);
+  }
+  assert.deepEqual(newTabConfiguration('inherit','chat',launch),plain);
+  assert.deepEqual(newTabConfiguration(null,'chat',{defaultView:'block'}),chat);
+  assert.deepEqual(newTabConfiguration('invalid','auto',{defaultView:'block'}),block);
 });

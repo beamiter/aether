@@ -246,7 +246,7 @@ dialog .buttons {
   align-items: start;
   gap: 24px;
 }
-.settings-interface, #startup-view {min-width: 0;}
+.settings-interface, #startup-view, #new-tab-view {min-width: 0;}
 #appearance-form {
   display: flex;
   flex-wrap: wrap;

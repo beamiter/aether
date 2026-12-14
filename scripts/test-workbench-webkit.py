@@ -2086,6 +2086,24 @@ def exercise_first_remote(driver, owned):
     print(json.dumps({"remote_shell_without_source_tab": True, "remote_shell_reopened_after_close": True}), flush=True)
 
 
+def close_added_tab(driver):
+    # Close the entire added tab. The pane-only Close action intentionally
+    # leaves unrelated workspace tabs parked when the last split goes away.
+    driver.click("#terminal-close-tab")
+    check(driver, """
+        document.querySelector('#terminal-close-review').open ||
+        document.querySelector('#workspace-group-tab-list').childElementCount === 1
+    """, "tab close did not finish or request confirmation")
+    if driver.execute("return document.querySelector('#terminal-close-review').open"):
+        assert driver.execute("return document.activeElement.id === 'terminal-close-cancel'")
+        driver.click("#terminal-close-confirm")
+    check(driver, """
+        document.querySelector('#active-pane').dataset.presentation === 'terminal' &&
+        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
+        document.activeElement.id === 'ime-input' && !document.querySelector('#close').disabled
+    """, "the original plain shell did not resume")
+
+
 def exercise_custom_shell(driver, owned):
     shell = owned / "custom-shell"
     proof = owned / "custom-pid"
@@ -2113,22 +2131,35 @@ def exercise_custom_shell(driver, owned):
         document.activeElement.id === 'ime-input'
     """, "Ctrl+Shift+T did not open one writable jsh tab with the requested Chat view")
     assert NATIVE["shell_identity"](proof) == (pid, started)
-    # Close the entire Chat tab. The pane-only Close action intentionally
-    # leaves unrelated workspace tabs parked when the last split goes away.
-    driver.click("#terminal-close-tab")
-    check(driver, """
-        document.querySelector('#terminal-close-review').open ||
-        document.querySelector('#workspace-group-tab-list').childElementCount === 1
-    """, "tab close did not finish or request confirmation")
-    if driver.execute("return document.querySelector('#terminal-close-review').open"):
-        assert driver.execute("return document.activeElement.id === 'terminal-close-cancel'")
-        driver.click("#terminal-close-confirm")
-    check(driver, "document.querySelector('#active-pane').dataset.presentation === 'terminal' && !document.querySelector('#close').disabled",
-          "the original plain shell did not resume")
-    assert NATIVE["write_from_current_tab"](driver, owned / "resumed-pid") == (pid, started)
+    close_added_tab(driver)
+    for mode in ("block", "unified", "chat", "terminal"):
+        driver.click("#settings-open")
+        driver.click(f'#new-tab-view option[value="{mode}"]')
+        driver.click("#appearance-close")
+        check(driver, """
+            localStorage.getItem('aether.new-tab-view') === arguments[0] &&
+            document.querySelector('#startup-view').value === 'chat' &&
+            document.querySelector('#active-pane').dataset.presentation === 'terminal'
+        """, "changing the tab default affected startup or the running shell", mode)
+        driver.type("#ime-input", "\ue009\ue008t\ue000")
+        check(driver, """
+            document.querySelector('#active-pane').dataset.presentation === arguments[0] &&
+            document.querySelector('#workspace-group-tab-list').childElementCount === 2 &&
+            document.activeElement.id === 'ime-input' && !document.querySelector('#input').disabled
+        """, "Ctrl+Shift+T did not open one focused tab", mode)
+        receipt = owned / ("tab-" + mode)
+        driver.type("#ime-input", f"echo $$ > {receipt}" + ENTER)
+        wait_for(lambda: receipt.exists() and receipt.stat().st_size, f"{mode} tab ignored input")
+        assert NATIVE["shell_identity"](receipt) != (pid, started)
+        close_added_tab(driver)
+    resumed = owned / "resumed-pid"
+    driver.type("#ime-input", f"echo $$ > {resumed}" + ENTER)
+    wait_for(lambda: resumed.exists() and resumed.stat().st_size, "original shell ignored input")
+    assert NATIVE["shell_identity"](resumed) == (pid, started)
     driver.close_terminal()
     wait_for(lambda: NATIVE["birth"](pid) != started, "the selected shell survived Close")
-    print(json.dumps({"custom_shell_and_explicit_jsh": True, "new_tab_keyboard_with_modifiers": True}), flush=True)
+    print(json.dumps({"custom_shell_and_explicit_jsh": True, "new_tab_keyboard_with_modifiers": True,
+                      "new_tab_modes": ["shell", "block", "unified", "chat"]}), flush=True)
 
 
 def exercise_chat_reload(driver, fixture):
@@ -2153,6 +2184,10 @@ def exercise_chat_reload(driver, fixture):
     width = driver.execute("return document.querySelector('#api-dock').offsetWidth")
     driver.command("POST", "/refresh", {})
     wait_for(lambda: NATIVE["opened_page"](driver), "WebKit did not reload")
+    check(driver, """
+        document.querySelector('#new-tab-view').value === 'terminal' &&
+        document.querySelector('#startup-view').value === 'chat'
+    """, "new-tab and startup preferences did not survive reload independently")
     check(driver, """
         document.querySelector('#api-dock').offsetWidth === arguments[1] &&
         document.querySelector('#chat-view').hidden &&

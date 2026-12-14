@@ -14,7 +14,7 @@ import {installTerminalClipboard} from './terminal-clipboard.js';
 import {installRemoteHosts} from './remote-hosts.js';
 import {installShellAgent} from './shell-agent.js';
 import {installSshFiles} from './ssh-files.js';
-import {initializeStartup,shellConfiguration,startupProfile} from './startup.js';
+import {initializeStartup,shellConfiguration,newTabConfiguration} from './startup.js';
 import {installCommandHistory} from './command-history.js';
 import {installPaneDrag} from './pane-drag.js';
 import {installCommandCorrection} from './command-correction.js';
@@ -4053,10 +4053,13 @@ function renderWorkspaceGroupActions(){
 quickPin.addEventListener('click',()=>document.querySelector('#workspace-group-pin').click());
 quickCloseTab.addEventListener('click',()=>document.querySelector('#workspace-group-close').click());
 let startupSettings;
-function changeDefault(value) {
+let tabPreference=readPreference('aether.new-tab-view');
+function changeDefault(value,tabMode=tabPreference) {
   if (!startupSettings) return;
   startupSettings.preference=value;
-  defaultLocalTab=shellConfiguration(startupProfile(value,startupSettings));
+  tabPreference=tabMode;
+  defaultLocalTab=newTabConfiguration(tabMode,value,startupSettings);
+  return defaultLocalTab.presentation;
 }
 const workbench=installWorkbench(document,{
   invoke,read:readPreference,write:writePreference,requestFit,focusTerminal,showHistory,toolPanelFocus,
