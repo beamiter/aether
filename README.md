@@ -138,6 +138,13 @@ The following action names also work in existing family configurations.
 
 ### Tab and pane actions
 
+At an empty shell prompt, press `Ctrl+D` to send EOF. If the shell exits
+within five seconds, Aether closes its pane after the final output arrives.
+Closing the last pane removes the tab and selects a neighboring tab if one
+is available. Programs such as `cat` can consume EOF and return to the
+shell without closing the pane. Pinned panes and tabs stay open, as do
+sessions that require a close review.
+
 Drag a tab to reorder its pinned or unpinned group. To move a pane, drag
 its handle over another tab and pause briefly to preview that tab’s panes.
 Drop at an edge to split. Escape cancels the gesture. Previewing a tab

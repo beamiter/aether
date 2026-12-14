@@ -1957,6 +1957,142 @@ test('late demo result cannot overwrite a newly opened live session',async()=>{
  assert.equal(h.el('#status').textContent,'Local shell');assert.equal(h.el('#demo').disabled,true);
 });
 
+function sendCtrlD(h){
+ const input=h.el('#ime-input');
+ const event={currentTarget:input,key:'d',code:'KeyD',ctrlKey:true,preventDefault(){}};
+ input.handlers.keydown(event);
+ input.handlers.keyup(event);
+}
+
+for(const split of [false,true]){
+ test(`Ctrl+D waits for shell exit and the final channel ACK, then resumes the surviving ${split?'pane':'tab'}`,async()=>{
+  const first={session:'a'.repeat(32),epoch:1,generation:1},second={session:'b'.repeat(32),epoch:2,generation:1};
+  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+  const frame=owner=>channelSnapshot({...raw,session:owner.session,epoch:owner.epoch});
+  const events=[],keys=[],closes=[],activations=[],ack=deferred();
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return first;
+   if(name==='subscribe_local_shell')events.push(args.stream.onmessage);
+   if(name==='activate_local_tab'){
+    activations.push(args.targetEpoch);
+    const owner=args.targetEpoch===null?second:{...first,generation:2};
+    return {Ok:{owner,input_allowed:true,frame:frame(owner)}};
+   }
+   if(name==='key_event_shell'){keys.push([args.epoch,args.event.name,args.event.ctrl]);return false;}
+   if(name==='ack_local_stream'&&args.sequence==='2')return ack.promise;
+   if(name==='close_shell')closes.push([args.epoch,args.confirmed]);
+   return null;
+  },undefined,undefined,undefined,{},testChannel());
+  await h.click('#open');
+  h.el('#input').value='first tab draft';
+  await h.click('#new-local-tab');
+  if(split)await h.click('#split-local');
+  sendCtrlD(h);await tick();
+  assert.deepEqual(keys,[[2,'d',true]]);
+  const status={...channelHealth(2),exited:true};
+  await events[1]({owner:second,kind:'update',sequence:'1',status,frame:frame(second)});
+  assert.deepEqual(closes,[]);
+  const final=events[1]({owner:second,kind:'update',sequence:'2',status:{...status,drained:true},frame:null});
+  await tick();assert.deepEqual(closes,[]);
+  ack.resolve();await final;await tick();
+  assert.deepEqual(closes,[[2,false]]);
+  assert.deepEqual(activations,[null,1]);
+  assert.equal(h.el('#local-tab-list').options.length,1);
+  assert.equal(h.el('#input').disabled,false);
+  assert.equal(h.el('#input').value,'first tab draft');
+ });
+}
+
+test('Ctrl+D in the last shell can receive the exit status before the key receipt',async()=>{
+ const receipt=deferred(),closes=[];
+ let exited=false;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='key_event_shell')return receipt.promise;
+  if(name==='close_shell')closes.push(args.confirmed);
+  return null;
+ },()=>({...channelHealth(1),exited,drained:exited}));
+ await h.click('#open');sendCtrlD(h);await tick();
+ exited=true;
+ const final=[...h.timers.values()][0]();
+ await tick();assert.deepEqual(closes,[]);
+ receipt.resolve(false);await final;await tick();
+ assert.deepEqual(closes,[false]);
+ assert.equal(h.el('#session-indicator').dataset.state,'idle');
+ assert.equal(h.el('#open').disabled,false);
+});
+
+test('Ctrl+D consumed by a program does not close the shell or a later unrelated exit',async()=>{
+ let exited=false,closes=0;
+ const h=harness(async name=>{
+  if(name==='open_shell')return 1;
+  if(name==='close_shell')closes++;
+  return null;
+ },()=>({...channelHealth(1),exited,drained:exited}));
+ await h.click('#open');sendCtrlD(h);await tick();
+ const poll=[...h.timers.values()][0];
+ await poll();
+ assert.equal(h.el('#input').disabled,false);
+ h.el('canvas').handlers.keydown({key:'Enter',code:'Enter',preventDefault(){}});
+ await tick();exited=true;await poll();
+ assert.equal(closes,0);
+ assert.equal(h.el('#session-indicator').dataset.state,'exited');
+});
+
+test('Ctrl+D respects pins, expired presses and native close review',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ for(const reason of ['pinned','expired','review']){
+  let now=0,exited=false;
+  const requests=[];
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return owner;
+   if(name==='close_shell'){
+    requests.push(args.confirmed);
+    return {closed:false,work:{owner,requires_confirmation:true}};
+   }
+   return null;
+  },()=>({...channelHealth(1),exited,drained:exited}),undefined,undefined,{},undefined,
+    {Date:class extends Date{static now(){return now;}}});
+  await h.click('#open');
+  if(reason==='pinned')await h.click('#local-tab-pin');
+  sendCtrlD(h);await tick();
+  if(reason==='expired')now+=60000;
+  exited=true;await [...h.timers.values()][0]();
+  assert.deepEqual(requests,reason==='review'?[false]:[]);
+  assert.equal(h.el('#session-indicator').dataset.state,'exited');
+  assert.equal(h.el('#close').disabled,false);
+  if(reason==='review')assert.match(h.el('#status').textContent,/review remaining work/);
+ }
+});
+
+test('Ctrl+D on SSH waits for the final batched frame receipt before closing its view',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1},view='b'.repeat(32);
+ const frame={...JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8')),
+  session:owner.session,epoch:1,revision:1};
+ const calls=[];
+ let exited=false;
+ const h=harness(async(name,{action})=>{
+  if(action.operation==='open')return {owner,view_id:view,poll_with_status:true};
+  if(action.operation==='close_view'){
+   calls.push(['close',action.view_id,action.confirmed]);
+   return {view_id:view,response:{closed:true}};
+  }
+  const command=action.command;
+  if(command.kind==='key'){calls.push(['key',command.name,command.ctrl]);return null;}
+  calls.push(['poll',command.ack_revision]);
+  return {status:{...channelHealth(1),poll_with_status:true,exited,drained:exited},
+   update:exited&&command.ack_revision===null?{kind:'snapshot',frame}:null};
+ });
+ h.el('#ssh-terminal-host').value='lab';await h.submitSsh();
+ const poll=[...h.timers.values()][0];
+ sendCtrlD(h);await tick();exited=true;
+ await poll();
+ assert.deepEqual(calls,[['poll',null],['key','d',true],['poll',null]]);
+ await poll();
+ assert.deepEqual(calls.slice(-2),[['poll',1],['close',view,false]]);
+ assert.equal(h.el('#session-indicator').dataset.state,'idle');
+});
+
 test('exit presents retained output and only transfers focus from the retired terminal input',async()=>{
  let epoch=0,exit={};
  const h=harness(async name=>name==='open_shell'?++epoch:null,args=>({...channelHealth(args.epoch),...exit}));

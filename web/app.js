@@ -1668,7 +1668,11 @@ function showShellStatus(info,mode){
   if(health.textContent!==message)health.textContent=message;
   if(info.exited||info.write_error){
     const justExited=info.exited&&exitedOwner!==owner;
-    if(justExited)exitedOwner=owner;
+    if(justExited){
+      exitedOwner=owner;
+      // Once exit is observed, the final output and its ACK can take longer.
+      if(keyQueue.eof&&Date.now()>keyQueue.eof.until)keyQueue.eof=null;
+    }
     const wasWritable=!keyQueue.locked;
     pasteReview.reset();keyQueue.locked=true;input.disabled=send.disabled=resize.disabled=true;
     if(wasWritable||justExited)renderTerminalStage();
@@ -1781,7 +1785,10 @@ async function receiveLocalStream(stream,event){
     stream.acknowledging=acknowledging;
     await acknowledging;
     if(stream.acknowledging===acknowledging)stream.acknowledging=null;
-    if(localStream===stream&&event.status.drained&&stream.sequence===sequence)clearInterval(timer);
+    if(localStream===stream&&event.status.drained&&stream.sequence===sequence){
+      clearInterval(timer);
+      if(event.status.exited)await closeAfterEof(stream.owner);
+    }
   }catch(error){
     // A later delivery proves that the previous acknowledgement was applied,
     // even when its IPC response arrived late or was lost.
@@ -1918,8 +1925,11 @@ async function poll(onAccepted){
       }catch(error){if(owner===attachment&&sameObservation(target,observerTarget()))status.textContent=`Split pane unavailable: ${String(error?.message??error)}`;}
     }
     // Finish draining the PTY and acknowledge any last batched update.
-    if(info.drained&&!target&&(!batch||batch.ackRevision===null))clearInterval(timer);
-    else sshPoller.afterPoll({isSshBatch:Boolean(batch),hadUpdate:update!=null,drained:info.drained,poll});
+    if(epoch!==current||ticket.transport!==transport)return;
+    if(info.drained&&(!batch||batch.ackRevision===null)){
+      if(!target)clearInterval(timer);
+      if(info.exited)await closeAfterEof(attachment);
+    }else sshPoller.afterPoll({isSshBatch:Boolean(batch),hadUpdate:update!=null,drained:info.drained,poll});
     return true;
 
   }catch(e){
@@ -2861,7 +2871,20 @@ async function closeMarkedTabs(){
 terminalCloseReview=installTerminalCloseReview(document,{isCurrent:closeReviewCurrent});
 document.addEventListener('visibilitychange',()=>terminalCloseReview.refresh());
 closeMarkedButton.addEventListener('click',closeMarkedTabs);
-close.addEventListener('click',async()=>{
+// A program can consume Ctrl+D without exiting the shell. Only associate a
+// recent, accepted press with the exit of that exact terminal attachment.
+const EOF_EXIT_WINDOW_MS=5000;
+async function closeAfterEof(attachment){
+  const queue=keyQueue;
+  // The last output acknowledgement can beat the keyboard IPC receipt.
+  if(queue.pending)await queue.chain;
+  if(!ownsInput(attachment,queue)||queue.eof?.owner!==attachment)return;
+  queue.eof=null;
+  if(recovery||document.hidden||terminalPanel.hidden)return;
+  await closeActiveShell({afterEof:true});
+}
+close.addEventListener('click',()=>closeActiveShell());
+async function closeActiveShell({afterEof=false}={}){
   // SSH and local shells can have the same numeric epoch. Retire the poll
   // before Close can give up that view, even if the close response is lost.
   if(pendingTerminalClose||settingSplit||changingTab||switchingSshView||!owner||close.disabled)return;
@@ -2896,6 +2919,10 @@ close.addEventListener('click',async()=>{
       const reported=result.work?.owner;
       if(result.work?.requires_confirmation!==true||reported?.session!==target.owner.session||
           reported.epoch!==target.owner.epoch||reported.generation!==target.owner.generation)throw Error('The close review target changed.');
+      if(afterEof){
+        status.textContent='Shell exited. Use Close shell to review remaining work.';
+        return;
+      }
       if(!await terminalCloseReview.request(target,result.work)||!current())return;
       result=await request(true);
       if(!selected())return;
@@ -2915,7 +2942,7 @@ close.addEventListener('click',async()=>{
     forgetClosedLocalTab(oldOwner);
     if(lastLocalEpoch===old)lastLocalEpoch=orderedLocalTabs().at(-1)??null;
   }
-  const resume=paneGroups.snapshot(groupId)?.selected??null;
+  const surviving=paneGroups.snapshot(groupId)??(afterEof?paneGroups.active():null);
   const warning=typeof result?.save_warning==='string'?
     (privateClosing?'Saved SSH shell cleanup needs attention.':result.save_warning):'';
   status.textContent=result?.cleanup_pending===false?'Terminal closed; direct child reaped. Descendant containment is not provided.':
@@ -2923,13 +2950,13 @@ close.addEventListener('click',async()=>{
   if(warning)status.textContent+=' '+warning;
   sshSession=null;sshInputSuspended=false;sshKeyboardOwner=null;
   setOpenDisabled(false);attach.disabled=button.disabled=false;renderLocalTabs();
-  if(resume!==null){
-    await selectWorkspacePane(resume);
-    if(activePaneKey()===resume&&warning)status.textContent+=' '+warning;
+  if(surviving){
+    await selectWorkspacePane(surviving.selected);
+    if(activePaneKey()===surviving.selected&&warning)status.textContent+=' '+warning;
   }
   if(!owner&&!document.hidden)focusTerminal();
   recordLocalLayout();
-});
+}
 document.querySelector('#command').addEventListener('submit',async event=>{
   event.preventDefault();if(epoch===null||input.disabled)return;
   // Reserve one byte for the appended newline before creating an encoded copy.
@@ -2943,6 +2970,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
   try{await queue.chain;if(!ownsInput(attachment,queue))return;if(queue.locked)throw new Error('input unavailable');for(let attempts=0;at<bytes.length&&attempts<128;attempts++){
     if(!ownsInput(attachment,queue))return;
     if(queue.locked)throw new Error('input became unavailable');
+    queue.eof=null;
     const n=await invokeAttached('write_shell',{epoch:current,bytes:Array.from(bytes.subarray(at))},attachment);
     // A detached view can reattach at the same epoch. Its old ACK may
     // describe accepted bytes, but cannot edit or refocus the new view.
@@ -3260,8 +3288,12 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
       }
       if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell'))
         localStream.inputPaintUntil=localPaintTime()+LOCAL_INPUT_PAINT_WINDOW_MS;
+      if(!mouse&&!advisoryKey)queue.eof=null;
       const result=await invokeAttached(command,{epoch:current,...payload},attachment);
       if(ownsInput(attachment,queue)){
+        const key=command==='key_event_shell'?payload.event:command==='key_shell'?payload:null;
+        if(!advisoryKey&&key?.ctrl&&!key.shift&&!key.alt&&!key.super_key&&key.name.toLowerCase()==='d')
+          queue.eof={owner:attachment,until:Date.now()+EOF_EXIT_WINDOW_MS};
         onReceipt?.(result);
         if(!advisoryKey&&!localStream&&sshPoll?.owner===attachment)
           sshPoller.noteInput({isSshBatch:true,poll});
