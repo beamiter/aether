@@ -23,32 +23,45 @@ class Clock:
 
 
 class Driver:
-    def __init__(self, hit=None, *, trusted=True, clipped=False, keyboard_target="4"):
+    LOCAL = '#local-tab-list [data-epoch="4"]'
+    WORKSPACE = '#workspace-group-tab-list button[data-kind="local"][data-pane-key="4"]'
+
+    def __init__(self, hit=None, *, trusted=True, clipped=False, keyboard_target="4", single_local=False):
         self.hit = hit
+        self.single_local = single_local
         self.trusted = trusted
         self.clipped = clipped
         self.keyboard_target = keyboard_target
         self.events = []
-        self.active = "3"
+        self.active = None if single_local else "3"
         self.clicks = 0
         self.enters = 0
 
-    def execute(self, script):
+    def execute(self, script, args=()):
+        if args:
+            assert args == [self.WORKSPACE]
+            assert "querySelectorAll('#local-tab-list [data-epoch]').length === 1" in script
+            assert "querySelectorAll(arguments[0]).length === 1" in script
+            return self.single_local
         if script == FIXTURE["READ"]:
-            return {"current_tab": self.active, "writable": True, "available_tabs": ["1", "3", "4"],
+            return {"current_tab": self.active, "writable": True,
+                    "available_tabs": ["4"] if self.single_local else ["1", "3", "4"],
                     "status": f"Local shell {self.active} active."}
         assert script == "document.body.scrollTop = 0;"
 
     def click(self, selector, *, trace_hit):
-        assert selector == '#local-tab-list [data-epoch="4"]'
+        assert selector == (self.WORKSPACE if self.single_local else self.LOCAL)
         self.clicks += 1
         self.events.append({"type": "click", "trusted": self.trusted, "hit_epoch": self.hit})
+        if self.single_local:
+            self.active = self.hit
+            return
         # Model the hosted miss: its click reaches another pane and changes status.
         # A delivered target click whose handler fails leaves its original owner.
         self.active = "1" if self.hit != "4" else "3"
 
     def type(self, selector, key):
-        assert selector == '#local-tab-list [data-epoch="4"]' and key == "\ue007"
+        assert selector == self.LOCAL and key == "\ue007"
         self.enters += 1
         self.events.append({"type": "keydown", "trusted": True, "hit_epoch": self.keyboard_target})
         self.active = "4"
@@ -58,6 +71,11 @@ class Driver:
 
 
 class TabActivationEvidence(unittest.TestCase):
+    def test_single_local_tab_uses_the_visible_workspace_button(self):
+        driver = Driver("4", single_local=True)
+        FIXTURE["_click_tab"](driver, "4", three_pane=False)
+        self.assertEqual((driver.clicks, driver.enters, driver.active), (1, 0, "4"))
+
     def activate(self, driver, evidence=None):
         clock = Clock()
         output = io.StringIO()
