@@ -36,7 +36,9 @@ def check(driver, expression, message, *args):
         state = driver.execute("""
             const get = id => document.getElementById(id);
             const input = get('ime-input').getBoundingClientRect();
-            return {focus: document.activeElement.id, mode: get('active-pane').dataset.presentation,
+            return {interfaceSize:getComputedStyle(document.documentElement).fontSize,
+                    fontSize:getComputedStyle(get('ime-input')).fontSize,
+                    focus: document.activeElement.id, mode: get('active-pane').dataset.presentation,
                     surface: get('active-pane').dataset.chatSurface, tool: get('terminal-tools').dataset.center,
                     grid: get('terminal-size').textContent, target: [get('cols').value, get('rows').value],
                     remote: [get('remote-hosts')?.open, get('remote-host-status')?.textContent,
@@ -2104,6 +2106,21 @@ def close_added_tab(driver):
     """, "the original plain shell did not resume")
 
 
+def verify_tab_input(driver, receipt, mode, original):
+    driver.type("#ime-input", f"echo $$ > {receipt}" + ENTER)
+    wait_for(lambda: receipt.exists() and receipt.stat().st_size, f"{mode} tab ignored input")
+    assert NATIVE["shell_identity"](receipt) != original
+    # The file can appear before jsh finishes the command. Close only after
+    # the new card and prompt have settled, so the close review stays current.
+    check(driver, """
+        !document.querySelector('#terminal-close-tab').disabled &&
+        (arguments[0] === 'terminal' ||
+         (document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+          !!document.querySelector('#terminal-chat-transcript .command-block')))
+    """, f"{mode} tab did not return to its prompt", mode)
+    close_added_tab(driver)
+
+
 def exercise_custom_shell(driver, owned):
     shell = owned / "custom-shell"
     proof = owned / "custom-pid"
@@ -2147,11 +2164,21 @@ def exercise_custom_shell(driver, owned):
             document.querySelector('#workspace-group-tab-list').childElementCount === 2 &&
             document.activeElement.id === 'ime-input' && !document.querySelector('#input').disabled
         """, "Ctrl+Shift+T did not open one focused tab", mode)
-        receipt = owned / ("tab-" + mode)
-        driver.type("#ime-input", f"echo $$ > {receipt}" + ENTER)
-        wait_for(lambda: receipt.exists() and receipt.stat().st_size, f"{mode} tab ignored input")
-        assert NATIVE["shell_identity"](receipt) != (pid, started)
-        close_added_tab(driver)
+        verify_tab_input(driver, owned / ("tab-" + mode), mode, (pid, started))
+    for label, mode in [("Shell", "terminal"), ("Block", "block"), ("Unified", "unified"),
+                        ("Chat", "chat"), ("sidebar", "chat")]:
+        if label == "sidebar":
+            new_session(driver, "chat")
+        else:
+            palette(driver, f"New {label} tab")
+        check(driver, """
+            document.querySelector('#active-pane').dataset.presentation === arguments[0] &&
+            document.querySelector('#workspace-group-tab-list').childElementCount === 2 &&
+            document.activeElement.id === 'ime-input' && !document.querySelector('#input').disabled &&
+            localStorage.getItem('aether.new-tab-view') === 'terminal' &&
+            localStorage.getItem('aether.startup') === 'chat'
+        """, f"{label} action did not open just one focused tab with preferences intact", mode)
+        verify_tab_input(driver, owned / ("explicit-" + label), mode, (pid, started))
     resumed = owned / "resumed-pid"
     driver.type("#ime-input", f"echo $$ > {resumed}" + ENTER)
     wait_for(lambda: resumed.exists() and resumed.stat().st_size, "original shell ignored input")
@@ -2159,6 +2186,7 @@ def exercise_custom_shell(driver, owned):
     driver.close_terminal()
     wait_for(lambda: NATIVE["birth"](pid) != started, "the selected shell survived Close")
     print(json.dumps({"custom_shell_and_explicit_jsh": True, "new_tab_keyboard_with_modifiers": True,
+                      "new_tab_palette_and_sidebar": True,
                       "new_tab_modes": ["shell", "block", "unified", "chat"]}), flush=True)
 
 
@@ -2233,7 +2261,98 @@ def exercise_chat_reload(driver, fixture):
                       "cancel_updates_sidebar": True}), flush=True)
 
 
-def run(binary, jsh, *, restart_only=False):
+def exercise_presentations(driver, owned):
+    """Check the same retained commands against live grid metrics and palette."""
+    driver.command("POST", "/window/rect", {"width": 1440, "height": 900})
+    sample = owned / "bin" / "build-sample"
+    sample.write_text("#!/bin/sh\nprintf '\\033[31msrc/main.rs:42\\033[0m  编译完成  3 tests passed\\n'\n")
+    sample.chmod(0o700)
+    for number, command in enumerate(["echo plain-output", "build-sample"], 1):
+        driver.type("#ime-input", command + ENTER)
+        check(driver, """
+            document.querySelectorAll('#command-block-list .command-block').length === arguments[0] &&
+            document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
+        """, "the typography fixture did not reach its prompt", number)
+
+    def verify(size, family, background, foreground, red):
+        height = (size * 4 + 2) // 3
+        check(driver, """
+            (() => {
+                const list = document.querySelector('#command-block-list');
+                const live = getComputedStyle(document.querySelector('#ime-input'));
+                const fields = [...list.querySelectorAll('[data-copy-region="command"],[data-copy-region="output"]')];
+                const output = list.querySelectorAll('[data-copy-region="output"]');
+                const ink = output[1]?.querySelector('span');
+                return live.fontSize === arguments[0] && live.lineHeight === arguments[1] &&
+                    live.fontFamily.includes(arguments[2]) && fields.length === 4 &&
+                    fields.every(node => {
+                        const style = getComputedStyle(node);
+                        return style.fontSize === live.fontSize && style.lineHeight === live.lineHeight &&
+                            style.fontFamily === live.fontFamily;
+                    }) && getComputedStyle(list).backgroundColor === arguments[3] &&
+                    getComputedStyle(output[0]).color === arguments[4] &&
+                    ink && getComputedStyle(ink).color === arguments[5];
+            })()
+        """, "the transcript font or palette diverged from the live terminal",
+              f"{size}px", f"{height}px", family, background, foreground, red)
+
+    def modes(size, family, colors):
+        for mode, control in [("terminal", "shell-mode"), ("unified", "unified-mode"),
+                              ("chat", "chat-toggle"), ("block", "block-mode")]:
+            driver.click("#terminal-" + control)
+            check(driver, "document.querySelector('#active-pane').dataset.presentation === arguments[0]",
+                  "view did not change", mode)
+            if mode != "terminal":
+                verify(size, family, *colors)
+
+    dark = ("rgb(17, 24, 32)", "rgb(217, 229, 239)", "rgb(205, 49, 49)")
+    modes(18, "monospace", dark)
+    # Exercise both a plain textarea and an ANSI span in the actual WebView.
+    for selector, expected in [("textarea", "plain-output"), ("pre span", "src/main.rs:42")]:
+        point = driver.execute("""
+            const node = document.querySelector('#command-block-list ' + arguments[0]);
+            const rect = node.getBoundingClientRect();
+            return {x: Math.floor(rect.left + 79), y: Math.floor(rect.top + 10)};
+        """, [selector])
+        click = [{"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]
+        driver.command("POST", "/actions", {"actions": [{
+            "type": "pointer", "id": "word", "parameters": {"pointerType": "mouse"},
+            "actions": [{"type": "pointerMove", "duration": 0, **point}, *click,
+                        {"type": "pause", "duration": 75}, *click],
+        }]})
+        check(driver, """
+            (() => {
+                const node = document.querySelector('#command-block-list ' + arguments[0]);
+                const text = node.tagName === 'TEXTAREA'
+                    ? node.value.slice(node.selectionStart, node.selectionEnd)
+                    : document.getSelection().toString();
+                return text === arguments[1];
+            })()
+        """, "double-click did not preserve the full token in " + selector, selector, expected)
+    driver.type("#ime-input", "\ue009=\ue000")
+    verify(19, "monospace", *dark)
+    driver.click("#settings-open")
+    check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "settings unavailable")
+    driver.type("#ui-font-size", "\ue013\ue013\ue004")
+    check(driver, "getComputedStyle(document.documentElement).fontSize === '15px'", "UI resize failed")
+    verify(19, "monospace", *dark)
+    for selector, value in [("#terminal-font-family", "DejaVu Sans Mono"), ("#terminal-font-size", "22")]:
+        driver.clear(selector)
+        driver.type(selector, value)
+    driver.click("#terminal-preferences-apply")
+    check(driver, "document.querySelector('#appearance-status').textContent.startsWith('Saved.')",
+          "font preferences did not persist")
+    driver.click('#appearance-theme option[value="light"]')
+    driver.click("#appearance-apply")
+    check(driver, "getComputedStyle(document.documentElement).colorScheme === 'light'", "light theme missing")
+    driver.click("#appearance-close")
+    modes(22, "DejaVu Sans Mono", ("rgb(250, 250, 250)", "rgb(20, 20, 20)", "rgb(200, 0, 0)"))
+    driver.close_terminal()
+    print(json.dumps({"terminal_fonts": [18, 19, 22], "themes": ["aether-default", "light"],
+                      "retained_ansi_and_plain_output": True}), flush=True)
+
+
+def run(binary, jsh, *, restart_only=False, presentation_only=False):
     executable = shutil.which("WebKitWebDriver")
     if not executable or not os.environ.get("DISPLAY") or not os.environ.get("XAUTHORITY"):
         raise RuntimeError("run in authenticated Xvfb with WebKitWebDriver on PATH")
@@ -2306,6 +2425,9 @@ def run(binary, jsh, *, restart_only=False):
         wait_for(ready, "loopback WebKitWebDriver not ready")
         cleanup.callback(driver.close)
         driver.open(binary, automatic=True)
+        if presentation_only:
+            exercise_presentations(driver, owned)
+            return
         if restart_only:
             exercise_theme_preview(driver, owned)
             if desktop_port:
@@ -2366,6 +2488,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--jsh", type=Path, required=True)
-    parser.add_argument("--restart-only", action="store_true", help="theme preview and explicitly saved agent tasks across app restarts")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--presentation-only", action="store_true", help="terminal fonts and themes across four views")
+    selection.add_argument("--restart-only", action="store_true", help="theme preview and explicitly saved agent tasks across app restarts")
     args = parser.parse_args()
-    run(args.binary.resolve(strict=True), args.jsh.resolve(strict=True), restart_only=args.restart_only)
+    run(args.binary.resolve(strict=True), args.jsh.resolve(strict=True), restart_only=args.restart_only,
+        presentation_only=args.presentation_only)

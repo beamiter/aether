@@ -33,6 +33,8 @@ const properties = [
   'background-color','color','color-scheme','--ui-text','--panel','--border','--muted',
   '--accent','--accent-2','--accent-ink','--active-bg','--active-text','--success','--warning',
   '--failure','--terminal-bg','--terminal-canvas-bg','--code-bg','--code-type','--code-meta',
+  '--terminal-fg','--terminal-selection','--terminal-accent','--terminal-success','--terminal-failure',
+  ...Array.from({length:16},(_,i)=>'--terminal-ansi-'+i),
 ];
 
 export function themeProperties(theme) {
@@ -55,7 +57,23 @@ export function themeProperties(theme) {
     const color = terminal?.ansi_colors?.[index];
     return css(readable(rgb(color) ? color : fallback, surfaces, 5));
   };
+  // Retained output sits on the PTY background, which can have the opposite
+  // lightness from the UI. Only semantic labels get contrast adjustment.
+  const terminalInk = rgb(terminal?.foreground) ? terminal.foreground : ink(canvas);
+  const palette = {};
+  for (let i=0; i<16; i++) {
+    const color=terminal?.ansi_colors?.[i];
+    if (rgb(color)) palette['--terminal-ansi-'+i]=css(color);
+  }
+  const selection=terminal?.selection;
+  if(Array.isArray(selection)&&selection.length===4&&selection.every(v=>Number.isInteger(v)&&v>=0&&v<=255)){
+    palette['--terminal-selection']=`rgb(${selection.slice(0,3).join(' ')} / ${selection[3]/255})`;
+  }
+  const label = (index,fallback) => css(readable(rgb(terminal?.ansi_colors?.[index])
+    ? terminal.ansi_colors[index] : fallback,[canvas]));
   return {
+    ...palette,'--terminal-fg':css(terminalInk),'--terminal-accent':css(readable(accent,[canvas])),
+    '--terminal-success':label(2,[44,175,125]),'--terminal-failure':label(1,[219,79,99]),
     'background-color':css(backing), color:css(text), 'color-scheme':ink(panel)===white?'dark':'light',
     '--ui-text':css(text), '--panel':css(panel), '--border':css(readable(ui.border, surfaces, 1.45)),
     '--muted':css(readable(ui.text_disabled, surfaces)), '--accent':css(accent),

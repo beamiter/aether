@@ -170,10 +170,14 @@ export function installWorkbench(document, options) {
       for (const other of menus) if (other !== menu) other.open = false;
       for (const button of menu.querySelectorAll('[data-new]')) {
         const action = button.dataset.new;
-        const local = get('open').hidden ? get('new-local-tab') : get('open');
-        button.disabled = action === 'hosts' ? get('settings-hosts').disabled
-          : action === 'ssh' ? get('new-ssh-tab').disabled
-          : action === 'api' || action === 'task' ? group.hidden : local.disabled;
+        if (action === 'hosts') button.disabled = get('settings-hosts').disabled;
+        else if (action === 'ssh') button.disabled = get('new-ssh-tab').disabled;
+        else if (action === 'api' || action === 'task') button.disabled = group.hidden;
+        else {
+          const issue = options.tabLaunchIssue(action);
+          button.disabled = !!issue;
+          button.title = issue ?? '';
+        }
       }
     });
     menu.addEventListener('keydown',event => {

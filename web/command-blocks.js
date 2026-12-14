@@ -1351,7 +1351,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         selectNavigationRecords(navigationRows.filter(item=>selected.has(item.revision)));
         return;
       }
-      if(chat&&card.open&&event?.detail===1)event.preventDefault();
+      if(chat&&card.open&&event?.detail>=1)event.preventDefault();
       if(chat&&selectedRecords.size)selectNavigationRecords([]);
       rememberCommandBlock(row);
     });

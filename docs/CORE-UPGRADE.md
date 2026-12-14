@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## fa340b2 · 2026-12-14
+
+The session, bridge and desktop now use `fa340b281c4f09a49c36a3c3d8b0debb060f4b3b`. This revision aligns the
+default dark palette with the terminal wire colors and updates word
+selection for paths, punctuation and wide glyphs. The bundled host adapter
+retains its historical source identity.
+
 ## 7012bef · 2026-12-12
 
 The session, bridge and desktop manifests and lockfiles move together from

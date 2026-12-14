@@ -531,7 +531,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 }
 #active-pane[data-presentation="chat"] .command-block-inspect {left: 0; right: auto;}
 #active-pane[data-presentation="chat"] .command-block :is(textarea,.command-block-annotated-output) {
-  background: var(--panel);
+  background: var(--terminal-canvas-bg);
   border-radius: 2px 12px 12px;
   padding: 8px 12px;
   margin-top: 8px;
@@ -1148,8 +1148,8 @@ select:not([multiple]) {
 #block-lines-result {
   margin: 4px 0; padding: 6px 0 0; border-top: 1px solid var(--border);
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32vh; overflow-y: auto;
-  font: 1rem/1.45 var(--terminal-font-family, ui-monospace, monospace);
-  color: var(--ui-text); unicode-bidi: plaintext; user-select: text;
+  color: var(--terminal-fg); background: var(--terminal-canvas-bg);
+  unicode-bidi: plaintext; user-select: text;
 }
 #active-pane[data-presentation="unified"] #block-lines-result {max-height: none; overflow: visible;}
 .command-block:is([data-outcome="suspended"],[data-outcome="interrupted"]) .command-block-outcome {color: var(--muted);}

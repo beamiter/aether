@@ -7,6 +7,7 @@
 - 第一次打开时，若 PATH 中有 jsh 且没有指定本地 Shell，直接进入 Block。找不到 jsh 或已保存其他 Shell 路径时，进入普通 Shell。
 - 上次有已保存的布局时，选择 **Restore shell tabs** 或对应的工作区恢复操作。Aether 不会自动重放旧命令或接管 SSH 输入。
 - 在 **Settings → On startup** 选择启动视图，也可以保留欢迎页。**New tab · Ctrl+Shift+T** 可独立指定 Shell、Block、Unified 或 Chat，同时适用于加号按钮。默认的 **Follow startup** 沿用启动偏好，选择欢迎页时新标签使用普通 Shell。普通标签使用已保存的自定义 Shell。Block、Unified 和 Chat 使用 jsh，找不到 jsh 时回退到普通 Shell。
+- 临时指定模式时，按 `Ctrl+Shift+P` 搜索 **New Shell tab**、**New Block tab**、**New Unified tab** 或 **New Chat tab**。五端都可用这四个动作新建本地标签，原会话和默认模式保持不变。Aether 侧栏的 **New session** 也有相同选项。安全模式或缺少 jsh 时，Aether 会禁用后三项并说明原因。顶部模式按钮仍切换当前终端的视图。
 - `--mode block`、`--mode unified` 与 `--mode chat` 显式请求 jsh。临时覆盖偏好可用 `AETHER_STARTUP=terminal`、`block`、`unified`、`chat` 或 `welcome`。启动参数优先。使用 `--safe-mode` 可进入隔离的普通 Shell。
 - `AETHER_AGENT_WORKSPACE=0` 关闭本次启动的会话侧栏自动发现，仍可手动打开工具。设置中的 **Agent Workspace** 控制日常显示。
 - 用户安装和 Debian 包都提供 `aether` 命令。支持桌面快捷操作的启动器可右键选择新窗口、连续视图、终端对话视图或安全模式。连续视图和终端对话视图需要 jsh。
@@ -49,6 +50,10 @@
 未跟踪的文本文件按新增显示。如果本地 `main` 分支已有同路径的普通文件，可点 **Compare with main** 对比两份内容。操作不会暂存、覆盖文件或切换分支。预览不访问远程仓库，跳过子模块和忽略文件。最多列出 512 条变更，未跟踪文件预览上限 256 KiB，补丁上限 512 KiB，最多渲染 5,000 行。
 
 ## 键盘与命令块
+
+Shell、Block、Unified 和 Chat 使用同一套终端配色。已完成的命令、普通输出、彩色输出和过滤结果跟随终端字号与行高。调整 **Interface size** 只改变界面控件。切换主题时，原有命令的 ANSI 色号会重新映射，显式 RGB 颜色保留。
+
+双击可选取完整的路径与行号、网址、命令参数或中文词段。实时终端支持按住第二次点击，向左或向右按整词扩展；软换行处的同一条路径仍可一起选中。前台程序接管鼠标时可按住 Shift 本地选择，Alt 拖动仍为矩形选择。
 
 启动本地 jsh 时可以先输入第一行。键盘、粘贴和 **Send line** 都会等待行编辑器进入原始模式。启动脚本自身需要读取终端时，等待上限为启动后 5 秒。首个中断组合键可以直接送达。等待期间释放终端控制权后，旧按键会被拒绝。
 

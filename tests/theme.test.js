@@ -53,3 +53,16 @@ test('the preview shows the resolved terminal colors, swatches and contrast with
   renderThemePreview(document,{...palette,ansi:ansi.slice(0,15)},false);
   assert.equal(get('#appearance-preview').hidden,true);
 });
+
+test('transcript text, selection and all ANSI colors follow the terminal independently of the chrome',()=>{
+  const values=new Map();
+  const style={setProperty:(key,value)=>values.set(key,value),removeProperty:key=>values.delete(key)};
+  applyTheme(style,{...light,terminal:{...light.terminal,foreground:[225,230,240],
+    background:[17,24,32],selection:[20,90,180,85]}});
+  assert.equal(values.get('--terminal-fg'),'rgb(225 230 240)');
+  assert.equal(values.get('--terminal-selection'),'rgb(20 90 180 / 0.3333333333333333)');
+  assert.equal(values.get('--terminal-canvas-bg'),'rgb(17 24 32)');
+  for(const [i,color] of ansi.entries())assert.equal(values.get('--terminal-ansi-'+i),'rgb('+color.join(' ')+')');
+  applyTheme(style,null);
+  assert.equal(values.size,0);
+});

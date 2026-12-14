@@ -100,7 +100,11 @@ session:mark
 session:move_left
 session:move_right
 session:new
+session:new_block new_block_tab
+session:new_chat new_chat_tab
 session:new_jsh
+session:new_shell new_shell_tab
+session:new_unified new_unified_tab
 session:next
 session:pin
 session:prev

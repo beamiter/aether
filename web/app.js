@@ -4061,17 +4061,28 @@ function changeDefault(value,tabMode=tabPreference) {
   defaultLocalTab=newTabConfiguration(tabMode,value,startupSettings);
   return defaultLocalTab.presentation;
 }
+// Explicit mode requests must not silently open a different view. Only the
+// default action follows the saved fallback policy when jsh is unavailable.
+function tabLaunchIssue(type){
+  if(type!=='default'&&type!=='shell'){
+    if(!startupSettings)return 'Waiting for startup settings.';
+    if(startupSettings.safeMode)return 'Integrated tabs are unavailable in safe mode.';
+    if(startupSettings.jshAvailable===false)return 'This tab requires jsh.';
+  }
+  if(owner?newTab.disabled:open.disabled)return 'Finish switching sessions or close an unused tab first.';
+  return null;
+}
+function launchTabMode(type){
+  if(tabLaunchIssue(type))return;
+  const configuration=type==='default'?defaultLocalTab:shellConfiguration(type);
+  return owner?launchLocalTab(configuration):openShell({configuration});
+}
 const workbench=installWorkbench(document,{
   invoke,read:readPreference,write:writePreference,requestFit,focusTerminal,showHistory,toolPanelFocus,
   openFiles:()=>{if(!privatePane(activePaneKey()))return terminalFiles?.openLocalDirectory();},
   composing:()=>ime.isComposing(),
   zoom:step=>step>0?appearance.zoomIn():appearance.zoomOut(),
-  changeDefault,
-  launch:type=>{
-    if(owner?newTab.disabled:open.disabled)return;
-    const configuration=type==='default'?defaultLocalTab:shellConfiguration(type);
-    return owner?launchLocalTab(configuration):openShell({configuration});
-  },
+  changeDefault,tabLaunchIssue,launch:launchTabMode,
 });
 document.addEventListener('aether-shell-editor',event=>{
   const {session,opened,error}=event.detail;
@@ -4167,13 +4178,12 @@ function cycleTabs(step){
   const next=current<0?(step>0?0:ordered.length-1):(ordered.length+current+step)%ordered.length;
   return selectTerminalTab(ordered[next]);
 }
-function openTabFromAction(first,additional){
-  if(!owner)return first.click();
-  const start=()=>additional.click();
+function openTabFromAction(start){
+  if(!owner)return start();
   // Keep the modifier events in the original PTY queue. A real editing
   // keystroke or a focus change cancels this shortcut before it runs.
   if(keyQueue.pending===keyQueue.advisoryKeys&&deferPaneIntent(
-    ()=>!additional.disabled&&canLaunchLocalTab(),start,
+    canLaunchLocalTab,start,
     ()=>{status.textContent='Input is still finishing. Try opening a tab again.';}))return;
   return start();
 }
@@ -4447,10 +4457,16 @@ const completedCommandShortcuts=[
   run:()=>blocks.navigateCommandBlocks(mode),
 }));
 const actions=[
-  {id:'session:new',label:'New local shell',shortcuts:[['ctrl+shift+t','Ctrl+Shift+T']],shortcutTargets:[open,newTab],
-    enabled:()=>owner?!newTab.disabled:!open.disabled,run:()=>openTabFromAction(open,newTab)},
+  {id:'session:new',label:'New local tab',shortcuts:[['ctrl+shift+t','Ctrl+Shift+T']],shortcutTargets:[open,newTab],
+    enabled:()=>owner?!newTab.disabled:!open.disabled,run:()=>openTabFromAction(()=>(owner?newTab:open).click())},
+  ...['Shell','Block','Unified','Chat'].map(name=>{
+    const type=name.toLowerCase();
+    return {id:'session:new_'+type,label:'New '+name+' tab',
+      enabled:()=>!tabLaunchIssue(type),unavailableReason:()=>tabLaunchIssue(type),
+      run:()=>openTabFromAction(()=>{workbench.hideOverlay();return launchTabMode(type);})};
+  }),
   {id:'session:new_jsh',label:'New jsh shell',shortcutTargets:[openIntegrated,newJshTab],enabled:()=>owner?!newJshTab.disabled:!openIntegrated.disabled,
-    run:()=>openTabFromAction(openIntegrated,newJshTab)},
+    run:()=>openTabFromAction(()=>(owner?newJshTab:openIntegrated).click())},
   {id:'terminal:git_changes',label:'Git changes · diff, staged and untracked files',
     enabled:()=>!!gitReview?.available(),run:()=>gitReview?.open()},
   {id:'session:ssh',label:'Quick SSH by address',enabled:()=>!newSshTab.disabled,run:showSsh},
@@ -4762,6 +4778,7 @@ const appearance=installAppearance(document,invoke,preferences=>{
   if(!metrics)return;
   const frame=visibleLiveFrame();
   const readingPosition=frame&&!fitSize.checked&&!changingTab?viewportPosition(oldWidth,oldHeight):null;
+  blocks.rememberPosition();
   const style=document.documentElement.style;
   style.setProperty('--terminal-font-family',metrics.family);
   style.setProperty('--terminal-font-size',`${metrics.size}px`);
@@ -4775,6 +4792,7 @@ const appearance=installAppearance(document,invoke,preferences=>{
   if(readingPosition?.some(Boolean))scrollViewport(readingPosition,metrics.width,metrics.height);
   if(frame)describeCursor(frame);
   history.refreshGeometry(oldHeight,oldWidth);
+  blocks.restorePosition();
   document.dispatchEvent(new Event('aether-terminal-font'));
   requestFit();
 },message=>{status.textContent=message;},organism.configure);
@@ -4933,6 +4951,7 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
     remoteHosts.setSafeMode(settings.safeMode);
     changeDefault(settings.preference);
     workbench.start(settings.workspace);
+    commandPalette.refreshAvailability();
   },
   report:message=>{status.textContent=message;},
 }));

@@ -1,9 +1,10 @@
 import {CELL_HEIGHT, CELL_WIDTH} from './frames.js';
 import {admittedRows,rowCell} from './channel-rows.js';
 import {CELL_CONCEALED} from './frames-v4.js';
+import {terminalWordSpan,wordClickTracker} from './terminal-word.js';
 
 function sameSurface(a, b) {
-  return a?.session === b.session && a.epoch === b.epoch &&
+  return !!a && !!b && a.session === b.session && a.epoch === b.epoch &&
     a.layout === b.layout && a.screen === b.screen && a.legacySurface === b.legacySurface &&
     a.cols === b.cols && a.rows.length === b.rows.length;
 }
@@ -71,6 +72,31 @@ export function wrappedCopyEnd(frame, row) {
 
 const joinsNextRow = (frame,row,cells,enabled) => Boolean(enabled && (frame.row_wrapped?.[row] ?? cells.wrapped));
 const copyEnd = (frame,row,joined) => joined ? wrappedCopyEnd(frame,row) : frame.hard_copy_ends?.[row];
+
+// Project one logical line, omitting wide tails and the padding before a
+// soft wrap. A selected endpoint always identifies the head of a whole cell.
+function gridWord(frame, at, join) {
+  const rows = admittedRows(frame.rows), cols = frame.cols;
+  let first = Math.floor(at / cols), last = first;
+  while (first && joinsNextRow(frame,first-1,rows[first-1],join)) first--;
+  while (last+1 < rows.length && joinsNextRow(frame,last,rows[last],join)) last++;
+  const cells = [];
+  let text = '', offset;
+  for (let row=first; row<=last; row++) {
+    const end = row === last ? cols : wrappedCopyEnd(frame,row) ?? cols;
+    for (let col=0; col<end; col++) {
+      const cell = rowCell(rows[row],col);
+      if (!cell?.width) continue;
+      const index = row*cols+col;
+      if (index===at) offset=text.length;
+      cells.push({index,offset:text.length});
+      text += cell.style & CELL_CONCEALED ? '\n' : cell.text;
+    }
+  }
+  const span = offset === undefined ? null : terminalWordSpan(text,offset);
+  if (!span) return null;
+  return {anchor:cells.findLast(c=>c.offset<=span.start).index,active:cells.findLast(c=>c.offset<span.end).index};
+}
 
 // A transcript can expose just the last two rows of a much larger canvas.
 // Capture only completely visible cells. Never copy a hidden draft, the
@@ -146,6 +172,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
   let drag = null;
   let selection = null;
   let suppressClick = false;
+  const clicks = wordClickTracker();
   // This adapter exclusively owns the overlay children. Keep their geometry
   // while new immutable frames preserve the same validated selection.
   let renderedSelection;
@@ -212,6 +239,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
   function finish(keep, cancelClick = false) {
     if (!drag) return;
     const {pointerId, range, moved} = drag;
+    if(!keep||moved)clicks.reset();
     drag = null;
     suppressClick = moved || cancelClick;
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
@@ -227,10 +255,11 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     if (drag || !event.isPrimary || event.button !== 0) return;
     suppressClick = false;
     if (!visible || event.defaultPrevented || event.pointerType !== 'mouse' ||
-        event.ctrlKey || event.metaKey || event.getModifierState?.('AltGraph')) return;
+        event.ctrlKey || event.metaKey || event.getModifierState?.('AltGraph')) return clicks.reset();
     const rectangle = Boolean(event.altKey);
     const anchor = cellAt(visible, canvas, event, false, !rectangle);
-    if (anchor === null) return;
+    if (anchor === null) return clicks.reset();
+    const word=clicks.press(event,generation,anchor) && gridWord(visible,anchor,joinWrappedRows(visible));
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
     if (rectangle) canvas.focus?.({preventScroll:true});
@@ -239,8 +268,9 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       generation,
       x: event.clientX,
       y: event.clientY,
-      range: {anchor, active: anchor, rectangle},
-      moved: false,
+      word, target:word, endpoint:anchor,
+      range: word ? {...word,rectangle:false} : {anchor, active: anchor, rectangle},
+      moved: !!word,
     };
     selection = null;
     onSelection(false);
@@ -250,10 +280,18 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     if (drag?.pointerId !== event.pointerId) return;
     const active = cellAt(visible, canvas, event, true, !drag.range.rectangle);
     if (active === null) return;
-    const changed = active !== drag.range.active;
+    const changed = active !== drag.endpoint;
     const moved = changed || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 3;
     if (!changed && (drag.moved || !moved)) return;
-    drag.range.active = active;
+    drag.endpoint=active;
+    if(drag.word){
+      if(active>=drag.target.anchor&&active<=drag.target.active)return;
+      const target=gridWord(visible,active,joinWrappedRows(visible));
+      if(!target)return;
+      drag.target=target;
+      drag.range.anchor=Math.min(drag.word.anchor,target.anchor);
+      drag.range.active=Math.max(drag.word.active,target.active);
+    }else drag.range.active = active;
     drag.moved = true;
     drawSelection();
   }
@@ -277,6 +315,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
 
   return {
     present(frame, attachmentGeneration) {
+      if (visible && (!frame||!sameSurface(visible,frame)||generation!==attachmentGeneration)) clicks.reset();
       latest = frame;
       generation = attachmentGeneration;
       if (drag && drag.generation === generation && sameSurface(visible, frame)) return;
@@ -309,6 +348,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       drawSelection();
     },
     reset() {
+      clicks.reset();
       latest = null;
       if (drag) finish(false, true);
       selection = null;

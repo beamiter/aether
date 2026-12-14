@@ -790,3 +790,22 @@ test('block actions respect the exact selection and only fall back to a failure 
   cards[0].querySelector('.command-block-ask').click();
   assert.equal(calls.length,3);
 });
+
+test('retained ANSI text follows live palette changes without rewriting truecolor or captured text',async()=>{
+  const {annotatedOutput}=await import('../web/command-output-annotations.js');
+  const doc={createElement:()=>({style:{},children:[],setAttribute(){},append(node){this.children.push(node);}})};
+  const result=annotatedOutput(doc,'abcd',{links:[],spans:[
+    {bytes:{start:0,end:1},flags:1,colors:[0x03000001,0,0]},
+    {bytes:{start:1,end:2},flags:0,colors:[0x021fabc1,0,0]},
+    {bytes:{start:2,end:3},flags:4,colors:[0,0,0]},
+    {bytes:{start:3,end:4},flags:16,colors:[0x01000002,0,0]},
+  ]});
+  assert.equal(result.children.map(node=>node.textContent).join(''),'abcd');
+  const [ansi,truecolor,reverse,dim]=result.children.map(node=>node.style);
+  assert.equal(ansi.color,'var(--terminal-ansi-1, #cd3131)');
+  assert.equal(ansi.fontWeight,'bold');
+  assert.equal(truecolor.color,'#1fabc1');
+  assert.equal(reverse.color,'var(--terminal-canvas-bg, #111820)');
+  assert.equal(reverse.backgroundColor,'var(--terminal-fg, #d9e5ef)');
+  assert.match(dim.color,/color-mix.*--terminal-ansi-2/);
+});

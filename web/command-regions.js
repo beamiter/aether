@@ -1,3 +1,5 @@
+import {terminalWordSpan} from './terminal-word.js';
+
 // Native selection owns gestures within one text surface. Crossing a boundary
 // switches to whole regions. Read retained text, never the surrounding DOM
 // (badges, prompts added by CSS, action buttons and status announcements).
@@ -35,6 +37,44 @@ export function installCommandRegions(document,{list,available,getOwner,lookup,r
   const surface=target=>viewport?.contains(target)?viewport:target?.closest?.('[data-copy-region]');
   const isRegion=node=>node&&(node===viewport||list.contains(node));
   const actual=node=>node.tagName==='TEXTAREA'?node.value:node.textContent;
+
+  // Expand WebKit's native double-click to the same token as the live grid.
+  // Work in UTF-16 offsets so an ANSI span boundary cannot split a path.
+  list.addEventListener('dblclick',event=>{
+    if(event.defaultPrevented||event.button!==0||event.altKey||event.ctrlKey||event.metaKey||
+        event.shiftKey||!available()||selection)return;
+    const node=surface(event.target);
+    if(!node||!list.contains(node)||!['command','output'].includes(node.dataset.copyRegion))return;
+    const text=actual(node);
+    if(node.tagName==='TEXTAREA'){
+      const word=terminalWordSpan(text,node.selectionStart);
+      if(word)node.setSelectionRange(word.start,word.end);
+      return;
+    }
+    const selected=document.getSelection();
+    if(!selected?.rangeCount)return;
+    const range=selected.getRangeAt(0);
+    if(!node.contains(range.startContainer)||!node.contains(range.endContainer))return;
+    const prefix=document.createRange();
+    prefix.selectNodeContents(node);
+    prefix.setEnd(range.startContainer,range.startOffset);
+    const word=terminalWordSpan(text,prefix.toString().length);
+    if(!word)return;
+    const walker=document.createTreeWalker(node,4); // SHOW_TEXT
+    const expanded=document.createRange();
+    let offset=0;
+    for(let part; (part=walker.nextNode());){
+      const end=offset+part.length;
+      if(word.start>=offset&&word.start<end)expanded.setStart(part,word.start-offset);
+      if(word.end<=end){
+        expanded.setEnd(part,word.end-offset);
+        selected.removeAllRanges();
+        selected.addRange(expanded);
+        return;
+      }
+      offset=end;
+    }
+  });
 
   function surfaces(){
     const nodes=[...list.querySelectorAll('[data-copy-region]')].filter(node=>{

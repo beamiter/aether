@@ -4,6 +4,7 @@ import {terminalCellAt} from './viewport.js';
 import {rectangleRange,rectangleRow,rectangleText} from './terminal-selection.js';
 import {MAX_LOCAL_SHELLS} from './local-layout.js';
 import {searchRecall} from './search-recall.js';
+import {terminalWordSpan,wordClickTracker} from './terminal-word.js';
 
 // Bounded immutable text snapshots. No ANSI parsing or clipboard privilege.
 // UTF-16 length is a lower bound on UTF-8 bytes. Reject oversized strings
@@ -88,6 +89,7 @@ function selectionColumns(cells,bounds,start,stop) {
 }
 
 function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
+  const clicks=wordClickTracker();
   const overscan = 3;
   let page = null, tile = null, pointer = null, dragFrame = null, rectangle = null, layoutKey = Symbol();
   let pendingScrollTop = null, pendingColumn = null, pendingReveal = null;
@@ -249,7 +251,9 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
     // virtual canvas tile has yet to paint.
     const col=Math.min(page.cols-1,Math.floor((left+Math.max(0,Math.min(width-1,x)))/CELL_WIDTH));
     const row=Math.min(page.rows.length-1,Math.floor((top+Math.max(0,Math.min(height-1,y)))/CELL_HEIGHT));
-    select(pointer.point,historyPoint(row,col,pointer.block,true),pointer.block);
+    const target=historyPoint(row,col,pointer.block,true);
+    if(!pointer.word&&(pointer.block||target.start!==pointer.point.start))clicks.reset();
+    select(pointer.point,pointer.word ? terminalWordSpan(page.text,target.start)??target : target,pointer.block);
     if (dragFrame===null && (edgeScroll(x,width,left,scrollWidth) || edgeScroll(y,height,top,scrollHeight))) {
       dragFrame=window.requestAnimationFrame(()=>{
         dragFrame=null;
@@ -294,11 +298,12 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
     if (point===null) return;
     event.preventDefault();
     clearRectangle();
-    pointer={id:event.pointerId,point,block};
+    const word=clicks.press(event,page,point.start) && !block && terminalWordSpan(page.text,point.start);
+    pointer={id:event.pointerId,point:word||point,block,word};
     canvas.setPointerCapture?.(event.pointerId);
     output.focus({preventScroll:true});
     if (block) output.setSelectionRange(output.selectionStart,output.selectionStart);
-    select(point,point,block);
+    select(pointer.point,pointer.point,block);
   });
   canvas.addEventListener('pointermove',event=>{
     if(pointer?.id!==event.pointerId)return;
@@ -347,6 +352,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       render();
     },
     show(next,{center=null,match=null,scrollTop=null,column=null}={}){
+      clicks.reset();
       finishDrag();
       clearRectangle();
       page=next;tile=null;layoutKey=Symbol();clearOverlay();

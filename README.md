@@ -33,8 +33,14 @@ Aether opens the configured shell. A saved layout takes precedence and is
 offered for explicit restoration. **Settings → On startup** controls launch behavior. Select **Welcome** for
 the session chooser. **New tab · Ctrl+Shift+T** chooses Shell, Block, Unified or
 Chat independently for the shortcut and **+** button. **Follow startup** keeps
-the previous behavior. Integrated modes use jsh and fall back to Shell if it
+the previous behavior. The default action falls back to Shell when jsh
 is unavailable. A new tab never submits a command from a previous session.
+
+For a single tab, open the command palette (`Ctrl+Shift+P`) or the sidebar
+**New session** menu and choose **New Shell tab**, **New Block tab**,
+**New Unified tab** or **New Chat tab**. These actions leave the running
+session and both preferences intact. Shell uses your configured shell.
+The three explicit jsh actions are disabled in safe mode or without jsh.
 
 You can type your first line while a new local jsh finishes starting.
 Aether waits for the editor to enter raw mode before forwarding keys or
@@ -129,6 +135,10 @@ The following action names also work in existing family configurations.
 
 | Aether action | Accepted aliases |
 | --- | --- |
+| `session:new_shell` | `new_shell_tab` |
+| `session:new_block` | `new_block_tab` |
+| `session:new_unified` | `new_unified_tab` |
+| `session:new_chat` | `new_chat_tab` |
 | `ui:command_palette` | `toggle_command_palette`, `open_palette` |
 | `agent:toggle` | `open_agent` |
 | `remote:hosts` | `show_remote_picker` |
@@ -1105,7 +1115,19 @@ ImageMagick and Python Pillow.
 ## Terminal appearance
 
 Open **Appearance** to choose the terminal font family and size. The new
-font applies to displayed terminals and history immediately. Choose an absolute
+font applies to the live grid, retained commands, plain or styled output and
+filtered output immediately. **Interface size** controls labels and buttons
+separately. Block, Unified and Chat reuse the terminal foreground, background,
+selection and ANSI palette. Changing the theme recolors retained ANSI indices
+while explicit RGB output keeps its original colors.
+
+Double-click a path such as `src/main.rs:42`, a URL or a command option to
+select the complete token. On the live grid, keep the second press down and
+drag in either direction to extend by whole words. Soft wraps preserve the
+token. Use Shift to select locally while an application owns the mouse.
+Alt-drag keeps rectangular selection.
+
+Choose an absolute
 shell executable path to use it for new local terminals, or leave the path
 blank for the default shell. Scrollback capacity accepts 0–65,536 rows and
 applies to new local terminals. A shared byte budget can limit actual retention.

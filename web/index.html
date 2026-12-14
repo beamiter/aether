@@ -330,9 +330,10 @@
       <details class="sidebar-menu" id="workspace-new"><summary title="New session" aria-label="New session"><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg></summary>
         <div class="sidebar-popover">
           <button type="button" data-new="default">New local tab</button>
-          <button type="button" data-new="shell">Plain shell</button>
-          <button type="button" data-new="block">jsh with blocks</button>
-          <button type="button" data-new="unified">jsh with continuous history</button>
+          <button type="button" data-new="shell">New Shell tab</button>
+          <button type="button" data-new="block">New Block tab</button>
+          <button type="button" data-new="unified">New Unified tab</button>
+          <button type="button" data-new="chat">New Chat tab</button>
           <button type="button" data-new="hosts" aria-haspopup="dialog" aria-controls="remote-hosts">Remote hosts</button>
           <button type="button" data-new="ssh">Quick SSH</button>
           <button type="button" data-new="api">API conversation</button>
@@ -409,13 +410,13 @@
   <div id="sidebar-resize" class="workspace-grip" role="separator" aria-controls="terminal-sidebar" aria-label="Resize session sidebar" title="Drag to resize · double-click to reset" aria-orientation="vertical" tabindex="0"></div>
   <div class="terminal-workbench">
 <div class="terminal-toolbar" aria-label="Terminal controls">
-  <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" title="New local shell (Ctrl+Shift+T)" disabled>+ New shell</button>
+  <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" title="New local tab (Ctrl+Shift+T)" disabled>+ New tab</button>
   <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
   <button id="save-recovered-layout" type="button" hidden disabled>Save current tabs instead</button>
   <button id="git-changes-open" type="button" aria-haspopup="dialog" aria-controls="git-changes" title="Git changes" aria-label="Git changes" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-branch"></use></svg><span>Git</span></button>
   <output id="terminal-location" hidden></output>
   <div class="terminal-actions">
-    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab (Ctrl+Shift+T)" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg></button>
+    <button id="new-local-tab" type="button" aria-label="New local tab" title="New local tab (Ctrl+Shift+T)" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg></button>
     <button id="new-ssh-tab" type="button" title="New SSH" aria-label="New SSH" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-monitor"></use></svg><span>New SSH</span></button>
     <button id="terminal-new-jsh" type="button" title="New jsh with blocks" aria-label="New jsh" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg><span>New jsh</span></button>
     <button id="split-focused-columns" type="button" aria-label="Split vertically" title="Split vertically (Ctrl+Shift+E)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg><span>Split vertically</span></button>

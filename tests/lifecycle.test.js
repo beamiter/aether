@@ -1,4 +1,4 @@
-import {newTabConfiguration} from '../web/startup.js';
+import {initializeStartup,newTabConfiguration,shellConfiguration} from '../web/startup.js';
 import {installRemoteHosts} from '../web/remote-hosts.js';
 import {installShellAgent} from '../web/shell-agent.js';
 import {installWorkbench} from '../web/workbench.js';
@@ -113,6 +113,68 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
 }
 
 const channelHealth=epoch=>({epoch,exited:false,drained:false,write_error:null,dropped_reply_bytes:'0',unsupported:'0'});
+
+async function modePalette(settings={}) {
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const launches=[], preferences=new Map([['aether.new-tab-view','unified'],['aether.startup','chat']]);
+ let palette;
+ const h=harness(async(name,args)=>{
+  if(name==='claim_startup_options')return {apply:false,start:false,execute:false,noRestore:false,
+   mode:null,defaultView:'block',jshAvailable:true,...settings};
+  if(name!=='open_shell'&&name!=='activate_local_tab')return null;
+  launches.push([args.owner?.epoch??null,args.integrated===true]);
+  const epoch=launches.length,owner={epoch,generation:1,session:String(epoch).repeat(32)};
+  return name==='open_shell'?owner:
+   {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch}),input_allowed:true}};
+ },undefined,undefined,undefined,{},testChannel(),{
+  initializeStartup,shellConfiguration,
+  localStorage:{getItem:key=>preferences.get(key),setItem:(key,value)=>preferences.set(key,value)},
+  installShortcutSettings(_document,_invoke,shell){palette=shell;}
+ });
+ await tick();
+ function find(label){
+  if(!h.el('#command-palette').open)h.click('#command-palette-open');
+  const query=h.el('#command-palette-query');
+  query.value='> '+label;query.handlers.input();
+  const button=h.el('#command-palette-results').options[0].children[0];
+  assert.equal(button.children[0].textContent,label);
+  return button;
+ }
+ return {h,palette,find,launches,preferences};
+}
+
+test('new_tab_mode_palette_contract',async()=>{
+ const {h,palette,find,launches,preferences}=await modePalette();
+ const modes=['Shell','Block','Unified','Chat'];
+ const actions=palette.shortcuts().filter(row=>modes.some(mode=>row.label==='New '+mode+' tab'));
+ assert.deepEqual(actions,modes.map(name=>({label:'New '+name+' tab',id:'session:new_'+name.toLowerCase(),keys:[]})));
+ for(const name of modes){
+  const button=find('New '+name+' tab');
+  assert.equal(button.getAttribute('aria-disabled'),null);
+  button.click();await tick();
+  assert.equal(h.el('#active-pane').dataset.presentation,name==='Shell'?'terminal':name.toLowerCase());
+ }
+ await h.click('#new-local-tab');
+ assert.equal(h.el('#active-pane').dataset.presentation,'unified');
+ assert.equal(preferences.get('aether.startup'),'chat');
+ assert.equal(preferences.get('aether.new-tab-view'),'unified');
+ assert.deepEqual(launches,[[null,false],[1,true],[2,true],[3,true],[4,true]]);
+});
+
+test('explicit integrated tab commands explain unavailable modes and never substitute a shell',async()=>{
+ for(const settings of [{safeMode:true},{jshAvailable:false}]){
+  const {find,launches}=await modePalette(settings);
+  for(const name of ['Block','Unified','Chat']){
+   const button=find('New '+name+' tab');
+   assert.equal(button.getAttribute('aria-disabled'),'true');
+   assert.match(button.children[0].children[0].textContent,settings.safeMode?/safe mode/:/jsh/);
+   button.click();
+  }
+  assert.deepEqual(launches,[]);
+  find('New Shell tab').click();await tick();
+  assert.deepEqual(launches,[[null,false]]);
+ }
+});
 
 test('history Escape returns to the opening pane except during composition or after owner changes',async()=>{
  let epoch=0;

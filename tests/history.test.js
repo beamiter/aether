@@ -645,6 +645,9 @@ test('archive drags scroll both overflowing axes and retire the frame when selec
   queued.delete(id);callback();
  };
  const selected=()=>output.value.slice(output.selectionStart,output.selectionEnd);
+ canvas.handlers.pointerdown({button:0,detail:2,pointerType:'mouse',pointerId:1,clientX:118,clientY:57,preventDefault(){}});
+ assert.equal(selected(),'01234567','double-click selects the whole archived token');
+ pointer('pointerup',118,57);
  pointer('pointerdown',107,57);
  pointer('pointermove',146,57,2);
  assert.equal(queued.size,0,'an unrelated pointer does not move the archive');

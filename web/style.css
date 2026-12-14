@@ -21,7 +21,10 @@
   --warning: #f0b86c;
   --failure: #f47882;
   --terminal-bg: #0b1321;
-  --terminal-canvas-bg: #0e141e;
+  --terminal-canvas-bg: #111820;
+  --terminal-fg: #d9e5ef;
+  --terminal-selection: #9ac6ff55;
+  --terminal-text-font: var(--terminal-font-size, 18px) / var(--terminal-cell-height, 24px) var(--terminal-font-family, monospace);
   --header-height: max(44px, 2.65rem);
   --rail-width: 48px;
 
@@ -398,7 +401,7 @@ dialog .buttons {
 #history-grid-size {position: relative;}
 #history-canvas {position: absolute; left: 0; cursor: text; touch-action: pan-x pan-y;}
 #history-selection {position: absolute; left: 0; pointer-events: none; overflow: hidden;}
-#history-selection span {position: absolute; background: #78a8f46b;}
+#history-selection span {position: absolute; background: var(--terminal-selection);}
 
 /* Command blocks & jsh transcript */
 #command-block-home #command-blocks:not([hidden]) {margin: 10px 12px;}
@@ -472,6 +475,14 @@ dialog .buttons {
 .command-block[data-current="true"] > summary, .command-block > summary[aria-current="true"] {font-weight: 600;}
 .command-block > summary:focus-visible {outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 3px;}
 .command-block summary {cursor: pointer; overflow-wrap: anywhere;}
+/* Terminal text follows the grid. Keep controls and exit metadata at UI scale. */
+.command-block-command, .command-block [data-copy-region="output"], #block-lines-result {
+  font: var(--terminal-text-font);
+  font-variant-ligatures: none;
+  font-kerning: none;
+  letter-spacing: max(0px, calc(var(--terminal-cell-width, 12px) - 1ch));
+  tab-size: 8;
+}
 .command-block-command {white-space: pre-wrap; unicode-bidi: isolate;}
 .command-block-outcome {
   margin-inline: 5px 10px;
@@ -489,7 +500,7 @@ dialog .buttons {
 }
 .command-block textarea {margin-bottom: 8px; unicode-bidi: plaintext;}
 .command-block-annotated-output {
-  max-height: 14rem;
+  max-height: calc(10 * var(--terminal-cell-height, 24px));
   overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -524,6 +535,11 @@ dialog .buttons {
 #terminal-chat-transcript #command-block-tools > summary {margin-bottom: 0;}
 #terminal-chat-transcript #command-block-tools:not([open]) {display: none;}
 #terminal-chat-transcript #command-block-list {
+  background: var(--terminal-canvas-bg);
+  color: var(--terminal-fg);
+  --accent: var(--terminal-accent, #85afff);
+  --success: var(--terminal-success, #3cd0a8);
+  --failure: var(--terminal-failure, #f47882);
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
@@ -532,18 +548,24 @@ dialog .buttons {
 #terminal-chat-transcript .command-block > summary {
   display: grid;
   gap: 5px;
-  font: 1rem/1.4 var(--terminal-font-family, ui-monospace, monospace);
   padding-inline-end: 6.5rem;
 }
 #terminal-chat-transcript .command-block > summary::-webkit-details-marker {display: none;}
 #terminal-chat-transcript .command-block-command {
-  font: inherit;
-  font-weight: 600;
   color: var(--accent);
 }
 #terminal-chat-transcript .command-block-command::before {content: "❯ "; color: var(--success);}
 #terminal-chat-transcript .command-block-outcome {margin: 0; font-size: 11.5px;}
-#terminal-chat-transcript .command-block {position: relative;}
+#terminal-chat-transcript .command-block {
+  position: relative;
+  --block-background: var(--terminal-canvas-bg);
+}
+#terminal-chat-transcript .command-block[data-outcome="failure"] {
+  --block-background: color-mix(in srgb, var(--terminal-canvas-bg), var(--failure) 7%);
+}
+#terminal-chat-transcript [data-copy-region]::selection,
+#terminal-chat-transcript [data-copy-region] ::selection,
+#block-lines-result::selection {background: var(--terminal-selection);}
 #terminal-chat-transcript .command-block-inspect {
   display: block;
   position: absolute;
@@ -567,7 +589,6 @@ dialog .buttons {
   border: 0;
   background: transparent;
   color: inherit;
-  font: 1rem/1.45 var(--terminal-font-family, ui-monospace, monospace);
   resize: none;
 }
 #terminal-chat-transcript .command-block textarea:focus-visible {outline-offset: 3px; box-shadow: none;}
@@ -690,7 +711,7 @@ dialog .buttons {
 #ime-input, #terminal-preedit {
   position: absolute;
   pointer-events: none;
-  font: var(--terminal-font-size, 18px) / var(--terminal-cell-height, 24px) var(--terminal-font-family, monospace);
+  font: var(--terminal-text-font);
 }
 #ime-input {
   width: calc(6 * var(--terminal-cell-width, 12px));
@@ -1185,7 +1206,7 @@ dialog .buttons {
   #terminal-cursor[data-focused="true"][data-idle="true"] {animation: none;}
 }
 #terminal-selection {position: absolute; inset: 0; pointer-events: none;}
-#terminal-selection span {position: absolute; background: #9ac6ff55; box-shadow: inset 0 0 0 1px #9ac6ff99;}
+#terminal-selection span {position: absolute; background: var(--terminal-selection);}
 
 /* ===================== Window Chrome ===================== */
 .ui-icon-library {position: absolute; width: 0; height: 0; overflow: hidden;}

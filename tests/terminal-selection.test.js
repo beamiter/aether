@@ -402,3 +402,49 @@ test('alt rectangle copies wide cells per row from the frozen selection', () => 
   assert.equal(h.selection.evidenceRange(),null);
  }
 });
+
+test('double-click selects a full token across wraps, then drag extends by whole words in either direction',()=>{
+  const h=harness({left:0,top:0,width:120,height:60});
+  const data=frame(1,{cols:12,rows:[cells('one (src/ma '),cells('in.rs:42),  '),cells('last test   ')],
+    row_wrapped:[true,false,false],wrap_copy_ends:[11]});
+  h.selection.present(data,7);
+  const click=(row,col,timeStamp)=>{
+    h.event('pointerdown',point(row,col,{timeStamp}));
+    h.event('pointerup',point(row,col,{timeStamp:timeStamp+20}));
+  };
+  click(1,2,100);
+  assert.equal(h.selection.snapshot(),null);
+  click(1,2,250);
+  assert.equal(h.selection.snapshot().text,'src/main.rs:42');
+  assert.deepEqual(h.selection.evidenceRange(),{revision:'1',anchor:5,active:19});
+  click(0,7,500);
+  h.event('pointerdown',point(0,7,{timeStamp:650}));
+  h.event('pointermove',point(2,1));
+  assert.equal(h.overlay.rectangles.at(-1).style.width,'48px');
+  h.event('pointerup',point(0,1));
+  assert.equal(h.selection.snapshot().text,'one (src/main.rs:42');
+  click(0,7,900);
+  click(0,7,1500);
+  assert.equal(h.selection.snapshot(),null);
+  h.selection.present(data,8);
+  click(0,7,1580);
+  assert.equal(h.selection.snapshot(),null);
+});
+
+test('wide continuations select complete words and double clicks respect mouse ownership and rectangles',()=>{
+  const h=harness();
+  h.selection.present(frame(1,{row_wrapped:[false,false,false]}),3);
+  const press=extra=>{
+    h.event('pointerdown',point(0,2,{detail:2,...extra}));
+    h.event('pointerup',point(0,2,extra));
+  };
+  press({defaultPrevented:true});
+  assert.equal(h.selection.snapshot(),null);
+  press({ctrlKey:true});
+  assert.equal(h.selection.snapshot(),null);
+  press({altKey:true});
+  assert.equal(h.selection.snapshot(),null);
+  press({});
+  assert.equal(h.selection.snapshot().text,'A界B');
+  assert.equal(h.overlay.rectangles[0].style.width,'48px');
+});

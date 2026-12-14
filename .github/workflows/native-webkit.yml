@@ -193,6 +193,12 @@ jobs:
             dbus-run-session -- timeout --kill-after=15s 90s \
               /usr/bin/python3 -B scripts/test-workbench-webkit.py \
                 "$CARGO_TARGET_DIR/debug/tauri-terminal-lab" --jsh "$RUNNER_TEMP/aether-shell-fixture/bin/jsh" --restart-only
+      - name: Shared terminal fonts, palettes and double-click selection in retained output
+        timeout-minutes: 2
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1080x24 -nolisten tcp" \
+            dbus-run-session -- /usr/bin/python3 -B scripts/test-workbench-webkit.py \
+              "${CARGO_TARGET_DIR:?}/debug/tauri-terminal-lab" --jsh "$RUNNER_TEMP/aether-shell-fixture/bin/jsh" --presentation-only
       - name: Local PTYs, Terminal Chat, Workflows, Workspace, API Chat, native task, notebook, output review and Vim9 on X11
         timeout-minutes: 7
         run: |

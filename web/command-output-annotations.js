@@ -16,7 +16,7 @@ function cssColor(packed, fallback) {
   if (!packed) return fallback;
   if ((packed >>> 24) === 2) return rgb([(packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255]);
   const code = packed & 255;
-  if (code < 16) return ansi[code];
+  if (code < 16) return `var(--terminal-ansi-${code}, ${ansi[code]})`;
   if (code >= 232) return rgb(Array(3).fill(8 + (code - 232) * 10));
   const n = code - 16;
   const levels = [0, 95, 135, 175, 215, 255];
@@ -68,15 +68,15 @@ function paintSpan(node, annotation, link) {
   const flags = annotation?.flags ?? 0;
   const colors = annotation?.colors ?? [0, 0, 0];
   const inverted = (flags & 4) !== 0;
-  let foreground = inverted ? cssColor(colors[1], '#111820') : cssColor(colors[0], '#d9e5ef');
+  const paper = 'var(--terminal-canvas-bg, #111820)', ink = 'var(--terminal-fg, #d9e5ef)';
+  let foreground = inverted ? cssColor(colors[1], paper) : cssColor(colors[0], ink);
   if (flags & 16) {
-    const channels = foreground.slice(1).match(/../g);
-    foreground = rgb(channels.map(value => Math.floor(Number.parseInt(value, 16) * 2 / 3)));
+    foreground = `color-mix(in srgb, ${foreground} 66.667%, black)`;
   }
   if (annotation) {
     style.color = foreground;
     if (inverted || colors[1]) style.backgroundColor = inverted
-      ? cssColor(colors[0], '#d9e5ef') : cssColor(colors[1], '#111820');
+      ? cssColor(colors[0], ink) : cssColor(colors[1], paper);
     if (flags & 1) style.fontWeight = 'bold';
     if (flags & 2) style.fontStyle = 'italic';
   }
