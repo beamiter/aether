@@ -153,6 +153,7 @@ def run(args):
             driver.click("#new-local-tab");wait(lambda:state()["writable"] and len(state()["tabs"])==2,"second shell unavailable")
             second=state()["current_tab"];identity("SECOND")
             driver.type("#input","UNSENT_SECOND_DRAFT")
+            driver.click("#local-tabs > summary")
             first_tab=f'#local-tab-list button[data-epoch="{first}"]'
             drag(first_tab,"#active-pane","left")
             initial=wait(lambda:split_tree("columns",1,2),"tab edge drag did not split")

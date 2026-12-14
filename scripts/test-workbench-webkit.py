@@ -767,11 +767,11 @@ def exercise_pane_drag(driver, owned):
     last = "#workspace-group-tab-list button:last-child"
     down, up = ({"type": kind, "button": 0} for kind in ("pointerDown", "pointerUp"))
 
-    def point(selector, x=.5, duration=0):
+    def point(selector, x=.5, duration=0, y=.5):
         coords = driver.execute("""
             const r = document.querySelector(arguments[0]).getBoundingClientRect();
-            return {x:Math.round(r.left+r.width*arguments[1]), y:Math.round(r.top+r.height/2)};
-        """, [selector, x])
+            return {x:Math.round(r.left+r.width*arguments[1]), y:Math.round(r.top+r.height*arguments[2])};
+        """, [selector, x, y])
         return {"type": "pointerMove", "duration": duration, **coords}
 
     def drag(*actions):
@@ -816,7 +816,7 @@ def exercise_pane_drag(driver, owned):
     drag(point("#pane-drag-preview", .5, 80), up)
     current(last)
     check(driver, "document.activeElement.id === 'ime-input'", "drag cancellation stole terminal input focus")
-    drag(point(last), down, point(first, .2, 80), up)
+    drag(point(last), down, point(first, .5, 80, .2), up)
     current(first)
     preview(first, last)
     drag(point("#pane-drag-preview", .07, 80), up)
@@ -1678,14 +1678,15 @@ def exercise_layout(driver):
     driver.type("#session-resize", "\ue014")
     wait_for(lambda: width("#session-tools") == right - 8, "inspector resized in the wrong direction")
     driver.click("#show-session-tools")
-    driver.click("#settings-open")
-    driver.click("#tabs-enabled")
-    driver.click("#appearance-close")
-    wait_for(lambda: width(".terminal-tabs-bar") == 0, "settings did not hide the tab strip")
-    driver.click("#settings-open")
-    driver.click("#tabs-enabled")
-    driver.click("#appearance-close")
-    wait_for(lambda: width(".terminal-tabs-bar") > 0, "the tab strip did not return")
+    check(driver, """
+        !document.querySelector('.terminal-tabs-bar, #tabs-enabled') &&
+        document.querySelector('#workspace-group-tabs').closest('#terminal-sidebar') &&
+        document.querySelector('.terminal-workbench').firstElementChild.matches('.terminal-toolbar')
+    """, "only the terminal toolbar should remain above the active pane")
+    driver.type("#ime-input", "\ue009\ue00ab\ue000")
+    check(driver, "!document.querySelector('#sidebar-terminals').open", "shortcut did not collapse the terminal list")
+    driver.type("#ime-input", "\ue009\ue00ab\ue000")
+    check(driver, "document.querySelector('#sidebar-terminals').open", "shortcut did not restore the terminal list")
     check(driver, "document.body.scrollTop === 0 && document.body.scrollHeight <= innerHeight",
           "opening the inspector lengthened the document")
     print(json.dumps({"sidebar_drag_keys_drawer": True, "inspector_and_tabs": True}), flush=True)
@@ -2282,7 +2283,7 @@ def run(binary, jsh, *, restart_only=False):
             return
         pid, started = exercise_shell(driver, owned)
         # Compare with the settled grid from the last stty probe, before
-        # exercise_layout starts changing the window and tab strip size.
+        # exercise_layout starts changing the window and sidebar size.
         exercise_bundled_workflows(driver)
         exercise_commands(driver)
         exercise_unified(driver)

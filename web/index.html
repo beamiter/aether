@@ -6,7 +6,9 @@
 <link rel="stylesheet" href="recall.css">
 <link rel="stylesheet" href="remote-hosts.css">
 <link rel="stylesheet" href="shell-agent.css">
+<link rel="stylesheet" href="terminal-workspace.css">
 <svg class="ui-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="icon-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 7-12 2-12 9"/></symbol>
   <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
   <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
   <symbol id="icon-clipboard" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/></symbol>
@@ -117,7 +119,6 @@
         <div><input id="ui-font-size" type="number" min="11" max="19" step="1" value="13">
           <button id="ui-zoom-reset" type="button">Reset</button></div>
         <label><input id="agent-enabled" type="checkbox" checked> Agent Workspace</label>
-        <label><input id="tabs-enabled" type="checkbox" checked> Show tab bar</label>
         <p id="workspace-preferences-status" role="status"></p>
       </div>
       <div id="window-opacity-controls"><label for="window-opacity">Window opacity</label>
@@ -309,8 +310,8 @@
   <button data-tab-action="pin" type="button" role="menuitem" tabindex="-1">Pin tab</button>
   <button data-tab-action="mark" type="button" role="menuitem" tabindex="-1">Mark tab</button>
   <button id="workspace-tab-title-menu-toggle" type="button" role="menuitem" tabindex="-1">Hide title details</button>
-  <button data-tab-action="left" type="button" role="menuitem" tabindex="-1">Move left</button>
-  <button data-tab-action="right" type="button" role="menuitem" tabindex="-1">Move right</button>
+  <button data-tab-action="left" type="button" role="menuitem" tabindex="-1">Move up</button>
+  <button data-tab-action="right" type="button" role="menuitem" tabindex="-1">Move down</button>
   <button data-tab-action="close" type="button" role="menuitem" tabindex="-1">Close tab</button>
 </div>
 <div class="terminal-workspace">
@@ -370,10 +371,18 @@
     </section>
     <details id="sidebar-terminals" open>
       <summary>Terminals <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
-      <label class="sidebar-search" id="terminal-filter-row"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="terminal-filter" placeholder="Filter tabs" aria-label="Filter terminal tabs" maxlength="128" autocomplete="off" spellcheck="false"></label>
+      <div class="terminal-filter-tools">
+        <label class="sidebar-search" id="terminal-filter-row"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="terminal-filter" placeholder="Filter tabs" aria-label="Filter terminal tabs" maxlength="128" autocomplete="off" spellcheck="false"></label>
+        <button id="tab-list-open" type="button" aria-label="Find terminal tab" aria-haspopup="dialog" aria-controls="terminal-tab-picker" title="Find terminal tab (Ctrl+Shift+L)" hidden><span></span><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>
+      </div>
       <p id="terminal-filter-empty" hidden>No matching terminals</p>
-      <nav id="local-tabs" hidden aria-label="Retained local panes"><div id="local-tab-list"></div>
+      <nav id="workspace-group-tabs" hidden aria-label="Workspace tabs">
+        <div id="workspace-group-tab-list"></div>
       </nav>
+      <details id="local-tabs" hidden data-panel>
+        <summary>Local panes <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
+        <div id="local-tab-list"></div>
+      </details>
     </details>
     <details id="sidebar-remote" open>
       <summary>Remote hosts <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
@@ -391,18 +400,14 @@
   </aside>
   <div id="sidebar-resize" class="workspace-grip" role="separator" aria-controls="terminal-sidebar" aria-label="Resize session sidebar" title="Drag to resize · double-click to reset" aria-orientation="vertical" tabindex="0"></div>
   <div class="terminal-workbench">
-<div class="terminal-tabs-bar">
-    <nav id="workspace-group-tabs" hidden aria-label="Workspace tabs"><div id="workspace-group-tab-list"></div></nav>
-    <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" title="New local shell (Ctrl+Shift+T)" disabled>+ New shell</button>
-    <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
-    <button id="save-recovered-layout" type="button" hidden disabled>Save current tabs instead</button>
-    <button id="terminal-close-tab" type="button" aria-label="Close active tab" title="Close active tab and its panes" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
-    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab (Ctrl+Shift+T)" disabled hidden>+</button>
-
-</div>
 <div class="terminal-toolbar" aria-label="Terminal controls">
+  <button id="open" class="primary-action" type="button" aria-keyshortcuts="Control+Shift+T" title="New local shell (Ctrl+Shift+T)" disabled>+ New shell</button>
+  <button id="restore-local-layout" type="button" hidden>Restore shell tabs</button>
+  <button id="save-recovered-layout" type="button" hidden disabled>Save current tabs instead</button>
+  <button id="git-changes-open" type="button" aria-haspopup="dialog" aria-controls="git-changes" title="Git changes" aria-label="Git changes" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-branch"></use></svg><span>Git</span></button>
   <output id="terminal-location" hidden></output>
   <div class="terminal-actions">
+    <button id="new-local-tab" type="button" aria-label="New shell tab" title="New shell tab (Ctrl+Shift+T)" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg></button>
     <button id="new-ssh-tab" type="button" title="New SSH" aria-label="New SSH" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-monitor"></use></svg><span>New SSH</span></button>
     <button id="terminal-new-jsh" type="button" title="New jsh with blocks" aria-label="New jsh" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg><span>New jsh</span></button>
     <button id="split-focused-columns" type="button" aria-label="Split vertically" title="Split vertically (Ctrl+Shift+E)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg><span>Split vertically</span></button>
@@ -432,8 +437,8 @@
           <button id="workspace-group-pin" type="button" aria-pressed="false">Pin tab</button>
           <button id="workspace-group-mark" type="button" aria-pressed="false">Mark tab</button>
           <button id="workspace-group-private-title" type="button" aria-pressed="false">Hide title details</button>
-          <button id="workspace-group-left" type="button" aria-label="Move workspace tab left">←</button>
-          <button id="workspace-group-right" type="button" aria-label="Move workspace tab right">→</button>
+          <button id="workspace-group-left" type="button" aria-label="Move workspace tab up">↑</button>
+          <button id="workspace-group-right" type="button" aria-label="Move workspace tab down">↓</button>
           <button id="workspace-group-close" type="button">Close tab</button>
           <button id="workspace-group-close-marked" type="button">Close marked tabs</button>
         </div>
@@ -445,13 +450,14 @@
           <button id="local-tab-pin" type="button" aria-pressed="false">Pin pane</button>
           <button id="local-tab-mark" type="button" aria-pressed="false">Mark pane</button>
           <button id="local-tab-close-marked" type="button" disabled>Close marked panes</button>
-          <button id="local-tab-left" type="button" aria-label="Move local pane left">←</button>
-          <button id="local-tab-right" type="button" aria-label="Move local pane right">→</button>
+          <button id="local-tab-left" type="button" aria-label="Move local pane up">↑</button>
+          <button id="local-tab-right" type="button" aria-label="Move local pane down">↓</button>
         </div>
         <form id="local-tab-rename" hidden><label>Pane name <input name="title" maxlength="80" autocomplete="off"></label><button type="submit">Save name</button><button id="local-tab-rename-cancel" type="button">Cancel</button></form>
         <button id="find-terminal-tab" type="button" aria-haspopup="dialog" aria-controls="terminal-tab-picker" hidden>Find tab</button>
       </div>
     </details>
+    <button id="terminal-close-tab" type="button" aria-label="Close active tab" title="Close active tab and its panes" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
     <button id="quick-pin" type="button" title="Pin" aria-label="Pin active tab" aria-pressed="false" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-pin"></use></svg><span>Pin</span></button>
   </div>
   <div class="terminal-actions terminal-utilities">
@@ -483,7 +489,7 @@
 </section>
 <div id="terminal-panes">
   <section id="active-pane" aria-label="Active terminal pane">
-    <button id="active-pane-heading" class="pane-heading" type="button" hidden title="Drag this heading to a pane edge or the tab bar">Active shell</button>
+    <button id="active-pane-heading" class="pane-heading" type="button" hidden title="Drag this heading to a pane edge or the Terminals list">Active shell</button>
     <div id="terminal-chat-transcript"></div>
     <div class="viewport">
       <div class="terminal-surface">
@@ -544,6 +550,7 @@
 </div>
 <footer class="terminal-status">
   <span id="session-indicator"><span aria-hidden="true"></span><span id="session-state" aria-live="polite">No session</span></span>
+  <button id="git-empty-hint" type="button" aria-haspopup="dialog" aria-controls="git-changes" hidden>Git diff · Review changes including untracked files ↗</button>
   <p id="status" role="status">Ready</p>
   <button id="organism-compact" class="organism" type="button" hidden aria-label="Inspect ASCII companion" aria-haspopup="dialog" aria-controls="organism-inspector"></button>
   <output id="terminal-size" aria-label="Terminal size"></output>
@@ -1749,6 +1756,32 @@
     <button id="command-block-batch-review-copy" type="button" disabled>Copy complete batch</button>
     <button id="command-block-batch-review-insert" type="button" disabled>Insert into prompt · not run</button>
   </div>
+</dialog>
+<dialog id="git-changes" aria-labelledby="git-heading">
+  <header>
+    <svg class="ui-icon" aria-hidden="true"><use href="#icon-branch"></use></svg>
+    <h2 id="git-heading">Git changes</h2>
+    <bdi id="git-branch"></bdi>
+    <button id="git-refresh" type="button" title="Refresh changes" aria-label="Refresh changes"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
+    <button id="git-dismiss" type="button" title="Close (Esc)" aria-label="Close Git changes" autofocus><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </header>
+  <div class="git-body">
+    <nav id="git-files" aria-label="Changed files"></nav>
+    <section aria-label="Selected file">
+      <div class="git-file-heading"><bdi id="git-filename"></bdi><span id="git-counts"></span>
+        <div id="git-hunks" role="group" aria-label="Jump between changes" hidden>
+          <button type="button" id="git-previous" title="Previous change" aria-label="Previous change"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+          <output id="git-position" aria-label="Current change"></output>
+          <button type="button" id="git-next" title="Next change" aria-label="Next change"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+        </div>
+        <button id="git-wrap" type="button" aria-pressed="true" title="Wrap long lines">Wrap</button>
+        <button id="git-baseline" type="button" aria-pressed="false" hidden>Compare with main</button>
+      </div>
+      <p id="git-message" role="status"></p>
+      <div id="git-patch" data-wrap="true" tabindex="0" role="region" aria-label="Unified diff"></div>
+    </section>
+  </div>
+  <footer id="git-scope"></footer>
 </dialog>
 <dialog id="terminal-tab-picker" aria-labelledby="terminal-tab-picker-title">
   <h2 id="terminal-tab-picker-title">Switch terminal tab</h2>

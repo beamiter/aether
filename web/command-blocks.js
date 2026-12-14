@@ -194,7 +194,7 @@ export function setSelectedOutputOpen(owner,currentOwner,selected,cards,open){
   return targets.length;
 }
 
-export function installCommandBlocks(document,{getOwner,read,changeVisibility,bookmark,find,filterOutput,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,grid,previewOutput,prepareBatch,insertBatch,reviewRerun,canRerun=()=>true,typeAtPrompt,analyzeFailure,canAnalyzeFailure=()=>true,askBlock,canAskBlock=()=>true,announce}){
+export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVisibility,bookmark,find,filterOutput,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,grid,previewOutput,prepareBatch,insertBatch,reviewRerun,canRerun=()=>true,typeAtPrompt,analyzeFailure,canAnalyzeFailure=()=>true,askBlock,canAskBlock=()=>true,announce}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
   const panel=document.querySelector('#command-block-panel');
@@ -1413,7 +1413,19 @@ export function installCommandBlocks(document,{getOwner,read,changeVisibility,bo
       inspection.append(metadata);
     }
     if(block.cwd)inspection.append(element('p',block.cwd,'command-block-meta'));
-    if(block.output.kind!=='text'){
+    const gitReview=reviewGit&&!restored&&block.exit===0&&
+      ['git diff','git diff .','git diff --'].includes(block.command.trim())&&
+      (block.output.kind!=='text'||!block.output.text.trim());
+    if(gitReview){
+      const help=element('p','Plain git diff excludes untracked files. ','command-block-git');
+      const view=element('button','Review current Git changes');
+      view.type='button';
+      view.addEventListener('click',()=>{
+        if(owner===attachment&&getOwner()===attachment&&searchCard(block)===card)reviewGit(attachment);
+      });
+      help.append(view);
+      card.append(help);
+    }else if(block.output.kind!=='text'){
       const absent=element('p',block.output.kind==='byte_limit'
         ?'Output exceeds the command block size limit.'
         :'The command output used live terminal screen operations.');

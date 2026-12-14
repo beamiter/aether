@@ -1,0 +1,62 @@
+// Titles are display-only. A duplicate suffix never participates in PTY identity
+// or the layout checkpoint, and private tabs must not be matched by directory.
+export function distinguishTabs(tabs) {
+  const counts=new Map(), seen=new Map();
+  for(const {title} of tabs)counts.set(title,(counts.get(title)??0)+1);
+  for(const tab of tabs){
+    if(counts.get(tab.title)<2)continue;
+    const index=(seen.get(tab.title)??0)+1;
+    seen.set(tab.title,index);
+    tab.title+=' · '+index;
+  }
+  return tabs;
+}
+
+export function setTabLabel(button, label, directory) {
+  if(button.textContent!==label)button.textContent=label;
+  if(directory){
+    if(button.dataset.directory!==directory)button.dataset.directory=directory;
+  }else if(button.dataset.directory)delete button.dataset.directory;
+  const title=directory&&!label.includes(directory)?label+'\n'+directory:label;
+  if(button.title!==title)button.title=title;
+}
+
+export function installSidebarTabs(document, openPicker) {
+  const get=id=>document.getElementById(id);
+  const viewport=get('workspace-group-tabs'), list=get('workspace-group-tab-list');
+  const picker=get('tab-list-open'), count=picker.querySelector('span');
+  let selected=null;
+  function reveal(){
+    if(!selected||!viewport.clientHeight||viewport.scrollHeight<=viewport.clientHeight)return;
+    const top=viewport.getBoundingClientRect().top+viewport.clientTop;
+    const row=selected.getBoundingClientRect();
+    const delta=row.top<top?row.top-top:Math.max(0,row.bottom-top-viewport.clientHeight);
+    if(delta)viewport.scrollTop+=delta>0?Math.ceil(delta):Math.floor(delta);
+  }
+  new document.defaultView.ResizeObserver(reveal).observe(viewport);
+  picker.addEventListener('click',openPicker);
+  list.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.isComposing)return;
+    const buttons=[...list.children].filter(button=>!button.disabled&&!button.hidden);
+    const index=buttons.indexOf(event.target);
+    if(index<0)return;
+    if(event.key==='Escape'){selected?.click();return;}
+    const next={Home:0,End:buttons.length-1,ArrowUp:index-1,ArrowDown:index+1}[event.key];
+    if(!Number.isInteger(next))return;
+    event.preventDefault();
+    const tab=buttons[(next+buttons.length)%buttons.length];
+    tab.focus({preventScroll:true});
+    tab.scrollIntoView({block:'nearest'});
+  });
+  return {
+    update(current, total, ready) {
+      picker.hidden=total<2;
+      picker.disabled=!ready;
+      if(count.textContent!==String(total))count.textContent=String(total);
+      if(selected!==current){
+        selected=current;
+        reveal();
+      }
+    },
+  };
+}

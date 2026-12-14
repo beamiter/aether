@@ -27,6 +27,8 @@ struct TerminalChatStatus {
     prompt: Option<Counter>,
     newest_completed: Option<Counter>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    offer_git_review: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     running: Option<RunningCommand>,
 }
 
@@ -73,6 +75,8 @@ impl LocalShellStatus {
                 surface,
                 prompt,
                 newest_completed: bridge.completed_pane_cursor(epoch)?,
+                offer_git_review: (surface == "prompt" && bridge.offer_git_review())
+                    .then_some(true),
                 running,
             },
         })

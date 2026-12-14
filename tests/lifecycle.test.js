@@ -1,6 +1,8 @@
 import {installRemoteHosts} from '../web/remote-hosts.js';
 import {installShellAgent} from '../web/shell-agent.js';
 import {installWorkbench} from '../web/workbench.js';
+import {installSidebarTabs,setTabLabel,distinguishTabs} from '../web/sidebar-tabs.js';
+import {installGitReview} from '../web/git-review.js';
 import {EVA_ACTIONS} from '../web/eva-actions-generated.js';
 import {acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget} from '../web/terminal-close-review.js';
 import {mixedPaneKeys,mixedTree,passiveMixedFrames} from '../web/mixed-pane-layout.js';
@@ -89,7 +91,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}};
  el('#terminal-content').clientWidth=1000;
  let workspaceId=0;
- const context={installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
@@ -4242,33 +4244,33 @@ test('workspace tab activation reveals the selected button without overriding ma
  });
  const strip=h.el('#workspace-group-tabs'),list=h.el('#workspace-group-tab-list');
  let boundsReads=0;
- Object.assign(strip,{clientWidth:100,clientLeft:1,scrollLeft:0,scrollWidth:0,
-  getBoundingClientRect(){boundsReads++;return {left:100};}});
+ Object.assign(strip,{clientHeight:100,clientTop:1,scrollTop:0,scrollHeight:0,
+  getBoundingClientRect(){boundsReads++;return {top:100};}});
  list.replaceChildren=function(...options){
   this.options=options;
-  strip.scrollWidth=options.length*80;
+  strip.scrollHeight=options.length*80;
   options.forEach((button,index)=>{button.getBoundingClientRect=()=>{
-   const left=101+index*80-strip.scrollLeft;
-   const width=index===2?60.4:60;
-   return {left,right:left+width,width};
+   const top=101+index*80-strip.scrollTop;
+   const height=index===2?60.4:60;
+   return {top,bottom:top+height,height};
   };});
  };
  await h.click('#open');
  await h.click('#new-local-tab');
  await h.click('#new-local-tab');
  assert.equal(list.options[2].getAttribute('aria-current'),'true');
- assert.equal(strip.scrollLeft,121);
+ assert.equal(strip.scrollTop,121);
 
- strip.scrollLeft=22;
+ strip.scrollTop=22;
  const measured=boundsReads;
  const receive=[...h.timers.values()][0];
  await receive();
- assert.equal(strip.scrollLeft,22);
+ assert.equal(strip.scrollTop,22);
  assert.equal(boundsReads,measured,'a frame from the same terminal does not remeasure its tab');
 
  await list.options[0].handlers.click();
  assert.equal(list.options[0].getAttribute('aria-current'),'true');
- assert.equal(strip.scrollLeft,0);
+ assert.equal(strip.scrollTop,0);
 });
 
 test('moving and pinning tabs keep PTY identities and duplicate creates a fresh shell',async()=>{

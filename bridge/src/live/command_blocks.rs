@@ -676,6 +676,33 @@ impl LiveBridge {
         Ok(history)
     }
 
+    /// A UI hint only. No command text crosses the status channel and no
+    /// terminal output is interpreted as a request to access the filesystem.
+    pub fn offer_git_review(&self) -> bool {
+        let Some(block) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.terminal().completed_command_blocks())
+            .and_then(|records| records.back())
+        else {
+            return false;
+        };
+        let Some(sequence) = self.restored_commands.offset.checked_add(block.sequence) else {
+            return false;
+        };
+        sequence > self.completed_visibility.hidden_through
+            && !self.completed_visibility.hidden.contains(&sequence)
+            && block.outcome.reported_exit_code() == Some(0)
+            && block.command.len() <= 80
+            && matches!(
+                block.command.trim(),
+                "git diff" | "git diff ." | "git diff --"
+            )
+            // A pager may redraw the screen even for zero changes. That
+            // output isn't a reliable empty patch. Only offer a fresh review.
+            && !matches!(&block.output, Ok(output) if !output.trim().is_empty())
+    }
+
     pub fn command_activity(&self, epoch: u32) -> Result<CommandActivity, String> {
         self.check(epoch)?;
         let terminal = self

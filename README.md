@@ -78,7 +78,7 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Shift+C` | Copy selected text or a contiguous range of command, output and visible terminal regions |
 | `Ctrl+Alt+R` | Find and replace in a frozen selection, then copy or insert for editing |
 | `Ctrl+Shift+P` | Open the searchable command palette |
-| `Ctrl+\` / `Ctrl+Alt+B` | Toggle the sidebar / tab strip |
+| `Ctrl+\` / `Ctrl+Alt+B` | Toggle the sidebar / its Terminals list |
 | `Ctrl+Shift+O` / `Ctrl+Shift+R` | Open Settings / reload keyboard shortcuts |
 | `Ctrl+Shift+S` / `Ctrl+Alt+I` | Remote hosts / Vim9 Workbench |
 | `Ctrl+Shift+Alt+A` / `Ctrl+Shift+Alt+T` | Toggle API chat / open the task queue |
@@ -183,9 +183,10 @@ encoded reply at 4 MiB. A denied read returns an empty reply. Built-in SSH needs
 a current terminal owner and SSH helper. Native X11 and Wayland checks cover
 exact clipboard bytes, focus changes and inactive terminals.
 
-Use **+** in the tab strip or the **New session** menu to open a second local shell. Select the
-numbered tabs to return to each shell's output, draft, and working process. A tab that was parked
-with idle, healthy input can write again after its current snapshot is
+Use **+** on the terminal toolbar or the **New session** menu to open a second local shell. Select the
+tabs under **Terminals** in the sidebar to return to each shell's output, draft, and working process.
+A custom name takes priority over the shell’s OSC title, then the current directory.
+A tab that was parked with idle, healthy input can write again after its current snapshot is
 acknowledged. Switching does not submit drafts or repeat pending input. Closing
 the active shell leaves any surviving tab available for selection. **Detach
 view** and **Reconnect view** still provide an explicit read-only path.
@@ -210,7 +211,7 @@ the focused terminal the whole layout. Click another pane or use
 split and retains the remaining shells.
 
 Each workspace tab owns its own split, divider ratios and last focused pane.
-Switch workspace tabs from the top strip or **Find tab**. The retained pane
+Switch workspace tabs from **Terminals** in the sidebar or **Find tab**. The retained pane
 controls let you select a particular shell directly. The **+** button and
 `Ctrl+Shift+T` open a new local workspace tab from either a local or SSH pane.
 **Duplicate tab** opens a fresh local shell and copies the current tab's name
@@ -224,7 +225,7 @@ heading or use directional focus to send keyboard input to that PTY. Mixed
 splits use a current `aether-terminal-host` on the SSH host.
 
 Drag a tab onto an edge of a visible pane to add it to that split, or drag a
-pane heading back to the tab bar. The shell and its pending draft follow the
+pane heading back to the sidebar list. The shell and its pending draft follow the
 move. Releasing over the middle of a pane cancels the drag.
 
 After restarting Aether, **Restore shell tabs** opens fresh local PTYs and restores

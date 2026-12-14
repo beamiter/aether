@@ -110,6 +110,7 @@ session:ssh
 terminal:block_mode
 terminal:chat_mode
 terminal:close_pane
+terminal:git_changes
 terminal:shell_mode
 terminal:split_horizontal
 terminal:split_vertical

@@ -87,7 +87,7 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
   document.addEventListener('aether-workspace-catalog-changed',remember);
   inspector.addEventListener('toggle',refresh);
   document.addEventListener('pointerdown',event => {
-    if (layout.chatOverlay() && event.target.closest?.('#terminal-panes,.terminal-toolbar,.terminal-tabs-bar')) hide(false);
+    if (layout.chatOverlay() && event.target.closest?.('#terminal-panes,.terminal-toolbar,#workspace-group-tabs')) hide(false);
   },true);
   dock.addEventListener('keydown',event => {
     if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing ||

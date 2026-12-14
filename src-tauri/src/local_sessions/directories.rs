@@ -8,6 +8,29 @@ pub(crate) struct WorkingDirectory {
     session: String,
     epoch: u32,
     pub(super) cwd: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    title: String,
+}
+
+// Same presentation policy as the native siblings. Only cwd (above) is
+// eligible for session restoration. Never save a program's live OSC title.
+fn display_title(reported: &str, cwd: Option<&str>, home: Option<&std::path::Path>) -> String {
+    let fallback = cwd.unwrap_or_default();
+    let short = home
+        .filter(|path| path.is_absolute())
+        .and_then(|path| std::path::Path::new(fallback).strip_prefix(path).ok())
+        .map(|suffix| {
+            if suffix.as_os_str().is_empty() {
+                std::path::PathBuf::from("~")
+            } else {
+                std::path::Path::new("~").join(suffix)
+            }
+        });
+    let label = short
+        .as_deref()
+        .and_then(|path| path.to_str())
+        .unwrap_or(fallback);
+    jterm_core::title_bar::tab_label(reported, label)
 }
 
 pub(super) fn valid_directory(value: &str) -> bool {
@@ -73,6 +96,7 @@ impl LocalSessions {
         if tabs.len() > MAX_LOCAL_SHELLS {
             return Err("Too many retained shell directories.".into());
         }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let mut seen = std::collections::BTreeSet::new();
         let mut rows = Vec::new();
         for tab in tabs {
@@ -89,7 +113,17 @@ impl LocalSessions {
                 .local_directory()?
                 .and_then(|path| path.to_str().map(str::to_owned))
                 .filter(|path| valid_directory(path));
+            let title = if pty.remote_shell {
+                String::new()
+            } else {
+                display_title(
+                    pty.bridge.reported_title(tab.epoch)?,
+                    cwd.as_deref(),
+                    home.as_deref(),
+                )
+            };
             rows.push(WorkingDirectory {
+                title,
                 session: pty.target.session.clone(),
                 epoch: pty.target.epoch,
                 cwd,
@@ -131,5 +165,24 @@ impl LocalSessions {
             return Err("Files cannot follow the working directory of a remote shell.".into());
         }
         owned.bridge.pin_shell_directory(owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_title;
+
+    #[test]
+    fn automatic_title_follows_osc_then_the_verified_directory() {
+        let home = Some(std::path::Path::new("/home/me"));
+        assert_eq!(
+            display_title("jsh: ~/repo/xsoma", Some("/ignored"), home),
+            "jsh: ~/repo/xsoma"
+        );
+        assert_eq!(display_title("  build\u{202e}\n  ", None, home), "build");
+        assert_eq!(display_title("", Some("/home/me"), home), "~");
+        assert_eq!(display_title("", Some("/home/me/repo"), home), "~/repo");
+        assert_eq!(display_title("", Some("/home/me2"), home), "/home/me2");
+        assert_eq!(display_title("", None, home), "");
     }
 }

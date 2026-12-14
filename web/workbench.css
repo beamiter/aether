@@ -296,8 +296,6 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 }
 #terminal-sidebar > details button .ui-icon {margin-right: 7px;}
 #terminal-sidebar > details button[aria-current] {border-color: transparent; box-shadow: inset -2px 0 var(--accent);}
-#terminal-filter-row {margin-bottom: 6px;}
-#sidebar-terminals:has(#local-tabs[hidden]):has(#terminal-filter:placeholder-shown) #terminal-filter-row {display: none;}
 #terminal-sidebar #sidebar-recipes:has(#sidebar-workflows:disabled),
 #terminal-sidebar #sidebar-remote:has(#ssh-view-tabs[hidden]):has(#sidebar-ssh:disabled) {display: none;}
 @container sidebar (width < 16rem) {
@@ -313,7 +311,6 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 
 /* Width changes when a split, Eva or the inspector opens, even if the
    window itself has not changed. Keep tools available as labelled icons. */
-.terminal-tabs-bar.tabs-optional:has(#open[hidden]):has(#restore-local-layout[hidden]):has(#save-recovered-layout[hidden]) {display: none;}
 .terminal-actions {gap: 2px;}
 .terminal-actions > button, .toolbar-menu > summary {padding: 4px 6px;}
 .terminal-actions > button .ui-icon, .toolbar-menu > summary .ui-icon {width: 16px; height: 16px;}

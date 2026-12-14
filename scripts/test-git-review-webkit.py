@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Exercise a checkout collision, live tab navigation and read-only Git review in private Xvfb."""
+import argparse
+import contextlib
+import os
+from pathlib import Path
+import runpy
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+native = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
+wait = native["wait_for"]
+
+
+def run(binary, output):
+    with tempfile.TemporaryDirectory(prefix="aether-git-", ignore_cleanup_errors=True) as temp, contextlib.ExitStack() as stack:
+        root = Path(temp)
+        env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "PATH") if key in os.environ}
+        env.update(LC_ALL="C.UTF-8", GDK_BACKEND="x11", LIBGL_ALWAYS_SOFTWARE="1",
+                   TAURI_WEBVIEW_AUTOMATION="true", AETHER_STARTUP="block", AETHER_AGENT_WORKSPACE="0")
+        for key in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]:
+            folder = root / key
+            folder.mkdir(mode=0o700)
+            env[key] = str(folder)
+        home = Path(env["HOME"])
+        repo = home / "projects" / "example"
+        repo.mkdir(parents=True)
+        (home / ".sudo_as_admin_successful").touch()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, env=env)
+
+        git("init", "-q", "-b", "main")
+        (repo / "tracked.txt").write_text("original\n")
+        git("add", ".")
+        commit = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]
+        git(*commit)
+        source = repo / "tools" / "benchmark_velocity.py"
+        source.parent.mkdir()
+        source.write_text("def evaluate(samples):\n    speed = sum(samples)\n    return speed\n")
+        git("add", ".")
+        git(*commit)
+        git("checkout", "-qb", "research/velocity80", "HEAD~1")
+        source.parent.mkdir(exist_ok=True)
+        source.write_text("def evaluate(samples):\n    if not samples:\n        return 0\n    speed = sum(samples) / len(samples)\n    return speed\n")
+        index = repo / ".git" / "index"
+        original_index, original_file = index.read_bytes(), source.read_bytes()
+        with socket.socket() as slot:
+            slot.bind(("127.0.0.1", 0))
+            port = slot.getsockname()[1]
+        server = subprocess.Popen(["WebKitWebDriver", "--host=127.0.0.1", f"--port={port}"],
+                                  start_new_session=True, cwd=repo, env=env)
+        stack.callback(native["stop_driver"], server)
+        driver = native["Driver"](port)
+
+        def ready():
+            try:
+                return driver.request("GET", "/status", timeout=1).get("ready")
+            except OSError:
+                return False
+
+        wait(ready, "WebDriver start")
+        driver.open(binary, automatic=True)
+        stack.callback(driver.close)
+        click = driver.click
+
+        def check(condition):
+            return wait(lambda: driver.execute("return " + condition), condition)
+
+        def resize(width, height):
+            driver.command("POST", "/window/rect", {"width": width, "height": height})
+            time.sleep(0.35)
+
+        def window():
+            return subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^Aether$"], text=True).splitlines()[-1]
+
+        def shot(name):
+            if output:
+                output.mkdir(parents=True, exist_ok=True)
+                time.sleep(0.35)
+                subprocess.run(["import", "-window", window(), str(output / (name + ".png"))], check=True)
+
+        resize(1580, 920)
+        check("!document.querySelector('.terminal-tabs-bar, #tabs-enabled') && document.querySelector('#terminal-sidebar #workspace-group-tabs')")
+        click("#terminal-shell-mode")
+        driver.type("#ime-input", "cd ~/projects/example\ue007")
+        check("document.querySelector('#git-changes-open span').textContent==='research/velocity80'")
+        check("document.querySelector('#workspace-group-tab-list button').textContent === 'jsh: ~/projects/example'")
+        driver.type("#ime-input", "git diff\ue007")
+        check("!document.querySelector('#git-empty-hint').hidden")
+        shot("hint")
+        click("#git-empty-hint")
+        check("!document.querySelector('#git-baseline').hidden")
+        check("document.querySelector('#git-filename').textContent==='tools/benchmark_velocity.py'")
+        check("document.querySelectorAll('#git-patch .add').length===5")
+        shot("new-file")
+        click("#git-baseline")
+        check("document.querySelectorAll('#git-patch .add').length===3 && document.querySelectorAll('#git-patch .remove').length===1")
+        shot("comparison")
+        click("#git-wrap")
+        check("document.querySelector('#git-patch').dataset.wrap==='false'")
+        click("#git-wrap")
+        resize(680, 580)
+        check("document.body.scrollWidth<=innerWidth")
+        shot("compact")
+        click("#git-dismiss")
+        check("document.activeElement.id==='ime-input'")
+        assert original_file == source.read_bytes() and original_index == index.read_bytes()
+        click("#terminal-block-mode")
+        check("!!document.querySelector('.command-block-git button')")
+        click(".command-block-git button")
+        check("document.querySelector('#git-changes').open && !document.querySelector('#git-baseline').hidden")
+        click("#git-dismiss")
+        click("#terminal-shell-mode")
+        (repo / "tracked.txt").write_text("staged\n" + "line\n" * 24 + "previous\n")
+        git("add", "tracked.txt")
+        (repo / "tracked.txt").write_text("working copy\n" + "line\n" * 24 + "latest\n")
+        resize(1580, 920)
+        click("#git-changes-open")
+        check("document.querySelectorAll('#git-files button').length===3")
+        check("document.querySelector('#git-patch .add span')?.textContent==='+working copy'")
+        click("#git-next")
+        check("document.querySelector('#git-position').textContent==='2 / 2'")
+        click("#git-previous")
+        check("document.querySelector('#git-position').textContent==='1 / 2'")
+        click("#git-files [data-kind=staged]")
+        check("document.querySelector('#git-patch .add span')?.textContent==='+staged'")
+        shot("staged")
+        click("#git-dismiss")
+        for count in range(2, 6):
+            click("#new-local-tab")
+            check(f"document.querySelector('#workspace-group-tab-list').childElementCount==={count} && !document.querySelector('#input').disabled")
+        check("document.querySelectorAll('#workspace-group-tab-list button[data-directory]').length===5")
+        check("new Set([...document.querySelectorAll('#workspace-group-tab-list button')].map(b=>b.textContent)).size===5")
+        check("document.querySelector('#workspace-group-tab-list button:last-child').textContent==='jsh: ~/projects/example · 5'")
+        click("#workspace-group-tab-list button:first-child")
+        check("document.querySelector('#workspace-group-tab-list button:first-child').hasAttribute('aria-current')")
+        check("!document.querySelector('#git-changes-open').hidden")
+        shot("tabs")
+        resize(740, 620)
+        shot("narrow-tabs")
+        click("#tab-list-open")
+        driver.type("#terminal-tab-picker-query", "example")
+        check("document.querySelectorAll('#terminal-tab-picker-results button').length>0")
+        click("#terminal-tab-picker-close")
+        click("#terminal-close-tab")
+        check("document.querySelector('#workspace-group-tab-list').childElementCount===4")
+        check("!document.querySelector('#input').disabled")
+        click("#workspace-group-private-title")
+        check("!document.querySelector('#workspace-group-tab-list [aria-current]').hasAttribute('data-directory') && document.querySelector('#git-changes-open').hidden")
+        resize(1480, 840)
+        if driver.execute("return document.querySelector('#pane-menu').open"):
+            click("#pane-menu > summary")
+        active = driver.execute("return document.querySelector('#workspace-group-tab-list [aria-current]').dataset.groupId")
+        target = "#workspace-group-tab-list button:not([aria-current])"
+        # WebKitWebDriver maps a middle release to a primary click on X11.
+        # Send a real button-2 pair inside the isolated display instead.
+        x, y = driver.execute("""
+            const rect = document.querySelector(arguments[0]).getBoundingClientRect();
+            return [Math.floor(rect.x + rect.width/2), Math.floor(rect.y + rect.height/2)];
+        """, [target])
+        subprocess.run(["xdotool", "mousemove", "--window", window(), str(x), str(y), "click", "2"], check=True)
+        check("document.querySelector('#workspace-group-tab-list').childElementCount===3")
+        assert driver.execute("return document.querySelector('#workspace-group-tab-list [aria-current]').dataset.groupId") == active
+        print("Git review, keyboard input, tab picker, active and background close, privacy checks passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if not shutil.which("jsh"):
+        parser.error("jsh required on PATH")
+    run(args.binary.resolve(), args.output)

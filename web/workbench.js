@@ -25,7 +25,6 @@ export function installWorkbench(document, options) {
   const panel = get('terminal-tools'), group = get('agent-workspace'), heading = get('center-heading');
   const terminal = get('terminal-panel'), tab = get('terminal-tab');
   const workspace = document.querySelector('.terminal-workbench');
-  const tabs = document.querySelector('.terminal-tabs-bar');
   const main = panel.querySelector('.panel-content');
   const content = get('terminal-content');
   const toolbar = document.querySelector('.terminal-toolbar');
@@ -48,7 +47,7 @@ export function installWorkbench(document, options) {
   function position() {
     if (terminal.hidden) return;
     const rect = workspace.getBoundingClientRect();
-    const top = rect.top + tabs.offsetHeight;
+    const top = rect.top;
     for (const [name,n] of Object.entries({left:rect.left, top, width:rect.width, height:rect.bottom-top})) {
       panel.style.setProperty('--center-'+name,n+'px');
       content.style.setProperty('--center-'+name,n+'px');
@@ -119,9 +118,8 @@ export function installWorkbench(document, options) {
   new win.MutationObserver(() => {
     dock.refresh();
     navigation.markActive();
-  }).observe(terminal,{attributeFilter:['hidden']});
+  }).observe(terminal,{attributeFilter:['hidden','open']});
   observer.observe(workspace);
-  observer.observe(tabs);
   observer.observe(toolbar);
   win.addEventListener('resize',position);
   panel.addEventListener('toggle',() => {
@@ -149,7 +147,7 @@ export function installWorkbench(document, options) {
   document.addEventListener('click',event => {
     const target = event.target.closest?.('button');
     if (!target || target.disabled) return;
-    if (target.closest('#terminal-modes,#local-tab-list,#ssh-view-tabs,.terminal-tabs-bar,#sidebar-recipes') ||
+    if (target.closest('#terminal-modes,#sidebar-terminals,#ssh-view-tabs,#open,#restore-local-layout,#save-recovered-layout,#new-local-tab,#terminal-close-tab,#sidebar-recipes') ||
         target === tab || target.id === 'remote-tab') {
       closeCenter(false);
       dock.dismissOverlay();
@@ -220,14 +218,16 @@ export function installWorkbench(document, options) {
 
   // Only match already rendered labels. Private title mode must not reveal a
   // match for an underlying path, hostname or user-assigned private title.
-  const filter = get('terminal-filter'), local = get('local-tab-list'), remote = get('ssh-view-tab-list');
+  const filter = get('terminal-filter'), groups = get('workspace-group-tab-list');
+  const local = get('local-tab-list'), remote = get('ssh-view-tab-list');
+  const lists = [groups,local,remote];
   function filterTerminals() {
     const term = filter.value.trim().toLowerCase();
     let matches = 0;
-    for (const node of [local,remote]) {
+    for (const node of lists) {
       for (const button of node.children) {
-        button.hidden = !!term && !button.textContent.toLowerCase().includes(term);
-        if (!button.hidden && !node.parentElement.hidden) matches++;
+        button.hidden = !!term && !(button.textContent+' '+(button.dataset.directory??'')).toLowerCase().includes(term);
+        if (!button.hidden && !node.parentElement.hidden && (node!==local || node.parentElement.open)) matches++;
       }
     }
     get('terminal-filter-empty').hidden = !term || matches > 0;
@@ -239,20 +239,20 @@ export function installWorkbench(document, options) {
       event.preventDefault(); filter.value = ''; filterTerminals();
     } else if (event.key === 'Enter' && !event.repeat) {
       event.preventDefault();
-      for (const node of [local,remote]) {
-        if (node.parentElement.hidden) continue;
+      for (const node of lists) {
+        if (node.parentElement.hidden || (node===local && !node.parentElement.open)) continue;
         const match = node.querySelector('button:enabled:not([hidden])');
         if (match) { match.click(); return; }
       }
     }
   });
   const roster = new win.MutationObserver(filterTerminals);
-  for (const node of [local,remote]) {
-    roster.observe(node,{subtree:true,childList:true,characterData:true});
-    roster.observe(node.parentElement,{attributes:true,attributeFilter:['hidden']});
+  for (const node of lists) {
+    roster.observe(node,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-directory']});
+    roster.observe(node.parentElement,{attributes:true,attributeFilter:['hidden','open']});
   }
 
-  const size = get('ui-font-size'), showTabs = get('tabs-enabled'), startup = get('startup-view');
+  const size = get('ui-font-size'), startup = get('startup-view');
   const info = get('workspace-preferences-status');
   const storedStartup = read('aether.startup');
   startup.value = ['auto','block','unified','chat','terminal','welcome'].includes(storedStartup) ? storedStartup : 'auto';
@@ -274,13 +274,14 @@ export function installWorkbench(document, options) {
   setSize(read('aether.ui-font-size'),false);
   size.addEventListener('change',() => setSize(Math.max(11,Math.min(19,Math.round(Number(size.value)||13))),true));
   get('ui-zoom-reset').addEventListener('click',() => setSize(13,true));
-  function setTabs(shown,save) {
-    showTabs.checked = shown;
-    tabs.classList.toggle('tabs-optional',!shown);
-    if (save) { write('aether.tabs-hidden',shown ? '0' : '1'); requestFit(); }
+  function toggleTabs(){
+    const section = get('sidebar-terminals');
+    const show = !section.open || get('terminal-sidebar').hidden;
+    if(show)layout.show(true);
+    section.open = show;
+    if(show) section.scrollIntoView({block:'nearest'});
+    else focusWorkspace();
   }
-  setTabs(read('aether.tabs-hidden') !== '1',false);
-  showTabs.addEventListener('change',() => setTabs(showTabs.checked,true));
   for (const [link,destination] of [['clipboard','terminal-clipboard-open'],['notifications','notification-settings-open'],
     ['shortcuts','shortcut-settings-open']]) {
     get('settings-'+link).addEventListener('click',() => { get('appearance').close(); get(destination).click(); });
@@ -293,7 +294,7 @@ export function installWorkbench(document, options) {
         composing() || !Number.isFinite(event.deltaY) || !event.deltaY ||
         Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.cancelable) return;
     const terminalFont = !!event.target.closest('#terminal-panes');
-    if (!terminalFont && !event.target.closest('#terminal-sidebar, #workspace-nav, #app-header, #terminal-tools, #session-tools, #api-dock, .terminal-toolbar, .terminal-tabs-bar')) return;
+    if (!terminalFont && !event.target.closest('#terminal-sidebar, #workspace-nav, #app-header, #terminal-tools, #session-tools, #api-dock, .terminal-toolbar')) return;
     event.preventDefault();
     if (event.timeStamp-lastWheel > 240 || previousScope !== terminalFont ||
         Math.sign(wheel) !== Math.sign(event.deltaY)) wheel = 0;
@@ -312,7 +313,7 @@ export function installWorkbench(document, options) {
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
     }, showTool, closeCenter, toggleChat, layout:layout.layout,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
-    toggleTabs:() => setTabs(!showTabs.checked,true),
+    toggleTabs,
     search:query => {exitRemote(); layout.show(true); navigation.find(query);},
     newApi:() => navigation.open('Api'), newTask:() => navigation.open('Task'),
     askBlock:target => navigation.open('Api',null,target)};

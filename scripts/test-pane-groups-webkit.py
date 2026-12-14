@@ -159,7 +159,7 @@ def exercise(driver,owned,args):
         focus('Shell '+local1)
         local2=new_local('local2',COLORS['local2'])
         local3=new_local('local3',COLORS['local3'])
-        drag_top('#local-tab-list button[data-epoch='+json.dumps(local2)+']','#active-pane')
+        drag_top('#workspace-group-tab-list button[data-pane-key='+json.dumps(local2)+']','#active-pane')
         wait(lambda:len(state()['panes'])==2 and len(state()['groups'])==2,'tab drag creates independent second group')
         wait(lambda:painted(['local2','local3']),'second group pixels')
         resize_group('rows',2);group_b=group()['id'];b_geometry=geometry()

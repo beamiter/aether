@@ -1,3 +1,5 @@
+pub(crate) mod changes;
+
 use crate::local_sessions::LocalSessions;
 use jterm_core::helper::{bounded_command_output, TrustedHelper};
 use serde::Serialize;
@@ -141,8 +143,7 @@ fn visible(value: &str) -> String {
         .collect()
 }
 
-fn probe(path: &Path) -> Option<(String, bool)> {
-    find_git_dir(path)?;
+fn git_command(path: &Path) -> Option<Command> {
     let mut command = Command::new(GIT.resolve()?);
     // Git environment can redirect discovery or launch helpers. Observe only
     // this independently verified directory using the system executable.
@@ -161,6 +162,21 @@ fn probe(path: &Path) -> Option<(String, bool)> {
         "core.fsmonitor=false",
         "-c",
         "core.untrackedCache=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "--no-pager",
+        "--literal-pathspecs",
+    ]);
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1");
+    Some(command)
+}
+
+fn probe(path: &Path) -> Option<(String, bool)> {
+    find_git_dir(path)?;
+    let mut command = git_command(path)?;
+    command.args([
         "status",
         "--porcelain=v1",
         "--branch",

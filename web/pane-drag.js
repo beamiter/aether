@@ -17,7 +17,7 @@ function contains(rect,x,y){
 // when committing the final edge.
 export function installPaneDrag(document,{
   capture,valid,targets,tabBar,tabBars=[tabBar],move,park,
-  groupTabs=()=>[],previewGroup,reorder,hoverDelay=350,restoreFocus=()=>{},
+  groupTabs=()=>[],vertical=false,previewGroup,reorder,hoverDelay=350,restoreFocus=()=>{},
 }){
   let gesture=null,edgeElement=null,hover=null,destination=null,timer=null;
   const suppressed=new WeakSet();
@@ -45,7 +45,10 @@ export function installPaneDrag(document,{
   function groupAt(x,y){
     return groupTabs().find(button=>!button.disabled&&contains(button.getBoundingClientRect(),x,y));
   }
-  const before=(button,x)=>{const rect=button.getBoundingClientRect();return x<rect.left+rect.width/2;};
+  function before(button,x,y){
+    const rect=button.getBoundingClientRect();
+    return vertical?y<rect.top+rect.height/2:x<rect.left+rect.width/2;
+  }
   function canReorder(snapshot,button){
     return reorder&&snapshot.groupId&&button&&snapshot.groupId!==button.dataset.groupId&&
       snapshot.pinned===(button.dataset.pinned==='true');
@@ -67,7 +70,7 @@ export function installPaneDrag(document,{
         },hoverDelay);
       }
     }
-    if(canReorder(snapshot,button))button.dataset.insertSide=before(button,x)?'before':'after';
+    if(canReorder(snapshot,button))button.dataset.insertSide=before(button,x,y)?'before':'after';
     else if(snapshot.kind==='pane')bar.dataset.paneDrop='true';
   }
   function finish(event,cancel=false){
@@ -87,7 +90,7 @@ export function installPaneDrag(document,{
     event?.preventDefault();
     restoreFocus(source);
     if(!accepted)return;
-    if(canReorder(snapshot,button))void reorder(snapshot,button.dataset.groupId,before(button,x));
+    if(canReorder(snapshot,button))void reorder(snapshot,button.dataset.groupId,before(button,x,y));
     else if(bar&&snapshot.kind==='pane')void park(snapshot);
     else if(target){
       if(group)void move(snapshot,target.epoch,target.edge,group);

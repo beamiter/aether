@@ -25,6 +25,7 @@ export function installLayoutDirectories({invoke, getOwner, getTabs, onDirectori
           new Set(rows.map(row => row?.epoch)).size !== rows.length ||
           rows.some(row => !row || !Number.isInteger(row.epoch) || row.epoch < 1 ||
             typeof row.session !== 'string' || !/^[a-f0-9]{32}$/.test(row.session) ||
+            row.title !== undefined && (typeof row.title !== 'string' || row.title.length > 402 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(row.title)) ||
             row.cwd !== null && !validWorkingDirectory(row.cwd))) return;
       onDirectories(rows);
     } catch {

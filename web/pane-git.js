@@ -1,5 +1,5 @@
 // Slow metadata probes stay outside the terminal frame and input pipelines.
-export function installPaneGit(document, {invoke, getOwner, getPanes,
+export function installPaneGit(document, {invoke, getOwner, getPanes, onActive=()=>{},
   interval = globalThis.setInterval, cancelInterval = globalThis.clearInterval}) {
   const labels = new Map();
   let displayedOwner = null, busy = false, again = false, disposed = false;
@@ -65,12 +65,14 @@ export function installPaneGit(document, {invoke, getOwner, getPanes,
       for (const pane of visible) {
         if (!epochs.includes(pane.epoch)) continue;
         const row = rows.find(row => row.epoch === pane.epoch) ?? null;
+        if (pane.id==='active-pane') onActive(owner,row);
         const entry = row ? entryFor(pane.id) : labels.get(pane.id);
         if (entry) display(entry, row);
       }
     } catch {
       // A tab may disappear while its metadata is being probed.
       if (!disposed && requestVersion === viewVersion && owner === getOwner()) {
+        onActive(owner,null);
         for (const entry of labels.values()) display(entry, null);
       }
     } finally {
@@ -86,6 +88,7 @@ export function installPaneGit(document, {invoke, getOwner, getPanes,
   const timer = interval(refresh, 3000);
   document.addEventListener('visibilitychange', refreshAfterViewChange);
   document.addEventListener('aether-tab-privacy-changed', refreshAfterViewChange);
+  document.addEventListener('aether-active-pane-changed', refreshAfterViewChange);
   document.defaultView?.addEventListener?.('focus', refresh);
   void refresh();
   return () => {
@@ -94,6 +97,7 @@ export function installPaneGit(document, {invoke, getOwner, getPanes,
     cancelInterval(timer);
     document.removeEventListener('visibilitychange', refreshAfterViewChange);
     document.removeEventListener('aether-tab-privacy-changed', refreshAfterViewChange);
+    document.removeEventListener('aether-active-pane-changed', refreshAfterViewChange);
     document.defaultView?.removeEventListener?.('focus', refresh);
     for (const entry of labels.values()) entry.label.remove();
     labels.clear();

@@ -369,6 +369,7 @@ impl LiveBridge {
         session.enable_ordered_input();
         if self.local_desktop {
             session.set_color_defaults(jterm_protocol::engine_projection::WIRE_COLOR_DEFAULTS);
+            session.enable_window_updates();
             session.enable_underline_colors();
             session.enable_grapheme_clusters();
             session.enable_pixel_mouse();

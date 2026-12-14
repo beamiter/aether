@@ -1261,6 +1261,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             observe_local_pane,
             resize_local_pane,
             pane_git::local_pane_directories,
+            pane_git::changes::local_git_changes,
             terminal_notifications::configure_terminal_notifications,
             terminal_clipboard::begin_terminal_clipboard_scope,
             terminal_clipboard::read_terminal_paste,

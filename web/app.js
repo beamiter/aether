@@ -21,6 +21,8 @@ import {installCommandCorrection} from './command-correction.js';
 import {installAppearance} from './appearance.js';
 import {installTerminalNotifications} from './terminal-notifications.js';
 import {installPaneGit} from './pane-git.js';
+import {installGitReview} from './git-review.js';
+import {installSidebarTabs,setTabLabel,distinguishTabs} from './sidebar-tabs.js';
 import {admittedRows,rowCell} from './channel-rows.js';
 import { installTerminalKeys, modifierKey, terminalKeyName } from './terminal-keys.js';
 import {paneInputIntent} from './pane-input-intent.js';
@@ -120,8 +122,8 @@ const viewportPositions=new Map();
 const localShellKinds=new Map();
 const localPaneIds=new Map();
 const localTabGeometry=new Map();
-const localTabDirectories=new Map();
-let layoutDirectories=null,lastLocalEpoch=null;
+const localTabDirectories=new Map(),localTabTitles=new Map();
+let layoutDirectories=null,lastLocalEpoch=null,lastDirectoryPrompt=null;
 let changingTab=null,restoringLocalLayout=false;
 let mouseView=null,hoveredLinkPoint=null;
 let state=null,epoch=null,owner=null,timer=null,polling=null,generation=0,transport=0,recovery=null;
@@ -130,7 +132,7 @@ let exitedOwner=null;
 let sshSession=null,sshInputSuspended=false,detachedLocal=null,sshReloadNeeded=false,retainedLayoutBlocked=false;
 const sshTabsById=new Map();
 let activeSshView=null,switchingSshView=false,pendingTerminalClose=null,terminalCloseReview=null;
-let terminalTabPicker=null;
+let terminalTabPicker=null,sidebarTabs=null,gitReview=null;
 let sshFocusOwner=null,sshMouseOwner=null,sshKeyboardOwner=null,sshHistoryOwner=null;
 let sshPoll=null;
 const showSavedSsh=document.querySelector('#show-saved-ssh'),savedSshPanel=document.querySelector('#saved-ssh');
@@ -147,7 +149,7 @@ const newWorkspaceId=()=>crypto.randomUUID().replaceAll('-','');
 const paneGroups=createTerminalPaneGroups({createId:newWorkspaceId});
 let displayedPaneGroup=null;
 let restoringPrivateTitles=false,titlePrivacyMenuTarget=null;
-let workspaceGroupButtons=[],revealedWorkspaceTab=null;
+let workspaceGroupButtons=[];
 const activePaneKey=()=>sshSession!==null?(activeSshView?workspacePaneKeys.remote(activeSshView):null):epoch;
 const isMixedTree=()=>mixedTree(nestedTree,workspacePaneKeys);
 const paneGroup=key=>paneGroups.snapshot(paneGroups.groupOf(key));
@@ -525,7 +527,17 @@ function renderSavedLayout(){
   restoreLayout.disabled=retainedLayoutBlocked||open.disabled||restoringLocalLayout;
 }
 const ownerPhaseLabel={live:'Live','read-only':'Read only',exited:'Exited'};
+function directoryForTab(key){
+  if(!key||remoteShellTabs.has(key)||workspacePaneKeys.remoteKey(key)||privatePane(key))return '';
+  return (localTabDirectories.get(key)??'').replace(/[\p{Cc}\p{Cf}]/gu,'�');
+}
+function paneTitle(number){
+  if(privatePane(number))return privacyPaneLabel(number);
+  const meta=localTabMetadata.get(number);
+  return meta?.title||remoteLabel(number)||localTabTitles.get(number)||directoryForTab(number)||('Terminal '+number);
+}
 function renderTerminalLocation(){
+  gitReview?.sync();
   const key=activePaneKey();
   const location=!owner||privatePane(key)?'':
     sshSession!==null?sshTabsById.get(activeSshView)?.destination:
@@ -1058,7 +1070,9 @@ function renderLocalTabs(focusActive=false) {
   retryTab.hidden=!changingTab||changingTab.busy||restoringLocalLayout;
   for(const tab of localTabButtons){
     const number=Number(tab.dataset.epoch);
-    if(privatePane(number))tab.textContent=privacyPaneLabel(number);
+    if(privatePane(number)){
+      setTabLabel(tab,privacyPaneLabel(number),'');
+    }
   }
   if(tabs.hidden){
     if(!localTabEpochs.size&&localTabButtons.length){
@@ -1087,11 +1101,10 @@ function renderLocalTabs(focusActive=false) {
   let activeButton=null;
   const disabled=!!pendingTerminalClose||changingTab!==null||recovery!==null||settingSplit||restoringLocalLayout;
   localTabButtons.forEach((tab,index)=>{
-    const number=numbers[index],kind=localShellKinds.get(localTabOwners.get(number)?.session);
+    const number=numbers[index];
     const meta=localTabMetadata.get(number)??{};
-    const name=privatePane(number)?privacyPaneLabel(number):meta.title||`${kind==='jsh'?'jsh':'Shell'} ${number}`;
-    const label=`${meta.pinned?'📌 ':''}${meta.marked?'★ ':''}${name}`;
-    if(tab.textContent!==label)tab.textContent=label;
+    const label=(meta.pinned?'📌 ':'')+(meta.marked?'★ ':'')+paneTitle(number);
+    setTabLabel(tab,label,directoryForTab(number));
     if(number===epoch){tab.setAttribute('aria-current','true');activeButton=tab;}
     else tab.removeAttribute('aria-current');
     tab.disabled=disabled;
@@ -1293,7 +1306,7 @@ function setTabRoster(records){
     paneGroups.remove(number);
     localTabOwners.delete(number);localTabMetadata.delete(number);remoteShellTabs.delete(number);localDrafts.delete(attachment.session);workspaceLocalIds.delete(number);
     viewportPositions.delete(attachment.session);
-    localShellKinds.delete(attachment.session);localPaneIds.delete(attachment.session);localTabGeometry.delete(number);localTabDirectories.delete(number);terminalChat.forget(attachment.session);
+    localShellKinds.delete(attachment.session);localPaneIds.delete(attachment.session);localTabGeometry.delete(number);localTabDirectories.delete(number);localTabTitles.delete(number);terminalChat.forget(attachment.session);
   }
   const retainedOrder=[...localTabEpochs].filter(number=>records.includes(number));
   localTabEpochs.clear();
@@ -1471,6 +1484,9 @@ function withReviewedInput(attachment,deliver){
 }
 let failedOutputReviewer=null;
 const blocks=installCommandBlocks(document,{
+  reviewGit:attachment=>{
+    if(attachment===gitOwner())gitReview.open();
+  },
   grid:{
     canvas,
     available:()=>!!liveSelection&&['prompt','running'].includes(terminalChat.currentSurface()),
@@ -1702,6 +1718,14 @@ function showShellStatus(info,mode){
   }
   if(owner&&owner.session!==sshSession){
     terminalChat.showStatus(info,owner);
+    // A completed cd should update the visible label at the next prompt.
+    // Reuse the coalesced directory probe, never request it per frame.
+    if(info.chat?.surface==='prompt'&&!remoteShellTabs.has(epoch)&&
+        (lastDirectoryPrompt?.owner!==owner||lastDirectoryPrompt.prompt!==info.chat.prompt)){
+      lastDirectoryPrompt={owner,prompt:info.chat.prompt};
+      layoutDirectories?.request();
+    }
+    gitReview?.commandStatus(owner,info.chat);
     if(info.history_oldest_row!==undefined)history.updateRetained(owner,info.history_oldest_row);
     inlineHistory.update(owner,typeof Channel==='function'&&info.inline_codex_history===true,info.history_oldest_row);
   }
@@ -2657,7 +2681,7 @@ function forgetClosedLocalTab(attachment){
   const {session,epoch:number}=attachment;
   history.forget(attachment);blocks.forget(attachment);terminalChat.forget(session);
   localTabEpochs.delete(number);localTabOwners.delete(number);localTabMetadata.delete(number);remoteShellTabs.delete(number);
-  localTabGeometry.delete(number);localTabDirectories.delete(number);localDrafts.delete(session);
+  localTabGeometry.delete(number);localTabDirectories.delete(number);localTabTitles.delete(number);localDrafts.delete(session);
   viewportPositions.delete(session);
   localShellKinds.delete(session);localPaneIds.delete(session);workspaceLocalIds.delete(number);
   paneGroups.remove(number);
@@ -2699,9 +2723,12 @@ function closeReviewCurrent(target){
 function workspaceCloseSelection(mode){
   const groups=paneGroups.list(),active=groups.findIndex(group=>group.id===displayedPaneGroup);
   if(active<0&&mode!=='marked')return null;
-  const selection=groups.filter((group,index)=>!group.metadata.pinned&&!group.panes.some(key=>localTabMetadata.get(key)?.pinned)&&({
-    active:index===active,marked:group.metadata.marked===true,others:index!==active,right:index>active,
-  }[mode]));
+  const selection=groups.filter((group,index)=>{
+    if(group.metadata.pinned||group.panes.some(key=>localTabMetadata.get(key)?.pinned))return false;
+    // A middle click addresses the exact tab, including during close review.
+    if(typeof mode==='object')return group.id===mode.id;
+    return {active:index===active,marked:group.metadata.marked===true,others:index!==active,right:index>active}[mode];
+  });
   if(!selection.length)return null;
   const bindings=selection.flatMap(group=>group.panes.map(key=>{
     const binding=paneBinding(key);
@@ -3804,23 +3831,22 @@ function workspaceGroupName(group){
     const order=paneGroups.list().findIndex(entry=>entry.id===group.id);
     return order>=0?`Private tab ${order+1}`:'Private tab';
   }
-  const first=paneBinding(group.panes[0]);
-  const remote=remoteLabel(first?.key);
-  return group.metadata.title||(first?.viewId?first.label:remote?localTabMetadata.get(first.key)?.title||remote:first?
-    `${localShellKinds.get(first.owner.session)==='jsh'?'jsh':'Shell'} ${first.key}`:'Workspace tab');
+  const selected=paneBinding(group.selected);
+  return group.metadata.title||(selected?.viewId?selected.label:paneTitle(group.selected));
 }
 function terminalTabs(){
   const ready=canNavigateTabs();
-  return paneGroups.list().flatMap(group=>{
+  return distinguishTabs(paneGroups.list().flatMap(group=>{
     const selected=paneBinding(group.selected),first=paneBinding(group.panes[0]);
     if(!selected||!first)return [];
     const record=selected.viewId?sshTabsById.get(selected.viewId):null;
     const name=workspaceGroupName(group);
+    const directory=directoryForTab(group.selected);
     const title=group.panes.length>1?`${name} · ${group.panes.length} panes`:name;
-    return [{id:group.id,title,kind:selected.viewId?'ssh':remoteShellTabs.get(selected.key)||'local',key:group.selected,target:selected.owner,
+    return [{id:group.id,title,directory,kind:selected.viewId?'ssh':remoteShellTabs.get(selected.key)||'local',key:group.selected,target:selected.owner,
       pinned:!!group.metadata.pinned,marked:!!group.metadata.marked,
       current:displayedPaneGroup===group.id&&!!owner,available:ready&&(record?!record.disconnected:!!owner||!showLocal.disabled)}];
-  });
+  }));
 }
 function renderWorkspaceGroupTabs(){
   const entries=terminalTabs();
@@ -3829,6 +3855,11 @@ function renderWorkspaceGroupTabs(){
     workspaceGroupButtons=entries.map(entry=>{
       const button=document.createElement('button');button.type='button';button.dataset.groupId=entry.id;
       button.setAttribute('aria-haspopup','menu');
+      button.addEventListener('auxclick',event=>{
+        if(event.button!==1||!workspaceGroupButtons.includes(button))return;
+        event.preventDefault();
+        if(!button.disabled)void closeWorkspaceGroups({id:entry.id});
+      });
       button.addEventListener('contextmenu',event=>{
         event.preventDefault();openTitlePrivacyMenu(entry.id,button,event.clientX,event.clientY);
       });
@@ -3849,7 +3880,7 @@ function renderWorkspaceGroupTabs(){
   entries.forEach((entry,index)=>{
     const button=workspaceGroupButtons[index];
     const title=`${entry.pinned?'📌 ':''}${entry.marked?'★ ':''}${entry.title}`;
-    if(button.textContent!==title)button.textContent=title;
+    setTabLabel(button,title,entry.directory);
     button.dataset.pinned=String(entry.pinned);button.dataset.marked=String(entry.marked);
     button.dataset.kind=entry.kind;
     button.dataset.paneKey=String(entry.key);button.disabled=!entry.available;
@@ -3857,20 +3888,7 @@ function renderWorkspaceGroupTabs(){
     if(entry.current){button.setAttribute('aria-current','true');currentButton=button;}
     else button.removeAttribute('aria-current');
   });
-  // Routine terminal updates leave manual strip scrolling alone.
-  if(!currentButton)revealedWorkspaceTab=null;
-  else if(currentButton!==revealedWorkspaceTab&&!terminalPanel.hidden){
-    const width=groupTabs.clientWidth;
-    if(width>0){
-      revealedWorkspaceTab=currentButton;
-      if(groupTabs.scrollWidth>width){
-        const left=groupTabs.getBoundingClientRect().left+groupTabs.clientLeft;
-        const tab=currentButton.getBoundingClientRect();
-        const delta=tab.left<left||tab.width>width?tab.left-left:Math.max(0,tab.right-left-width);
-        if(delta)groupTabs.scrollLeft+=delta>0?Math.ceil(delta):Math.floor(delta);
-      }
-    }
-  }
+  sidebarTabs?.update(currentButton,entries.length,canNavigateTabs());
   if(titlePrivacyMenuTarget&&!workspaceGroupButtons.includes(titlePrivacyMenuTarget.button))closeTitlePrivacyMenu();
   renderWorkspaceGroupActions();
 }
@@ -4074,7 +4092,7 @@ document.addEventListener('aether-shell-editor',event=>{
     focusTerminal();
   }
 });
-for(const id of ['#command-palette','#workspace-block-search','#conversation-actions','#terminal-tab-picker','#shortcut-settings','#appearance','#command-history','#terminal-clipboard-settings','#notification-settings']){
+for(const id of ['#git-changes','#command-palette','#workspace-block-search','#conversation-actions','#terminal-tab-picker','#shortcut-settings','#appearance','#command-history','#terminal-clipboard-settings','#notification-settings']){
   const dialog=document.querySelector(id);
   dialog?.addEventListener('click',event=>{
     if(event.target!==dialog||!dialog.open||typeof dialog.getBoundingClientRect!=='function')return;
@@ -4430,8 +4448,10 @@ const actions=[
     enabled:()=>owner?!newTab.disabled:!open.disabled,run:()=>openTabFromAction(open,newTab)},
   {id:'session:new_jsh',label:'New jsh shell',shortcutTargets:[openIntegrated,newJshTab],enabled:()=>owner?!newJshTab.disabled:!openIntegrated.disabled,
     run:()=>openTabFromAction(openIntegrated,newJshTab)},
+  {id:'terminal:git_changes',label:'Git changes · diff, staged and untracked files',
+    enabled:()=>!!gitReview?.available(),run:()=>gitReview?.open()},
   {id:'session:ssh',label:'Quick SSH by address',enabled:()=>!newSshTab.disabled,run:showSsh},
-  ...[['rename','Rename tab','#workspace-group-rename-open'],['duplicate','Duplicate tab','#workspace-group-duplicate'],['pin','Pin or unpin tab','#workspace-group-pin'],['mark','Mark or unmark tab','#workspace-group-mark'],['move_left','Move tab left','#workspace-group-left'],['move_right','Move tab right','#workspace-group-right']].map(([id,label,selector])=>({id:`session:${id}`,...clickAction(label,selector)})),
+  ...[['rename','Rename tab','#workspace-group-rename-open'],['duplicate','Duplicate tab','#workspace-group-duplicate'],['pin','Pin or unpin tab','#workspace-group-pin'],['mark','Mark or unmark tab','#workspace-group-mark'],['move_left','Move tab up','#workspace-group-left'],['move_right','Move tab down','#workspace-group-right']].map(([id,label,selector])=>({id:`session:${id}`,...clickAction(label,selector)})),
   {id:'pane:duplicate_local',...clickAction('Duplicate local pane','#local-tab-duplicate')},
   {id:'session:private_title',...clickAction('Toggle tab title details','#workspace-group-private-title')},
   clickAction('Restore shell tabs','#restore-local-layout'),
@@ -4628,7 +4648,7 @@ if(invoke)availableActions.push({
 availableActions.push(
   {id:'ui:toggle_sidebar',shortcuts:[['ctrl+backslash','Ctrl+\\']],shortcutTargets:[document.querySelector('#terminal-sidebar-toggle')],
     ...clickAction('Toggle session sidebar','#terminal-sidebar-toggle')},
-  {id:'ui:toggle_tabs',label:'Toggle tab bar',shortcuts:[['ctrl+alt+b','Ctrl+Alt+B']],run:workbench.toggleTabs},
+  {id:'ui:toggle_tabs',label:'Toggle terminal list in sidebar',shortcuts:[['ctrl+alt+b','Ctrl+Alt+B']],run:workbench.toggleTabs},
   {id:'ui:settings',shortcuts:[['ctrl+shift+o','Ctrl+Shift+O']],shortcutTargets:[document.querySelector('#settings-open')],
     ...clickAction('Appearance and terminal settings','#settings-open')},
   {id:'ai:settings',label:'AI provider and model settings',enabled:()=>!document.querySelector('#settings-ai').disabled,
@@ -4858,7 +4878,7 @@ async function applyDraggedTree(snapshot,next,parked=false,destination=null){
 }
 const paneDrag=installPaneDrag(document,{
   capture:paneDragCapture,valid:paneDragValid,tabBars:[groupTabs,tabList,sshTabList],
-  groupTabs:()=>workspaceGroupButtons,previewGroup:previewDragGroup,
+  groupTabs:()=>workspaceGroupButtons,vertical:true,previewGroup:previewDragGroup,
   restoreFocus:source=>{
     if(canNavigateTabs()&&document.hasFocus?.()&&
        (document.activeElement===source||document.activeElement===document.body))focusTerminal();
@@ -4914,9 +4934,13 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
   report:message=>{status.textContent=message;},
 }));
 
+sidebarTabs=installSidebarTabs(document,()=>terminalTabPicker.open());
+const gitOwner=()=>invoke&&localView()&&!startupSettings?.safeMode&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey())?owner:null;
+gitReview=installGitReview(document,{invoke,getOwner:gitOwner,focusTerminal});
 installPaneGit(document, {
   invoke,
-  getOwner:()=>owner&&sshSession===null&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey())?owner:null,
+  getOwner:gitOwner,
+  onActive:(attachment,row)=>gitReview.directory(attachment,row),
   getPanes:()=>[
     {id:'active-pane',epoch},
     ...(nestedIsVisible()||tripleIsVisible()?passiveTargets.flatMap((target,index)=>workspacePaneKeys.remoteKey(target?.epoch)?[]:[{id:`preview-pane-${index+1}`,epoch:target?.epoch}]):
@@ -4927,12 +4951,19 @@ installPaneGit(document, {
 layoutDirectories=installLayoutDirectories({invoke,getOwner:()=>localView(),
   getTabs:()=>[...localTabOwners].filter(([number])=>!remoteShellTabs.has(number)).map(([epoch,owner])=>({epoch,session:owner.session})),
   onDirectories:rows=>{
-    let changed=false;
+    let changed=false,titlesChanged=false;
     for(const row of rows){
-      if(row.cwd===null||localTabOwners.get(row.epoch)?.session!==row.session)continue;
-      if(localTabDirectories.get(row.epoch)!==row.cwd){localTabDirectories.set(row.epoch,row.cwd);changed=true;}
+      if(localTabOwners.get(row.epoch)?.session!==row.session)continue;
+      if(localTabTitles.get(row.epoch)!==row.title){
+        localTabTitles.set(row.epoch,row.title);
+        titlesChanged=true;
+      }
+      if(row.cwd!==null&&localTabDirectories.get(row.epoch)!==row.cwd){
+        localTabDirectories.set(row.epoch,row.cwd);
+        changed=true;
+      }
     }
-    if(changed)renderTerminalLocation();
+    if(changed||titlesChanged)renderLocalTabs();
     if(changed&&!protectSavedLayout)persistLocalLayout(false);
   },
 });

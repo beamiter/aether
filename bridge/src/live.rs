@@ -364,6 +364,18 @@ impl LiveBridge {
             .collect())
     }
 
+    /// Display-only OSC 0/2 metadata. Never use this to resolve a path.
+    pub fn reported_title(&self, epoch: u32) -> Result<&str, String> {
+        self.check(epoch)?;
+        Ok(self
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .window_title()
+            .unwrap_or_default())
+    }
+
     /// Independently observe the local shell's directory, never OSC metadata.
     #[cfg(target_os = "linux")]
     pub fn observed_shell_directory(

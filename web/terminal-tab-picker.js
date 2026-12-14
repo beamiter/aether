@@ -22,7 +22,7 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     return rows;
   }
   function capture(row){
-    return {id:row.id,kind:row.kind,target:identity(row),title:row.title,current:row.current,available:row.available};
+    return {id:row.id,kind:row.kind,target:identity(row),title:row.title,directory:row.directory??'',current:row.current,available:row.available};
   }
   function sameTab(entry,other){
     return other&&entry.id===other.id&&entry.kind===other.kind&&entry.target===other.target;
@@ -47,13 +47,13 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     try{rows=roster();}catch(error){rows=[];rosterError=String(error?.message??error);}
     const words=String(query.value??'').slice(0,512).toLocaleLowerCase().split(/\s+/u).filter(Boolean);
     const entries=rows.filter(row=>{
-      const label=`${row.title} ${row.kind}`.toLocaleLowerCase();
+      const label=[row.title,row.kind,row.directory].join(' ').toLocaleLowerCase();
       return words.every(word=>label.includes(word));
     }).map(capture);
     // Terminal chrome updates can arrive while a result is focused or pressed.
     if(refresh&&rosterError===view.rosterError&&entries.length===view.entries.length&&entries.every((entry,index)=>{
       const previous=view.entries[index];
-      return sameTab(entry,previous)&&entry.title===previous.title&&entry.current===previous.current&&entry.available===previous.available;
+      return sameTab(entry,previous)&&entry.title===previous.title&&entry.directory===previous.directory&&entry.current===previous.current&&entry.available===previous.available;
     }))return;
     if(refresh)view.error=null;
     view.rosterError=rosterError;
@@ -68,7 +68,7 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     for(const entry of entries){
       const item=document.createElement('li'),button=document.createElement('button');
       button.type='button';button.dataset.tabId=String(entry.id);button.dataset.selected=String(entry===view.selected);
-      button.textContent=[entry.title,{ssh:'SSH',docker:'Docker',remote:'Remote',local:'Local'}[entry.kind],entry.current?'Current':'',entry.available?'':'Unavailable'].filter(Boolean).join(' · ');
+      button.textContent=[entry.title,entry.directory,{ssh:'SSH',docker:'Docker',remote:'Remote',local:'Local'}[entry.kind],entry.current?'Current':'',entry.available?'':'Unavailable'].filter(Boolean).join(' · ');
       button.disabled=view.busy||!entry.available;
       button.setAttribute('aria-current',String(entry.current));
       button.addEventListener('click',()=>choose(view,entry,token));
