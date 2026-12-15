@@ -569,6 +569,10 @@ mod tests {
             .resolve_close_local_panes(vec![first.clone(), first])
             .is_err());
         assert_eq!(sessions.registry.sessions.len(), 2);
-        assert!(sessions.prepare_close_local_panes(resolved).is_ok());
+        let prepared = sessions
+            .prepare_close_local_panes(resolved.clone())
+            .expect("prepare close with refreshed parked attachments");
+        assert_eq!(prepared.targets, resolved);
+        assert!(sessions.registry.reader.is_none());
     }
 }

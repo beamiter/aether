@@ -127,6 +127,14 @@ fn parse_stat(text: &str) -> Option<Stat> {
         start: fields.get(19)?.parse().ok()?,
     })
 }
+// A /proc entry can disappear before open (ENOENT) or between open and
+// read (ESRCH). Only the initial enumeration can skip such entries. Once
+// we have identified a session member, its identity checks must still fail
+// if the process disappears or changes.
+fn vanished_during_scan(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
 fn attached_processes(pid: i32) -> Result<bool, ()> {
     let until = Instant::now() + Duration::from_millis(100);
     let entries = match fs::read_dir("/proc") {
@@ -157,7 +165,7 @@ fn attached_processes(pid: i32) -> Result<bool, ()> {
                 return Ok(true)
             }
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if vanished_during_scan(&error) => {}
             Err(_) => return Err(()),
         }
     }
@@ -191,7 +199,7 @@ impl LiveBridge {
             };
             let before = match stat(other) {
                 Ok(value) => value,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if vanished_during_scan(&error) => continue,
                 Err(error) => return Err(error.to_string()),
             };
             if before.session != pid || matches!(before.state, 'Z' | 'X' | 'x') {
@@ -390,6 +398,19 @@ impl LiveBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn process_scan_only_skips_vanished_entries() {
+        for errno in [libc::ENOENT, libc::ESRCH] {
+            assert!(vanished_during_scan(&io::Error::from_raw_os_error(errno)));
+        }
+        for errno in [libc::EACCES, libc::EPERM, libc::EIO] {
+            assert!(!vanished_during_scan(&io::Error::from_raw_os_error(errno)));
+        }
+        assert!(!vanished_during_scan(&io::Error::other(
+            "invalid process metadata"
+        )));
+    }
+
     #[test]
     fn proc_parser_binds_start_tick_and_ignores_parentheses_in_comm() {
         let mut fields = vec!["S", "1", "99", "99", "42", "99"];
