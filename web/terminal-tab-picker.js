@@ -46,6 +46,18 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     view.selected=entry;
     entry.button.dataset.selected='true';
   }
+  function page(available,index,step){
+    // Measure rendered rows so wrapped labels and disabled tabs take up
+    // their actual space. Always move at least one choice when possible.
+    const origin=available[index].button.offsetTop,height=results.clientHeight;
+    let next=index;
+    while(available[next+step]){
+      const distance=Math.abs(available[next+step].button.offsetTop-origin);
+      if(next!==index&&distance>height)break;
+      next+=step;
+    }
+    return available[next];
+  }
   function render(view,refresh=false){
     if(active!==view)return;
     let rows,rosterError=null;
@@ -69,7 +81,8 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     const focused=view.entries.find(entry=>entry.button===document.activeElement);
     const retainedFocus=entries.find(entry=>entry.available&&sameTab(entry,focused));
     const retained=entries.find(entry=>entry.available&&sameTab(entry,view.selected));
-    const firstAvailable=entries.find(entry=>entry.available);
+    view.available=entries.filter(entry=>entry.available);
+    const firstAvailable=view.available[0];
     view.selected=retainedFocus??retained??entries.find(entry=>entry.current&&entry.available)??firstAvailable??null;
     const token={};view.render=token;view.entries=entries;
     results.replaceChildren();
@@ -88,6 +101,7 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
     }
     status.textContent=rosterError??view.error??(view.busy?'Switching terminal tab…':entries.length?`${entries.length} matching tabs.${firstAvailable?'':' No tabs are currently available.'}`:'No matching tabs.');
     if(focused&&!view.busy)(retainedFocus?.button??query).focus({preventScroll:true});
+    if(!view.busy)view.selected?.button.scrollIntoView?.({block:'nearest'});
   }
   async function choose(view,entry,token){
     if(active!==view||view.busy||selecting||view.render!==token)return false;
@@ -133,14 +147,20 @@ export function installTerminalTabPicker(document,{listTabs,selectTab,onSelected
       return;
     }
     if(view.busy)return;
-    if(event.key==='ArrowDown'||event.key==='ArrowUp'){
-      const focused=view.entries.find(entry=>entry.button===event.target);
-      if(!focused&&event.target!==query&&event.target!==dialog)return;
+    const arrow=event.key==='ArrowDown'||event.key==='ArrowUp';
+    const paging=event.key==='PageDown'||event.key==='PageUp';
+    const edge=event.key==='Home'||event.key==='End';
+    if(arrow||paging||edge){
+      const available=view.available;
+      const inQuery=event.target===query||event.target===dialog;
+      const focused=!inQuery&&available.find(entry=>entry.button===event.target);
+      if(!inQuery&&!focused||edge&&!focused||!arrow&&event.shiftKey)return;
       event.preventDefault();
-      const available=view.entries.filter(entry=>entry.available);
       if(!available.length)return;
-      const index=available.indexOf(focused??view.selected),step=event.key==='ArrowDown'?1:-1;
-      const next=available[(index+step+available.length)%available.length];
+      const index=available.indexOf(focused||view.selected);
+      const step=event.key==='ArrowDown'||event.key==='PageDown'?1:-1;
+      const next=edge?available[event.key==='Home'?0:available.length-1]:
+        paging?page(available,index,step):available[(index+step+available.length)%available.length];
       highlight(view,next);
       if(focused)next.button.focus({preventScroll:true});
       next.button.scrollIntoView?.({block:'nearest'});

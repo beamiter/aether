@@ -228,16 +228,22 @@ test('failed or mismatched font saves never apply an optimistic size or poison l
 
 const opaqueSettings=(opacity=.8)=>({...defaultSettings,selected:'dracula',theme,preferences:preferences(),opacity,
  opacity_status:{backend:'x11',supported:true,applied:true,message:'Native X11 opacity applied.'}});
-test('opacity steps persist through their own IPC without editing theme, font or shell preferences',async()=>{
- let stored=opaqueSettings();const writes=[];
+test('opacity steps preserve unsaved preferences and do not rebuild the theme list or reapply pane fonts',async()=>{
+ let stored=opaqueSettings();const writes=[],fonts=[];
  const h=setup(async(command,args)=>{
   if(command==='set_window_opacity'){writes.push(args);stored={...stored,opacity:args.opacity};}
   assert(command==='read_appearance'||command==='set_window_opacity');return structuredClone(stored);
- });
+ },font=>fonts.push(font));
  await h.appearance.ready;assert.equal(h.document.querySelector('#window-opacity').value,'80');
+ const themes=h.control('theme').children;
  h.document.querySelector('#terminal-local-shell').value='/bin/false';h.document.querySelector('#terminal-font-size').value='40';h.control('theme').value='aether-default';
  assert.equal(await h.appearance.opacityDecrease(),true);assert.equal(await h.appearance.opacityIncrease(),true);assert.equal(await h.appearance.resetOpacity(),true);
  assert.deepEqual(writes,[{opacity:.775},{opacity:.8},{opacity:1}]);assert.deepEqual(stored.preferences,preferences());assert.equal(stored.selected,'dracula');
+ assert.equal(h.document.querySelector('#terminal-local-shell').value,'/bin/false');
+ assert.equal(h.document.querySelector('#terminal-font-size').value,'40');
+ assert.equal(h.control('theme').value,'aether-default');
+ assert.equal(h.control('theme').children,themes);
+ assert.deepEqual(fonts,[preferences()]);
  assert.equal(h.document.querySelector('#window-opacity-value').textContent,'100%');assert.equal(h.styles.has('opacity'),false);
 });
 test('opacity and font zoom share one serialized native queue and retain independent values',async()=>{

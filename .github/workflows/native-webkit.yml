@@ -652,6 +652,7 @@ jobs:
                 --backend "$backend" --runner-ssh-config --output "$RUNNER_TEMP/aether-new-local-from-ssh-$backend"
           done
       - name: Tab title privacy and native compositor opacity
+        id: appearance
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: |
@@ -687,6 +688,15 @@ jobs:
           for name in ('wayland', 'x11-composited'):
               assert 'compositor' in json.loads((root / f'aether-window-opacity-{name}/result.json').read_text())
           PY
+      - name: Upload compositor frames on opacity failure
+        if: ${{ !cancelled() && steps.appearance.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aether-opacity-failure
+          path: |
+            ${{ runner.temp }}/aether-window-opacity-*/failure.json
+            ${{ runner.temp }}/aether-window-opacity-*/*.png
+          if-no-files-found: ignore
       - name: Check out the previous Workspace host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: previous

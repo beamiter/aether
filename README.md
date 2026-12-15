@@ -107,6 +107,11 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Alt+E` / `Ctrl+Alt+X` | Review a failure in chat / review a suggested correction |
 | `Ctrl+Shift+K` | Review clearing the current transcript, with Undo available |
 
+In **Find tab** (`Ctrl+Shift+L`), use the up and down arrows to cycle through
+available tabs or `Page Up` and `Page Down` to move a page at a time.
+Press Enter to switch. With a result focused, `Home` and `End` select the
+first or last available tab. In the search field they move the text cursor.
+
 The palette matches command names, shortcuts and visible tab titles. Use
 `>` for actions, `#` for tabs, `@` for command history, `:` for workflows,
 `?` for conversations, `/` for entries in the current Files folder,
@@ -1152,8 +1157,9 @@ blank for the default shell. Scrollback capacity accepts 0–65,536 rows and
 applies to new local terminals. A shared byte budget can limit actual retention.
 The defaults are an 18 px monospace font, the automatic shell, and 1,024 rows.
 
-**Window opacity** uses native GTK and accepts 5–100%. It defaults to 100%
-and is saved with the appearance settings. Transparency requires a compositing
+**Window opacity** uses native GTK and accepts 5–100%. It defaults to 100%.
+Changes save immediately and preserve unsaved theme and terminal edits.
+Transparency requires a compositing
 manager on X11. Aether reports the backend limitation in **Appearance** when
 the current native surface cannot apply it.
 

@@ -61,11 +61,16 @@ def exercise_follow(driver, owned, *, legacy_helper=False):
         label = driver.execute("return document.querySelector('#ssh-view-tab-list [aria-current]')?.textContent")
         return label == alias and driver.execute(native["READ"])["writable"]
 
-    def open_remote(alias):
+    def show_terminal():
+        # Files owns the center and makes the entire terminal toolbar inert,
+        # including New tab before the very first local session.
         if driver.execute("return document.querySelector('.terminal-toolbar').inert"):
             driver.click("#terminal-tab")
             wait(lambda: driver.execute("return !document.querySelector('.terminal-toolbar').inert"),
                  "Files kept the terminal toolbar inactive after returning to the terminal")
+
+    def open_remote(alias):
+        show_terminal()
         wait(lambda: driver.execute("return !document.querySelector('#new-ssh-tab').disabled"), "New SSH tab is disabled")
         driver.type("#new-ssh-tab", "\ue007")
         driver.clear("#ssh-terminal-host")
@@ -74,6 +79,8 @@ def exercise_follow(driver, owned, *, legacy_helper=False):
         wait(lambda: selected(alias), f"SSH tab {alias} could not be activated")
 
     def change_directory(path, *, forge_osc=False):
+        # Send through the separate Session controls inspector. Keep Files
+        # visible during continuous follow, which pauses while it is hidden.
         receipt = owned / f"{path.name}.cwd"
         command = f'cd {shlex.quote(str(path))} && pwd -P > {shlex.quote(str(receipt))}'
         if forge_osc:
@@ -94,6 +101,8 @@ def exercise_follow(driver, owned, *, legacy_helper=False):
     driver.type("#files-open", "\ue007")
     manual_view = show(manual, entry="manual.txt")["view"]
 
+    show_terminal()
+    wait(lambda: driver.execute("return !document.querySelector('#open').disabled"), "New local tab is disabled")
     driver.type("#open", "\ue007")
     wait(lambda: driver.execute(native["READ"])["writable"], "The first local terminal did not start")
     open_remote("aether-qa")

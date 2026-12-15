@@ -13,6 +13,20 @@ BASE=runpy.run_path(str(HERE/'test-workspace-group-actions-webkit.py'))
 shared=BASE['shared'];native=BASE['native'];wait=BASE['wait']
 
 
+def stable_frame(capture,region,name):
+    """Settle each background independently, before comparing different colors."""
+    previous=None
+    def settled():
+        nonlocal previous
+        image=capture()
+        pixels=region(image).tobytes()
+        if pixels==previous:
+            return image
+        previous=pixels
+        return None
+    return wait(settled,f'{name} did not produce two identical compositor frames',timeout=5)
+
+
 def exercise(driver,owned,args):
     evidence={'case':'PRODUCT.WINDOW.OPACITY.NATIVE.001','backend':args.backend,'binary_sha256':args.sha256}
     def read():
@@ -31,6 +45,14 @@ def exercise(driver,owned,args):
             driver.type('#window-opacity','\ue014')
             wait(lambda expected=(5+(index+1)*2.5)/100:requested(expected),'range step persisted')
         wait(lambda:requested(percent/100),'opacity slider saved');wait(lambda:applied(percent/100),'GTK opacity property applied')
+        # GTK readback can precede the WebKit save receipt and relayout,
+        # particularly at 100% when the Wayland explanation disappears.
+        wait(lambda:driver.execute("""
+            const dialog=document.querySelector('#appearance');
+            return dialog.open && !document.querySelector('#appearance-apply').disabled &&
+                document.querySelector('#window-opacity-value').textContent===arguments[0] &&
+                !dialog.getAnimations({subtree:true}).some(animation=>animation.playState==='running');
+        """,[f'{percent}%']),'opacity control did not finish rendering its saved value')
     def shortcut(key):
         driver.execute("document.querySelector('#ime-input').focus()")
         if args.backend=='wayland':
@@ -71,31 +93,40 @@ def exercise(driver,owned,args):
                 display=xlib.XOpenDisplay(None);assert display
                 backing=xlib.XCreateSimpleWindow(display,xlib.XDefaultRootWindow(display),0,0,4096,4096,0,0,0)
                 xlib.XMapWindow(display,backing);xlib.XLowerWindow(display,backing);xlib.XSync(display,0)
+            if args.backend=='x11':
+                rect=driver.command('GET','/window/rect');evidence['window_rect']=rect
+            def central(image):
+                # Restrict to central WebView content, excluding compositor borders/background.
+                width,height=image.size
+                box=(width//4,height//4,3*width//4,3*height//4)
+                if args.backend=='x11':
+                    x,y,w,h=[int(rect[key]) for key in ['x','y','width','height']]
+                    box=(max(0,x+w//4),max(0,y+h//4),min(width,x+3*w//4),min(height,y+3*h//4))
+                assert box[2]>box[0] and box[3]>box[1],box
+                return image.crop(box)
             def screenshot(name,color):
                 path=args.output/(name+'.png')
                 if args.backend=='wayland':
                     subprocess.run(['swaymsg','output','*','bg',color,'solid_color'],env=env,check=True,capture_output=True,timeout=5)
                     subprocess.run(['swaymsg','-t','get_outputs'],env=env,check=True,capture_output=True,timeout=5)
                     time.sleep(.25)  # Allow asynchronously launched swaybg to map and paint.
-                    subprocess.run(['grim',str(path)],env=env,check=True,timeout=5)
+                    command=['grim',str(path)]
                 else:
                     xlib.XSetWindowBackground(display,backing,int(color[1:],16));xlib.XClearWindow(display,backing);xlib.XLowerWindow(display,backing);xlib.XSync(display,0)
                     time.sleep(.25)  # Wait for the external X compositing manager to repaint.
-                    subprocess.run(['import','-window','root',str(path)],env=env,check=True,timeout=5)
-                return Image.open(path).convert('RGB')
+                    command=['import','-window','root',str(path)]
+                def capture():
+                    subprocess.run(command,env=env,check=True,timeout=5)
+                    with Image.open(path) as image:
+                        return image.convert('RGB')
+                return stable_frame(capture,central,name)
             args.output.mkdir(parents=True,exist_ok=True)
             magenta=screenshot('half-magenta','#ff00ff');green=screenshot('half-green','#00ff00')
             slider(100)
             opaque_magenta=screenshot('opaque-magenta','#ff00ff');opaque_green=screenshot('opaque-green','#00ff00')
-            # Restrict to central WebView content, excluding compositor borders/background.
-            width,height=green.size;box=(width//4,height//4,3*width//4,3*height//4)
-            if args.backend=='x11':
-                rect=driver.command('GET','/window/rect');evidence['window_rect']=rect
-                x,y,w,h=[int(rect[key]) for key in ['x','y','width','height']]
-                box=(max(0,x+w//4),max(0,y+h//4),min(width,x+3*w//4),min(height,y+3*h//4))
-                assert box[2]>box[0] and box[3]>box[1],box
-            half_difference=ImageChops.difference(magenta,green).crop(box)
-            opaque_difference=ImageChops.difference(opaque_magenta,opaque_green).crop(box)
+            assert magenta.size==green.size==opaque_magenta.size==opaque_green.size,'screen size changed during opacity sampling'
+            half_difference=central(ImageChops.difference(magenta,green))
+            opaque_difference=central(ImageChops.difference(opaque_magenta,opaque_green))
             changed=sum(any(channel>20 for channel in pixel) for pixel in half_difference.getdata())
             opaque_changed=sum(any(channel>20 for channel in pixel) for pixel in opaque_difference.getdata())
             evidence['compositor']={'central_pixels':half_difference.width*half_difference.height,'half_changed':changed,'opaque_changed':opaque_changed}

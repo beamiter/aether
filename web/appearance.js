@@ -106,7 +106,9 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
           if(opacity&&saved?.opacity_status?.supported===false)opacity.disabled=true;
           zoomStatus(saved?.opacity_status?.message||'Window opacity was not confirmed by the native backend.');return false;
         }
-        accept(saved);zoomStatus(`Window opacity saved: ${opacityPercent(saved.opacity)}.`);return true;
+        // Only opacity was saved. Reloading the whole form would discard
+        // pending edits and force every pane to repaint on each slider step.
+        acceptOpacity(saved);zoomStatus(`Window opacity saved: ${opacityPercent(saved.opacity)}.`);return true;
       }catch(error){if(previous)acceptOpacity(previous);zoomStatus(`Window opacity was not confirmed: ${String(error?.message??error)}`);return false;}
     });
   }

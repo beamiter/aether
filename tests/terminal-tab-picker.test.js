@@ -11,7 +11,8 @@ function setup(initial,selectTab,onSelected){
     if(this.children.some(item=>item.children.includes(document.activeElement)))document.activeElement=null;
     this.children=[];
   },showModal(){this.open=true;},
-  close(){this.open=false;this.handlers.close?.();},focus(){this.focused=true;document.activeElement=this;this.handlers.focus?.();},scrollIntoView(){},
+  close(){this.open=false;this.handlers.close?.();},focus(){this.focused=true;document.activeElement=this;this.handlers.focus?.();},
+  scrollIntoView(options){this.scrolled=options;},
  });
  const document={...element(),defaultView:element(),createElement:element,querySelector(selector){if(!nodes.has(selector))nodes.set(selector,element());return nodes.get(selector);}};
  const control=name=>document.querySelector(`#terminal-tab-picker${name?'-'+name:''}`);
@@ -99,6 +100,45 @@ test('arrows move focused results without detaching them, and skip unavailable e
  assert.equal(h.key('Enter',{target:last}).prevented,undefined);
  await last.handlers.click();
  assert.deepEqual(h.selected,[c]);
+});
+test('opening, filtering and reordering the picker reveal the active keyboard choice',()=>{
+ const a=descriptor('a','Dev'),b=descriptor('b','Build','ssh',{current:true});
+ const h=setup([a,b]);h.picker.open();
+ assert.equal(h.buttons()[1].scrolled.block,'nearest');
+ h.query('dev');assert.equal(h.buttons()[0].scrolled.block,'nearest');
+ h.query('');h.buttons()[0].focus();h.rows([b,a]);h.picker.refresh();
+ assert.equal(h.focused(),h.buttons()[1]);
+ assert.equal(h.buttons()[1].scrolled.block,'nearest');
+});
+test('Page keys use the visible list height, skip unavailable rows, and stop at the ends',async()=>{
+ const rows=Array.from({length:8},(_,i)=>descriptor(i,'Host '+i,'ssh',{available:i!==3&&i!==7}));
+ const h=setup(rows);h.picker.open();
+ h.control('results').clientHeight=60;
+ const buttons=h.buttons();
+ // A wrapped title takes two lines. Disabled results still occupy space.
+ buttons.forEach((button,i)=>{button.offsetTop=[0,20,60,80,100,120,140,160][i];});
+ const choice=()=>buttons.findIndex(button=>button.dataset.selected==='true');
+ assert(h.key('PageDown').defaultPrevented);assert.equal(choice(),2);
+ assert.equal(h.focused(),h.control('query'));
+ h.key('PageDown',{repeat:true});assert.equal(choice(),5);
+ h.key('PageDown');h.key('PageDown');assert.equal(choice(),6);
+ h.key('PageUp');assert.equal(choice(),4);
+ h.control('results').clientHeight=15;
+ h.key('PageUp');assert.equal(choice(),2);
+ assert.equal(buttons[2].scrolled.block,'nearest');
+ h.key('Enter');await tick();assert.deepEqual(h.selected,[rows[2]]);
+});
+test('Home and End navigate enabled results only while a row has focus and leave query editing intact',()=>{
+ const h=setup(Array.from({length:5},(_,i)=>descriptor(i,'Tab '+i,'local',{available:i>0&&i<4})));
+ h.picker.open();const buttons=h.buttons();
+ for(const key of ['Home','End'])assert(!h.key(key).defaultPrevented);
+ for(const extra of [{target:h.control('close')},{ctrlKey:true},{altKey:true},{shiftKey:true},{isComposing:true},{keyCode:229}])
+   assert(!h.key('PageDown',extra).defaultPrevented);
+ buttons[2].focus();assert(h.key('End',{target:buttons[2]}).defaultPrevented);
+ assert.equal(h.focused(),buttons[3]);
+ h.key('Home',{target:buttons[3]});assert.equal(h.focused(),buttons[1]);
+ h.key('PageUp',{target:buttons[1]});assert.equal(h.focused(),buttons[1]);
+ h.query('none');h.key('PageDown');h.key('Enter');assert.deepEqual(h.selected,[]);
 });
 test('a changed roster restores focus by target, and returns to the query if the target is replaced',async()=>{
  const a=descriptor('a','A'),b=descriptor('b','B','ssh',{target:{}}),h=setup([a,b]);h.picker.open();
