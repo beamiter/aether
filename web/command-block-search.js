@@ -88,7 +88,9 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   const controls={matchCase:document.querySelector('#command-block-match-case'),regex:document.querySelector('#command-block-regex'),
     wholeWord:document.querySelector('#command-block-whole-word'),scope:document.querySelector('#command-block-scope'),
     failed:document.querySelector('#command-block-search-failed'),bookmarked:document.querySelector('#command-block-search-bookmarked')};
-  let request=null,intentOwner=null,refreshingCards=false,refreshFocus=null,runningScan=null,queuedScan=null;const intents=new Map();
+  let request=null,intentOwner=null,refreshingCards=false,refreshFocus=null,runningScan=null,queuedScan=null;
+  let composing=false;
+  const intents=new Map();
   const session=owner=>typeof owner?.session==='string'&&Number.isInteger(owner.epoch)?JSON.stringify([owner.session,owner.epoch]):owner;
   const options=()=>({matchCase:!!controls.matchCase?.checked,regex:!!controls.regex?.checked,wholeWord:!!controls.wholeWord?.checked,
     scope:controls.scope?.value??'all',failed:!!controls.failed?.checked,bookmarked:!!controls.bookmarked?.checked});
@@ -97,6 +99,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   function applyOptions(value){for(const [key,control] of Object.entries(controls))if(control){if(key==='scope')control.value=value.scope;else control.checked=value[key];}}
   applyOptions(defaults());
   function saveIntent(){
+    if(composing)return;
     const owner=intentOwner??request?.owner;if(!owner)return;
     const prior=intents.get(session(owner));
     const selected=request?.owner===owner&&request.index>=0?request.hits?.[request.index]:null;
@@ -112,7 +115,8 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   function enterOwner(){
     const owner=getOwner();if(!owner)return null;
     if(intentOwner!==owner){
-      saveIntent();const saved=intents.get(session(owner));intentOwner=owner;
+      saveIntent();composing=false;
+      const saved=intents.get(session(owner));intentOwner=owner;
       const restored=saved?.invalid?saved.valid:saved;
       input.value=restored?.query??'';applyOptions(restored?.options??defaults());
       if(saved?.invalid&&saved.valid)intents.set(session(owner),{...saved,...saved.valid,invalid:false});
@@ -125,10 +129,26 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     const available=current(value)&&value.hits?.length>0;
     if(previewButton)previewButton.disabled=!preview||!available;
     previous.disabled=!available||value.index<=0;next.disabled=!available||value.index>=value.hits.length-1;
-    for(const [index,button] of (value?.buttons??[]).entries()){
-      if(button.dataset)button.dataset.selected=String(value.index===index);
-      button.setAttribute?.('aria-current',value.index===index?'true':'false');
-    }
+  }
+  function mark(button,selected){
+    if(button.dataset)button.dataset.selected=String(selected);
+    button.setAttribute?.('aria-current',String(selected));
+  }
+  function choose(value,index){
+    if(value.index>=0)mark(value.buttons[value.index],false);
+    value.index=index;
+    mark(value.buttons[index],true);
+    navigation(value);
+    saveIntent();
+  }
+  function revealResult(button){
+    // Scroll only the result list. The command card has a separate viewport,
+    // and arrow navigation keeps keyboard focus in the query.
+    if(!(results.scrollHeight>results.clientHeight))return;
+    const top=results.getBoundingClientRect().top+results.clientTop;
+    const row=button.getBoundingClientRect();
+    if(row.top<top||row.height>results.clientHeight)results.scrollTop+=row.top-top;
+    else if(row.bottom>top+results.clientHeight)results.scrollTop+=row.bottom-top-results.clientHeight;
   }
   function cancelQueuedScan(){if(queuedScan){queuedScan.resolve(null);queuedScan=null;}}
   function drainScan(){
@@ -148,7 +168,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(current(request)&&request.focusTarget)refreshFocus=request.focusTarget;
     saveIntent();refreshingCards=true;retire('Refreshing completed commands…');
   }
-  function suspend(){preview?.close();saveIntent();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
+  function suspend(){preview?.close();saveIntent();composing=false;retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
   function forget(owner){
     if(intentOwner&&session(intentOwner)===session(owner)){
       suspend();input.value='';applyOptions(defaults());
@@ -171,7 +191,9 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   }
   function select(value,index,{focus=true,scroll=true}={}){
     if(!current(value)||!Number.isInteger(index)||index<0||index>=value.hits.length)return false;
-    const hit=value.hits[index];value.index=index;navigation(value);saveIntent();
+    const hit=value.hits[index];
+    choose(value,index);
+    if(scroll)revealResult(value.buttons[index]);
     const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll});
     if(!target){status.textContent='Refresh blocks to open this result, then search again.';return false;}
     intents.get(session(value.owner))?.recall.remember(value.query,value.options);
@@ -192,7 +214,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     }catch(error){refreshFailed(owner,error);}
   }
   async function search({preserveSelection=false,submitted=false}={}){
-    const owner=enterOwner();if(form.hidden||!owner)return;
+    const owner=enterOwner();if(form.hidden||!owner||composing)return;
     saveIntent();if(refreshingCards){retire('Refreshing completed commands…');return;}
     const intent=intents.get(session(owner));
     const wanted=preserveSelection?intent?.selected:null;
@@ -212,6 +234,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       for(const [index,hit] of found.hits.entries()){
         const item=document.createElement('li'),button=document.createElement('button');button.type='button';button.className='command-block-match';
         button.textContent=`${hit.surface==='output'?'Output':'Command'} · #${hit.record.sequence} · ${hit.label} · ${index+1}`;
+        mark(button,false);
         button.addEventListener('click',()=>select(value,index));item.append(button);value.buttons.push(button);
         if(onBookmark){
           const mark=document.createElement('button');mark.type='button';mark.textContent=hit.bookmarked?'Unbookmark':'Bookmark';
@@ -225,9 +248,8 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       const retained=wanted?found.hits.findIndex(hit=>hitKey(hit)===wanted):-1;
       const index=retained>=0?retained:wanted&&Number.isInteger(intent.rank)?Math.min(intent.rank,found.hits.length-1):-1;
       if(index>=0){
-        value.index=index;
         if(retained>=0&&priorFocus?.isConnected!==false)value.focusTarget=priorFocus;
-        navigation(value);saveIntent();
+        choose(value,index);
         status.textContent=`${value.browse?'Command':'Match'} ${index+1} of ${value.hits.length}.${limits(value)}`;
       }
     }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
@@ -239,10 +261,26 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(intent){intent.selected=null;intent.rank=null;if(source!=='recall')intent.recall.edit();}
     retire();return search();
   }
-  function clearQuery(){input.value='';return changed();}
-  function reset(){input.value='';applyOptions(defaults());return changed();}
+  function clearQuery(){composing=false;input.value='';return changed();}
+  function reset(){applyOptions(defaults());return clearQuery();}
   form.addEventListener('submit',event=>{event.preventDefault();return search({submitted:true});});
-  input.addEventListener('input',changed);
+  // Never send IME preedit text to the matcher or save it as a pane's
+  // draft. WebKit can deliver a final input before or after compositionend.
+  function beginComposition(){
+    if(composing)return;
+    composing=true;
+    retire();
+  }
+  input.addEventListener('compositionstart',beginComposition);
+  input.addEventListener('compositionend',()=>{
+    if(!composing)return;
+    composing=false;
+    return changed();
+  });
+  input.addEventListener('input',event=>{
+    if(event?.isComposing)return beginComposition();
+    if(!composing&&!current(request))return changed();
+  });
   for(const control of Object.values(controls))control?.addEventListener('change',changed);
   document.querySelector('#command-block-query-clear').addEventListener('click',clearQuery);
   document.querySelector('#command-block-search-reset')?.addEventListener('click',reset);
@@ -252,7 +290,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     (form.contains(target)||results.contains(target)||target===request.focusTarget);
   panel.addEventListener('keydown',event=>{
     const value=request;
-    if(event.defaultPrevented||event.metaKey||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
+    if(event.defaultPrevented||event.metaKey||composing||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
     if(event.altKey){
       if(!event.ctrlKey&&!event.shiftKey&&event.target===input&&intentOwner===getOwner()&&
         ['ArrowUp','ArrowDown'].includes(event.key)){

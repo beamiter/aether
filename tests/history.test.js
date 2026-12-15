@@ -323,6 +323,26 @@ test('native search sends one bounded step at a time and selects a validated UTF
  assert.match(h.controls.status.textContent,/History changed/);assert.deepEqual(h.output.selection,[3,4]);
  assert.equal(h.controls.older.disabled,true);
 });
+test('regex and folded history matches cannot select half an emoji or replace the preceding page',async()=>{
+ assert.throws(()=>acceptHistory(page(1,'\ud800'),1),/invalid history snapshot/);
+ const h=searchSetup();
+ await h.find('\udc00');
+ assert.equal(h.requests.length,0);
+ const valid=h.find('😀');
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'中😀'),start:1,end:3});
+ await valid;
+ for(const [regex,start,end] of [[false,1,2],[true,0,1]]){
+  h.controls.regex.checked=regex;
+  h.controls.matchCase.checked=regex;
+  const invalid=h.find(regex?'.':'😀'),request=h.requests.at(-1);
+  request.resolve({kind:'match',id:request.args.search.id,epoch:1,snapshot:page(1,'😀中'),start,end});
+  await invalid;
+  assert.match(h.controls.status.textContent,/invalid history search range/);
+  assert.equal(h.output.value,'中😀');
+  assert.deepEqual(h.output.selection,[1,3]);
+ }
+});
+
 test('a match selects text without stealing focus after the reader changes controls',async()=>{
  const h=searchSetup(), pending=h.find('needle');
  const otherField={};h.document.activeElement=otherField;
@@ -1054,6 +1074,48 @@ test('Enter and Shift+F3 step existing search and a closed panel cannot navigate
  await h.output.handlers.keydown(key('F3'));
  assert.equal(h.requests.length,3);
  assert.equal(prevented,4);
+});
+
+test('keyboard retries a completed miss against new history without duplicating a pending search',async()=>{
+ for(const key of ['Enter','F3']){
+  const h=searchSetup();
+  const retry=()=>h.controls.form.handlers.keydown({key,target:h.controls.query,preventDefault(){}});
+  const first=h.find('新日志');
+  h.requests[0].resolve({kind:'end',id:1,epoch:1,found:0,complete:true});await first;
+  assert.match(h.controls.status.textContent,/No matches/);
+  const next=retry();
+  await retry();
+  assert.equal(h.requests.length,2);
+  assert.deepEqual(h.requests[1].args.search,{...h.requests[0].args.search,id:2,restart:true});
+  h.requests[1].resolve({kind:'match',id:2,epoch:1,snapshot:page(1,'📝新日志'),start:2,end:5});
+  await next;
+  assert.deepEqual(h.output.selection,[2,5]);
+ }
+});
+
+test('history preserves the committed draft across IME candidate keys and pane changes',async()=>{
+ const h=searchSetup(),{form,query}=h.controls;
+ query.value='日志';
+ query.handlers.compositionstart();
+ query.value='日志 zhong';
+ query.handlers.input();
+ for(const key of ['Enter','F3','ArrowUp']){
+  form.handlers.keydown({key,target:query,preventDefault(){assert.fail('candidate key stolen');}});
+ }
+ form.handlers.submit({preventDefault(){}});
+ assert.equal(h.requests.length,0);
+ h.switchTo('other');
+ query.handlers.compositionend();
+ assert.equal(query.value,'');
+ h.switchTo('owner');
+ assert.equal(query.value,'日志');
+ query.handlers.compositionstart();
+ query.value='日志中';
+ query.handlers.compositionend();
+ const pending=form.handlers.keydown({key:'F3',target:query,preventDefault(){}});
+ assert.equal(h.requests[0].args.search.query,'日志中');
+ h.requests[0].resolve({kind:'end',id:1,epoch:1,found:0,complete:true});
+ await pending;
 });
 
 test('history recall keeps distinct matching flags and restores the unsent draft without searching',async()=>{

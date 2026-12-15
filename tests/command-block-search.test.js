@@ -213,6 +213,74 @@ test('one active scan plus latest queued intent bounds burst input and option ch
  assert.equal(f.results.children.length,1);f.next.click();assert.deepEqual(f.textareas[1].selection,[0,5]);
 });
 
+test('IME preedit retires old hits and waits for a single committed search across refreshes',async()=>{
+ const f=fixture(),events=f.input.events;
+ await f.search();
+ const stale=f.results.children[0].children[0];
+ events.compositionstart();
+ assert.equal(f.results.children.length,0);
+ for(const value of ['z','zhong','中']){
+  f.input.value=value;
+  await events.input({isComposing:true});
+ }
+ stale.click();
+ assert.equal(f.textareas[1].selection,undefined);
+ assert.equal(f.press(f.input,{key:'ArrowUp'}),false);
+ f.controller.invalidateForRefresh();
+ await f.controller.refresh();
+ await f.form.events.submit({preventDefault(){}});
+ assert.equal(f.scans(),1);
+
+ f.input.value='中文';
+ await events.input({isComposing:false});
+ assert.equal(f.scans(),1);
+ const commit=events.compositionend();
+ await events.input({isComposing:false});
+ await commit;
+ assert.deepEqual(f.calls.map(call=>call[1]),['word','中文']);
+ assert.equal(f.results.children.length,2);
+});
+
+test('leaving a pane during composition restores its last committed query',async()=>{
+ const owner={session:'first',epoch:7,generation:1};
+ const f=fixture({owner});
+ await f.search('saved');
+ f.input.events.compositionstart();
+ f.input.value='uncommitted';
+ f.input.events.input({isComposing:true});
+ f.controller.suspend();
+ f.changeOwner({...owner,generation:2});
+ f.controller.setAvailable(true);
+ await f.input.events.compositionend();
+ assert.equal(f.input.value,'saved');
+ assert.equal(f.scans(),1);
+});
+
+test('keyboard navigation reveals the hit and updates only the active pair in a 500-result list',async()=>{
+ const hits=Array.from({length:500},(_,i)=>hit(1,'x',i));
+ const f=fixture({scan:async()=>done(hits)}),list=f.results,writes=[];
+ f.textareas[1].value='x'.repeat(500);
+ await f.search('x');
+ f.input.focus();
+ Object.assign(list,{scrollTop:0,clientTop:2,clientHeight:72,scrollHeight:12000,
+  getBoundingClientRect:()=>({top:100})});
+ list.children.forEach(({children:[button]},i)=>{
+  button.setAttribute=(key,value)=>{if(key==='aria-current')writes.push([i,value]);};
+  button.getBoundingClientRect=()=>{
+   const top=102+i*24-list.scrollTop;
+   return {top,bottom:top+24,height:24};
+  };
+ });
+ f.press(f.input,{key:'ArrowUp'});
+ assert.equal(list.scrollTop,12000-72);
+ assert.deepEqual(f.textareas[1].selection,[499,500]);
+ f.press(f.input,{key:'ArrowDown'});
+ assert.equal(list.scrollTop,0);
+ assert.deepEqual(writes,[[499,'true'],[499,'false'],[0,'true']]);
+ assert.equal(f.focus(),f.input);
+ assert.equal(f.scans(),1);
+});
+
 test('new card reads retire old activation immediately and wait for latest filters before scanning',async()=>{
  const f=fixture();await f.search();const old=f.results.children[0].children[0],count=f.scans();
  f.controller.invalidateForRefresh();old.click();assert.equal(f.textareas[1].selection,undefined);

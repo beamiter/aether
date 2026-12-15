@@ -300,7 +300,9 @@ exceeding resource limits show an error. Pattern matching runs in a cancellable
 worker with a 250 ms scan budget and a 65,536-match cache limit. **Older match**
 and **Newer match** navigate the same immutable search source from cached offsets.
 Enter or F3 moves older, while Shift+Enter or Shift+F3 moves newer inside the
-open history panel. The status shows the selected position and known match
+open history panel. If nothing matched, press Enter or F3 again to search
+newly archived output with the same query and options.
+The status shows the selected position and known match
 count, with `+` while older rows remain unsearched. Reaching the oldest match
 establishes the exact total. **Find** starts a fresh search, and **Cancel** stops
 between history windows. Navigation retains shared immutable text with an
@@ -362,7 +364,10 @@ case**, **Regex**, **Whole word**, or the command/output scope to refine it.
 **Failed** and **Bookmarked** can be combined with those options. An empty
 query browses the records in the selected scope. Each occurrence has its own
 result. Select a row or use `F3` and `Shift+F3` to open the matching record and
-select its exact text. **Reset search** clears the query and search options.
+select its exact text. In the query field, Up and Down cycle through results
+and keep the selected row visible without moving keyboard focus. When using
+an input method, search waits until you commit the text. **Reset search**
+clears the query and search options.
 
 Bookmark a command on its card or directly from a result. `Ctrl+Shift+B`
 toggles the bookmark on the selected result. **Bookmarked only**
