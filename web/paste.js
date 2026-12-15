@@ -11,7 +11,8 @@ function quotedOriginal(text) {
 export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoch,send,onError,now=()=>performance.now()}) {
   let pending=null, rejected=null, blockedReturn=null;
   let generation=0, latestRead=null;
-  function cancelReads(){generation++;latestRead=null;}
+  let dismissMenu=null;
+  function cancelReads(){generation++;latestRead=null;dismissMenu?.();}
   function clearReview(){pending=null;rejected=null;blockedReturn=null;preview.value='';escaped.textContent='';panel.hidden=true;confirm.disabled=true;}
   function reset(){cancelReads();clearReview();}
   reset();
@@ -42,6 +43,49 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     reset();
     const direct=prepare(text,returnFocus,deliver);
     if(direct)deliver(direct,getEpoch());
+  }
+  // A canvas has a browser navigation menu, even when its hidden IME
+  // textarea has focus. Only read the clipboard on an explicit Paste.
+  function bindMenu({canvas,button,origin,available,read}){
+    let target=null;
+    const dismiss=()=>{if(target){target=null;button.hidden=true;}};
+    dismissMenu=dismiss;
+    const valid=item=>item&&item===target&&item.epoch===getEpoch()&&available()&&panel.hidden&&
+      button.ownerDocument.activeElement===button&&origin.isConnected;
+    canvas.addEventListener('contextmenu',event=>{
+      // A mouse-tracking application can already own this click.
+      if(event.defaultPrevented||!panel.hidden||getEpoch()===null||!available())return;
+      event.preventDefault();
+      const {innerWidth,innerHeight}=button.ownerDocument.defaultView;
+      button.hidden=false;
+      button.style.left=Math.max(0,Math.min(event.clientX,innerWidth-button.offsetWidth))+'px';
+      button.style.top=Math.max(0,Math.min(event.clientY,innerHeight-button.offsetHeight))+'px';
+      button.focus({preventScroll:true});
+      target={epoch:getEpoch(),reading:false};
+    });
+    button.addEventListener('blur',dismiss);
+    button.addEventListener('keydown',event=>{
+      if(event.key!=='Escape')return;
+      event.preventDefault();
+      const restore=valid(target);
+      dismiss();
+      if(restore)origin.focus({preventScroll:true});
+    });
+    button.addEventListener('click',async()=>{
+      const item=target;
+      if(!valid(item))return dismiss();
+      if(item.reading)return;
+      // Keep focus on the button while GTK replies. Switching sessions,
+      // dismissing the menu or starting a different paste cancels delivery.
+      item.reading=true;
+      const value=await read().catch(()=>null);
+      if(item!==target)return;
+      if(!valid(item))return dismiss();
+      dismiss();
+      origin.focus({preventScroll:true});
+      if(value?.kind==='too_large')refuse('Paste exceeds 4096-byte limit; nothing sent.');
+      else offer(value?.kind==='text'?value.text:'',origin);
+    });
   }
   // Start the read at keydown, but consume it in the same queue slot as V.
   // A later key, modifier release or second paste must not overtake this one.
@@ -120,6 +164,6 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));
-  return {offer,reset,guardSubmit,readNative,cancelReads,submitPermit,handleOriginKey:event=>reviewKey(event,true)};
+  return {offer,bindMenu,reset,guardSubmit,readNative,cancelReads,submitPermit,handleOriginKey:event=>reviewKey(event,true)};
 }
 

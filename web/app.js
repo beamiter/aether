@@ -3434,6 +3434,11 @@ function paste(event){
   pasteReview.offer(text,event.currentTarget);
 }
 canvas.addEventListener('paste',paste);imeInput.addEventListener('paste',paste);
+pasteReview.bindMenu({
+  canvas,button:document.querySelector('#terminal-paste-menu'),origin:imeInput,
+  available:()=>typeof invoke==='function'&&!changingTab&&!recovery&&!keyQueue.locked&&!ime.isComposing(),
+  read:()=>invoke('read_terminal_paste'),
+});
 
 copySelection?.addEventListener('click', () => {
   const selection = visibleGridSelection()?.snapshot();

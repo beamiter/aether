@@ -1311,6 +1311,13 @@ dialog .buttons {
   content: "◉";
   color: var(--accent-2);
 }
+.paste-menu {
+  position: fixed;
+  z-index: 25;
+  min-width: 7rem;
+  text-align: start;
+  box-shadow: var(--shadow-md);
+}
 #workspace-tab-title-menu {
   position: fixed;
   z-index: 25;

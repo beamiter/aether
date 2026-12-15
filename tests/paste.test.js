@@ -109,6 +109,37 @@ function focusHarness(){
  h.panel.ownerDocument=document;h.panel.contains=target=>[h.preview,h.escaped,h.confirm,h.cancel].includes(target);
  return {...h,document,origin,focused:()=>focused};
 }
+function menuHarness(read){
+ const h=focusHarness(),el=()=>({handlers:{},addEventListener(name,fn){this.handlers[name]=fn;}});
+ const canvas=el(),button=Object.assign(el(),{hidden:true,style:{},offsetWidth:80,offsetHeight:30,
+  ownerDocument:h.document,focus(){h.cancelReads();h.document.activeElement=this;}});
+ h.document.defaultView={innerWidth:400,innerHeight:300};
+ h.bindMenu({canvas,button,origin:h.origin,available:()=>true,read});
+ const open=(extra={})=>canvas.handlers.contextmenu({clientX:395,clientY:297,preventDefault(){},...extra});
+ return {...h,button,open};
+}
+test('canvas Paste respects application mouse ownership, explicit choice and multiline review',async()=>{
+ let reads=0;
+ const h=menuHarness(async()=>({kind:'text',text:++reads===1?'粘贴':'a\n  b'}));
+ h.open({defaultPrevented:true});assert.equal(h.button.hidden,true);
+ h.open();assert.deepEqual(h.button.style,{left:'320px',top:'270px'});
+ h.button.handlers.keydown({key:'Escape',preventDefault(){}});
+ assert.equal(h.button.hidden,true);assert.equal(reads,0);assert.equal(h.document.activeElement,h.origin);
+ h.open();await h.button.handlers.click();
+ assert.deepEqual(h.sent,[{text:'粘贴',owner:1}]);assert.equal(h.document.activeElement,h.origin);
+ h.open();await h.button.handlers.click();
+ assert.equal(h.sent.length,1);assert.equal(h.panel.hidden,false);
+ h.confirm.handlers.click();assert.deepEqual(h.sent.at(-1),{text:'a\n  b',owner:1});
+});
+test('a delayed menu read cannot follow focus or a new terminal session',async()=>{
+ for(const cancel of [h=>h.button.handlers.blur(),h=>h.setEpoch(2),h=>h.reset(),h=>h.cancelReads()]){
+  let finish,reads=0;
+  const h=menuHarness(()=>new Promise(resolve=>{reads++;finish=resolve;}));
+  h.open();const pending=h.button.handlers.click();await h.button.handlers.click();
+  assert.equal(reads,1);cancel(h);finish({kind:'text',text:'stale'});await pending;
+  assert.deepEqual(h.sent,[]);assert.equal(h.panel.hidden,true);assert.equal(h.focused(),0);
+ }
+});
 test('confirm and cancel restore the originating terminal focus only after explicit review action',()=>{
  for(const action of ['confirm','cancel']){
   const h=focusHarness();h.offer('review\n',h.origin);h.document.activeElement=h[action];h[action].handlers.click();

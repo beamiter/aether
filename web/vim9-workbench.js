@@ -304,6 +304,12 @@ function installVim9(document, invoke) {
     event.preventDefault();
     paste.offer(event.clipboardData?.getData('text/plain') || '', input);
   });
+  paste.bindMenu({
+    canvas:terminalCanvas,button:byId('vim9-paste-menu'),origin:input,
+    available:()=>root.open&&!busy&&!ime.isComposing(),
+    read:()=>invoke('read_terminal_paste'),
+  });
+  globalThis.addEventListener?.('blur',paste.cancelReads);
   root.hidden = false;
   const ready = action('inspect');
   const Channel=globalThis.window?.__TAURI__?.core?.Channel;
