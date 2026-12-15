@@ -1,3 +1,4 @@
+import {surfaceLimit} from './command-block-limits.js';
 import {installBlockPreview} from './command-match-preview.js';
 import {searchRecall} from './search-recall.js';
 
@@ -21,9 +22,9 @@ function selectStyledRange(document,target,start,end){
 
 export function validateBlockHit(hit){
   if(!hit||!decimal(hit.record?.sequence)||!revision(hit.record.revision)||!['command','output'].includes(hit.surface)||
-      typeof hit.label!=='string'||hit.label.length>1024||typeof hit.text!=='string'||!hit.text.length||hit.text.length>16384||
+      typeof hit.label!=='string'||hit.label.length>1024||typeof hit.text!=='string'||!hit.text.length||hit.text.length>surfaceLimit(hit.surface)||
       /[\ud800-\udfff]/u.test(hit.text)||!Number.isSafeInteger(hit.start)||!Number.isSafeInteger(hit.end)||hit.start<0||
-      hit.end>16384||hit.end<=hit.start||hit.end-hit.start!==hit.text.length||typeof hit.bookmarked!=='boolean')throw Error('Invalid completed-command search hit.');
+      hit.end>surfaceLimit(hit.surface)||hit.end<=hit.start||hit.end-hit.start!==hit.text.length||typeof hit.bookmarked!=='boolean')throw Error('Invalid completed-command search hit.');
   return {record:{sequence:hit.record.sequence,revision:hit.record.revision},surface:hit.surface,label:hit.label,
     start:hit.start,end:hit.end,text:hit.text,bookmarked:hit.bookmarked};
 }
@@ -201,7 +202,16 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     onSelection?.(hit.record);
     status.textContent=`${value.browse?'Command':'Match'} ${index+1} of ${value.hits.length}.${limits(value)}`;return true;
   }
-  function limits(value){return `${value.capped?' The result limit was reached.':''}${value.scanLimited?' The search reached its scan limit.':''}${value.unavailableOutputs?` Captured output is unavailable for ${value.unavailableOutputs} completed ${value.unavailableOutputs===1?'command':'commands'}.`:''}`;}
+  function limits(value){
+    let message=value.capped?' The result limit was reached.':'';
+    if(value.scanLimited)message+=' The search reached its scan limit.';
+    if(value.unavailableOutputs){
+      message+=` Captured output is unavailable for ${value.unavailableOutputs} completed ${value.unavailableOutputs===1?'command':'commands'}.`;
+    }else if(value.scanIncomplete&&!value.scanLimited){
+      message+=' Some earlier output was omitted.';
+    }
+    return message;
+  }
   async function bookmark(value,index){
     if(!current(value)||!onBookmark)return;
     const hit=value.hits[index],owner=value.owner;if(!hit)return;

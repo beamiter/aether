@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## ce0c8ad · 2026-12-15
+
+The session, bridge and desktop use `ce0c8ad26a669ae86df76bb951d412e61f2c582f`.
+Observed commands retain up to 256 KiB of parsed output. The engine counts
+omitted UTF-8 bytes so Aether can label partial output and preserve the
+original byte count in the execution journal.
+
 ## 6608099 · 2026-12-14
 
 The session, bridge and desktop use `66080996d42cf3ef9ea005e9aa93e4ba47185434`.

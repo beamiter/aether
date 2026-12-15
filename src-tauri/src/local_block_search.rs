@@ -255,6 +255,9 @@ fn scan_records(
             Scope::Output => vec![(Surface::Output, block.captured_output())],
         };
         for (surface, text) in surfaces {
+            if surface == Surface::Output && block.output_truncated() {
+                result.scan_incomplete = true;
+            }
             let Some(text) = text else {
                 result.unavailable_outputs += 1;
                 result.scan_incomplete = true;

@@ -184,11 +184,11 @@ impl OutputReviews {
                 text: before
                     .captured_output()
                     .ok_or("No retained before output")?,
-                truncated: false,
+                truncated: before.output_truncated(),
             },
             OutputSnapshot {
                 text: after.captured_output().ok_or("No retained after output")?,
-                truncated: false,
+                truncated: after.output_truncated(),
             },
         );
         let receipt = ReviewReceipt {
@@ -290,7 +290,12 @@ fn append_record(out: &mut String, heading: &str, record: &RetainedBlock) {
         append_literal(out, "Working directory", cwd);
     }
     if let Some(text) = record.captured_output() {
-        append_literal(out, "Retained output", text);
+        let heading = if record.output_truncated() {
+            "Retained output (earlier text omitted)"
+        } else {
+            "Retained output"
+        };
+        append_literal(out, heading, text);
     } else if let Some(reason) = record.unavailable_output_reason() {
         let _ = writeln!(out, "### Retained output\n\nUnavailable. {reason}\n");
     }
@@ -330,6 +335,7 @@ mod tests {
             outcome: CompletedBlockOutcome::Success,
             provenance: CompletionProvenance::ShellReported,
             output: Ok(output.into()),
+            output_omitted_bytes: 0,
             output_annotations: None,
             output_source: Some(jterm_engine::command_blocks::CommandOutputSource {
                 bytes: 101..201,

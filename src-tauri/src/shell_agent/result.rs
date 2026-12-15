@@ -80,6 +80,7 @@ impl PendingResult {
                 exit: row.exit.ok_or(EXPIRED)?,
                 duration_ms: snapshot.duration_ms(&row.sequence),
                 preview: output_capture_enabled()
+                    && !row.output_truncated()
                     && row.captured_output().is_some_and(|text| !text.is_empty()),
             })
         })

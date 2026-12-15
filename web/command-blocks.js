@@ -1,3 +1,4 @@
+import {MAX_COMMAND_BYTES,MAX_OUTPUT_BYTES} from './command-block-limits.js';
 import {commandOutcome,commandExitLabel,commandFailed} from './command-outcome.js';
 import {comparisonTarget,comparisonDetails} from './command-comparison.js';
 import {installBlockSearch,openBlockHit} from './command-block-search.js';
@@ -13,7 +14,6 @@ export {commandDuration};
 
 const filterLabels={failed:'Failed',slow:'Slow',bookmarked:'Bookmarked'};
 const emptyLabels={failed:'No failed commands in this pane.',slow:'No commands with an observed duration of at least one second.',bookmarked:'No bookmarked commands in this session.'};
-const MAX_OUTPUT_BYTES=16*1024;
 const encoder=new TextEncoder();
 const decimal=value=>typeof value==='string'&&/^[0-9]{1,20}$/.test(value);
 const bounded=(value,limit)=>typeof value==='string'&&value.length<=limit&&encoder.encode(value).length<=limit;
@@ -78,18 +78,19 @@ export function validateCommandBlockSnapshot(snapshot,owner){
     if(!decimal(block?.sequence)||block.sequence.startsWith('0')||BigInt(block.sequence)>0xffffffffffffffffn||
         (previous!==null&&BigInt(block.sequence)>=previous)||
         !sha256(block.revision)||block.provenance!=='shell_reported'||!bounded(block.execution_id,1024)||!block.execution_id||
-        !bounded(block.command,16*1024)||!block.command.trim()||
+        !bounded(block.command,MAX_COMMAND_BYTES)||!block.command.trim()||
         (block.cwd!==null&&!bounded(block.cwd,4096))||
         (block.shell_session!==null&&!bounded(block.shell_session,128))||
         (block.shell_sequence!==null&&!decimal(block.shell_sequence))||
         (block.exit!==null&&(!Number.isInteger(block.exit)||block.exit< -2147483648||block.exit>2147483647))||
         (block.output_source!==undefined&&!validOutputSource(block.output_source))||
         !['text','screen_operation','byte_limit'].includes(output?.kind)||
+        (output.truncated!==undefined&&(typeof output.truncated!=='boolean'||output.kind!=='text'))||
         (output.kind==='text'&&(!bounded(output.text,MAX_OUTPUT_BYTES)||/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(output.text)))){
       throw new Error('Invalid command block record.');
     }
     if(block.output_annotations!==undefined){
-      if(output.kind!=='text')throw new Error('Invalid command output annotations.');
+      if(output.kind!=='text'||output.truncated)throw new Error('Invalid command output annotations.');
       decodeOutputAnnotations(output.text,block.output_annotations);
     }
     previous=BigInt(block.sequence);
@@ -126,7 +127,7 @@ export function validateFrozenReview(receipt,owner){
 
 export function capturedFileReferences(block,restored){
   const source=block.output_source,text=block.output?.text;
-  if(restored||block.provenance!=='shell_reported'||block.output?.kind!=='text'||
+  if(restored||block.output?.truncated||block.provenance!=='shell_reported'||block.output?.kind!=='text'||
       typeof text!=='string'||!text||/[\t\ufffd]/u.test(text)||block.output_annotations!==undefined||
       !validOutputSource(source)||!source.stream_id||source.resized||
       BigInt(source.byte_end)-BigInt(source.byte_start)<BigInt(encoder.encode(text).length))return [];
@@ -870,7 +871,22 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     updateNavigationControls();
   }
 
+  function showOutputEnd(card){
+    const output=card.querySelector('textarea')??card.querySelector('.command-block-annotated-output');
+    if(!output?.clientHeight)return;
+    const overflow=output.scrollHeight-output.clientHeight;
+    if(overflow<=0)return;
+    // A final LF adds an empty row in WebKit textareas. Scrolling a short
+    // capture by that one row would hide its first (possibly only) line.
+    if(output.value?.endsWith('\n')){
+      const lineHeight=parseFloat(document.defaultView.getComputedStyle(output).lineHeight);
+      if(overflow<=Math.ceil(lineHeight))return;
+    }
+    output.scrollTop=overflow;
+  }
+
   function setChatPresentation(enabled,visible,newestCompleted,mode){
+    const enteringCards=enabled&&mode!=='unified'&&(!chat||unified);
     const changed=unified!==(mode==='unified')||chatVisible!==visible||chat!==enabled;
     if(changed){lines?.close();regions.invalidate();}
     if(unified!==(mode==='unified')){
@@ -904,6 +920,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     const open=chat||manuallyOpen;
     if(panel.hidden===open)setOpen(open);
     else if(changed)updateNavigationControls();
+    if(enteringCards)for(const card of cards.values())showOutputEnd(card);
     refreshChat();
     if(wasHidden&&!hide&&!panel.hidden&&!request&&!searchForm.hidden)void search.refresh();
   }
@@ -1427,21 +1444,26 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       card.append(help);
     }else if(block.output.kind!=='text'){
       const absent=element('p',block.output.kind==='byte_limit'
-        ?'Output exceeds the command block size limit.'
+        ?'This older block has no saved output. Try terminal history (Ctrl+Shift+F).'
         :'The command output used live terminal screen operations.');
       absent.dataset.copyRegion='missing';
       card.append(absent);
     }else if(!block.output.text){
       card.append(element('p','No output.','command-block-empty-output'));
     }else{
-      const lineCount=block.output.text.split(/\r\n|\n|\r/).length;
+      if(block.output.truncated){
+        card.append(element('p',`Earlier output omitted · Showing the last ${MAX_OUTPUT_BYTES/1024} KiB`,'command-block-truncated'));
+      }
+      const text=block.output.text;
+      let lineCount=text.endsWith('\n')?0:1;
+      for(let i=text.indexOf('\n');i!==-1;i=text.indexOf('\n',i+1))lineCount++;
       if(lineCount>1)provenance.dataset.outputLines=`${lineCount} lines`;
       const styled=block.output_annotations!==undefined;
       const references=previewOutput?capturedFileReferences(block,restored):[];
       const current=()=>getOwner()===attachment&&!controls.hidden&&!panel.hidden&&
         card.isConnected&&card.open&&!card.hidden&&cards.get(block.sequence)===card&&card.dataset.revision===block.revision;
-      let output=styled?annotatedOutput(document,block.output.text,block.output_annotations)
-        :references.length?capturedOutput(document,block.output.text,references,current,
+      let output=styled?annotatedOutput(document,text,block.output_annotations)
+        :references.length?capturedOutput(document,text,references,current,
           (text,at,source)=>previewOutput(attachment,text,at,source)):null;
       if(!output){
         // A pre participates in the outer scroll and text selection. Only
@@ -1449,13 +1471,14 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         const render=()=>{
           const previous=output;
           if(unified){
-            output=element('pre',block.output.text,'command-block-annotated-output');
+            output=element('pre',text,'command-block-annotated-output');
             output.tabIndex=0;
           }else{
             output=element('textarea');
-            output.value=block.output.text;
+            output.value=text;
             output.readOnly=true;
-            output.rows=Math.min(10,block.output.text.replace(/\n$/,'').split('\n').length);
+            // Allow room for long wrapped lines even without explicit line breaks.
+            output.rows=Math.min(18,Math.max(lineCount,Math.ceil(text.length/160)));
             output.spellcheck=false;
           }
           output.setAttribute('aria-label','Command output');
@@ -1477,7 +1500,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         if(!card.open)lines?.sync();
         regions.visibilityChanged();
       });
-      const copy=element('button','Copy output','command-block-copy');
+      const copy=element('button',block.output.truncated?'Copy retained output':'Copy output','command-block-copy');
       copy.type='button';
       copy.addEventListener('click',async()=>{
         if(!canBrowseBlocks()||getOwner()!==attachment||searchCard(block)!==card||card.hidden)return;
@@ -1524,7 +1547,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       });
       actions.append(copy);
     }
-    if(correct&&!restored&&commandFailed(block.exit)&&block.output.kind==='text'){
+    const completeText=block.output.kind==='text'&&!block.output.truncated;
+    if(correct&&!restored&&commandFailed(block.exit)&&completeText){
       const correction=element('button','Suggest correction');
       correction.type='button';correction.className='command-block-correction';
       correction.addEventListener('click',()=>{
@@ -1532,7 +1556,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       });
       actions.append(correction);
     }
-    if(askBlock&&!restored&&Number.isInteger(block.exit)&&block.output.kind==='text'){
+    if(askBlock&&!restored&&Number.isInteger(block.exit)&&completeText){
       const ask=element('button','Ask about command…','command-block-ask');
       ask.type='button';
       ask.title='Review this command in a new API conversation (Ctrl+Shift+Q)';
@@ -1568,7 +1592,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       actions.append(rerun);
     }
     if(analyzeFailure&&!restored&&block.provenance==='shell_reported'&&commandFailed(block.exit)&&
-        block.output.kind==='text'&&block.output.text.trim()){
+        completeText&&block.output.text.trim()){
       const button=element('button','Analyze failure with Eva','command-block-eva-failure');
       button.type='button';
       const current=()=>!controls.hidden&&!panel.hidden&&getOwner()===attachment&&owner===attachment&&
@@ -1658,17 +1682,22 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         if(retained.get(sequence)!==card.dataset.revision){card.remove();cards.delete(sequence);}
       }
       let following=null;
+      const newOutputs=[];
       for(const block of chat?snapshot.blocks:[...snapshot.blocks].reverse()){
         let card=cards.get(block.sequence);
         if(!card){
           card=makeCard(block,attachment,restored.has(block.sequence),snapshot.durations_ms?.[block.sequence]);
           cards.set(block.sequence,card);list.insertBefore(card,following);
+          if(chat&&!unified&&block.output.text)newOutputs.push(card);
         }
         showBookmark(card,bookmarked.has(block.sequence));
         following=card;
       }
       bookmarkFilter.hidden=!snapshot.enabled;
       applyFilter();
+      // Show the final result on first display only. Reusing a card must
+      // preserve the user's scroll position and any active search selection.
+      for(const card of newOutputs)showOutputEnd(card);
       if(initial)restorePosition();
       else if(follow)list.scrollTop=list.scrollHeight;
       else if(anchor&&!anchor.hidden)list.scrollTop+=anchor.getBoundingClientRect().top-anchorTop;

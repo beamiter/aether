@@ -2274,6 +2274,8 @@ def exercise_presentations(driver, owned):
             document.querySelectorAll('#command-block-list .command-block').length === arguments[0] &&
             document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
         """, "the typography fixture did not reach its prompt", number)
+    check(driver, "document.querySelector('#command-block-list textarea').scrollTop === 0",
+          "a trailing newline hid the single line of output")
 
     def verify(size, family, background, foreground, red):
         height = (size * 4 + 2) // 3
@@ -2412,10 +2414,25 @@ def exercise_presentations(driver, owned):
         document.querySelector('#active-pane .viewport').scrollTop > 0
     """, "full grid did not return to the bottom prompt")
     verify_input_height(120)
+    for last in (6000, 60000):
+        driver.type("#ime-input", f"seq 1 {last}; echo 完成" + ENTER)
+        check(driver, r"""
+            (() => {
+                const card = document.querySelector('#command-block-list .command-block:last-child');
+                const output = card?.querySelector('textarea');
+                const value = output?.value ?? '';
+                return document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+                    value.endsWith(arguments[0] + '\n完成\n') &&
+                    new TextEncoder().encode(value).length === arguments[1] &&
+                    !!card.querySelector('.command-block-truncated') === arguments[2] &&
+                    output.scrollTop > 0 && Math.abs(output.scrollHeight-output.clientHeight-output.scrollTop) < 3;
+            })()
+        """, "long command output did not display its final lines", last,
+              min(256 * 1024, sum(len(str(i)) + 1 for i in range(1, last + 1)) + 7), last == 60000)
     driver.close_terminal()
     print(json.dumps({"terminal_fonts": [18, 19, 22], "themes": ["aether-default", "light"],
                       "block_input_heights": [96, 144, 96, 168, 96, 104, 120],
-                      "retained_ansi_and_plain_output": True}), flush=True)
+                      "retained_ansi_and_plain_output": True, "long_output_tail_visible": True}), flush=True)
 
 
 def exercise_codex_history(driver, owned, codex):

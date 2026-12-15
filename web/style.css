@@ -498,9 +498,14 @@ dialog .buttons {
   content: ' · ' attr(data-output-lines);
   font-variant-numeric: tabular-nums;
 }
+.command-block-truncated {margin: 6px 0 2px; color: var(--muted); font-size: .9rem;}
 .command-block textarea {margin-bottom: 8px; unicode-bidi: plaintext;}
+.command-block :is(textarea, .command-block-annotated-output) {
+  max-height: min(45vh, calc(18 * var(--terminal-cell-height, 24px)));
+  /* Keep the first visible row intact when following the end of a log. */
+  max-height: min(18lh, round(down, 45vh, 1lh));
+}
 .command-block-annotated-output {
-  max-height: calc(10 * var(--terminal-cell-height, 24px));
   overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;

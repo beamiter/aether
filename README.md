@@ -330,9 +330,12 @@ Enter to execute it. A foreground program or a retired record cannot receive
 the insertion. **Back to live terminal** returns keyboard
 focus to the same PTY. Aether keeps up to **64 completed records** per
 observed shell. The live cache has a 1 MiB budget for serialized records.
-The output limit is 16 KiB per command. Opt-in checkpoints keep at most
-eight records per pane. The prompt, raw scrollback and command recall have
-independent lifetimes.
+Each command retains up to **256 KiB** of parsed UTF-8 output. Long blocks
+open at the end so the final result is visible. Scroll up inside a block to
+read earlier lines. If the output exceeds the limit, a notice identifies
+the retained tail. Copy, filter and search use that text. Try `Ctrl+Shift+F`
+for earlier lines still in terminal history. Opt-in checkpoints keep the
+newest eight records that fit within 2 MiB per pane.
 
 **Unified** uses the outer transcript scroll for long text. Its timeline
 shows failures, slow commands and bookmarks. Click to navigate or drag to

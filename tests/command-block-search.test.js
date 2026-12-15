@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installBlockSearch} from '../web/command-block-search.js';
+import {installBlockSearch,validateBlockHit} from '../web/command-block-search.js';
 import {freezeBlockMatches} from '../web/command-match-preview.js';
+
+test('search and frozen previews reach the end of long output without raising command limits',()=>{
+  const text='x\n'.repeat(60000)+'完成';
+  const record={sequence:'7',revision:'a'.repeat(64)};
+  const hit={record,label:'seq',surface:'output',text:'完成',start:120000,end:120002,bookmarked:false};
+  const [match]=freezeBlockMatches([validateBlockHit(hit)],()=>({...record,output:{kind:'text',text}}));
+  assert.deepEqual([match.line,match.column],[60001,1]);
+  assert.throws(()=>validateBlockHit({...hit,surface:'command'}));
+  assert.throws(()=>validateBlockHit({...hit,start:262143,end:262145}));
+});
 
 test('frozen preview distinguishes repeated literal occurrences, Unicode columns and source surfaces',()=>{
   const record={sequence:'7',revision:'a'.repeat(64),command:'echo YES',

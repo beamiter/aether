@@ -89,8 +89,8 @@ fn completed_output(
         lifecycle,
         output: output.clone(),
         output_available: true,
-        truncated: false,
-        total_bytes: output.len(),
+        truncated: record.output_omitted_bytes != 0,
+        total_bytes: output.len().saturating_add(record.output_omitted_bytes),
     })
 }
 
@@ -113,6 +113,7 @@ mod tests {
             outcome: CompletedBlockOutcome::Failed(17),
             provenance: CompletionProvenance::ShellReported,
             output: Ok("Actual retained diagnostic\n".into()),
+            output_omitted_bytes: 0,
             output_annotations: None,
             output_source: Some(CommandOutputSource {
                 bytes: 100..127,
@@ -134,6 +135,12 @@ mod tests {
         assert_eq!(output.lifecycle.started_at_ms(), 123);
         assert_eq!(output.output, "Actual retained diagnostic\n");
         assert_eq!(output.total_bytes, output.output.len());
+        assert!(!output.truncated);
+        let mut tail = record;
+        tail.output_omitted_bytes = 8123;
+        let output = completed_output(&tail, "owned-session", true).unwrap();
+        assert!(output.truncated);
+        assert_eq!(output.total_bytes, 8123 + output.output.len());
     }
     #[test]
     fn backpressure_retries_only_unqueued_observations_without_duplicate_submission() {

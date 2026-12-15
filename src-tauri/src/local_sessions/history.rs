@@ -170,7 +170,7 @@ impl Archive {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let checkpoint = Checkpoint {
+        let mut checkpoint = Checkpoint {
             version: if history.visibility_revision() != 0 {
                 VISIBILITY_VERSION
             } else if history.has_output_annotations() {
@@ -181,12 +181,18 @@ impl Archive {
             pane: self.pane.clone(),
             history,
         };
-        let bytes = serde_json::to_vec(&checkpoint)?;
-        if bytes.len() as u64 > MAX_CHECKPOINT_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "pane checkpoint exceeds size limit",
-            ));
+        let mut bytes = serde_json::to_vec(&checkpoint)?;
+        // Eight large captures can exceed the file budget, especially after
+        // escaping. Keep the newest intact revisions that fit.
+        while bytes.len() as u64 > MAX_CHECKPOINT_BYTES {
+            if !checkpoint.history.remove_oldest() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "pane checkpoint exceeds size limit",
+                ));
+            }
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, &checkpoint)?;
         }
         let result = write_atomic_private(&self.path, &bytes);
         if result.is_ok() {

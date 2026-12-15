@@ -241,6 +241,7 @@ fn verified_source<'a>(
     // Checkpoint validation also verifies shell_reported provenance and the
     // digest of every field, including the output and its availability.
     if !record.valid_checkpoint_fields()
+        || record.output_truncated()
         || record.exit.is_none()
         || (matches!(review, Review::Failure) && !record.exit.is_some_and(is_command_failure))
     {

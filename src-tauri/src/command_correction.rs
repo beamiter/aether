@@ -173,6 +173,7 @@ fn resolve(
     let output = source
         .block
         .captured_output()
+        .filter(|_| !source.block.output_truncated())
         .ok_or("This failed command has no complete captured text output.")?;
     let request = engine::should_start(
         true,

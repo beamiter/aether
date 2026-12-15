@@ -2580,15 +2580,15 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
         assert re.fullmatch(r"PTY bytes \[\d+, \d+\) · marker events \d+–\d+ · grid \d+×\d+",
                             first["source"] or ""), first
         driver.click("#command-block-return")
-        over_limit = r"head -c 17408 /dev/zero | tr '\000' Q"
-        send(over_limit)
+        long_line = r"head -c 17408 /dev/zero | tr '\000' Q"
+        send(long_line)
         driver.click("#command-block-toggle")
-        unavailable = refresh_for(over_limit)
-        assert unavailable["output"] is None and "command block size limit" in unavailable["body"], unavailable
+        captured = refresh_for(long_line)
+        assert captured["output"] == "Q" * 17408
         source = re.fullmatch(r"PTY bytes \[(\d+), (\d+)\) · marker events \d+–\d+ · grid \d+×\d+",
-                              unavailable["source"] or "")
-        assert source and int(source[2]) - int(source[1]) == 17408, unavailable
-        print(json.dumps({"native_command_card_shows_pty_source_with_unavailable_output": True}), flush=True)
+                              captured["source"] or "")
+        assert source and int(source[2]) - int(source[1]) == 17408, captured["source"]
+        print(json.dumps({"native_command_card_retains_long_line_with_pty_source": True}), flush=True)
     driver.close_terminal()
     wait_for(lambda: birth(identity[0]) != identity[1], "closed integrated shell was not reaped")
     click_tab(driver, plain_tab)

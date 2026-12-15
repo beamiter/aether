@@ -9,7 +9,9 @@ test('filter projection preserves terminal line boundaries and overlapping conte
     {matched:2,total:5,shown:5,text:'文\nb\n\nβ\n🧪'});
   assert.deepEqual(projectLines('a\nb\nc\n', [[1,2]],true),
     {matched:1,total:3,shown:2,text:'a\nc\n'});
-  assert.equal(projectLines('\n'.repeat(16384),[[0,16384]],false,10).shown,16384);
+  assert.equal(projectLines('\n'.repeat(262144),[[0,262144]],false,10).shown,262144);
+  assert.equal(projectLines('row\n'.repeat(60000)+'完成',[[60000,60001]]).text,'完成');
+  assert.throws(()=>projectLines('x'.repeat(262145),[]));
   assert.deepEqual(projectLines('',[]),{text:'',total:0,matched:0,shown:0});
   for(const ranges of [null,[[1,1]],[[2,1]],[[0,2],[1,2]],[[0,1],[1,2]],[[0,3]],[[0,0.5]],[[-1,0]]]){
     assert.throws(()=>projectLines('one\ntwo',ranges));

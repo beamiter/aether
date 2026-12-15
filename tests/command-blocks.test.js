@@ -85,7 +85,10 @@ test('command block records require exact attachment identity and bounded ordere
     {blocks:[{...block,revision:'4'}]},
     {blocks:[{...block,provenance:'journal_recovered'}]},
     {blocks:[{...block,exit:2147483648}]},
-    {blocks:[{...block,output:{kind:'text',text:'文'.repeat(5462)}}]},
+    {blocks:[{...block,command:'文'.repeat(5462)}]},
+    {blocks:[{...block,output:{kind:'text',text:'文'.repeat(87382)}}]},
+    {blocks:[{...block,output:{kind:'text',text:'ok',truncated:'true'}}]},
+    {blocks:[{...block,output:{kind:'screen_operation',truncated:true}}]},
   ])assert.throws(()=>validateCommandBlockSnapshot({...snapshot,...change},owner));
 });
 
@@ -195,6 +198,35 @@ function commandBlockDom(){
   const get=selector=>{if(!elements.has(selector))elements.set(selector,create());return elements.get(selector);};
   return {get,document:{querySelector:get,createElement:create},focused:()=>focused};
 }
+
+test('long blocks show and copy the retained end without warning text or stale scroll resets',async()=>{
+  const {get,document}=commandBlockDom(),copied=[];
+  const text='x'.repeat(256*1024-7)+'完成\n';
+  const tail={...block,exit:1,output:{kind:'text',text,truncated:true}};
+  const full={...block,sequence:'3',revision:'3'.repeat(64),output:{kind:'text',text:'12345\n'.repeat(6000)}};
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:[tail,full]}),
+    copyText:text=>copied.push(text),returnToTerminal(){},askBlock(){},analyzeFailure(){},correct(){},
+  });
+  blocks.updateOwner();
+  blocks.setChatPresentation(true,true,'4','block');
+  await new Promise(setImmediate);
+  const [first,latest]=get('#command-block-list').children;
+  assert.equal(first.querySelector('textarea').value,full.output.text);
+  assert.equal(first.querySelector('.command-block-truncated'),null);
+  const output=latest.querySelector('textarea');
+  assert.equal(output.value,text);
+  assert.equal(output.rows,18);
+  assert.match(latest.querySelector('.command-block-truncated').textContent,/Earlier output omitted/);
+  for(const name of ['ask','eva-failure','correction'])assert.equal(latest.querySelector('.command-block-'+name),null);
+  await latest.querySelector('.command-block-copy').click();
+  assert.deepEqual(copied,[text]);
+  Object.assign(output,{scrollTop:90,scrollHeight:1500});
+  await get('#command-block-refresh').click();
+  assert.equal(output.scrollTop,90);
+  blocks.setChatPresentation(true,true,'4','unified');
+  assert.equal(latest.querySelector('pre').textContent,text);
+});
 
 test('Unified has selectable continuous output and filters only allow visible records in a batch',async()=>{
   const {get,document}=commandBlockDom();

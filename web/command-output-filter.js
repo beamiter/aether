@@ -1,7 +1,9 @@
+import {MAX_OUTPUT_BYTES} from './command-block-limits.js';
+
 // A filtered projection never becomes a new command capture. Keep line endings
 // from the original output, including a final line without a trailing LF.
 export function projectLines(text,ranges,drop=false,context=0){
-  if(typeof text!=='string'||text.length>16384||!Array.isArray(ranges)||
+  if(typeof text!=='string'||text.length>MAX_OUTPUT_BYTES||!Array.isArray(ranges)||
      !Number.isInteger(context)||context<0||context>10)throw Error('Invalid output filter.');
   const lines=text.match(/[^\n]*\n|[^\n]+$/g)??[];
   const hits=new Uint8Array(lines.length);

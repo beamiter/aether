@@ -4,7 +4,7 @@ pub use failed_capture::{FailedCommandCapture, MAX_FAILED_COMMAND_REVIEW_BYTES};
 use super::{is_command_failure, LiveBridge};
 use crate::{protocol_v4::Counter, semantic::Attachment};
 use jterm_engine::{
-    command_blocks::{CommandBlock, CommandOutputSource, OutputUnavailable},
+    command_blocks::{CommandBlock, CommandOutputSource, OutputUnavailable, MAX_OUTPUT_BYTES},
     shell_markers,
 };
 use jterm_protocol::finished_output::OutputAnnotations;
@@ -19,7 +19,6 @@ const MAX_BLOCKS: usize = 64;
 const CHECKPOINT_BLOCKS: usize = 8;
 const MAX_CACHED_BYTES: usize = 1024 * 1024;
 const MAX_BATCH_BYTES: usize = 8 * shell_markers::MAX_OSC133_COMMAND_BYTES + 7;
-const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
 #[derive(serde::Serialize)]
 pub struct CommandBlockSnapshot {
@@ -211,7 +210,12 @@ impl BlockSelection {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Output {
-    Text { text: String },
+    Text {
+        text: String,
+        // Omit this on complete captures to preserve existing checkpoint digests.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
     ScreenOperation,
     ByteLimit,
 }
@@ -229,7 +233,10 @@ impl RetainedBlock {
 
     fn project_sized(record: &CommandBlock, sequence: u64, stream: Option<&str>) -> (Self, usize) {
         let output = match &record.output {
-            Ok(text) => Output::Text { text: text.clone() },
+            Ok(text) => Output::Text {
+                text: text.clone(),
+                truncated: record.output_omitted_bytes != 0,
+            },
             Err(OutputUnavailable::ScreenOperation) => Output::ScreenOperation,
             Err(OutputUnavailable::ByteLimit) => Output::ByteLimit,
         };
@@ -284,9 +291,19 @@ impl RetainedBlock {
 
     pub fn captured_output(&self) -> Option<&str> {
         match &self.output {
-            Output::Text { text } => Some(text),
+            Output::Text { text, .. } => Some(text),
             Output::ScreenOperation | Output::ByteLimit => None,
         }
+    }
+
+    pub fn output_truncated(&self) -> bool {
+        matches!(
+            self.output,
+            Output::Text {
+                truncated: true,
+                ..
+            }
+        )
     }
 
     pub fn unavailable_output_reason(&self) -> Option<&'static str> {
@@ -331,6 +348,12 @@ impl CompletedPaneHistory {
     }
     pub fn cursor(&self) -> u64 {
         self.next_sequence.saturating_sub(1)
+    }
+
+    /// Make room in a size-limited checkpoint without changing a revision or
+    /// advancing the cursor. Records are ordered from newest to oldest.
+    pub fn remove_oldest(&mut self) -> bool {
+        self.records.len() > 1 && self.records.pop().is_some()
     }
 
     pub fn has_output_annotations(&self) -> bool {
@@ -418,8 +441,10 @@ impl RetainedBlock {
                     })
             })
             && self.output_annotations.as_ref().is_none_or(|annotations| {
-                self.captured_output()
-                    .is_some_and(|text| annotations.clone().restore(text).is_some())
+                !self.output_truncated()
+                    && self
+                        .captured_output()
+                        .is_some_and(|text| annotations.clone().restore(text).is_some())
             })
             && self.valid_revision()
     }
@@ -1467,7 +1492,7 @@ impl LiveBridge {
             .as_ref()
             .and_then(|session| session.terminal().completed_command_blocks())
             .and_then(|records| records.back())
-            .filter(|record| record.sequence == sequence);
+            .filter(|record| record.sequence == sequence && record.output_omitted_bytes == 0);
         record
             .and_then(|record| record.output.as_ref().ok())
             .filter(|output| !output.trim().is_empty())
@@ -1499,6 +1524,7 @@ mod tests {
             outcome: CompletedBlockOutcome::Success,
             provenance: CompletionProvenance::ShellReported,
             output: output.map(ToOwned::to_owned),
+            output_omitted_bytes: 0,
             output_annotations: None,
             output_source: None,
         }
@@ -1657,6 +1683,52 @@ mod tests {
     fn jsh_available() -> bool {
         std::env::var_os("PATH")
             .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("jsh").is_file()))
+    }
+
+    #[test]
+    fn long_jsh_output_keeps_the_result_and_round_trips_the_tail_flag() {
+        if !jsh_available() {
+            return;
+        }
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell(12, 120, true, None, "test")
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        wait_prompt(&mut bridge, epoch, 0);
+        for (index, line) in ["seq 1 6000", "seq 1 60000; echo 完成"].iter().enumerate() {
+            bridge.text(epoch, line).unwrap();
+            bridge.key(epoch, "Enter", false, false, false).unwrap();
+            wait_prompt(&mut bridge, epoch, index as u64 + 1);
+        }
+        let history = bridge.completed_pane_history(epoch).unwrap();
+        let wire = serde_json::to_vec(&history).unwrap();
+        let mut restored: CompletedPaneHistory = serde_json::from_slice(&wire).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.records.len(), 2);
+        let full = &restored.records[1];
+        assert!(!full.output_truncated());
+        assert!(serde_json::to_value(full).unwrap()["output"]
+            .get("truncated")
+            .is_none());
+        let expected: String = (1..=6000).map(|n| format!("{n}\n")).collect();
+        assert_eq!(full.captured_output(), Some(expected.as_str()));
+        let tail = &restored.records[0];
+        assert!(tail.output_truncated());
+        let text = tail.captured_output().unwrap();
+        assert_eq!(text.len(), MAX_OUTPUT_BYTES);
+        assert!(text.ends_with("59999\n60000\n完成\n"));
+        let selection = BlockSelection {
+            sequence: tail.sequence.clone(),
+            revision: tail.revision.clone(),
+        };
+        assert!(bridge.review_chat_block(&owner, &selection, true).is_err());
+        assert!(restored.remove_oldest());
+        assert!(!restored.remove_oldest());
+        assert_eq!(restored.cursor(), 2);
+        assert!(selection.matches(&restored.records[0]));
+        restored.validate().unwrap();
+        bridge.close_guarded(&owner, true).unwrap();
     }
 
     #[test]

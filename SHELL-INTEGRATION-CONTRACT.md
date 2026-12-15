@@ -12,8 +12,13 @@ The shared engine observes eight recent completions. Aether collects
 those observations into a live cache of at most 64 immutable records and
 1 MiB of serialized record data per observed shell. It never reconstructs
 a completion missed between observations. A command may capture up to
-16 KiB of parsed text and supported rendition annotations. Fullscreen
-operations, cursor edits and resizes can leave status without a text capture.
+256 KiB of parsed UTF-8 text and supported rendition annotations. Larger
+captures keep the newest text starting on a UTF-8 boundary. They carry
+`output.truncated: true` and omit annotations tied to the original offsets.
+Copy and search operate on the retained text, comparisons report partial
+results and actions requiring complete captures remain unavailable.
+Fullscreen operations, cursor edits and resizes can leave status without
+a text capture.
 Input with echo disabled is absent unless the child writes it back.
 
 The Blocks snapshot is scoped to the current attachment and generation.
@@ -25,7 +30,8 @@ resolve their revisions independently. Durations measure the observed
 running interval on a monotonic clock and are omitted for ambiguous spans.
 
 When output persistence is enabled, checkpoints contain up to eight
-records per pane. Restoring them creates fresh shells and marks historical
+records per pane, dropping the oldest records first to fit 2 MiB.
+Restoring them creates fresh shells and marks historical
 records. A cleared or removed record stays hidden until undo or eviction.
 The replay dialog accepts a single live revision only. Rust reads the line
 and prompt lease before GTK confirmation and checks both again afterwards.

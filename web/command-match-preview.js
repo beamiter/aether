@@ -1,3 +1,5 @@
+import {surfaceLimit} from './command-block-limits.js';
+
 // Freeze the source once per record and surface. The search service reports
 // non-overlapping UTF-16 ranges, even for multiple matches on the same line.
 export function freezeBlockMatches(hits,recordFor){
@@ -11,7 +13,7 @@ export function freezeBlockMatches(hits,recordFor){
       if(!record||record.revision!==hit.record.revision||record.sequence!==hit.record.sequence)
         throw Error('A command is no longer retained. Refresh the search.');
       const text=hit.surface==='command'?record.command:record.output.kind==='text'?record.output.text:null;
-      if(typeof text!=='string'||text.length>16384)throw Error('The retained text is unavailable.');
+      if(typeof text!=='string'||text.length>surfaceLimit(hit.surface))throw Error('The retained text is unavailable.');
       group={text,record,surface:hit.surface,matches:[]};
       groups.set(key,group);
     }
