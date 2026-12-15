@@ -26,6 +26,15 @@ export function installSidebarTabs(document, openPicker) {
   const viewport=get('workspace-group-tabs'), list=get('workspace-group-tab-list');
   const picker=get('tab-list-open'), count=picker.querySelector('span');
   let selected=null;
+  // Keep only IDs of visited groups. Fetch the current pane and attachment
+  // from the live roster each time, including after a split or SSH reconnect.
+  let visits=[];
+  function remember(entries){
+    const retained=new Set(entries.map(entry=>entry.id));
+    const current=entries.find(entry=>entry.current&&entry.available);
+    visits=visits.filter(id=>retained.has(id)&&id!==current?.id);
+    if(current)visits.unshift(current.id);
+  }
   function reveal(){
     if(!selected||!viewport.clientHeight||viewport.scrollHeight<=viewport.clientHeight)return;
     const top=viewport.getBoundingClientRect().top+viewport.clientTop;
@@ -49,7 +58,16 @@ export function installSidebarTabs(document, openPicker) {
     tab.scrollIntoView({block:'nearest'});
   });
   return {
-    update(current, total, ready) {
+    recent(entries){
+      if(!entries.some(entry=>entry.current&&entry.available))return null;
+      const available=new Map();
+      for(const tab of entries)if(!tab.current&&tab.available)available.set(tab.id,tab);
+      for(const id of visits)if(available.has(id))return available.get(id);
+      return null;
+    },
+    update(current, entries, ready) {
+      if(ready)remember(entries);
+      const total=entries.length;
       picker.hidden=total<2;
       picker.disabled=!ready;
       if(count.textContent!==String(total))count.textContent=String(total);

@@ -29,7 +29,7 @@ test('arrow navigation stays in the sidebar and skips disabled or filtered tabs'
   const first=tab(),last=tab(),list=get('workspace-group-tab-list');
   list.children=[first,{...tab(),disabled:true},{...tab(),hidden:true},last];
   const sidebar=installSidebarTabs({getElementById:get,defaultView:{ResizeObserver:class{observe(){}}}},()=>{});
-  sidebar.update(first,4,true);
+  sidebar.update(first,list.children,true);
   const key=(target,key)=>list.listeners.keydown({target,key,preventDefault(){}});
   key(first,'ArrowDown');
   assert.equal(focus,last);
@@ -38,6 +38,31 @@ test('arrow navigation stays in the sidebar and skips disabled or filtered tabs'
   assert.equal(focus,first);
   key(first,'Escape');
   assert.equal(activated,first);
+});
+
+test('recent tabs re-resolve live group targets, skip unavailable groups and forget removed tabs',()=>{
+  const controls={};
+  const get=id=>controls[id]??={addEventListener(){},querySelector(){return this;}};
+  const sidebar=installSidebarTabs({getElementById:get,defaultView:{ResizeObserver:class{observe(){}}}},()=>{});
+  const rows=['local','ssh','work'].map(id=>({id,available:true}));
+  function visit(active,ready=true){
+    for(const row of rows)row.current=row.id===active;
+    sidebar.update(null,rows,ready);
+  }
+  visit('local');
+  assert.equal(sidebar.recent(rows),null,'opening the window does not count as visiting every tab');
+  visit('ssh');visit('work');
+  rows[1]={...rows[1],target:{generation:2},available:false};
+  assert.equal(sidebar.recent(rows),rows[0]);
+  rows[1].available=true;
+  assert.equal(sidebar.recent(rows),rows[1]);
+  visit('local',false);visit('work');
+  assert.equal(sidebar.recent(rows),rows[1],'an incomplete switch never becomes a visit');
+  const [removed]=rows.splice(1,1);visit('work');
+  rows.push({...removed,target:{}});
+  assert.equal(sidebar.recent(rows),rows[0],'reusing a closed ID cannot restore its old place');
+  visit(null);
+  assert.equal(sidebar.recent(rows),null);
 });
 
 test('toolbar is the first workbench row and settings cannot bring back the old strip',async()=>{

@@ -574,7 +574,8 @@ function renderTerminalStage(){
   const size=state?`${state.cols} × ${state.rows.length}`:'';
   if(terminalSize.textContent!==size)terminalSize.textContent=size;
   renderTerminalLocation();
-  renderSshTabs();renderWorkspaceGroupTabs();
+  const entries=terminalTabs();
+  renderSshTabs(entries);renderWorkspaceGroupTabs(entries);
 }
 function focusTerminalSurface(editable=!input.disabled){
   (editable?imeInput:canvas).focus({preventScroll:true});
@@ -1986,7 +1987,7 @@ function canSwitchSshView(layoutMove=false){
   return !!invoke&&!pendingTerminalClose&&!switchingSshView&&!changingTab&&!recovery&&!restoringLocalLayout&&
     (!settingSplit||layoutMove)&&!localTabInputPending()&&!ime.isComposing()&&(!sshSession||!!owner&&activeSshView!==null);
 }
-function renderSshTabs(){
+function renderSshTabs(known=terminalTabs()){
   if(keyQueue.pending)keyQueue.refreshTabs=true;
   sshTabs.hidden=sshTabsById.size===0;
   returnToLocalView.hidden=!activeSshView||localTabEpochs.size===0;
@@ -2007,7 +2008,6 @@ function renderSshTabs(){
     else record.button.removeAttribute('aria-current');
   }
   renderSavedSshTitles();
-  const known=terminalTabs();
   findTabButton.hidden=known.length<2;
   findTabButton.disabled=!canNavigateTabs()||!known.some(tab=>tab.available&&!tab.current);
   terminalTabPicker?.refresh();
@@ -3877,8 +3877,7 @@ function terminalTabs(){
       current:displayedPaneGroup===group.id&&!!owner,available:ready&&(record?!record.disconnected:!!owner||!showLocal.disabled)}];
   }));
 }
-function renderWorkspaceGroupTabs(){
-  const entries=terminalTabs();
+function renderWorkspaceGroupTabs(entries=terminalTabs()){
   groupTabs.hidden=!entries.length;
   if(workspaceGroupButtons.length!==entries.length||entries.some((entry,index)=>workspaceGroupButtons[index].dataset.groupId!==entry.id)){
     workspaceGroupButtons=entries.map(entry=>{
@@ -3910,14 +3909,20 @@ function renderWorkspaceGroupTabs(){
     const button=workspaceGroupButtons[index];
     const title=`${entry.pinned?'📌 ':''}${entry.marked?'★ ':''}${entry.title}`;
     setTabLabel(button,title,entry.directory);
-    button.dataset.pinned=String(entry.pinned);button.dataset.marked=String(entry.marked);
-    button.dataset.kind=entry.kind;
-    button.dataset.paneKey=String(entry.key);button.disabled=!entry.available;
-    button.dataset.paneDragSource=String(entry.key);button.dataset.paneDragKind='tab';
-    if(entry.current){button.setAttribute('aria-current','true');currentButton=button;}
-    else button.removeAttribute('aria-current');
+    const data=button.dataset,key=String(entry.key),disabled=!entry.available;
+    if(data.pinned!==String(entry.pinned))data.pinned=String(entry.pinned);
+    if(data.marked!==String(entry.marked))data.marked=String(entry.marked);
+    if(data.kind!==entry.kind)data.kind=entry.kind;
+    if(data.paneKey!==key)data.paneKey=key;
+    if(button.disabled!==disabled)button.disabled=disabled;
+    if(data.paneDragSource!==key)data.paneDragSource=key;
+    if(data.paneDragKind!=='tab')data.paneDragKind='tab';
+    if(entry.current){
+      if(button.getAttribute('aria-current')!=='true')button.setAttribute('aria-current','true');
+      currentButton=button;
+    }else if(button.getAttribute('aria-current')!==null)button.removeAttribute('aria-current');
   });
-  sidebarTabs?.update(currentButton,entries.length,canNavigateTabs());
+  sidebarTabs?.update(currentButton,entries,canNavigateTabs());
   if(titlePrivacyMenuTarget&&!workspaceGroupButtons.includes(titlePrivacyMenuTarget.button))closeTitlePrivacyMenu();
   renderWorkspaceGroupActions();
 }
@@ -4217,6 +4222,7 @@ function openTabFromAction(start){
   return start();
 }
 const canCycleTabs=()=>terminalTabs().some(tab=>tab.available&&!tab.current);
+const recentTab=()=>sidebarTabs?.recent(terminalTabs());
 const tabAt=index=>index===8?terminalTabs().at(-1):terminalTabs()[index];
 const canUseHistory=()=>!!owner&&!changingTab&&!recovery&&!document.querySelector('#history-find-form').hidden;
 function clickAction(label,id){
@@ -4512,6 +4518,9 @@ const actions=[
     })),
   {id:'session:find_tab',label:'Find terminal tab',shortcuts:[['ctrl+shift+l','Ctrl+Shift+L']],shortcutTargets:[findTabButton],
     enabled:canCycleTabs,run:()=>terminalTabPicker?.open()},
+  {id:'session:recent',label:'Switch to last used tab',shortcuts:[['ctrl+alt+p','Ctrl+Alt+P']],
+    enabled:()=>!!recentTab(),unavailableReason:()=> 'Visit another terminal tab first.',
+    run:()=>{const tab=recentTab();if(tab)return selectTerminalTab(tab);}},
   {id:'session:next',label:'Next tab',shortcuts:[['ctrl+tab','Ctrl+Tab'],['ctrl+pagedown','Ctrl+PageDown']],enabled:canCycleTabs,unavailableReason:()=> 'No other available terminal tab.',run:()=>cycleTabs(1)},
   {id:'session:prev',label:'Previous tab',shortcuts:[['ctrl+shift+tab','Ctrl+Shift+Tab'],['ctrl+pageup','Ctrl+PageUp']],enabled:canCycleTabs,unavailableReason:()=> 'No other available terminal tab.',run:()=>cycleTabs(-1)},
   ...Array.from({length:9},(_,index)=>({id:index===8?'session:last':`session:jump:${index}`,
@@ -4549,19 +4558,19 @@ const actions=[
   {id:'edit:copy',label:'Copy terminal selection',shortcuts:[['ctrl+shift+c','Ctrl+Shift+C']],
     enabled:()=>!!owner&&(!copySelection.disabled||(historyCanvas.hidden&&blocks.regions.hasSelection())),unavailableReason:()=> 'Select terminal text or drag across command and output regions first.',run:copyTerminalSelection},
   {id:'edit:quick_select',label:'Quick Select · Copy paths, URLs, addresses, hashes and UUIDs',
-    shortcuts:[['ctrl+shift+space','Ctrl+Shift+Space']],captureRepeats:true,
+    shortcuts:[['ctrl+shift+space','Ctrl+Shift+Space']],
     enabled:()=>!!quickSelectOwner(),unavailableReason:()=> 'Return to a live terminal to extract values.',run:quickSelect.open},
   {id:'edit:replace_selection',label:'Find and replace in selection',shortcuts:[['ctrl+alt+r','Ctrl+Alt+R']],
     shortcutTargets:[document.querySelector('#history-replace'),document.querySelector('#block-replace-regions')],
-    captureRepeats:true,enabled:()=>!!replacementSource(),shortcutEnabled:()=>!!replacementSource(),
+    enabled:()=>!!replacementSource(),shortcutEnabled:()=>!!replacementSource(),
     unavailableReason:()=> 'Select text in the terminal, command output or history first.',run:selectionReplace.open},
   {id:'block:search',label:'Find in completed commands',shortcuts:[['ctrl+shift+g','Ctrl+Shift+G'],['ctrl+alt+f','Ctrl+Alt+F']],
-    shortcutTargets:[document.querySelector('#command-block-toggle')],captureRepeats:true,
+    shortcutTargets:[document.querySelector('#command-block-toggle')],
     enabled:canBrowseCompletedCommands,
     shortcutEnabled:()=>!['running','fullscreen'].includes(terminalChat.currentSurface()),
     unavailableReason:()=> 'Requires a visible local jsh command-block view.',run:()=>blocks.toggleSearch()},
   {id:'block:filter_output',label:'Filter lines in command output',shortcuts:[['shift+alt+f','Alt+Shift+F']],
-    commandBlockNavigation:'filter-output',captureRepeats:true,
+    commandBlockNavigation:'filter-output',
     enabled:()=>canBrowseCompletedCommands()&&blocks.canFilterOutput(),
     shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',
     unavailableReason:()=> 'Choose a retained command with text output.',run:()=>blocks.toggleOutputFilter()},
@@ -4570,11 +4579,11 @@ const actions=[
       commandBlockNavigation:'filter',enabled:()=>canBrowseCompletedCommands()&&blocks.canFilter(),
       shortcutEnabled:()=>terminalChat.currentSurface()==='prompt',run:()=>blocks.filterBy(kind)})),
   {id:'block:search_workspace',label:'Search commands and output across panes',shortcuts:[['ctrl+shift+alt+f','Ctrl+Shift+Alt+F']],
-    shortcutTargets:[document.querySelector('#block-workspace')],captureRepeats:true,
+    shortcutTargets:[document.querySelector('#block-workspace')],
     enabled:workspaceSearch.available,shortcutEnabled:()=>terminalChat.currentSurface()!=='fullscreen',
     unavailableReason:()=> 'Open a non-private local jsh pane to search.',run:()=>workspaceSearch.open()},
   {id:'block:review_selected',label:'Review selected commands',shortcuts:[['ctrl+shift+i','Ctrl+Shift+I']],
-    shortcutTargets:[document.querySelector('#command-record-batch-review')],commandBlockNavigation:'review-batch',captureRepeats:true,
+    shortcutTargets:[document.querySelector('#command-record-batch-review')],commandBlockNavigation:'review-batch',
     enabled:()=>canBrowseCompletedCommands()&&blocks.canReviewBatch(),
     shortcutEnabled:()=>!commandBatchDialog.open&&terminalChat.currentSurface()!=='fullscreen',
     unavailableReason:()=> 'Select retained command blocks in the current jsh pane.',run:()=>blocks.reviewCommandBatch()},
@@ -4605,7 +4614,7 @@ const actions=[
     ['correct','correct_failure','Review a correction for the selected or latest failure','Ctrl+Alt+X'],
     ['toggle','toggle_collapse','Toggle selected command output','Ctrl+Alt+Z'],
   ].map(([mode,id,label,key])=>({id:'block:'+id,label,shortcuts:[[key.toLowerCase(),key]],
-    commandBlockNavigation:mode,captureRepeats:true,
+    commandBlockNavigation:mode,
     enabled:()=>canBrowseCompletedCommands()&&blocks.canAct(mode),
     unavailableReason:()=>mode==='toggle'?'Select a visible command.':mode==='ask'?
       'Select one live command with captured text.':'Requires a live failed command with captured text.',
@@ -4620,7 +4629,7 @@ const actions=[
     ['clear','block:clear_completed','Clear completed command blocks'],
     ['undo-clear','block:undo_clear','Undo removal or clear of completed commands'],
   ].map(([mode,id,label])=>({id,label,
-    ...(mode==='clear'?{shortcuts:[['ctrl+shift+k','Ctrl+Shift+K']],captureRepeats:true,
+    ...(mode==='clear'?{shortcuts:[['ctrl+shift+k','Ctrl+Shift+K']],
       shortcutEnabled:()=>terminalChat.currentSurface()==='prompt'&&blocks.canClear()}:{}),
     enabled:()=>!!localView()&&!document.querySelector('#command-blocks').hidden,
     unavailableReason:()=> 'Requires a visible local command-block view.',

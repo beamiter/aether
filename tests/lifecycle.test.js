@@ -4303,6 +4303,67 @@ test('tab rename, marking and pinning preserve shell identity and pinned close i
  assert.equal(closes,1);
 });
 
+async function workspaceNavigation(){
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const attachment=(epoch,generation)=>({session:String(epoch).repeat(32),epoch,generation});
+ let total=1,generation=1,refuse=false,palette;
+ const switches=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return attachment(1,1);
+  if(name!=='activate_local_tab')return null;
+  const epoch=args.targetEpoch??++total;
+  switches.push(epoch);
+  if(refuse){refuse=false;return {Err:'Not available'};}
+  const owner=attachment(epoch,++generation);
+  return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch}),input_allowed:true}};
+ },undefined,undefined,undefined,{},testChannel(),{
+  installShortcutSettings(_document,_invoke,shell){palette=shell;}
+ });
+ h.el('#paste-review').hidden=true;
+ await h.click('#open');
+ const ime=h.el('#ime-input');
+ ime.closest=()=>ime;
+ const press=async(key,code,modifiers)=>{
+  const event={key,code,target:ime,currentTarget:ime,...modifiers,preventDefault(){this.defaultPrevented=true;}};
+  h.keydown(event);await tick();await tick();
+  return event.defaultPrevented;
+ };
+ return {h,press,palette,switches,refuseOnce(){refuse=true;}};
+}
+
+test('recent tab toggles actual visits across pinning, repeated frames and a refused activation',async()=>{
+ const {h,palette,press,switches,refuseOnce}=await workspaceNavigation();
+ const recent=()=>press('p','KeyP',{ctrlKey:true,altKey:true});
+ assert.deepEqual(palette.shortcuts().find(action=>action.id==='session:recent')?.keys,['Ctrl+Alt+P']);
+ const registry=fs.readFileSync(new URL('../src-tauri/src/shortcut_actions.txt',import.meta.url),'utf8');
+ assert.match(registry,/^session:recent$/m);
+ await h.click('#new-local-tab');await h.click('#new-local-tab');
+ await press('1','Digit1',{ctrlKey:true});
+ h.click('#workspace-group-pin');h.renderStage();h.renderStage();
+ assert.deepEqual(switches,[2,3,1]);
+ assert.equal(await recent(),true);
+ assert.deepEqual(switches,[2,3,1,3]);
+ refuseOnce();
+ await press('2','Digit2',{ctrlKey:true});
+ await recent();await recent();
+ assert.deepEqual(switches,[2,3,1,3,2,1,3]);
+ palette.setShortcuts([{key:'f8',display:'F8',action:'session:recent'}]);
+ await press('F8','F8',{});
+ assert.equal(switches.at(-1),1);
+});
+
+test('releasing a modifier first cannot type held tab shortcuts into the new PTY',async()=>{
+ const {h,press,switches}=await workspaceNavigation();
+ await h.click('#new-local-tab');
+ for(const [key,code,modifiers] of [['1','Digit1',{ctrlKey:true}],['Tab','Tab',{ctrlKey:true}],
+   ['p','KeyP',{ctrlKey:true,altKey:true}],['T','KeyT',{ctrlKey:true,shiftKey:true}]]){
+  assert.equal(await press(key,code,modifiers),true);
+  const before=switches.length;
+  assert.equal(await press(key==='T'?'t':key,code,{repeat:true}),true,code);
+  assert.equal(switches.length,before);
+ }
+});
+
 test('workspace tab activation reveals the selected button without overriding manual scroll on output',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const own=number=>({session:number.toString(16).padStart(32,'0'),epoch:number,generation:1});
@@ -4339,10 +4400,20 @@ test('workspace tab activation reveals the selected button without overriding ma
 
  strip.scrollTop=22;
  const measured=boundsReads;
+ let writes=0;
+ for(const tab of list.options){
+  tab.dataset=new Proxy(tab.dataset,{set(target,key,value){writes++;return Reflect.set(target,key,value);}});
+  for(const method of ['setAttribute','removeAttribute']){
+   const apply=tab[method].bind(tab);
+   tab[method]=(...args)=>{writes++;return apply(...args);};
+  }
+ }
  const receive=[...h.timers.values()][0];
  await receive();
+ h.renderStage();
  assert.equal(strip.scrollTop,22);
  assert.equal(boundsReads,measured,'a frame from the same terminal does not remeasure its tab');
+ assert.equal(writes,0,'an unchanged stage refresh leaves sidebar tab attributes intact');
 
  await list.options[0].handlers.click();
  assert.equal(list.options[0].getAttribute('aria-current'),'true');

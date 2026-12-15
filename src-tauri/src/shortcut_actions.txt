@@ -109,6 +109,7 @@ session:next
 session:pin
 session:prev
 session:private_title
+session:recent
 session:rename
 session:ssh
 terminal:block_mode

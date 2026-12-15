@@ -227,11 +227,23 @@ test('palette Close dismisses without running results and consumes held Enter', 
   assert.equal(ui.dialog.open, false);
 });
 
+test('a held palette dismissal cannot repeat into a terminal or swallow a different physical key', () => {
+  const ui = palette([]);
+  ui.dialog.send('keydown', {key:'Escape',code:'Escape',target:ui.query});
+  assert.equal(ui.press('Escape',{code:'Escape',repeat:true}).defaultPrevented,true);
+  assert.equal(ui.press('Escape',{code:'Escape'}).defaultPrevented,undefined);
+  assert.equal(ui.press('Escape',{code:'Escape',repeat:true}).defaultPrevented,undefined);
+  ui.dialog.showModal();
+  ui.dialog.send('keydown',{key:'Enter',code:'NumpadEnter',target:ui.close});
+  assert.equal(ui.press('Enter',{code:'NumpadEnter',repeat:true}).defaultPrevented,true);
+  assert.equal(ui.press('Enter',{code:'Enter',repeat:true}).defaultPrevented,undefined);
+});
+
 test('block search shortcut leaves unsupported terminals alone and consumes repeats after modifier release', () => {
   let calls = 0, supported = false, prompt = true;
   const chord = {code:'KeyG',ctrlKey:true,shiftKey:true};
   const ui = palette([{id:'block:search',label:'Find in completed commands',run:()=>{ calls++; },
-    enabled:()=>supported,shortcutEnabled:()=>prompt,captureRepeats:true,shortcuts:[['ctrl+shift+g','Ctrl+Shift+G']]}]);
+    enabled:()=>supported,shortcutEnabled:()=>prompt,shortcuts:[['ctrl+shift+g','Ctrl+Shift+G']]}]);
   ui.dialog.close();
   assert.equal(ui.press('G',chord).defaultPrevented,undefined);
   supported = true; prompt = false;

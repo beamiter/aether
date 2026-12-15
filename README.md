@@ -72,6 +72,7 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | Open a local shell / close the active shell |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous workspace tab |
 | `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous workspace tab |
+| `Ctrl+Alt+P` | Switch to the last used workspace tab |
 | `Ctrl+Shift+L` | Find a local or SSH terminal tab |
 | `Ctrl+1`–`Ctrl+8` / `Ctrl+9` | Select a numbered terminal tab / the last tab |
 | `Ctrl+Shift+E` / `Ctrl+Shift+D` | Split left/right / top/bottom |
@@ -162,6 +163,12 @@ its handle over another tab and pause briefly to preview that tab’s panes.
 Drop at an edge to split. Escape cancels the gesture. Previewing a tab
 leaves focus and PTY ownership in place. A tab with hidden title details
 cannot be merged into a public tab.
+
+Press `Ctrl+Alt+P` to alternate between the two most recently used workspace
+tabs, even after pinning or reordering them. Aether skips closed or unavailable
+tabs and returns to the last focused pane in each split. The visit order stays
+in memory for this window. Remap **Switch to last used tab** with the
+`session:recent` action.
 
 **Find tab** searches local names and SSH destinations in one list. The
 command palette also offers **Equalize pane sizes** for every divider in the

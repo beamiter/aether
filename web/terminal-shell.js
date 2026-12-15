@@ -46,7 +46,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const paletteAction = {id: 'ui:command_palette', label: 'Command palette',
     shortcuts: [['ctrl+shift+p', 'Ctrl+Shift+P']], run: toggle};
   const bindable = [...actions, paletteAction];
-  let paletteEnter = false, rows = [], defaultButton = null;
+  let rows = [], defaultButton = null;
   let {bindings} = shortcutBindings(bindable);
   const heldKeys = new Set();
   const physicalKey = event => event.code && event.code !== 'Unidentified' ? event.code : event.key?.toLowerCase();
@@ -195,7 +195,10 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     // WebKit's search field can consume Escape even with an empty query.
     if (event.key === 'Escape' && !event.defaultPrevented) {
       event.preventDefault();
-      if (!event.repeat) dialog.close();
+      if (!event.repeat) {
+        heldKeys.add(physicalKey(event));
+        dialog.close();
+      }
       return;
     }
     if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
@@ -206,7 +209,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (!close && !fromQuery && index < 0) return;
       event.preventDefault();
       if (!event.repeat) {
-        paletteEnter = true;
+        heldKeys.add(physicalKey(event));
         if (close) dialog.close();
         else (fromQuery ? defaultButton : rows[index].button)?.click();
       }
@@ -220,11 +223,11 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   document.addEventListener('keydown', event => {
     const key = physicalKey(event);
-    if (event.repeat && heldKeys.has(key)) {
-      event.preventDefault();
-      return;
-    }
-    if (paletteEnter && event.key === 'Enter' && event.repeat) {
+    // An accepted shortcut may replace the focused PTY before keyup. Keep
+    // repeats with the original shortcut even after modifiers are released.
+    // A fresh press also retires an old hold if its keyup went missing.
+    if (!event.repeat) heldKeys.delete(key);
+    else if (heldKeys.has(key)) {
       event.preventDefault();
       return;
     }
@@ -244,14 +247,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     // Host shortcuts never become input to the attached PTY.
     event.preventDefault();
     if (!event.repeat) {
-      if (action.captureRepeats && key) heldKeys.add(key);
+      if (key) heldKeys.add(key);
       if (action === paletteAction) toggle();
       else run(action);
     }
   }, true);
   document.addEventListener('keyup', event => {
     heldKeys.delete(physicalKey(event));
-    if (event.key === 'Enter') paletteEnter = false;
   }, true);
   document.defaultView?.addEventListener('blur', () => heldKeys.clear());
   setShortcuts([]);
