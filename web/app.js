@@ -3028,8 +3028,8 @@ colsInput.value ||= '100';rowsInput.value ||= '24';
 const sizes=resizeQueue({getEpoch:()=>changingTab||recovery?null:owner,invoke:(command,{epoch:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),onDone:async()=>{await poll();await history.refreshProjection();},onError:e=>{status.textContent=String(e?.message??e);}});
 const fitSize = document.querySelector('#fit-size');
 const fitViewport = document.querySelector('#active-pane .viewport');
-// At the bottom of the PTY, the spare row below a Block prompt is outside
-// the canvas. Clicking it should still focus the same native input owner.
+// At the bottom of the PTY, the spare rows below a Block prompt are outside
+// the canvas. Clicking them should still focus the same native input owner.
 fitViewport.addEventListener('click',event=>{
   if(event.target===fitViewport&&!event.defaultPrevented&&!event.ctrlKey&&
       activePane.dataset.presentation==='block'&&activePane.dataset.chatSurface==='prompt'){

@@ -2335,15 +2335,15 @@ def exercise_presentations(driver, owned):
             })()
         """, "Block prompt clipped the caret or resized the PTY", content_height, expected_grid)
 
-    verify_input_height(72, grid)
+    verify_input_height(96, grid)
     columns = int(grid.split("×")[0])
     driver.type("#ime-input", "echo " + "Q" * (2 * columns))
-    verify_input_height(120, grid)
+    verify_input_height(144, grid)
     driver.type("#ime-input", "\ue009a\ue000")
-    verify_input_height(120, grid)
+    verify_input_height(144, grid)
     driver.type("#ime-input", "\ue009e\ue000")
     driver.type("#ime-input", "\ue009u\ue000")
-    verify_input_height(72, grid)
+    verify_input_height(96, grid)
     # A draft taller than the seven-row cap must follow both cursor ends.
     # Require a real scroll before checking the caret to avoid reading the
     # previous layout while the PTY is still processing the shortcut.
@@ -2362,7 +2362,7 @@ def exercise_presentations(driver, owned):
     check(driver, scroll + " === arguments[0]", "Block did not follow End", end)
     verify_input_height(168, grid)
     driver.type("#ime-input", "\ue009u\ue000")
-    verify_input_height(72, grid)
+    verify_input_height(96, grid)
     # Exercise both a plain textarea and an ANSI span in the actual WebView.
     for selector, expected in [("textarea", "plain-output"), ("pre span", "src/main.rs:42")]:
         point = driver.execute("""
@@ -2387,7 +2387,7 @@ def exercise_presentations(driver, owned):
         """, "double-click did not preserve the full token in " + selector, selector, expected)
     driver.type("#ime-input", "\ue009=\ue000")
     verify(19, "monospace", *dark)
-    verify_input_height(78)
+    verify_input_height(104)
     driver.click("#settings-open")
     check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "settings unavailable")
     driver.type("#ui-font-size", "\ue013\ue013\ue004")
@@ -2404,17 +2404,17 @@ def exercise_presentations(driver, owned):
     check(driver, "getComputedStyle(document.documentElement).colorScheme === 'light'", "light theme missing")
     driver.click("#appearance-close")
     modes(22, "DejaVu Sans Mono", ("rgb(250, 250, 250)", "rgb(20, 20, 20)", "rgb(200, 0, 0)"))
-    verify_input_height(90)
+    verify_input_height(120)
     driver.type("#ime-input", "seq 1 80" + ENTER)
     check(driver, """
         document.querySelectorAll('#command-block-list .command-block').length === 3 &&
         document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
         document.querySelector('#active-pane .viewport').scrollTop > 0
     """, "full grid did not return to the bottom prompt")
-    verify_input_height(90)
+    verify_input_height(120)
     driver.close_terminal()
     print(json.dumps({"terminal_fonts": [18, 19, 22], "themes": ["aether-default", "light"],
-                      "block_input_heights": [72, 120, 72, 168, 72, 78, 90],
+                      "block_input_heights": [96, 144, 96, 168, 96, 104, 120],
                       "retained_ansi_and_plain_output": True}), flush=True)
 
 

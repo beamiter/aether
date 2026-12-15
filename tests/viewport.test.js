@@ -109,7 +109,7 @@ test('window pixel updates coalesce per owner and a retired request cannot block
 test('a docked prompt and a running program see the same effective grid', () => {
   const viewport=(width,height,border)=>({offsetWidth:width,clientWidth:width-border,getBoundingClientRect:()=>({width,height})});
   const running=viewportDimensions(viewport(780,536,0),{paddingLeft:14,paddingRight:14,paddingTop:10,paddingBottom:10});
-  for (const height of [48,72,96,120,168]) {
+  for (const height of [48,72,96,120,144,168]) {
     const prompt=viewportDimensions(viewport(762,height+20,2),{
       borderLeftWidth:1,borderRightWidth:1,borderTopWidth:10,borderBottomWidth:10,paddingLeft:4,paddingRight:4,
     },undefined,516-height);
@@ -118,17 +118,17 @@ test('a docked prompt and a running program see the same effective grid', () => 
   }
 });
 
-test('Block reserves native input height and follows soft wraps without old output',()=>{
+test('Block reserves an extra terminal row and follows soft wraps without old output',()=>{
   const rows=Array.from({length:30},()=>({wrapped:false}));
   const prompt={rows,cursor_row:29};
-  for(const [cell,height] of [[16,80],[19,76],[24,72],[30,90],[64,128]]){
+  for(const [cell,height] of [[16,96],[19,95],[24,96],[30,120],[64,192]]){
     assert.deepEqual(blockPromptGeometry(prompt,cell),{height,start:28});
   }
   rows[27].wrapped=rows[28].wrapped=true;
-  assert.deepEqual(blockPromptGeometry(prompt),{height:120,start:26});
+  assert.deepEqual(blockPromptGeometry(prompt),{height:144,start:26});
   // Moving back into a wrapped draft must not collapse its following rows.
-  assert.deepEqual(blockPromptGeometry({...prompt,cursor_row:27}),{height:120,start:26});
+  assert.deepEqual(blockPromptGeometry({...prompt,cursor_row:27}),{height:144,start:26});
   const long={rows,cursor_row:17,row_wrapped:rows.map(()=>true)};
   assert.deepEqual(blockPromptGeometry(long),{height:168,start:0});
-  assert.deepEqual(blockPromptGeometry({rows:[{}],cursor_row:0}),{height:72,start:0});
+  assert.deepEqual(blockPromptGeometry({rows:[{}],cursor_row:0}),{height:96,start:0});
 });
