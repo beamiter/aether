@@ -141,6 +141,8 @@ function capturedOutput(document,text,ranges,current,offer){
   let end=0;
   for(const range of ranges){
     const span=document.createElement('span');
+    span.className='command-block-file-ref';
+    span.title='Ctrl+Click to preview local file';
     span.textContent=text.slice(range.start,range.end);
     output.append(text.slice(end,range.start),span);
     hits.set(span,range.start);
@@ -152,12 +154,12 @@ function capturedOutput(document,text,ranges,current,offer){
     return document.activeElement===output;
   }};
   let pressed=null,released=null;
-  const plain=event=>event.isTrusted&&!event.defaultPrevented&&event.button===0&&
-    !event.ctrlKey&&!event.altKey&&!event.shiftKey&&!event.metaKey&&!event.getModifierState?.('AltGraph');
+  const ctrlClick=event=>event.isTrusted&&!event.defaultPrevented&&event.button===0&&
+    event.ctrlKey&&!event.altKey&&!event.shiftKey&&!event.metaKey&&!event.getModifierState?.('AltGraph');
   const moved=event=>Math.abs(event.clientX-pressed.x)>3||Math.abs(event.clientY-pressed.y)>3;
   output.addEventListener('pointerdown',event=>{
     pressed=released=null;
-    if(plain(event)&&event.isPrimary&&event.pointerType==='mouse'&&hits.has(event.target)&&source.current()){
+    if(ctrlClick(event)&&event.isPrimary&&event.pointerType==='mouse'&&hits.has(event.target)&&source.current()){
       pressed={node:event.target,id:event.pointerId,x:event.clientX,y:event.clientY};
     }
   });
@@ -165,14 +167,14 @@ function capturedOutput(document,text,ranges,current,offer){
   output.addEventListener('pointerleave',()=>{pressed=released=null;});
   output.addEventListener('pointercancel',()=>{pressed=released=null;});
   output.addEventListener('pointerup',event=>{
-    released=pressed&&plain(event)&&event.pointerId===pressed.id&&event.target===pressed.node&&!moved(event)
+    released=pressed&&ctrlClick(event)&&event.pointerId===pressed.id&&event.target===pressed.node&&!moved(event)
       ? pressed.node : null;
     pressed=null;
   });
   output.addEventListener('click',event=>{
     const selected=released;
     released=null;
-    if(!plain(event)||event.detail!==1||event.target!==selected||!source.current()||document.getSelection()?.isCollapsed===false)return;
+    if(!ctrlClick(event)||event.detail!==1||event.target!==selected||!source.current()||document.getSelection()?.isCollapsed===false)return;
     if(offer(text,hits.get(selected),source))event.preventDefault();
   });
   return output;

@@ -295,47 +295,42 @@ test('actual panel controller requires explicit local confirmation after Ctrl-le
  await h.el('#preview-confirm-local').handlers.click();assert.equal(reads,1);assert.equal(h.el('#preview-source').textContent,'<script>not executed</script>');
  h.api.dismiss();assert.equal(h.el('#file-preview').hidden,true);assert.equal(h.el('#preview-source').textContent,'');
 });
-test('ordinary local terminal click selects a folder-authorized path and still asks before reading',async()=>{
+test('plain local terminal click does not open preview; Ctrl-click requires explicit confirmation',async()=>{
  const h=panelHarness();let reads=0;
  h.el('#preview-folder').files=[{...file('root/src/App.tsx','one'),arrayBuffer:async()=>{reads++;return bytes('one');}}];
  h.el('#preview-folder').handlers.change();
  h.pointer('pointerdown');h.pointer('pointerup');h.click({ctrlKey:false,isTrusted:true});
+ assert.equal(h.el('#file-preview').hidden,true,'plain single-click must not accidentally open preview');
+ assert.equal(reads,0);
+ h.pointer('pointerdown',{ctrlKey:true});h.pointer('pointerup',{ctrlKey:true});h.click({ctrlKey:true,isTrusted:true});
  assert.equal(h.el('#preview-title').textContent,'src/App.tsx');
  assert.equal(h.el('#preview-confirm-local').focused,true);
  assert.equal(reads,0);
  await h.el('#preview-confirm-local').handlers.click();
  assert.equal(reads,1);assert.equal(h.el('#preview-source').textContent,'one');
 });
-test('ordinary file click belongs to one trusted gesture on the same primary frame, owner and cell',()=>{
- let owner='first',local=true;
- const h=panelHarness({getOwner:()=>owner,isLocalTerminal:()=>local});
- const row={...frame('src/App.tsx'),session:'pty-demo',epoch:1,screen:'primary'};
+test('Ctrl-hover shows pointer affordance and title hint only while Ctrl is held over a previewable path',()=>{
+ const classes=new Set(),attrs=new Map(),docClasses=new Set();
+ const h=panelHarness();
+ const canvas=h.el('canvas');
+ canvas.classList={add:c=>classes.add(c),remove:c=>classes.delete(c)};
+ canvas.dataset={};
+ canvas.getAttribute=k=>attrs.get(k)??null;
+ canvas.setAttribute=(k,v)=>attrs.set(k,v);
+ canvas.removeAttribute=k=>attrs.delete(k);
  h.el('#preview-folder').files=[file('root/src/App.tsx','source')];
- const reset=()=>{owner='first';local=true;h.setFrame(row);h.el('#preview-folder').handlers.change();};
- const click=(extra={})=>h.click({ctrlKey:false,isTrusted:true,...extra});
- for(const [name,act] of [
-  ['released on another cell',()=>h.pointer('pointerup',{clientX:70})],
-  ['another pointer released',()=>h.pointer('pointerup',{pointerId:9})],
-  ['terminal owner changed',()=>{owner='new';h.pointer('pointerup');}],
-  ['visible frame changed',()=>{h.setFrame({...row});h.pointer('pointerup');}],
-  ['snapshot changed',()=>{h.el('#preview-folder').handlers.change();h.pointer('pointerup');}],
-  ['gesture was cancelled',()=>{h.pointer('pointercancel');h.pointer('pointerup');}],
- ]){
-  reset();h.pointer('pointerdown');act();click();
-  assert.equal(h.el('#file-preview').hidden,true,name);
- }
- for(const [name,extra] of [['synthetic click',{isTrusted:false}],['PTY or drag owns click',{defaultPrevented:true}],['modifier changed',{shiftKey:true}]]){
-  reset();h.pointer('pointerdown');h.pointer('pointerup');click(extra);
-  assert.equal(h.el('#file-preview').hidden,true,name);
- }
- reset();local=false;h.pointer('pointerdown');h.pointer('pointerup');click();
- assert.equal(h.el('#file-preview').hidden,true,'remote view');
- for(const f of [{...row,screen:'alternate'}, {...row,rows:[row.rows[0].map((cell,index)=>index===2?{...cell,hyperlink_id:'1'}:cell)]}]){
-  reset();h.setFrame(f);h.pointer('pointerdown');h.pointer('pointerup');click();
-  assert.equal(h.el('#file-preview').hidden,true);
- }
+ h.el('#preview-folder').handlers.change();
+ canvas.handlers.pointermove({clientX:30,clientY:10,ctrlKey:false});
+ assert.equal(classes.has('preview-ctrl-link'),false,'plain hover must not show link cursor');
+ assert.equal(attrs.has('title'),false);
+ canvas.handlers.pointermove({clientX:30,clientY:10,ctrlKey:true});
+ assert.equal(classes.has('preview-ctrl-link'),true);
+ assert.equal(attrs.get('title'),'Ctrl+Click to preview src/App.tsx');
+ h.documentEvent('keyup',{key:'Control',ctrlKey:false});
+ assert.equal(classes.has('preview-ctrl-link'),false,'releasing Ctrl clears hover hint');
+ assert.equal(attrs.has('title'),false);
 });
-test('a peer file gesture keeps the exact frame and selected folder until activation',async()=>{
+test('a peer file gesture requires Ctrl-click and keeps the exact frame and selected folder until activation',async()=>{
  const peer={handlers:{},addEventListener(name,handler){this.handlers[name]=handler;}};
  const parked={...frame('src/App.tsx'),session:'peer',epoch:2,screen:'primary',revision:'7',layout:'3'};
  let owner='first',session='pty-demo',displayed=parked,intent=null,reads=0;
@@ -345,21 +340,23 @@ test('a peer file gesture keeps the exact frame and selected folder until activa
  const fixture={...file('root/src/App.tsx','one'),arrayBuffer:async()=>{reads++;return bytes('one');}};
  const select=()=>{h.el('#preview-folder').files=[fixture];h.el('#preview-folder').handlers.change();};
  function gesture(phase,extra={}){
-  const event={button:0,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,detail:1,
+  const event={button:0,ctrlKey:true,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,detail:1,
    currentTarget:peer,clientX:30,clientY:10,preventDefault(){this.defaultPrevented=true;},...extra};
   peer.handlers[phase](event);
   return event.defaultPrevented;
  }
- const click=()=>{
+ const click=(extra={})=>{
   owner='first';session='pty-demo';h.setEpoch(1);displayed=parked;intent=null;
-  gesture('pointerdown');gesture('pointerup');
-  return gesture('click');
+  gesture('pointerdown',extra);gesture('pointerup',extra);
+  return gesture('click',extra);
  };
  const activate=frame=>{
   owner='next';session='peer';h.setEpoch(2);
   return h.api.offerObservedReference(intent,frame);
  };
  select();
+ assert.equal(click({ctrlKey:false}),undefined,'plain click on peer pane must not arm preview');
+ assert.equal(intent,null);
  gesture('pointerdown');gesture('pointermove',{clientX:35});gesture('pointerup');gesture('click');
  assert.equal(intent,null,'a drag cannot offer a file');
  gesture('pointerdown');displayed={...parked,revision:'8'};gesture('pointerup');gesture('click');

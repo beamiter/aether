@@ -887,6 +887,8 @@ dialog .buttons {
   background: color-mix(in srgb, var(--success) 16%, transparent);
 }
 #file-preview button:disabled {opacity: .42; cursor: default;}
+.preview-ctrl-link {cursor: pointer !important;}
+html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-decoration: underline; text-underline-offset: 2px; color: var(--accent);}
 .preview-meta-row {display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;}
 .preview-meta {display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0;}
 .preview-badge {

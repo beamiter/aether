@@ -909,10 +909,40 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    escapeFocus={owner:origin,target:document.activeElement,source:completedOrigin};
   }
  });
+ let ctrlHeld=false,hoveredSurface=null,hoveredCoords=null;
+ function clearHoverHint(surface){
+  if(!surface)return;
+  surface.classList?.remove('preview-ctrl-link');
+  if(surface.dataset?.previewCtrlTitle!==undefined){
+   const previous=surface.dataset.previewCtrlTitle;
+   delete surface.dataset.previewCtrlTitle;
+   if(previous)surface.setAttribute?.('title',previous);
+   else surface.removeAttribute?.('title');
+  }
+ }
+ function syncHoverHint(){
+  document.documentElement?.classList?.toggle('preview-ctrl-held',ctrlHeld);
+  if(!hoveredSurface)return;
+  const reference=ctrlHeld&&hoveredCoords?hoverReferenceAt(hoveredSurface,hoveredCoords.x,hoveredCoords.y):null;
+  if(reference){
+   hoveredSurface.classList?.add('preview-ctrl-link');
+   if(hoveredSurface.dataset&&hoveredSurface.dataset.previewCtrlTitle===undefined){
+    hoveredSurface.dataset.previewCtrlTitle=hoveredSurface.getAttribute?.('title')??'';
+   }
+   hoveredSurface.setAttribute?.('title',`Ctrl+Click to preview ${reference.path}`);
+  }else clearHoverHint(hoveredSurface);
+ }
+ function setCtrlHeld(next){
+  const active=Boolean(next);
+  if(ctrlHeld===active)return;
+  ctrlHeld=active;
+  syncHoverHint();
+ }
  // Keep Escape repeats off the PTY, then return focus on the physical release.
  // A different interaction or terminal attachment cancels the pending return.
  const cancelEscapeFocus=()=>{escapeFocus=null;};
  document.addEventListener?.('keydown',event=>{
+  if(event.key==='Control'||event.ctrlKey)setCtrlHeld(true);
   observedIntent=null;
   if(!escapeFocus)return;
   if(event.isTrusted&&event.key==='Escape'&&event.repeat){
@@ -920,6 +950,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   }else cancelEscapeFocus();
  },true);
  document.addEventListener?.('keyup',event=>{
+  if(event.key==='Control'||!event.ctrlKey)setCtrlHeld(Boolean(event.ctrlKey));
   if(!escapeFocus||!event.isTrusted||event.key!=='Escape')return;
   const {owner,target,source}=escapeFocus;
   cancelEscapeFocus();
@@ -935,22 +966,24 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   observedIntent=null;
   if(pressed?.inactive)pressed=null;
   if(released?.inactive)released=null;
+  setCtrlHeld(false);
  }
  document.defaultView?.addEventListener('blur',()=>{cancelObservedPointer();cancelEscapeFocus();});
  document.addEventListener?.('visibilitychange',()=>{if(document.hidden)cancelObservedPointer();});
  document.querySelector('#preview-clear').addEventListener('click',()=>{
   pressed=released=observedIntent=null;
+  clearHoverHint(hoveredSurface);
   preview.clear();paths=[];origin=completedOrigin=null;clearHistory();picker.value='';single.value='';choices.replaceChildren();if(quickSwitch?.replaceChildren){quickSwitch.replaceChildren();quickSwitch.hidden=true;}choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
  });
  function terminalPoint(event){
   const epoch=getEpoch(),owner=getOwner();
   if(inactiveSurface&&event.currentTarget===inactiveSurface.canvas){
-   if(event.ctrlKey||!isLocalTerminal()||owner===null||epoch===null)return null;
+   if(!event.ctrlKey||!isLocalTerminal()||owner===null||epoch===null)return null;
    const point=inactiveSurface.hit(event);
    return point&&{...point,inactive:true};
   }
   if(histories.has(event.currentTarget)){
-   if(event.ctrlKey||!isLocalTerminal()||owner===null||epoch===null)return null;
+   if(!event.ctrlKey||!isLocalTerminal()||owner===null||epoch===null)return null;
    const point=histories.get(event.currentTarget)(event);
    return point?.frame?.epoch===epoch&&point.frame.session===getSession()?{...point,owner,history:true}:null;
   }
@@ -962,8 +995,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  function previewButton(event){
   return event.button===0&&!event.altKey&&!event.shiftKey&&!event.metaKey&&!event.getModifierState?.('AltGraph');
  }
- function localPoint(event){
-  if(!event.isTrusted||!previewButton(event)||event.ctrlKey||!paths.length||!isLocalTerminal())return null;
+ function ctrlPoint(event){
+  if(!event.isTrusted||!previewButton(event)||!event.ctrlKey||!paths.length||!isLocalTerminal())return null;
   const point=terminalPoint(event);
   if(point?.history)return point;
   if(point?.frame.screen!=='primary')return null;
@@ -971,6 +1004,21 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const lead=point.col-(cells[point.col].width===0?1:0);
   return cells[lead].hyperlink_id===undefined?point:null;
  }
+ function hoverReferenceAt(surface,clientX,clientY){
+  if(!paths.length||!isLocalTerminal())return null;
+  const target=terminalPoint({currentTarget:surface,ctrlKey:true,clientX,clientY});
+  if(!target)return null;
+  if(!target.history){
+   if(target.frame.screen!=='primary')return null;
+   const cells=target.frame.rows[target.row];
+   const lead=target.col-(cells[pointCol(target)].width===0?1:0);
+   if(cells[lead].hyperlink_id!==undefined)return null;
+  }
+  const matcher=target.history?selectedReferenceAtHistoryCell:selectedReferenceAtCell;
+  const reference=matcher(target.frame,target.row,target.col,preview.authorizedPaths());
+  return reference&&paths.includes(reference.path)?reference:null;
+ }
+ function pointCol(target){return target.col;}
  function samePoint(before,after){
   return before&&after&&before.owner===after.owner&&before.frame===after.frame&&before.row===after.row&&before.col===after.col&&
    before.inactive===after.inactive&&before.target===after.target&&before.layout===after.layout;
@@ -989,36 +1037,46 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   confirmation.hidden=false;confirm.focus();
   return true;
  }
- // Record the painted cell before selection capture can freeze the screen.
- // The existing click capture handlers suppress drags and PTY mouse reports.
+ // Require Ctrl+Click across terminal, history, and inactive panes so plain
+ // clicks never accidentally open the preview sidebar.
  const surfaces=[terminalCanvas,...histories.keys()];
  if(inactiveSurface)surfaces.push(inactiveSurface.canvas);
  for(const surface of surfaces){
   surface.addEventListener('pointerdown',event=>{
    pressed=released=null;
    if(event.defaultPrevented||!event.isPrimary||event.pointerType!=='mouse')return;
-   const point=localPoint(event);
+   const point=ctrlPoint(event);
    if(point)pressed={...point,pointerId:event.pointerId,x:event.clientX,y:event.clientY};
   },true);
   surface.addEventListener('pointerup',event=>{
    const start=pressed;
    pressed=released=null;
-   if(event.pointerId===start?.pointerId&&samePoint(start,localPoint(event))&&
+   if(event.pointerId===start?.pointerId&&samePoint(start,ctrlPoint(event))&&
       (!start.inactive||!event.defaultPrevented&&!moved(start,event)))released=start;
   },true);
   surface.addEventListener('pointercancel',()=>{pressed=released=null;});
-  if(surface===inactiveSurface?.canvas){
-   surface.addEventListener('pointermove',event=>{
-    if(pressed?.inactive&&event.pointerId===pressed.pointerId&&moved(pressed,event))pressed=null;
-   },true);
-   surface.addEventListener('pointerleave',()=>{if(pressed?.inactive)pressed=null;});
-  }
+  surface.addEventListener('pointermove',event=>{
+   if(pressed?.inactive&&event.pointerId===pressed.pointerId&&moved(pressed,event))pressed=null;
+   hoveredSurface=surface;
+   hoveredCoords={x:event.clientX,y:event.clientY};
+   ctrlHeld=Boolean(event.ctrlKey);
+   syncHoverHint();
+  },true);
+  surface.addEventListener('pointerleave',()=>{
+   if(pressed?.inactive)pressed=null;
+   if(hoveredSurface===surface){
+    clearHoverHint(surface);
+    hoveredSurface=null;
+    hoveredCoords=null;
+   }
+  });
   surface.addEventListener('click',event=>{
    const release=released;
    pressed=released=null;
-   if(!previewButton(event)||event.defaultPrevented||!paths.length)return;
-   const target=event.ctrlKey?terminalPoint(event):localPoint(event);
-   if(!target||(!event.ctrlKey&&!samePoint(release,target)))return;
+   if(!previewButton(event)||!event.ctrlKey||event.defaultPrevented||!paths.length)return;
+   const target=terminalPoint(event);
+   if(!target)return;
+   if((target.inactive||target.history)&&!samePoint(release,target))return;
    // Include unsupported names when detecting ambiguity, but never offer
    // them as preview candidates. Single-file mode has no terminal authority.
    const matcher=target.history?selectedReferenceAtHistoryCell:selectedReferenceAtCell;
