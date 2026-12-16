@@ -333,7 +333,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 }
 
 /* Block, Unified and Chat share one native PTY and one command history. */
-#command-block-home :is(#block-bar,#block-empty,#block-timeline,#block-timeline-tip) {display: none;}
+#command-block-home :is(#block-bar,#block-empty,#startup-welcome,#block-timeline,#block-timeline-tip) {display: none;}
 #active-pane {container: pane / inline-size;}
 #active-pane[data-chat-surface="prompt"] #terminal-chat-transcript {flex: 1 1 0;}
 #active-pane[data-chat-surface="running"] #terminal-chat-transcript {display: none;}

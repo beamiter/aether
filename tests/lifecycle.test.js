@@ -89,7 +89,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const document={querySelector:el,querySelectorAll:()=>[],createElement:element,body:element(),documentElement:element(),
   activeElement:null,hidden:false,hasFocus:()=>true,addEventListener:listen(pageEvents),dispatchEvent(){}};
  document.getElementById=id=>Object.assign(el('#'+id),{ownerDocument:document});
- document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}};
+ document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},setTimeout,clearTimeout,ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}};
  el('#terminal-content').clientWidth=1000;
  let workspaceId=0;
  const context={newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
@@ -4860,4 +4860,40 @@ test('sidebar preference persists across reloads, toggles via command palette, a
  assert.equal(dialog.open,true);
  dialog.handlers.click({target:dialog,clientX:20,clientY:20});
  assert.equal(dialog.open,false,'clicking on the dialog backdrop closes it');
+});
+
+test('startup welcome shows only on app launch, syncs its default toggle, and stays hidden on new tabs or when disabled',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ async function launch(initialPrefs=[]){
+  const stored=new Map(initialPrefs);
+  const storage={getItem:k=>stored.get(k)??null,setItem:(k,v)=>stored.set(k,String(v)),removeItem:k=>stored.delete(k)};
+  let epoch=0;
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:false,noRestore:false,execute:false,mode:null,defaultView:'block',jshAvailable:true,workspaceEnabled:false};
+   if(name==='open_shell'){epoch++;return {epoch,generation:1,session:String(epoch).repeat(32)};}
+   if(name==='activate_local_tab'){
+    const owner={epoch:args.owner.epoch,generation:1,session:args.owner.session};
+    return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch:owner.epoch}),input_allowed:true}};
+   }
+   return null;
+  },undefined,undefined,undefined,{},testChannel(),{initializeStartup,shellConfiguration,localStorage:storage});
+  for(let i=0;i<8;i++)await tick();
+  return {h,stored};
+ }
+ const first=await launch();
+ assert.equal(first.h.el('#startup-welcome').hidden,false,'fresh launch shows startup welcome');
+ assert.equal(first.h.el('#welcome-on-startup').checked,true);
+ assert.equal(first.h.el('#startup-welcome-default-toggle').checked,true);
+ first.h.el('#startup-welcome-default-toggle').checked=false;
+ first.h.el('#startup-welcome-default-toggle').handlers.change();
+ assert.equal(first.stored.get('aether.welcome-on-startup'),'0');
+ assert.equal(first.h.el('#welcome-on-startup').checked,false);
+ assert.equal(first.h.el('#welcome-default-toggle').checked,false);
+ await first.h.click('#new-local-tab');
+ assert.equal(first.h.el('#startup-welcome').hidden,true,'new tab dismisses startup welcome and never replays it');
+ assert.equal(first.h.el('#terminal-empty').dataset.sessionClosed,'true');
+
+ const disabled=await launch([['aether.welcome-on-startup','0']]);
+ assert.equal(disabled.h.el('#startup-welcome').hidden,true,'disabled preference skips startup welcome on launch');
+ assert.equal(disabled.h.el('#welcome-on-startup').checked,false);
 });

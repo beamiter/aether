@@ -100,6 +100,38 @@ const passivePanes=[1,2,3,4,5,6,7].map(index=>({
 const restoreLayout=document.querySelector('#restore-local-layout'),saveRecoveredLayout=document.querySelector('#save-recovered-layout');
 const terminalPanel=document.querySelector('#terminal-panel');
 const emptyTerminal=document.querySelector('#terminal-empty');
+const startupWelcome=document.querySelector('#startup-welcome');
+const startupWelcomeFocus=document.querySelector('#startup-welcome-focus');
+const startupWelcomeSsh=document.querySelector('#startup-welcome-ssh');
+const startupWelcomeNew=document.querySelector('#startup-welcome-new');
+let hasOpenedSession=false;
+let startupWelcomeSession=null;
+let startupWelcomeConsumed=false;
+const blockEmptyHint=document.querySelector('#block-empty');
+function welcomeOnStartupEnabled(){
+  const savedStartup=readPreference('aether.startup');
+  if(savedStartup==='welcome')return true;
+  return readPreference('aether.welcome-on-startup')!=='0';
+}
+function syncStartupWelcome(){
+  if(!startupWelcome)return;
+  if(startupWelcome.dataset?.consumed==='true')startupWelcomeConsumed=true;
+  const visible=!startupWelcomeConsumed&&!!startupWelcomeSession&&owner?.session===startupWelcomeSession&&
+    sshSession===null&&!changingTab&&localTabEpochs.size<=1&&
+    activePane.dataset.presentation==='block'&&activePane.dataset.chatSurface!=='running'&&
+    !document.querySelector('#command-block-list')?.children?.length;
+  startupWelcome.hidden=!visible;
+  if(blockEmptyHint&&visible)blockEmptyHint.hidden=true;
+}
+function dismissStartupWelcome(){
+  if(startupWelcomeConsumed&&(!startupWelcome||startupWelcome.hidden))return;
+  startupWelcomeConsumed=true;
+  startupWelcomeSession=null;
+  if(startupWelcome){
+    startupWelcome.hidden=true;
+    if(startupWelcome.dataset)startupWelcome.dataset.consumed='true';
+  }
+}
 const sessionIndicator=document.querySelector('#session-indicator');
 const sessionState=document.querySelector('#session-state');
 const terminalSize=document.querySelector('#terminal-size');
@@ -331,6 +363,7 @@ const inputOwner=()=>!input.disabled?owner:null;
 let shellAgent=null,organism=null;
 function refreshTerminalControls(){
   terminalChat.updateOwner();
+  syncStartupWelcome();
   organism?.updateOwner();
   workflows.updateOwner();
   commandHistory.updateOwner();
@@ -562,7 +595,10 @@ function renderTerminalStage(){
   const title=phase==='idle'?'No session':phase==='preview'?'Frame preview':
     (owner.session===sshSession?'SSH':remoteLabel(epoch)||'Local')+' · '+ownerPhaseLabel[phase];
   if(sessionState.textContent!==title)sessionState.textContent=title;
+  if(owner)hasOpenedSession=true;
   emptyTerminal.hidden=!!(owner||state||changingTab);
+  if(emptyTerminal.dataset)emptyTerminal.dataset.sessionClosed=hasOpenedSession?'true':'false';
+  syncStartupWelcome();
   canvas.tabIndex=emptyTerminal.hidden?0:-1;
   const editTabIndex=phase==='live'?0:-1;
   if(imeInput.tabIndex!==editTabIndex)imeInput.tabIndex=editTabIndex;
@@ -1403,6 +1439,9 @@ localSelection.addEventListener('change',updateLocalSelection);
 
 function invokeAttached(command,{epoch:target,...args},attachment=owner) {
   if(!attachment||attachment.epoch!==target) return Promise.reject(new Error('terminal session changed'));
+  if(['write_shell','key_shell','key_event_shell','text_shell','paste_shell'].includes(command)){
+    dismissStartupWelcome();
+  }
   if(attachment.session===sshSession){
     const kind=command==='ack_shell'&&typeof args.revision==='string'?'ack_packed':
       command==='history_shell'&&args.frameVersion!==undefined?'history_projected':sshCommands[command];
@@ -2051,6 +2090,7 @@ function canLaunchLocalTab(){
 }
 function launchLocalTab(configuration=plainLocalTab,groupMetadata=null){
   if(!canLaunchLocalTab())return;
+  dismissStartupWelcome();
   const options={focusTerminal:true,configuration,groupMetadata};
   if(sshSession===null)return startLocalTab(null,options);
   const previousSshView=sshTabsById.get(activeSshView);
@@ -2515,8 +2555,11 @@ attachLocal.addEventListener('click',async()=>{
   }
   return reconnect(target);
 });
-open.addEventListener('click',()=>openShell({configuration:defaultLocalTab}));
-openIntegrated.addEventListener('click',()=>openShell({configuration:jshLocalTab}));
+open.addEventListener('click',()=>{dismissStartupWelcome();return openShell({configuration:defaultLocalTab});});
+openIntegrated.addEventListener('click',()=>{dismissStartupWelcome();return openShell({configuration:jshLocalTab});});
+startupWelcomeFocus?.addEventListener('click',()=>{dismissStartupWelcome();focusTerminal();});
+startupWelcomeSsh?.addEventListener('click',()=>{dismissStartupWelcome();sshConnect?.click();});
+startupWelcomeNew?.addEventListener('click',()=>{dismissStartupWelcome();return launchTabMode('default');});
 sshForm.addEventListener('submit',event=>{
   event.preventDefault();
   const destination=sshHost.value.trim();
@@ -4987,7 +5030,17 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
     savedLayout=savedWorkspace=savedGroupLayout=null;
     renderSavedLayout();
   },
-  open:async configuration=>{await openShell({configuration});return!!owner;},
+  open:async configuration=>{
+    await openShell({configuration});
+    if(owner&&!startupWelcomeConsumed&&!startupSettings?.safeMode&&welcomeOnStartupEnabled()&&
+        configuration?.presentation==='block'&&sshSession===null&&localTabEpochs.size<=1){
+      startupWelcomeSession=owner.session;
+      syncStartupWelcome();
+    }else{
+      dismissStartupWelcome();
+    }
+    return!!owner;
+  },
   hasLayout:()=>!!(savedLayout||savedWorkspace||savedGroupLayout||retainedLayoutBlocked||protectSavedLayout||localTabEpochs.size),
   preference:()=>readPreference('aether.startup')??'auto',
   configure:settings=>{

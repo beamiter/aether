@@ -1628,54 +1628,321 @@ dialog .buttons {
 #terminal-panes[data-maximized="true"] > section:not(#active-pane) {display: none;}
 #terminal-panes[data-maximized="true"] > #active-pane {grid-area: 1 / 1 / 2 / 2; order: 0;}
 
-/* ===================== Empty / Welcome Hero ===================== */
-#terminal-empty {
-  position: absolute;
-  inset: 0;
+/* ===================== Empty / Welcome Hero (Gemini Breathing Aura) ===================== */
+@keyframes aether-aura-breathe-1 {
+  0%, 100% {transform: translate(-50%, -50%) translate(-108px, -46px) scale(.92); opacity: .52;}
+  33% {transform: translate(-50%, -50%) translate(-58px, -78px) scale(1.16); opacity: .78;}
+  66% {transform: translate(-50%, -50%) translate(-132px, -10px) scale(1.04); opacity: .62;}
+}
+@keyframes aether-aura-breathe-2 {
+  0%, 100% {transform: translate(-50%, -50%) translate(112px, -34px) scale(1.04); opacity: .48;}
+  40% {transform: translate(-50%, -50%) translate(68px, 42px) scale(1.22); opacity: .74;}
+  75% {transform: translate(-50%, -50%) translate(136px, -62px) scale(.9); opacity: .56;}
+}
+@keyframes aether-aura-breathe-3 {
+  0%, 100% {transform: translate(-50%, -50%) translate(18px, 76px) scale(.96); opacity: .42;}
+  50% {transform: translate(-50%, -50%) translate(-44px, 52px) scale(1.24); opacity: .7;}
+}
+@keyframes aether-aura-breathe-4 {
+  0%, 100% {transform: translate(-50%, -50%) translate(0, -18px) scale(.9); opacity: .46;}
+  50% {transform: translate(-50%, -50%) translate(0, -18px) scale(1.16); opacity: .82;}
+}
+@keyframes aether-aura-ring-spin {
+  from {transform: translate(-50%, -50%) rotate(0deg) scale(.97); opacity: .42;}
+  50% {transform: translate(-50%, -50%) rotate(180deg) scale(1.06); opacity: .72;}
+  to {transform: translate(-50%, -50%) rotate(360deg) scale(.97); opacity: .42;}
+}
+@keyframes aether-spark-pulse {
+  0%, 100% {opacity: .62; transform: scale(.92) rotate(0deg);}
+  50% {opacity: 1; transform: scale(1.14) rotate(12deg);}
+}
+@keyframes aether-emblem-breathe {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px rgba(138, 180, 248, .35),
+      0 10px 30px rgba(66, 133, 244, .28),
+      0 0 46px rgba(155, 114, 203, .22),
+      inset 0 1px 0 rgba(255, 255, 255, .18);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(192, 132, 252, .52),
+      0 14px 40px rgba(56, 189, 248, .38),
+      0 0 68px rgba(217, 101, 112, .26),
+      inset 0 1px 0 rgba(255, 255, 255, .28);
+  }
+}
+
+.welcome-hero {
+  position: relative;
   display: grid;
   align-content: center;
   justify-items: center;
-  padding: 24px;
+  padding: 28px 24px;
   text-align: center;
+  overflow: hidden;
+  isolation: isolate;
+}
+#terminal-empty {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 80% 70% at 50% 48%, rgba(66, 133, 244, .09), transparent 72%);
+}
+#startup-welcome {
+  flex: 1 1 auto;
+  min-height: 290px;
+  width: 100%;
+  box-sizing: border-box;
+  background: radial-gradient(ellipse 80% 72% at 50% 48%, rgba(66, 133, 244, .08), transparent 72%);
+}
+#active-pane:not([data-presentation="block"]) #startup-welcome,
+#active-pane[data-chat-surface="running"] #startup-welcome,
+#active-pane[data-chat-surface="fullscreen"] #startup-welcome {
+  display: none;
+}
+.welcome-aura {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+.welcome-aura .aura-orb {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  border-radius: 50%;
+  filter: blur(48px);
+  will-change: transform, opacity;
+}
+.welcome-aura .aura-orb-1 {
+  width: 340px;
+  height: 280px;
+  background: radial-gradient(circle, rgba(66, 133, 244, .46) 0%, rgba(56, 189, 248, .22) 48%, transparent 74%);
+  animation: aether-aura-breathe-1 9.5s ease-in-out infinite;
+}
+.welcome-aura .aura-orb-2 {
+  width: 320px;
+  height: 270px;
+  background: radial-gradient(circle, rgba(155, 114, 203, .44) 0%, rgba(168, 85, 247, .2) 50%, transparent 74%);
+  animation: aether-aura-breathe-2 11s ease-in-out infinite;
+}
+.welcome-aura .aura-orb-3 {
+  width: 290px;
+  height: 230px;
+  background: radial-gradient(circle, rgba(217, 101, 112, .34) 0%, rgba(236, 72, 153, .14) 50%, transparent 74%);
+  animation: aether-aura-breathe-3 8.4s ease-in-out infinite;
+}
+.welcome-aura .aura-orb-4 {
+  width: 240px;
+  height: 210px;
+  background: radial-gradient(circle, rgba(79, 172, 254, .34) 0%, rgba(99, 102, 241, .16) 54%, transparent 76%);
+  animation: aether-aura-breathe-4 6.6s ease-in-out infinite;
+}
+.welcome-aura .aura-ring {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 460px;
+  height: 460px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(66, 133, 244, .22),
+    rgba(56, 189, 248, .18),
+    rgba(155, 114, 203, .24),
+    rgba(217, 101, 112, .20),
+    rgba(66, 133, 244, .22)
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px), transparent 100%);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px), transparent 100%);
+  filter: blur(.6px);
+  animation: aether-aura-ring-spin 18s linear infinite;
+}
+.welcome-card {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  max-width: 36rem;
+  padding: 26px 30px 22px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, #9b72cb 26%, var(--border));
   background:
-    radial-gradient(560px 300px at 50% 42%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%),
-    radial-gradient(420px 260px at 50% 56%, color-mix(in srgb, var(--accent-2) 6%, transparent), transparent 74%);
+    linear-gradient(155deg,
+      color-mix(in srgb, var(--panel) 84%, #4285f4 8%),
+      color-mix(in srgb, var(--panel) 90%, #9b72cb 6%) 55%,
+      color-mix(in srgb, var(--panel) 92%, #0b1017 8%));
+  box-shadow:
+    0 20px 56px rgba(3, 8, 20, .44),
+    0 0 0 1px rgba(255, 255, 255, .04) inset,
+    0 1px 0 rgba(168, 199, 250, .18) inset;
+  backdrop-filter: blur(16px);
 }
 .terminal-symbol {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
-  margin-bottom: 10px;
-  border: 1px solid var(--accent-border);
-  border-radius: 15px;
-  background: linear-gradient(150deg, color-mix(in srgb, var(--panel) 88%, var(--accent) 12%), var(--panel));
-  color: var(--accent);
-  font: 700 21px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  box-shadow: 0 8px 28px color-mix(in srgb, var(--accent) 16%, transparent), inset 0 1px 0 color-mix(in srgb, #fff 10%, transparent);
+  width: 64px;
+  height: 64px;
+  margin-bottom: 12px;
+  border-radius: 18px;
+  border: 1px solid rgba(138, 180, 248, .44);
+  background:
+    radial-gradient(circle at 28% 22%, rgba(79, 172, 254, .32), transparent 58%),
+    radial-gradient(circle at 78% 82%, rgba(155, 114, 203, .30), transparent 62%),
+    linear-gradient(145deg, color-mix(in srgb, var(--panel) 74%, #4285f4 26%), color-mix(in srgb, var(--panel) 88%, #1e1b4b 12%));
+  color: #e8f0fe;
+  font: 700 22px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  animation: aether-emblem-breathe 5.8s ease-in-out infinite;
 }
-#terminal-empty h1 {font-size: 21px; margin: 4px 0 6px; letter-spacing: -.02em;}
-#terminal-empty p {max-width: 28rem; margin: 0 0 18px; font-size: 13.5px;}
-.empty-actions {justify-content: center; gap: 8px;}
-.empty-actions button {padding: 8px 14px; font-size: 1rem; border-radius: var(--radius-md);}
-#open-integrated:not(:disabled) {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent);
+.terminal-symbol .symbol-glyph {
+  background: linear-gradient(135deg, #93c5fd 0%, #c4b5fd 55%, #f9a8d4 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
-#open-integrated:hover:enabled {background: var(--accent-mid);}
+.terminal-symbol .symbol-spark {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  font: 700 11px/1 system-ui, sans-serif;
+  color: #c4b5fd;
+  text-shadow: 0 0 10px rgba(168, 85, 247, .85);
+  animation: aether-spark-pulse 3.6s ease-in-out infinite;
+}
+.welcome-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 180, 248, .28);
+  background: linear-gradient(90deg, rgba(66, 133, 244, .16), rgba(155, 114, 203, .16), rgba(217, 101, 112, .12));
+  color: color-mix(in srgb, var(--accent) 85%, #e8f0fe);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .12em;
+}
+.welcome-spark-dot {
+  color: #c4b5fd;
+  font-size: 11px;
+}
+.welcome-hero h1 {
+  font-size: 23px;
+  font-weight: 700;
+  margin: 2px 0 8px;
+  letter-spacing: -.025em;
+  background: linear-gradient(110deg, var(--fg) 15%, #a8c7fa 52%, #d8b4fe 82%, #f5b8c2 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.welcome-hero p {
+  max-width: 28rem;
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.empty-actions {justify-content: center; gap: 10px;}
+.empty-actions button {
+  padding: 9px 16px;
+  font-size: 1rem;
+  font-weight: 600;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 80%, #8ab4f8 20%);
+  background: color-mix(in srgb, var(--surface-control) 86%, transparent);
+  transition: transform var(--t-fast), box-shadow var(--t-med), border-color var(--t-fast), background var(--t-fast);
+}
+.empty-actions button:hover:enabled {
+  transform: translateY(-1px);
+  border-color: rgba(138, 180, 248, .55);
+  box-shadow: 0 6px 20px rgba(66, 133, 244, .22);
+}
+#open-integrated:not(:disabled),
+.welcome-primary-btn:not(:disabled) {
+  background: linear-gradient(135deg, rgba(66, 133, 244, .34), rgba(155, 114, 203, .30));
+  border-color: rgba(138, 180, 248, .58);
+  color: #e8f0fe;
+  box-shadow: 0 6px 24px rgba(66, 133, 244, .28), inset 0 1px 0 rgba(255, 255, 255, .18);
+}
+#open-integrated:hover:enabled,
+.welcome-primary-btn:hover:enabled {
+  background: linear-gradient(135deg, rgba(66, 133, 244, .48), rgba(155, 114, 203, .44), rgba(217, 101, 112, .30));
+  border-color: rgba(196, 181, 253, .72);
+  box-shadow: 0 10px 30px rgba(66, 133, 244, .38), 0 0 24px rgba(155, 114, 203, .28);
+}
 .empty-shortcuts {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px 18px;
-  margin-top: 22px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
+  margin-top: 20px;
+  padding-top: 15px;
+  width: 100%;
+  border-top: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent, rgba(138, 180, 248, .34), rgba(196, 181, 253, .34), transparent) 1;
   color: var(--muted);
-  font-size: .93rem;
+  font-size: .92rem;
 }
 .empty-shortcuts span {display: inline-flex; align-items: center; gap: 6px;}
+.welcome-startup-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, #8ab4f8 30%);
+  background: color-mix(in srgb, var(--surface-1) 75%, transparent);
+  color: var(--muted);
+  font-size: .9rem;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--t-fast), color var(--t-fast), background var(--t-fast);
+}
+.welcome-startup-toggle:hover {
+  border-color: rgba(138, 180, 248, .55);
+  color: var(--fg);
+  background: color-mix(in srgb, var(--surface-2) 85%, #4285f4 8%);
+}
+.welcome-startup-toggle input {
+  width: auto;
+  margin: 0;
+  accent-color: #8ab4f8;
+  cursor: pointer;
+}
+/* Closed-last-tab mode: keep session actions accessible without replaying the startup welcome hero. */
+#terminal-empty[data-session-closed="true"] .welcome-aura,
+#terminal-empty[data-session-closed="true"] .welcome-kicker,
+#terminal-empty[data-session-closed="true"] .welcome-startup-toggle,
+#terminal-empty[data-session-closed="true"] .empty-shortcuts {
+  display: none;
+}
+#terminal-empty[data-session-closed="true"] .welcome-card {
+  padding: 20px 24px;
+  box-shadow: var(--shadow-sm);
+  border-color: var(--border);
+  background: var(--surface-1);
+}
+#terminal-empty[data-session-closed="true"] .terminal-symbol {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+  animation: none;
+  box-shadow: none;
+}
+#terminal-empty[data-session-closed="true"] .terminal-symbol .symbol-spark {display: none;}
+#terminal-empty[data-session-closed="true"] h1 {
+  font-size: 17px;
+  background: none;
+  color: var(--fg);
+}
+#terminal-empty[data-session-closed="true"] p {
+  margin-bottom: 14px;
+}
 
 /* ===================== Status Bar ===================== */
 .terminal-status {

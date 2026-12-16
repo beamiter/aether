@@ -127,6 +127,7 @@
         <div><input id="ui-font-size" type="number" min="11" max="19" step="1" value="13">
           <button id="ui-zoom-reset" type="button">Reset</button></div>
         <label><input id="agent-enabled" type="checkbox" checked> Agent Workspace</label>
+        <label><input id="welcome-on-startup" type="checkbox" checked> Show welcome page on startup</label>
         <p id="workspace-preferences-status" role="status"></p>
       </div>
       <div id="window-opacity-controls"><label for="window-opacity">Window opacity</label>
@@ -521,19 +522,30 @@
       </div>
       <button id="terminal-chat-send" type="button" disabled>Send command</button>
     </div>
-    <div id="terminal-empty">
-      <span class="terminal-symbol" aria-hidden="true">&gt;_</span>
-      <h1>Start a terminal session</h1>
-      <p>Open a local shell, start jsh with command blocks, or connect to an SSH host.</p>
-      <div class="empty-actions">
-        <button id="open-integrated" type="button" disabled title="Open the live jsh terminal">Open live jsh</button>
-        <button id="show-ssh-connection" type="button" disabled>Connect over SSH</button>
-        <button id="attach" type="button" disabled>Reconnect view</button>
+    <div id="terminal-empty" class="welcome-hero">
+      <div class="welcome-aura" aria-hidden="true">
+        <span class="aura-orb aura-orb-1"></span>
+        <span class="aura-orb aura-orb-2"></span>
+        <span class="aura-orb aura-orb-3"></span>
+        <span class="aura-orb aura-orb-4"></span>
+        <span class="aura-ring"></span>
       </div>
-      <div class="empty-shortcuts" aria-hidden="true">
-        <span><kbd>Ctrl+Shift+T</kbd> New shell</span>
-        <span><kbd>Ctrl+Shift+P</kbd> Command palette</span>
-        <span><kbd>Ctrl+Shift+E</kbd> Split pane</span>
+      <div class="welcome-card">
+        <span class="terminal-symbol" aria-hidden="true"><span class="symbol-glyph">&gt;_</span><span class="symbol-spark">✦</span></span>
+        <span class="welcome-kicker" aria-hidden="true"><span class="welcome-spark-dot">✦</span> AETHER TERMINAL</span>
+        <h1>Start a terminal session</h1>
+        <p>Open a local shell, start jsh with command blocks, or connect to an SSH host.</p>
+        <div class="empty-actions">
+          <button id="open-integrated" type="button" disabled title="Open the live jsh terminal">Open live jsh</button>
+          <button id="show-ssh-connection" type="button" disabled>Connect over SSH</button>
+          <button id="attach" type="button" disabled>Reconnect view</button>
+        </div>
+        <div class="empty-shortcuts" aria-hidden="true">
+          <span><kbd>Ctrl+Shift+T</kbd> New shell</span>
+          <span><kbd>Ctrl+Shift+P</kbd> Command palette</span>
+          <span><kbd>Ctrl+Shift+E</kbd> Split pane</span>
+        </div>
+        <label class="welcome-startup-toggle"><input id="welcome-default-toggle" type="checkbox" checked><span>Show welcome page on startup</span></label>
       </div>
     </div>
   </section>
@@ -754,6 +766,32 @@
       <p id="command-block-status" role="status"></p>
     </details>
     <p id="command-block-no-bookmarks" hidden>No bookmarked commands in this session.</p>
+    <div id="startup-welcome" class="welcome-hero welcome-hero-inline" hidden>
+      <div class="welcome-aura" aria-hidden="true">
+        <span class="aura-orb aura-orb-1"></span>
+        <span class="aura-orb aura-orb-2"></span>
+        <span class="aura-orb aura-orb-3"></span>
+        <span class="aura-orb aura-orb-4"></span>
+        <span class="aura-ring"></span>
+      </div>
+      <div class="welcome-card">
+        <span class="terminal-symbol" aria-hidden="true"><span class="symbol-glyph">&gt;_</span><span class="symbol-spark">✦</span></span>
+        <span class="welcome-kicker" aria-hidden="true"><span class="welcome-spark-dot">✦</span> AETHER TERMINAL</span>
+        <h1>Start a terminal session</h1>
+        <p>Type below to use the current shell, open a new one, or connect to an SSH host.</p>
+        <div class="empty-actions">
+          <button id="startup-welcome-focus" class="welcome-primary-btn" type="button">Use this shell</button>
+          <button id="startup-welcome-ssh" type="button">Connect over SSH</button>
+          <button id="startup-welcome-new" type="button">New shell</button>
+        </div>
+        <div class="empty-shortcuts" aria-hidden="true">
+          <span><kbd>Ctrl+Shift+T</kbd> New shell</span>
+          <span><kbd>Ctrl+Shift+P</kbd> Command palette</span>
+          <span><kbd>Ctrl+Shift+E</kbd> Split pane</span>
+        </div>
+        <label class="welcome-startup-toggle"><input id="startup-welcome-default-toggle" type="checkbox" checked><span>Show welcome page on startup</span></label>
+      </div>
+    </div>
     <div id="block-empty" hidden><strong>Run a command to get started</strong>
       <span>Select a finished command to reuse it. Right-click for actions.</span></div>
     <div id="command-block-list" tabindex="-1"></div>

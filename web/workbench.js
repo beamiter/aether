@@ -19,7 +19,7 @@ export function interfaceSize(value) {
 }
 
 export function installWorkbench(document, options) {
-  const {invoke,read,write,requestFit,focusTerminal,showHistory,toolPanelFocus,launch,changeDefault,zoom,composing} = options;
+  const {invoke,read,write,requestFit,focusTerminal,showHistory,toolPanelFocus,launch,changeDefault,zoom,composing,onWelcomePreference} = options;
   const get = id => document.getElementById(id);
   const win = document.defaultView;
   const panel = get('terminal-tools'), group = get('agent-workspace'), heading = get('center-heading');
@@ -257,9 +257,34 @@ export function installWorkbench(document, options) {
   }
 
   const size = get('ui-font-size'), startup = get('startup-view');
+  const welcomePref = get('welcome-on-startup');
+  const welcomeToggles = [welcomePref, get('welcome-default-toggle'), get('startup-welcome-default-toggle')].filter(Boolean);
   const info = get('workspace-preferences-status');
   const storedStartup = read('aether.startup');
   startup.value = ['auto','block','unified','chat','terminal','welcome'].includes(storedStartup) ? storedStartup : 'auto';
+  const storedWelcome = read('aether.welcome-on-startup');
+  let welcomeEnabled = storedStartup === 'welcome' ? true : storedWelcome !== '0';
+  function syncWelcomeToggles(enabled) {
+    welcomeEnabled = Boolean(enabled);
+    for (const toggle of welcomeToggles) toggle.checked = welcomeEnabled;
+  }
+  syncWelcomeToggles(welcomeEnabled);
+  for (const toggle of welcomeToggles) {
+    toggle.addEventListener('change', () => {
+      const enabled = Boolean(toggle.checked);
+      syncWelcomeToggles(enabled);
+      write('aether.welcome-on-startup', enabled ? '1' : '0');
+      if (!enabled && startup.value === 'welcome') {
+        startup.value = 'auto';
+        write('aether.startup', 'auto');
+        changeDefault('auto');
+      }
+      onWelcomePreference?.(enabled);
+      if (info) info.textContent = enabled
+        ? 'Welcome page will show when launching the app.'
+        : 'Welcome page disabled on future app launches.';
+    });
+  }
   const tabView=get('new-tab-view'), savedTab=read('aether.new-tab-view');
   tabView.value=['terminal','block','unified','chat'].includes(savedTab)?savedTab:'inherit';
   tabView.addEventListener('change',() => {
@@ -271,6 +296,11 @@ export function installWorkbench(document, options) {
   });
   startup.addEventListener('change',() => {
     write('aether.startup',startup.value);
+    if (startup.value === 'welcome' && !welcomeEnabled) {
+      syncWelcomeToggles(true);
+      write('aether.welcome-on-startup', '1');
+      onWelcomePreference?.(true);
+    }
     changeDefault(startup.value);
     info.textContent = 'Applies on restart. Saved layouts are kept.';
   });

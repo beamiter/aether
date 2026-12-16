@@ -630,7 +630,12 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(unified&&!currentCommandBlock()){
       navigationButtons.next.disabled=newer.disabled=!canBrowseBlocks()||!total||atBottom();
     }
-    empty.hidden=!!total||filter!=='all'||!!request;
+    const startupWelcome = document.querySelector('#startup-welcome');
+    if (total > 0 && startupWelcome && !startupWelcome.hidden) {
+      startupWelcome.hidden = true;
+      startupWelcome.dataset.consumed = 'true';
+    }
+    empty.hidden=!!total||filter!=='all'||!!request||(!!startupWelcome&&!startupWelcome.hidden);
   }
 
   function goLive(){
