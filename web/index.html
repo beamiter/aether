@@ -1653,7 +1653,7 @@
 </div>
 </details>
 <aside id="file-preview" hidden aria-label="Local source preview">
-  <div id="preview-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag to resize preview panel"></div>
+  <div id="preview-resize-handle" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag to resize preview panel (double-click to reset)"></div>
   <header class="preview-header">
     <div class="preview-title-row">
       <div class="preview-nav-group">
@@ -1665,6 +1665,8 @@
         <h2 id="preview-title" title=""></h2>
       </div>
       <div class="preview-header-actions">
+        <button id="preview-font-dec" type="button" class="preview-icon-btn" title="Decrease preview font size" aria-label="Decrease font size" hidden>A−</button>
+        <button id="preview-font-inc" type="button" class="preview-icon-btn" title="Increase preview font size" aria-label="Increase font size" hidden>A+</button>
         <button id="preview-dock-toggle" type="button" class="preview-icon-btn" aria-pressed="false" title="Toggle wide / standard drawer width">&#8644;</button>
         <button id="preview-close" type="button" class="preview-close-btn" title="Close preview (Esc)">Close</button>
       </div>
@@ -1673,18 +1675,22 @@
       <div id="preview-meta" class="preview-meta"></div>
       <select id="preview-quick-switch" class="preview-quick-switch" aria-label="Switch authorized file" hidden></select>
     </div>
+    <div id="preview-inline-error" class="preview-inline-error" role="alert" hidden></div>
     <div class="preview-toolbar">
       <button id="preview-markdown-toggle" type="button" aria-pressed="false" aria-controls="preview-markdown" hidden>Rendered</button>
+      <button id="preview-outline-toggle" type="button" aria-pressed="false" aria-controls="preview-outline" hidden>Outline</button>
       <button id="preview-wrap-toggle" type="button" aria-pressed="true" hidden>Wrap</button>
       <button id="preview-copy-path" type="button" hidden>Copy path</button>
       <button id="preview-copy-text" type="button" hidden>Copy text</button>
       <button id="preview-copy-line" type="button" disabled hidden>Copy line</button>
       <button id="preview-vim9" type="button" hidden>Open verified local file in Vim9…</button>
     </div>
+    <div id="preview-outline" class="preview-outline" hidden aria-label="Document outline"></div>
     <div id="preview-source-tools" hidden>
       <div class="preview-find-row">
         <label class="preview-find-input-wrap"><span class="sr-only">Find in source</span><input id="preview-source-query" type="search" placeholder="Find in file… (Ctrl+F)" maxlength="4096" aria-keyshortcuts="Control+F"></label>
         <label class="preview-case-toggle" title="Match case"><input id="preview-source-case" type="checkbox"><span>Aa</span></label>
+        <label class="preview-case-toggle" title="Match whole word"><input id="preview-source-word" type="checkbox"><span>W</span></label>
         <button id="preview-source-prev" type="button" title="Previous match (Shift+Enter)" disabled>&#9650;</button>
         <button id="preview-source-next" type="button" title="Next match (Enter)" disabled>&#9660;</button>
       </div>
@@ -1710,6 +1716,7 @@
         <option value="400">400%</option>
       </select>
       <button id="preview-raster-zoom-in" type="button" title="Zoom in (+)">+</button>
+      <span id="preview-raster-fit-pct" class="preview-badge" hidden></span>
       <label class="preview-raster-check"><input id="preview-raster-original" type="checkbox" aria-controls="preview-raster-viewport"> Original</label>
       <label class="preview-raster-check"><input id="preview-raster-checker" type="checkbox" checked> Grid</label>
     </div>

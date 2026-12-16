@@ -22,13 +22,18 @@ export function sourceDocument(raw) {
       return range ? text.slice(range.start, range.end) : null;
     },
     lineRange,
-    find(query, matchCase) {
+    find(query, matchCase, wholeWord = false) {
       const hits = [];
       if (!query || query.length > MAX_FIND_LENGTH || query.includes('\n')) {
         return {hits, truncated: false};
       }
       const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const pattern = new RegExp(literal, matchCase ? 'gu' : 'giu');
+      const startsWord = /[\p{L}\p{N}_]/u.test(query[0]);
+      const endsWord = /[\p{L}\p{N}_]/u.test(query[query.length - 1]);
+      const expr = wholeWord
+        ? `${startsWord ? '(?<![\\p{L}\\p{N}_])' : ''}${literal}${endsWord ? '(?![\\p{L}\\p{N}_])' : ''}`
+        : literal;
+      const pattern = new RegExp(expr, matchCase ? 'gu' : 'giu');
       let line = 1;
       for (const match of text.matchAll(pattern)) {
         if (hits.length === MATCH_LIMIT) return {hits, truncated: true};

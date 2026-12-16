@@ -2,10 +2,14 @@ import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell
 import {nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
-import {detectLanguage, formatByteSize, renderHighlightedSource} from './file-preview-syntax.js';
+import {detectLanguage, extractOutline, formatByteSize, isMarkdownPath, renderHighlightedSource, tokenizeSource} from './file-preview-syntax.js';
 
 const RASTER_ZOOM_STEPS = [25, 50, 75, 100, 125, 150, 200, 400];
 const WIDTH_STORAGE_KEY = 'aether.previewPanelWidth';
+const FONT_STORAGE_KEY = 'aether.previewFontSize';
+const DEFAULT_FONT_SIZE = 12.5;
+const MIN_FONT_SIZE = 10;
+const MAX_FONT_SIZE = 20;
 
 function readStoredWidth() {
  try {
@@ -23,6 +27,28 @@ function saveStoredWidth(width) {
  } catch {}
 }
 
+function clearStoredWidth() {
+ try {
+  globalThis.localStorage?.removeItem(WIDTH_STORAGE_KEY);
+ } catch {}
+}
+
+function readStoredFontSize() {
+ try {
+  const raw = globalThis.localStorage?.getItem(FONT_STORAGE_KEY);
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= MIN_FONT_SIZE && value <= MAX_FONT_SIZE ? value : DEFAULT_FONT_SIZE;
+ } catch {
+  return DEFAULT_FONT_SIZE;
+ }
+}
+
+function saveStoredFontSize(size) {
+ try {
+  globalThis.localStorage?.setItem(FONT_STORAGE_KEY, String(size));
+ } catch {}
+}
+
 function revealDelta(start, end, portStart, portSize) {
  // Round outward so WebKit's fractional coordinates do not clip the match.
  if(end-start>portSize||start<portStart)return Math.floor(start-portStart);
@@ -37,13 +63,18 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  let escapeFocus=null;
  let historyStack=[],historyIndex=-1,navigatingHistory=false;
  let currentItem=null,currentLang=detectLanguage(''),selectedLine=null,wrapEnabled=true,rasterZoom='fit';
+ let cachedTokens=null,cachedOutline=[],outlineOpen=false,activeGutterBtn=null,gutterButtons=null;
+ let previewFontSize=readStoredFontSize();
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  if(typeof globalThis.__TAURI__?.core?.invoke==='function')picker.accept='application/x-aether-folder-snapshot';
  const filenameEl=document.querySelector('#preview-filename');
  const metaEl=document.querySelector('#preview-meta');
+ const inlineErrorEl=document.querySelector('#preview-inline-error');
  const quickSwitch=document.querySelector('#preview-quick-switch');
  const backBtn=document.querySelector('#preview-back');
  const forwardBtn=document.querySelector('#preview-forward');
+ const fontDecBtn=document.querySelector('#preview-font-dec');
+ const fontIncBtn=document.querySelector('#preview-font-inc');
  const dockToggle=document.querySelector('#preview-dock-toggle');
  const resizeHandle=document.querySelector('#preview-resize-handle');
  const bodyScroll=document.querySelector('#preview-body-scroll');
@@ -51,6 +82,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const gutterEl=document.querySelector('#preview-gutter');
  const highlightEl=document.querySelector('#preview-source-highlight');
  const wrapToggle=document.querySelector('#preview-wrap-toggle');
+ const outlineToggle=document.querySelector('#preview-outline-toggle');
+ const outlineEl=document.querySelector('#preview-outline');
  const copyPathBtn=document.querySelector('#preview-copy-path');
  const copyTextBtn=document.querySelector('#preview-copy-text');
  const copyLineBtn=document.querySelector('#preview-copy-line');
@@ -65,11 +98,37 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const rasterZoomSelect=document.querySelector('#preview-raster-zoom');
  const rasterZoomOut=document.querySelector('#preview-raster-zoom-out');
  const rasterZoomIn=document.querySelector('#preview-raster-zoom-in');
+ const rasterFitPct=document.querySelector('#preview-raster-fit-pct');
  const rasterChecker=document.querySelector('#preview-raster-checker');
 
  const storedWidth=readStoredWidth();
  if(storedWidth && panel.style?.setProperty){
   panel.style.setProperty('--preview-width', `${storedWidth}px`);
+ }
+ function applyPreviewFontSize(){
+  if(panel.style?.setProperty){
+   panel.style.setProperty('--preview-font-size', `${previewFontSize}px`);
+  }
+  if(fontDecBtn) fontDecBtn.disabled = previewFontSize <= MIN_FONT_SIZE;
+  if(fontIncBtn) fontIncBtn.disabled = previewFontSize >= MAX_FONT_SIZE;
+ }
+ applyPreviewFontSize();
+ fontDecBtn?.addEventListener?.('click',()=>{
+  previewFontSize = Math.max(MIN_FONT_SIZE, Math.round((previewFontSize - 1) * 10) / 10);
+  saveStoredFontSize(previewFontSize);
+  applyPreviewFontSize();
+ });
+ fontIncBtn?.addEventListener?.('click',()=>{
+  previewFontSize = Math.min(MAX_FONT_SIZE, Math.round((previewFontSize + 1) * 10) / 10);
+  saveStoredFontSize(previewFontSize);
+  applyPreviewFontSize();
+ });
+
+ function setInlineError(message){
+  if(!inlineErrorEl) return;
+  const text = String(message || '').trim();
+  inlineErrorEl.textContent = text;
+  inlineErrorEl.hidden = !text;
  }
 
  function activeScroller(){
@@ -97,11 +156,29 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   updateHistoryButtons();
  }
 
+ function updateRasterFitReadout(){
+  if(!rasterFitPct) return;
+  if(rasterZoom !== 'fit' || !currentItem?.width || !currentItem?.height){
+   rasterFitPct.hidden = true;
+   rasterFitPct.textContent = '';
+   return;
+  }
+  const rect = raster.getBoundingClientRect?.();
+  if(rect?.width && currentItem.width > 0){
+   const pct = Math.max(1, Math.round((rect.width / currentItem.width) * 100));
+   rasterFitPct.textContent = `Fit ${pct}%`;
+   rasterFitPct.hidden = false;
+  } else {
+   rasterFitPct.hidden = true;
+  }
+ }
+
  function syncRasterDisplay(){
-  const isOriginal = rasterZoom === '100' || rasterOriginal.checked;
+  const isOriginal = rasterZoom === '100';
+  rasterOriginal.checked = isOriginal;
   const checker = rasterChecker ? rasterChecker.checked : true;
   rasterViewport.setAttribute?.('data-checker', String(checker));
-  rasterViewport.className = (rasterZoom !== 'fit' || isOriginal) ? 'original-size' : '';
+  rasterViewport.className = rasterZoom !== 'fit' ? 'original-size' : '';
   if(raster.style){
    if(rasterZoom === 'fit'){
     raster.style.width = '';
@@ -118,25 +195,26 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    }
   }
   if(rasterZoomSelect) rasterZoomSelect.value = rasterZoom;
-  rasterOriginal.checked = rasterZoom === '100';
+  updateRasterFitReadout();
+ }
+
+ function stepRasterZoom(zoomIn){
+  if(rasterViewport.hidden) return;
+  if(zoomIn){
+   const current = rasterZoom === 'fit' ? 75 : (Number(rasterZoom) || 100);
+   const higher = RASTER_ZOOM_STEPS.find(step => step > current) ?? 400;
+   rasterZoom = String(higher);
+  } else {
+   const current = rasterZoom === 'fit' ? 100 : (Number(rasterZoom) || 100);
+   const lower = [...RASTER_ZOOM_STEPS].reverse().find(step => step < current);
+   rasterZoom = lower ? String(lower) : 'fit';
+  }
+  syncRasterDisplay();
  }
 
  function sizeRaster(original){
   rasterZoom = original ? '100' : 'fit';
-  rasterOriginal.checked = original;
-  rasterViewport.setAttribute?.('data-checker', String(rasterChecker?.checked !== false));
-  rasterViewport.className = original ? 'original-size' : '';
-  if(raster.style){
-   if(original && currentItem?.width && currentItem?.height){
-    raster.style.width = `${currentItem.width}px`;
-    raster.style.height = `${currentItem.height}px`;
-   } else {
-    raster.style.width = '';
-    raster.style.height = '';
-   }
-   raster.style.imageRendering = '';
-  }
-  if(rasterZoomSelect) rasterZoomSelect.value = rasterZoom;
+  syncRasterDisplay();
   rasterViewport.scrollLeft = rasterViewport.scrollTop = 0;
  }
 
@@ -148,29 +226,48 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   rasterZoom = rasterZoomSelect.value || 'fit';
   syncRasterDisplay();
  });
- rasterZoomOut?.addEventListener?.('click',()=>{
-  if(rasterViewport.hidden) return;
-  const current = rasterZoom === 'fit' ? 100 : (Number(rasterZoom) || 100);
-  const lower = [...RASTER_ZOOM_STEPS].reverse().find(step => step < current);
-  rasterZoom = lower ? String(lower) : 'fit';
-  syncRasterDisplay();
- });
- rasterZoomIn?.addEventListener?.('click',()=>{
-  if(rasterViewport.hidden) return;
-  const current = rasterZoom === 'fit' ? 75 : (Number(rasterZoom) || 100);
-  const higher = RASTER_ZOOM_STEPS.find(step => step > current) ?? 400;
-  rasterZoom = String(higher);
-  syncRasterDisplay();
- });
+ rasterZoomOut?.addEventListener?.('click',()=>stepRasterZoom(false));
+ rasterZoomIn?.addEventListener?.('click',()=>stepRasterZoom(true));
  rasterChecker?.addEventListener?.('change',()=>{
   if(!rasterViewport.hidden) syncRasterDisplay();
  });
+ rasterViewport?.addEventListener?.('dblclick',()=>{
+  if(rasterViewport.hidden) return;
+  sizeRaster(rasterZoom === 'fit');
+ });
+ rasterViewport?.addEventListener?.('wheel',event=>{
+  if(rasterViewport.hidden || !event.ctrlKey) return;
+  event.preventDefault();
+  stepRasterZoom(event.deltaY < 0);
+ },{passive:false});
+ if(rasterViewport?.addEventListener && document.defaultView){
+  rasterViewport.addEventListener('pointerdown',event=>{
+   if(rasterViewport.hidden || event.button !== 0 || rasterZoom === 'fit') return;
+   const startX = event.clientX, startY = event.clientY;
+   const startLeft = rasterViewport.scrollLeft, startTop = rasterViewport.scrollTop;
+   rasterViewport.classList?.add('dragging');
+   const move = e => {
+    rasterViewport.scrollLeft = startLeft - (e.clientX - startX);
+    rasterViewport.scrollTop = startTop - (e.clientY - startY);
+   };
+   const up = () => {
+    rasterViewport.classList?.remove('dragging');
+    document.defaultView.removeEventListener('pointermove', move);
+    document.defaultView.removeEventListener('pointerup', up);
+    document.defaultView.removeEventListener('pointercancel', up);
+   };
+   document.defaultView.addEventListener('pointermove', move);
+   document.defaultView.addEventListener('pointerup', up);
+   document.defaultView.addEventListener('pointercancel', up);
+  });
+ }
 
  const confirmation=document.querySelector('#preview-confirmation'),confirm=document.querySelector('#preview-confirm-local'),showButton=document.querySelector('#preview-show');
  const edit=document.querySelector('#preview-vim9');
  const tools = document.querySelector('#preview-source-tools');
  const query = document.querySelector('#preview-source-query');
  const matchCase = document.querySelector('#preview-source-case');
+ const wholeWord = document.querySelector('#preview-source-word');
  const previous = document.querySelector('#preview-source-prev');
  const next = document.querySelector('#preview-source-next');
  const findStatus = document.querySelector('#preview-source-find-status');
@@ -191,15 +288,29 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    body.classList.remove('syntax-underlay');
    return;
   }
-  renderHighlightedSource(document, highlightEl, source.text, currentLang, hits, activeMatch);
+  renderHighlightedSource(document, highlightEl, source.text, currentLang, hits, activeMatch, cachedTokens);
   body.classList.add('syntax-underlay');
  }
 
- function updateGutter(){
+ function syncActiveGutterLine(){
+  if(!gutterButtons) return;
+  if(activeGutterBtn){
+   activeGutterBtn.classList?.remove('active');
+   activeGutterBtn = null;
+  }
+  if(selectedLine !== null && selectedLine >= 1 && selectedLine <= gutterButtons.length){
+   activeGutterBtn = gutterButtons[selectedLine - 1];
+   activeGutterBtn?.classList?.add('active');
+  }
+ }
+
+ function updateGutter(forceRebuild = false){
   if(!gutterEl?.replaceChildren || !body.classList) return;
   if(!source || formatted){
    gutterEl.replaceChildren();
    gutterEl.hidden = true;
+   gutterButtons = null;
+   activeGutterBtn = null;
    return;
   }
   const total = source.lineCount;
@@ -207,6 +318,13 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(wrapEnabled || total > 6000){
    gutterEl.replaceChildren();
    gutterEl.hidden = true;
+   gutterButtons = null;
+   activeGutterBtn = null;
+   return;
+  }
+  if(!forceRebuild && gutterButtons && gutterButtons.length === total){
+   gutterEl.hidden = false;
+   syncActiveGutterLine();
    return;
   }
   const nodes = [];
@@ -218,15 +336,72 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    btn.dataset.line = String(line);
    nodes.push(btn);
   }
+  gutterButtons = nodes;
+  activeGutterBtn = (selectedLine !== null && selectedLine >= 1 && selectedLine <= nodes.length) ? nodes[selectedLine - 1] : null;
   gutterEl.hidden = false;
   gutterEl.replaceChildren(...nodes);
  }
+
+ function updateOutline(){
+  if(!outlineToggle || !outlineEl?.replaceChildren) return;
+  const available = !!source && cachedOutline.length > 0;
+  outlineToggle.hidden = !available;
+  if(!available){
+   outlineOpen = false;
+   outlineToggle.setAttribute?.('aria-pressed', 'false');
+   outlineEl.hidden = true;
+   outlineEl.replaceChildren();
+   return;
+  }
+  outlineToggle.setAttribute?.('aria-pressed', String(outlineOpen));
+  outlineEl.hidden = !outlineOpen;
+  if(!outlineOpen) return;
+  const nodes = [];
+  for(const item of cachedOutline){
+   const btn = document.createElement('button');
+   btn.type = 'button';
+   btn.className = `preview-outline-item level-${Math.min(item.level, 4)}`;
+   if(btn.dataset) btn.dataset.line = String(item.line);
+   const label = document.createElement('span');
+   label.className = 'preview-outline-label';
+   label.textContent = item.label;
+   const lineBadge = document.createElement('span');
+   lineBadge.className = 'preview-outline-line';
+   lineBadge.textContent = `:${item.line}`;
+   btn.append(label, lineBadge);
+   nodes.push(btn);
+  }
+  outlineEl.replaceChildren(...nodes);
+ }
+
+ outlineToggle?.addEventListener?.('click',()=>{
+  if(!source || !cachedOutline.length) return;
+  outlineOpen = !outlineOpen;
+  updateOutline();
+ });
+ outlineEl?.addEventListener?.('click',event=>{
+  const target = event.target?.closest?.('[data-line]') ?? event.target;
+  const line = Number.parseInt(target?.dataset?.line || '', 10);
+  if(!Number.isSafeInteger(line)) return;
+  if(formatted && markdownView?.querySelector){
+   const headingNode = markdownView.querySelector(`[data-line="${line}"]`);
+   if(headingNode?.scrollIntoView){
+    headingNode.scrollIntoView({block:'start',behavior:'smooth'});
+    return;
+   }
+   setMarkdownFormat(false);
+  }
+  activeMatch = -1;
+  selectLine(line, `Line ${line} of ${source.lineCount}`);
+ });
 
  function updateCopyControls(){
   const hasItem = !!currentItem;
   const hasSource = !!source;
   if(copyPathBtn) copyPathBtn.hidden = !hasItem;
   if(copyTextBtn) copyTextBtn.hidden = !hasSource;
+  if(fontDecBtn) fontDecBtn.hidden = !hasSource;
+  if(fontIncBtn) fontIncBtn.hidden = !hasSource;
   if(copyLineBtn){
    copyLineBtn.hidden = !hasSource;
    copyLineBtn.disabled = !hasSource || selectedLine === null || source.line(selectedLine) === null;
@@ -307,6 +482,27 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    document.defaultView.addEventListener('pointerup', up);
    document.defaultView.addEventListener('pointercancel', up);
   });
+  resizeHandle.addEventListener('dblclick', () => {
+   if(!panel.style?.removeProperty) return;
+   panel.style.removeProperty('--preview-width');
+   panel.classList?.remove('preview-wide');
+   dockToggle?.setAttribute?.('aria-pressed', 'false');
+   clearStoredWidth();
+  });
+  resizeHandle.addEventListener('keydown', event => {
+   if(event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+   if(!panel.style?.setProperty) return;
+   event.preventDefault();
+   const viewWidth = document.defaultView.innerWidth || 1280;
+   const current = panel.getBoundingClientRect?.().width || 480;
+   const step = event.shiftKey ? 80 : 24;
+   const delta = event.key === 'ArrowLeft' ? step : -step;
+   const width = Math.max(300, Math.min(Math.floor(viewWidth * 0.88), Math.round(current + delta)));
+   panel.classList?.remove('preview-wide');
+   dockToggle?.setAttribute?.('aria-pressed', 'false');
+   panel.style.setProperty('--preview-width', `${width}px`);
+   saveStoredWidth(width);
+  });
  }
 
  function updateMeta(item, admitted){
@@ -332,6 +528,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    const ext = base.includes('.') ? base.split('.').pop().toUpperCase() : 'IMAGE';
    addBadge(ext, true);
    addBadge(`${item.width} × ${item.height} px`);
+   const mp = (item.width * item.height) / 1_000_000;
+   if(mp >= 0.1) addBadge(`${mp.toFixed(mp >= 1 ? 1 : 2)} MP`);
    if(admitted?.bytes?.byteLength) addBadge(formatByteSize(admitted.bytes.byteLength));
   } else if(source){
    addBadge(currentLang.label, true);
@@ -366,8 +564,9 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  });
  let source = null, hits = [], activeMatch = -1, truncated = false, referenceLine = null;
 
- function markRange(start, end, revealColumns = false) {
+ function markRange(start, end, revealColumns = false, kind = 'line') {
   const mark = document.createElement('mark');
+  if (mark.dataset) mark.dataset.kind = kind;
   mark.textContent = source.text.slice(start, end);
   body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
   updateSyntaxUnderlay();
@@ -396,7 +595,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   }
   selectedLine = lineNumber;
   if (gotoInput) gotoInput.value = String(lineNumber);
-  markRange(range.start, range.end);
+  markRange(range.start, range.end, false, 'line');
   updateGutter();
   updateCopyControls();
   if (findStatus && statusText !== null) findStatus.textContent = statusText;
@@ -408,7 +607,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if (range) {
    selectedLine = referenceLine;
    if (gotoInput) gotoInput.value = String(referenceLine);
-   markRange(range.start, range.end);
+   markRange(range.start, range.end, false, 'line');
    updateGutter();
    updateCopyControls();
   }
@@ -441,10 +640,29 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    selectLine(line, `Line ${line} of ${source.lineCount}`);
   }
  });
+ // Clicking a line inside source text (without dragging a selection) selects it so Copy line works directly.
+ body?.addEventListener?.('click', () => {
+  if (!source || formatted) return;
+  const sel = document.defaultView?.getSelection?.();
+  if (!sel || !sel.isCollapsed || !sel.anchorNode || !body.contains?.(sel.anchorNode)) return;
+  try {
+   const range = document.createRange?.();
+   if (!range) return;
+   range.selectNodeContents(body);
+   range.setEnd(sel.anchorNode, sel.anchorOffset);
+   const prefix = range.toString();
+   let line = 1;
+   for (let k = 0; k < prefix.length; k++) if (prefix[k] === '\n') line++;
+   if (line >= 1 && line <= source.lineCount && line !== selectedLine) {
+    activeMatch = -1;
+    selectLine(line, `Line ${line} of ${source.lineCount}`);
+   }
+  } catch {}
+ });
 
  function findResults() {
   if (!source || !query) return;
-  ({hits, truncated} = source.find(query.value, matchCase.checked));
+  ({hits, truncated} = source.find(query.value, matchCase.checked, !!wholeWord?.checked));
   activeMatch = -1;
   previous.disabled = next.disabled = hits.length === 0;
   findStatus.textContent = query.value ? sourceMatchStatus(hits, activeMatch, truncated) : '';
@@ -458,13 +676,14 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const {start, end, line} = hits[activeMatch];
   selectedLine = line;
   if (gotoInput) gotoInput.value = String(line);
-  markRange(start, end, true);
+  markRange(start, end, true, 'match');
   updateGutter();
   updateCopyControls();
   findStatus.textContent = sourceMatchStatus(hits, activeMatch, truncated);
  }
  query?.addEventListener('input', findResults);
  matchCase?.addEventListener('change', findResults);
+ wholeWord?.addEventListener?.('change', findResults);
  previous?.addEventListener('click', () => revealMatch(true));
  next?.addEventListener('click', () => revealMatch(false));
  query?.addEventListener('keydown', event => {
@@ -488,6 +707,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  confirmation.hidden=true;
  const preview=createFilePreview({render(item,admitted=null){
   snapshot=admitted;currentItem=item;editControl();
+  if(item) setInlineError('');
   const active=document.activeElement;
   const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&
    (active===body||active===rasterOriginal||active===rasterViewport||active===markdownToggle));
@@ -496,16 +716,19 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   rasterTools.hidden=rasterViewport.hidden=true;
   raster.width=1;raster.height=1;raster.hidden=true;
   panel.classList?.toggle('has-raster', !!item?.bitmap);
-  if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);rasterTools.hidden=rasterViewport.hidden=raster.hidden=false;}
+  if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);rasterTools.hidden=rasterViewport.hidden=raster.hidden=false;updateRasterFitReadout();}
   panel.hidden=!item;title.textContent=item?item.path:'';
   const loading = !!item && !item.bitmap && !admitted;
   panel.setAttribute?.('aria-busy', String(loading));
   source = admitted ? sourceDocument(item.text) : null;
   currentLang = detectLanguage(item?.path || '');
+  cachedTokens = source && currentLang.id !== 'plain' ? tokenizeSource(source.text, currentLang) : null;
+  cachedOutline = source ? extractOutline(source.text, currentLang) : [];
+  outlineOpen = false;
   selectedLine = null;
   if(gotoInput) gotoInput.value = '';
   if (formatted) markdownView.replaceChildren();
-  markdown = !!source && /\.(?:md|markdown)$/i.test(item.path);
+  markdown = !!source && isMarkdownPath(item.path);
   formatted = body.hidden = false;
   if (codeFrame) codeFrame.hidden = !!item?.bitmap;
   if (markdownView) markdownView.hidden = true;
@@ -528,12 +751,13 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    if(quickSwitch && paths.includes(item.path)) quickSwitch.value = item.path;
   }
   updateMeta(item, admitted);
-  updateGutter();
+  updateOutline();
+  updateGutter(true);
   updateSyntaxUnderlay();
   updateCopyControls();
   if(moveFocus)(item?body:showButton).focus({preventScroll:true});
   if (source) showReferenceLine();
- },onError(message){selectionError=true;notice.textContent=message;}});
+ },onError(message){selectionError=true;notice.textContent=message;setInlineError(message);}});
  const single=document.querySelector('#preview-single');
  function populate(selected){
   pressed=released=observedIntent=null;
@@ -649,6 +873,17 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    event.preventDefault();event.stopPropagation();
    revealMatch(event.shiftKey);
    return;
+  }
+  if(!rasterViewport.hidden && !event.ctrlKey && document.activeElement !== query && document.activeElement !== gotoInput){
+   if(event.key==='+' || event.key==='='){
+    event.preventDefault();event.stopPropagation();stepRasterZoom(true);return;
+   }
+   if(event.key==='-'){
+    event.preventDefault();event.stopPropagation();stepRasterZoom(false);return;
+   }
+   if(event.key==='0'){
+    event.preventDefault();event.stopPropagation();sizeRaster(false);return;
+   }
   }
   if(event.shiftKey)return;
   if(event.ctrlKey&&event.key?.toLowerCase()==='f'&&source&&query&&(formatted||!tools?.hidden)){

@@ -786,9 +786,53 @@ dialog .buttons {
   background: transparent;
   transition: background var(--t-fast);
 }
-#preview-resize-handle:hover, #file-preview.resizing #preview-resize-handle {
+#preview-resize-handle:hover, #preview-resize-handle:focus-visible, #file-preview.resizing #preview-resize-handle {
   background: color-mix(in srgb, var(--accent) 55%, transparent);
+  outline: none;
 }
+.preview-inline-error {
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--failure) 55%, transparent);
+  background: color-mix(in srgb, var(--failure) 14%, transparent);
+  color: var(--failure);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.preview-inline-error[hidden] {display: none;}
+.preview-outline {
+  max-height: 168px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--code-bg);
+}
+.preview-outline[hidden] {display: none;}
+.preview-outline-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.preview-outline-item:hover {background: var(--accent-soft);}
+.preview-outline-item.level-2 {padding-left: 18px;}
+.preview-outline-item.level-3 {padding-left: 28px;}
+.preview-outline-item.level-4 {padding-left: 38px;}
+.preview-outline-label {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.preview-outline-line {flex: 0 0 auto; font: 10.5px ui-monospace, monospace; color: var(--muted);}
 .preview-header {
   flex: 0 0 auto;
   display: flex;
@@ -939,7 +983,7 @@ dialog .buttons {
   user-select: none;
   padding: 10px 0;
   text-align: right;
-  font: 12.5px/1.55 var(--terminal-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font: var(--preview-font-size, 12.5px)/1.55 var(--terminal-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   color: color-mix(in srgb, var(--muted) 72%, transparent);
   background: color-mix(in srgb, var(--panel) 55%, transparent);
   border-right: 1px solid var(--border-subtle);
@@ -963,7 +1007,7 @@ dialog .buttons {
   margin: 0;
   padding: 10px 12px;
   box-sizing: border-box;
-  font: 12.5px/1.55 var(--terminal-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font: var(--preview-font-size, 12.5px)/1.55 var(--terminal-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   tab-size: 4;
   unicode-bidi: plaintext;
   white-space: pre;
@@ -975,15 +1019,29 @@ dialog .buttons {
 #preview-source-highlight:empty {display: none;}
 #preview-source {position: relative; background: transparent;}
 #preview-source.syntax-underlay {color: transparent; caret-color: currentColor;}
-#preview-source.syntax-underlay::selection {background: rgba(122, 162, 247, .32); color: transparent;}
+#preview-source.syntax-underlay::selection {background: color-mix(in srgb, var(--accent) 32%, transparent); color: transparent;}
 #preview-source mark {
-  background: #f8a92f;
-  color: #1b1204;
+  background: color-mix(in srgb, var(--warning) 72%, transparent);
+  color: inherit;
   border-radius: 2px;
-  box-shadow: 0 0 0 1px rgba(248, 169, 47, .65);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 80%, transparent);
 }
-.preview-hit {background: rgba(246, 216, 126, .28); color: var(--ui-text); border-radius: 2px;}
-.preview-hit-active {background: rgba(248, 169, 47, .65); color: #1b1204; border-radius: 2px;}
+#preview-source.syntax-underlay mark[data-kind="line"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: transparent;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+#preview-source:not(.syntax-underlay) mark[data-kind="line"] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+#preview-source.syntax-underlay mark[data-kind="match"] {
+  background: color-mix(in srgb, var(--warning) 58%, transparent);
+  color: transparent;
+}
+.preview-hit {background: color-mix(in srgb, var(--warning) 28%, transparent); color: inherit; border-radius: 2px;}
+.preview-hit-active {background: color-mix(in srgb, var(--warning) 62%, transparent); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 85%, transparent);}
 .tok-keyword {color: var(--accent);}
 .tok-type {color: var(--code-type);}
 .tok-string {color: var(--success);}
@@ -1018,16 +1076,53 @@ dialog .buttons {
   background: var(--terminal-canvas-bg);
 }
 #preview-raster-viewport[data-checker="true"] {
-  background-color: #1c2530;
+  background-color: color-mix(in srgb, var(--panel) 84%, var(--border));
   background-image:
-    linear-gradient(45deg, #273342 25%, transparent 25%),
-    linear-gradient(-45deg, #273342 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #273342 75%),
-    linear-gradient(-45deg, transparent 75%, #273342 75%);
+    linear-gradient(45deg, color-mix(in srgb, var(--border) 42%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--border) 42%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--border) 42%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--border) 42%, transparent) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
-#preview-raster-viewport.original-size {display: block;}
+#preview-raster-viewport.original-size {display: block; cursor: grab;}
+#preview-raster-viewport.original-size.dragging {cursor: grabbing; user-select: none;}
+#preview-markdown {font-size: calc(var(--preview-font-size, 12.5px) + 1px); line-height: 1.6;}
+#preview-markdown pre[data-lang] {position: relative; padding-top: 26px;}
+#preview-markdown pre[data-lang]::before {
+  content: attr(data-lang);
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  font: 600 10px/1.2 ui-monospace, monospace;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--muted);
+}
+#preview-markdown code:not(pre code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--terminal-font-family, ui-monospace, monospace);
+  font-size: .9em;
+}
+#preview-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: .92em;
+  display: block;
+  overflow-x: auto;
+}
+#preview-markdown th, #preview-markdown td {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+#preview-markdown th {background: var(--surface-1); font-weight: 600;}
+#preview-markdown li.md-task {list-style: none; margin-left: -14px;}
+#preview-markdown li.md-task-done {color: var(--muted);}
 #preview-raster {
   display: block;
   max-width: 100%;

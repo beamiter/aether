@@ -3,7 +3,7 @@ import {admittedRows,rowCell} from './channel-rows.js';
 // Host-owned, opt-in local snapshot preview. No terminal output grants access:
 // only File objects supplied by the user's directory picker may be read.
 const MAX_FILES=2048, MAX_TEXT_BYTES=256*1024;
-const TEXT_EXT=/\.(?:txt|md|markdown|tsx?|jsx?|json|css|rs|toml|ya?ml|svg|html?|xml|sh|py|c|h|cpp)(?::[0-9]+){0,2}$/i;
+const TEXT_EXT=/(?:(?:\.(?:txt|md|markdown|mdx|tsx?|jsx?|mjs|cjs|mts|cts|json|jsonc|css|scss|less|rs|toml|ya?ml|svg|html?|xml|sh|bash|zsh|fish|nix|py|pyi|c|h|cc|cpp|cxx|hpp|hh|go|sql|diff|patch|java|kt|kts|rb|swift|lua|zig|ini|conf|cfg|csv|tsv|log|proto|graphql|gql))|(?:(?:^|\/)(?:Dockerfile(?:\.[^/:]+)?|Makefile|GNUmakefile)))(?::[0-9]+){0,2}$/i;
 export function localSnapshotPath(path){
  if(typeof path!=='string'||path.length>4096||!path||/^[A-Za-z]:/.test(path)||path.startsWith('/')||path.includes('\\')||/[\p{Cc}\p{Cf}]/u.test(path))return null;
  const parts=path.split('/');

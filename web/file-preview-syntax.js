@@ -1,4 +1,4 @@
-// Inert, zero-dependency syntax tokenizer for local source preview.
+// Inert, zero-dependency syntax tokenizer and document outline extractor for local source preview.
 // Produces plain text spans with token classes; never interprets HTML or scripts.
 
 const KEYWORDS = {
@@ -7,49 +7,116 @@ const KEYWORDS = {
   python: new Set(['and','as','assert','async','await','break','class','continue','def','del','elif','else','except','False','finally','for','from','global','if','import','in','is','lambda','None','nonlocal','not','or','pass','raise','return','True','try','while','with','yield','match','case']),
   c: new Set(['auto','bool','break','case','catch','char','class','const','constexpr','continue','default','delete','do','double','else','enum','explicit','extern','false','float','for','friend','goto','if','inline','int','long','mutable','namespace','new','noexcept','nullptr','operator','private','protected','public','register','return','short','signed','sizeof','static','struct','switch','template','this','throw','true','try','typedef','typename','union','unsigned','using','virtual','void','volatile','while']),
   go: new Set(['break','case','chan','const','continue','default','defer','else','fallthrough','false','for','func','go','goto','if','import','interface','iota','map','nil','package','range','return','select','struct','switch','true','type','var']),
-  shell: new Set(['case','do','done','elif','else','esac','export','fi','for','function','if','in','local','readonly','return','select','then','until','while','true','false']),
-  sql: new Set(['select','from','where','insert','into','values','update','set','delete','create','table','drop','alter','index','join','left','right','inner','outer','on','as','and','or','not','null','is','in','order','by','group','having','limit','offset','distinct','union','all','case','when','then','else','end','primary','key','foreign','references','default','true','false']),
+  java: new Set(['abstract','assert','boolean','break','byte','case','catch','char','class','const','continue','default','do','double','else','enum','extends','false','final','finally','float','for','if','implements','import','instanceof','int','interface','long','native','new','null','package','private','protected','public','record','return','sealed','short','static','strictfp','super','switch','synchronized','this','throw','throws','transient','true','try','var','void','volatile','while','yield']),
+  kotlin: new Set(['abstract','actual','annotation','as','break','by','catch','class','companion','const','constructor','continue','crossinline','data','do','else','enum','expect','external','false','final','finally','for','fun','if','import','in','infix','init','inline','inner','interface','internal','is','lateinit','noinline','null','object','open','operator','out','override','package','private','protected','public','reified','return','sealed','super','suspend','tailrec','this','throw','true','try','typealias','val','var','vararg','when','where','while']),
+  ruby: new Set(['alias','and','begin','break','case','class','def','defined?','do','else','elsif','end','ensure','false','for','if','in','module','next','nil','not','or','redo','rescue','retry','return','self','super','then','true','undef','unless','until','when','while','yield','require','require_relative','include','extend','attr_reader','attr_writer','attr_accessor']),
+  swift: new Set(['actor','any','as','associatedtype','async','await','break','case','catch','class','continue','default','defer','deinit','do','else','enum','extension','fallthrough','false','fileprivate','for','func','guard','if','import','in','init','inout','internal','is','let','mutating','nil','nonmutating','open','operator','override','private','protocol','public','repeat','rethrows','return','self','Self','some','static','struct','subscript','super','switch','throw','throws','true','try','typealias','var','where','while']),
+  lua: new Set(['and','break','do','else','elseif','end','false','for','function','goto','if','in','local','nil','not','or','repeat','return','then','true','until','while']),
+  zig: new Set(['addrspace','align','allowzero','and','anyframe','anytype','asm','async','await','break','callconv','catch','comptime','const','continue','defer','else','enum','errdefer','error','export','extern','false','fn','for','if','inline','linksection','noalias','noinline','nosuspend','null','opaque','or','orelse','packed','pub','resume','return','struct','suspend','switch','test','threadlocal','true','try','undefined','union','unreachable','var','volatile','while']),
+  shell: new Set(['case','do','done','elif','else','esac','export','fi','for','function','if','in','local','readonly','return','select','then','until','while','true','false','set','unset','shift','source','eval','exec','trap']),
+  sql: new Set(['select','from','where','insert','into','values','update','set','delete','create','table','drop','alter','index','join','left','right','inner','outer','on','as','and','or','not','null','is','in','order','by','group','having','limit','offset','distinct','union','all','case','when','then','else','end','primary','key','foreign','references','default','true','false','with','returning','exists','between','like','ilike','desc','asc']),
+  proto: new Set(['syntax','edition','package','import','public','weak','option','message','enum','service','rpc','returns','stream','oneof','map','reserved','extensions','extend','repeated','optional','required','to','max','true','false']),
+  graphql: new Set(['query','mutation','subscription','fragment','on','type','interface','union','enum','input','scalar','extend','implements','directive','schema','repeatable','true','false','null']),
 };
 
 const EXT_LANG = {
-  rs: { id: 'rust', label: 'Rust', lineComment: '//', blockComment: ['/*', '*/'] },
+  rs: { id: 'rust', label: 'Rust', lineComment: '//', blockComment: ['/*', '*/'], nestedBlock: true },
   js: { id: 'js', label: 'JavaScript', lineComment: '//', blockComment: ['/*', '*/'] },
   mjs: { id: 'js', label: 'JavaScript', lineComment: '//', blockComment: ['/*', '*/'] },
   cjs: { id: 'js', label: 'JavaScript', lineComment: '//', blockComment: ['/*', '*/'] },
   jsx: { id: 'js', label: 'JSX', lineComment: '//', blockComment: ['/*', '*/'] },
   ts: { id: 'js', label: 'TypeScript', lineComment: '//', blockComment: ['/*', '*/'] },
+  mts: { id: 'js', label: 'TypeScript', lineComment: '//', blockComment: ['/*', '*/'] },
+  cts: { id: 'js', label: 'TypeScript', lineComment: '//', blockComment: ['/*', '*/'] },
   tsx: { id: 'js', label: 'TSX', lineComment: '//', blockComment: ['/*', '*/'] },
   py: { id: 'python', label: 'Python', lineComment: '#', blockComment: null },
+  pyi: { id: 'python', label: 'Python', lineComment: '#', blockComment: null },
   c: { id: 'c', label: 'C', lineComment: '//', blockComment: ['/*', '*/'] },
   h: { id: 'c', label: 'C/C++ Header', lineComment: '//', blockComment: ['/*', '*/'] },
   cpp: { id: 'c', label: 'C++', lineComment: '//', blockComment: ['/*', '*/'] },
   cc: { id: 'c', label: 'C++', lineComment: '//', blockComment: ['/*', '*/'] },
+  cxx: { id: 'c', label: 'C++', lineComment: '//', blockComment: ['/*', '*/'] },
   hpp: { id: 'c', label: 'C++ Header', lineComment: '//', blockComment: ['/*', '*/'] },
+  hh: { id: 'c', label: 'C++ Header', lineComment: '//', blockComment: ['/*', '*/'] },
   go: { id: 'go', label: 'Go', lineComment: '//', blockComment: ['/*', '*/'] },
+  java: { id: 'java', label: 'Java', lineComment: '//', blockComment: ['/*', '*/'] },
+  kt: { id: 'kotlin', label: 'Kotlin', lineComment: '//', blockComment: ['/*', '*/'], nestedBlock: true },
+  kts: { id: 'kotlin', label: 'Kotlin', lineComment: '//', blockComment: ['/*', '*/'], nestedBlock: true },
+  rb: { id: 'ruby', label: 'Ruby', lineComment: '#', blockComment: null },
+  swift: { id: 'swift', label: 'Swift', lineComment: '//', blockComment: ['/*', '*/'], nestedBlock: true },
+  lua: { id: 'lua', label: 'Lua', lineComment: '--', blockComment: ['--[[', ']]'] },
+  zig: { id: 'zig', label: 'Zig', lineComment: '//', blockComment: null },
   sh: { id: 'shell', label: 'Shell', lineComment: '#', blockComment: null },
   bash: { id: 'shell', label: 'Bash', lineComment: '#', blockComment: null },
   zsh: { id: 'shell', label: 'Zsh', lineComment: '#', blockComment: null },
+  fish: { id: 'shell', label: 'Fish', lineComment: '#', blockComment: null },
+  nix: { id: 'shell', label: 'Nix', lineComment: '#', blockComment: ['/*', '*/'] },
   json: { id: 'json', label: 'JSON', lineComment: null, blockComment: null },
+  jsonc: { id: 'json', label: 'JSONC', lineComment: '//', blockComment: ['/*', '*/'] },
   toml: { id: 'toml', label: 'TOML', lineComment: '#', blockComment: null },
   yml: { id: 'yaml', label: 'YAML', lineComment: '#', blockComment: null },
   yaml: { id: 'yaml', label: 'YAML', lineComment: '#', blockComment: null },
+  ini: { id: 'toml', label: 'INI', lineComment: ';', blockComment: null },
+  conf: { id: 'toml', label: 'Config', lineComment: '#', blockComment: null },
+  cfg: { id: 'toml', label: 'Config', lineComment: '#', blockComment: null },
   css: { id: 'css', label: 'CSS', lineComment: null, blockComment: ['/*', '*/'] },
   scss: { id: 'css', label: 'SCSS', lineComment: '//', blockComment: ['/*', '*/'] },
+  less: { id: 'css', label: 'LESS', lineComment: '//', blockComment: ['/*', '*/'] },
   html: { id: 'markup', label: 'HTML', lineComment: null, blockComment: ['<!--', '-->'] },
   htm: { id: 'markup', label: 'HTML', lineComment: null, blockComment: ['<!--', '-->'] },
   xml: { id: 'markup', label: 'XML', lineComment: null, blockComment: ['<!--', '-->'] },
   svg: { id: 'markup', label: 'SVG', lineComment: null, blockComment: ['<!--', '-->'] },
   md: { id: 'markdown', label: 'Markdown', lineComment: null, blockComment: null },
   markdown: { id: 'markdown', label: 'Markdown', lineComment: null, blockComment: null },
+  mdx: { id: 'markdown', label: 'MDX', lineComment: null, blockComment: null },
   sql: { id: 'sql', label: 'SQL', lineComment: '--', blockComment: ['/*', '*/'] },
   diff: { id: 'diff', label: 'Diff', lineComment: null, blockComment: null },
   patch: { id: 'diff', label: 'Patch', lineComment: null, blockComment: null },
+  proto: { id: 'proto', label: 'Protobuf', lineComment: '//', blockComment: ['/*', '*/'] },
+  graphql: { id: 'graphql', label: 'GraphQL', lineComment: '#', blockComment: null },
+  gql: { id: 'graphql', label: 'GraphQL', lineComment: '#', blockComment: null },
+  csv: { id: 'plain', label: 'CSV', lineComment: null, blockComment: null },
+  tsv: { id: 'plain', label: 'TSV', lineComment: null, blockComment: null },
+  log: { id: 'plain', label: 'Log', lineComment: null, blockComment: null },
   txt: { id: 'plain', label: 'Plain Text', lineComment: null, blockComment: null },
 };
 
+const FENCE_ALIASES = {
+  rust: EXT_LANG.rs,
+  javascript: EXT_LANG.js,
+  typescript: EXT_LANG.ts,
+  python: EXT_LANG.py,
+  golang: EXT_LANG.go,
+  shell: EXT_LANG.sh,
+  shellscript: EXT_LANG.sh,
+  console: EXT_LANG.sh,
+  'c++': EXT_LANG.cpp,
+  cxx: EXT_LANG.cpp,
+  kotlin: EXT_LANG.kt,
+  ruby: EXT_LANG.rb,
+  markdown: EXT_LANG.md,
+  protobuf: EXT_LANG.proto,
+};
+
+export function stripLocationSuffix(path) {
+  return String(path || '').replace(/(?::[0-9]+){1,2}$/, '');
+}
+
+export function isMarkdownPath(path) {
+  const clean = stripLocationSuffix(path);
+  return /\.(?:md|markdown|mdx)$/i.test(clean);
+}
+
+export function detectLanguageByFence(info) {
+  const tag = String(info || '').trim().split(/[\s{]/)[0].toLowerCase();
+  if (!tag) return null;
+  return EXT_LANG[tag] || FENCE_ALIASES[tag] || null;
+}
+
 export function detectLanguage(path) {
   if (!path) return { id: 'plain', label: 'Plain Text', lineComment: null, blockComment: null };
-  const base = path.split('/').pop() || path;
+  const clean = stripLocationSuffix(path);
+  const base = clean.split('/').pop() || clean;
   const lower = base.toLowerCase();
   if (lower === 'dockerfile' || lower.startsWith('dockerfile.')) {
     return { id: 'shell', label: 'Dockerfile', lineComment: '#', blockComment: null };
@@ -88,6 +155,40 @@ function isDigit(ch) {
   return c >= 48 && c <= 57;
 }
 
+function isLineLeadIndent(text, i) {
+  let k = i - 1;
+  while (k >= 0 && (text[k] === ' ' || text[k] === '\t')) k--;
+  return k < 0 || text[k] === '\n';
+}
+
+function canStartJsRegex(text, i) {
+  let k = i - 1;
+  while (k >= 0 && (text[k] === ' ' || text[k] === '\t')) k--;
+  if (k < 0) return true;
+  const prev = text[k];
+  if ('([{=,:;!?&|+-*%^~\n'.includes(prev)) return true;
+  if (isIdentPart(prev)) {
+    let s = k;
+    while (s > 0 && isIdentPart(text[s - 1])) s--;
+    const word = text.slice(s, k + 1);
+    return word === 'return' || word === 'case' || word === 'throw' || word === 'typeof' || word === 'void' || word === 'in' || word === 'of';
+  }
+  return false;
+}
+
+function scanRustRawString(text, i) {
+  let k = i;
+  if (text[k] === 'b') k++;
+  if (text[k] !== 'r') return -1;
+  k++;
+  let hashes = 0;
+  while (k < text.length && text[k] === '#') { hashes++; k++; }
+  if (text[k] !== '"') return -1;
+  const close = '"' + '#'.repeat(hashes);
+  const end = text.indexOf(close, k + 1);
+  return end === -1 ? text.length : end + close.length;
+}
+
 // Tokenize source into [{kind, text}] preserving every character verbatim.
 export function tokenizeSource(text, lang) {
   if (!text || !lang || lang.id === 'plain') {
@@ -102,7 +203,7 @@ export function tokenizeSource(text, lang) {
     for (const part of text.split(/(\n)/)) {
       if (part === '\n' || part === '') {
         if (part) tokens.push({ kind: null, text: part });
-      } else if (part.startsWith('+++') || part.startsWith('---')) {
+      } else if (part.startsWith('+++') || part.startsWith('---') || part.startsWith('diff ') || part.startsWith('index ')) {
         tokens.push({ kind: 'meta', text: part });
       } else if (part.startsWith('@@')) {
         tokens.push({ kind: 'type', text: part });
@@ -119,22 +220,39 @@ export function tokenizeSource(text, lang) {
   if (lang.id === 'markdown') {
     const tokens = [];
     let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+    let fenceLang = null;
     for (const part of text.split(/(\n)/)) {
       if (part === '\n') {
         tokens.push({ kind: null, text: part });
       } else if (!part) {
         continue;
-      } else if (/^\s*(?:```|~~~)/.test(part)) {
-        inFence = !inFence;
+      } else if (!inFence && /^\s{0,3}(`{3,}|~{3,})/.test(part)) {
+        const m = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(part);
+        inFence = true;
+        fenceChar = m[1][0];
+        fenceLen = m[1].length;
+        fenceLang = detectLanguageByFence(m[2]);
+        tokens.push({ kind: 'meta', text: part });
+      } else if (inFence && new RegExp(`^\\s{0,3}${fenceChar === '`' ? '`' : '~'}{${fenceLen},}\\s*$`).test(part)) {
+        inFence = false;
+        fenceLang = null;
         tokens.push({ kind: 'meta', text: part });
       } else if (inFence) {
-        tokens.push({ kind: 'string', text: part });
+        if (fenceLang && fenceLang.id !== 'markdown' && fenceLang.id !== 'plain') {
+          for (const sub of tokenizeSource(part, fenceLang)) tokens.push(sub);
+        } else {
+          tokens.push({ kind: 'string', text: part });
+        }
       } else if (/^\s{0,3}#{1,6}\s/.test(part)) {
         tokens.push({ kind: 'keyword', text: part });
       } else if (/^\s{0,3}>/.test(part)) {
         tokens.push({ kind: 'comment', text: part });
-      } else if (/^\s{0,3}(?:[-+*]|\d+\.)\s/.test(part)) {
-        const m = /^(\s{0,3}(?:[-+*]|\d+\.)\s)(.*)$/.exec(part);
+      } else if (/^\s{0,3}(?:[-*_][ \t]*){3,}$/.test(part)) {
+        tokens.push({ kind: 'meta', text: part });
+      } else if (/^\s{0,3}(?:[-+*]\s+\[[ xX]\]\s+|(?:[-+*]|\d+[.)])\s+)/.test(part)) {
+        const m = /^(\s{0,3}(?:[-+*]\s+\[[ xX]\]\s+|(?:[-+*]|\d+[.)])\s+))(.*)$/.exec(part);
         tokens.push({ kind: 'number', text: m[1] });
         if (m[2]) tokens.push({ kind: null, text: m[2] });
       } else {
@@ -158,14 +276,34 @@ export function tokenizeSource(text, lang) {
   const lineComment = lang.lineComment;
   const blockStart = lang.blockComment?.[0] || null;
   const blockEnd = lang.blockComment?.[1] || null;
+  const nestedBlock = !!lang.nestedBlock;
   const n = text.length;
   let i = 0;
 
   while (i < n) {
     const ch = text[i];
 
-    // Line comment
-    if (lineComment && text.startsWith(lineComment, i)) {
+    // Block comment (before line comment so Lua --[[ wins over --)
+    if (blockStart && text.startsWith(blockStart, i)) {
+      let end = i + blockStart.length;
+      if (nestedBlock) {
+        let depth = 1;
+        while (end < n && depth > 0) {
+          if (text.startsWith(blockStart, end)) { depth++; end += blockStart.length; }
+          else if (text.startsWith(blockEnd, end)) { depth--; end += blockEnd.length; }
+          else end++;
+        }
+      } else {
+        const close = text.indexOf(blockEnd, end);
+        end = close === -1 ? n : close + blockEnd.length;
+      }
+      push('comment', text.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Line comment (TOML/INI also allow # comments)
+    if ((lineComment && text.startsWith(lineComment, i)) || (lang.id === 'toml' && ch === '#')) {
       let end = text.indexOf('\n', i);
       if (end === -1) end = n;
       push('comment', text.slice(i, end));
@@ -173,29 +311,43 @@ export function tokenizeSource(text, lang) {
       continue;
     }
 
-    // Block comment
-    if (blockStart && text.startsWith(blockStart, i)) {
-      let end = text.indexOf(blockEnd, i + blockStart.length);
-      end = end === -1 ? n : end + blockEnd.length;
-      push('comment', text.slice(i, end));
-      i = end;
-      continue;
-    }
-
-    // TOML section headers [section]
-    if (lang.id === 'toml' && ch === '[' && (i === 0 || text[i - 1] === '\n')) {
-      let end = text.indexOf(']', i);
-      if (end !== -1 && text.indexOf('\n', i) > end || (end !== -1 && text.indexOf('\n', i) === -1)) {
-        push('meta', text.slice(i, end + 1));
-        i = end + 1;
+    // JS/TS regex literal (avoid confusing /pattern/ with // comments)
+    if (lang.id === 'js' && ch === '/' && text[i + 1] !== '/' && text[i + 1] !== '*' && canStartJsRegex(text, i)) {
+      let end = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (end < n && text[end] !== '\n') {
+        const c = text[end];
+        if (c === '\\') { end += 2; continue; }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) { end++; closed = true; break; }
+        end++;
+      }
+      if (closed) {
+        while (end < n && /[a-z]/i.test(text[end])) end++;
+        push('string', text.slice(i, end));
+        i = end;
         continue;
       }
     }
 
-    // Attributes / decorators / preprocessor
+    // TOML / INI section headers [section]
+    if (lang.id === 'toml' && ch === '[' && isLineLeadIndent(text, i)) {
+      const nl = text.indexOf('\n', i);
+      const end = text.indexOf(']', i);
+      if (end !== -1 && (nl === -1 || end < nl)) {
+        const doubleClose = text[end + 1] === ']' ? end + 2 : end + 1;
+        push('meta', text.slice(i, doubleClose));
+        i = doubleClose;
+        continue;
+      }
+    }
+
+    // Attributes / decorators / preprocessor (supports indented C preprocessor & Rust/Python/Java/Kotlin/Swift attrs)
     if ((lang.id === 'rust' && ch === '#' && (text[i + 1] === '[' || (text[i + 1] === '!' && text[i + 2] === '['))) ||
-        (lang.id === 'python' && ch === '@' && (i === 0 || text[i - 1] === '\n' || text[i - 1] === ' ' || text[i - 1] === '\t')) ||
-        (lang.id === 'c' && ch === '#' && (i === 0 || text[i - 1] === '\n'))) {
+        ((lang.id === 'python' || lang.id === 'java' || lang.id === 'kotlin' || lang.id === 'swift') && ch === '@' && isLineLeadIndent(text, i)) ||
+        (lang.id === 'c' && ch === '#' && isLineLeadIndent(text, i))) {
       let end = text.indexOf('\n', i);
       if (end === -1) end = n;
       push('meta', text.slice(i, end));
@@ -203,8 +355,32 @@ export function tokenizeSource(text, lang) {
       continue;
     }
 
+    // Rust raw strings r"..." / r#"..."# / br#"..."#
+    if (lang.id === 'rust' && (ch === 'r' || (ch === 'b' && text[i + 1] === 'r'))) {
+      const end = scanRustRawString(text, i);
+      if (end !== -1) {
+        push('string', text.slice(i, end));
+        i = end;
+        continue;
+      }
+    }
+
+    // Python triple-quoted strings ("""...""" or '''...''')
+    if (lang.id === 'python' && (text.startsWith('"""', i) || text.startsWith("'''", i))) {
+      const triple = text.slice(i, i + 3);
+      let end = i + 3;
+      while (end < n) {
+        if (text[end] === '\\') { end += 2; continue; }
+        if (text.startsWith(triple, end)) { end += 3; break; }
+        end++;
+      }
+      push('string', text.slice(i, Math.min(end, n)));
+      i = Math.min(end, n);
+      continue;
+    }
+
     // Strings
-    if (ch === '"' || ch === "'" || (lang.id === 'js' && ch === '`')) {
+    if (ch === '"' || ch === "'" || ((lang.id === 'js' || lang.id === 'go' || lang.id === 'shell') && ch === '`')) {
       // Rust lifetime like 'a vs char literal 'x'
       if (lang.id === 'rust' && ch === "'") {
         if (i + 1 < n && isIdentStart(text[i + 1]) && text[i + 2] !== "'") {
@@ -219,7 +395,11 @@ export function tokenizeSource(text, lang) {
       let end = i + 1;
       while (end < n) {
         const c = text[end];
-        if (c === '\\') {
+        if (c === '\\' && quote !== '`') {
+          end += 2;
+          continue;
+        }
+        if (c === '\\' && lang.id === 'js' && quote === '`') {
           end += 2;
           continue;
         }
@@ -240,6 +420,15 @@ export function tokenizeSource(text, lang) {
         push('string', slice);
       }
       i = Math.min(end, n);
+      continue;
+    }
+
+    // CSS custom properties (--var-name)
+    if (lang.id === 'css' && ch === '-' && text[i + 1] === '-' && i + 2 < n && isIdentPart(text[i + 2])) {
+      let end = i + 2;
+      while (end < n && (isIdentPart(text[end]) || text[end] === '-')) end++;
+      push('meta', text.slice(i, end));
+      i = end;
       continue;
     }
 
@@ -314,17 +503,29 @@ function tokenizeMarkup(text) {
       i = end;
       continue;
     }
-    if (text[i] === '<') {
-      let end = text.indexOf('>', i + 1);
-      if (end === -1) {
+    if (text[i] === '<' && i + 1 < n && /[A-Za-z/!?]/.test(text[i + 1])) {
+      // Quote-aware scan for closing '>' so '>' inside attribute strings does not end the tag early.
+      let end = i + 1;
+      let quote = null;
+      while (end < n) {
+        const c = text[end];
+        if (quote) {
+          if (c === quote) quote = null;
+        } else if (c === '"' || c === "'") {
+          quote = c;
+        } else if (c === '>') {
+          break;
+        }
+        end++;
+      }
+      if (end >= n) {
         push(null, text.slice(i));
         break;
       }
       const tagText = text.slice(i, end + 1);
-      // Highlight tag name, attributes, and string values inside the tag.
       let j = 0;
       const m = tagText.length;
-      const nameMatch = /^<\/?[A-Za-z0-9:_-]+/.exec(tagText);
+      const nameMatch = /^<\/?[!?]?[A-Za-z0-9:_-]+/.exec(tagText);
       if (nameMatch) {
         push('keyword', nameMatch[0]);
         j = nameMatch[0].length;
@@ -350,7 +551,7 @@ function tokenizeMarkup(text) {
       i = end + 1;
       continue;
     }
-    let next = text.indexOf('<', i);
+    let next = text.indexOf('<', i + 1);
     if (next === -1) next = n;
     push(null, text.slice(i, next));
     i = next;
@@ -358,9 +559,71 @@ function tokenizeMarkup(text) {
   return tokens;
 }
 
-export function renderHighlightedSource(document, container, text, lang, hits = [], activeMatch = -1) {
+const MAX_OUTLINE_ITEMS = 160;
+
+// Extract headings (Markdown) or top-level symbols/sections (code/config) with 1-based line numbers.
+export function extractOutline(text, lang) {
+  if (!text || !lang) return [];
+  const lines = text.split('\n');
+  const items = [];
+  if (lang.id === 'markdown') {
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+    for (let i = 0; i < lines.length && items.length < MAX_OUTLINE_ITEMS; i++) {
+      const line = lines[i];
+      if (!inFence) {
+        const fm = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+        if (fm) { inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length; continue; }
+        const hm = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
+        if (hm) items.push({ line: i + 1, level: hm[1].length, label: hm[2].trim(), kind: 'heading' });
+      } else {
+        const cm = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) inFence = false;
+      }
+    }
+    return items;
+  }
+  for (let i = 0; i < lines.length && items.length < MAX_OUTLINE_ITEMS; i++) {
+    const line = lines[i];
+    if (!line || line.length > 320) continue;
+    let m = null;
+    if (lang.id === 'rust') {
+      m = /^\s{0,4}(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(fn|struct|enum|trait|impl|mod|type)\s+([A-Za-z_][A-Za-z0-9_<>:]*)/.exec(line);
+      if (m) items.push({ line: i + 1, level: line.startsWith(' ') || line.startsWith('\t') ? 2 : 1, label: `${m[1]} ${m[2]}`, kind: m[1] });
+    } else if (lang.id === 'js') {
+      m = /^\s{0,4}(?:export\s+(?:default\s+)?)?(?:async\s+)?(function|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(line)
+        || /^\s{0,4}(?:export\s+)?(const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>/.exec(line);
+      if (m) items.push({ line: i + 1, level: line.startsWith(' ') || line.startsWith('\t') ? 2 : 1, label: `${m[1]} ${m[2]}`, kind: m[1] });
+    } else if (lang.id === 'python') {
+      m = /^(\s*)(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(line);
+      if (m && m[1].length <= 4) items.push({ line: i + 1, level: m[1].length > 0 ? 2 : 1, label: `${m[2]} ${m[3]}`, kind: m[2] });
+    } else if (lang.id === 'go') {
+      m = /^(func|type)\s+(?:\([^)]*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)/.exec(line);
+      if (m) items.push({ line: i + 1, level: 1, label: `${m[1]} ${m[2]}`, kind: m[1] });
+    } else if (lang.id === 'c' || lang.id === 'java' || lang.id === 'kotlin' || lang.id === 'swift' || lang.id === 'zig' || lang.id === 'ruby') {
+      m = /^\s{0,4}(?:pub\s+|public\s+|private\s+|protected\s+|internal\s+|static\s+|final\s+|open\s+|data\s+|sealed\s+|async\s+)*(class|struct|enum|interface|protocol|record|module|def|fun|func|fn)\s+([A-Za-z_][A-Za-z0-9_?!]*)/.exec(line);
+      if (m) items.push({ line: i + 1, level: line.startsWith(' ') || line.startsWith('\t') ? 2 : 1, label: `${m[1]} ${m[2]}`, kind: m[1] });
+    } else if (lang.id === 'toml') {
+      m = /^\s*(\[\[?[^\]\n]+\]\]?)\s*$/.exec(line);
+      if (m) items.push({ line: i + 1, level: m[1].startsWith('[[') ? 2 : 1, label: m[1], kind: 'section' });
+    } else if (lang.id === 'yaml') {
+      m = /^([A-Za-z0-9_.-]+):(?:\s|$)/.exec(line);
+      if (m) items.push({ line: i + 1, level: 1, label: m[1], kind: 'key' });
+    } else if (lang.id === 'shell') {
+      m = /^(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\s*\)\s*\{?/.exec(line);
+      if (m) items.push({ line: i + 1, level: 1, label: `${m[1]}()`, kind: 'fn' });
+    } else if (lang.id === 'proto') {
+      m = /^\s{0,4}(message|enum|service|rpc)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(line);
+      if (m) items.push({ line: i + 1, level: m[1] === 'rpc' ? 2 : 1, label: `${m[1]} ${m[2]}`, kind: m[1] });
+    }
+  }
+  return items;
+}
+
+export function renderHighlightedSource(document, container, text, lang, hits = [], activeMatch = -1, precomputedTokens = null) {
   if (!container?.replaceChildren) return;
-  const tokens = tokenizeSource(text, lang);
+  const tokens = precomputedTokens || tokenizeSource(text, lang);
   // Build flat DOM nodes with hit overlays when search hits exist.
   const nodes = [];
   let offset = 0;
