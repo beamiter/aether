@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 91ce608 · 2026-12-17
+
+The session, bridge and desktop use `91ce608389d699d0e922c08f05ccce138a4c40d6`.
+The shared engine updates VT parsing, history capture and row reuse
+during scrolling. The bundled host adapter keeps its original source
+identity.
+
 ## ce0c8ad · 2026-12-15
 
 The session, bridge and desktop use `ce0c8ad26a669ae86df76bb951d412e61f2c582f`.
