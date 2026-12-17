@@ -1,6 +1,6 @@
 //! Keep the four terminal preferences understood by prior versions in
 //! appearance.json. Their strict reader rejects an entire file on any extra
-//! field, including the user's shell path. Workbench opt-ins are independent.
+//! field, including the user's shell path. Workbench preferences are independent.
 use super::{default_opacity, Saved, DEFAULT};
 use crate::{organism, terminal_preferences::Preferences};
 use jterm_core::{
@@ -16,13 +16,38 @@ const WORKBENCH: &str = "workbench.json";
 const INVALID: &str =
     "Cannot read private workbench.json. Saved Vim and companion settings are unavailable.";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Options {
     vim_workbench: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     shared_eva: bool,
     organism: organism::Settings,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self::from(&Preferences::default())
+    }
+}
+
+// The old writer always stored both of these fields and omitted shared_eva
+// to encode false. Honor that choice when upgrading an existing profile.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyOptions {
+    vim_workbench: bool,
+    organism: organism::Settings,
+}
+
+fn read_options(raw: &str) -> Option<Options> {
+    if let Ok(old) = serde_json::from_str::<LegacyOptions>(raw) {
+        return Some(Options {
+            vim_workbench: old.vim_workbench,
+            shared_eva: false,
+            organism: old.organism,
+        });
+    }
+    serde_json::from_str(raw).ok()
 }
 
 impl From<&Preferences> for Options {
@@ -71,13 +96,13 @@ fn decode(path: &Path, text: Option<&str>) -> Result<(Saved, Options), String> {
     crate::window_opacity::validate(saved.opacity)?;
     let options = match optional(&path.with_file_name(WORKBENCH)) {
         Ok(None) => return Ok((saved, Options::default())),
-        Ok(Some(raw)) => serde_json::from_str::<Options>(&raw).ok(),
+        Ok(Some(raw)) => read_options(&raw),
         Err(_) => None,
     };
-    if options.is_none() {
+    let options = options.unwrap_or_else(|| {
         saved.warning = Some(INVALID);
-    }
-    let options = options.unwrap_or_default();
+        Options::from(&Preferences::default().without_companions())
+    });
     saved.preferences.vim_workbench = options.vim_workbench;
     saved.preferences.shared_eva = options.shared_eva;
     saved.preferences.organism = options.organism;
@@ -121,7 +146,7 @@ pub(super) fn update_at<T>(
     let options = Options::from(&saved.preferences);
     let separate = path.with_file_name(WORKBENCH);
     let changed = if let Some(warning) = saved.warning {
-        if options != Options::default() {
+        if options != current {
             return Err(warning.into());
         }
         false // Preserve an unreadable optional file on an unrelated edit.
@@ -181,6 +206,35 @@ mod tests {
     }
 
     #[test]
+    fn new_profiles_use_shared_then_local_and_old_profiles_keep_their_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_private_directory(dir.path()).unwrap();
+        let path = dir.path().join("appearance.json");
+        let extra = dir.path().join(WORKBENCH);
+        let read = || read_saved_at(&path).unwrap().preferences;
+        assert_eq!(read(), Preferences::default());
+        write_atomic_private(&extra, b"{}").unwrap();
+        assert_eq!(read(), Preferences::default());
+        write_atomic_private(&extra, br#"{"shared_eva":false}"#).unwrap();
+        assert!(!read().shared_eva);
+        assert_eq!(read().organism, organism::Settings::default());
+        write_atomic_private(
+            &extra,
+            br#"{"vim_workbench":true,"organism":{"enabled":false,"expanded":true,"motion":"automatic","care":false}}"#,
+        )
+        .unwrap();
+        let legacy = read();
+        assert!(legacy.vim_workbench && !legacy.shared_eva);
+        assert_eq!(legacy.organism, organism::Settings::disabled());
+        update_at(&path, |saved| {
+            saved.preferences.vim_workbench = false;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read(), Preferences::default().without_companions());
+    }
+
+    #[test]
     fn strict_previous_reader_keeps_the_shell_after_a_workbench_opt_in() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("appearance.json");
@@ -206,7 +260,7 @@ mod tests {
         assert_eq!(reloaded.theme, "Nord");
         assert!(reloaded.preferences.vim_workbench);
         assert!(reloaded.preferences.shared_eva);
-        assert!(!reloaded.preferences.organism.is_default());
+        assert_ne!(reloaded.preferences.organism, organism::Settings::default());
         update_at(&path, |saved| {
             saved.preferences.vim_workbench = false;
             saved.preferences.shared_eva = false;
@@ -215,7 +269,13 @@ mod tests {
         })
         .unwrap();
         let disabled = read_saved_at(&path).unwrap();
-        assert_eq!(Options::from(&disabled.preferences), Options::default());
+        assert!(!disabled.preferences.shared_eva);
+        assert_eq!(disabled.preferences.organism, organism::Settings::default());
+        let raw = read_base(&extra).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&raw).unwrap()["shared_eva"],
+            false
+        );
         assert_eq!(disabled.preferences.font_size, 23);
     }
 
@@ -230,7 +290,8 @@ mod tests {
         let saved = read_saved_at(&path).unwrap();
         assert!(saved.warning.is_some());
         assert_eq!(saved.preferences.font_size, 23);
-        assert_eq!(Options::from(&saved.preferences), Options::default());
+        assert!(!saved.preferences.shared_eva);
+        assert_eq!(saved.preferences.organism, organism::Settings::disabled());
         std::fs::remove_file(&extra).unwrap();
         symlink(&path, &extra).unwrap();
         assert!(update_at(&path, |s| {

@@ -18,7 +18,9 @@ button {
 button:checked {
     background-color: #25415c;
     border-color: #638eae;
-    color: #a7f5e1;
+    /* The toggle stays checked even while Eva is in another window.
+       Reserve mint for the actual body in the native strip. */
+    color: #b9e2ff;
 }
 button:hover {
     background-color: #304b6a;

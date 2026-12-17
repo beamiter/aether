@@ -68,7 +68,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             expanded: true,
             motion: Preference::Automatic,
             care: false,
@@ -77,8 +77,11 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(crate) fn is_default(&self) -> bool {
-        *self == Self::default()
+    pub(crate) fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
     }
 }
 
@@ -465,14 +468,14 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_profile_stays_quiet_and_system_reduction_is_respected() {
+    fn a_fresh_profile_has_a_local_companion_when_shared_is_off_and_respects_motion() {
         let prefs: crate::terminal_preferences::Preferences = serde_json::from_str("{}").unwrap();
-        assert!(prefs.organism.is_default());
-        assert!(!prefs.organism.enabled && !prefs.organism.care);
-        assert!(serde_json::to_value(prefs)
-            .unwrap()
-            .get("organism")
-            .is_none());
+        assert_eq!(prefs.shared_eva, cfg!(target_os = "linux"));
+        assert!(prefs.organism.enabled && prefs.organism.expanded && !prefs.organism.care);
+        let json = serde_json::to_value(prefs).unwrap();
+        assert_eq!(json["organism"]["enabled"], true);
+        let off: Settings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert_eq!(off, Settings::disabled());
         assert!(serde_json::from_str::<Settings>(r#"{"motion":"fast"}"#).is_err());
         assert!(serde_json::from_str::<Settings>(r#"{"care":1}"#).is_err());
         assert_eq!(Preference::Automatic.motion(None), Motion::Calm);

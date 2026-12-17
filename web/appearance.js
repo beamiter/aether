@@ -177,8 +177,13 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
       showEvaStartup();
       companionSettings = preferences.organism;
       const available = settings.organism_available === true;
-      companion('options').disabled = !available;
-      companion('scope').textContent = available ? defaultScope : 'Unavailable in safe mode or while Shared Eva is enabled.';
+      // Local preferences can be edited for the next launch. Only the
+      // native startup mode decides whether to paint them in this window.
+      companion('options').disabled = !available && evaStartup !== 'enabled' && evaStartup !== 'launcher_on';
+      companion('scope').textContent = available ? defaultScope :
+        evaStartup === 'launcher_on' ? 'The launcher forces Shared Eva on. Start Aether with EVA_COMPANION_MODE=off to use the local companion.' :
+        evaStartup === 'enabled' ? 'Local settings apply when Shared Eva is off. Save and restart Aether to switch.' :
+        'The local companion is unavailable in safe mode.';
       companion('enabled').checked = companionSettings?.enabled === true;
       companion('expanded').checked = companionSettings?.expanded !== false;
       companion('care').checked = companionSettings?.care === true;
@@ -228,7 +233,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
       local_shell: shell.value.trim() || null, scrollback_rows: Number(scrollback.value),
       vim_workbench: vimWorkbench.checked,
     };
-    if(sharedEva.checked&&!sharedEva.disabled)preferences.shared_eva=true;
+    if(!sharedEva.disabled)preferences.shared_eva=sharedEva.checked;
     if (!companion('options').disabled) {
       preferences.organism = {
         enabled:companion('enabled').checked, expanded:companion('expanded').checked,

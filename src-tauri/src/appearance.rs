@@ -81,7 +81,9 @@ fn read_saved() -> Result<Saved, String> {
 pub(crate) fn saved_preferences() -> crate::terminal_preferences::Preferences {
     read_saved()
         .map(|saved| saved.preferences)
-        .unwrap_or_default()
+        .unwrap_or_else(|_| {
+            crate::terminal_preferences::Preferences::default().without_companions()
+        })
 }
 pub(crate) fn saved_opacity() -> f64 {
     read_saved()
@@ -147,7 +149,11 @@ fn appearance(
             Theme::editable_color_labels()
         },
         diagnostics,
-        preferences,
+        preferences: if crate::cli::launch_options().safe_mode {
+            preferences.without_companions()
+        } else {
+            preferences
+        },
         organism_available: crate::organism::available(),
         #[cfg(target_os = "linux")]
         eva_startup: crate::companion::startup(),
@@ -184,7 +190,7 @@ pub(crate) async fn read_appearance<R: tauri::Runtime>(
             DEFAULT.into(),
             None,
             vec![error],
-            Default::default(),
+            crate::terminal_preferences::Preferences::default().without_companions(),
             default_opacity(),
         ),
     })

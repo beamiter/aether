@@ -449,11 +449,18 @@ folder. **Reload** rescans files and retains the current search.
 
 ### Local ASCII companion
 
-In **Settings → Local companion and Shared Eva**, select **Local ASCII companion**
-and save. One window-local companion uses spare space below the transcript
-or a compact glyph in the status bar. It retreats during typing, selection,
-full-screen applications, private tabs and remote sessions. Shared Eva and
-safe mode take precedence. The local companion is off by default.
+To use the offline companion, open **Settings → Local companion and Shared Eva**,
+clear **Shared Eva on startup**, save and restart Aether. **Local ASCII companion**
+is selected by default. Clear it too to disable both companions.
+
+One window-local companion uses spare space beside or below the welcome card,
+then below the transcript. When space is tight or in Shell view, it appears
+as a compact glyph in the status bar. It retreats during typing, selection,
+full-screen applications, private tabs and remote sessions.
+
+If the desktop launcher forces Shared Eva on, run `EVA_COMPANION_MODE=off aether`
+to use the local companion for that launch. Reinstalling with
+`scripts/install.sh --no-shared-eva` removes the launcher override.
 
 Click the companion for a pose explanation, a greeting or a rotating offline
 story. **Automatic** follows the system motion preference. **Full**, **Calm**
@@ -464,14 +471,16 @@ in memory for this window. No terminal output is stored or sent to a service.
 
 ### Eva Companion
 
-In a graphical session running `jcompaniond`, choose **Settings → Local
-companion and Shared Eva → Shared Eva on startup**, save and restart Aether.
-It is off by default. An explicit `EVA_COMPANION_MODE` takes precedence over
+On Linux, Aether defaults to Shared Eva, like Anvil, Ember, Forge and Frost.
+The graphical session needs a running `jcompaniond` for Eva to appear.
+Shared mode keeps the local companion hidden even when the daemon disconnects.
+Change **Shared Eva on startup** in Settings, save and restart Aether to switch.
+An explicit `EVA_COMPANION_MODE` takes precedence over
 the saved choice. Use `shared` to enable it and `off` to disable it for
 the launch. Safe mode always disables both companions.
-Use `scripts/install.sh --shared-eva`
-to enable Shared Eva in the desktop launcher. Reinstalling preserves this
-choice, and `--no-shared-eva` clears it. The **Eva** control shows
+Use `scripts/install.sh --shared-eva` to force Shared Eva in the desktop
+launcher. Reinstalling preserves this override, and `--no-shared-eva`
+restores the saved startup choice. The **Eva** control shows
 or hides its native slot in this window. Eva follows the selected local shell.
 When jsh reports a finished
 command, the slot shows its success or failure and the daemon receives the
@@ -1350,7 +1359,8 @@ updates every retained local terminal. New local shells inherit the selection.
 The optional shell-to-Vim bridge and companion preferences have a private
 `aether/workbench.json` file. This keeps the original terminal preferences
 readable by releases that predate these options. If that optional file cannot
-be read, Aether ignores those opt-ins and keeps its basic terminal settings.
+be read, Aether disables the bridge and both companion preferences for
+that load and keeps its basic terminal settings.
 Applications' OSC palette overrides keep their own values until reset.
 Aether Default restores the original terminal palette and application colors.
 

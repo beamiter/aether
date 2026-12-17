@@ -169,7 +169,8 @@ def run(binary, output=None):
             }).then(()=>false, error=>String(error).includes('disabled in safe mode'))
         """)
         assert defaults['preferences']=={'font_family':'monospace','font_size':18,
-            'local_shell':None,'scrollback_rows':1024,'vim_workbench':False},defaults['preferences']
+            'local_shell':None,'scrollback_rows':1024,'vim_workbench':False,'shared_eva':False,
+            'organism':{'enabled':False,'expanded':True,'motion':'automatic','care':False}},defaults['preferences']
         assert appearance.read_bytes()==original_appearance and workbench.read_bytes()==original_workbench
         receipt=root/'safe-environment.json'
         code="import os,json;open("+repr(str(receipt))+",'w').write(json.dumps({'cwd':os.getcwd(),'env':{k:os.environ.get(k) for k in ['HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME','ENV','BASH_ENV','ZDOTDIR','AETHER_CONFIG']}}))"

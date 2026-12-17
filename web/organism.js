@@ -1,14 +1,23 @@
 // One button is painted at a time. The larger surface is confined to
 // unused transcript space, never to the live grid or the selection layer.
-export function freeTranscriptSpace(list, panel, size) {
+export function freeTranscriptSpace(list, panel, size, welcome = null) {
   if (!list || !panel || !Number.isFinite(size) || size <= 0 ||
       list.scrollTop || list.scrollHeight > list.clientHeight) return false;
   const bounds = list.getBoundingClientRect();
-  const bottom = panel.getBoundingClientRect().bottom;
+  const {bottom, right} = panel.getBoundingClientRect();
+  if (bounds.width < 11 * size || Math.abs(bottom - bounds.bottom) > 2) return false;
   const last = [...list.children].reverse().find(child => !child.hidden);
   const occupied = last ? last.getBoundingClientRect().bottom : bounds.top;
-  return bounds.width >= 11 * size && Math.abs(bottom - bounds.bottom) <= 2 &&
-    bottom - Math.max(occupied, bounds.top) >= 5 * size + 22;
+  const height = 5 * size + 22;
+  if (bottom - Math.max(occupied, bounds.top) >= height) return true;
+
+  // The startup hero fills the empty transcript. Its centered card can
+  // leave a clear corner even when the list itself is only padding.
+  if (last || !welcome || welcome.hidden) return false;
+  const hero = welcome.getBoundingClientRect();
+  const card = welcome.querySelector('.welcome-card').getBoundingClientRect();
+  return hero.height > 0 && card.width > 0 && bottom - hero.top >= height &&
+    (bottom - card.bottom >= height || right - card.right >= 8 * size + 12);
 }
 
 export function installOrganism(document, {invoke, getOwner, protectedInput, report, focusTerminal, toggleCare}) {
@@ -16,6 +25,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const full = find('full'), compact = find('compact'), inspector = find('inspector');
   const list = document.querySelector('#command-block-list');
   const panel = document.querySelector('#command-block-panel');
+  const welcome = document.querySelector('#startup-welcome');
   const transcript = document.querySelector('#terminal-chat-transcript');
   const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = () => media?.media === 'not all' ? null : media?.matches ?? null;
@@ -45,7 +55,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     if (!settings?.expanded || !transcript.contains(list) || panel.hidden ||
         document.querySelector('#command-block-tools').open) return false;
     const size = parseFloat(getComputedStyle(full).fontSize);
-    return freeTranscriptSpace(list, panel, size);
+    return freeTranscriptSpace(list, panel, size, welcome);
   }
   function protectedNow() {
     return pointer || protectedInput() || !document.getSelection().isCollapsed || now() < retreatUntil;
@@ -196,6 +206,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     list.addEventListener('scroll', layout, {signal:controller.signal, passive:true});
     const resize = new ResizeObserver(layout);
     resize.observe(list);resize.observe(panel);
+    resize.observe(welcome.querySelector('.welcome-card'));
     const mutation = new MutationObserver(changes => {
       if (changes.some(change => change.type === 'childList' ||
           change.target.getAttribute(change.attributeName) !== change.oldValue)) layout();

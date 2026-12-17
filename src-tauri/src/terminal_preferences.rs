@@ -11,9 +11,7 @@ pub(crate) struct Preferences {
     pub local_shell: Option<String>,
     pub scrollback_rows: usize,
     pub vim_workbench: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub shared_eva: bool,
-    #[serde(skip_serializing_if = "crate::organism::Settings::is_default")]
     pub organism: crate::organism::Settings,
 }
 impl Default for Preferences {
@@ -24,12 +22,18 @@ impl Default for Preferences {
             local_shell: None,
             scrollback_rows: 1024,
             vim_workbench: false,
-            shared_eva: false,
+            shared_eva: cfg!(target_os = "linux"),
             organism: Default::default(),
         }
     }
 }
 impl Preferences {
+    pub(crate) fn without_companions(mut self) -> Self {
+        self.shared_eva = false;
+        self.organism = crate::organism::Settings::disabled();
+        self
+    }
+
     pub(crate) fn validate_stored(&self) -> Result<(), String> {
         if self.font_family.trim() != self.font_family
             || self.font_family.is_empty()

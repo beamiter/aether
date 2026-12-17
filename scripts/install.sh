@@ -25,8 +25,8 @@ Usage: ./scripts/install.sh [options]
   --binary PATH         Prebuilt desktop executable (tauri-terminal-lab)
   --host-binary PATH    Prebuilt SSH host executable (aether-terminal-host)
   --local-sources       Build with sibling sources through jterm_core's family runner
-  --shared-eva          Enable Shared Eva in the desktop launcher
-  --no-shared-eva       Launch from the desktop without Shared Eva
+  --shared-eva          Force Shared Eva in the desktop launcher
+  --no-shared-eva       Clear the launcher override and follow the saved setting
   --no-desktop          Install binaries only, without desktop files or workflow examples
   --dry-run             Print the build and install commands
   -h, --help            Show this help

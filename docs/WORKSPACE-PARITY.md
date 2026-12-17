@@ -195,16 +195,16 @@ Unified 时间线上单击跳转，拖动选择连续范围。选两条有文本
 
 ## 本地 ASCII 伙伴
 
-在 **Settings → Local companion and Shared Eva** 勾选 **Local ASCII companion** 并保存。默认关闭。启用 Shared Eva 或安全模式时，此功能不可用。每个窗口只有一个伙伴，性格和故事进度在切换本地标签时延续。关闭窗口会清除交互内容。设置会保留。
+在 **Settings → Local companion and Shared Eva** 取消勾选 **Shared Eva on startup**，保存后重启。**Local ASCII companion** 默认勾选，同时取消两项即可关闭所有伙伴。切换本地标签时，同一个窗口内的伙伴会保留性格和故事进度。关闭窗口会清除交互内容，设置会保留。
 
-- 优先使用命令下方的留白，空间不足或切到普通 Shell 时使用状态栏小图标。选择文本、输入、全屏、远程会话及隐藏标题的标签会让它暂时退开。
+- 启动时使用欢迎卡片右侧或下方的空白，执行命令后使用命令下方的留白。空间不足或切到普通 Shell 时使用状态栏小图标。选择文本、输入、全屏、远程会话及隐藏标题的标签会让它暂时退开。
 - **Automatic** 跟随系统减少动画偏好，读取不到偏好时选 Calm。**Static** 在无活动、无提醒和无待结束反馈时不安排周期刷新。
 - 点击伙伴查看当前动作的原因、听故事或打招呼。它只接收当前本地会话的运行阶段、命令分类、退出状态和 Shell Agent 活动，不保存命令、目录和终端文本，也不向模型发送内容。
 - **Gentle break reminders** 默认关闭。只累计处于前台且近期有输入的工作时间，达到 45 分钟后在空闲时提醒。**Later** 延后 20 分钟，**Take a break** 重置计时。
 
 ## 共享 Eva
 
-在已启动 `jcompaniond` 的图形会话中，打开 **Settings → Local companion and Shared Eva**，勾选 **Shared Eva on startup**，保存后重启。默认关闭。启用后，共享协调器会收到本地 Shell 的完成状态和不含命令正文的标识符。显式环境变量优先于设置。用 `EVA_COMPANION_MODE=shared aether` 临时启用，用 `EVA_COMPANION_MODE=off aether` 临时关闭。安全模式下两种伙伴均关闭。
+Linux 上默认启用 Shared Eva，由图形会话中的 `jcompaniond` 统一协调。共享模式下只显示 Eva，断开连接时也不会自动切换到本地伙伴。共享协调器会收到本地 Shell 的完成状态和不含命令正文的标识符。显式环境变量优先于设置。用 `EVA_COMPANION_MODE=shared aether` 临时启用，用 `EVA_COMPANION_MODE=off aether` 临时关闭。安全模式下两种伙伴均关闭。
 
 窗口至少为 760 × 640 时，可用 **Expand Eva** 将底部形象从 16 × 6 展开至 40 × 22。窗口变窄后自动收起，宽度低于 480 像素时隐藏形象，仍可使用 **Ask Eva** 工作卡。
 
@@ -215,7 +215,7 @@ Unified 时间线上单击跳转，拖动选择连续范围。选两条有文本
 - Aether 的 Shell、Block、Unified 和 Chat 共用现有 PTY 渲染器。普通 Shell 和 SSH 不会伪造 jsh 的命令边界。这里的 Chat 是终端显示方式，API 对话单独打开。
 - Aether 保留 `Ctrl+Shift+X` 交换分屏。前后失败命令用 `Ctrl+Shift+,` 和 `Ctrl+Shift+.`。回填后由用户在提示符按 Enter 执行。清空只影响当前保留的命令卡片。
 - 重跑、纠错运行和 Shell Agent 提交均需要本机逐条确认。Aether 不会自动连续执行模型建议。跨分屏搜索不会纳入远程会话或隐藏标题的标签。
-- 跨应用共享的对话和任务受本机宿主及原有控制权约束。浏览列表不会启动提供商。API 提交仍需配置提供商，Shared Eva 继续沿用已有显式启用设置。未改变云端共享、SSH 或剪贴板权限。
+- 跨应用共享的对话和任务受本机宿主及原有控制权约束。浏览列表不会启动提供商。API 提交仍需配置提供商。未改变云端共享、SSH 或剪贴板权限。
 
 ## 验证
 

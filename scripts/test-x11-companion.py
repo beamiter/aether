@@ -987,8 +987,7 @@ def run(args, *, pixel_timing=None):
                GDK_SCALE=str(args.gdk_scale),
                XDG_SESSION_ID="aether-x11-qa", AETHER_AGENT_WORKSPACE="0", AETHER_STARTUP="welcome", TAURI_WEBVIEW_AUTOMATION="true", LIBGL_ALWAYS_SOFTWARE="1",
                GSETTINGS_BACKEND="memory", GSK_RENDERER="cairo", JWM_COMPOSITOR="1", JWM_COMPOSITOR_API="glx",
-               JWM_X11_FRAME_SYNC="0" if args.without_frame_feedback else "1",
-               EVA_COMPANION_MODE="off" if args.without_eva else "shared")
+               JWM_X11_FRAME_SYNC="0" if args.without_frame_feedback else "1")
     if native_animation:
         env["EVA_COMPANION_NATIVE_TRACE"] = "1"
     if args.work_card_handoff or args.work_card_handoff_verify or args.work_card_project or args.work_card_code:
@@ -1006,11 +1005,10 @@ def run(args, *, pixel_timing=None):
         directory = root / name
         directory.mkdir(mode=0o700)
         env[name] = str(directory)
-    if args.saved_eva:
-        env.pop("EVA_COMPANION_MODE", None)
+    if args.saved_eva or args.without_eva:
         settings = Path(env["XDG_CONFIG_HOME"]) / "aether/workbench.json"
         settings.parent.mkdir(mode=0o700)
-        settings.write_text(json.dumps({"shared_eva": True}))
+        settings.write_text(json.dumps({"shared_eva": args.saved_eva, "organism": {"enabled": not args.without_eva}}))
         settings.chmod(0o600)
     performance = bool(args.key_to_pixel or args.idle_sample)
     env["AT_SPI_BUS_ADDRESS"] = os.environ["AT_SPI_BUS_ADDRESS"] = fixtures["private_accessibility_address"]()

@@ -1356,7 +1356,7 @@ def exercise_theme_preview(driver, owned):
     print(json.dumps({"isolated_theme_preview": True, "live_shell_palette_apply_and_reset": True}), flush=True)
 
 
-def exercise_local_companion(driver):
+def exercise_local_companion(driver, binary):
     """Verify mutually exclusive surfaces without renting any PTY rows."""
     hidden = "document.querySelector('#organism-full').hidden && document.querySelector('#organism-compact').hidden"
     large = """!document.querySelector('#organism-full').hidden &&
@@ -1365,22 +1365,44 @@ def exercise_local_companion(driver):
         document.querySelector('#organism-full').getBoundingClientRect().bottom <
         document.querySelector('#command-block-list').getBoundingClientRect().bottom"""
     prompt = "document.querySelector('#active-pane').dataset.chatSurface === 'prompt'"
-    check(driver, prompt + " && " + hidden, "a fresh profile should have no active companion")
+    check(driver, prompt + " && " + hidden + """ &&
+        !document.querySelector('#eva-open').hidden &&
+        document.querySelector('#shared-eva-enabled').checked &&
+        document.querySelector('#organism-enabled').checked""", "a fresh profile should use Shared Eva alone")
+    driver.click('#settings-open')
+    check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "preferences unavailable")
+    driver.click('#organism-settings summary')
+    driver.click('#shared-eva-enabled')
+    driver.click('#terminal-preferences-apply')
+    check(driver, "document.querySelector('#appearance-status').textContent.includes('Saved. Restart')",
+          "switching to local did not request a restart")
+    driver.click('#appearance-close')
+    assert driver.execute("return " + hidden), "local body appeared during the shared session"
+    driver.close_terminal()
+    driver.close()
+    driver.open(binary, automatic=True)
+    check(driver, large + " && document.querySelector('#eva-open').hidden",
+          "disabling Shared Eva did not activate the default local companion")
     size = driver.execute("return document.querySelector('#terminal-size').textContent")
     driver.click('#settings-open')
     check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "preferences unavailable")
     driver.click('#organism-settings summary')
-    assert driver.execute("""return !document.querySelector('#organism-enabled').checked &&
+    assert driver.execute("""return document.querySelector('#organism-enabled').checked &&
         !document.querySelector('#organism-care').checked && !document.querySelector('#organism-options').disabled &&
         document.querySelector('#terminal-preferences-apply').getBoundingClientRect().bottom <=
           document.querySelector('#appearance').getBoundingClientRect().bottom""")
-    driver.click('#organism-enabled')
     driver.click('#organism-motion option[value="static"]')
     driver.click('#terminal-preferences-apply')
     check(driver, "document.querySelector('#appearance-status').textContent.startsWith('Saved.')",
           "companion settings were not saved")
     driver.click('#appearance-close')
-    check(driver, large, "the only full pose was not in free space below the transcript")
+    check(driver, large, "the full pose did not appear in the empty transcript")
+    assert driver.execute("""
+        const card = document.querySelector('#startup-welcome .welcome-card').getBoundingClientRect();
+        const pose = document.querySelector('#organism-full').getBoundingClientRect();
+        return (pose.left >= card.right || pose.top >= card.bottom) &&
+            document.elementFromPoint(pose.left + pose.width/2, pose.top + pose.height/2)?.id === 'organism-full';
+    """), "the welcome card and the companion overlap or the pose is not clickable"
     assert size == driver.execute("return document.querySelector('#terminal-size').textContent")
     driver.click('#organism-full')
     check(driver, """
@@ -1622,7 +1644,7 @@ def exercise_shared_eva_startup(driver, binary, owned):
         check(driver, "document.querySelector('#appearance-status').textContent.includes('Saved. Restart')",
               "settings did not explain that the active companion stays until restart")
         stored = json.loads(prefs.read_text())
-        assert stored.get("shared_eva", False) == enabled
+        assert stored["shared_eva"] == enabled
         assert stored["organism"]["enabled"] and stored["organism"]["care"] and stored["vim_workbench"]
         driver.click("#appearance-close")
 
@@ -1631,7 +1653,7 @@ def exercise_shared_eva_startup(driver, binary, owned):
     driver.close()
     driver.open(binary, automatic=True)
     check(driver, """!document.querySelector('#eva-open').hidden &&
-        document.querySelector('#organism-options').disabled &&
+        document.querySelector('#organism-enabled').checked &&
         document.querySelector('#organism-full').hidden && document.querySelector('#organism-compact').hidden""",
         "Shared Eva did not replace the offline surface")
     choose(False)
@@ -2636,7 +2658,7 @@ def run(binary, jsh, *, restart_only=False, presentation_only=False, codex_histo
             if desktop_port:
                 exercise_ai_settings(driver, owned, desktop_port, agent_turns)
                 assert not provider[0]
-            exercise_local_companion(driver)
+            exercise_local_companion(driver, binary)
             exercise_saved_agent_restart(driver, binary, owned, agent_turns)
             exercise_interactive_vim(driver, owned)
             exercise_shared_eva_startup(driver, binary, owned)

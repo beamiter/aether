@@ -84,15 +84,28 @@ test('terminal preferences apply only after native persistence and an invalid ed
 
 const preferences=()=>({font_family:'DejaVu Sans Mono',font_size:18,local_shell:'/bin/bash',scrollback_rows:4096});
 
-test('Shared Eva is opt-in and reports a pending restart without changing this window',async()=>{
-  let stored=preferences(),startup='disabled';
+test('saving either companion preference keeps the current window in its startup mode',async()=>{
+  let stored={...preferences(),shared_eva:true,organism:{enabled:true,expanded:true,motion:'automatic',care:false}};
+  let startup='enabled';
   const h=setup(async(command,args)=>{
     if(command==='set_terminal_preferences')stored=args.preferences;
-    return {...defaultSettings,preferences:stored,eva_startup:startup,organism_available:startup==='disabled'};
+    return {...defaultSettings,preferences:stored,eva_startup:startup,organism_available:['disabled','launcher_off'].includes(startup)};
   });
   const el=id=>h.document.querySelector('#'+id);
   const save=()=>el('terminal-preferences-form').handlers.submit({preventDefault(){}});
   await h.appearance.ready;
+  assert.equal(el('shared-eva-enabled').checked,true);
+  assert.equal(el('organism-enabled').checked,true);
+  assert.equal(el('organism-options').disabled,false);
+  assert.match(el('organism-scope').textContent,/Shared Eva is off/);
+  el('shared-eva-enabled').checked=false;
+  el('organism-motion').value='static';
+  await save();
+  assert.equal(stored.shared_eva,false);
+  assert.equal(stored.organism.motion,'static');
+  assert.match(el('appearance-status').textContent,/Saved.*Restart/);
+  startup='disabled';
+  await h.appearance.zoomOut();
   assert.equal(el('shared-eva-enabled').checked,false);
   el('shared-eva-enabled').checked=true;
   el('shared-eva-enabled').handlers.change();
@@ -105,16 +118,15 @@ test('Shared Eva is opt-in and reports a pending restart without changing this w
   await h.appearance.zoomIn();
   assert.equal(stored.shared_eva,true);
   assert.match(el('shared-eva-status').textContent,/overrides.*off/);
-  startup='enabled';
-  await h.appearance.zoomOut();
-  assert.equal(el('organism-options').disabled,true);
-  el('shared-eva-enabled').checked=false;
-  await save();
-  assert.equal('shared_eva' in stored,false);
-  assert.match(el('appearance-status').textContent,/Restart/);
+  startup='launcher_on';
+  await h.appearance.zoomIn();
+  assert.equal(el('organism-options').disabled,false);
+  assert.match(el('organism-scope').textContent,/EVA_COMPANION_MODE=off/);
   startup='safe_mode';
   await h.appearance.zoomIn();
   assert.equal(el('shared-eva-startup').hidden,true);
+  assert.equal(el('organism-options').disabled,true);
+  assert.match(el('organism-scope').textContent,/safe mode/);
 });
 
 test('local companion preferences round-trip and toggling care keeps saved font, shell and motion', async()=>{
