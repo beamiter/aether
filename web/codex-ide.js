@@ -123,7 +123,7 @@ export function installCodexIde(document, invoke) {
     const at = ticket, session = lease;
     busy = true;controls();
     try {
-      const next = await invoke('codex_ide_action', {lease:session,action,...extra});
+      const next = await invoke('codex_ide_action', {lease:session,operation:{action,...extra}});
       if (at !== ticket || session !== lease) return;
       render(next);
       return true;

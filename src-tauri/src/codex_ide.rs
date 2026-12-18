@@ -254,46 +254,48 @@ pub(crate) fn codex_ide_snapshot<R: Runtime>(
     Ok(Some(view(&state)))
 }
 
+/// Bind each decision to exactly the payload required by its operation.
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum Operation {
+    Send { text: String },
+    Interrupt,
+    New,
+    Resume { thread: String },
+    Decide { token: u64, allow: bool },
+}
+
 #[tauri::command]
 pub(crate) fn codex_ide_action<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, Shared>,
     lease: u32,
-    action: String,
-    text: Option<String>,
-    thread: Option<String>,
-    token: Option<u64>,
-    allow: Option<bool>,
+    operation: Operation,
 ) -> Result<View, String> {
     super::require_terminal_window(&window)?;
     let state = lock(state.inner())?;
     let active = checked(&state, lease)?;
     let snapshot = active.client.snapshot();
-    match action.as_str() {
-        "send" if snapshot.ready && !snapshot.running => {
-            let text = text.as_deref().ok_or("Enter a message.")?;
+    match operation {
+        Operation::Send { text } if snapshot.ready && !snapshot.running => {
             if text.trim().is_empty() || text.len() > 65536 {
                 return Err("Message must contain 1 to 65536 bytes.".into());
             }
-            active.client.send(text)?;
+            active.client.send(&text)?;
         }
-        "interrupt" if snapshot.running => active.client.interrupt()?,
-        "new" if snapshot.ready && !snapshot.running => active.client.new_thread()?,
-        "resume" if snapshot.ready && !snapshot.running => {
-            let thread = thread.as_deref().ok_or("Select a conversation.")?;
+        Operation::Interrupt if snapshot.running => active.client.interrupt()?,
+        Operation::New if snapshot.ready && !snapshot.running => active.client.new_thread()?,
+        Operation::Resume { thread } if snapshot.ready && !snapshot.running => {
             if !snapshot.threads.iter().any(|t| t.id == thread) {
                 return Err("Conversation is no longer listed for this workspace.".into());
             }
-            active.client.resume(thread)?;
+            active.client.resume(&thread)?;
         }
-        "decide" => {
-            let token = token.ok_or("No approval selected.")?;
+        Operation::Decide { token, allow } => {
             if snapshot.approval.as_ref().map(|a| a.token) != Some(token) {
                 return Err("Approval expired.".into());
             }
-            active
-                .client
-                .decide(token, allow.ok_or("Choose allow or reject.")?)?;
+            active.client.decide(token, allow)?;
         }
         _ => return Err("That Codex action is unavailable in the current session.".into()),
     }

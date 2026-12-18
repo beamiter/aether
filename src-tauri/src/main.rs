@@ -20,7 +20,9 @@ mod codex_ide;
 #[cfg(not(target_os = "linux"))]
 mod codex_ide {
     #[derive(Default)]
-    pub(crate) struct Ide { _reserved: () }
+    pub(crate) struct Ide {
+        _reserved: (),
+    }
 }
 mod command_batch;
 mod command_confirmation;
