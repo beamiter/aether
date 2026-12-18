@@ -39,7 +39,7 @@ import {installTerminalChat,validateChatStatus} from '../web/terminal-chat.js';
 import {installWorkflows} from '../web/workflows.js';
 import {plainLocalTab,readLocalShellLayout,saveLocalShellLayout,readThreePaneLayout,saveThreePaneLayout,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair} from '../web/local-layout.js';
 import {acceptFull,acceptUpdate,backingGeometry,CELL_HEIGHT,CELL_WIDTH,clearPaint,paint as paintFrame} from '../web/frames.js'; import {installIme} from '../web/ime.js';
-import {acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,channelRasterBytes,decodeLocalChannelEvent,supportsChannelRendition} from '../web/frames-v4.js';
+import {CELL_CONCEALED,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,channelRasterBytes,decodeLocalChannelEvent,supportsChannelRendition} from '../web/frames-v4.js';
 import {binaryChannelEvent,packedRow} from './fixtures/packed-channel.js';
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject};};
@@ -97,9 +97,9 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
- CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
+ CELL_CONCEALED,CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
- return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
+ return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
   renderStage(){context.renderTerminalStage();},
   visibility(hidden){document.hidden=hidden;fire(pageEvents,'visibilitychange');},
@@ -785,10 +785,22 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
  assert.equal(canvas.title,`Ctrl-click to open ${target}`,'stationary pointer discovers incoming OSC8');
  assert.equal(canvas.style.cursor,'pointer');
  assert.ok(rectReads>initialReads);
+ const hint=h.el('#terminal-link-hint');
+ assert.equal(hint.hidden,false);
+ assert.equal(hint.style.width,`${CELL_WIDTH}px`);
+ h.keyup({key:'Control',ctrlKey:true}); // WebKitGTK can deliver the pre-release mask.
+ assert.equal(hint.hidden,true);
+ assert.equal(canvas.style.cursor,'');
+ h.keydown({key:'Control',ctrlKey:false});
+ assert.equal(hint.hidden,false,'a stationary pointer follows Ctrl');
+ h.keydown({key:'Shift',ctrlKey:true,shiftKey:true});
+ assert.equal(hint.hidden,true);
+ h.keyup({key:'Shift',ctrlKey:true});
  await frame(3,true);
  assert.equal(canvas.title,`Ctrl-click to open ${target}`);
  const linkedReads=rectReads;
  await frame(4,false);
+ assert.equal(hint.hidden,true);
  assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
  assert.equal(rectReads,linkedReads,'removal clears the hint without geometry');
  await frame(5,true);
@@ -816,6 +828,8 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
   views=slices=0;
   await binaryDelta(7,target);
   assert.equal(canvas.title,`Ctrl-click to open ${target}`,'wide continuation resolves its explicit lead link');
+  assert.equal(hint.style.width,`${2*CELL_WIDTH}px`);
+  assert.equal(hint.style.left,'0px');
   await binaryDelta(8,target+'/updated');
   assert.equal(canvas.title,`Ctrl-click to open ${target}/updated`,'stationary binary delta refreshes the target');
   await binaryDelta(9,null);
@@ -4199,8 +4213,10 @@ test('real selection publishes changed metadata and describes released frozen ou
  h.pointer('pointermove',{clientX:30,clientY:2,buttons:1});
  await deliver(3,false,4,false);
  assert.match(description,/column 4/,'a drag retains visible cursor metadata');
- assert.equal(canvas.title,`Ctrl-click to open ${target}`,'OSC8 follows the frozen visible frame');
- const held=descriptions;
+ assert.equal(canvas.title,'','a plain drag hides the Ctrl hint');
+ h.keydown({key:'Control',ctrlKey:true});
+ assert.equal(canvas.title,`Ctrl-click to open ${target}`,'Ctrl hover follows the frozen visible frame');
+ const held=descriptions,heldTitle=titleWrites;
  h.pointer('pointerup',{clientX:30,clientY:2});
  assert.equal(descriptions,held+1,'user release describes newly visible output without another stream delivery');
  assert.match(description,/column 5/);
@@ -4208,7 +4224,7 @@ test('real selection publishes changed metadata and describes released frozen ou
  await deliver(4,false,5);
  assert.match(description,/column 6/);
  await deliver(5,false,5,false);
- assert.equal(titleWrites,stableTitle+1,'selection release clears the tooltip once');
+ assert.equal(titleWrites,heldTitle+1,'selection release clears the tooltip once');
  assert.equal(healthWrites,stableHealth,'the shell status remains unchanged across these updates');
 });
 

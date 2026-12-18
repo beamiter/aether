@@ -112,11 +112,11 @@ test('packed blank cells retain backgrounds and decorations without drawing a sp
   };
   paint({style:{},getContext:()=>context},frame,1);
   assert.deepEqual(backgrounds,[['#222222',0,0,84,24]]);
-  assert.deepEqual(clips,[[24,0,12,24],[36,0,12,24],[48,0,12,24],[60,0,12,24]]);
+  assert.deepEqual(clips,[[24,0,12,24],[36,0,12,24],[60,0,12,24]]);
   assert.deepEqual(glyphs,[[' \u0301',60,2]]);
   assert.deepEqual(fills,[
     ['#abcdef',0.5,24,1,12,1],['#abcdef',0.5,24,12,12,1],
-    ['#987654',1,36,21,12,1],['#987654',1,36,23,12,1],['#abcdef',1,48,21,12,1],
+    ['#987654',1,36,21,12,1],['#987654',1,36,23,12,1],
   ]);
 });
 

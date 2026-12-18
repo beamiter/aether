@@ -1502,12 +1502,13 @@ enumerating its directory. Single-file mode supports manual preview only: its
 basename does not establish a project-relative path and is only available through
 the file picker. Selection replaces previous access; Clear removes both modes.
 The folder limit remains unchanged, including unsupported file types. Select a
-smaller subtree if terminal-relative matching is needed. Click an exact visible
+smaller subtree if terminal-relative matching is needed. Ctrl-click an exact visible
 relative name such as `src/App.tsx` or `README.md` in the local terminal's main
-screen to select it in the sidebar. Ctrl+left-click also selects a reference.
+screen to select it in the sidebar.
 Confirm **Preview selected local file** to read it. The confirmation lets you
-check which local snapshot the terminal reference points to. Full-screen
-applications and explicit terminal hyperlinks keep their existing click behavior.
+check which local snapshot the terminal reference points to. Hold Ctrl over an
+explicit terminal hyperlink (OSC 8) to underline it and inspect its destination.
+Ctrl-click opens it. Underlines printed by the terminal program remain visible.
 Files may also be selected directly from the local dropdown. Positive decimal location suffixes such
 as `src/App.tsx:12` and `src/App.tsx:12:3` also select that same file; each
 number must fit a nonzero 32-bit unsigned integer without leading zeroes. Clicking the suffix works too.

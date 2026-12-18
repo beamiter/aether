@@ -1271,6 +1271,13 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   66%, 82% {opacity: .55;}
   100% {opacity: 1;}
 }
+#terminal-link-hint {
+  position: absolute;
+  pointer-events: none;
+  height: 1px;
+  background: var(--accent, #9ac6ff);
+  z-index: 2;
+}
 #terminal-cursor {
   position: absolute;
   pointer-events: none;

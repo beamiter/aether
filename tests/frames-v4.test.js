@@ -201,6 +201,16 @@ test('Canvas draws the supplied underline colour and both lines across the full 
   ]);
 });
 
+test('OSC8 metadata adds no persistent underline ink to the canvas', () => {
+  const fills=[];
+  const context={setTransform(){},clearRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){},
+    fillRect(...rect){fills.push(rect);}};
+  const link={...cluster,underline:undefined,underline_color:undefined};
+  const row={...first,cells:[link,first.cells[1]]};
+  paint({style:{},getContext:()=>context},accept(null,{...snapshot,rows:[row,second]}),1);
+  assert.deepEqual(fills.filter(([, , ,height])=>height===1),[]);
+});
+
 const imageOwner = {...owner, frameVersion:5};
 const imageId = '9007199254740993';
 const image = {id:imageId,width:1,height:2,columns:1,rows:2,rgba:'/wAA/wD/AP8='};
@@ -890,7 +900,7 @@ test('owned aligned literal-space rectangles omit cell clips without changing de
  paint(shared.canvas,base,1);paint(owned.canvas,base,1,undefined,{ownedOpaqueContext:true});
  shared.reset();owned.reset();
  paint(shared.canvas,next,1);paint(owned.canvas,next,1,undefined,{ownedOpaqueContext:true});
- assert.equal(shared.clips(),24);assert.equal(owned.clips(),0);
+ assert.equal(shared.clips(),21,'three blank OSC8 rows have no ink to clip');assert.equal(owned.clips(),0);
  assert.equal(owned.texts(),0);
  assert.equal(shared.fills.filter(fill=>fill[0]==='#17385a').length,24);
  assert.equal(owned.fills.filter(fill=>fill[0]==='#17385a').length,1);
@@ -909,7 +919,8 @@ test('owned aligned literal-space rectangles omit cell clips without changing de
   const [before,after]=frames(change),current=context();
   paint(current.canvas,before,scale,undefined,options);current.reset();configure(current.g);
   paint(current.canvas,after,scale,undefined,options);
-  assert.equal(current.clips(),24,label+' retains each cell clip');
+  const painted=change.text||change.underline?24:21;
+  assert.equal(current.clips(),painted,label+' retains each painted cell clip');
   if(label==='combining'||label==='glyph')assert.equal(current.texts(),24);
   assert.equal(current.stack.length,0);
  }

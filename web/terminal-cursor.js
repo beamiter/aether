@@ -97,7 +97,7 @@ export function installTerminalCursor({
       return;
     }
     const text=cell?.text??' ';
-    const hasDecorations=Boolean((cell.style&(4|8|CELL_OVERLINE)) || cell.underline || cell.hyperlink_id);
+    const hasDecorations=Boolean((cell.style&(4|8|CELL_OVERLINE)) || cell.underline);
     if((cell.style&CELL_CONCEALED) || (text===' ' && !hasDecorations)){
       hideGlyph();
       return;
@@ -110,7 +110,7 @@ export function installTerminalCursor({
       layer.appendChild(glyphCanvas);
     }
     const ink=contrastCursorInk(color,cell.background);
-    const key=`${text}|${pixelWidth}|${CELL_HEIGHT}|${CELL_TEXT_TOP}|${cell.style}|${cell.underline??''}|${!!cell.hyperlink_id}|${ink}|${scale}|${fontRevision}|${TERMINAL_FONT}`;
+    const key=`${text}|${pixelWidth}|${CELL_HEIGHT}|${CELL_TEXT_TOP}|${cell.style}|${cell.underline??''}|${ink}|${scale}|${fontRevision}|${TERMINAL_FONT}`;
     if(key!==drawnGlyphKey){
       const backingW=Math.max(1,Math.round(pixelWidth*scale));
       const backingH=Math.max(1,Math.round(CELL_HEIGHT*scale));

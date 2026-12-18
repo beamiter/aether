@@ -905,7 +905,7 @@ test('default underlines retain glyph fillStyle while explicit and nullish color
  assert.equal(pixel(37,21),0xff2200);
  assert.equal(pixel(48,21),0x000000,'numeric zero is an explicit black color');
  assert.equal(pixel(60,21),0x123456,'null falls back to glyph foreground');
- assert.equal(pixel(73,21),0x123456,'OSC8 implied underline follows the foreground');
+ assert.equal(pixel(73,21),0xabcdef,'OSC8 alone adds no permanent underline');
  assert.equal(pixel(107,21),0x123456,'wide underline covers both cells');
  assert.deepEqual(clips.at(-1),[84,0,24,24]);
  assert.ok(fills.some(([color,alpha,x,y])=>color===foreground&&alpha===.5&&x===12&&y===1));

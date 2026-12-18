@@ -225,7 +225,7 @@ export function repaintTerminalSurface(canvas) {
 }
 
 function underlineKind(cell) {
-  return cell.underline ?? (cell.style & 4 || cell.hyperlink_id ? 'single' : null);
+  return cell.underline ?? (cell.style & 4 ? 'single' : null);
 }
 
 function paintUnderline(g, cell, x, y, width) {
@@ -255,7 +255,7 @@ function paintUnderline(g, cell, x, y, width) {
 function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = false, boundedSpacesReady = false, foregroundReady) {
   if (cell.width === 0 || (cell.style & CELL_CONCEALED)) return;
   const space = cell.text === ' ';
-  if (space && !(cell.style & CELL_DECORATIONS) && !cell.underline && !cell.hyperlink_id) return;
+  if (space && !(cell.style & CELL_DECORATIONS) && !cell.underline) return;
   const width = CELL_WIDTH * cell.width;
   g.save();
   try {
@@ -325,8 +325,7 @@ function glyphKey(row,x,limit) {
     if (x+1 >= limit || row[x+1].width !== 0) return;
     trailing = row[x+1].background;
   }
-  // Wide tiles include both backgrounds. The underline kind and
-  // color are the only visible effect of a hyperlink.
+  // Wide tiles include both backgrounds. Ctrl-hover hints live outside the raster.
   return trailing === undefined && !underline
     ? `${foreground},${background}:${style}:${text}`
     : `${foreground},${background},${trailing??''}:${style}:${underline??''},${cell.underline_color??''}:${text}`;

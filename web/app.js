@@ -61,7 +61,7 @@ globalThis.__aetherRasterCacheDiagnostics = Object.freeze({
   snapshot: () => rasterCacheDiagnostics(),
 });
 import {installIme} from './ime.js';
-import {acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_DENSE_VERSION,decodeLocalChannelEvent,supportsChannelRendition} from './frames-v4.js';
+import {CELL_CONCEALED,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_DENSE_VERSION,decodeLocalChannelEvent,supportsChannelRendition} from './frames-v4.js';
 const canvas=document.querySelector('canvas'),statusNode=document.querySelector('#status'),button=document.querySelector('#demo');
 const status={get textContent(){return statusNode.textContent;},
   set textContent(value){statusNode.textContent=privateChromeStatus(value);}};
@@ -271,6 +271,7 @@ const tripleShares={
   columns:splitShareValue(readPreference(tripleShareKeys.columns))??50,
   rows:splitShareValue(readPreference(tripleShareKeys.rows))??50,
 };
+const linkHint = document.querySelector('#terminal-link-hint');
 const selectionOverlay = document.querySelector('#terminal-selection');
 const copySelection = document.querySelector('#copy-selection');
 // Dense SSH frames carry the live row boundaries and copy proofs used locally.
@@ -2690,7 +2691,7 @@ function clearTerminalPaint(){
   terminalCursor.clear();
   if (liveSelection) liveSelection.reset();
   else clearPaint(canvas);
-  canvas.title='';canvas.style.cursor='';
+  clearHyperlinkHint();
   rememberLocalGeometry(state);
   cursorStatus.textContent='';
   health.textContent='';delete health.dataset.transport;
@@ -3234,23 +3235,68 @@ function hyperlinkAt(event,frame=visibleLiveFrame()){
   const hit=rowCell(cells,point.col);
   const cell=hit.width===0?rowCell(cells,point.col-1):hit;
   const target=frame.hyperlinks[cell.hyperlink_id];
-  return target?{...point,target,revision:frame.revision}:null;
+  return target?{...point,target,revision:frame.revision,cells,lead:point.col-Number(hit.width===0)}:null;
+}
+// Only decorate the contiguous OSC 8 span under the pointer. This overlay
+// never mutates cached canvas tiles or replaces program-supplied SGR ink.
+function showHyperlinkUnderline(link){
+  if(!link){linkHint.hidden=true;return;}
+  const {cells,lead,row}=link;
+  const id=rowCell(cells,lead).hyperlink_id;
+  const matches=cell=>cell.hyperlink_id===id && !cell.underline && !(cell.style&(4|CELL_CONCEALED));
+  if(!matches(rowCell(cells,lead))){linkHint.hidden=true;return;}
+  let start=lead,end=lead+rowCell(cells,lead).width;
+  while(start>0){
+    const previous=start-1-Number(rowCell(cells,start-1).width===0);
+    if(previous<0||!matches(rowCell(cells,previous)))break;
+    start=previous;
+  }
+  while(end<cells.length){
+    const next=rowCell(cells,end);
+    if(!next.width||!matches(next))break;
+    end+=next.width;
+  }
+  linkHint.style.left=`${(canvas.offsetLeft||0)+start*CELL_WIDTH}px`;
+  linkHint.style.top=`${(canvas.offsetTop||0)+(row+1)*CELL_HEIGHT-3}px`;
+  linkHint.style.width=`${(end-start)*CELL_WIDTH}px`;
+  linkHint.hidden=false;
 }
 function refreshHyperlinkHint(frame=visibleLiveFrame()){
   const pointer=hoveredLinkPoint;
   if(!owner||owner!==pointer?.attachment||!frame)hoveredLinkPoint=null;
-  const link=hoveredLinkPoint?hyperlinkAt(pointer,frame):null;
+  const link=hoveredLinkPoint?.ctrlOnly?hyperlinkAt(pointer,frame):null;
   const visible=link&&(!document.elementFromPoint||document.elementFromPoint(pointer.clientX,pointer.clientY)===canvas);
   const title=visible?`Ctrl-click to open ${link.target}`:'';
   if(canvas.title!==title)canvas.title=title;
-  const nextCursor=visible&&pointer.ctrlKey?'pointer':'';
+  const nextCursor=visible?'pointer':'';
   if(canvas.style.cursor!==nextCursor)canvas.style.cursor=nextCursor;
+  showHyperlinkUnderline(visible?link:null);
 }
+function clearHyperlinkHint(){
+  hoveredLinkPoint=null;
+  refreshHyperlinkHint(null);
+}
+function hyperlinkModifier(event,pressed){
+  // WebKitGTK may report the modifier mask from just before the key event.
+  const held=(key,flag)=>event.key===key?pressed:flag;
+  return Boolean(held('Control',event.ctrlKey)&&!held('Shift',event.shiftKey)&&
+    !held('Alt',event.altKey)&&!held('Meta',event.metaKey));
+}
+function updateHyperlinkModifier(event,pressed){
+  const ctrlOnly=hyperlinkModifier(event,pressed);
+  if(!hoveredLinkPoint||hoveredLinkPoint.ctrlOnly===ctrlOnly)return;
+  hoveredLinkPoint.ctrlOnly=ctrlOnly;
+  refreshHyperlinkHint();
+}
+document.addEventListener?.('keydown',event=>updateHyperlinkModifier(event,true),true);
+document.addEventListener?.('keyup',event=>updateHyperlinkModifier(event,false),true);
+globalThis.addEventListener?.('blur',clearHyperlinkHint);
+document.addEventListener?.('visibilitychange',()=>{if(document.hidden)clearHyperlinkHint();});
 canvas.addEventListener('pointermove',event=>{
-  hoveredLinkPoint={attachment:owner,clientX:event.clientX,clientY:event.clientY,ctrlKey:event.ctrlKey};
+  hoveredLinkPoint={attachment:owner,clientX:event.clientX,clientY:event.clientY,ctrlOnly:hyperlinkModifier(event)};
   refreshHyperlinkHint();
 });
-canvas.addEventListener('pointerleave',()=>{hoveredLinkPoint=null;refreshHyperlinkHint();});
+canvas.addEventListener('pointerleave',clearHyperlinkHint);
 canvas.addEventListener('click',event=>{
   if(!event.isTrusted||event.defaultPrevented||event.button!==0||!event.ctrlKey||event.altKey||event.shiftKey||event.metaKey)return;
   const link=hyperlinkAt(event);
