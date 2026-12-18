@@ -1802,6 +1802,7 @@ function stopTransport(){
     if(localStream.paintDeadline!==null){
       clearTimeout(localStream.paintDeadline);localStream.paintDeadline=null;
     }
+    localStream.flushActive=null;
     localStream.channel.onmessage=()=>{};
   }
   localStream=null;
@@ -1888,7 +1889,9 @@ function queueLocalStream(stream,event){
   // Keep input echo within the existing interactive budget even on a slow
   // display. Known high-refresh monitors remain bounded to at most 120 Hz.
   const budget=now<stream.inputPaintUntil?Math.min(localActivePaintMs,LOCAL_ACTIVE_PAINT_MS):localActivePaintMs;
-  const remaining=budget-(now-stream.lastActivePaint);
+  const inputPaint=active&&stream.inputPaintPending&&now<stream.inputPaintUntil;
+  if(active)stream.inputPaintPending=false;
+  const remaining=inputPaint?0:budget-(now-stream.lastActivePaint);
   // A full base has no earlier stream paint to pace. Queue its bounded work
   // after the IPC callback without adding an avoidable first display interval.
   if(active&&(stream.frame===null||remaining<=0)){
@@ -1901,6 +1904,7 @@ function queueLocalStream(stream,event){
   const paint=()=>{
     if(stream.animation!==animation)return;
     stream.animation=null;
+    stream.flushActive=null;
     if(stream.paintDeadline!==null){
       clearTimeout(stream.paintDeadline);stream.paintDeadline=null;
     }
@@ -1912,14 +1916,12 @@ function queueLocalStream(stream,event){
   // compositor can present faster. Race one bounded active deadline with rAF;
   // neither path repeats without another acknowledged output envelope.
   if(active){
-    stream.paintDeadline=setTimeout(()=>{
-      if(stream.animation!==animation)return;
-      if(document.hidden){stream.paintDeadline=null;return;}
+    stream.flushActive=()=>{
+      if(stream.animation!==animation||document.hidden)return;
       cancelAnimationFrame(animation);
-      stream.animation=null;
-      stream.paintDeadline=null;
-      void receiveLocalStream(stream,event);
-    },Math.ceil(remaining));
+      paint();
+    };
+    stream.paintDeadline=setTimeout(stream.flushActive,Math.ceil(remaining));
   }
 }
 async function startTransport(onFirstPoll){
@@ -1942,7 +1944,7 @@ async function startTransport(onFirstPoll){
     return poll(onFirstPoll);
   }
   const stream={owner,channel,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
-    animation:null,paintDeadline:null,inputPaintUntil:0,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
+    animation:null,paintDeadline:null,flushActive:null,inputPaintUntil:0,inputPaintPending:false,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
     if(localStream!==stream||owner!==stream.owner)return;
@@ -3440,8 +3442,16 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
           command='paste_shell';payload={text:paste.text};
         }
       }
-      if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell'))
+      if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell')){
         localStream.inputPaintUntil=localPaintTime()+LOCAL_INPUT_PAINT_WINDOW_MS;
+        // Spend one paint opportunity on input echo. Sustained output resumes
+        // normal pacing after this envelope, retaining Channel backpressure.
+        localStream.inputPaintPending=true;
+        // A pending envelope owns the single Channel credit. Issue input
+        // first, then release that credit without waiting for another vsync.
+        // The old envelope cannot contain this input's echo.
+        if(localStream.flushActive)void Promise.resolve().then(localStream.flushActive);
+      }
       if(!mouse&&!advisoryKey)queue.eof=null;
       const result=await invokeAttached(command,{epoch:current,...payload},attachment);
       if(ownsInput(attachment,queue)){

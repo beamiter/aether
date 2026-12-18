@@ -988,7 +988,7 @@ test('a passive Channel paint preserves the active frame deadline',async()=>{
  assert.deepEqual(receipts,[['1','1',undefined],['2',null,'1'],['3','2',undefined]]);
 });
 
-test('recent local input gives a paced Channel frame one paint deadline',async()=>{
+test('recent local input spends one prompt paint then restores Channel pacing',async()=>{
  const owner={session:'a'.repeat(32),epoch:1,generation:1};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const animations=new Map(),deadlines=new Map(),paints=[],receipts=[];
@@ -1028,14 +1028,15 @@ test('recent local input gives a paced Channel frame one paint deadline',async()
  h.el('canvas').handlers.keydown({key:'ArrowUp',preventDefault(){}});
  await tick();
  await deliver(2);
- assert.equal(deadlines.size,1);
- assert.equal(deadlines.values().next().value.delay,15);
- const lateDraw=animation();
- now=16;runDeadline();lateDraw();await tick();
+ await tick();
+ assert.equal(deadlines.size,0,'the first input response has no display wait');
  assert.equal(animations.size,0);
  assert.deepEqual(receipts,['1','2']);
 
- now=17;await deliver(3);
+ now=2;await deliver(3);
+ assert.equal(deadlines.size,1,'the next stream frame resumes its budget');
+ assert.equal(deadlines.values().next().value.delay,15);
+ now=17;
  const lateDeadline=deadlines.values().next().value.callback;
  await runAnimation();lateDeadline();await tick();
  assert.equal(deadlines.size,0);
@@ -1053,6 +1054,126 @@ test('recent local input gives a paced Channel frame one paint deadline',async()
  retiredDraw();retiredDeadline();await tick();
  assert.deepEqual(paints,['1','2','3','4']);
  assert.deepEqual(receipts,paints);
+});
+
+test('input arriving behind a pending output retains one echo opportunity',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const animations=new Map(),deadlines=new Map(),paints=[],receipts=[];
+ let receive,now=0,id=0;
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':receive=args.stream.onmessage;return null;
+   case 'ack_local_stream':receipts.push(args.revision);return null;
+   case 'key_event_shell':case 'detach_shell':return null;
+   default:throw Error('unexpected local IPC '+name);
+  }
+ },undefined,undefined,(_canvas,frame)=>paints.push(frame.revision),{},testChannel(),{
+  performance:{now:()=>now},
+  requestAnimationFrame(draw){animations.set(++id,draw);return id;},
+  cancelAnimationFrame(id){animations.delete(id);},
+  setTimeout(callback,delay){deadlines.set(++id,{callback,delay});return id;},
+  clearTimeout(id){deadlines.delete(id);},
+ });
+ const deliver=sequence=>receive({owner,kind:'update',sequence:String(sequence),
+  frame:channelSnapshot({...raw,session:owner.session,revision:String(sequence)}),status:channelHealth(1)});
+ async function runAnimation(){
+  const [handle,draw]=animations.entries().next().value;
+  animations.delete(handle);draw();await tick();
+ }
+ await h.click('#open');await deliver(1);
+ now=1;await deliver(2);
+ assert.equal(deadlines.size,1);
+ const lateFrame=animations.values().next().value;
+ const lateDeadline=deadlines.values().next().value.callback;
+ h.el('canvas').handlers.keydown({key:'ArrowUp',preventDefault(){}});
+ await tick();
+ assert.equal(animations.size,0);
+ assert.equal(deadlines.size,0);
+ lateFrame();lateDeadline();await tick();
+ assert.deepEqual(receipts,['1','2']);
+ now=2;await deliver(3);await tick();
+ assert.equal(deadlines.size,0,'old queued output did not consume the input opportunity');
+ assert.deepEqual(receipts,['1','2','3']);
+ now=3;await deliver(4);
+ assert.equal(deadlines.size,1,'only one response bypasses pacing');
+ await runAnimation();
+ now=19;h.el('canvas').handlers.keydown({key:'ArrowUp',preventDefault(){}});
+ await tick();
+ now=100;await deliver(5);await tick();
+ now=101;await deliver(6);
+ assert.equal(deadlines.size,1,'expired input does not accelerate later output');
+ await runAnimation();
+ await h.click('#detach');
+ assert.deepEqual(receipts,['1','2','3','4','5','6']);
+});
+
+test('input paint credit respects hidden views, passive output and detach during key submission',async()=>{
+ for(const scenario of ['hidden','passive','detach']){
+  const owner={session:'a'.repeat(32),epoch:1,generation:1};
+  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+  const animations=new Map(),deadlines=new Map(),receipts=[],paints=[];
+  let receive,now=0,id=0,detached;
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return owner;
+   if(name==='subscribe_local_shell'){receive=args.stream.onmessage;return null;}
+   if(name==='ack_local_stream'){receipts.push(args.revision);return null;}
+   if(name==='key_event_shell'){
+    // enqueueLogical has scheduled its flush microtask, but it has not run.
+    if(scenario==='detach')detached=h.click('#detach');
+    return null;
+   }
+   if(name==='detach_shell')return null;
+   throw Error('unexpected input-credit IPC '+name);
+  },undefined,undefined,(_canvas,frame)=>paints.push(frame.revision),{},testChannel(),{
+   performance:{now:()=>now},
+   requestAnimationFrame(fn){animations.set(++id,fn);return id;},
+   cancelAnimationFrame(key){animations.delete(key);},
+   setTimeout(callback,delay){deadlines.set(++id,{callback,delay});return id;},
+   clearTimeout(key){deadlines.delete(key);},
+  });
+  const deliver=(sequence,passive=false)=>receive({owner,kind:'update',sequence:String(sequence),
+   frame:passive?null:channelSnapshot({...raw,session:owner.session,revision:String(sequence)}),
+   ...(passive?{preview:{layout:1,frame:channelSnapshot({...raw,session:owner.session,revision:'2'})}}:{}),
+   status:channelHealth(1)});
+  const animate=async()=>{
+   const [key,fn]=animations.entries().next().value;
+   animations.delete(key);fn();await tick();
+  };
+  await h.click('#open');await deliver(1);
+  now=1;await deliver(2,scenario==='passive');
+  const lateFrame=animations.values().next().value;
+  const lateDeadline=deadlines.values().next().value?.callback;
+  if(scenario==='hidden')h.visibility(true);
+  h.el('canvas').handlers.keydown({key:'ArrowUp',preventDefault(){}});
+  await tick();
+  if(scenario==='detach'){
+   await detached;lateFrame();lateDeadline();await tick();
+   assert.equal(animations.size,0);assert.equal(deadlines.size,0);
+   assert.deepEqual(receipts,['1']);assert.deepEqual(paints,['1']);
+   continue;
+  }
+  assert.deepEqual(receipts,['1'],'input cannot release hidden or passive output');
+  assert.equal(animations.size,1);
+  if(scenario==='hidden'){
+   now=16;lateDeadline();await tick();
+   assert.deepEqual(receipts,['1'],'elapsed hidden deadline retains the pending frame');
+   h.visibility(false);
+  }else{
+   assert.equal(deadlines.size,0,'passive output has no active deadline');
+  }
+  await animate();
+  assert.deepEqual(receipts,scenario==='passive'?['1',null]:['1','2']);
+  now=17;await deliver(3);await tick();
+  assert.equal(animations.size,0,'next active frame retains the input opportunity');
+  assert.equal(deadlines.size,0);
+  now=18;await deliver(4);
+  assert.equal(animations.size,1,'ordinary pacing resumes after that opportunity');
+  assert.equal(deadlines.size,1);
+  await animate();await h.click('#detach');
+  assert.deepEqual(receipts,scenario==='passive'?['1',null,'3','4']:['1','2','3','4']);
+ }
 });
 
 test('a rejected stream snapshot requires recovery before compatibility polling can resume',async()=>{
