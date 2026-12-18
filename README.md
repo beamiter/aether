@@ -487,6 +487,12 @@ command, the slot shows its success or failure and the daemon receives the
 outcome with an opaque command ID. The feedback clears when the active tab
 changes or enters an alternate-screen program.
 
+Turn on **Follow mouse** in the native footer, then move the pointer over
+the active local terminal. Eva walks beside it without taking clicks or
+changing the grid. Leaving the play area or turning the switch off returns
+Eva to the footer. The switch starts off in each window. Static and reduced
+motion move the character directly without a chase animation.
+
 Open **Ask Eva** in the toolbar or the command palette. The work card keeps a
 draft for each conversation and shows the status of the reply. To include local
 terminal text, select it on the active canvas and choose **Review selected

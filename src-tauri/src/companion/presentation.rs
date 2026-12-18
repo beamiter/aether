@@ -25,7 +25,10 @@ impl Surface {
     }
 
     pub(super) fn for_area(area: &gtk::DrawingArea) -> Option<Self> {
-        let window = area.window()?;
+        // GtkOverlay may put the no-window child in an internal GDK window.
+        // X11/Wayland presentation feedback belongs to the same toplevel at
+        // home and throughout a walk.
+        let window = area.toplevel()?.window()?;
         if !area.is_mapped() || window.is_destroyed() {
             return None;
         }

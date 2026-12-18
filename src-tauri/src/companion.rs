@@ -202,6 +202,7 @@ struct Companion {
     advertised: Option<Advertised>,
     revision: u64,
     scene: Option<Paint>,
+    mouse_area: Option<Rect>,
     clearance_requested: Option<(Token, u64)>,
     closing: bool,
     close_ready: bool,
@@ -451,6 +452,8 @@ struct Driver {
     native: glib::WeakRef<gtk::ApplicationWindow>,
     row: glib::WeakRef<gtk::Box>,
     area: glib::WeakRef<gtk::DrawingArea>,
+    home: glib::WeakRef<gtk::DrawingArea>,
+    _pointer: gtk::EventControllerMotion,
     toggle: glib::WeakRef<gtk::ToggleButton>,
     expand: glib::WeakRef<gtk::ToggleButton>,
     status: glib::WeakRef<gtk::Label>,
@@ -481,6 +484,7 @@ impl Driver {
             Some(native),
             Some(row),
             Some(area),
+            Some(home),
             Some(toggle),
             Some(expand),
             Some(status),
@@ -489,6 +493,7 @@ impl Driver {
             self.native.upgrade(),
             self.row.upgrade(),
             self.area.upgrade(),
+            self.home.upgrade(),
             self.toggle.upgrade(),
             self.expand.upgrade(),
             self.status.upgrade(),
@@ -521,9 +526,9 @@ impl Driver {
         let expanded = large.filter(|_| expand.is_active());
         let body = expanded
             .unwrap_or_else(|| (resident_slot_width(native.allocated_width()), SMALL_BODY.1));
-        if area.size_request() != body {
-            row.set_child_expand(&area, expanded.is_some());
-            area.set_size_request(body.0, body.1);
+        if home.size_request() != body {
+            row.set_child_expand(&home, expanded.is_some());
+            home.set_size_request(body.0, body.1);
         }
         let card_changed = state.update(
             &area,
@@ -568,6 +573,45 @@ impl Driver {
                 area.queue_draw();
             }
         }
+        // Keep the footer allocation stable. Only move the original resident
+        // after admission, never create a WebView copy or forward a pointer.
+        let now = Instant::now();
+        let motion = state.scene.as_ref().map(|paint| {
+            if paint.scene.reduced_motion {
+                atlas::Motion::Static
+            } else {
+                paint.scene.motion
+            }
+        });
+        if !native.is_active() || !enabled || state.closing || self.expression_stage.is_active() {
+            state.card.mouse_follow.observe(None);
+        }
+        let origin = home.translate_coordinates(&native, 0, 0);
+        let walk = motion.and_then(|motion| {
+            let (_, bottom) = row.translate_coordinates(&native, 0, 0)?;
+            let bounds = play_bounds(state.mouse_area?, native.allocated_width(), bottom)?;
+            state
+                .card
+                .mouse_follow
+                .step(now, bounds, (120., 78.), motion)
+        });
+        if walk.is_none() {
+            state.card.mouse_follow.park();
+        }
+        if let Some((x, y)) = origin {
+            let r = walk.unwrap_or(Rect {
+                x: x as f64,
+                y: y as f64,
+                width: home.allocated_width() as f64,
+                height: home.allocated_height() as f64,
+            });
+            if area.size_request() != (r.width as i32, r.height as i32) {
+                area.set_size_request(r.width as i32, r.height as i32);
+            }
+            area.set_margin_start(r.x.max(0.) as i32);
+            area.set_margin_top(r.y.max(0.) as i32);
+        }
+        area.set_visible(!hide_row && origin.is_some());
         let message = state.status(enabled);
         let status_changed = status.text().as_str() != message;
         if status_changed {
@@ -610,6 +654,7 @@ impl Driver {
             .chain(progress_deadline)
             .chain(outcome)
             .chain(state.scene.as_ref().and_then(Paint::deadline))
+            .chain(state.card.mouse_follow.deadline())
             .chain(state.card.work_card_deadline())
             .min();
         drop(state);
@@ -671,7 +716,12 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         ..Companion::default()
     }));
     MAIN_SLOT.with_borrow_mut(|slot| *slot = Rc::downgrade(&state));
-    let expression_stage = expression_stage::Stage::install(&native, &container, &state);
+    let area = gtk::DrawingArea::new();
+    area.set_has_window(false);
+    area.set_halign(gtk::Align::Start);
+    area.set_valign(gtk::Align::Start);
+    area.set_no_show_all(true);
+    let expression_stage = expression_stage::Stage::install(&native, &container, &area, &state);
 
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let toggle = gtk::ToggleButton::with_label("Eva");
@@ -683,9 +733,13 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     expand.set_valign(gtk::Align::Center);
     expand.set_focus_on_click(false);
     expand.set_no_show_all(true);
-    let area = gtk::DrawingArea::new();
-    area.set_has_window(false);
-    area.set_size_request(SMALL_BODY.0, SMALL_BODY.1);
+    let home = gtk::DrawingArea::new();
+    home.set_has_window(false);
+    home.set_size_request(SMALL_BODY.0, SMALL_BODY.1);
+    let follow = gtk::ToggleButton::with_label("Follow mouse");
+    follow.set_tooltip_text(Some("Walk beside the pointer in this terminal window"));
+    follow.set_valign(gtk::Align::Center);
+    follow.set_focus_on_click(false);
     let status = gtk::Label::new(None);
     status.set_line_wrap(true);
     // The width hint is computed before the resize hides the footer. A
@@ -708,6 +762,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
             status.upcast_ref(),
             toggle.upcast_ref(),
             expand.upcast_ref(),
+            follow.upcast_ref(),
             cancel.upcast_ref(),
         ] {
             widget
@@ -718,20 +773,70 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     cancel.set_valign(gtk::Align::Center);
     status.set_xalign(0.0);
     row.pack_start(&toggle, false, false, 4);
-    row.pack_start(&area, false, false, 0);
+    row.pack_start(&home, false, false, 0);
     row.pack_start(&status, true, true, 0);
     row.pack_end(&expand, false, false, 4);
+    row.pack_end(&follow, false, false, 4);
     row.pack_end(&cancel, false, false, 4);
     container.pack_end(&row, false, false, 0);
     row.show_all();
     cancel.hide();
 
     let wake = Arc::new(Wake::default());
+    let pointer = gtk::EventControllerMotion::new(&native);
+    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let follow_state = Rc::downgrade(&state);
+    let follow_wake = wake.clone();
+    follow.connect_toggled(move |button| {
+        if let Some(state) = follow_state.upgrade() {
+            let mut state = state.borrow_mut();
+            state.card.mouse_follow.set_enabled(button.is_active());
+            state.mouse_area = None;
+            drop(state);
+            MAIN_DRIVER.with_borrow(|slot| {
+                if let Some(driver) = slot.upgrade() {
+                    driver.notify_work_card();
+                }
+            });
+            follow_wake.notify();
+        }
+    });
+    let observe = {
+        let state = Rc::downgrade(&state);
+        let wake = wake.clone();
+        move |position| {
+            let Some(state) = state.upgrade() else { return };
+            let Ok(mut s) = state.try_borrow_mut() else {
+                return;
+            };
+            if s.card.mouse_follow.observe(position) && s.card.mouse_follow.deadline().is_none() {
+                wake.notify();
+            }
+        }
+    };
+    let motion = observe.clone();
+    let moved = move |_: &gtk::EventControllerMotion, x, y| {
+        use gtk::gdk::ModifierType as M;
+        let dragging = gtk::current_event_state().is_some_and(|mask| {
+            mask.intersects(M::BUTTON1_MASK | M::BUTTON2_MASK | M::BUTTON3_MASK)
+        });
+        motion((!dragging).then_some((x, y)));
+    };
+    pointer.connect_enter(moved.clone());
+    pointer.connect_motion(moved);
+    let leave = observe.clone();
+    pointer.connect_leave(move |_| leave(None));
+    native.connect_key_press_event(move |_, _| {
+        observe(None);
+        glib::Propagation::Proceed
+    });
     let driver = Rc::new(Driver {
         window: window.clone(),
         native: native.downgrade(),
         row: row.downgrade(),
         area: area.downgrade(),
+        home: home.downgrade(),
+        _pointer: pointer,
         toggle: toggle.downgrade(),
         expand: expand.downgrade(),
         status: status.downgrade(),
@@ -792,7 +897,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         owner_unmapped.notify();
     });
     let geometry = wake.clone();
-    area.connect_size_allocate(move |_, _| geometry.notify());
+    home.connect_size_allocate(move |_, _| geometry.notify());
     let window_size = wake.clone();
     native.connect_size_allocate(move |_, _| window_size.notify());
     let scale = wake.clone();
@@ -816,10 +921,55 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+// Only the terminal's normalized layout crosses the WebView boundary.
+// Mouse events and the resident token both stay on the GTK side.
+fn play_bounds(area: Rect, width: i32, height: i32) -> Option<Rect> {
+    if !area.valid()
+        || area.x < 0.
+        || area.y < 0.
+        || area.x + area.width > 1.000001
+        || area.y + area.height > 1.000001
+        || width <= 0
+        || height <= 0
+    {
+        return None;
+    }
+    let (w, h) = (width as f64, height as f64);
+    Some(Rect {
+        x: area.x * w,
+        y: area.y * h,
+        width: area.width * w,
+        height: area.height * h,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn eva_mouse_area<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    area: Option<Rect>,
+) -> Result<(), String> {
+    crate::require_terminal_window(&window)?;
+    window
+        .run_on_main_thread(move || {
+            MAIN_DRIVER.with_borrow(|slot| {
+                if let Some(driver) = slot.upgrade() {
+                    let mut state = driver.state.borrow_mut();
+                    if state.card.mouse_follow.enabled() && state.mouse_area != area {
+                        state.mouse_area = area;
+                        driver.wake.notify();
+                    }
+                }
+            });
+        })
+        .map_err(|_| "Eva could not reach the window.".to_owned())
+}
+
 pub(crate) fn reset_work_card_subscriber() {
     MAIN_DRIVER.with_borrow(|slot| {
         if let Some(driver) = slot.upgrade() {
             driver.work_card_subscriber.borrow_mut().take();
+            driver.state.borrow_mut().mouse_area = None;
+            driver.wake.notify();
         }
     });
 }
@@ -889,6 +1039,37 @@ mod tests {
         assert!(!Startup::resolve(false, Some(false), unread).enabled());
         assert!(Startup::resolve(false, None, || true).enabled());
         assert!(!Startup::resolve(false, None, || false).enabled());
+    }
+
+    #[test]
+    fn play_area_scales_with_webview_and_rejects_invalid_geometry() {
+        let area = Rect {
+            x: 0.25,
+            y: 0.1,
+            width: 0.75,
+            height: 0.6,
+        };
+        assert_eq!(
+            play_bounds(area, 1200, 800),
+            Some(Rect {
+                x: 300.,
+                y: 80.,
+                width: 900.,
+                height: 480.
+            })
+        );
+        assert!(play_bounds(area, 0, 800).is_none());
+        assert!(play_bounds(Rect { x: -0.1, ..area }, 1200, 800).is_none());
+        assert!(play_bounds(Rect { width: 1., ..area }, 1200, 800).is_none());
+        assert!(play_bounds(
+            Rect {
+                height: f64::NAN,
+                ..area
+            },
+            1200,
+            800
+        )
+        .is_none());
     }
 
     #[test]

@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installEvaWorkCard} from '../web/eva-work-card.js';
+import {evaPlayArea, installEvaWorkCard} from '../web/eva-work-card.js';
+
+test('mouse play area is clipped to the WebView and excludes offscreen or hidden panes', () => {
+  const area = {left:300, top:80, right:1200, bottom:640};
+  assert.deepEqual(evaPlayArea(area, 1200, 800), {x:0.25, y:0.1, width:0.75, height:0.7});
+  assert.deepEqual(evaPlayArea({...area, right:1400}, 1200, 800), evaPlayArea(area, 1200, 800));
+  assert.equal(evaPlayArea({...area, left:1300}, 1200, 800), null);
+  assert.equal(evaPlayArea({...area, bottom:80}, 1200, 800), null);
+  assert.equal(evaPlayArea(area, 0, 0), null);
+});
 
 const failed = {
   id: 'failed-turn',

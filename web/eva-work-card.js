@@ -26,6 +26,49 @@ export function shouldSendEva(event, sendMode = 'enter') {
     !event.metaKey && !event.isComposing && event.keyCode !== 229 && !event.repeat;
 }
 
+// WebKit owns pane layout. GTK owns pointer tracking, admission and painting.
+export function evaPlayArea(bounds, width, height) {
+  if (!bounds || !(width > 0 && height > 0)) return null;
+  const x = Math.max(0, bounds.left), y = Math.max(0, bounds.top);
+  const w = Math.min(width, bounds.right) - x, h = Math.min(height, bounds.bottom) - y;
+  return w > 0 && h > 0 ? {x:x / width, y:y / height, width:w / width, height:h / height} : null;
+}
+
+function observePlayArea(document, pane, viewport, invoke) {
+  const win = document.defaultView;
+  const transcript = document.getElementById('terminal-chat-transcript');
+  const events = new AbortController();
+  let previous, scheduled;
+  function publish() {
+    scheduled = null;
+    const surface = pane.dataset.chatSurface === 'prompt' ? transcript : viewport;
+    const blocked = document.hidden || pane.closest('[inert]') || document.querySelector('dialog[open]') ||
+      document.getElementById('command-block-tools').open || !document.getSelection().isCollapsed;
+    const area = blocked ? null : evaPlayArea(surface.getBoundingClientRect(), win.innerWidth, win.innerHeight);
+    const key = JSON.stringify(area);
+    if (key === previous) return;
+    previous = key;
+    void invoke('eva_mouse_area', {area}).catch(() => { previous = undefined; });
+  }
+  function schedule() {
+    scheduled ??= win.requestAnimationFrame(publish);
+  }
+  const resize = new ResizeObserver(schedule);
+  for (const node of [pane, viewport, transcript, document.documentElement]) resize.observe(node);
+  const changes = new MutationObserver(schedule);
+  changes.observe(document.body, {subtree:true, attributes:true, attributeFilter:['open','inert','data-chat-surface']});
+  for (const name of ['visibilitychange', 'selectionchange']) {
+    document.addEventListener(name, schedule, {signal:events.signal});
+  }
+  schedule();
+  return () => {
+    events.abort();
+    resize.disconnect();
+    changes.disconnect();
+    if (scheduled != null) win.cancelAnimationFrame(scheduled);
+  };
+}
+
 export function installEvaWorkCard(document, {
   invoke, Channel, getSelection, openTaskDraft, openTaskAttention, fallbackFocus, onAvailability,
   activateConversationPane, onReviewAvailability = () => {},
@@ -506,9 +549,14 @@ export function installEvaWorkCard(document, {
     });
   }
 
+  let stopPlayArea;
   function render(viewFromHost) {
     const previous = view;
     view = viewFromHost;
+    if (!!view.mouse_follow !== !!previous?.mouse_follow) {
+      stopPlayArea?.();
+      stopPlayArea = view.mouse_follow ? observePlayArea(document, primaryPane, viewport, invoke) : null;
+    }
     syncLook();
     if (previous?.scope_revision !== view.scope_revision || !view.connected || !view.workspace_context_supported || !view.project_scope) byId('eva-failed-execution-id').value = '';
     toggle.hidden = !view.available;

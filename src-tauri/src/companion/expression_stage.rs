@@ -44,6 +44,7 @@ impl Stage {
     pub fn install(
         native: &gtk::ApplicationWindow,
         container: &gtk::Box,
+        resident: &gtk::DrawingArea,
         state: &Rc<RefCell<Companion>>,
     ) -> Rc<Self> {
         let overlay = gtk::Overlay::new();
@@ -76,6 +77,9 @@ impl Stage {
         content.pack_start(&close, false, false, 0);
         content.pack_start(&area, true, true, 0);
         cover.add(&content);
+        // One native drawing area, below the stage and transparent to WebKit input.
+        overlay.add_overlay(resident);
+        overlay.set_overlay_pass_through(resident, true);
         overlay.add_overlay(&cover);
         overlay.set_overlay_pass_through(&cover, false);
         overlay.show();
