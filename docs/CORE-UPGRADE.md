@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 3840921 · 2026-12-18
+
+The session, bridge and desktop use `38409216d9deb12fffcc985361fd8f810c624121`.
+All five hosts share the local Codex App Server client. The Rust frontends
+use a common projection for terminal conversations and Aether renders
+the corresponding controls in its WebView.
+
 ## f8fb9be · 2026-12-18
 
 The session, bridge and desktop now use `f8fb9be9b472da7a385d6d57cc4064a512f63fb6`.

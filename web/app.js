@@ -1,3 +1,5 @@
+import {installCodexIde} from './codex-ide.js';
+import {installCodexReader} from './codex-reader.js';
 import {EVA_ACTIONS} from './eva-actions-generated.js';
 import {installWorkspaceBlockSearch} from './workspace-block-search.js';
 import {installQuickSelect,quickSelectGrid} from './quick-select.js';
@@ -338,6 +340,14 @@ const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,ge
     imeInput.focus({preventScroll:true});
     return document.activeElement===imeInput;
   }});
+const codexReader=installCodexReader(document,{
+  getOwner:()=>changingTab||recovery?null:owner,
+  getFrame:visibleLiveFrame,
+  fetchHistory:(attachment,options)=>invokeAttached('history_shell',{epoch:attachment.epoch,...options},attachment),
+  offerReference:(text,at,source)=>filePreview.offerCompletedReference(text,at,source),
+  reveal:()=>revealLiveCursor(),
+  focus:()=>focusTerminalSurface(!!owner&&!keyQueue.locked),
+});
 function matchesMouseCanvas(mouse) {
   return !mouse.pixels || (canvas.width === mouse.pixels.width && canvas.height === mouse.pixels.height);
 }
@@ -1776,6 +1786,8 @@ function showShellStatus(info,mode){
     gitReview?.commandStatus(owner,info.chat);
     if(info.history_oldest_row!==undefined)history.updateRetained(owner,info.history_oldest_row);
     inlineHistory.update(owner,typeof Channel==='function'&&info.inline_codex_history===true,info.history_oldest_row);
+    codexReader.update(owner,typeof Channel==='function'&&info.inline_codex_history===true&&
+      !remoteShellTabs.has(epoch)&&!document.querySelector('#active-pane')?.hidden);
   }
   const mouse = info.mouse ?? (info.alternate_scroll
     ? {...info.alternate_scroll, tracking: 'alternate_scroll'} : null);
@@ -1788,6 +1800,7 @@ function showShellStatus(info,mode){
 }
 const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
 function stopTransport(){
+  codexReader.reset();
   sshPoller.reset();
   inlineHistory.update(null,false);
   sshHistoryOwner=null;
@@ -5353,3 +5366,5 @@ function requestMixedFit(){
     binding.size=size;void binding.resizeQueue.request(size.rows,size.cols);
   }
 }
+
+installCodexIde(document,invoke);

@@ -372,3 +372,27 @@ axis value. This keeps precise scroll distances and does not divide discrete
 mouse notches or line/page units. At scale one, ten finger pixels and one
 mouse notch can both report an absolute legacy magnitude of 120. The real
 motion test in jterm_core checks both and reverses each movement.
+
+### Inline Codex conversation reader
+
+When the local primary-screen session reports `inline_codex_history`, a
+bounded recent-output reader can appear above the live terminal. Literal
+Codex activity headings (`• Explored`, `• Ran`, `• Edited`, `• Called` and
+related file activities) form collapsed groups. Indented tool output stays
+with its heading. Ordinary response paragraphs, prompt lines and approval
+questions remain visible. Fenced examples are not interpreted as activity.
+
+This is a reading projection of actual history and grid text. It does not
+send terminal input, acknowledge frames or replace the terminal canvas. The
+original terminal and its native input stay below it, including approval
+controls and full-screen interfaces. A user can hide the reader, expand an
+activity, or refresh recent output. It reads one existing bounded history
+page and the live grid, coalesces output-driven refreshes, and does no work
+on quiet or hidden pages. Older output remains available in terminal history.
+
+Relative file references and Markdown image destinations offer the existing
+local file preview. The same folder authorization, explicit local-file
+confirmation and attachment checks apply. The reader renders text through
+DOM text nodes, never HTML from terminal output. It does not read arbitrary
+absolute paths, fetch remote URLs or automatically open files. The reader
+retires when the attachment changes or the session uses an alternate screen.

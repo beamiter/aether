@@ -15,6 +15,13 @@ mod agent_workspace;
 mod ai_settings;
 mod appearance;
 mod cli;
+#[cfg(target_os = "linux")]
+mod codex_ide;
+#[cfg(not(target_os = "linux"))]
+mod codex_ide {
+    #[derive(Default)]
+    pub(crate) struct Ide { _reserved: () }
+}
 mod command_batch;
 mod command_confirmation;
 mod command_correction;
@@ -1156,6 +1163,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         )))
         .manage(Arc::new(Mutex::new(pane_git::PaneGit::default())))
         .manage(Arc::new(Mutex::new(DemoBridge::default())))
+        .manage(Arc::new(Mutex::new(codex_ide::Ide::default())))
         .manage(Arc::new(Mutex::new(LocalSessions::default())))
         .manage(Arc::new(Mutex::new(
             command_history::CommandHistory::default(),
@@ -1183,6 +1191,8 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
                 return;
             }
+            #[cfg(target_os = "linux")]
+            codex_ide::retire(webview.state::<Arc<Mutex<codex_ide::Ide>>>().inner());
             webview
                 .state::<agent_workspace::Workspace>()
                 .retire_chat_renderer();
@@ -1216,6 +1226,10 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
         })
         .on_window_event(|window, event| {
             #[cfg(target_os = "linux")]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                codex_ide::retire(window.state::<Arc<Mutex<codex_ide::Ide>>>().inner());
+            }
+            #[cfg(target_os = "linux")]
             if window_close::window_event(window, event) || companion::window_event(window, event) {
                 return;
             }
@@ -1240,6 +1254,16 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             remote_desktop::window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "linux")]
+            codex_ide::codex_ide_open,
+            #[cfg(target_os = "linux")]
+            codex_ide::codex_ide_snapshot,
+            #[cfg(target_os = "linux")]
+            codex_ide::codex_ide_action,
+            #[cfg(target_os = "linux")]
+            codex_ide::codex_ide_close,
+            #[cfg(target_os = "linux")]
+            codex_ide::codex_ide_preview,
             #[cfg(target_os = "linux")]
             companion::eva_expression,
             #[cfg(target_os = "linux")]
