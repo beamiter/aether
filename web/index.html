@@ -499,15 +499,16 @@
   </div>
 </section>
 <section id="codex-ide-panel" hidden role="dialog" aria-label="Codex IDE">
-  <header class="codex-ide-toolbar"><strong>Codex IDE</strong><span id="codex-ide-root">No workspace selected</span><button type="button" id="codex-ide-close">Close session</button></header>
+  <header class="codex-ide-toolbar"><strong>Codex IDE</strong><span id="codex-ide-root">No workspace selected</span><span id="codex-ide-meta" hidden></span><button type="button" id="codex-ide-hide">Hide</button><button type="button" id="codex-ide-close">Close session</button></header>
   <p>Open a local project to start Codex app-server. Codex can edit files inside the selected workspace and will request approval when required. Uses your local Codex login.</p>
-  <div class="codex-ide-toolbar"><button type="button" id="codex-ide-choose">Choose and authorize workspace…</button><select id="codex-ide-threads" aria-label="Project conversations" disabled></select><button type="button" id="codex-ide-new" disabled>New conversation</button></div>
+  <div class="codex-ide-toolbar"><button type="button" id="codex-ide-choose">Choose and authorize workspace…</button><select id="codex-ide-threads" aria-label="Project conversations" disabled></select><button type="button" id="codex-ide-refresh" disabled>Refresh</button><button type="button" id="codex-ide-new" disabled>New conversation</button><button type="button" id="codex-ide-older" hidden disabled>Load earlier turns</button></div>
   <p id="codex-ide-status" role="status">Choose a workspace to connect.</p>
+  <pre id="codex-ide-plan" hidden aria-label="Active Codex plan"></pre>
   <div class="codex-ide-content"><div id="codex-ide-entries" aria-label="Codex conversation" tabindex="0"></div>
     <aside id="codex-ide-preview" hidden aria-label="Workspace file preview"><header><strong id="codex-ide-preview-title"></strong><button type="button" id="codex-ide-preview-close">Close preview</button></header><div id="codex-ide-preview-body"></div></aside>
   </div>
-  <section id="codex-ide-approval" hidden aria-label="Codex approval request"><strong>Approval required</strong><pre id="codex-ide-approval-text"></pre><button type="button" id="codex-ide-deny">Reject</button><button type="button" id="codex-ide-allow">Allow once</button></section>
-  <form id="codex-ide-form"><label for="codex-ide-input">Message Codex</label><textarea id="codex-ide-input" rows="3" maxlength="65536" placeholder="Describe a task in this project" disabled></textarea><div><button id="codex-ide-send" type="submit" disabled>Send</button><button id="codex-ide-interrupt" type="button" disabled>Interrupt turn</button><span>Ctrl+Enter sends</span></div></form>
+  <section id="codex-ide-approval" hidden aria-label="Codex approval request"><strong id="codex-ide-approval-title">Approval required</strong><pre id="codex-ide-approval-text"></pre><div class="codex-ide-approval-actions"><button type="button" id="codex-ide-deny">Reject</button><button type="button" id="codex-ide-allow">Allow once</button></div></section>
+  <form id="codex-ide-form"><label for="codex-ide-input">Message Codex</label><textarea id="codex-ide-input" rows="3" maxlength="65536" placeholder="Describe a task in this project" disabled></textarea><div><button id="codex-ide-send" type="submit" disabled>Send</button><button id="codex-ide-interrupt" type="button" disabled>Interrupt turn</button><span>Ctrl+Enter sends · Esc hides</span></div></form>
 </section>
 <div id="terminal-panes">
   <section id="active-pane" aria-label="Active terminal pane">

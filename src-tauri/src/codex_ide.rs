@@ -12,7 +12,21 @@ use tauri::Runtime;
 #[derive(Default)]
 pub(crate) struct Ide {
     generation: u32,
+    opening: bool,
     active: Option<Active>,
+}
+struct OpenGuard {
+    shared: Shared,
+    generation: u32,
+}
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.lock() {
+            if state.generation == self.generation {
+                state.opening = false;
+            }
+        }
+    }
 }
 struct Active {
     client: Client,
@@ -52,6 +66,7 @@ fn lock(state: &Shared) -> Result<std::sync::MutexGuard<'_, Ide>, String> {
 pub(crate) fn retire(state: &Shared) {
     let active = if let Ok(mut state) = state.lock() {
         state.generation = state.generation.saturating_add(1);
+        state.opening = false;
         state.active.take()
     } else {
         None
@@ -205,11 +220,19 @@ pub(crate) async fn codex_ide_open<R: Runtime>(
         if current.active.is_some() {
             return Err("Close the current Codex workspace before opening another.".into());
         }
+        if current.opening {
+            return Err("A workspace authorization dialog is already open.".into());
+        }
         current.generation = current
             .generation
             .checked_add(1)
             .ok_or("Codex session limit reached")?;
+        current.opening = true;
         current.generation
+    };
+    let _guard = OpenGuard {
+        shared: shared.clone(),
+        generation,
     };
     let selected = select_root(window).await?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -227,6 +250,7 @@ pub(crate) async fn codex_ide_open<R: Runtime>(
             return Err("Workspace selection expired.".into());
         }
         let client = Client::launch(&root)?;
+        current.opening = false;
         current.active = Some(Active {
             client,
             root,
@@ -262,6 +286,8 @@ pub(crate) enum Operation {
     Interrupt,
     New,
     Resume { thread: String },
+    Refresh,
+    Older,
     Decide { token: u64, allow: bool },
 }
 
@@ -290,6 +316,12 @@ pub(crate) fn codex_ide_action<R: Runtime>(
                 return Err("Conversation is no longer listed for this workspace.".into());
             }
             active.client.resume(&thread)?;
+        }
+        Operation::Refresh if snapshot.ready && !snapshot.running => {
+            active.client.refresh_threads()?;
+        }
+        Operation::Older if snapshot.ready && !snapshot.running && snapshot.has_more_turns => {
+            active.client.load_older_turns()?;
         }
         Operation::Decide { token, allow } => {
             if snapshot.approval.as_ref().map(|a| a.token) != Some(token) {
@@ -324,13 +356,41 @@ pub(crate) struct Preview {
     path: String,
     mime: String,
     text: Option<String>,
+    base64: Option<String>,
+    line: Option<usize>,
     bytes: Vec<u8>,
 }
-fn relative_file(root: &Path, path: &str) -> Result<Vec<String>, String> {
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn relative_file(root: &Path, path: &str) -> Result<(Vec<String>, Option<usize>), String> {
     if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
         return Err("Invalid workspace file path.".into());
     }
-    let path = Path::new(path);
+    let (clean, line, _) = jterm_core::codex_conversation::strip_line_col(path);
+    let path = Path::new(clean);
     let relative = if path.is_absolute() {
         path.strip_prefix(root)
             .map_err(|_| "File is outside the selected workspace.")?
@@ -350,17 +410,15 @@ fn relative_file(root: &Path, path: &str) -> Result<Vec<String>, String> {
     if parts.is_empty() || parts.len() > 64 {
         return Err("Invalid workspace file path.".into());
     }
-    Ok(parts)
+    Ok((parts, line))
 }
-fn read_relative(active: &Active, path: &str) -> Result<Preview, String> {
-    read_workspace(&active.root, &active.directory, path)
-}
+
 fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview, String> {
     use std::{
         ffi::CString,
         os::fd::{AsRawFd, FromRawFd},
     };
-    let parts = relative_file(root, path)?;
+    let (parts, line) = relative_file(root, path)?;
     let mut directory = authorized.try_clone().map_err(|e| e.to_string())?;
     for (index, part) in parts.iter().enumerate() {
         let name = CString::new(part.as_bytes()).map_err(|_| "Invalid file name.")?;
@@ -404,8 +462,8 @@ fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview,
     } else {
         None
     };
-    let (mime, text, bytes) = if let Some(mime) = mime {
-        (mime, None, bytes)
+    let (mime, text, base64) = if let Some(mime) = mime {
+        (mime, None, Some(encode_base64(&bytes)))
     } else {
         if bytes.len() > 2 * 1024 * 1024 {
             return Err("Text preview is limited to 2 MiB.".into());
@@ -415,13 +473,15 @@ fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview,
         if text.contains('\0') {
             return Err("Binary file preview is unavailable.".into());
         }
-        ("text/plain", Some(text), Vec::new())
+        ("text/plain", Some(text), None)
     };
     Ok(Preview {
-        path: path.into(),
+        path: parts.join("/"),
         mime: mime.into(),
         text,
-        bytes,
+        base64,
+        line,
+        bytes: Vec::new(),
     })
 }
 
@@ -435,8 +495,17 @@ pub(crate) async fn codex_ide_preview<R: Runtime>(
     super::require_terminal_window(&window)?;
     let shared = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = lock(&shared)?;
-        read_relative(checked(&state, lease)?, &path)
+        // Clone the pinned directory descriptor before releasing the session lock
+        // so disk I/O never stalls snapshot polling, actions, or close.
+        let (root, directory) = {
+            let state = lock(&shared)?;
+            let active = checked(&state, lease)?;
+            (
+                active.root.clone(),
+                active.directory.try_clone().map_err(|e| e.to_string())?,
+            )
+        };
+        read_workspace(&root, &directory, &path)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -450,12 +519,13 @@ mod tests {
         let root = Path::new("/work/project");
         assert_eq!(
             relative_file(root, "/work/project/images/a.png").unwrap(),
-            ["images", "a.png"]
+            (vec!["images".to_owned(), "a.png".to_owned()], None)
         );
         assert_eq!(
-            relative_file(root, "./src/main.rs").unwrap(),
-            ["src", "main.rs"]
+            relative_file(root, "./src/main.rs:42:7").unwrap(),
+            (vec!["src".to_owned(), "main.rs".to_owned()], Some(42))
         );
+        assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
         for path in [
             "../secret",
             "src/../../secret",

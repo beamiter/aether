@@ -3,10 +3,34 @@ import {acceptHistoryProjection, CHANNEL_RENDITION_VERSION, CELL_CONCEALED} from
 
 // These are literal Codex CLI activity headings. Other bullets and prose keep
 // their original order and text. Output is a view of terminal data, never input.
-const activity = /^\s*[•●]\s+(Explored|Ran|Edited|Added|Deleted|Moved|Read|Searched|Listed|Viewed|Called|Updated plan)\b/;
-const continuation = /^(?:\s{2,}|\s*[└├│])/;
-const interactive = /(?:Would you like|Do you want|Press (?:enter|Enter|esc|Esc)|\[y\/n\]|Approve|approval required|Allow once)/;
+const activity = /^\s*[•◦●]\s+(?:Explored|Ran|Running|Edited|Added|Deleted|Created|Modified|Moved|Read|Searched|Search|Listed|Viewed|Called|Calling|Used tool|Updated plan|已浏览|已运行|正在运行|已编辑|已添加|已删除|已读取|已搜索|已调用|正在调用)\b/;
+const continuation = /^(?:\s{2,}|\s*[└├│┌┊┆↳])/;
+const strictInteractive = /(?:Press (?:enter|Enter|esc|Esc)|Esc to cancel|\[y\/n\]|Yes, proceed|Approve this|approval required|Allow once|按\s*Esc\s*取消|允许一次|确认执行|是否要运行)/i;
+const promptInteractive = /(?:Would you like to (?:run|allow|apply|proceed|edit)|Do you want to (?:run|allow|apply|proceed)|Approve\b|需要批准|是否允许)/i;
+const bulletHeading = /^\s*[•◦●]\s+/;
 const MAX_TEXT = 160000;
+
+const ALLOWED_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'tiff', 'svg', 'pdf',
+  'rs', 'toml', 'lock', 'md', 'markdown', 'txt', 'json', 'jsonl', 'yaml', 'yml',
+  'ini', 'conf', 'cfg', 'ts', 'tsx', 'js', 'mjs', 'cjs', 'jsx', 'vue', 'svelte',
+  'html', 'css', 'scss', 'xml', 'csv', 'tsv', 'log', 'diff', 'patch', 'py', 'pyi',
+  'sh', 'bash', 'zsh', 'fish', 'ps1', 'go', 'java', 'kt', 'kts', 'scala', 'c',
+  'cc', 'cpp', 'h', 'hpp', 'lua', 'rb', 'swift', 'sql', 'nix', 'dart', 'zig',
+  'cs', 'ipynb', 'r', 'tex', 'php', 'proto', 'gradle', 'razor', 'ex', 'exs',
+  'properties', 'graphql', 'dockerfile', 'envrc',
+]);
+
+function isInteractiveLine(line) {
+  if (strictInteractive.test(line)) return true;
+  if (bulletHeading.test(line)) return false;
+  return promptInteractive.test(line);
+}
+
+function hasInteractivePrompt(text) {
+  const lines = String(text).split('\n').slice(-18);
+  return lines.some(isInteractiveLine);
+}
 
 export function gridText(frame) {
   let text = '';
@@ -32,13 +56,14 @@ export function codexSections(text) {
   };
   for (const line of lines) {
     if (/^\s*```/.test(line)) fenced = !fenced;
-    const head = !fenced && !interactive.test(line) && activity.exec(line);
+    const promptLine = !fenced && isInteractiveLine(line);
+    const head = !fenced && !promptLine && activity.exec(line);
     if (head) {
       flushBody();
       if (!group) { group = {kind:'activity', text:'', count:0, lines:[]}; sections.push(group); }
       group.count++;
       group.lines.push(line);
-    } else if (group && !fenced && !interactive.test(line) &&
+    } else if (group && !fenced && !promptLine &&
                (continuation.test(line) || !line.trim())) {
       group.lines.push(line);
     } else {
@@ -58,6 +83,10 @@ export function codexReferences(text) {
   for (const match of text.matchAll(token)) {
     const path = match[1];
     if (path.includes('..') || path.startsWith('/') || /(?:^|\/)\.git(?:\/|$)/.test(path)) continue;
+    const base = path.slice(path.lastIndexOf('/') + 1);
+    const dot = base.lastIndexOf('.');
+    const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+    if (!ALLOWED_EXTENSIONS.has(ext) || base.startsWith('.') || path === 'console.log') continue;
     if (!found.some(x => x.path === path)) found.push({path, at:match.index + match[0].indexOf(path)});
     if (found.length >= 24) break;
   }
@@ -101,6 +130,7 @@ export function installCodexReader(document, {getOwner, getFrame, fetchHistory, 
     }
   }
   function render(text, ticket, attachment) {
+    if (text === snapshot && !root.hidden) return;
     const sections = codexSections(text), groups = sections.filter(s => s.kind === 'activity');
     if (!groups.length && !codexReferences(text).length) {root.hidden = true;presentation(false);return;}
     snapshot = text;
@@ -109,10 +139,14 @@ export function installCodexReader(document, {getOwner, getFrame, fetchHistory, 
     const scroll = body.scrollTop;
     body.replaceChildren();
     const retainedKeys = new Set();
-    for (const [index, section] of sections.entries()) {
+    const seenHeads = new Map();
+    for (const section of sections) {
       if (section.kind === 'activity') {
         const details = document.createElement('details');
-        const key = index + ':' + section.text.slice(0, 140);
+        const firstLine = (section.text.split('\n')[0] || '').slice(0, 140);
+        const count = seenHeads.get(firstLine) ?? 0;
+        seenHeads.set(firstLine, count + 1);
+        const key = `${count}:${firstLine}`;
         retainedKeys.add(key);
         details.open = opened.has(key);
         const summary = document.createElement('summary');
@@ -133,7 +167,6 @@ export function installCodexReader(document, {getOwner, getFrame, fetchHistory, 
     const follow = () => {if (current() && !raw) reveal();};
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(follow);
     else void Promise.resolve().then(follow);
-
   }
   async function load() {
     pending = null;
@@ -167,7 +200,7 @@ export function installCodexReader(document, {getOwner, getFrame, fetchHistory, 
     toggle.setAttribute('aria-expanded', String(!raw));if (raw) focus();});
   refresh.addEventListener('click', () => {if (pending !== null) clearTimeout(pending);pending = null;void load();});
   return {reset, update(attachment, active) {
-    if (!active || !attachment || getFrame()?.screen === 'alternate' || interactive.test(gridText(getFrame()))) {if (owner) reset();return;}
+    if (!active || !attachment || getFrame()?.screen === 'alternate' || hasInteractivePrompt(gridText(getFrame()))) {if (owner) reset();return;}
     if (owner !== attachment) {reset();owner = attachment;enabled = true;}
     const next = getFrame()?.revision;
     if (next === revision) return;

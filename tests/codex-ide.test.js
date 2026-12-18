@@ -110,3 +110,28 @@ test('closing a session blocks reopening until native shutdown has been admitted
  finishClose(null);await closing;
  assert.equal(h.get('choose').disabled,false);
 });
+test('streaming updates reuse DOM nodes in place and close clears stale workspace metadata',async()=>{
+ const calls=[];
+ const h=harness(async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='codex_ide_close')return null;
+  if(name==='codex_ide_action')return view({revision:4,has_more_turns:false});
+  return null;
+ });
+ h.get('open').click();
+ h.api.render(view({revision:1,root:'/work/project',token_summary:'上下文 12.0k / 200.0k (6%)',active_plan:'✓ Step 1',has_more_turns:true,
+  entries:[{id:10,kind:'user',text:'Hi',details:'',paths:[]},{id:11,kind:'assistant',text:'Hel',details:'',paths:[]}]}));
+ const firstUserNode=h.get('entries').children[0];
+ const firstAssistantNode=h.get('entries').children[1];
+ h.api.render(view({revision:2,root:'/work/project',entries:[{id:10,kind:'user',text:'Hi',details:'',paths:[]},{id:11,kind:'assistant',text:'Hello world',details:'',paths:[]}]}));
+ assert.equal(h.get('entries').children[0],firstUserNode);
+ assert.equal(h.get('entries').children[1],firstAssistantNode);
+ assert.equal(firstAssistantNode.children.find(n=>n.tag==='pre').textContent,'Hello world');
+ await h.get('older').click();
+ assert.deepEqual(calls[0],['codex_ide_action',{lease:1,operation:{action:'older'}}]);
+ await h.get('close').click();
+ assert.equal(h.get('root').textContent,'No workspace selected');
+ assert.equal(h.get('threads').children.length,0);
+ assert.equal(h.get('meta').hidden,true);
+ assert.equal(h.get('plan').hidden,true);
+});

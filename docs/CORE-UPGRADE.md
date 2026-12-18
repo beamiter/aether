@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## 2188e91 · 2026-12-18
+
+The session, bridge and desktop use `2188e919faef79d2169802bcae5e27cd7e9bab5c`.
+The shared Codex IDE client hardens file-change approvals against literal ellipses,
+preserves streamed command output on completion, reports auto-declined approvals
+and server stderr tails, formats readable unified diffs, and adds thread refresh,
+turn pagination, plan/token summaries and shared `:line:col` path parsing.
+
 ## 3840921 · 2026-12-18
 
 The session, bridge and desktop use `38409216d9deb12fffcc985361fd8f810c624121`.

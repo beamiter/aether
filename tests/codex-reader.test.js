@@ -87,6 +87,12 @@ test('no known activity or attachment leaves the plain CLI view alone',async()=>
 test('approval and selection questions yield the reading area to the real terminal',async()=>{
  const h=setup();h.update('• Ran echo hello\n  └ hello\nAnswer');
  await h.refresh.click();await settle();assert.equal(h.root.hidden,false);
+ h.update('• Ran echo hello\n  └ hello\n• Would you like to explore more files?');
+ await h.refresh.click();await settle();assert.equal(h.root.hidden,false);
  h.update('Would you like to run this command?\n  [y/n]');
  assert.equal(h.root.hidden,true);
+});
+test('codexReferences ignores non-file dotted identifiers like console.log and v1.0',()=>{
+ const refs=codexReferences('Check console.log, entry.text, v1.0, and src/app.js or docs/readme.md');
+ assert.deepEqual(refs.map(r=>r.path),['src/app.js','docs/readme.md']);
 });
