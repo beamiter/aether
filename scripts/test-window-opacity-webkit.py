@@ -16,15 +16,23 @@ shared=BASE['shared'];native=BASE['native'];wait=BASE['wait']
 def stable_frame(capture,region,name):
     """Settle each background independently, before comparing different colors."""
     previous=None
+    stable_since=None
+    identical=0
     def settled():
-        nonlocal previous
+        nonlocal previous,stable_since,identical
         image=capture()
         pixels=region(image).tobytes()
+        now=time.monotonic()
         if pixels==previous:
-            return image
+            identical+=1
+            if identical>=4 and now-stable_since>=.4:
+                return image
+        else:
+            stable_since=now
+            identical=1
         previous=pixels
         return None
-    return wait(settled,f'{name} did not produce two identical compositor frames',timeout=5)
+    return wait(settled,f'{name} did not keep four compositor samples identical for 400 ms',timeout=5)
 
 
 def exercise(driver,owned,args):

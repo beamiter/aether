@@ -1278,16 +1278,40 @@ def exercise_hyperlinks(driver, owned):
         driver.command("POST", "/actions", {"actions": actions})
         driver.command("DELETE", "/actions")
 
+    def verify_hint(uri):
+        # Keep the pointer on the same cell through both modifier transitions.
+        def hint():
+            return driver.execute("""
+                const canvas = document.querySelector('main canvas');
+                const line = document.querySelector('#terminal-link-hint');
+                return [canvas.title, canvas.style.cursor, !line.hidden];
+            """)
+
+        hover()
+        empty = ["", "", False]
+        assert hint() == empty, "plain hover must not advertise a link"
+        keyboard = {"type": "key", "id": "aether-link-keys"}
+        try:
+            driver.command("POST", "/actions", {"actions": [
+                {**keyboard, "actions": [{"type": "keyDown", "value": "\ue009"}]}
+            ]})
+            expected = [f"Ctrl-click to open {uri}", "pointer", True] if uri else empty
+            wait_for(lambda: hint() == expected, "Ctrl-hover did not match the visible OSC 8 link")
+            driver.command("POST", "/actions", {"actions": [
+                {**keyboard, "actions": [{"type": "keyUp", "value": "\ue009"}]}
+            ]})
+            wait_for(lambda: hint() == empty, "link hint survived Ctrl release")
+        finally:
+            driver.command("DELETE", "/actions")
+
     write_link(target, "VALID_LINK")
-    hover()
-    assert driver.execute("return document.querySelector('main canvas').title;") == f"Ctrl-click to open {target}"
+    verify_hint(target)
     assert not opened.exists(), "hover opened the URI without a click"
     hover(pressed=True)
     wait_for(lambda: opened.is_file() and opened.read_text().splitlines() == [target],
              "explicit hyperlink did not reach the native default handler")
     write_link("https://user@aether-hyperlink.test/rejected", "REFUSED_LINK")
-    hover()
-    assert driver.execute("return document.querySelector('main canvas').title;") == ""
+    verify_hint(None)
     hover(pressed=True)
     assert opened.read_text().splitlines() == [target], "a rejected target reached the handler"
     driver.close_terminal()

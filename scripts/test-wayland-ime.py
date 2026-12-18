@@ -768,6 +768,20 @@ def run(args):
         right = wait_for(right_tab, "a second real PTY did not activate")
         other_receipt = root / "second-pty-receipt"
         capture(other_receipt)
+
+        def verify_cancellation(phase, expected_right):
+            # Both files are private raw-mode test fixtures. Report the actual
+            # destination and bytes if a stale preedit reaches either shell.
+            actual = (receipt.read_bytes(), other_receipt.read_bytes())
+            assert actual == (expected, expected_right), {
+                "phase": phase,
+                "left_length": len(actual[0]),
+                "right_length": len(actual[1]),
+                "left_prefix_hex": actual[0][:24].hex(),
+                "right_prefix_hex": actual[1][:24].hex(),
+            }
+
+        verify_cancellation("before-switch", b"")
         fixtures["click_tab"](driver, left)
         focus_ime()
         abandoned = root / "abandoned-composition"
@@ -780,7 +794,7 @@ def run(args):
         fixtures["click_tab"](driver, right)
         wait_for(lambda: driver.execute("return document.querySelector('#terminal-preedit').hidden;"),
                  "changing the shell view did not clear its composition")
-        assert receipt.read_bytes() == expected and other_receipt.read_bytes() == b""
+        verify_cancellation("after-switch", b"")
         fixtures["stop_driver"](abandoned_ime)
         focus_ime()
         keyboard("z")
@@ -808,7 +822,7 @@ def run(args):
         assert control_compositor("workspace", "ime-window-unfocused")[0]["success"]
         wait_for(lambda: driver.execute("return document.querySelector('#terminal-preedit').hidden;"),
                  "Wayland window focus loss did not clear preedit")
-        assert other_receipt.read_bytes() == b"z" and receipt.read_bytes() == expected
+        verify_cancellation("after-blur", b"z")
         fixtures["stop_driver"](blurred_ime)
         assert control_compositor("workspace", shlex.quote(original_workspace))[0]["success"]
         focus_ime()
