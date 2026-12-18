@@ -197,6 +197,32 @@ export function setSelectedOutputOpen(owner,currentOwner,selected,cards,open){
   return targets.length;
 }
 
+// Cards are in transcript order. Reuse the current reading card while its
+// measured output still contains the viewport edge, then binary-search the
+// retained cards when crossing a boundary. No geometry is cached across layout.
+export function readingCommandAtViewport(rows, cardFor, top, previous=null) {
+  const contains = row => {
+    const card=cardFor(row);
+    if(!card||card.hidden||!card.open)return false;
+    const bounds=card.getBoundingClientRect?.();
+    const heading=card.querySelector('summary')?.getBoundingClientRect?.();
+    return bounds?.bottom>top+1&&heading?.height&&heading.bottom<=top+1;
+  };
+  if(previous&&rows.includes(previous)&&contains(previous))return previous;
+  const placed=rows.filter(row=>{
+    const card=cardFor(row);
+    return card&&!card.hidden;
+  });
+  let low=0,high=placed.length;
+  while(low<high){
+    const middle=(low+high)>>>1;
+    const bottom=cardFor(placed[middle]).getBoundingClientRect?.().bottom;
+    if(bottom>top+1)high=middle;else low=middle+1;
+  }
+  const candidate=placed[low];
+  return candidate&&contains(candidate)?candidate:null;
+}
+
 export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVisibility,bookmark,find,filterOutput,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,grid,previewOutput,prepareBatch,insertBatch,reviewRerun,canRerun=()=>true,typeAtPrompt,analyzeFailure,canAnalyzeFailure=()=>true,askBlock,canAskBlock=()=>true,announce}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
@@ -212,6 +238,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   }
   const list=document.querySelector('#command-block-list');
   const count=document.querySelector('#block-count'),empty=document.querySelector('#block-empty');
+  const readingContext=document.querySelector('#block-reading-context');
+  let readingRecord=null;
   const live=document.querySelector('#block-live'),options=document.querySelector('#block-options');
   const older=document.querySelector('#block-older'),newer=document.querySelector('#block-newer');
   const findButton=document.querySelector('#block-find');
@@ -617,7 +645,22 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     else list.scrollTop=0;
     showLiveState();
   }
+  function showReadingContext(){
+    const previous=readingRecord;
+    readingRecord=chat&&chatVisible&&!controls.hidden&&!panel.hidden&&list.clientHeight
+      ? readingCommandAtViewport(visibleNavigationRows(),searchCard,list.getBoundingClientRect?.().top,previous)
+      : null;
+    readingContext.hidden=!readingRecord;
+    if(readingRecord){
+      const command=readingRecord.record.command.replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim();
+      const short=command.length>100?command.slice(0,99)+'…':command;
+      if(readingContext.textContent!==short)readingContext.textContent=short;
+      readingContext.title='Return to command start · '+command;
+      readingContext.setAttribute('aria-label','Return to command start · '+short);
+    }
+  }
   function showLiveState(){
+    showReadingContext();
     if(!chat||controls.hidden||panel.hidden||list.clientHeight===0)return;
     const total=visibleNavigationRows().length;
     const following=!total||followsLive();
@@ -815,6 +858,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     controls.hidden=!next||(chat&&!chatVisible);
     toggle.hidden=chat||!next;
     if(next===owner)return;
+    readingRecord=null;readingContext.hidden=true;
     if(clearDialog.open)clearDialog.close();
     owner=next;
     unread=0;
@@ -924,6 +968,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       batch?.close?.({restoreFocus:false});
     }
     controls.hidden=hide;
+    if(hide){readingRecord=null;readingContext.hidden=true;}
     const open=chat||manuallyOpen;
     if(panel.hidden===open)setOpen(open);
     else if(changed)updateNavigationControls();
@@ -1771,6 +1816,13 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     void refreshList('undo-clear');
   });
   document.querySelector('#command-block-return').addEventListener('click',goLive);
+  readingContext.addEventListener('click',()=>{
+    const row=readingRecord;
+    if(!row||!rememberCommandBlock(row))return;
+    const card=searchCard(row);
+    if(card&&!card.hidden)revealBlock(card,'top');
+    showReadingContext();
+  });
   list.addEventListener('scroll',showLiveState,{passive:true});
   list.addEventListener('wheel',event=>{
     if(event.deltaY&&!event.defaultPrevented&&!event.ctrlKey&&!event.metaKey&&list.scrollHeight>list.clientHeight)

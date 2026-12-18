@@ -268,3 +268,102 @@ read-only attachment, clipboard output and remote cleanup.
 ```sh
 python3 scripts/test-ssh-terminal-webview.py /absolute/path/tauri-terminal-lab host /absolute/path/aether-terminal-host
 ```
+
+### Inline Codex history precision scrolling
+
+The inline reader retains fractional row positions instead of accumulating wheel
+pixels until a whole terminal row is available. A fractional viewport paints one
+extra row, translates the history canvas and its selection overlay together, and
+clips them to the original terminal surface. Pointer selection and reference
+lookup use the transformed canvas rectangle. Reversing a gesture moves the
+viewport immediately, including movements smaller than one pixel. Discrete wheel
+steps use a critically damped spring based on elapsed frame time. The
+first step immediately requests the retained page and advances up to
+8.333 ms. A queued earlier browser frame cannot repeat that interval. Reversal replaces its pending
+direction, while precision input, pointer selection and PageUp/PageDown cancel
+the remaining animation. Hidden readers retain no frame callbacks.
+
+History remains attached to its frozen frame while new PTY output arrives.
+PageUp/PageDown continue to use the existing source-anchored history requests,
+including retained-prefix rebasing. Leaving the reader restores the terminal
+surface overflow and removes the history transforms.
+
+`node --test tests/inline-history.test.js` covers fractional motion, reversal,
+exact selection text, reference hit coordinates, clipping, streaming isolation,
+paging, eviction and stale replies. Hardware touchpad pacing still requires a
+physical desktop acceptance run.
+
+The existing command toolbar shows the short command being read when its heading
+has scrolled above the viewport and its output still covers the viewport top.
+This button occupies the command-count slot and returns to the command start
+through the normal revision-bound navigation. Its accessible name and tooltip
+identify the command, and the other toolbar controls remain available. Showing
+the heading again or switching panes clears the reading context.
+
+Inline history wheel animation settles directly when the desktop requests
+reduced motion. Hiding the document cancels pending animation, and showing it
+again does not replay that movement.
+
+### Local streaming critical path
+
+The first visible Channel base is painted from a microtask following the IPC
+callback, without an extra animation-frame wait. Subsequent bursts retain the
+existing display/input pacing. Once active and passive frames are validated and
+painted, the ACK is dispatched before status and toolbar updates, allowing the
+backend to resume PTY drainage while those updates run. Each next envelope still
+requires its native acknowledgement and a new Channel delivery. There is no
+self-scheduling microtask stream or new repaint timer.
+
+Repeated statuses with unchanged owner, presentation, transcript visibility and
+newest completed command reuse the existing transcript presentation. Input state,
+running controls, prompt restoration and mode transitions continue to update.
+Reading context reuses the currently measured card, then binary-searches cards
+in transcript order on a boundary crossing. Geometry is always read afresh, so
+reflow and retention do not reuse stale coordinates.
+
+The load regression delivers 64 acknowledged frames through separate event-loop
+tasks, injects a key during the stream, checks exact paint-before-ACK ordering,
+and confirms hidden output remains unpainted. A 4,096-card algorithm stress test
+checks at most 14 card measurements at a boundary and one during steady reading.
+The production retained command window remains bounded by its existing budget.
+
+`scripts/terminal-stage-timing.js` can observe existing animation callback wait
+and timestamp alongside Channel and Canvas events without requesting extra
+frames. These timestamps distinguish JS scheduling from compositor submission.
+Neither unit tests nor Xvfb establish physical GPU latency or high-refresh pacing.
+
+### Visible local Channel pacing
+
+A WebKitGTK 2.50.4 headless Wayland control reproduced approximately 32 ms
+surface submissions while the GPU compositor was configured for 144 Hz. The
+existing animation callbacks waited approximately 21–23 ms after Channel
+arrival. Bypassing only the active Channel animation wait in a temporary
+injection reduced observed submission intervals to approximately 7.2 ms, while
+disabling WebKit's near-60-FPS preference did not improve the result. These are
+software headless measurements and include tracing overhead.
+
+Production keeps one acknowledged envelope and one optional active deadline.
+It races that deadline with the existing animation callback, rather than waiting
+indefinitely for WebKit's callback on visible output. A credible native GDK
+monitor refresh rate supplies the interval, capped at 120 Hz. Unknown rates retain
+the existing 16 ms budget. On slow displays input echo retains at most that 16 ms
+interactive budget. Hidden output has no deadline and continues to wait for the
+browser's animation callback. Either successful paint cancels the other path;
+retiring the attachment cancels both. No timer recurs without new output.
+
+Refresh metadata comes through the existing appearance receipt. Window move,
+resize and scale events schedule one coalesced GTK idle inspection, leaving the
+Tauri window-event dispatch before using native getters. Only a changed native
+value is sent to the main terminal window. Other windows do not participate.
+Display-mode-only refresh changes that do not generate a window event are picked
+up by the next appearance read or subsequent window event.
+
+### Wayland finger units
+
+On the Linux GTK 3 WebKit host a smooth Wayland axis unit arrives at the
+inline reader as four CSS pixels. Match this delivery only for trusted pixel
+events on the native Wayland backend with the corresponding rounded legacy
+axis value. This keeps precise scroll distances and does not divide discrete
+mouse notches or line/page units. At scale one, ten finger pixels and one
+mouse notch can both report an absolute legacy magnitude of 120. The real
+motion test in jterm_core checks both and reverses each movement.

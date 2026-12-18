@@ -192,7 +192,7 @@ test('inline history stays open during unrelated eviction and continues across p
  assert.equal(canvas.hidden,true,'a stale receipt cannot reopen the expired reader even if part of its page remains retained');
 });
 
-async function selectionReader() {
+async function selectionReader(getWindowBackend) {
   const owner = {session:'reader', epoch:1, generation:2};
   const values = [
     ['older', false], ['note', false], ['src/ ', true], ['界.rs', false], ['a b', false],
@@ -207,13 +207,15 @@ async function selectionReader() {
     fillRect(){},fillText(){},drawImage(){}};
   const handlers = new Map();
   let captured, available=false, focused=0, cleared=0;
-  const canvas = {style:{},getContext:()=>ctx, getBoundingClientRect:()=>({left:17,top:9,width:60,height:96}),
+  const canvas = {style:{},getContext:()=>ctx, getBoundingClientRect:()=>({left:17,top:9 + (Number.parseFloat(canvas.style.transform?.slice(11)) || 0),width:60,height:Number.parseFloat(canvas.style.height) || 96}),
     addEventListener(name,fn){handlers.set(name,[...(handlers.get(name)??[]),fn]);},
     setPointerCapture(id){captured=id;}, hasPointerCapture(id){return id===captured;},
     releasePointerCapture(){captured=undefined;}};
-  const overlay = {replaceChildren(...spans){this.spans=spans;}};
+  const overlay = {style:{},replaceChildren(...spans){this.spans=spans;}};
+  const document = {hidden:false,events:{},createElement:()=>({style:{}}),
+    addEventListener(name,fn){this.events[name]=fn;}};
   const reader = installInlineHistory({canvas,viewport,overlay,
-    document:{createElement:()=>({style:{}})},getOwner:()=>owner,getFrame:()=>frame,
+    document,getWindowBackend,getOwner:()=>owner,getFrame:()=>frame,
     focus(){focused++;},onSelection(value){available=value;},clearLiveSelection(){cleared++;},
     async fetchHistory(){
       const rows = values.map(([value,wrapped],index) => ({
@@ -240,7 +242,7 @@ async function selectionReader() {
   assert.equal(reader.page({key:'PageUp'}),true);
   await settle();
   assert.equal(canvas.hidden,false);
-  return {reader,mouse,drag,overlay,owner,viewport,canvas,
+  return {reader,mouse,drag,overlay,owner,viewport,canvas,document,
     change(value){frame={...frame,...value};}, state:()=>({captured,available,focused,cleared})};
 }
 
@@ -298,4 +300,179 @@ test('Codex history remaps live wrap boundaries and retires drag on page or owne
   assert.equal(canvas.hidden,true);
   assert.equal(reader.snapshot(),null);
   assert.equal(state().available,false);
+});
+
+
+test('inline precision scrolling moves fractional pixels and keeps selection and reference coordinates aligned', async()=>{
+  const {reader,viewport,canvas,overlay,mouse,owner,change}=await selectionReader();
+  const wheel=async deltaY=>{
+    const event={deltaMode:0,deltaX:0,deltaY,preventDefault(){this.defaultPrevented=true;}};
+    viewport.wheel(event);await settle();assert.equal(event.defaultPrevented,true);
+  };
+  await wheel(-0.375);
+  assert.equal(reader.visibleFrame().rows.length,5,'one extra row covers the fractional viewport');
+  assert.equal(canvas.style.transform,'translateY(-23.625px)');
+  assert.equal(overlay.style.transform,canvas.style.transform);
+  assert.equal(canvas.style.clipPath,'inset(23.625px 0 0.375px 0)');
+  assert.equal(overlay.style.clipPath,canvas.style.clipPath);
+  assert.equal(overlay.style.height,'120px');
+  // The first full visible row is src/, after the partial preceding note row.
+  const point=reader.previewPoint({clientX:23,clientY:21});
+  assert.equal(point.row,2);
+  mouse('pointerdown',0,0);mouse('pointermove',0,3);mouse('pointerup',0,3);
+  assert.equal(reader.selectionText(),'src/');
+  const stable=canvas.style.transform;
+  change({revision:'34',rows:['new  ','live ','tail ','more '].map(value=>[...value].map(cell))});
+  reader.update(owner,true,'1');
+  assert.equal(canvas.style.transform,stable,'streaming cannot reclaim the fractional reader');
+  await wheel(0.125);
+  assert.ok(Math.abs(Number.parseFloat(canvas.style.transform.slice(11)) + 23.75) < 1e-9,'reversal has no accumulated dead zone');
+  await wheel(0.25);
+  assert.equal(canvas.style.transform,'translateY(0px)');
+  assert.equal(reader.visibleFrame().rows.length,4);
+});
+
+test('inline discrete wheel animates intermediate pixels and yields to reversal, precision and paging',async()=>{
+  const previousRequest=globalThis.requestAnimationFrame, previousCancel=globalThis.cancelAnimationFrame;
+  const callbacks=new Map();let id=0,time=0;
+  globalThis.requestAnimationFrame=fn=>{callbacks.set(++id,fn);return id;};
+  globalThis.cancelAnimationFrame=key=>callbacks.delete(key);
+  try{
+    const {reader,viewport,canvas}=await selectionReader();
+    const wheel=(deltaY,deltaMode)=>viewport.wheel({deltaY,deltaMode,deltaX:0,preventDefault(){}});
+    const tick=async()=>{
+      const entry=callbacks.entries().next().value;
+      assert.ok(entry,'scheduled animation frame');callbacks.delete(entry[0]);
+      entry[1](time+=16);await settle();
+    };
+    wheel(-1,1);
+    time=performance.now();
+    await settle();
+    const first=24+Number.parseFloat(canvas.style.transform.slice(11));
+    assert.ok(first>1 && first<3, 'a small initial step is painted before rAF');
+    assert.equal(callbacks.size,1);
+    const positions=new Set();
+    for(let n=0;n<4;n++){await tick();positions.add(canvas.style.transform);}
+    assert.ok(positions.size>=4,'wheel paints several fractional positions');
+    wheel(1,1);
+    assert.equal(callbacks.size,1,'reversal cancels the previous animation');
+    await tick();
+    wheel(-0.375,0);
+    assert.equal(callbacks.size,0,'precision input owns its exact position immediately');
+    wheel(-1,1);
+    assert.equal(callbacks.size,1);
+    reader.page({key:'PageDown'});
+    assert.equal(callbacks.size,0,'keyboard navigation retires wheel movement');
+    wheel(-1,1);reader.reset();
+    assert.equal(callbacks.size,0,'hidden readers have no animation callbacks');
+  }finally{
+    if(previousRequest===undefined)delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame=previousRequest;
+    if(previousCancel===undefined)delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame=previousCancel;
+  }
+});
+
+test('inline wheel respects reduced motion and retires hidden-document animation',async()=>{
+  const previousRequest=globalThis.requestAnimationFrame,previousCancel=globalThis.cancelAnimationFrame,
+    previousMatch=globalThis.matchMedia;
+  const callbacks=new Map();let id=0,reduced=true;
+  globalThis.requestAnimationFrame=fn=>{callbacks.set(++id,fn);return id;};
+  globalThis.cancelAnimationFrame=key=>callbacks.delete(key);
+  globalThis.matchMedia=()=>({matches:reduced});
+  try{
+    const {reader,viewport,document}=await selectionReader();
+    const wheel=()=>viewport.wheel({deltaMode:1,deltaY:-1,deltaX:0,preventDefault(){}});
+    wheel();await settle();
+    assert.equal(callbacks.size,0,'reduced motion settles without scheduling frames');
+    reduced=false;wheel();
+    assert.equal(callbacks.size,0,'an outward wheel at the oldest row stays idle');
+    reader.reset();wheel();assert.equal(callbacks.size,1);
+    document.hidden=true;document.events.visibilitychange();
+    assert.equal(callbacks.size,0,'hidden document retires pending movement');
+    document.hidden=false;document.events.visibilitychange();
+    assert.equal(callbacks.size,0,'visible document does not replay old movement');
+    wheel();assert.equal(callbacks.size,1);
+    reader.update(null,false);assert.equal(callbacks.size,0,'hidden owner retires pending movement');
+    reader.update({session:'other',epoch:2,generation:5},true);
+    assert.equal(callbacks.size,0,'returning panes do not replay old movement');
+  }finally{
+    for(const [name,value] of [['requestAnimationFrame',previousRequest],['cancelAnimationFrame',previousCancel],['matchMedia',previousMatch]]){
+      if(value===undefined)delete globalThis[name];else globalThis[name]=value;
+    }
+  }
+});
+
+test('a wheel after idle starts fetching immediately and a stale frame cannot rewind it',async()=>{
+  const previousRequest=globalThis.requestAnimationFrame,previousCancel=globalThis.cancelAnimationFrame;
+  const callbacks=new Map();let id=0;
+  globalThis.requestAnimationFrame=fn=>{callbacks.set(++id,fn);return id;};
+  globalThis.cancelAnimationFrame=key=>callbacks.delete(key);
+  try {
+    const {reader,viewport,canvas}=await selectionReader();
+    reader.reset();
+    viewport.wheel({deltaY:-1,deltaMode:1,deltaX:0,preventDefault(){}});
+    assert.ok(reader.active(),'reader owns history before the first browser frame');
+    await settle();
+    const transform=canvas.style.transform;
+    assert.ok(24+Number.parseFloat(transform.slice(11))<3);
+    function advance(time){
+      const [key,fn]=callbacks.entries().next().value;
+      callbacks.delete(key);fn(time);
+    }
+    advance(0);
+    assert.equal(canvas.style.transform,transform);
+    advance(performance.now()+400);
+    assert.equal(callbacks.size,0);
+    assert.equal(canvas.style.transform,'translateY(0px)');
+    assert.equal(reader.visibleFrame().rows.length,4);
+  } finally {
+    if(previousRequest===undefined)delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame=previousRequest;
+    if(previousCancel===undefined)delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame=previousCancel;
+  }
+});
+
+test('native Wayland finger deltas preserve distance, including legacy 120 and reversal',async()=>{
+  const {reader,viewport,canvas}=await selectionReader(()=> 'wayland');
+  reader.reset();
+  const oldRequest=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
+  const waiting=new Map();
+  globalThis.requestAnimationFrame=fn=>{waiting.set(1,fn);return 1;};
+  globalThis.cancelAnimationFrame=id=>waiting.delete(id);
+  try{
+    const finger=async (dy,legacy)=>{
+      viewport.wheel({deltaX:0,deltaY:dy,wheelDeltaY:legacy,deltaMode:0,isTrusted:true,preventDefault(){}});
+      await settle();
+    };
+    const shift=()=>24+Number.parseFloat(canvas.style.transform.slice(11));
+    await finger(-12,36);
+    assert.equal(shift(),3);
+    for(let i=0;i<8;i++)await finger(-1.5,4);
+    assert.equal(shift(),6);
+    await finger(-40,120);
+    assert.equal(shift(),16);
+    assert.equal(waiting.size,0);
+    await finger(40,-120);
+    await finger(24,-72);
+    assert.equal(reader.active(),false);
+    await finger(-78,120);
+    assert.equal(waiting.size,1,'discrete notch still animates');
+    reader.reset();
+  } finally {
+    for(const [name,value] of [['requestAnimationFrame',oldRequest],['cancelAnimationFrame',oldCancel]]){
+      if(value===undefined) delete globalThis[name]; else globalThis[name]=value;
+    }
+  }
+});
+
+test('other backends and unrelated wheel formats retain their original pixel units',async()=>{
+  for(const [backend,trusted,legacy] of [['x11',true,36],['wayland',false,36],['wayland',true,undefined],['wayland',true,12]]){
+    const {reader,viewport,canvas}=await selectionReader(()=>backend);
+    reader.reset();
+    viewport.wheel({deltaX:0,deltaY:-12,deltaMode:0,wheelDeltaY:legacy,isTrusted:trusted,preventDefault(){}});
+    await settle();
+    assert.equal(24+Number.parseFloat(canvas.style.transform.slice(11)),12);
+  }
 });

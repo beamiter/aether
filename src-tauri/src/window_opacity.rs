@@ -8,6 +8,7 @@ pub(crate) struct Status {
     pub applied: bool,
     pub message: String,
     pub native_opacity: f64,
+    pub refresh_rate_millihz: Option<u32>,
 }
 pub(crate) const DEFAULT: f64 = 1.0;
 pub(crate) fn validate(value: f64) -> Result<(), String> {
@@ -36,6 +37,7 @@ fn status(backend: &str, supported: bool, requested: f64, actual: f64) -> Status
         applied,
         message,
         native_opacity: actual,
+        refresh_rate_millihz: None,
     }
 }
 #[cfg(target_os = "linux")]
@@ -78,13 +80,64 @@ fn inspect_now<R: tauri::Runtime>(
         "wayland" => rgba,
         _ => false,
     };
-    Ok(status(
+    let mut result = status(
         backend,
         supported,
         requested,
         gtk::prelude::WidgetExt::opacity(&native),
-    ))
+    );
+    result.refresh_rate_millihz = refresh_rate(&native);
+    Ok(result)
 }
+fn admitted_refresh_rate(value: i32) -> Option<u32> {
+    (10_000..=1_000_000)
+        .contains(&value)
+        .then_some(value as u32)
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_rate(native: &gtk::ApplicationWindow) -> Option<u32> {
+    use gtk::prelude::*;
+    let surface = native.window()?;
+    let monitor = surface.display().monitor_at_window(&surface)?;
+    admitted_refresh_rate(monitor.refresh_rate())
+}
+
+/// Monitor changes are event-driven and publish only a changed native value.
+/// This never queues a draw or polls the display from the frame hot path.
+#[cfg(target_os = "linux")]
+pub(crate) fn notify_refresh<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use tauri::Manager;
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    static LAST_REFRESH: AtomicI32 = AtomicI32::new(-1);
+    // Other windows are settings/preview surfaces, not terminal consumers.
+    if window.label() != "main" || PENDING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let target = window.clone();
+    // Tauri getters can synchronously re-enter the runtime on its main thread.
+    // Leave the window-event dispatch borrow before asking for the GTK window.
+    gtk::glib::idle_add_once(move || {
+        PENDING.store(false, Ordering::Relaxed);
+        let Some(view) = target.app_handle().get_webview_window(target.label()) else {
+            return;
+        };
+        let rate = view
+            .gtk_window()
+            .ok()
+            .and_then(|native| refresh_rate(&native));
+        let current = rate.unwrap_or(0) as i32;
+        if LAST_REFRESH.swap(current, Ordering::Relaxed) == current {
+            return;
+        }
+        let value = rate.map_or_else(|| "null".to_owned(), |rate| rate.to_string());
+        let _ = view.eval(format!(
+            "window.dispatchEvent(new CustomEvent('aether-display-refresh',{{detail:{value}}}))"
+        ));
+    });
+}
+
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn apply_now<R: tauri::Runtime>(
     _window: &tauri::WebviewWindow<R>,
@@ -134,6 +187,19 @@ async fn on_main<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_refresh_rates_reject_unknown_and_implausible_reports() {
+        for value in [0, -1, 9_999, 1_000_001] {
+            assert_eq!(admitted_refresh_rate(value), None);
+        }
+        for value in [30_000, 60_000, 120_000, 144_000, 240_000] {
+            assert_eq!(admitted_refresh_rate(value), Some(value as u32));
+        }
+        assert_eq!(
+            status("unknown", false, 1.0, 1.0).refresh_rate_millihz,
+            None
+        );
+    }
     #[test]
     fn opacity_bounds_and_backend_feedback_do_not_claim_unsupported_transparency() {
         for value in [0.05, 0.5, 0.975, 1.0] {

@@ -316,7 +316,9 @@ historyCanvas.id='inline-history-canvas';
 historyCanvas.setAttribute('aria-label','Codex terminal history');
 Object.assign(historyCanvas.style,{position:'absolute',top:'0',left:'0',zIndex:'1'});
 canvas.parentElement?.insertBefore(historyCanvas,imeInput);
+let nativeWindowBackend;
 const inlineHistory=installInlineHistory({
+  getWindowBackend:()=>nativeWindowBackend,
   canvas:historyCanvas,viewport:document.querySelector('#active-pane .viewport'),
   document,overlay:document.querySelector('#inline-history-selection'),
   onSelection:terminalSelectionChanged,clearLiveSelection:()=>liveSelection?.clearSelection(),
@@ -1820,6 +1822,12 @@ function suspendLocalOutput(error,recoverFrame=false){
 }
 const localPaintTime=()=>globalThis.performance?.now?.()??Date.now();
 const LOCAL_ACTIVE_PAINT_MS=16, LOCAL_INPUT_PAINT_WINDOW_MS=48;
+let localActivePaintMs=LOCAL_ACTIVE_PAINT_MS;
+function setLocalRefreshRate(rate){
+  localActivePaintMs=Number.isInteger(rate)&&rate>=10000&&rate<=1000000
+    ? Math.max(1000/120,1000000/rate) : LOCAL_ACTIVE_PAINT_MS;
+}
+globalThis.addEventListener?.('aether-display-refresh',event=>setLocalRefreshRate(event.detail));
 async function receiveLocalStream(stream,event){
   if(localStream!==stream||owner!==stream.owner)return;
   let sequence=null,recoverFrame=false;
@@ -1847,12 +1855,15 @@ async function receiveLocalStream(stream,event){
     const preview=previewPainted&&event.preview?.frame?.stamp
       ?{layout:event.preview.layout,revision:event.preview.frame.stamp.revision}:null;
     recoverFrame=false;
-    showShellStatus(event.status,'channel');
     if(event.frame)stream.lastActivePaint=localPaintTime();
     stream.sequence=sequence;stream.lastSeen=Date.now();
     const acknowledging=invoke('ack_local_stream',{owner:stream.owner,streamId:stream.channel.id,sequence:event.sequence,revision,
       ...(preview?{preview}:{})});
     stream.acknowledging=acknowledging;
+    // The envelope is validated and both active/passive surfaces are painted.
+    // Release backend backpressure before status/toolbar DOM work so PTY
+    // drainage and the next frame can progress concurrently with that work.
+    showShellStatus(event.status,'channel');
     await acknowledging;
     if(stream.acknowledging===acknowledging)stream.acknowledging=null;
     if(localStream===stream&&event.status.drained&&stream.sequence===sequence){
@@ -1872,33 +1883,35 @@ function queueLocalStream(stream,event){
   if(stream.animation!==null||stream.paintQueued){failLocalStream(stream,new Error('local stream delivered another frame before acknowledgement'));return;}
   // Pace active bursts by the last active paint. A passive-only update
   // keeps its animation callback without consuming the active deadline.
-  const active=!document.hidden&&stream.frame!==null&&event.frame;
-  const now=localPaintTime(), remaining=LOCAL_ACTIVE_PAINT_MS-(now-stream.lastActivePaint);
-  if(active&&remaining<=0){
+  const active=!document.hidden&&event.frame;
+  const now=localPaintTime();
+  // Keep input echo within the existing interactive budget even on a slow
+  // display. Known high-refresh monitors remain bounded to at most 120 Hz.
+  const budget=now<stream.inputPaintUntil?Math.min(localActivePaintMs,LOCAL_ACTIVE_PAINT_MS):localActivePaintMs;
+  const remaining=budget-(now-stream.lastActivePaint);
+  // A full base has no earlier stream paint to pace. Queue its bounded work
+  // after the IPC callback without adding an avoidable first display interval.
+  if(active&&(stream.frame===null||remaining<=0)){
     stream.paintQueued=true;
     return Promise.resolve().then(()=>{
       stream.paintQueued=false;
       return receiveLocalStream(stream,event);
     });
   }
-  const queuedAt=now;
   const paint=()=>{
     if(stream.animation!==animation)return;
     stream.animation=null;
     if(stream.paintDeadline!==null){
       clearTimeout(stream.paintDeadline);stream.paintDeadline=null;
     }
-    const rafWait=localPaintTime()-queuedAt;
-    // Track whether the display compositor is actively backpressuring rAF
-    // (e.g. software frame-sync), so we avoid breaking compositor cadence.
-    stream.compositorPaced=rafWait>LOCAL_ACTIVE_PAINT_MS*2;
     void receiveLocalStream(stream,event);
   };
   const animation=requestAnimationFrame(paint);
   stream.animation=animation;
-  // Let a recent input get a paint at the active frame deadline even when
-  // WebKit delays its animation callback, unless compositor frame-sync is pacing rAF.
-  if(active&&now<stream.inputPaintUntil&&!stream.compositorPaced){
+  // WebKit can delay rAF until a second rendering update even when its
+  // compositor can present faster. Race one bounded active deadline with rAF;
+  // neither path repeats without another acknowledged output envelope.
+  if(active){
     stream.paintDeadline=setTimeout(()=>{
       if(stream.animation!==animation)return;
       if(document.hidden){stream.paintDeadline=null;return;}
@@ -1929,7 +1942,7 @@ async function startTransport(onFirstPoll){
     return poll(onFirstPoll);
   }
   const stream={owner,channel,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
-    animation:null,paintDeadline:null,inputPaintUntil:0,paintQueued:false,compositorPaced:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
+    animation:null,paintDeadline:null,inputPaintUntil:0,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
     if(localStream!==stream||owner!==stream.owner)return;
@@ -4900,7 +4913,9 @@ terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,onSel
   return !!owner&&owner.session===tab.target?.session&&owner.epoch===tab.target?.epoch;
 }});
 findTabButton.addEventListener('click',()=>{if(!findTabButton.disabled)terminalTabPicker.open();});
-const appearance=installAppearance(document,invoke,preferences=>{
+const appearance=installAppearance(document,invoke,(preferences,backend,refreshRate)=>{
+  nativeWindowBackend=backend;
+  setLocalRefreshRate(refreshRate);
   if(startupSettings?.jshAvailable){
     startupSettings.defaultView=preferences.local_shell?'terminal':'block';
     changeDefault(startupSettings.preference);

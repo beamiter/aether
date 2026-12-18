@@ -189,7 +189,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
       companion('care').checked = companionSettings?.care === true;
       companion('motion').value = companionSettings?.motion ?? 'automatic';
       configureCompanion(available ? companionSettings : undefined);
-      applyTerminalFont(preferences);
+      applyTerminalFont(preferences,settings.opacity_status?.backend,settings.opacity_status?.refresh_rate_millihz);
     }
     acceptOpacity(settings);
     status.textContent = settings.diagnostics.join(' ');

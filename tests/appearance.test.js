@@ -323,3 +323,14 @@ test('a failed slider change restores the last native-confirmed percentage witho
  assert.equal(await control.handlers.change(),false);assert.equal(control.value,'80');assert.equal(h.document.querySelector('#window-opacity-value').textContent,'80%');
  assert.deepEqual(calls.filter(([name])=>name==='set_window_opacity'),[['set_window_opacity',{opacity:.375}]]);
 });
+
+
+test('appearance supplies optional native backend and refresh metadata without requiring new receipts',async()=>{
+ for(const opacity_status of [undefined,{backend:'wayland',refresh_rate_millihz:144000},{backend:'x11',refresh_rate_millihz:null}]){
+  const saved=preferences(),applied=[];
+  const h=setup(async()=>({...defaultSettings,preferences:saved,opacity_status}),(...args)=>applied.push(args));
+  await h.appearance.ready;
+  assert.equal(applied.length,1);
+  assert.deepEqual(applied[0],[saved,opacity_status?.backend,opacity_status?.refresh_rate_millihz]);
+ }
+});

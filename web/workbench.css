@@ -1342,3 +1342,17 @@ select:not([multiple]) {
   #running-name, #running-time {display: none;}
   #running-command button {padding-inline: 5px;}
 }
+
+/* Reading context occupies the existing toolbar count slot above the scroller. */
+#block-bar:has(#block-reading-context:not([hidden])) #block-count {display: none;}
+#block-bar #block-reading-context {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--terminal-fg);
+}
+#block-reading-context:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px;}

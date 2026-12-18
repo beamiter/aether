@@ -1,5 +1,11 @@
 # Shared core upgrades
 
+## f8fb9be · 2026-12-18
+
+The session, bridge and desktop now use `f8fb9be9b472da7a385d6d57cc4064a512f63fb6`.
+The shared runtime preserves the reading position during live output and
+provides fractional canvas motion. The bundled adapter source is unchanged.
+
 ## 91ce608 · 2026-12-17
 
 The session, bridge and desktop use `91ce608389d699d0e922c08f05ccce138a4c40d6`.

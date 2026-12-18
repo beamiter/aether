@@ -34,6 +34,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
   ]);
   const selectedSessions = new Map();
   let owner = null, mode = 'terminal', lastStatus = null, sent = null, sending = null;
+  let lastPresentation = null;
   const currentStatus = () => owner === lastStatus?.owner ? lastStatus.info : null;
 
   function selection(session) {
@@ -85,7 +86,14 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     if (send.hidden !== sendHidden) send.hidden = sendHidden;
     const sendDisabled = sendHidden || !!sending || sent === chat?.prompt || !canSend();
     if (send.disabled !== sendDisabled) send.disabled = sendDisabled;
-    blocks.setChatPresentation(selected, showTranscript, shellStatus?.chat?.newest_completed ?? null, mode);
+    const newest = shellStatus?.chat?.newest_completed ?? null;
+    // PTY frame/status deliveries often leave the transcript structure unchanged.
+    // Avoid reopening its layout/navigation path on every output frame.
+    if (!lastPresentation || lastPresentation.owner !== owner || lastPresentation.selected !== selected ||
+        lastPresentation.visible !== showTranscript || lastPresentation.newest !== newest || lastPresentation.mode !== mode) {
+      blocks.setChatPresentation(selected, showTranscript, newest, mode);
+      lastPresentation = {owner, selected, visible:showTranscript, newest, mode};
+    }
     if (changed && surface === 'prompt') blocks.restorePosition?.();
     if (surface === 'prompt' && changed) revealCursor();
   }

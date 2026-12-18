@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {capturedFileReferences,installCommandBlocks,commandDuration,materializeCommandWindow,validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
+import {readingCommandAtViewport,capturedFileReferences,installCommandBlocks,commandDuration,materializeCommandWindow,validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
 import {commandExitLabel,commandOutcome,commandFailed} from '../web/command-outcome.js';
 import {comparisonTarget,comparisonDetails} from '../web/command-comparison.js';
 
@@ -840,4 +840,55 @@ test('retained ANSI text follows live palette changes without rewriting truecolo
   assert.equal(reverse.color,'var(--terminal-canvas-bg, #111820)');
   assert.equal(reverse.backgroundColor,'var(--terminal-fg, #d9e5ef)');
   assert.match(dim.color,/color-mix.*--terminal-ansi-2/);
+});
+
+test('reading context names the command above a long output and returns to its start without replacing toolbar controls',async()=>{
+  const {get,document}=commandBlockDom();let active=owner;
+  const record={...block,command:'printf very-long-output\n next step'};
+  const blocks=installCommandBlocks(document,{getOwner:()=>active,
+    read:async()=>({...snapshot,blocks:[record]}),returnToTerminal(){}});
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'4','block');
+  await new Promise(resolve=>setImmediate(resolve));
+  const list=get('#command-block-list'),context=get('#block-reading-context');
+  const card=list.children[0],summary=card.querySelector('summary'),output=card.querySelector('textarea');
+  Object.assign(list,{clientHeight:200,scrollHeight:2000,scrollTop:400,getBoundingClientRect:()=>({top:100})});
+  summary.getBoundingClientRect=()=>({top:0,bottom:22,height:22});
+  card.getBoundingClientRect=()=>({top:0,bottom:1500});
+  list.events.scroll();
+  assert.equal(context.hidden,false);
+  assert.equal(context.textContent,'printf very-long-output next step');
+  assert.ok(context.attributes['aria-label'].startsWith('Return to command start'));
+  output.scrollTop=500;
+  context.click();
+  assert.equal(output.scrollTop,0);
+  assert.deepEqual(summary.lastScroll,{block:'start'});
+  assert.ok(get('#block-older').events.click,'existing navigation remains installed');
+  summary.getBoundingClientRect=()=>({top:110,bottom:132,height:22});
+  list.events.scroll();assert.equal(context.hidden,true,'visible headings do not repeat in the toolbar');
+  summary.getBoundingClientRect=()=>({top:0,bottom:22,height:22});
+  list.events.scroll();
+  active={...owner,generation:99};summary.lastScroll=null;
+  context.click();assert.equal(summary.lastScroll,null,'stale pane context cannot navigate');
+  blocks.updateOwner();assert.equal(context.hidden,true);
+});
+
+
+test('reading context measures logarithmically at boundaries and only its current card during steady reading',()=>{
+  const rows=Array.from({length:4096},(_,sequence)=>({sequence}));
+  let cardReads=0,headingReads=0;
+  const cards=new Map(rows.map(row=>[row,{open:true,hidden:false,
+    getBoundingClientRect(){cardReads++;return {bottom:row.sequence*200+200};},
+    querySelector(){return {getBoundingClientRect(){headingReads++;return {bottom:row.sequence*200+20,height:20};}};},
+  }]));
+  const get=row=>cards.get(row);
+  let current=readingCommandAtViewport(rows,get,200*3000+70);
+  assert.equal(current,rows[3000]);
+  assert.ok(cardReads<=14,'boundary lookup measures at most log2(history)+2 cards');
+  assert.equal(headingReads,1);
+  cardReads=headingReads=0;
+  current=readingCommandAtViewport(rows,get,200*3000+100,current);
+  assert.equal(current,rows[3000]);assert.equal(cardReads,1);assert.equal(headingReads,1);
+  assert.equal(readingCommandAtViewport(rows,get,200*3001+2,current),null,'a visible command heading needs no context');
+  cards.get(rows[3001]).hidden=true;
+  assert.equal(readingCommandAtViewport(rows,get,200*3001+100,current),null,'filtered cards cannot become context');
 });

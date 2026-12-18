@@ -1228,6 +1228,15 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                window_opacity::notify_refresh(window);
+            }
             remote_desktop::window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![

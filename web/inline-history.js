@@ -4,10 +4,13 @@ import {CELL_HEIGHT, clearPaint, paint} from './frames.js';
 import {installTerminalSelection, wrappedCopyEnd} from './terminal-selection.js';
 import {terminalCellAt} from './viewport.js';
 
+// A fractional viewport paints one extra row and translates both the canvas
+// and its selection overlay by the same pixel offset. Pointer coordinates use
+// the transformed canvas rectangle, including its extra row.
 // Scrolling by less than a screen shows an archived prefix and the top of
 // the frozen live frame. Each half has its own row indices and copy proofs.
-function readerFrame(frame, page, start, count) {
-  const rows = [...page.rows.slice(start, start + count), ...frame.rows.slice(0, frame.rows.length - count)];
+function readerFrame(frame, page, start, count, height = frame.rows.length) {
+  const rows = [...page.rows.slice(start, start + count), ...frame.rows.slice(0, height - count)];
   const row_wrapped = [], wrap_copy_ends = [], hard_copy_ends = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -34,11 +37,17 @@ function readerFrame(frame, page, start, count) {
 // Keep the PTY frame live underneath the reader. History requests neither
 // acknowledge that frame nor send input to the foreground application.
 export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetchHistory, focus,
-    overlay, document, onSelection = () => {}, clearLiveSelection}) {
+    overlay, document, onSelection = () => {}, clearLiveSelection, getWindowBackend = () => null}) {
   let owner = null;
   let oldest;
   let reader = null;
-  let wheelRemainder = 0;
+  const surface = canvas.parentElement;
+  let surfaceOverflow;
+  let motion = null;
+  function stopMotion() {
+    if (motion) globalThis.cancelAnimationFrame?.(motion.id);
+    motion = null;
+  }
 
   const visible = () => !canvas.hidden && reader?.owner === getOwner() ? reader?.painted : null;
   const selection = overlay && typeof canvas.setPointerCapture === 'function'
@@ -60,9 +69,16 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
   const retained = source => oldest === undefined || oldest !== null && channelCounter(source.row) >= oldest;
 
   function reset() {
+    stopMotion();
     if (reader?.painted) selection?.reset();
     reader = null;
-    wheelRemainder = 0;
+    if (surfaceOverflow !== undefined) {
+      surface.style.overflow = surfaceOverflow;
+      surfaceOverflow = undefined;
+    }
+    canvas.style.transform = '';
+    canvas.style.clipPath = '';
+    if (overlay?.style) Object.assign(overlay.style, {transform:'',height:'',clipPath:''});
     if (!canvas.hidden) clearPaint(canvas);
     canvas.hidden = true;
     canvas.style.display = 'none';
@@ -91,20 +107,36 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
             reset();
             return;
           }
-          const top = current.edge - current.distance;
-          const end = Math.min(current.edge, top + height);
+          const top = current.edge - Math.ceil(current.distance);
+          const fraction = Math.ceil(current.distance) - current.distance;
+          const shownHeight = height + Number(fraction > 0);
+          const translate = -fraction * CELL_HEIGHT;
+          const end = Math.min(current.edge, top + shownHeight);
           if (top >= first && top < first + page.rows.length &&
               (end <= first + page.rows.length || current.requestedTop === top)) {
             const previous = current.painted;
-            if (previous?.page === page && previous.top === top) return;
+            if (surface?.style && surfaceOverflow === undefined) {
+              surfaceOverflow = surface.style.overflow;
+              surface.style.overflow = 'clip';
+            }
+            canvas.style.transform = `translateY(${translate}px)`;
+            // The extra raster row must not grow the native scroll range or
+            // paint over the composer below the original terminal surface.
+            canvas.style.clipPath = fraction > 0
+              ? `inset(${-translate}px 0 ${CELL_HEIGHT + translate}px 0)` : '';
+            if (overlay?.style) Object.assign(overlay.style, {
+              transform:canvas.style.transform, clipPath:canvas.style.clipPath,
+              height:`${shownHeight * CELL_HEIGHT}px`,
+            });
+            if (previous?.page === page && previous.top === top && previous.frame.rows.length === shownHeight) return;
             const archived = end - top;
-            const shown = readerFrame(frame, page, top - first, archived);
+            const shown = readerFrame(frame, page, top - first, archived, shownHeight);
             // Retained rows may still use the width at which they were written.
             canvas.style.backgroundColor = cssColor(frame.rows[0][0].background);
             let retained;
             if (previous?.page === page && previous.frame.layout === frame.layout &&
-                previous.frame.cols === frame.cols && previous.frame.rows.length === height) {
-              const shift = top - previous.top, count = height - Math.abs(shift);
+                previous.frame.cols === frame.cols && previous.frame.rows.length === shownHeight) {
+              const shift = top - previous.top, count = shownHeight - Math.abs(shift);
               if (shift && count > 0) retained = {
                 base:previous.frame, from:Math.max(0,shift), to:Math.max(0,-shift), count,
               };
@@ -179,8 +211,53 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
       reader = {owner, frame: getFrame(), distance: 0, loading: false};
     }
     reader.distance = Math.max(0, Math.min(reader.edge ?? Number.MAX_SAFE_INTEGER, reader.distance - rows));
+    // Arithmetic at a row boundary must not manufacture an extra painted row.
+    if (Math.abs(reader.distance - Math.round(reader.distance)) < 1e-12) reader.distance = Math.round(reader.distance);
     if (!reader.distance) reset();
     else void render(reader);
+    return true;
+  }
+
+  function animate(rows) {
+    if (document?.hidden) { stopMotion(); return false; }
+    if (typeof globalThis.requestAnimationFrame !== 'function' ||
+        globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      stopMotion();
+      return scroll(rows);
+    }
+    if (!ready()) return false;
+    if (!rows || (!reader && rows > 0 && !motion)) return true;
+    if (motion && Math.sign(motion.remaining) !== Math.sign(rows)) stopMotion();
+    if (motion) { motion.remaining += rows; return true; }
+
+    // Solve the same critically damped response as the native canvas. A
+    // discrete notch starts in this input turn, so the first history request
+    // can overlap the wait for the browser's next animation callback.
+    const current = motion = {
+      remaining:rows, velocity:0, time:performance.now(), id:null,
+    };
+    function tick(time) {
+      if (motion !== current) return;
+      if (document?.hidden || getOwner() !== owner) { stopMotion(); return; }
+      const dt = Math.max(0, (time - current.time) / 1000);
+      current.time = Math.max(current.time, time);
+      const rate = 32;
+      const decay = dt > 0.25 ? 0 : Math.exp(-rate * dt);
+      const coefficient = rate * current.remaining - current.velocity;
+      const next = (current.remaining + coefficient * dt) * decay;
+      current.velocity = (current.velocity + rate * coefficient * dt) * decay;
+      const done = Math.abs(next * CELL_HEIGHT) < 0.05 &&
+        Math.abs(current.velocity * CELL_HEIGHT) < 0.5;
+      const step = current.remaining - (done ? 0 : next);
+      current.remaining = done ? 0 : next;
+      if (!scroll(step)) { stopMotion(); return; }
+      if (motion !== current) return;
+      if (done || (rows < 0 && reader?.distance === reader?.edge)) motion = null;
+      else current.id = globalThis.requestAnimationFrame(tick);
+    }
+    // Count this interval once. Earlier queued refresh timestamps cannot
+    // rewind the clock or add a second artificial step.
+    tick(current.time + 1000 / 120);
     return true;
   }
 
@@ -189,15 +266,27 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
   viewport.addEventListener('wheel', event => {
     if (!ready() || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
         !Number.isFinite(event.deltaY) || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-    const delta = event.deltaY * (event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? pageRows() : 1 / CELL_HEIGHT);
-    if (wheelRemainder * delta < 0) wheelRemainder = 0;
-    const rows = Math.trunc(wheelRemainder + delta);
-    wheelRemainder += delta - rows;
-    if (scroll(rows)) event.preventDefault();
+    // WebKitGTK on Wayland converts ten logical finger pixels to a
+    // 40-CSS-pixel delta, with the legacy axis rounded to -3 * deltaY.
+    // A discrete notch also reports 120, but carries a different pixel
+    // distance. Only undo the conversion on matching native events.
+    const legacy = event.wheelDeltaY ?? event.wheelDelta;
+    const finger = event.deltaMode === 0 && event.isTrusted === true &&
+      getWindowBackend() === 'wayland' && Number.isFinite(legacy) &&
+      Math.abs(legacy + 3 * event.deltaY) <= 0.5;
+    const pixels = finger ? event.deltaY / 4 : event.deltaY;
+    const delta = pixels * (event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? pageRows() : 1 / CELL_HEIGHT);
+    const discrete = !finger && (event.deltaMode !== 0 || Math.abs(legacy) === 120);
+    if (!discrete) stopMotion();
+    if ((discrete ? animate(delta) : scroll(delta))) event.preventDefault();
   }, {capture: true, passive: false});
   canvas.addEventListener('pointerdown', event => {
+    stopMotion();
     event.preventDefault();
     focus();
+  });
+  document?.addEventListener?.('visibilitychange', () => {
+    if (document.hidden) stopMotion();
   });
   reset();
 
@@ -236,6 +325,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
     page(event) {
       if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
           (event.key !== 'PageUp' && event.key !== 'PageDown')) return false;
+      stopMotion();
       return scroll(event.key === 'PageUp' ? -pageRows() : pageRows());
     },
   };

@@ -41,6 +41,19 @@
     }
     return fill.apply(this, args);
   };
+  // Observe only animation callbacks already requested by the application.
+  // This adds no animation loop, timer or rendering work to a quiet/hidden app.
+  const requestFrame = globalThis.requestAnimationFrame;
+  let frameRequest = 0;
+  globalThis.requestAnimationFrame = function(callback) {
+    const request = ++frameRequest, queued = performance.now();
+    return requestFrame.call(this, function(timestamp) {
+      record('animation_callback', {request, queued_at_ms:queued,
+        wait_ms:performance.now()-queued, frame_timestamp_ms:timestamp,
+        hidden:document.hidden});
+      return callback.call(this, timestamp);
+    });
+  };
   globalThis.__terminalTiming = trace;
   return {installed: true, onmessage_configurable: descriptor.configurable, time_origin: performance.timeOrigin};
 })();

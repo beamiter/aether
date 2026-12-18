@@ -102,6 +102,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
   renderStage(){context.renderTerminalStage();},
+  nativeRefresh(rate){context.setLocalRefreshRate(rate);},
   visibility(hidden){document.hidden=hidden;fire(pageEvents,'visibilitychange');},
   pointer(name,extra={}){
    const event={isPrimary:true,pointerType:'mouse',pointerId:1,clientX:1,clientY:1,button:0,
@@ -902,8 +903,8 @@ test('local Channel paints and acknowledges exact revisions, fencing a retired a
  assert.notEqual(streamIds[0],attentionId);
  const revision='9007199254740993';
  await deliver('1',revision);
- assert.equal(sent.length,0);assert.equal(painted.length,0);
- await animate();
+ assert.equal(sent.length,1);assert.equal(painted.length,1);
+ assert.equal(scheduled.size,0,'the first visible base paints without an extra display interval');
  assert.equal(h.el('#health').dataset.transport,'channel');
  assert.deepEqual(sent.map(({owner,streamId,sequence,revision})=>[owner.generation,streamId,sequence,revision]),[[1,streamIds[0],'1',revision]]);
 
@@ -935,8 +936,8 @@ test('local Channel paints and acknowledges exact revisions, fencing a retired a
  ]);
 
  await deliver('2','9007199254740996',next);
- assert.equal(sent.length,4,'new attachment still waits for its first snapshot');
- await animate();
+ assert.equal(sent.length,5,'new attachment paints its full base without a display wait');
+ assert.equal(scheduled.size,0);
  const beforeDetach=[painted.length,sent.length];
  now=60;
  const retiring=deliver('3','9007199254740997',next);
@@ -975,7 +976,7 @@ test('a passive Channel paint preserves the active frame deadline',async()=>{
  await h.click('#open');await h.click('#new-local-tab');await h.click('#split-local');
  const receive=receivers[1];
  await receive(event('1',snapshot(active,1),null));
- await animate();
+ assert.equal(animations.size,0);
 
  now=20;
  await receive(event('2',null,{layout,...directFrame(snapshot(peer,1))}));
@@ -1019,8 +1020,8 @@ test('recent local input gives a paced Channel frame one paint deadline',async()
  }
  await h.click('#open');
  await deliver(1);
- assert.equal(deadlines.size,0,'the first frame waits for animation');
- await runAnimation();
+ assert.equal(deadlines.size,0,'the first frame needs no fallback deadline');
+ assert.equal(animations.size,0,'the first frame paints without a display wait');
 
  now=1;
  h.el('canvas').handlers.keydown({key:'ArrowUp',preventDefault(){}});
@@ -4912,4 +4913,80 @@ test('startup welcome shows only on app launch, syncs its default toggle, and st
  const disabled=await launch([['aether.welcome-on-startup','0']]);
  assert.equal(disabled.h.el('#startup-welcome').hidden,true,'disabled preference skips startup welcome on launch');
  assert.equal(disabled.h.el('#welcome-on-startup').checked,false);
+});
+
+test('a sustained acknowledged Channel stream yields to keyboard tasks and suspends painting while hidden',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const receipts=[],painted=[],keys=[],animations=new Map();
+ let receive,now=0,animation=0,h,finish;
+ const done=new Promise(resolve=>finish=resolve);
+ const deliver=n=>receive({owner,kind:'update',sequence:String(n),
+  frame:channelSnapshot({...raw,session:owner.session,revision:String(n)}),status:channelHealth(1)});
+ h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':receive=args.stream.onmessage;return null;
+   case 'ack_local_stream':{
+    const n=Number(args.sequence);receipts.push(n);
+    assert.equal(painted.at(-1),String(n),'ACK always follows the matching painted revision');
+    if(n===8)setImmediate(()=>h.el('canvas').handlers.keydown({key:'ArrowUp',preventDefault(){}}));
+    if(n<64)setImmediate(()=>{now+=20;void deliver(n+1);});
+    else finish();
+    return null;
+   }
+   case 'key_event_shell':keys.push(painted.length);return true;
+   case 'detach_shell':return null;
+   default:throw Error('unexpected load-test IPC '+name);
+  }
+ },undefined,undefined,(_canvas,frame)=>painted.push(frame.revision),{},testChannel(),{
+  mouseCanvas:true,performance:{now:()=>now},
+  requestAnimationFrame(callback){animations.set(++animation,callback);return animation;},
+  cancelAnimationFrame(id){animations.delete(id);},
+ });
+ await h.click('#open');await deliver(1);await done;await tick();
+ assert.deepEqual(receipts,Array.from({length:64},(_,i)=>i+1));
+ assert.equal(keys.length,1);assert.ok(keys[0]>=8&&keys[0]<64,'input is accepted before the stream completes');
+ assert.equal(animations.size,0,'isolated output adds no recurring frame callbacks');
+ h.visibility(true);await deliver(65);
+ assert.equal(painted.length,64,'a hidden stream does not draw or acknowledge new pixels');
+ assert.equal(receipts.length,64);
+ await h.click('#detach');assert.equal(animations.size,0,'retirement cancels the suspended paint');
+});
+
+
+test('native refresh hints bound active output deadlines and old backends retain the safe budget',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ for(const [rate,expectedDelay] of [[undefined,15],[null,15],[0,15],[-1,15],['144000',15],
+     [60000,16],[144000,8],[240000,8],[30000,33],[1000001,15]]){
+  const animations=new Map(),deadlines=new Map(),receipts=[];let receive,now=0,id=0;
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return owner;
+   if(name==='subscribe_local_shell'){receive=args.stream.onmessage;return null;}
+   if(name==='ack_local_stream'){receipts.push(args.revision);return null;}
+   if(name==='detach_shell')return null;
+   throw Error('unexpected refresh-test IPC '+name);
+  },undefined,undefined,()=>{}, {},testChannel(),{
+   performance:{now:()=>now},
+   requestAnimationFrame(fn){animations.set(++id,fn);return id;},cancelAnimationFrame(id){animations.delete(id);},
+   setTimeout(fn,delay){deadlines.set(++id,{fn,delay});return id;},clearTimeout(id){deadlines.delete(id);},
+  });
+  h.nativeRefresh(rate);await h.click('#open');
+  const deliver=n=>receive({owner,kind:'update',sequence:String(n),frame:channelSnapshot({...raw,
+   session:owner.session,revision:String(n)}),status:channelHealth(1)});
+  await deliver(1);now=1;await deliver(2);
+  assert.equal(deadlines.size,1,'visible output gets exactly one bounded fallback even without input');
+  const [deadline,entry]=deadlines.entries().next().value;
+  assert.equal(entry.delay,expectedDelay,'refresh '+rate);
+  assert.deepEqual(receipts,['1'],'no ACK before the queued frame paints');
+  deadlines.delete(deadline);now+=entry.delay;entry.fn();await tick();
+  assert.equal(animations.size,0);assert.deepEqual(receipts,['1','2']);
+  h.nativeRefresh(60000);now+=1;await deliver(3);
+  assert.equal(deadlines.values().next().value.delay,16,'monitor changes update the next frame budget');
+  const [animation,fn]=animations.entries().next().value;animations.delete(animation);fn();await tick();
+  assert.equal(deadlines.size,0,'native rAF wins without duplicate deadline paint');
+  h.visibility(true);await deliver(4);assert.equal(deadlines.size,0,'hidden views have no fallback timer');
+  assert.deepEqual(receipts,['1','2','3']);await h.click('#detach');assert.equal(animations.size,0);
+ }
 });
