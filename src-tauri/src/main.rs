@@ -1421,6 +1421,7 @@ fn main() {
     let builder = builder.setup(|app| {
         if let Some(window) = app.get_webview_window("main") {
             window_opacity::apply_now(&window, appearance::saved_opacity())?;
+            window_opacity::observe_display(&window)?;
             let launch = cli::launch_options();
             if launch.safe_mode && launch.title.is_none() {
                 window.set_title("Aether · Safe mode")?;

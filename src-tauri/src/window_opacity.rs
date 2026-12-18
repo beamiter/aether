@@ -104,7 +104,7 @@ fn refresh_rate(native: &gtk::ApplicationWindow) -> Option<u32> {
 }
 
 /// Monitor changes are event-driven and publish only a changed native value.
-/// This never queues a draw or polls the display from the frame hot path.
+/// Leave event dispatch before accessing the native monitor.
 #[cfg(target_os = "linux")]
 pub(crate) fn notify_refresh<R: tauri::Runtime>(window: &tauri::Window<R>) {
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -136,6 +136,134 @@ pub(crate) fn notify_refresh<R: tauri::Runtime>(window: &tauri::Window<R>) {
             "window.dispatchEvent(new CustomEvent('aether-display-refresh',{{detail:{value}}}))"
         ));
     });
+}
+
+#[cfg(target_os = "linux")]
+fn admit_paint_check(last_us: Option<i64>, now_us: i64) -> bool {
+    last_us.is_none_or(|last| now_us < last || now_us.saturating_sub(last) >= 250_000)
+}
+
+/// GTK may change the refresh rate without changing window geometry.
+/// All signals use the same deferred publisher as Tauri's window events.
+#[cfg(target_os = "linux")]
+pub(crate) fn observe_display<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Result<(), String> {
+    use gtk::{gdk, glib, prelude::*};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    struct Subscription {
+        monitor: gdk::Monitor,
+        refresh: glib::SignalHandlerId,
+        geometry: glib::SignalHandlerId,
+    }
+    impl Subscription {
+        fn new<R: tauri::Runtime>(monitor: &gdk::Monitor, window: &tauri::Window<R>) -> Self {
+            let target = window.clone();
+            let refresh = monitor.connect_refresh_rate_notify(move |_| notify_refresh(&target));
+            let target = window.clone();
+            let geometry = monitor.connect_geometry_notify(move |_| notify_refresh(&target));
+            Self {
+                monitor: monitor.clone(),
+                refresh,
+                geometry,
+            }
+        }
+
+        fn disconnect(self) {
+            self.monitor.disconnect(self.refresh);
+            self.monitor.disconnect(self.geometry);
+        }
+    }
+
+    let native = window.gtk_window().map_err(|error| error.to_string())?;
+    let display = gtk::prelude::WidgetExt::display(&native);
+    let window = window.as_ref().window();
+    let monitors = Rc::new(RefCell::new(
+        (0..display.n_monitors())
+            .filter_map(|i| display.monitor(i))
+            .map(|m| Subscription::new(&m, &window))
+            .collect::<Vec<_>>(),
+    ));
+
+    let active = monitors.clone();
+    let target = window.clone();
+    let added = display.connect_monitor_added(move |_, monitor| {
+        let mut active = active.borrow_mut();
+        if !active.iter().any(|s| s.monitor == *monitor) {
+            active.push(Subscription::new(monitor, &target));
+        }
+        notify_refresh(&target);
+    });
+    let active = monitors.clone();
+    let target = window.clone();
+    let removed = display.connect_monitor_removed(move |_, monitor| {
+        let mut active = active.borrow_mut();
+        if let Some(index) = active.iter().position(|s| s.monitor == *monitor) {
+            active.swap_remove(index).disconnect();
+        }
+        notify_refresh(&target);
+    });
+    let target = window.clone();
+    native.connect_configure_event(move |_, _| {
+        notify_refresh(&target);
+        false
+    });
+
+    // GTK3 can omit configure and scale notifications when a compositor
+    // moves a window between equal-scale outputs. Sample only on actual
+    // paints. Never request frames or start a recurring timer for this.
+    let active = monitors.clone();
+    let hook = Rc::new(RefCell::new(None::<glib::RustClosure>));
+    let attached = hook.clone();
+    let attach = move |native: &gtk::ApplicationWindow| {
+        let Some(clock) = native.frame_clock() else {
+            return;
+        };
+        let target = window.clone();
+        let active = active.clone();
+        let last = Cell::new(None);
+        let callback = glib::RustClosure::new_local(move |_| {
+            if active.borrow().len() > 1 {
+                let now = glib::monotonic_time();
+                if admit_paint_check(last.get(), now) {
+                    last.set(Some(now));
+                    notify_refresh(&target);
+                }
+            }
+            None
+        });
+        if let Some(previous) = attached.replace(Some(callback.clone())) {
+            previous.invalidate();
+        }
+        clock.connect_closure("after-paint", false, callback);
+        notify_refresh(&window);
+    };
+    attach(&native);
+    native.connect_realize(attach);
+    let detached = hook.clone();
+    native.connect_unrealize(move |_| {
+        if let Some(callback) = detached.take() {
+            callback.invalidate();
+        }
+    });
+    let display_signals = RefCell::new(Some((added, removed)));
+    native.connect_destroy(move |_| {
+        if let Some(callback) = hook.take() {
+            callback.invalidate();
+        }
+        if let Some((added, removed)) = display_signals.take() {
+            display.disconnect(added);
+            display.disconnect(removed);
+        }
+        for subscription in monitors.take() {
+            subscription.disconnect();
+        }
+    });
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -187,6 +315,24 @@ async fn on_main<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paint_fallback_is_bounded_and_handles_a_new_clock() {
+        assert!(admit_paint_check(None, 0));
+        assert!(!admit_paint_check(Some(0), 249_999));
+        assert!(admit_paint_check(Some(0), 250_000));
+        assert!(admit_paint_check(Some(700_000), 1));
+        let mut last = None;
+        let mut reads = 0;
+        for i in 0..240 {
+            let now = i * 1_000_000 / 240;
+            if admit_paint_check(last, now) {
+                last = Some(now);
+                reads += 1;
+            }
+        }
+        assert_eq!(reads, 4);
+    }
     #[test]
     fn native_refresh_rates_reject_unknown_and_implausible_reports() {
         for value in [0, -1, 9_999, 1_000_001] {

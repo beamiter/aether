@@ -351,12 +351,17 @@ interactive budget. Hidden output has no deadline and continues to wait for the
 browser's animation callback. Either successful paint cancels the other path;
 retiring the attachment cancels both. No timer recurs without new output.
 
-Refresh metadata comes through the existing appearance receipt. Window move,
-resize and scale events schedule one coalesced GTK idle inspection, leaving the
-Tauri window-event dispatch before using native getters. Only a changed native
-value is sent to the main terminal window. Other windows do not participate.
-Display-mode-only refresh changes that do not generate a window event are picked
-up by the next appearance read or subsequent window event.
+Refresh metadata comes through the existing appearance receipt. GTK monitor
+rate notifications, monitor geometry and topology changes, and Tauri window
+events share one deferred inspection. Native getters run after window-event
+dispatch. Only a changed value is sent to the main terminal window.
+
+On Wayland a move between same-scale outputs may have no configure event.
+With multiple monitors attached, the GTK frame clock checks after an existing
+paint at most once every 250 ms. It requests no frames and runs no timer on
+an idle window. A silent move while idle is reconciled when painting resumes.
+The frame callback is invalidated when the window is unrealized. Destruction
+also disconnects display and monitor subscription handlers.
 
 ### Wayland finger units
 

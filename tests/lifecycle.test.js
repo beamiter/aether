@@ -103,6 +103,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   focus(selector){document.activeElement=el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
   renderStage(){context.renderTerminalStage();},
   nativeRefresh(rate){context.setLocalRefreshRate(rate);},
+  nativeRefreshEvent(rate){for(const fn of windowEvents.get("aether-display-refresh")??[])fn({detail:rate});},
   visibility(hidden){document.hidden=hidden;fire(pageEvents,'visibilitychange');},
   pointer(name,extra={}){
    const event={isPrimary:true,pointerType:'mouse',pointerId:1,clientX:1,clientY:1,button:0,
@@ -4989,4 +4990,42 @@ test('native refresh hints bound active output deadlines and old backends retain
   h.visibility(true);await deliver(4);assert.equal(deadlines.size,0,'hidden views have no fallback timer');
   assert.deepEqual(receipts,['1','2','3']);await h.click('#detach');assert.equal(animations.size,0);
  }
+});
+
+
+test('native monitor events change output budgets without resizing, polling or waking a retired pane',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const animations=new Map(),deadlines=new Map(),receipts=[],commands=[];
+ let receive,now=0,id=0;
+ const h=harness(async(name,args)=>{
+  commands.push(name);
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell'){receive=args.stream.onmessage;return null;}
+  if(name==='ack_local_stream'){receipts.push(args.revision);return null;}
+  if(name==='detach_shell')return null;
+  throw Error('unexpected monitor-event IPC '+name);
+ },undefined,undefined,()=>{}, {},testChannel(),{
+  performance:{now:()=>now},
+  requestAnimationFrame(fn){animations.set(++id,fn);return id;},cancelAnimationFrame(id){animations.delete(id);},
+  setTimeout(fn,delay){deadlines.set(++id,{fn,delay});return id;},clearTimeout(id){deadlines.delete(id);},
+ });
+ const deliver=n=>receive({owner,kind:'update',sequence:String(n),frame:channelSnapshot({...raw,
+  session:owner.session,revision:String(n)}),status:channelHealth(1)});
+ const finish=async()=>{
+  const [key,entry]=deadlines.entries().next().value;
+  deadlines.delete(key);now+=entry.delay;entry.fn();await tick();
+ };
+ h.nativeRefreshEvent(60000);await h.click('#open');await deliver(1);
+ for(const [rate,delay] of [[144000,8],[60000,16],[null,15]]){
+  h.nativeRefreshEvent(rate);now+=1;await deliver(receipts.length+1);
+  assert.equal(deadlines.values().next().value.delay,delay);
+  assert.equal(deadlines.size,1);await finish();
+ }
+ assert.equal(commands.filter(name=>name==='read_appearance').length,0,'monitor events need no preference polling');
+ await h.click('#detach');
+ const count=commands.length;
+ h.nativeRefreshEvent(120000);h.nativeRefreshEvent(null);await tick();
+ assert.equal(animations.size,0);assert.equal(deadlines.size,0);
+ assert.equal(commands.length,count,'display changes alone never paint or send terminal IPC');
 });
