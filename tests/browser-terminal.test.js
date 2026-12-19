@@ -45,7 +45,9 @@ test('native identity and text bounds are enforced', () => {
   assert.equal(validTerminalText('界'.repeat(1366)), false);
 });
 
-test('explicit attach paints native frame, ACKs before input, and assigns contiguous sequences', async () => {
+test('explicit attach paints native frame, ACKs before input, and assigns contiguous sequences', async t => {
+  // Hold the periodic poll until the two input receipts have been checked.
+  t.mock.timers.enable({apis: ['setTimeout']});
   const f = fixture(); assert.equal(f.calls.length, 0);
   await f.get('attach').emit('click');
   assert.equal(f.painted.length, 1);
@@ -57,6 +59,9 @@ test('explicit attach paints native frame, ACKs before input, and assigns contig
   const operations = f.calls.slice(1).map(c => c.body);
   assert.deepEqual(operations.map(x => x.sequence), [1, 2, 3, 4]);
   assert.equal(operations[2].name, 'Enter'); assert.equal(operations[3].text, 'x');
+  t.mock.timers.tick(150); await turn();
+  assert.equal(f.calls[5].body.operation, 'poll');
+  assert.equal(f.calls[5].body.sequence, 5);
   for (const call of f.calls) assert.equal(call.options.headers['X-Aether-Terminal-Grant'], 'g'.repeat(43));
   f.controller.reset(); await turn();
 });

@@ -1162,6 +1162,10 @@ drag in either direction to extend by whole words. Soft wraps preserve the
 token. Use Shift to select locally while an application owns the mouse.
 Alt-drag keeps rectangular selection.
 
+The [Codex IDE](docs/CODEX-IDE.md) panel can search the current conversation
+with Ctrl+F. It keeps drafts separate by conversation and lets you preview
+project images before attaching them to a message.
+
 When Codex runs inline, scroll up or press Page Up to read retained output.
 Drag directly on the history, double-click a word, or hold Alt and drag
 to select a rectangle. Ctrl+Shift+C copies the selected text and keeps

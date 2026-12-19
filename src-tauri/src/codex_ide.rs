@@ -1,6 +1,7 @@
 //! Independent, window-owned local Codex app-server session.
 use jterm_core::codex_ide::{Client, Snapshot};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::Read,
@@ -64,12 +65,20 @@ fn lock(state: &Shared) -> Result<std::sync::MutexGuard<'_, Ide>, String> {
         .map_err(|_| "Codex session state is unavailable.".into())
 }
 pub(crate) fn retire(state: &Shared) {
-    let active = if let Ok(mut state) = state.lock() {
+    let _ = retire_lease(state, None);
+}
+
+fn retire_lease(shared: &Shared, lease: Option<u32>) -> Result<(), String> {
+    // A delayed close must not retire a newer session between checking the
+    // lease and taking ownership of the client.
+    let active = {
+        let mut state = lock(shared)?;
+        if lease.is_some_and(|lease| state.generation != lease) {
+            return Err("The Codex workspace changed.".into());
+        }
         state.generation = state.generation.saturating_add(1);
         state.opening = false;
         state.active.take()
-    } else {
-        None
     };
     // Process shutdown has its own bounded lifetime and must not block GTK.
     if let Some(active) = active {
@@ -77,6 +86,7 @@ pub(crate) fn retire(state: &Shared) {
             .name("aether-codex-close".into())
             .spawn(move || drop(active));
     }
+    Ok(())
 }
 
 async fn select_root<R: Runtime>(window: tauri::WebviewWindow<R>) -> Result<PathBuf, String> {
@@ -284,6 +294,12 @@ pub(crate) fn codex_ide_snapshot<R: Runtime>(
 pub(crate) enum Operation {
     Send {
         text: String,
+        thread: Option<String>,
+    },
+    SendImages {
+        text: String,
+        thread: Option<String>,
+        images: Vec<ImageAttachment>,
     },
     Interrupt,
     New,
@@ -306,21 +322,35 @@ pub(crate) enum Operation {
 }
 
 #[tauri::command]
-pub(crate) fn codex_ide_action<R: Runtime>(
+pub(crate) async fn codex_ide_action<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, Shared>,
     lease: u32,
     operation: Operation,
 ) -> Result<View, String> {
     super::require_terminal_window(&window)?;
+    if let Operation::SendImages {
+        text,
+        thread,
+        images,
+    } = operation
+    {
+        let shared = state.inner().clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            send_images(&shared, lease, thread, text, images)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     let state = lock(state.inner())?;
     let active = checked(&state, lease)?;
     let snapshot = active.client.snapshot();
     match operation {
-        Operation::Send { text } if snapshot.ready && !snapshot.running => {
-            if text.trim().is_empty() || text.len() > 65536 {
-                return Err("Message must contain 1 to 65536 bytes.".into());
+        Operation::Send { text, thread } if snapshot.ready && !snapshot.running => {
+            if snapshot.thread_id != thread {
+                return Err("Return to the conversation containing this draft.".into());
             }
+            check_message(&text)?;
             active.client.send(&text)?;
         }
         Operation::Interrupt if snapshot.running => active.client.interrupt()?,
@@ -364,14 +394,7 @@ pub(crate) fn codex_ide_close<R: Runtime>(
     lease: Option<u32>,
 ) -> Result<(), String> {
     super::require_terminal_window(&window)?;
-    if let Some(lease) = lease {
-        let current = lock(state.inner())?;
-        if current.generation != lease {
-            return Err("The Codex workspace changed.".into());
-        }
-    }
-    retire(state.inner());
-    Ok(())
+    retire_lease(state.inner(), lease)
 }
 
 #[derive(Serialize)]
@@ -380,6 +403,7 @@ pub(crate) struct Preview {
     mime: String,
     text: Option<String>,
     base64: Option<String>,
+    digest: Option<String>,
     line: Option<usize>,
     bytes: Vec<u8>,
 }
@@ -436,7 +460,13 @@ fn relative_file(root: &Path, path: &str) -> Result<(Vec<String>, Option<usize>)
     Ok((parts, line))
 }
 
-fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview, String> {
+struct WorkspaceFile {
+    path: String,
+    line: Option<usize>,
+    bytes: Vec<u8>,
+}
+
+fn read_file(root: &Path, authorized: &File, path: &str) -> Result<WorkspaceFile, String> {
     use std::{
         ffi::CString,
         os::fd::{AsRawFd, FromRawFd},
@@ -474,7 +504,15 @@ fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview,
     if bytes.len() > 8 * 1024 * 1024 {
         return Err("Preview file grew beyond 8 MiB.".into());
     }
-    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    Ok(WorkspaceFile {
+        path: parts.join("/"),
+        line,
+        bytes,
+    })
+}
+
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {
         Some("image/jpeg")
@@ -484,7 +522,29 @@ fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview,
         Some("image/webp")
     } else {
         None
-    };
+    }
+}
+
+// A preview can display a file without a suffix. Only enable attachment for
+// paths accepted by the app-server client and consistent with the image bytes.
+fn attachment_digest(root: &Path, path: &str, mime: &str, bytes: &[u8]) -> Option<String> {
+    if root.join(path).to_str()?.len() > 2048 {
+        return None;
+    }
+    let suffix = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    match (suffix.as_str(), mime) {
+        ("png", "image/png")
+        | ("jpg" | "jpeg", "image/jpeg")
+        | ("gif", "image/gif")
+        | ("webp", "image/webp") => Some(format!("{:x}", Sha256::digest(bytes))),
+        _ => None,
+    }
+}
+
+fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview, String> {
+    let WorkspaceFile { path, line, bytes } = read_file(root, authorized, path)?;
+    let mime = image_mime(&bytes);
+    let digest = mime.and_then(|m| attachment_digest(root, &path, m, &bytes));
     let (mime, text, base64) = if let Some(mime) = mime {
         (mime, None, Some(encode_base64(&bytes)))
     } else {
@@ -499,13 +559,102 @@ fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview,
         ("text/plain", Some(text), None)
     };
     Ok(Preview {
-        path: parts.join("/"),
+        path,
+        digest,
         mime: mime.into(),
         text,
         base64,
         line,
         bytes: Vec::new(),
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageAttachment {
+    path: String,
+    digest: String,
+}
+
+fn check_message(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() || text.len() > 65536 {
+        return Err("Message must contain 1 to 65536 bytes.".into());
+    }
+    Ok(())
+}
+
+fn checked_images(
+    root: &Path,
+    directory: &File,
+    images: &[ImageAttachment],
+) -> Result<Vec<String>, String> {
+    use std::os::unix::fs::MetadataExt;
+    if !(1..=8).contains(&images.len()) {
+        return Err("Attach between one and eight workspace images.".into());
+    }
+    let mut paths = Vec::with_capacity(images.len());
+    for image in images {
+        let file = read_file(root, directory, &image.path)?;
+        if file.path != image.path || file.line.is_some() || paths.contains(&file.path) {
+            return Err("Choose each previewed workspace image once.".into());
+        }
+        let digest = image_mime(&file.bytes)
+            .and_then(|m| attachment_digest(root, &file.path, m, &file.bytes));
+        if digest.as_ref() != Some(&image.digest) {
+            return Err("An attached image changed. Preview and attach it again.".into());
+        }
+        paths.push(file.path);
+    }
+    // The app-server consumes paths. Confirm the name still resolves to
+    // the directory we authorized, including after a rename or replacement.
+    let original = directory.metadata().map_err(|e| e.to_string())?;
+    let current = root.symlink_metadata().map_err(|e| e.to_string())?;
+    if !current.is_dir() || (current.dev(), current.ino()) != (original.dev(), original.ino()) {
+        return Err("The Codex project moved. Reopen it before attaching files.".into());
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            root.join(path)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "Workspace image path must be UTF-8.".to_owned())
+        })
+        .collect()
+}
+
+fn send_images(
+    shared: &Shared,
+    lease: u32,
+    thread: Option<String>,
+    text: String,
+    images: Vec<ImageAttachment>,
+) -> Result<View, String> {
+    check_message(&text)?;
+    let (root, directory, revision) = {
+        let state = lock(shared)?;
+        let active = checked(&state, lease)?;
+        let snapshot = active.client.snapshot();
+        if !snapshot.ready || snapshot.running || snapshot.thread_id != thread {
+            return Err("Return to the conversation containing this draft.".into());
+        }
+        (
+            active.root.clone(),
+            active.directory.try_clone().map_err(|e| e.to_string())?,
+            snapshot.revision,
+        )
+    };
+    // Recheck the preview bytes on a blocking worker, without holding the
+    // session lock or taking authority from a path supplied by the webview.
+    let paths = checked_images(&root, &directory, &images)?;
+    let state = lock(shared)?;
+    let active = checked(&state, lease)?;
+    let snapshot = active.client.snapshot();
+    if snapshot.revision != revision || snapshot.thread_id != thread {
+        return Err("The conversation changed. Review the draft before sending.".into());
+    }
+    active.client.send_with_images(&text, paths)?;
+    Ok(view(&state))
 }
 
 #[tauri::command]
@@ -528,7 +677,11 @@ pub(crate) async fn codex_ide_preview<R: Runtime>(
                 active.directory.try_clone().map_err(|e| e.to_string())?,
             )
         };
-        read_workspace(&root, &directory, &path)
+        let preview = read_workspace(&root, &directory, &path)?;
+        // Closing or switching projects can invalidate an in-flight read.
+        let state = lock(&shared)?;
+        checked(&state, lease)?;
+        Ok(preview)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -608,5 +761,112 @@ mod tests {
             .unwrap();
         big.set_len(8 * 1024 * 1024 + 1).unwrap();
         assert!(read("large.txt").is_err());
+    }
+
+    #[test]
+    fn attachments_require_an_explicit_image_operation() {
+        use serde_json::{from_value, json};
+        let file = json!({"path":"src/ui.png","digest":"preview"});
+        let request = json!({"action":"sendimages","thread":"a","text":"Review","images":[file]});
+        let Operation::SendImages { thread, images, .. } = from_value(request).unwrap() else {
+            panic!("wrong Codex action")
+        };
+        assert_eq!(thread.as_deref(), Some("a"));
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].path, "src/ui.png");
+        for wrong in [
+            json!({"action":"send","text":"Review","images":[file]}),
+            json!({"action":"sendimages","text":"Review","images":[{"path":"a.png"}]}),
+            json!({"action":"sendimages","thread":"a","text":"Review","images":[file],"allow":true}),
+            json!({"action":"sendimages","text":"Review","images":[{"path":"a.png","digest":"x","url":"https://example.org"}]}),
+        ] {
+            assert!(from_value::<Operation>(wrong).is_err());
+        }
+        assert!(check_message("  ").is_err());
+        assert!(check_message(&"界".repeat(22000)).is_err());
+        assert!(check_message("Review").is_ok());
+    }
+
+    #[test]
+    fn attached_images_are_checked_against_preview_content_and_project_identity() {
+        use std::os::unix::fs::symlink;
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let directory = File::open(&root).unwrap();
+        let path = root.join("图.png");
+        let png = b"\x89PNG\r\n\x1a\nexample";
+        std::fs::write(&path, png).unwrap();
+        let preview = read_workspace(&root, &directory, "./图.png").unwrap();
+        let digest = preview.digest.unwrap();
+        assert_eq!(digest.len(), 64);
+        assert_eq!(preview.mime, "image/png");
+        let attachment = || ImageAttachment {
+            path: preview.path.clone(),
+            digest: digest.clone(),
+        };
+        let valid = |files: &[ImageAttachment]| checked_images(&root, &directory, files);
+        assert_eq!(valid(&[attachment()]).unwrap(), [path.to_str().unwrap()]);
+        assert!(valid(&[]).is_err());
+        assert!(valid(&[attachment(), attachment()]).is_err());
+        assert!(valid(&[ImageAttachment {
+            path: "图.png:1".into(),
+            digest: digest.clone()
+        }])
+        .is_err());
+        let mut many = Vec::new();
+        for n in 0..9 {
+            let name = format!("image-{n}.png");
+            std::fs::write(root.join(&name), png).unwrap();
+            many.push(ImageAttachment {
+                path: name,
+                digest: digest.clone(),
+            });
+        }
+        assert_eq!(valid(&many[..8]).unwrap().len(), 8);
+        assert!(valid(&many).is_err());
+        for name in ["图.png ", "图.jpg", "图", "图.bin"] {
+            std::fs::write(root.join(name), png).unwrap();
+            let preview = read_workspace(&root, &directory, name).unwrap();
+            assert_eq!(preview.mime, "image/png");
+            assert!(preview.digest.is_none());
+            assert!(valid(&[ImageAttachment {
+                path: name.into(),
+                ..attachment()
+            }])
+            .is_err());
+        }
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nchanged").unwrap();
+        assert!(valid(&[attachment()]).is_err());
+        std::fs::write(&path, b"ordinary text").unwrap();
+        assert!(read_workspace(&root, &directory, "图.png")
+            .unwrap()
+            .digest
+            .is_none());
+        assert!(valid(&[attachment()]).is_err());
+        std::fs::remove_file(&path).unwrap();
+        symlink(root.join("image-0.png"), &path).unwrap();
+        assert!(valid(&[attachment()]).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, png).unwrap();
+        std::fs::rename(&root, parent.path().join("old")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&path, png).unwrap();
+        assert!(valid(&[attachment()]).is_err());
+    }
+
+    #[test]
+    fn delayed_close_preserves_a_newer_workspace_lease() {
+        let state = Arc::new(Mutex::new(Ide {
+            generation: 3,
+            opening: true,
+            active: None,
+        }));
+        assert!(retire_lease(&state, Some(2)).is_err());
+        assert!(lock(&state).unwrap().opening);
+        retire_lease(&state, Some(3)).unwrap();
+        let state = lock(&state).unwrap();
+        assert!(!state.opening);
+        assert_eq!(state.generation, 4);
     }
 }

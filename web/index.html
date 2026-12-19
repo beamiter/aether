@@ -502,14 +502,49 @@
   <header class="codex-ide-toolbar"><strong>Codex IDE</strong><span id="codex-ide-root">No workspace selected</span><span id="codex-ide-meta" hidden></span><button type="button" id="codex-ide-hide">Hide</button><button type="button" id="codex-ide-close">Close session</button></header>
   <p>Open a local project to start Codex app-server. Codex can edit files inside the selected workspace and will request approval when required. Uses your local Codex login.</p>
   <div class="codex-ide-toolbar"><button type="button" id="codex-ide-choose">Choose and authorize workspace…</button><input type="search" id="codex-ide-thread-filter" placeholder="Filter conversations…" aria-label="Filter project conversations" disabled><select id="codex-ide-threads" aria-label="Project conversations" disabled></select><button type="button" id="codex-ide-refresh" disabled>Refresh</button><button type="button" id="codex-ide-new" disabled>New conversation</button><button type="button" id="codex-ide-archive" disabled>Archive</button><select id="codex-ide-model" aria-label="Codex model" hidden disabled></select><select id="codex-ide-effort" aria-label="Reasoning effort" hidden disabled></select><button type="button" id="codex-ide-older" hidden disabled>Load earlier turns</button></div>
-  <p id="codex-ide-status" role="status">Choose a workspace to connect.</p>
+  <div class="codex-ide-toolbar codex-ide-status-row">
+    <p id="codex-ide-status" role="status">Choose a workspace to connect.</p>
+    <div class="codex-ide-find" role="search" aria-label="Current conversation">
+      <input type="search" id="codex-ide-find" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Find in conversation…" aria-label="Find in loaded messages and tool output" aria-controls="codex-ide-entries" aria-keyshortcuts="Control+f Meta+f" disabled>
+      <span id="codex-ide-find-status" role="status"></span>
+      <button type="button" id="codex-ide-find-prev" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>↑</button>
+      <button type="button" id="codex-ide-find-next" aria-label="Next match" title="Next match (Enter)" disabled>↓</button>
+      <button type="button" id="codex-ide-find-clear" title="Clear search (Esc)" disabled>Clear</button>
+    </div>
+  </div>
   <p id="codex-ide-reasoning" hidden aria-live="polite"></p>
   <pre id="codex-ide-plan" hidden aria-label="Active Codex plan"></pre>
   <div class="codex-ide-content"><div id="codex-ide-entries" aria-label="Codex conversation" tabindex="0"></div>
-    <aside id="codex-ide-preview" hidden aria-label="Workspace file preview"><header><strong id="codex-ide-preview-title"></strong><button type="button" id="codex-ide-preview-close">Close preview</button></header><div id="codex-ide-preview-body"></div></aside>
+    <aside id="codex-ide-preview" hidden aria-label="Workspace file preview"><header><strong id="codex-ide-preview-title"></strong><button type="button" id="codex-ide-preview-close">Close preview</button></header>
+      <button type="button" id="codex-ide-image-add" hidden disabled>Add image to draft</button>
+      <div id="codex-ide-preview-body"></div>
+    </aside>
   </div>
   <section id="codex-ide-approval" hidden aria-label="Codex approval request"><strong id="codex-ide-approval-title">Approval required</strong><pre id="codex-ide-approval-text"></pre><div class="codex-ide-approval-actions"><button type="button" id="codex-ide-deny">Reject</button><button type="button" id="codex-ide-allow">Allow once</button></div></section>
-  <form id="codex-ide-form"><label for="codex-ide-input">Message Codex</label><textarea id="codex-ide-input" rows="3" maxlength="65536" placeholder="Describe a task in this project" disabled></textarea><div><button id="codex-ide-send" type="submit" disabled>Send</button><button id="codex-ide-interrupt" type="button" disabled>Interrupt turn</button><span>Ctrl+Enter sends · Esc hides</span></div></form>
+  <form id="codex-ide-image-form" hidden>
+    <input id="codex-ide-image-path" type="text" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="Project image path" aria-label="Project image path" required>
+    <button type="submit" id="codex-ide-image-preview">Preview</button>
+    <button type="button" id="codex-ide-image-cancel">Cancel</button>
+  </form>
+  <form id="codex-ide-form">
+    <label for="codex-ide-input">Message Codex</label>
+    <ul id="codex-ide-images" hidden aria-label="Images attached to this draft"></ul>
+    <textarea id="codex-ide-input" rows="3" maxlength="65536" placeholder="Describe a task in this project" disabled></textarea>
+    <div>
+      <button id="codex-ide-send" type="submit" disabled>Send</button>
+      <button id="codex-ide-image-open" type="button" aria-controls="codex-ide-image-form" aria-expanded="false" disabled>Attach image…</button>
+      <button id="codex-ide-interrupt" type="button" disabled>Interrupt turn</button>
+      <span>Ctrl+Enter sends · Ctrl+F finds · Esc hides</span>
+    </div>
+  </form>
+  <dialog id="codex-ide-discard" aria-labelledby="codex-ide-discard-title">
+    <h2 id="codex-ide-discard-title">Discard unsent drafts?</h2>
+    <p>Closing this session clears text and image attachments in all conversations. Hide the panel to keep them.</p>
+    <div class="buttons">
+      <button type="button" id="codex-ide-keep" autofocus>Keep editing</button>
+      <button type="button" id="codex-ide-discard-close">Discard and close</button>
+    </div>
+  </dialog>
 </section>
 <div id="terminal-panes">
   <section id="active-pane" aria-label="Active terminal pane">

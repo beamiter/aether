@@ -1422,3 +1422,31 @@ select:not([multiple]) {
 #codex-ide-form > div{display:flex;align-items:center;gap:10px}
 #codex-ide-form span{font-size:12px;opacity:.6}
 @media(max-width:600px){#codex-ide-panel{inset:55px 4px 4px;padding:10px}.codex-ide-content{flex-direction:column}#codex-ide-preview{max-width:100%;max-height:50%;border-left:0}}
+
+/* Search and compose inside the authorized conversation. */
+#codex-ide-panel {overflow-y:auto}
+#codex-ide-panel > * {flex-shrink:0}
+#codex-ide-threads {max-width:min(32rem,100%)}
+.codex-ide-status-row {justify-content:space-between}
+#codex-ide-status {flex:1 1 9rem;margin:0;font-size:12px;overflow-wrap:anywhere}
+.codex-ide-find, #codex-ide-image-form:not([hidden]), #codex-ide-images:not([hidden]) {
+  display:flex;align-items:center;gap:5px;max-width:100%
+}
+.codex-ide-find input {width:14rem;min-width:4rem;flex:1}
+.codex-ide-find button {padding-inline:8px}
+#codex-ide-find-status {font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#codex-ide-entries {overflow-anchor:none}
+#codex-ide-entries [data-find-current] {box-shadow:-6px 0 0 -2px var(--accent)}
+#codex-ide-entries::highlight(codex-conversation-hit) {color:var(--accent-ink);background-color:var(--accent)}
+.codex-ide-code-body {white-space:pre-wrap;overflow-wrap:anywhere}
+#codex-ide-preview-title {overflow-wrap:anywhere;min-width:0}
+#codex-ide-image-add {margin-bottom:8px}
+#codex-ide-image-path {min-width:0;flex:1}
+#codex-ide-images {list-style:none;margin:0;padding:0;flex-wrap:wrap;max-height:74px;overflow:auto}
+#codex-ide-images li {min-width:0;max-width:min(20rem,100%)}
+#codex-ide-images button {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#codex-ide-form > div {flex-wrap:wrap}
+@media (max-width:600px) {
+  .codex-ide-content {min-height:240px}
+  #codex-ide-image-form:not([hidden]), .codex-ide-find {flex-wrap:wrap}
+}

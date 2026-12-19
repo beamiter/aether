@@ -2287,7 +2287,7 @@ test('Ctrl+D on SSH waits for the final batched frame receipt before closing its
  const frame={...JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8')),
   session:owner.session,epoch:1,revision:1};
  const calls=[];
- let exited=false;
+ let exited=false,echo;
  const h=harness(async(name,{action})=>{
   if(action.operation==='open')return {owner,view_id:view,poll_with_status:true};
   if(action.operation==='close_view'){
@@ -2299,11 +2299,17 @@ test('Ctrl+D on SSH waits for the final batched frame receipt before closing its
   calls.push(['poll',command.ack_revision]);
   return {status:{...channelHealth(1),poll_with_status:true,exited,drained:exited},
    update:exited&&command.ack_revision===null?{kind:'snapshot',frame}:null};
+ },undefined,undefined,undefined,{},undefined,{
+  // Drive the input echo explicitly. Its real timer can race setImmediate
+  // and consume an extra poll before this fixture marks the PTY exited.
+  createSshPollController:options=>createSshPollController({...options,
+   setTimeout(fn){echo=fn;return fn;},clearTimeout(fn){if(echo===fn)echo=null;}}),
  });
  h.el('#ssh-terminal-host').value='lab';await h.submitSsh();
  const poll=[...h.timers.values()][0];
  sendCtrlD(h);await tick();exited=true;
- await poll();
+ assert.equal(typeof echo,'function');
+ echo();await tick();
  assert.deepEqual(calls,[['poll',null],['key','d',true],['poll',null]]);
  await poll();
  assert.deepEqual(calls.slice(-2),[['poll',1],['close',view,false]]);

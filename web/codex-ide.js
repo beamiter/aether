@@ -1,4 +1,6 @@
 import {codexReferences} from './codex-reader.js';
+import {installConversationSearch} from './codex-ide-search.js';
+import {installCodexDrafts} from './codex-ide-drafts.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 import {detectLanguage, detectLanguageByFence, isMarkdownPath, renderHighlightedSource} from './file-preview-syntax.js';
 
@@ -32,20 +34,27 @@ export function installCodexIde(document, invoke) {
   const refresh = get('refresh'), older = get('older'), archive = get('archive');
   const threadFilter = get('thread-filter'), modelSelect = get('model'), effortSelect = get('effort');
   const threads = get('threads'), preview = get('preview'), previewBody = get('preview-body');
-  let lease = null, snapshot = null, busy = false, ticket = 0, timer = null, polling = false, previewTicket = 0;
+  let lease = null, snapshot = null, busy = false, ticket = 0, timer = null, polling = null, previewTicket = 0;
   let pollFailures = 0, threadSignature = '', modelSignature = '', filterQuery = '';
   const expanded = new Set();
   const entryCache = new Map();
+  const search = installConversationSearch(document, get);
+  const drafts = installCodexDrafts(document, get, showFile);
+  const discard = get('discard');
+  let navigation = null;
+  let expired = false;
   let renderedOrder = [];
 
   function schedule() {
-    if (timer !== null || lease === null || panel.hidden || polling) return;
+    if (timer !== null || lease === null || expired || panel.hidden || polling) return;
     timer = setTimeout(poll, document.hidden ? 1000 : 100);
   }
   function controls() {
-    const ready = !!snapshot?.ready && !snapshot?.running && !busy;
+    const ready = !expired && !!snapshot?.ready && !snapshot?.running && !busy && !navigation && !drafts.awaitingTurn;
+    drafts.controls(ready);
+    get('find').disabled = lease === null;
     choose.disabled = busy || lease !== null;
-    send.disabled = !ready; input.disabled = !ready;
+    send.disabled = !ready; input.disabled = !ready && !expired; input.readOnly = expired;
     fresh.disabled = !ready; threads.disabled = !ready;
     if (threadFilter) threadFilter.disabled = !ready;
     if (refresh) refresh.disabled = !ready;
@@ -65,8 +74,8 @@ export function installCodexIde(document, invoke) {
       older.hidden = !snapshot?.has_more_turns;
       older.disabled = !ready || !snapshot?.has_more_turns;
     }
-    interrupt.disabled = busy || !snapshot?.running;
-    allow.disabled = deny.disabled = busy || !snapshot?.approval;
+    interrupt.disabled = expired || busy || !snapshot?.running;
+    allow.disabled = deny.disabled = expired || busy || !snapshot?.approval;
     open.setAttribute('aria-expanded', String(!panel.hidden));
   }
   function setStatus(message, isError = false) {
@@ -76,31 +85,41 @@ export function installCodexIde(document, invoke) {
   function error(e) { setStatus(String(e?.message ?? e), true); }
   function clearPreview() {
     previewTicket++;
+    drafts.setPreview(null);
     preview.hidden = true;
+    get('preview-title').textContent = '';
     previewBody.replaceChildren();
   }
   async function poll() {
     timer = null;
-    if (lease === null || panel.hidden || polling) return;
+    if (lease === null || expired || panel.hidden || polling) return;
     const at = ticket, active = lease;
-    polling = true;
+    polling = active;
     try {
       const next = await invoke('codex_ide_snapshot', {lease:active, revision:snapshot?.revision ?? null});
+      if (at !== ticket || active !== lease) return;
       pollFailures = 0;
-      if (at === ticket && active === lease && next) render(next);
+      if (next) render(next);
     } catch (e) {
       if (at === ticket) {
         pollFailures++;
         error(e);
         const msg = String(e?.message ?? e);
-        if (msg.includes('workspace changed') || msg.includes('Select a Codex workspace') || pollFailures >= 5) {
-          polling = false;
-          return;
+        if (msg.includes('workspace changed') || msg.includes('Select a Codex workspace')) {
+          // Leave the draft selectable, but retire late actions and previews.
+          expired = true;
+          ticket++;
+          busy = false;
+          polling = null;
+          clearPreview();
+          controls();
         }
       }
     } finally {
-      polling = false;
-      if (at === ticket && pollFailures < 5) schedule();
+      if (at === ticket) {
+        polling = null;
+        if (pollFailures < 5) schedule();
+      }
     }
   }
   function paths(entry) {
@@ -139,7 +158,9 @@ export function installCodexIde(document, invoke) {
     renderMarkdownPreview(document, md, text);
     // Enhance fenced code blocks with syntax highlighting and per-block Copy button.
     const enhanced = [];
-    for (const child of md.children) {
+    // Unhighlighted fences are moved into cards. Iterate a snapshot of the
+    // live collection or the paragraph following such a fence gets skipped.
+    for (const child of Array.from(md.children)) {
       if (child.tag === 'pre' || child.tagName === 'PRE') {
         const codeNode = child.children?.[0];
         const rawCode = codeNode ? (codeNode.textContent || '') : (child.textContent || '');
@@ -175,8 +196,9 @@ export function installCodexIde(document, invoke) {
     target.replaceChildren(md);
   }
   async function showFile(path) {
-    if (lease === null) return;
+    if (lease === null || expired) return;
     const at = ++previewTicket, session = lease;
+    drafts.setPreview(null);
     preview.hidden = false; previewBody.replaceChildren(); get('preview-title').textContent = path;
     const pending = document.createElement('p'); pending.textContent = 'Loading workspace file…'; previewBody.append(pending);
     try {
@@ -201,19 +223,27 @@ export function installCodexIde(document, invoke) {
             previewBody.append(pre);
           }
         }
-      } else if (['image/png','image/jpeg','image/gif','image/webp'].includes(file.mime) &&
-                 typeof file.base64 === 'string' && file.base64.length > 0) {
+      } else if (['image/png','image/jpeg','image/gif','image/webp'].includes(file.mime)) {
+        let data = file.base64;
+        if (!data && Array.isArray(file.bytes) && file.bytes.length <= 8 * 1024 * 1024 &&
+            file.bytes.every(v => Number.isInteger(v) && v >= 0 && v <= 255)) {
+          const chunks = [];
+          for (let i = 0; i < file.bytes.length; i += 16384)
+            chunks.push(String.fromCharCode(...file.bytes.slice(i, i + 16384)));
+          data = btoa(chunks.join(''));
+        }
+        if (typeof data !== 'string' || !data) throw Error('Empty image preview.');
         const img = document.createElement('img'); img.alt = path;
-        img.src = 'data:' + file.mime + ';base64,' + file.base64;
-        previewBody.append(img);
-      } else if (['image/png','image/jpeg','image/gif','image/webp'].includes(file.mime) &&
-                 Array.isArray(file.bytes) && file.bytes.length <= 8 * 1024 * 1024 &&
-                 file.bytes.every(v => Number.isInteger(v) && v >= 0 && v <= 255)) {
-        const chunks = [];
-        for (let i = 0; i < file.bytes.length; i += 16384)
-          chunks.push(String.fromCharCode(...file.bytes.slice(i, i + 16384)));
-        const img = document.createElement('img'); img.alt = path;
-        img.src = 'data:' + file.mime + ';base64,' + btoa(chunks.join(''));
+        img.addEventListener('load', () => {
+          if (at === previewTicket && session === lease) drafts.setPreview(file);
+        });
+        img.addEventListener('error', () => {
+          if (at !== previewTicket || session !== lease) return;
+          const message = document.createElement('p');
+          message.textContent = 'Could not decode this image.';
+          previewBody.replaceChildren(message);
+        });
+        img.src = 'data:' + file.mime + ';base64,' + data;
         previewBody.append(img);
       } else throw Error('Unsupported workspace preview.');
     } catch (e) {
@@ -222,7 +252,7 @@ export function installCodexIde(document, invoke) {
       previewBody.replaceChildren(message);
     }
   }
-  function buildEntryNode(entry, session) {
+  function buildEntryNode(entry, session, key, refPaths) {
     const isActivity = entry.kind === 'activity';
     const isAssistant = entry.kind === 'assistant';
     const container = document.createElement(isActivity ? 'details' : 'article');
@@ -234,7 +264,11 @@ export function installCodexIde(document, invoke) {
       heading = document.createElement('summary');
       heading.textContent = entry.text || 'Tool activity';
       container.append(heading);
-      container.addEventListener('toggle', () => container.open ? expanded.add(entry.id) : expanded.delete(entry.id));
+      container.addEventListener('toggle', () => {
+        if (entryCache.get(key)?.node !== container || search.autoExpanded(container)) return;
+        if (container.open) expanded.add(entry.id);
+        else expanded.delete(entry.id);
+      });
     } else {
       const head = document.createElement('div');
       head.className = 'codex-ide-entry-head';
@@ -269,16 +303,20 @@ export function installCodexIde(document, invoke) {
       content.textContent = rawText;
       container.append(content);
     }
-    const refPaths = paths(entry);
     for (const path of refPaths) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'codex-ide-path';
       button.textContent = 'Preview ' + path;
-      button.addEventListener('click', () => { if (lease === session) void showFile(path); });
+      button.addEventListener('click', () => {
+        if (lease === session && entryCache.get(key)?.node === container) void showFile(path);
+      });
       container.append(button);
     }
     const cachedState = {
+      key,
+      kind: entry.kind,
+      paths: entry.paths,
       node: container,
       heading,
       content,
@@ -335,7 +373,7 @@ export function installCodexIde(document, invoke) {
       modelSelect.value = activeId;
       const activeModel = models.find(m => m.id === activeId) ?? models[0];
       const efforts = Array.isArray(activeModel?.efforts) ? activeModel.efforts : [];
-      const curEfforts = effortSelect.children.map(c => c.value).join(',');
+      const curEfforts = Array.from(effortSelect.children, c => c.value).join(',');
       if (curEfforts !== efforts.join(',')) {
         effortSelect.replaceChildren();
         for (const e of efforts) {
@@ -356,9 +394,27 @@ export function installCodexIde(document, invoke) {
     if (!view || !Number.isInteger(view.lease) || !view.snapshot) throw Error('Invalid Codex session response.');
     if (lease !== null && lease !== view.lease) return;
     if (snapshot && snapshot.revision > view.snapshot.revision) return;
-    const prevThread = snapshot?.thread_id ?? null;
+    const thread = view.snapshot.thread_id ?? null;
+    const projectChanged = !snapshot || snapshot.root !== view.snapshot.root;
+    const changed = projectChanged || thread !== (snapshot?.thread_id ?? null);
+    const top = items.scrollTop, height = items.scrollHeight;
+    const follow = !search.active && height - top - items.clientHeight <= 2;
     lease = view.lease; snapshot = view.snapshot;
-    if (prevThread !== (snapshot.thread_id ?? null)) clearPreview();
+    if (changed) {
+      clearPreview();
+      search.reset();
+      drafts.switchTo(thread, projectChanged);
+      expanded.clear();
+      entryCache.clear();
+      renderedOrder = [];
+    }
+    if (projectChanged) {
+      filterQuery = threadFilter.value = '';
+      navigation = null;
+    }
+    if (navigation && (thread === navigation.target ||
+        snapshot.revision > navigation.revision && snapshot.error)) navigation = null;
+    drafts.reconcile(snapshot);
     root.textContent = snapshot.root;
     setStatus(snapshot.error ?? snapshot.status, Boolean(snapshot.error));
     if (meta) {
@@ -373,21 +429,29 @@ export function installCodexIde(document, invoke) {
       plan.hidden = !snapshot.active_plan;
       plan.textContent = snapshot.active_plan || '';
     }
-    const wasBottom = items.scrollHeight - items.scrollTop - items.clientHeight < 60, top = items.scrollTop;
     const retained = new Set();
     const nextOrder = [];
     const nextNodes = [];
-    let structureChanged = false;
+    let structureChanged = changed;
     for (let idx = 0; idx < snapshot.entries.length; idx++) {
       const entry = snapshot.entries[idx];
       const key = entry.id > 0 ? `id:${entry.id}` : `pending:${idx}:${entry.kind}`;
       if (entry.kind === 'activity') retained.add(entry.id);
       nextOrder.push(key);
+      const cached = entryCache.get(key);
+      const sameType = cached && cached.kind === entry.kind && cached.itemType === (entry.item_type || '');
+      // Unchanged history needs no path extraction, Markdown or match scan
+      // when a single reply streams or only the approval state changes.
+      if (sameType && cached.text === (entry.text || '') && cached.details === (entry.details || '') &&
+          (cached.paths ?? []).length === (entry.paths ?? []).length &&
+          (cached.paths ?? []).every((path, i) => path === entry.paths[i])) {
+        nextNodes.push(cached.node);
+        continue;
+      }
       const refPaths = paths(entry);
       const pathSig = refPaths.join('\0');
       const wantsRich = entry.kind === 'assistant' && hasMarkdownSyntax(entry.text || '');
-      const cached = entryCache.get(key);
-      if (cached && cached.isActivity === (entry.kind === 'activity') && cached.rich === wantsRich && cached.pathSig === pathSig && cached.itemType === (entry.item_type || '')) {
+      if (sameType && cached.rich === wantsRich && cached.pathSig === pathSig) {
         if (cached.isActivity && cached.text !== (entry.text || '')) {
           cached.heading.textContent = entry.text || 'Tool activity';
           cached.text = entry.text || '';
@@ -401,12 +465,13 @@ export function installCodexIde(document, invoke) {
         } else if (cached.content && cached.content.textContent !== nextBody) {
           cached.content.textContent = nextBody;
           cached.text = entry.text || '';
-          cached.details = entry.details || '';
         }
-        if (cached.isActivity) cached.node.open = expanded.has(entry.id);
+        cached.details = entry.details || '';
+        cached.paths = entry.paths;
+        cached.matches = null;
         nextNodes.push(cached.node);
       } else {
-        const built = buildEntryNode(entry, lease);
+        const built = buildEntryNode(entry, lease, key, refPaths);
         entryCache.set(key, built);
         nextNodes.push(built.node);
         structureChanged = true;
@@ -419,8 +484,12 @@ export function installCodexIde(document, invoke) {
     } else {
       structureChanged = true;
     }
+    const prepended = renderedOrder.length && nextOrder.indexOf(renderedOrder[0]) > 0;
     if (structureChanged) {
-      items.replaceChildren(...nextNodes);
+      if (!changed && nextNodes.length > renderedOrder.length &&
+          renderedOrder.every((key, i) => key === nextOrder[i] && items.children[i] === nextNodes[i])) {
+        items.append(...nextNodes.slice(renderedOrder.length));
+      } else items.replaceChildren(...nextNodes);
       renderedOrder = nextOrder;
       const keepKeys = new Set(nextOrder);
       for (const k of entryCache.keys()) if (!keepKeys.has(k)) entryCache.delete(k);
@@ -435,21 +504,35 @@ export function installCodexIde(document, invoke) {
         ? `Approval required (1 / ${pendingCount})`
         : 'Approval required';
     }
-    approvalText.textContent = formatApproval(snapshot.approval, pendingCount);
-    if (wasBottom) items.scrollTop = items.scrollHeight; else items.scrollTop = top;
-    controls(); schedule();
+    const message = formatApproval(snapshot.approval, pendingCount);
+    if (approvalText.textContent !== message) approvalText.textContent = message;
+    controls();
+    search.refresh(nextOrder.map(key => entryCache.get(key)), structureChanged);
+    if (prepended) {
+      const delta = items.scrollHeight - height;
+      items.scrollTop = top + delta;
+      search.shift(delta);
+    } else if (changed || follow) items.scrollTop = items.scrollHeight;
+    else items.scrollTop = top;
+    schedule();
   }
   async function act(action, extra = {}) {
-    if (lease === null || busy) return false;
-    const at = ticket, session = lease;
+    if (lease === null || expired || busy || navigation) return false;
+    const at = ticket, session = lease, project = snapshot.root;
+    // An accepted action only queues a native request. Its receipt can still
+    // show the old thread. Never send that draft while a switch is pending.
+    if (action === 'resume' || action === 'new' || action === 'archive') {
+      navigation = {target:action === 'resume' ? extra.thread : null, revision:snapshot.revision};
+    }
     busy = true; controls();
     try {
       const next = await invoke('codex_ide_action', {lease:session, operation:{action, ...extra}});
-      if (at !== ticket || session !== lease) return false;
+      if (at !== ticket || session !== lease || snapshot.root !== project) return false;
+      if (next?.lease !== session || next.snapshot?.root !== project) throw Error('Invalid Codex session response.');
       pollFailures = 0;
       render(next);
       return true;
-    } catch (e) { if (at === ticket) error(e); return false; }
+    } catch (e) { if (at === ticket) { navigation = null; error(e); } return false; }
     finally { if (at === ticket) { busy = false; controls(); schedule(); } }
   }
   function hidePanel() {
@@ -466,13 +549,16 @@ export function installCodexIde(document, invoke) {
     }
     panel.hidden = false;
     controls();
-    if (lease !== null && !input.disabled) input.focus();
-    else choose.focus();
+    if (lease === null) choose.focus();
+    else if (input.disabled) get('find').focus();
+    else input.focus();
     schedule();
   });
   hide?.addEventListener('click', hidePanel);
   panel.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.isComposing) {
+    if (discard.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 || search.keydown(event)) return;
+    if (event.key === 'Escape') {
+      if (event.repeat) { event.preventDefault(); return; }
       if (!preview.hidden) {
         event.preventDefault();
         clearPreview();
@@ -498,12 +584,24 @@ export function installCodexIde(document, invoke) {
     } catch (e) { if (at === ticket) error(e); }
     finally { if (at === ticket) { busy = false; controls(); schedule(); } }
   });
-  close.addEventListener('click', async () => {
-    const active = lease;
-    const closing = ++ticket; previewTicket++; lease = snapshot = null; busy = true;
+  close.addEventListener('click', () => {
+    if (drafts.unsent) { discard.showModal(); return; }
+    return closeSession();
+  });
+  get('keep').addEventListener('click', () => discard.close());
+  get('discard-close').addEventListener('click', () => {
+    if (!discard.open) return;
+    discard.close();
+    return closeSession();
+  });
+  async function closeSession() {
+    const active = lease, alreadyClosed = expired;
+    expired = false;
+    const closing = ++ticket; lease = snapshot = navigation = polling = null; busy = true;
+    clearPreview(); search.reset(); drafts.switchTo(null, true);
     pollFailures = 0; threadSignature = ''; modelSignature = ''; filterQuery = ''; renderedOrder = []; entryCache.clear();
     if (timer !== null) clearTimeout(timer);
-    timer = null; panel.hidden = true; items.replaceChildren(); previewBody.replaceChildren(); preview.hidden = true;
+    timer = null; panel.hidden = true; items.replaceChildren();
     threads.replaceChildren(); threads.value = '';
     if (threadFilter) threadFilter.value = '';
     if (modelSelect) { modelSelect.replaceChildren(); modelSelect.hidden = true; }
@@ -515,19 +613,24 @@ export function installCodexIde(document, invoke) {
     if (plan) { plan.hidden = true; plan.textContent = ''; }
     approval.hidden = true; approvalText.textContent = '';
     input.value = ''; expanded.clear(); controls(); open.focus();
-    try { await invoke('codex_ide_close', {lease:active}); } catch (e) { error(e); }
+    try { if (!alreadyClosed) await invoke('codex_ide_close', {lease:active}); } catch (e) { error(e); }
     finally { if (ticket === closing) { busy = false; controls(); } }
-  });
+  }
   get('preview-close').addEventListener('click', clearPreview);
   get('form').addEventListener('submit', async event => {
     event.preventDefault();
-    const text = input.value;
-    if (!text.trim() || send.disabled) return;
-    if (await act('send', {text})) { if (input.value === text) input.value = ''; }
+    if (!input.value.trim() || send.disabled) return;
+    const draft = drafts.capture(snapshot);
+    if (await act(draft.action, draft.payload)) {
+      draft.sent();
+      drafts.reconcile(snapshot);
+      controls();
+    }
   });
   input.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
-      event.preventDefault(); get('form').requestSubmit();
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      if (!event.repeat) get('form').requestSubmit();
     }
   });
   threadFilter?.addEventListener('input', () => {
@@ -549,6 +652,11 @@ export function installCodexIde(document, invoke) {
   refresh?.addEventListener('click', () => { void act('refresh'); });
   archive?.addEventListener('click', () => {
     if (snapshot?.thread_id) {
+      if (drafts.activeDraft) {
+        setStatus('Send or clear this draft before archiving its conversation.');
+        input.focus();
+        return;
+      }
       clearPreview();
       void act('archive', {thread: snapshot.thread_id});
     }
@@ -561,9 +669,32 @@ export function installCodexIde(document, invoke) {
     if (!ok) threads.value = snapshot?.thread_id ?? '';
   });
   interrupt.addEventListener('click', () => { void act('interrupt'); });
-  for (const [button, allowed] of [[allow,true],[deny,false]]) button.addEventListener('click', () => {
-    if (snapshot?.approval) void act('decide', {token:snapshot.approval.token, allow:allowed});
-  });
+  for (const [button, allowed] of [[allow,true],[deny,false]]) {
+    // The next request can occupy the same button while Space or a pointer
+    // is held. Keep the press bound to the request the user actually saw.
+    let press = null;
+    function arm() {
+      press = {lease, token:snapshot?.approval?.token};
+    }
+    button.addEventListener('pointerdown', arm);
+    button.addEventListener('pointercancel', () => { press = null; });
+    button.addEventListener('keydown', event => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      if (event.repeat || event.isComposing || event.keyCode === 229) {
+        event.preventDefault();
+        return;
+      }
+      arm();
+    });
+    button.addEventListener('click', event => {
+      const target = press, token = snapshot?.approval?.token;
+      press = null;
+      if (button.disabled || token == null || event?.detail > 1) return;
+      // Assistive technologies can activate a button directly, without a press.
+      if (target ? target.lease !== lease || target.token !== token : event?.detail > 0) return;
+      void act('decide', {token, allow:allowed});
+    });
+  }
   controls();
   return {render};
 }
