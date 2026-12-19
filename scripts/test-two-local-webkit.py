@@ -1250,13 +1250,20 @@ def exercise_hyperlinks(driver, owned):
     assert 0 <= point["row"] < 24
 
     def write_link(uri, marker):
+        # The PTY can echo the command before stty takes effect. Only printf's
+        # output should contain the marker that proves this frame arrived.
+        encoded = "".join(f"\\{byte:03o}" for byte in marker.encode("ascii"))
         driver.type("#input", (f"stty -echo; printf '\\033[2J\\033[{point['row']+1};{point['col']+1}H"
-                               f"\\033]8;;%s\\007{marker}\\033]8;;\\007' {shlex.quote(uri)}"))
+                               f"\\033]8;;%s\\007{encoded}\\033]8;;\\007' {shlex.quote(uri)}"))
         driver.click("#send")
+
         def painted():
             driver.click("#copy-visible")
-            return marker in driver.execute(READ)["dump"]
-        wait_for(painted, "hyperlink fixture text did not paint")
+            rows = driver.execute(READ)["dump"].split("\n")
+            return (point["row"] < len(rows)
+                    and rows[point["row"]].startswith(" " * point["col"] + marker))
+
+        wait_for(painted, "hyperlink fixture text did not paint at the target cell")
 
     def hover(pressed=False):
         driver.click("#reveal-cursor")
@@ -1276,8 +1283,31 @@ def exercise_hyperlinks(driver, owned):
             actions.append({"type": "key", "id": "aether-link-keys", "actions": [
                 {"type": "keyDown", "value": "\ue009"}, {"type": "pause", "duration": 0},
                 {"type": "pause", "duration": 0}, {"type": "keyUp", "value": "\ue009"}]})
-        driver.command("POST", "/actions", {"actions": actions})
-        driver.command("DELETE", "/actions")
+        else:
+            # An empty hint is also the initial state. Observe delivery of the
+            # plain move at this cell before testing a stationary Ctrl press.
+            driver.execute("""
+                const canvas = document.querySelector('main canvas');
+                const {x, y} = arguments[0];
+                const controller = new AbortController();
+                const options = {passive:true, signal:controller.signal};
+                const probe = window.__aetherLinkMove = {controller, hit:false};
+                canvas.addEventListener('pointermove', event => {
+                    probe.hit = event.isTrusted && !event.ctrlKey && !event.buttons &&
+                        !event.altKey && !event.shiftKey && !event.metaKey &&
+                        event.clientX === x && event.clientY === y;
+                }, options);
+                canvas.addEventListener('pointerleave', () => { probe.hit = false; }, options);
+            """, [geometry])
+        try:
+            driver.command("POST", "/actions", {"actions": actions})
+            driver.command("DELETE", "/actions")
+            if not pressed:
+                wait_for(lambda: driver.execute("return window.__aetherLinkMove.hit;"),
+                         "plain pointer move did not reach the hyperlink cell")
+        finally:
+            if not pressed:
+                driver.execute("window.__aetherLinkMove.controller.abort(); delete window.__aetherLinkMove;")
 
     def verify_hint(uri):
         # Keep the pointer on the same cell through both modifier transitions.

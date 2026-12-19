@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Check restored-tab input evidence without starting a desktop or a shell."""
+"""Check WebKit input evidence without starting a desktop or a shell."""
+import codecs
 import contextlib
 import io
+import itertools
 import json
 from pathlib import Path
 import runpy
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 FIXTURE = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
 
@@ -68,6 +70,35 @@ class Driver:
 
     def evidence(self):
         return {"events": list(self.events), "clipped": self.clipped}
+
+
+class HyperlinkEvidence(unittest.TestCase):
+    def test_waits_for_exact_output_cell_and_delivered_move_before_ctrl(self):
+        driver = Mock()
+        marker = "VALID_LINK"
+        driver.execute.side_effect = itertools.chain([
+            {"transport": "channel"}, {"row": 2, "col": 10},
+            {"dump": f"$ printf '{marker}'"},             # command echo
+            {"dump": "\n          VALID_LINK\n"},         # previous row
+            {"dump": "\n\n         VALID_LINK"},          # previous column
+            {"dump": "\n\n          VALID_LINK$ "},       # prompt after output
+            {"x": 45, "y": 70}, None, False, True, None,   # move arrives on the second poll
+        ], itertools.repeat(["", "", False]))
+        clock = Clock()
+        with patch.object(FIXTURE["time"], "monotonic", clock.monotonic), \
+                patch.object(FIXTURE["time"], "sleep", clock.sleep):
+            # A real Ctrl gesture must still fail when the hint never appears.
+            with self.assertRaisesRegex(AssertionError, "Ctrl-hover did not match"):
+                FIXTURE["exercise_hyperlinks"](driver, Path("."))
+        command = driver.type.call_args.args[1]
+        self.assertNotIn(marker, command)
+        self.assertIn("\x07VALID_LINK\x1b", codecs.decode(command, "unicode_escape"))
+        self.assertEqual(driver.click.call_args_list.count(call("#copy-visible")), 4)
+        moves = [c for c in driver.execute.call_args_list if "return window.__aetherLinkMove.hit" in c.args[0]]
+        self.assertEqual(len(moves), 2)
+        sent = [c.args[2]["actions"][0] for c in driver.command.call_args_list if c.args[:2] == ("POST", "/actions")]
+        self.assertEqual([item["type"] for item in sent], ["pointer", "key"])
+        self.assertEqual(sent[1]["actions"], [{"type": "keyDown", "value": "\ue009"}])
 
 
 class TabActivationEvidence(unittest.TestCase):

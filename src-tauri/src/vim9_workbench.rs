@@ -1,8 +1,7 @@
 //! Native chooser, authenticated Vim9 bridge, and one dedicated compatibility PTY.
 
 use jterm_core::vim9::{
-    Vim9Command, Vim9EntryRequest, Vim9RenderFrame, Vim9RenderMetrics, Vim9RenderUpdate,
-    Vim9RenderWatch, Vim9Session,
+    Vim9Command, Vim9EntryRequest, Vim9RenderFrame, Vim9RenderMetrics, Vim9RenderWatch, Vim9Session,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -88,7 +87,7 @@ struct Editor {
     selected: String,
     initial_position: Option<(u64, Option<u64>)>,
     render: Vim9RenderWatch,
-    latest: Option<Vim9RenderUpdate>,
+    surface: surface::Paint,
     render_enabled: bool,
     terminal: LiveBridge,
     attachment: Attachment,
@@ -519,11 +518,12 @@ impl Workbench {
             }
             Request::Surface { entry_id, hit } => {
                 editor.require_input(entry_id)?;
-                if let Some(command) = editor.latest.as_ref().and_then(|painted| {
-                    let current = editor.vim.render_snapshot()?;
-                    hit.command(painted, &current)
-                }) {
-                    editor.command(command)?;
+                let current = editor.vim.render_snapshot();
+                if let Some(command) = editor.surface.command(hit, current.as_deref()) {
+                    if let Err(error) = editor.command(command) {
+                        editor.surface.cancel();
+                        return Err(error);
+                    }
                 }
             }
             Request::Key {
@@ -661,7 +661,7 @@ impl Editor {
             selected,
             initial_position,
             render,
-            latest: None,
+            surface: surface::Paint::default(),
             render_enabled: false,
             terminal,
             attachment,
@@ -709,11 +709,10 @@ impl Editor {
         render_generation: Option<&str>,
         tools_revision: Option<u32>,
     ) -> Result<EditorView, String> {
-        if let Ok(update) = self.render.recv_timeout(Duration::ZERO) {
-            if update.generation > 0 {
-                self.latest = Some(update);
-            }
-        }
+        self.surface.poll(
+            render_generation,
+            self.render.recv_timeout(Duration::ZERO).ok(),
+        );
         let epoch = self.attachment.epoch;
         let mut editor = self.vim.snapshot();
         if editor.connected && !self.render_enabled {
@@ -736,7 +735,7 @@ impl Editor {
             }
         }
         let session = self.terminal.status(epoch)?;
-        let render = self.latest.as_ref().and_then(|update| {
+        let render = self.surface.latest.as_ref().and_then(|update| {
             let generation = update.generation.to_string();
             (Some(generation.as_str()) != render_generation).then(|| RenderView {
                 generation,

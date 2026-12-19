@@ -21,8 +21,93 @@ pub(crate) struct Hit {
     motion: Motion,
 }
 
-impl Hit {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Gesture {
+    id: u64,
+    window: i64,
+    buffer: i64,
+    changedtick: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Paint {
+    pub(super) latest: Option<Vim9RenderUpdate>,
+    previous: Option<Vim9RenderUpdate>,
+    active: Option<Gesture>,
+}
+
+impl Paint {
+    pub(super) fn cancel(&mut self) {
+        self.active = None;
+        self.previous = None;
+    }
+
+    pub(super) fn poll(&mut self, seen: Option<&str>, next: Option<Vim9RenderUpdate>) {
+        // A press can repaint the cursor while WebKit is still dispatching
+        // the drag against the frame acknowledged by this poll. Retain just
+        // that frame until the next poll, even if more updates are available.
+        self.previous = None;
+        if let Some(next) = next.filter(|update| update.generation > 0) {
+            if next.frame.is_none() {
+                self.cancel();
+            }
+            self.previous = self.latest.replace(next).filter(|old| {
+                self.active.is_some() && seen.is_some_and(|id| id == old.generation.to_string())
+            });
+        }
+    }
+
     pub(super) fn command(
+        &mut self,
+        hit: Hit,
+        current: Option<&Vim9RenderFrame>,
+    ) -> Option<Vim9Command> {
+        let active = self.active.take();
+        let current = current?;
+        let latest = self.latest.as_ref()?;
+        let command = if let Some(command) = hit.command(latest, current) {
+            self.previous = None;
+            command
+        } else {
+            if !matches!(hit.motion, Motion::Drag { .. } | Motion::Release { .. }) {
+                return None;
+            }
+            let previous = self.previous.as_ref()?;
+            // Both the outgoing frame and the live snapshot must agree with
+            // the acknowledged frame down to the exact source byte.
+            hit.command(previous, latest.frame.as_deref()?)?;
+            hit.command(previous, current)?
+        };
+        if let Vim9Command::Pointer {
+            window,
+            buffer,
+            changedtick,
+            gesture,
+            phase,
+            ..
+        } = command
+        {
+            let source = Gesture {
+                id: gesture,
+                window,
+                buffer,
+                changedtick,
+            };
+            if phase != Vim9PointerPhase::Press && active != Some(source) {
+                return None;
+            }
+            if phase == Vim9PointerPhase::Release {
+                self.previous = None;
+            } else {
+                self.active = Some(source);
+            }
+        }
+        Some(command)
+    }
+}
+
+impl Hit {
+    fn command(
         &self,
         painted: &Vim9RenderUpdate,
         current: &Vim9RenderFrame,
@@ -156,6 +241,154 @@ mod tests {
         };
         (update, frame)
     }
+
+    fn hit(generation: u64, motion: Motion) -> Hit {
+        Hit {
+            generation: generation.to_string(),
+            row: 0,
+            column: 1,
+            motion,
+        }
+    }
+
+    fn pressed() -> (Paint, Vim9RenderFrame) {
+        let (mut update, mut frame) = sample();
+        frame.runs.push(Vim9RenderRun {
+            window: 2,
+            line: 10,
+            row: 0,
+            column: 3,
+            text: "X".into(),
+            cells: 1,
+            byte_start: 4,
+            byte_end: 5,
+            ..Default::default()
+        });
+        update.frame = Some(Arc::new(frame.clone()));
+        let mut paint = Paint::default();
+        paint.poll(None, Some(update));
+        assert!(paint
+            .command(hit(7, Motion::Press { gesture: 3 }), Some(&frame))
+            .is_some());
+        (paint, frame)
+    }
+
+    fn publish(paint: &mut Paint, seen: Option<&str>, frame: &Vim9RenderFrame) {
+        paint.poll(
+            seen,
+            Some(Vim9RenderUpdate {
+                generation: 8,
+                frame: Some(Arc::new(frame.clone())),
+                published_at: Instant::now(),
+            }),
+        );
+    }
+
+    #[test]
+    fn cursor_repaint_allows_the_painted_drag_and_release_until_acknowledged() {
+        let (mut paint, mut frame) = pressed();
+        frame.revision += 1;
+        publish(&mut paint, Some("7"), &frame);
+        for (column, byte) in [(2, 1), (3, 4)] {
+            let mut drag = hit(7, Motion::Drag { gesture: 3 });
+            drag.column = column;
+            assert!(matches!(paint.command(drag, Some(&frame)),
+                Some(Vim9Command::Pointer { byte_column, phase: Vim9PointerPhase::Drag, .. }) if byte_column == byte));
+        }
+        let release = || Hit {
+            column: 3,
+            ..hit(7, Motion::Release { gesture: 3 })
+        };
+        assert!(matches!(
+            paint.command(release(), Some(&frame)),
+            Some(Vim9Command::Pointer {
+                byte_column: 4,
+                phase: Vim9PointerPhase::Release,
+                ..
+            })
+        ));
+        assert!(paint.command(release(), Some(&frame)).is_none());
+        assert!(paint
+            .command(hit(8, Motion::Drag { gesture: 3 }), Some(&frame))
+            .is_none());
+    }
+
+    #[test]
+    fn only_the_active_gesture_can_continue_during_one_acknowledged_handoff() {
+        for stale in [
+            hit(7, Motion::Press { gesture: 4 }),
+            hit(7, Motion::Scroll { lines: 1 }),
+            hit(7, Motion::Drag { gesture: 4 }),
+            hit(8, Motion::Release { gesture: 4 }),
+            hit(6, Motion::Release { gesture: 3 }),
+        ] {
+            let (mut paint, frame) = pressed();
+            publish(&mut paint, Some("7"), &frame);
+            assert!(paint.command(stale, Some(&frame)).is_none());
+        }
+        let release = |generation| hit(generation, Motion::Release { gesture: 3 });
+        for seen in [None, Some("6"), Some("7")] {
+            let (mut paint, frame) = pressed();
+            publish(&mut paint, seen, &frame);
+            if seen == Some("7") {
+                paint.poll(Some("8"), None);
+            }
+            assert!(paint.command(release(7), Some(&frame)).is_none());
+        }
+        let (mut paint, frame) = pressed();
+        publish(&mut paint, Some("7"), &frame);
+        paint.poll(Some("8"), None);
+        assert!(paint.command(release(8), Some(&frame)).is_some());
+    }
+
+    #[test]
+    fn a_fresh_hit_cannot_continue_a_press_on_another_source() {
+        let changes: &[fn(&mut Vim9RenderFrame)] = &[
+            |f| {
+                f.windows[0].window += 1;
+                for run in &mut f.runs {
+                    run.window += 1;
+                }
+            },
+            |f| f.windows[0].buffer += 1,
+            |f| f.windows[0].changedtick += 1,
+        ];
+        for change in changes {
+            let (mut paint, mut frame) = pressed();
+            change(&mut frame);
+            publish(&mut paint, Some("7"), &frame);
+            let drag = hit(8, Motion::Drag { gesture: 3 });
+            assert!(drag
+                .command(paint.latest.as_ref().unwrap(), &frame)
+                .is_some());
+            assert!(paint.command(drag, Some(&frame)).is_none());
+        }
+    }
+
+    #[test]
+    fn handoff_checks_the_source_on_both_the_new_publication_and_live_frame() {
+        let changes: &[fn(&mut Vim9RenderFrame)] = &[
+            |f| f.windows[0].window += 1,
+            |f| f.windows[0].buffer += 1,
+            |f| f.windows[0].changedtick += 1,
+            |f| f.windows[0].topline += 1,
+            |f| f.windows[0].native_pointer = false,
+            |f| f.runs[0].byte_start += 1,
+            |f| f.popups.push(Default::default()),
+        ];
+        for change in changes {
+            let (mut paint, frame) = pressed();
+            let mut other = frame.clone();
+            change(&mut other);
+            let drag = || hit(7, Motion::Drag { gesture: 3 });
+            publish(&mut paint, Some("7"), &other);
+            assert!(paint.command(drag(), Some(&frame)).is_none());
+            let (mut paint, _) = pressed();
+            publish(&mut paint, Some("7"), &frame);
+            assert!(paint.command(drag(), Some(&other)).is_none());
+        }
+    }
+
     #[test]
     fn wide_cells_resolve_to_one_source_byte_and_stale_or_covered_cells_are_retired() {
         let (painted, mut current) = sample();
