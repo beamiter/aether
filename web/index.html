@@ -504,6 +504,12 @@
   <div class="codex-ide-toolbar"><button type="button" id="codex-ide-choose">Choose and authorize workspace…</button><input type="search" id="codex-ide-thread-filter" placeholder="Filter conversations…" aria-label="Filter project conversations" disabled><select id="codex-ide-threads" aria-label="Project conversations" disabled></select><button type="button" id="codex-ide-refresh" disabled>Refresh</button><button type="button" id="codex-ide-new" disabled>New conversation</button><button type="button" id="codex-ide-archive" disabled>Archive</button><select id="codex-ide-model" aria-label="Codex model" hidden disabled></select><select id="codex-ide-effort" aria-label="Reasoning effort" hidden disabled></select><button type="button" id="codex-ide-older" hidden disabled>Load earlier turns</button></div>
   <div class="codex-ide-toolbar codex-ide-status-row">
     <p id="codex-ide-status" role="status">Choose a workspace to connect.</p>
+    <div class="codex-ide-jumps" role="group" aria-label="Conversation navigation">
+      <button type="button" id="codex-ide-question-prev" aria-label="Previous question" title="Previous question (Alt+↑ in conversation)" aria-controls="codex-ide-entries" disabled>↑</button>
+      <span id="codex-ide-question-status" role="status">Questions</span>
+      <button type="button" id="codex-ide-question-next" aria-label="Next question" title="Next question (Alt+↓ in conversation)" aria-controls="codex-ide-entries" disabled>↓</button>
+      <button type="button" id="codex-ide-latest" title="Jump to latest and follow replies (Alt+End in conversation)" aria-controls="codex-ide-entries" disabled>Latest ↓</button>
+    </div>
     <div class="codex-ide-find" role="search" aria-label="Current conversation">
       <input type="search" id="codex-ide-find" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Find in conversation…" aria-label="Find in loaded messages and tool output" aria-controls="codex-ide-entries" aria-keyshortcuts="Control+f Meta+f" disabled>
       <span id="codex-ide-find-status" role="status"></span>

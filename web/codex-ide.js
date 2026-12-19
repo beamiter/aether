@@ -1,5 +1,6 @@
 import {codexReferences} from './codex-reader.js';
 import {installConversationSearch} from './codex-ide-search.js';
+import {installConversationNavigation} from './codex-ide-navigation.js';
 import {installCodexDrafts} from './codex-ide-drafts.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 import {detectLanguage, detectLanguageByFence, isMarkdownPath, renderHighlightedSource} from './file-preview-syntax.js';
@@ -38,12 +39,14 @@ export function installCodexIde(document, invoke) {
   let pollFailures = 0, threadSignature = '', modelSignature = '', filterQuery = '';
   const expanded = new Set();
   const entryCache = new Map();
-  const search = installConversationSearch(document, get);
+  const search = installConversationSearch(document, get, entryCache, () => transcript.update());
+  const transcript = installConversationNavigation(get, search, entryCache);
   const drafts = installCodexDrafts(document, get, showFile);
   const discard = get('discard');
   let navigation = null;
   let expired = false;
   let renderedOrder = [];
+  let renderedRows = [];
 
   function schedule() {
     if (timer !== null || lease === null || expired || panel.hidden || polling) return;
@@ -100,6 +103,7 @@ export function installCodexIde(document, invoke) {
       if (at !== ticket || active !== lease) return;
       pollFailures = 0;
       if (next) render(next);
+      else if (!document.hidden) transcript.syncScroll();
     } catch (e) {
       if (at === ticket) {
         pollFailures++;
@@ -397,8 +401,7 @@ export function installCodexIde(document, invoke) {
     const thread = view.snapshot.thread_id ?? null;
     const projectChanged = !snapshot || snapshot.root !== view.snapshot.root;
     const changed = projectChanged || thread !== (snapshot?.thread_id ?? null);
-    const top = items.scrollTop, height = items.scrollHeight;
-    const follow = !search.active && height - top - items.clientHeight <= 2;
+    const position = changed ? null : transcript.capture();
     lease = view.lease; snapshot = view.snapshot;
     if (changed) {
       clearPreview();
@@ -432,7 +435,7 @@ export function installCodexIde(document, invoke) {
     const retained = new Set();
     const nextOrder = [];
     const nextNodes = [];
-    let structureChanged = changed;
+    let structureChanged = changed, newOutput = false;
     for (let idx = 0; idx < snapshot.entries.length; idx++) {
       const entry = snapshot.entries[idx];
       const key = entry.id > 0 ? `id:${entry.id}` : `pending:${idx}:${entry.kind}`;
@@ -448,6 +451,9 @@ export function installCodexIde(document, invoke) {
         nextNodes.push(cached.node);
         continue;
       }
+      // Concurrent turns can revise an earlier activity while the last
+      // message stays unchanged. Loading old history alone is not live output.
+      if (cached || (idx === snapshot.entries.length - 1 && entry.id > 0)) newOutput = true;
       const refPaths = paths(entry);
       const pathSig = refPaths.join('\0');
       const wantsRich = entry.kind === 'assistant' && hasMarkdownSyntax(entry.text || '');
@@ -491,6 +497,7 @@ export function installCodexIde(document, invoke) {
         items.append(...nextNodes.slice(renderedOrder.length));
       } else items.replaceChildren(...nextNodes);
       renderedOrder = nextOrder;
+      renderedRows = nextOrder.map(key => entryCache.get(key));
       const keepKeys = new Set(nextOrder);
       for (const k of entryCache.keys()) if (!keepKeys.has(k)) entryCache.delete(k);
     }
@@ -507,13 +514,8 @@ export function installCodexIde(document, invoke) {
     const message = formatApproval(snapshot.approval, pendingCount);
     if (approvalText.textContent !== message) approvalText.textContent = message;
     controls();
-    search.refresh(nextOrder.map(key => entryCache.get(key)), structureChanged);
-    if (prepended) {
-      const delta = items.scrollHeight - height;
-      items.scrollTop = top + delta;
-      search.shift(delta);
-    } else if (changed || follow) items.scrollTop = items.scrollHeight;
-    else items.scrollTop = top;
+    search.refresh(renderedRows, structureChanged);
+    transcript.restore(renderedRows, position, prepended, newOutput);
     schedule();
   }
   async function act(action, extra = {}) {
@@ -536,6 +538,7 @@ export function installCodexIde(document, invoke) {
     finally { if (at === ticket) { busy = false; controls(); schedule(); } }
   }
   function hidePanel() {
+    transcript.hide();
     panel.hidden = true;
     if (timer !== null) clearTimeout(timer);
     timer = null;
@@ -548,6 +551,7 @@ export function installCodexIde(document, invoke) {
       return;
     }
     panel.hidden = false;
+    transcript.show();
     controls();
     if (lease === null) choose.focus();
     else if (input.disabled) get('find').focus();
@@ -598,7 +602,8 @@ export function installCodexIde(document, invoke) {
     const active = lease, alreadyClosed = expired;
     expired = false;
     const closing = ++ticket; lease = snapshot = navigation = polling = null; busy = true;
-    clearPreview(); search.reset(); drafts.switchTo(null, true);
+    clearPreview(); search.reset(); transcript.reset(); drafts.switchTo(null, true);
+    renderedRows = [];
     pollFailures = 0; threadSignature = ''; modelSignature = ''; filterQuery = ''; renderedOrder = []; entryCache.clear();
     if (timer !== null) clearTimeout(timer);
     timer = null; panel.hidden = true; items.replaceChildren();

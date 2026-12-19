@@ -15,6 +15,14 @@ Assistant prose and user messages remain visible. Approval requests display
 their full details with Allow once and Reject actions bound to the current
 request token.
 
+Use the arrows beside **Questions** to move between your messages in the
+loaded history. With the conversation focused, Alt+↑ and Alt+↓ do the
+same. Scroll up or choose a question to pause automatic scrolling. Aether
+keeps your place as earlier turns load and shows **New ↓** when a reply
+arrives or grows. Choose **Latest ↓** or **New ↓** (Alt+End) to follow
+replies again. These navigation actions leave search mode and keep the
+draft intact.
+
 **Find in conversation** searches loaded messages, code and tool output.
 Press Ctrl+F in the panel, type literal text and use Enter or Shift+Enter to
 move forward or back. F3 and Shift+F3 also work. Search ignores case and

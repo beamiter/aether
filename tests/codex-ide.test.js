@@ -499,3 +499,159 @@ test('an expired workspace retires polling and actions but leaves the draft avai
  assert.deepEqual(calls,['codex_ide_snapshot']);
  assert.equal(h.get('choose').disabled,false);
 });
+
+// Give the transcript browser-like clamping and variable row geometry.
+function transcriptHarness(invoke=()=>assert.fail('conversation navigation must stay local')) {
+ const h=harness(invoke);
+ const items=h.get('entries');
+ let scroll=0;
+ const height=node=>node.textContent.endsWith('long reply')?450:100;
+ const total=nodes=>nodes.reduce((sum,node)=>sum+height(node),0);
+ items.clientHeight=200;
+ Object.defineProperties(items,{
+  scrollHeight:{get(){return total(this.children);}},
+  scrollTop:{get(){return scroll;},set(value){scroll=Math.max(0,Math.min(value,this.scrollHeight-this.clientHeight));}},
+ });
+ items.getBoundingClientRect=()=>({top:50});
+ for(const operation of ['append','replaceChildren']){
+  const original=items[operation].bind(items);
+  items[operation]=(...nodes)=>{
+   original(...nodes);
+   for(const node of nodes)node.getBoundingClientRect=()=>{
+    const top=50+total(items.children.slice(0,items.children.indexOf(node)))-items.scrollTop;
+    return {top,bottom:top+height(node)};
+   };
+  };
+ }
+ const scrollTo=value=>{items.scrollTop=value;items.handlers.scroll();};
+ const shortcut=(key,options={})=>{
+  const event={target:items,altKey:true,key,...options,preventDefault(){this.defaultPrevented=true;}};
+  items.handlers.keydown(event);
+  return !!event.defaultPrevented;
+ };
+ return {...h,items,scrollTo,shortcut};
+}
+
+test('questions use accepted user messages, even when several share the final viewport',()=>{
+ const {api,get,items,shortcut}=transcriptHarness();
+ const entries=[message(1,'one','user'),message(2,'answer'),message(3,'tool','activity'),
+  message(4,'two','user'),message(5,'three','user'),message(0,'pending','user')];
+ api.render(view({entries}));
+ assert.equal(items.scrollTop,400);
+ assert(get('latest').disabled);assert(get('question-next').disabled);
+ assert(!shortcut('ArrowUp',{isComposing:true}));assert(!shortcut('ArrowUp',{keyCode:229}));
+ assert(!shortcut('ArrowUp',{target:get('input')}));assert(!shortcut('ArrowUp',{ctrlKey:true}));
+ assert(shortcut('ArrowUp'));
+ assert.equal(get('question-status').textContent,'Question 3 / 3');
+ assert.equal(items.children[4].dataset.questionCurrent,'true');
+ get('question-prev').click();assert.equal(items.scrollTop,300);
+ assert.equal(items.children[4].dataset.questionCurrent,undefined);
+ get('question-prev').click();assert.equal(items.scrollTop,0);assert(get('question-prev').disabled);
+ get('question-next').click();assert.equal(items.scrollTop,300);
+ assert(shortcut('ArrowDown'));assert.equal(items.scrollTop,400);
+ api.render(view({revision:2,entries:[...entries.slice(0,-1),message(6,'long reply')]}));
+ assert.equal(items.scrollTop,400);assert.equal(get('latest').dataset.unread,'true');
+ assert(shortcut('End'));assert.equal(items.scrollTop,750);
+ assert.equal(get('latest').dataset.unread,undefined);assert(get('latest').disabled);
+});
+
+test('preserve the visible row through paging, live growth, eviction and hidden snapshots',()=>{
+ const {api,get,items,scrollTo}=transcriptHarness();
+ const entries=[message(1,'one','user'),message(2,'answer'),message(3,'two','user'),message(4,'text')];
+ api.render(view({entries}));
+ scrollTo(130);assert(!get('latest').disabled);
+ api.render(view({revision:2,entries,approval:{token:9,kind:'command',command:'help'}}));
+ assert(!get('deny').disabled);assert.equal(get('latest').dataset.unread,undefined);
+ const page=[message(9,'earlier','user'),...entries];
+ api.render(view({revision:3,entries:page}));
+ assert.equal(items.scrollTop,230);assert.equal(get('latest').dataset.unread,undefined);
+ const stream=[message(8,'earlier still','user'),...page.slice(0,-1),message(4,'long reply')];
+ api.render(view({revision:4,entries:stream}));
+ assert.equal(items.scrollTop,330);assert.equal(get('latest').dataset.unread,'true');
+ api.render(view({revision:5,entries:stream.slice(2)}));
+ assert.equal(items.scrollTop,130);
+ get('question-next').click();assert.equal(items.scrollTop,200);
+ scrollTo(172);assert.equal(items.children[2].dataset.questionCurrent,undefined);
+ get('hide').click();items.scrollTop=0;
+ api.render(view({revision:6,entries:stream}));
+ get('open').click();assert.equal(items.scrollTop,372);
+ get('latest').click();assert.equal(items.scrollTop,750);assert(get('latest').disabled);
+ api.render(view({revision:7,entries:[...stream,message(5,'more')]}));
+ assert.equal(items.scrollTop,850);assert.equal(get('latest').dataset.unread,undefined);
+ scrollTo(601);scrollTo(850);assert(get('latest').disabled);
+});
+
+test('explicit navigation leaves find mode, protects drafts and clears indicators on thread changes',()=>{
+ const h=transcriptHarness(),{api,get,items,scrollTo}=h;
+ const entries=[message(1,'one','user'),message(2,'answer'),message(3,'two','user'),
+  {...message(4,'tool','activity'),details:'hidden match'}];
+ api.render(view({thread_id:'a',entries}));
+ get('input').value='unsent';
+ get('question-prev').click();find(h,'match');
+ assert(items.children[3].open);assert.equal(items.children[2].dataset.questionCurrent,undefined);
+ get('question-prev').click();assert.equal(get('find').value,'');assert(!items.children[3].open);
+ assert.equal(get('input').value,'unsent');
+ find(h,'one');scrollTo(0);
+ api.render(view({thread_id:'a',revision:2,entries:[...entries,message(5,'new')]}));
+ assert.equal(items.scrollTop,0);assert.equal(get('latest').dataset.unread,'true');
+ get('latest').click();assert.equal(get('find').value,'');assert.equal(items.scrollTop,300);
+ find(h,'one');assert.equal(get('find-status').textContent,'1 / 1');
+ scrollTo(52);api.render(view({thread_id:'a',revision:3,entries:[...entries,message(5,'newer')]}));
+ assert.equal(get('latest').dataset.unread,'true');
+ api.render(view({thread_id:'b',revision:4,entries:[message(1,'other')]}));
+ assert.equal(get('find').value,'');assert.equal(get('latest').dataset.unread,undefined);
+ assert(get('question-prev').disabled&&get('question-next').disabled&&get('latest').disabled);
+});
+
+test('a late scroll event cannot keep a stale question selected during a live update',()=>{
+ const {api,get,items}=transcriptHarness();
+ const entries=[message(1,'one','user'),message(2,'answer'),message(3,'two','user'),
+  message(4,'work','activity'),message(5,'notice','notice')];
+ api.render(view({entries}));
+ get('question-prev').click();assert.equal(items.scrollTop,200);
+ items.scrollTop=145;
+ api.render(view({revision:2,entries:entries.map(row=>row.id===4?{...row,details:'output'}:row)}));
+ assert.equal(get('latest').dataset.unread,'true');
+ assert.equal(items.scrollTop,145);assert.equal(items.children[2].dataset.questionCurrent,undefined);
+ get('question-next').click();assert.equal(items.scrollTop,200);
+ for(let i=0;i<5;i++){items.scrollTop++;items.handlers.scroll();}
+ assert.equal(items.children[2].dataset.questionCurrent,undefined);
+ get('question-prev').click();assert.equal(items.scrollTop,200);
+ items.scrollTop=300;
+ api.render(view({revision:3,entries:[...entries,message(6,'more')]}));
+ assert.equal(items.scrollTop,400);assert(get('latest').disabled);
+});
+
+test('when WebKit defers scroll events, an unchanged visible poll updates navigation without extra calls',async t=>{
+ const calls=[];
+ const {api,get,items}=transcriptHarness(async name=>{calls.push(name);return null;});
+ get('open').click();
+ api.render(view({entries:[message(1,'one','user'),message(2,'text'),message(3,'two','user'),message(4,'reply')]}));
+ get('question-prev').click();assert.equal(items.children[2].dataset.questionCurrent,'true');
+ items.scrollTop=25;
+ t.mock.timers.tick(100);await settle();
+ assert.deepEqual(calls,['codex_ide_snapshot']);
+ assert.equal(items.children[2].dataset.questionCurrent,undefined);
+ assert(!get('question-next').disabled);
+ items.scrollTop=200;
+ t.mock.timers.tick(100);await settle();
+ assert(get('latest').disabled);
+});
+
+test('clearing search returns to its own reading anchor across eviction and simultaneous paging',()=>{
+ const h=transcriptHarness(),{api,get,items,scrollTo}=h;
+ const entries=[message(1,'one','user'),message(2,'needle'),message(3,'two','user'),
+  message(4,'reply'),message(5,'three','user')];
+ api.render(view({entries}));
+ scrollTo(222);find(h,'needle');scrollTo(100);
+ const trimmed=[...entries.slice(1),message(6,'streaming')];
+ api.render(view({revision:2,entries:trimmed}));
+ assert.equal(items.scrollTop,0);
+ get('find-clear').click();assert.equal(items.scrollTop,122);
+ find(h,'needle');scrollTo(0);
+ const changed=[entries[0],trimmed[0],message(7,'long reply'),...trimmed.slice(1,-1),message(6,'long reply')];
+ api.render(view({revision:3,entries:changed}));
+ assert.equal(items.scrollTop,100);
+ find(h,'missing');assert.equal(items.scrollTop,672);
+ get('find-clear').click();assert.equal(items.scrollTop,672);
+});

@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## f30e3a2 · 2026-12-19
+
+The session, bridge and desktop use `f30e3a28704bbf0726ab9b374d2f475b056c90b6`.
+The Codex IDE client reuses unchanged entries across streaming snapshots and
+updates file links as assistant text changes. Derived links no longer count
+against the source history budget. The core also batches PTY output and
+reduces repeated work when replaying styled text and wide characters.
+
 ## 439052a · 2026-12-19
 
 The session, bridge and desktop use `439052ac1ac1863375f0ed37a2331424a689d726`.

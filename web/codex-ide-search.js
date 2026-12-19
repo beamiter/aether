@@ -1,3 +1,5 @@
+import {readingPosition, readingTop} from './codex-ide-navigation.js';
+
 // Search displayed text, including syntax tokens and inline Markdown, without
 // rewriting message nodes or disturbing a selection, copy button or approval.
 function searchableBlocks(row) {
@@ -45,14 +47,14 @@ function matchRange(document, block, start, end) {
   return null;
 }
 
-export function installConversationSearch(document, get) {
+export function installConversationSearch(document, get, entryCache, onNavigate) {
   const items = get('entries'), query = get('find'), status = get('find-status');
   const previous = get('find-prev'), next = get('find-next'), clear = get('find-clear');
   const win = document.defaultView;
   const highlights = win?.CSS?.highlights;
   const name = 'codex-conversation-hit';
   let rows = [], term = '', pattern = null, total = 0, index = 0;
-  let selected = null, autoOpened = null, originalTop = 0, composing = false;
+  let selected = null, autoOpened = null, origin = null, composing = false;
 
   function updateControls() {
     const label = !term ? '' : total ? `${index + 1} / ${total}` : 'No matches';
@@ -114,27 +116,33 @@ export function installConversationSearch(document, get) {
   function reset(restore = false) {
     release();
     for (const row of rows) row.matches = null;
-    if (term && restore) items.scrollTop = originalTop;
+    if (origin && restore) items.scrollTop = readingTop(items, origin, entryCache);
+    origin = null;
     if (!restore) rows = [];
     pattern = null; term = query.value = ''; total = index = 0;
     composing = false;
     updateControls();
+    if (restore) onNavigate();
   }
   function find() {
     if (composing || query.value === term) return;
     if (!query.value) { reset(true); return; }
-    if (!term) originalTop = items.scrollTop;
+    // The match and the place the reader left may move independently when
+    // older messages load, activities expand or the oldest rows are evicted.
+    if (!term) origin = readingPosition(items, rows);
     release();
     term = query.value;
     pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
     index = 0;
     refresh(rows, false, true);
-    if (!total) items.scrollTop = originalTop;
+    if (!total) items.scrollTop = readingTop(items, origin, entryCache);
+    onNavigate();
   }
   function move(step) {
     if (!total || composing) return;
     index = (index + total + step) % total;
     show(true);
+    onNavigate();
   }
   function keydown(event) {
     if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229 || event.altKey) return false;
@@ -160,5 +168,5 @@ export function installConversationSearch(document, get) {
   updateControls();
   return {refresh, reset, keydown, get active() { return !!term; },
     autoExpanded(node) { return autoOpened === node; },
-    shift(delta) { if (term) originalTop += delta; }};
+    shift(delta) { if (origin) origin.top += delta; }};
 }

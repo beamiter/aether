@@ -93,6 +93,8 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  document.getElementById=id=>Object.assign(el('#'+id),{ownerDocument:document});
  document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},setTimeout,clearTimeout,ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}};
  el('#terminal-content').clientWidth=1000;
+ el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
+ el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
  const context={newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installCodexIde,installCodexReader,installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
@@ -178,6 +180,18 @@ test('explicit integrated tab commands explain unavailable modes and never subst
   find('New Shell tab').click();await tick();
   assert.deepEqual(launches,[[null,false]]);
  }
+});
+
+test('the first history snapshot is positioned before WebKit delivers its first resize',()=>{
+ const h=harness(async()=>null);
+ h.click('#show-history');
+ assert.equal(h.el('#terminal-history').open,true);
+ const {style}=h.el('#terminal-content');
+ assert.equal(style['--center-left'],'240px');
+ assert.equal(style['--center-top'],'44px');
+ assert.equal(style['--center-width'],'760px');
+ assert.equal(style['--center-height'],'646px');
+ assert.equal(style['--toolbar-height'],'37px');
 });
 
 test('history Escape returns to the opening pane except during composition or after owner changes',async()=>{

@@ -351,6 +351,9 @@ export function installWorkbench(document, options) {
     else setSize(Math.max(11,Math.min(19,Number(size.value)+step)),true);
   },{passive:false});
 
+  // After a renderer reload, history can open before WebKit delivers the
+  // first ResizeObserver callback. Seed the fixed panels' bounds now.
+  position();
   return {start(allowed) {
       navigation.start(allowed);
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
