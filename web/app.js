@@ -395,7 +395,10 @@ const terminalKeys=installTerminalKeys({
   sendText:sendTerminalText,
 });
 const ime=installIme(imeInput,{getEpoch:inputOwner,
-canCommit:()=>!document.hidden&&document.hasFocus()&&(document.activeElement??imeInput)===imeInput,
+canCommit:()=>!document.hidden&&(document.activeElement??imeInput)===imeInput,
+// GTK may have received ordinary keys before blur that WebKit dispatches
+// afterwards. Only pending composition text needs the window focus check.
+compositionFocused:()=>document.hasFocus(),
 afterEnd:callback=>{
   const flush=()=>{callback();refreshTerminalControls();};
   if(typeof requestAnimationFrame==='function')requestAnimationFrame(flush);else flush();

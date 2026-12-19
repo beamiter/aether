@@ -50,6 +50,24 @@ test('a replaced owner, cancelled key or lost focus cannot receive the earlier b
  h.event('keydown',key);key.defaultPrevented=true;assert.equal(before(h,'a'),false);
  assert.deepEqual(h.sent,[]);
 });
+test('only a deferred composition needs window focus in addition to the shared commit guard',()=>{
+ const events={},sent=[],frames=[];
+ const field={value:'',addEventListener(name,fn){events[name]=fn;}};
+ let writable=true;
+ installIme(field,{getEpoch:()=>1,commit:text=>sent.push(text),afterEnd:fn=>frames.push(fn),
+   canCommit:()=>writable,compositionFocused:()=>false});
+ events.compositionstart();
+ events.compositionend({data:'你'});
+ frames.shift()();
+ assert.deepEqual(sent,[]);
+ for(const key of ['a','b']){
+   events.keydown({isTrusted:true,key});
+   events.beforeinput({isTrusted:true,cancelable:true,inputType:'insertText',data:key,
+     preventDefault(){this.defaultPrevented=true;}});
+   writable=false;
+ }
+ assert.deepEqual(sent,['a']);
+});
 test('Chinese preedit never submits; end then final input commits exactly once',()=>{
  const h=setup();h.event('compositionstart');h.el.value='zhong';h.event('input',{data:'zhong',isComposing:true});assert.deepEqual(h.sent,[]);
  h.event('compositionend',{data:'中文'});h.event('input',{data:'中文',inputType:'insertText'});assert.deepEqual(h.sent,[[1,'中文']]);assert.equal(h.el.value,'');

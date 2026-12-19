@@ -2753,6 +2753,41 @@ test('composition commit reaches text IPC once and stale close commit is dropped
  ime.handlers.compositionstart();await h.click('#close');ime.handlers.compositionend({data:'旧文本'});ime.handlers.input({data:'旧文本',inputType:'insertText'});await tick();assert.deepEqual(seen,['中文']);
 });
 
+test('trusted keys queued by GTK before window blur still reach the same visible terminal',async()=>{
+ const seen=[];
+ let imeKeydown;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='key_event_shell')seen.push(args.event.text);
+  if(name==='text_shell')seen.push(args.text);
+  return null;
+ },undefined,undefined,undefined,{},undefined,{installIme:(field,options)=>{
+  const adapter=installIme(field,options);
+  // This fixture keeps only the last listener. Replay both in DOM order.
+  imeKeydown=field.handlers.keydown;
+  return adapter;
+ }});
+ await h.click('#open');
+ h.focus('#ime-input');
+ const field=h.el('#ime-input'),doc=h.el('#terminal-content').ownerDocument;
+ const type=key=>{
+  const press={isTrusted:true,key,code:'Key'+key.toUpperCase(),currentTarget:field};
+  imeKeydown(press);field.handlers.keydown(press);
+  field.handlers.beforeinput({isTrusted:true,cancelable:true,inputType:'insertText',data:key,
+    preventDefault(){this.defaultPrevented=true;}});
+  field.handlers.keyup(press);
+ };
+ type('a');
+ doc.hasFocus=()=>false;h.windowFocus(false);
+ type('b');type('c');
+ await tick();
+ assert.deepEqual(seen,['a','b','c']);
+ doc.hidden=true;type('d');
+ doc.hidden=false;h.focus('#input');type('e');
+ await tick();
+ assert.deepEqual(seen,['a','b','c']);
+});
+
 test('IME commit requires window focus even while the textarea stays active',async()=>{
  const seen=[],frames=[];
  const h=harness(async(name,args)=>{

@@ -52,6 +52,7 @@ return {
   available_tabs: Array.from(document.querySelectorAll('#local-tab-list button:enabled'), tab => tab.dataset.epoch),
   current_tab: document.querySelector('#local-tab-list [aria-current]')?.dataset.epoch || null,
   split: document.querySelector('#terminal-panes').dataset.split || '',
+  split_enabled: document.querySelector('#split-local')?.disabled === false,
   peer_geometry: peer.dataset.geometry || '',
   peer_pixel: Array.from(peer.getContext('2d').getImageData(2,2,1,1).data),
   peer_fifth_row_pixel: Array.from(peer.getContext('2d').getImageData(2,Math.floor(96 * peerScale) + 2,1,1).data),
@@ -1948,6 +1949,7 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
 
     def report_size(name):
         receipt = owned / name
+        assert driver.execute("return document.hasFocus()"), "the X11 terminal lost focus before stty"
         driver.type("#ime-input", f"stty size > {shlex.quote(str(receipt))}\ue007")
         return wait_for(lambda: receipt.exists() and receipt.read_text().strip(), "stty did not report PTY size")
 
@@ -1961,6 +1963,15 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
           && !document.querySelector('#session-tools').open
           && document.querySelector('#terminal-panes').clientHeight > innerHeight * .65;
     """), "the terminal should dominate the initial window"
+    # Bare Xvfb uses PointerRoot focus. Shrinking to 760 px strands the real
+    # pointer at x=800, even when WebDriver sends keys to the active textarea.
+    # Focus the owned desktop as a window manager would before starting input.
+    window, = subprocess.check_output(
+        ["xdotool", "search", "--onlyvisible", "--name", "^Aether$"], text=True, timeout=5).split()
+    pid = int(subprocess.check_output(["xdotool", "getwindowpid", window], text=True, timeout=5))
+    environment = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    assert os.fsencode(f"XDG_STATE_HOME={owned / 'state'}") in environment, "unexpected Aether window owner"
+    subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=5)
     ctrl, shift = "\ue009", "\ue008"
     driver.click("#terminal-tab")
     keys(ctrl, shift, "T")
@@ -2583,21 +2594,39 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     def plain_peer():
         snapshot = state()
         tab = snapshot["current_tab"]
-        if tab and tab != jsh_tab and snapshot["writable"] and driver.execute(
-                "return !document.querySelector('#split-local').disabled && document.activeElement.id === 'ime-input'"):
+        if (tab and tab != jsh_tab and snapshot["writable"] and not snapshot["split"]
+                and snapshot["available_tabs"] == [jsh_tab, tab]
+                and snapshot["split_enabled"] and snapshot["focused"] == "ime-input"):
             return tab
 
     plain_tab = wait_for(plain_peer, "plain peer tab did not become ready for Split")
+
+    def wait_for_block_split(active, side):
+        # The layout changes before the passive stream has painted. Wait for
+        # both tabs to be usable and the opposite canvas to be on screen.
+        def ready():
+            view = state()
+            ordered = (view["peer_x"] < view["active_x"] if side == "right"
+                       else view["active_x"] < view["peer_x"])
+            return (view["current_tab"] == active and view["writable"] and view["split_enabled"]
+                    and view["available_tabs"] == [jsh_tab, plain_tab]
+                    and view["split"] == side and ordered and view["peer_geometry"])
+
+        wait_for(ready, f"command blocks did not retain the writable {side} pane and its live peer")
+
     driver.click("#split-local", trace_hit=True)
+    wait_for_block_split(plain_tab, "right")
     driver.click("#command-block-toggle")
     wait_for(lambda: "sessions opened with jsh" in driver.execute("""
         return document.querySelector('#command-block-status').textContent;
     """), "peer inherited the integrated tab's block state")
     assert not blocks()
     click_tab(driver, jsh_tab)
+    wait_for_block_split(jsh_tab, "left")
     driver.click("#command-block-toggle")
     assert refresh_for(command)["output"] == first["output"]
-    assert state()["split"] and birth(identity[0]) == identity[1], "block view changed the live PTY"
+    wait_for_block_split(jsh_tab, "left")
+    assert birth(identity[0]) == identity[1], "block view changed the live PTY"
     if output_review:
         exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, command,
                                       (data_home or owned / "data") / "aether" / "exports")

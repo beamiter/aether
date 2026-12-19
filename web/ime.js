@@ -1,5 +1,6 @@
 // Desktop composition ordering adapter. Preedit stays in the view.
-export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{},preedit=()=>{},afterEnd=callback=>callback(),canCommit=()=>true}){
+export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{},preedit=()=>{},afterEnd=callback=>callback(),
+ canCommit=()=>true,compositionFocused=()=>true}){
  let active=false,owner=null,duplicate=null,discard=false,pending=null;
  let armedOwner=null,retiredComposition=false,composeKey=null,plainKey=null;
  let unconfirmed='';
@@ -7,7 +8,7 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
  const clear=()=>{if(element.value)element.value='';};
  const flush=()=>{
    const completed=pending;pending=null;
-   if(completed&&completed.epoch===getEpoch()&&canCommit())commit(completed.text,completed.epoch);
+   if(completed&&completed.epoch===getEpoch()&&canCommit()&&compositionFocused())commit(completed.text,completed.epoch);
  };
  const reset=()=>{retiredComposition=retiredComposition||active||pending!==null||duplicate!==null;active=false;owner=null;duplicate=null;discard=true;pending=null;composeKey=plainKey=null;clear();showPreedit('');};
  // A browser may restore focus to the same acknowledged lease after using a
