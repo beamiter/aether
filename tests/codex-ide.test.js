@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installCodexIde} from '../web/codex-ide.js';
 const settle=()=>new Promise(r=>setImmediate(r));
-class Element {
- constructor(){this.ownerDocument={};this.children=[];this.handlers={};this.attributes={};this.hidden=false;this.value='';this.disabled=false;this.scrollHeight=500;this.scrollTop=0;this.clientHeight=500;}
+ class Element {
+ constructor(){this.ownerDocument={};this.children=[];this.handlers={};this.attributes={};this.dataset={};this.hidden=false;this.value='';this.disabled=false;this.scrollHeight=500;this.scrollTop=0;this.clientHeight=500;}
  append(...nodes){this.children.push(...nodes);}
  replaceChildren(...nodes){this.children=nodes;}
  addEventListener(name,fn){this.handlers[name]=fn;}
@@ -14,7 +14,7 @@ class Element {
 function harness(invoke) {
  const nodes=new Map();const get=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
  get('panel').hidden=true;get('preview').hidden=true;
- const document={hidden:false,querySelector:s=>get(s.replace('#codex-ide-','')),createElement:tag=>Object.assign(new Element(),{tag})};
+ const document={hidden:false,querySelector:s=>get(s.replace('#codex-ide-','')),createElement:tag=>Object.assign(new Element(),{tag}),createTextNode:text=>({tag:'#text',textContent:text})};
  const api=installCodexIde(document,invoke);
  return {get,api};
 }
@@ -134,4 +134,37 @@ test('streaming updates reuse DOM nodes in place and close clears stale workspac
  assert.equal(h.get('threads').children.length,0);
  assert.equal(h.get('meta').hidden,true);
  assert.equal(h.get('plan').hidden,true);
+});
+test('markdown replies render code cards, model/effort configure and thread filter/archive work',async()=>{
+ const calls=[];
+ const h=harness(async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='codex_ide_action')return view({revision:5,thread_id:'t2',threads:[{id:'t2',title:'Beta'}],models:[{id:'gpt-5.4',label:'GPT-5.4',efforts:['low','high'],default_effort:'high'}],selected_model:'gpt-5.4',selected_effort:'low'});
+  return null;
+ });
+ h.get('open').click();
+ h.api.render(view({
+  revision:1,
+  thread_id:'t1',
+  threads:[{id:'t1',title:'Alpha bug'},{id:'t2',title:'Beta feature'}],
+  models:[{id:'gpt-5.4',label:'GPT-5.4',efforts:['low','high'],default_effort:'high'}],
+  selected_model:'gpt-5.4',
+  selected_effort:'high',
+  reasoning_summary:'Checking parser',
+  entries:[{id:20,kind:'assistant',text:'## Summary\n\n```rust\nfn main() {}\n```',details:'',paths:[]}],
+ }));
+ assert.equal(h.get('reasoning').hidden,false);
+ assert.ok(h.get('reasoning').textContent.includes('Checking parser'));
+ const article=h.get('entries').children[0];
+ const md=article.children.find(n=>n.tag==='div'&&n.children.some(c=>c.className==='codex-ide-markdown'));
+ assert.ok(md,'expected markdown container');
+ h.get('thread-filter').value='beta';
+ h.get('thread-filter').handlers.input();
+ assert.equal(h.get('threads').children.length,2);
+ h.get('effort').value='low';
+ await h.get('effort').handlers.change();
+ assert.deepEqual(calls[0],['codex_ide_action',{lease:1,operation:{action:'configure',model:'gpt-5.4',effort:'low'}}]);
+ await h.get('archive').click();
+ assert.deepEqual(calls[1],['codex_ide_action',{lease:1,operation:{action:'archive',thread:'t2'}}]);
+ await h.get('close').click();
 });

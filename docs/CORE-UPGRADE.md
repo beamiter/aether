@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 439052a · 2026-12-19
+
+The session, bridge and desktop use `439052ac1ac1863375f0ed37a2331424a689d726`.
+The shared Codex IDE client adds `model/list` + model/reasoning-effort selection,
+root-confined `localImage` turn attachments, `thread/archive`, live reasoning
+summary deltas and direct `poll(2)` wakeups on stdout readiness.
+
 ## 2188e91 · 2026-12-18
 
 The session, bridge and desktop use `2188e919faef79d2169802bcae5e27cd7e9bab5c`.

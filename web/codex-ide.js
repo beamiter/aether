@@ -1,4 +1,24 @@
 import {codexReferences} from './codex-reader.js';
+import {renderMarkdownPreview} from './file-preview-markdown.js';
+import {detectLanguage, detectLanguageByFence, isMarkdownPath, renderHighlightedSource} from './file-preview-syntax.js';
+
+const MARKDOWN_HINT = /(?:^|\n)(?: {0,3}(?:#{1,6}[ \t]+|[-+*][ \t]+|\d+[.)][ \t]+|>[ \t]?|```|~~~)|\|.+\|)|`[^`\n]+`|\*\*[^*\n]+?\*\*/;
+
+function hasMarkdownSyntax(text) {
+  return typeof text === 'string' && MARKDOWN_HINT.test(text);
+}
+
+function copyText(text, button) {
+  const nav = globalThis.navigator;
+  if (nav?.clipboard?.writeText) {
+    void nav.clipboard.writeText(text).then(() => {
+      if (!button) return;
+      const prev = button.textContent;
+      button.textContent = 'Copied';
+      setTimeout(() => { if (button.textContent === 'Copied') button.textContent = prev; }, 1200);
+    }).catch(() => {});
+  }
+}
 
 export function installCodexIde(document, invoke) {
   const panel = document.querySelector('#codex-ide-panel');
@@ -6,13 +26,14 @@ export function installCodexIde(document, invoke) {
   const get = id => document.querySelector('#codex-ide-' + id);
   const open = document.querySelector('#codex-ide-open');
   const choose = get('choose'), close = get('close'), hide = get('hide'), send = get('send'), input = get('input');
-  const status = get('status'), root = get('root'), meta = get('meta'), plan = get('plan');
+  const status = get('status'), root = get('root'), meta = get('meta'), plan = get('plan'), reasoning = get('reasoning');
   const items = get('entries'), approval = get('approval'), approvalTitle = get('approval-title'), approvalText = get('approval-text');
   const allow = get('allow'), deny = get('deny'), interrupt = get('interrupt'), fresh = get('new');
-  const refresh = get('refresh'), older = get('older');
+  const refresh = get('refresh'), older = get('older'), archive = get('archive');
+  const threadFilter = get('thread-filter'), modelSelect = get('model'), effortSelect = get('effort');
   const threads = get('threads'), preview = get('preview'), previewBody = get('preview-body');
   let lease = null, snapshot = null, busy = false, ticket = 0, timer = null, polling = false, previewTicket = 0;
-  let pollFailures = 0, threadSignature = '';
+  let pollFailures = 0, threadSignature = '', modelSignature = '', filterQuery = '';
   const expanded = new Set();
   const entryCache = new Map();
   let renderedOrder = [];
@@ -26,7 +47,20 @@ export function installCodexIde(document, invoke) {
     choose.disabled = busy || lease !== null;
     send.disabled = !ready; input.disabled = !ready;
     fresh.disabled = !ready; threads.disabled = !ready;
+    if (threadFilter) threadFilter.disabled = !ready;
     if (refresh) refresh.disabled = !ready;
+    if (archive) archive.disabled = !ready || !snapshot?.thread_id;
+    if (modelSelect) {
+      const hasModels = Array.isArray(snapshot?.models) && snapshot.models.length > 0;
+      modelSelect.hidden = !hasModels;
+      modelSelect.disabled = !ready || !hasModels;
+    }
+    if (effortSelect) {
+      const activeModel = snapshot?.models?.find(m => m.id === snapshot?.selected_model) ?? snapshot?.models?.[0];
+      const hasEfforts = Array.isArray(activeModel?.efforts) && activeModel.efforts.length > 0;
+      effortSelect.hidden = !hasEfforts;
+      effortSelect.disabled = !ready || !hasEfforts;
+    }
     if (older) {
       older.hidden = !snapshot?.has_more_turns;
       older.disabled = !ready || !snapshot?.has_more_turns;
@@ -93,6 +127,53 @@ export function installCodexIde(document, invoke) {
     if (pendingCount > 1) parts.unshift(`[1 / ${pendingCount} pending approvals]`);
     return parts.join('\n\n');
   }
+  function renderAssistantBody(target, text) {
+    if (!hasMarkdownSyntax(text)) {
+      const pre = document.createElement('pre');
+      pre.textContent = text;
+      target.replaceChildren(pre);
+      return;
+    }
+    const md = document.createElement('div');
+    md.className = 'codex-ide-markdown';
+    renderMarkdownPreview(document, md, text);
+    // Enhance fenced code blocks with syntax highlighting and per-block Copy button.
+    const enhanced = [];
+    for (const child of md.children) {
+      if (child.tag === 'pre' || child.tagName === 'PRE') {
+        const codeNode = child.children?.[0];
+        const rawCode = codeNode ? (codeNode.textContent || '') : (child.textContent || '');
+        const langTag = child.dataset?.lang || '';
+        const card = document.createElement('div');
+        card.className = 'codex-ide-code-card';
+        const head = document.createElement('div');
+        head.className = 'codex-ide-code-head';
+        const badge = document.createElement('span');
+        badge.textContent = langTag || 'code';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'codex-ide-copy';
+        copyBtn.textContent = 'Copy code';
+        copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
+        head.append(badge, copyBtn);
+        card.append(head);
+        const lang = langTag ? detectLanguageByFence(langTag) : null;
+        if (lang && lang.id !== 'plain') {
+          const highlighted = document.createElement('div');
+          highlighted.className = 'codex-ide-code-body';
+          renderHighlightedSource(document, highlighted, rawCode, lang);
+          card.append(highlighted);
+        } else {
+          card.append(child);
+        }
+        enhanced.push(card);
+      } else {
+        enhanced.push(child);
+      }
+    }
+    md.replaceChildren(...enhanced);
+    target.replaceChildren(md);
+  }
   async function showFile(path) {
     if (lease === null) return;
     const at = ++previewTicket, session = lease;
@@ -102,11 +183,24 @@ export function installCodexIde(document, invoke) {
       const file = await invoke('codex_ide_preview', {lease:session, path});
       if (at !== previewTicket || session !== lease) return;
       previewBody.replaceChildren();
-      get('preview-title').textContent = file.line ? `${file.path || path}:${file.line}` : (file.path || path);
+      const displayPath = file.path || path;
+      get('preview-title').textContent = file.line ? `${displayPath}:${file.line}` : displayPath;
       if (file.mime === 'text/plain' && typeof file.text === 'string') {
-        const pre = document.createElement('pre');
-        pre.textContent = file.text;
-        previewBody.append(pre);
+        if (file.path && isMarkdownPath(file.path)) {
+          const md = document.createElement('div');
+          md.className = 'codex-ide-markdown';
+          renderMarkdownPreview(document, md, file.text);
+          previewBody.append(md);
+        } else {
+          const lang = file.path ? detectLanguage(file.path) : null;
+          if (lang && lang.id !== 'plain' && file.text.length <= 256 * 1024) {
+            renderHighlightedSource(document, previewBody, file.text, lang);
+          } else {
+            const pre = document.createElement('pre');
+            pre.textContent = file.text;
+            previewBody.append(pre);
+          }
+        }
       } else if (['image/png','image/jpeg','image/gif','image/webp'].includes(file.mime) &&
                  typeof file.base64 === 'string' && file.base64.length > 0) {
         const img = document.createElement('img'); img.alt = path;
@@ -130,6 +224,7 @@ export function installCodexIde(document, invoke) {
   }
   function buildEntryNode(entry, session) {
     const isActivity = entry.kind === 'activity';
+    const isAssistant = entry.kind === 'assistant';
     const container = document.createElement(isActivity ? 'details' : 'article');
     container.className = 'codex-ide-entry codex-ide-' +
       (['user','assistant','activity','notice'].includes(entry.kind) ? entry.kind : 'notice');
@@ -141,20 +236,39 @@ export function installCodexIde(document, invoke) {
       container.append(heading);
       container.addEventListener('toggle', () => container.open ? expanded.add(entry.id) : expanded.delete(entry.id));
     } else {
+      const head = document.createElement('div');
+      head.className = 'codex-ide-entry-head';
       heading = document.createElement('strong');
       heading.textContent = entry.kind === 'user'
         ? 'You'
         : entry.item_type === 'plan'
           ? 'Codex · Plan'
-          : entry.kind === 'assistant'
+          : isAssistant
             ? 'Codex'
             : 'Session';
-      container.append(heading);
+      head.append(heading);
+      if (isAssistant) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'codex-ide-copy';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', () => copyText(cachedState.text, copyBtn));
+        head.append(copyBtn);
+      }
+      container.append(head);
     }
-    const content = document.createElement('pre');
-    const bodyText = isActivity ? (entry.details || entry.text || '') : (entry.text || '');
-    content.textContent = bodyText;
-    container.append(content);
+    let content = null;
+    let bodyBox = null;
+    const rawText = isActivity ? (entry.details || entry.text || '') : (entry.text || '');
+    if (isAssistant && hasMarkdownSyntax(rawText)) {
+      bodyBox = document.createElement('div');
+      renderAssistantBody(bodyBox, rawText);
+      container.append(bodyBox);
+    } else {
+      content = document.createElement('pre');
+      content.textContent = rawText;
+      container.append(content);
+    }
     const refPaths = paths(entry);
     for (const path of refPaths) {
       const button = document.createElement('button');
@@ -164,16 +278,79 @@ export function installCodexIde(document, invoke) {
       button.addEventListener('click', () => { if (lease === session) void showFile(path); });
       container.append(button);
     }
-    return {
+    const cachedState = {
       node: container,
       heading,
       content,
+      bodyBox,
       isActivity,
+      isAssistant,
+      rich: Boolean(bodyBox),
       text: entry.text || '',
       details: entry.details || '',
       itemType: entry.item_type || '',
       pathSig: refPaths.join('\0'),
     };
+    return cachedState;
+  }
+  function renderThreadOptions() {
+    if (!snapshot) return;
+    const query = filterQuery.trim().toLowerCase();
+    const visibleThreads = query
+      ? snapshot.threads.filter(t => (t.title || t.id).toLowerCase().includes(query) || t.id.toLowerCase().includes(query))
+      : snapshot.threads;
+    const nextSig = `${query}\u0001` + visibleThreads.map(t => `${t.id}\0${t.title || t.id}`).join('\n');
+    if (nextSig !== threadSignature || threads.children.length === 0) {
+      threadSignature = nextSig;
+      threads.replaceChildren();
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = query ? `Matching conversations (${visibleThreads.length})` : 'Project conversations';
+      threads.append(placeholder);
+      for (const thread of visibleThreads) {
+        const option = document.createElement('option');
+        option.value = thread.id;
+        option.textContent = thread.title || thread.id;
+        threads.append(option);
+      }
+    }
+    threads.value = visibleThreads.some(t => t.id === snapshot.thread_id) ? (snapshot.thread_id ?? '') : '';
+  }
+  function renderModelSelectors() {
+    if (!snapshot || !modelSelect || !effortSelect) return;
+    const models = Array.isArray(snapshot.models) ? snapshot.models : [];
+    const nextModelSig = models.map(m => `${m.id}\0${m.label}\0${(m.efforts || []).join(',')}`).join('\n');
+    if (nextModelSig !== modelSignature) {
+      modelSignature = nextModelSig;
+      modelSelect.replaceChildren();
+      for (const m of models) {
+        const option = document.createElement('option');
+        option.value = m.id;
+        option.textContent = m.label || m.id;
+        modelSelect.append(option);
+      }
+    }
+    if (models.length > 0) {
+      const activeId = snapshot.selected_model || models[0].id;
+      modelSelect.value = activeId;
+      const activeModel = models.find(m => m.id === activeId) ?? models[0];
+      const efforts = Array.isArray(activeModel?.efforts) ? activeModel.efforts : [];
+      const curEfforts = effortSelect.children.map(c => c.value).join(',');
+      if (curEfforts !== efforts.join(',')) {
+        effortSelect.replaceChildren();
+        for (const e of efforts) {
+          const option = document.createElement('option');
+          option.value = e;
+          option.textContent = 'Effort: ' + e;
+          effortSelect.append(option);
+        }
+      }
+      if (efforts.length > 0) {
+        effortSelect.value = snapshot.selected_effort && efforts.includes(snapshot.selected_effort)
+          ? snapshot.selected_effort
+          : (activeModel.default_effort || efforts[0]);
+      }
+    }
   }
   function render(view) {
     if (!view || !Number.isInteger(view.lease) || !view.snapshot) throw Error('Invalid Codex session response.');
@@ -187,6 +364,10 @@ export function installCodexIde(document, invoke) {
     if (meta) {
       meta.hidden = !snapshot.token_summary;
       meta.textContent = snapshot.token_summary || '';
+    }
+    if (reasoning) {
+      reasoning.hidden = !snapshot.reasoning_summary;
+      reasoning.textContent = snapshot.reasoning_summary ? `Thinking · ${snapshot.reasoning_summary}` : '';
     }
     if (plan) {
       plan.hidden = !snapshot.active_plan;
@@ -204,15 +385,20 @@ export function installCodexIde(document, invoke) {
       nextOrder.push(key);
       const refPaths = paths(entry);
       const pathSig = refPaths.join('\0');
+      const wantsRich = entry.kind === 'assistant' && hasMarkdownSyntax(entry.text || '');
       const cached = entryCache.get(key);
-      if (cached && cached.isActivity === (entry.kind === 'activity') && cached.pathSig === pathSig && cached.itemType === (entry.item_type || '')) {
-        // Update text/details in place so text selection and focus in earlier entries survive streaming.
+      if (cached && cached.isActivity === (entry.kind === 'activity') && cached.rich === wantsRich && cached.pathSig === pathSig && cached.itemType === (entry.item_type || '')) {
         if (cached.isActivity && cached.text !== (entry.text || '')) {
           cached.heading.textContent = entry.text || 'Tool activity';
           cached.text = entry.text || '';
         }
         const nextBody = cached.isActivity ? (entry.details || entry.text || '') : (entry.text || '');
-        if (cached.content.textContent !== nextBody) {
+        if (cached.rich && cached.bodyBox) {
+          if (cached.text !== nextBody) {
+            renderAssistantBody(cached.bodyBox, nextBody);
+            cached.text = nextBody;
+          }
+        } else if (cached.content && cached.content.textContent !== nextBody) {
           cached.content.textContent = nextBody;
           cached.text = entry.text || '';
           cached.details = entry.details || '';
@@ -240,20 +426,8 @@ export function installCodexIde(document, invoke) {
       for (const k of entryCache.keys()) if (!keepKeys.has(k)) entryCache.delete(k);
     }
     for (const id of expanded) if (!retained.has(id)) expanded.delete(id);
-    const nextThreadSig = snapshot.threads.map(t => `${t.id}\0${t.title || t.id}`).join('\n');
-    if (nextThreadSig !== threadSignature || threads.children.length === 0) {
-      threadSignature = nextThreadSig;
-      threads.replaceChildren();
-      const placeholder = document.createElement('option');
-      placeholder.value = ''; placeholder.textContent = 'Project conversations';
-      threads.append(placeholder);
-      for (const thread of snapshot.threads) {
-        const option = document.createElement('option');
-        option.value = thread.id; option.textContent = thread.title || thread.id;
-        threads.append(option);
-      }
-    }
-    threads.value = snapshot.thread_id ?? '';
+    renderThreadOptions();
+    renderModelSelectors();
     approval.hidden = !snapshot.approval;
     const pendingCount = snapshot.approvals_pending || (snapshot.approval ? 1 : 0);
     if (approvalTitle) {
@@ -327,13 +501,17 @@ export function installCodexIde(document, invoke) {
   close.addEventListener('click', async () => {
     const active = lease;
     const closing = ++ticket; previewTicket++; lease = snapshot = null; busy = true;
-    pollFailures = 0; threadSignature = ''; renderedOrder = []; entryCache.clear();
+    pollFailures = 0; threadSignature = ''; modelSignature = ''; filterQuery = ''; renderedOrder = []; entryCache.clear();
     if (timer !== null) clearTimeout(timer);
     timer = null; panel.hidden = true; items.replaceChildren(); previewBody.replaceChildren(); preview.hidden = true;
     threads.replaceChildren(); threads.value = '';
+    if (threadFilter) threadFilter.value = '';
+    if (modelSelect) { modelSelect.replaceChildren(); modelSelect.hidden = true; }
+    if (effortSelect) { effortSelect.replaceChildren(); effortSelect.hidden = true; }
     root.textContent = 'No workspace selected';
     setStatus('Choose a workspace to connect.');
     if (meta) { meta.hidden = true; meta.textContent = ''; }
+    if (reasoning) { reasoning.hidden = true; reasoning.textContent = ''; }
     if (plan) { plan.hidden = true; plan.textContent = ''; }
     approval.hidden = true; approvalText.textContent = '';
     input.value = ''; expanded.clear(); controls(); open.focus();
@@ -352,8 +530,29 @@ export function installCodexIde(document, invoke) {
       event.preventDefault(); get('form').requestSubmit();
     }
   });
+  threadFilter?.addEventListener('input', () => {
+    filterQuery = threadFilter.value || '';
+    renderThreadOptions();
+  });
+  modelSelect?.addEventListener('change', () => {
+    const model = modelSelect.value || null;
+    const activeModel = snapshot?.models?.find(m => m.id === model);
+    const effort = activeModel?.default_effort || effortSelect?.value || null;
+    void act('configure', {model, effort});
+  });
+  effortSelect?.addEventListener('change', () => {
+    const model = modelSelect?.value || snapshot?.selected_model || null;
+    const effort = effortSelect.value || null;
+    void act('configure', {model, effort});
+  });
   fresh.addEventListener('click', () => { clearPreview(); void act('new'); });
   refresh?.addEventListener('click', () => { void act('refresh'); });
+  archive?.addEventListener('click', () => {
+    if (snapshot?.thread_id) {
+      clearPreview();
+      void act('archive', {thread: snapshot.thread_id});
+    }
+  });
   older?.addEventListener('click', () => { void act('older'); });
   threads.addEventListener('change', async () => {
     if (!threads.value) return;

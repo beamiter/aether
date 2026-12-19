@@ -282,13 +282,27 @@ pub(crate) fn codex_ide_snapshot<R: Runtime>(
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Operation {
-    Send { text: String },
+    Send {
+        text: String,
+    },
     Interrupt,
     New,
-    Resume { thread: String },
+    Resume {
+        thread: String,
+    },
     Refresh,
     Older,
-    Decide { token: u64, allow: bool },
+    Archive {
+        thread: String,
+    },
+    Configure {
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    Decide {
+        token: u64,
+        allow: bool,
+    },
 }
 
 #[tauri::command]
@@ -322,6 +336,15 @@ pub(crate) fn codex_ide_action<R: Runtime>(
         }
         Operation::Older if snapshot.ready && !snapshot.running && snapshot.has_more_turns => {
             active.client.load_older_turns()?;
+        }
+        Operation::Archive { thread } if snapshot.ready && !snapshot.running => {
+            if !snapshot.threads.iter().any(|t| t.id == thread) {
+                return Err("Conversation is no longer listed for this workspace.".into());
+            }
+            active.client.archive_thread(&thread)?;
+        }
+        Operation::Configure { model, effort } if snapshot.ready && !snapshot.running => {
+            active.client.set_model(model, effort)?;
         }
         Operation::Decide { token, allow } => {
             if snapshot.approval.as_ref().map(|a| a.token) != Some(token) {
