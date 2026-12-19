@@ -83,6 +83,42 @@ test('a deferred compositionend is canceled by blur and ordered before fresh typ
  callbacks.shift()();
  assert.deepEqual(written,['你','x']);
 });
+test('Wayland can echo the preedit and paint before a pointer switch or blur',()=>{
+ const handlers={},frames=[],sent=[];
+ const field={value:'',addEventListener(name,listener){handlers[name]=listener;}};
+ const ime=installIme(field,{getEpoch:()=>1,commit:text=>sent.push(text),afterEnd:fn=>frames.push(fn)});
+ function compose(text='ni',confirmed=false){
+  handlers.compositionstart();
+  handlers.compositionupdate({data:'ni'});
+  if(confirmed)handlers.keydown({isTrusted:true,isComposing:true,keyCode:229,key:'Unidentified'});
+  handlers.input({isTrusted:true,isComposing:true,inputType:'insertFromComposition',data:text});
+  handlers.compositionend({isTrusted:true,data:text});
+ }
+ for(const cancel of [ime.cancelPreedit,handlers.blur]){
+  compose();
+  frames.shift()();
+  assert.equal(ime.isSettled(),false);
+  cancel();
+  frames.shift()();
+  assert.deepEqual(sent,[]);
+  assert.equal(ime.isSettled(),true);
+ }
+ // Choosing the identical candidate without another key is still a commit.
+ compose();frames.shift()();frames.shift()();
+ assert.deepEqual(sent,['ni']);
+ for(const text of ['ni','你']){
+  compose(text,true);
+  ime.cancelPreedit();
+  frames.shift()();
+ }
+ assert.deepEqual(sent,['ni','ni','你']);
+ compose();
+ handlers.keydown({key:'z'});
+ handlers.input({inputType:'insertText',data:'z'});
+ frames.shift()();
+ assert.deepEqual(sent,['ni','ni','你','ni','z']);
+ assert.equal(frames.length,0);
+});
 test('final input before compositionend also commits once',()=>{
  const h=setup();h.event('compositionstart');h.event('input',{data:'你好',inputType:'insertFromComposition',isComposing:false});h.event('compositionend',{data:'你好'});assert.deepEqual(h.sent,[[1,'你好']]);
 });

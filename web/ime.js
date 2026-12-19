@@ -2,12 +2,14 @@
 export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{},preedit=()=>{},afterEnd=callback=>callback(),canCommit=()=>true}){
  let active=false,owner=null,duplicate=null,discard=false,pending=null;
  let armedOwner=null,retiredComposition=false,composeKey=null,plainKey=null;
+ let unconfirmed='';
+ const showPreedit=text=>{unconfirmed=text;preedit(text);};
  const clear=()=>{if(element.value)element.value='';};
  const flush=()=>{
    const completed=pending;pending=null;
    if(completed&&completed.epoch===getEpoch()&&canCommit())commit(completed.text,completed.epoch);
  };
- const reset=()=>{retiredComposition=retiredComposition||active||pending!==null||duplicate!==null;active=false;owner=null;duplicate=null;discard=true;pending=null;composeKey=plainKey=null;clear();preedit('');};
+ const reset=()=>{retiredComposition=retiredComposition||active||pending!==null||duplicate!==null;active=false;owner=null;duplicate=null;discard=true;pending=null;composeKey=plainKey=null;clear();showPreedit('');};
  // A browser may restore focus to the same acknowledged lease after using a
  // control outside the typing channel. Preserve any retired composition guard.
  const armLease=epoch=>{
@@ -17,11 +19,11 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
  const beginLease=epoch=>epoch!==armedOwner&&armLease(epoch);
  const resumeLeaseFocus=epoch=>epoch===armedOwner&&armLease(epoch);
  element.addEventListener('compositionstart',()=>{
-   flush();onCompose();active=true;owner=getEpoch();duplicate=null;discard=false;retiredComposition=false;composeKey=plainKey=null;preedit('');
+   flush();onCompose();active=true;owner=getEpoch();duplicate=null;discard=false;retiredComposition=false;composeKey=plainKey=null;showPreedit('');
  });
  element.addEventListener('compositionupdate',event=>{
    const text=event.data??'';
-   preedit(active&&owner!==null&&owner===getEpoch()&&text.length<=4096?text:'');
+   showPreedit(active&&owner!==null&&owner===getEpoch()&&text.length<=4096?text:'');
  });
  element.addEventListener('compositionend',event=>{
    // GTK's dead-key/Compose path can omit compositionstart. Require the
@@ -37,18 +39,23 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    // retain an unbounded rejected composition just to recognize its duplicate.
    // A boolean quarantine drops late input until a new key/composition/reset.
    if(text.length>4096){duplicate=null;discard=true;}else duplicate=text;
-   clear();preedit('');
+   const echoed=text===unconfirmed;
+   clear();showPreedit('');
    if(epoch===null||epoch!==getEpoch()||!text){discard=true;return;}
    if(text.length>4096){commit(text,epoch);return;}
-   const completed={text,epoch};pending=completed;
-   // A blur-generated end can precede the browser's focus events. The
-   // caller waits for focus to settle, while reset can revoke this candidate.
-   afterEnd(()=>{if(pending===completed)flush();});
+   const completed={text,epoch,echoed};pending=completed;
+   // WebKitGTK can echo the preedit on focus loss and paint a frame before
+   // delivering pointerdown or blur. Give those events another turn to revoke
+   // the echo. A candidate selected without a key still commits on focus.
+   const settle=()=>{if(pending===completed)flush();};
+   if(echoed)afterEnd(()=>{if(pending===completed)afterEnd(settle);});
+   else afterEnd(settle);
  });
  element.addEventListener('keydown',event=>{
    composeKey=plainKey=null;
    // A consumed shortcut is not fresh typing and cannot release late input.
    if(event.defaultPrevented)return;
+   if(active&&event.isTrusted&&event.keyCode===229)unconfirmed='';
    if(!active&&!retiredComposition&&event.isTrusted&&event.keyCode===229&&event.key==='Unidentified'){
      const epoch=getEpoch();
      if(epoch!==null)composeKey={epoch};
@@ -101,6 +108,7 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    const epoch=getEpoch();if(epoch!==null&&text)typed(text,epoch);
  });
  element.addEventListener('blur',reset);
- return {reset,beginLease,resumeLeaseFocus,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
+ const cancelPreedit=()=>{if(active||pending?.echoed)reset();};
+ return {reset,cancelPreedit,beginLease,resumeLeaseFocus,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
 }
 

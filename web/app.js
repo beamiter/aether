@@ -395,7 +395,7 @@ const terminalKeys=installTerminalKeys({
   sendText:sendTerminalText,
 });
 const ime=installIme(imeInput,{getEpoch:inputOwner,
-canCommit:()=>!document.hidden&&(document.activeElement??imeInput)===imeInput,
+canCommit:()=>!document.hidden&&document.hasFocus()&&(document.activeElement??imeInput)===imeInput,
 afterEnd:callback=>{
   const flush=()=>{callback();refreshTerminalControls();};
   if(typeof requestAnimationFrame==='function')requestAnimationFrame(flush);else flush();
@@ -438,11 +438,11 @@ document.addEventListener?.('scroll',refreshImeGeometry,true);
 // browser moves focus, before the text element receives its blur event.
 document.addEventListener?.('pointerdown',event=>{
   if(event.target===terminalChatSend){event.preventDefault();return;}
-  if(event.target!==imeInput&&event.target!==canvas&&ime.isComposing())ime.reset();
+  if(event.target!==imeInput&&event.target!==canvas)ime.cancelPreedit();
 },true);
 terminalChatSend.addEventListener('mousedown',event=>event.preventDefault());
 document.addEventListener?.('keydown',event=>{
-  if(event.key==='Tab'&&!event.isComposing&&event.keyCode!==229&&ime.isComposing())ime.reset();
+  if(event.key==='Tab'&&!event.isComposing&&event.keyCode!==229)ime.cancelPreedit();
 },true);
 function resetTerminalKeys(){pasteReview.cancelReads();terminalKeys.reset();}
 globalThis.addEventListener?.('blur',()=>{ime.reset();resetTerminalKeys();paneIntent.cancel();});

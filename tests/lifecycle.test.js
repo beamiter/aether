@@ -2753,6 +2753,33 @@ test('composition commit reaches text IPC once and stale close commit is dropped
  ime.handlers.compositionstart();await h.click('#close');ime.handlers.compositionend({data:'旧文本'});ime.handlers.input({data:'旧文本',inputType:'insertText'});await tick();assert.deepEqual(seen,['中文']);
 });
 
+test('IME commit requires window focus even while the textarea stays active',async()=>{
+ const seen=[],frames=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='text_shell')seen.push(args.text);
+  return null;
+ },undefined,undefined,undefined,{},undefined,{requestAnimationFrame:fn=>frames.push(fn)});
+ await h.click('#open');
+ h.focus('#ime-input');
+ const field=h.el('#ime-input'),doc=h.el('#terminal-content').ownerDocument;
+ field.handlers.compositionstart();
+ field.handlers.compositionupdate({data:'ni'});
+ field.handlers.compositionend({data:'ni'});
+ frames.splice(0).forEach(fn=>fn());
+ doc.hasFocus=()=>false;
+ assert.equal(doc.activeElement,field);
+ frames.splice(0).forEach(fn=>fn());
+ await tick();
+ assert.deepEqual(seen,[]);
+ doc.hasFocus=()=>true;
+ field.handlers.compositionstart();
+ field.handlers.compositionend({data:'你'});
+ frames.splice(0).forEach(fn=>fn());
+ await tick();
+ assert.deepEqual(seen,['你']);
+});
+
 test('explicit recovery replaces lost frame and stale poll cannot overwrite it',async()=>{
  const old=deferred();let calls=0;const frame=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));frame.session='pty-demo';frame.revision=8;
  const h=harness(async(name)=>{if(name==='open_shell')return 1;if(name==='poll_shell')return ++calls===1?old.promise:null;if(name==='recover_shell')return frame;if(name==='ack_shell')return;throw Error(name)});
