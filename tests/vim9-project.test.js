@@ -1,7 +1,60 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installProjectTools,vimShortcut} from '../web/vim9-project.js';
-import {vimHit} from '../web/vim9-surface.js';
+import {installVimSurface,vimHit} from '../web/vim9-surface.js';
+
+test('a Vim poll drains a second click queued while the first release is in flight',async t=>{
+  const events={},motions=[];
+  const canvas={
+    addEventListener(type,callback){events[type]=callback;},
+    setPointerCapture(){},
+    getBoundingClientRect:()=>({left:10,top:15,width:160,height:80}),
+  };
+  const frame={supported:true,rows:4,columns:8,windows:[{
+    view:{row:0,column:0,rows:4,columns:8},window:2,buffer:4,changedtick:9,native_pointer:true,
+  }]};
+  const view={entry:'V',canvas,terminal:{rows:Array(4),cols:8},native:{generation:'9',frame}};
+  const observer=globalThis.ResizeObserver;
+  globalThis.ResizeObserver=class{observe(){}};
+  t.after(()=>{if(observer)globalThis.ResizeObserver=observer;else delete globalThis.ResizeObserver;});
+  const releases=[];
+  const surface=installVimSurface({viewport:{},canvas,getEntry:()=>view.entry,getSurface:()=>view,
+    focus(){},send(_,fields){
+      const {kind}=fields.hit.motion;
+      motions.push(kind);
+      return kind==='release'?new Promise(resolve=>releases.push(resolve)):Promise.resolve();
+    }});
+  const press={button:0,pointerId:1,clientX:15,clientY:20,preventDefault(){}};
+  function click(){
+    events.pointerdown(press);
+    events.pointerup({...press,clientX:55});
+    events.lostpointercapture();
+  }
+  click();
+  const poll=surface.flushPointerWrites('V').then(()=>motions.push('poll'));
+  click();
+  releases[0]();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(motions,['press','release','press','release']);
+  releases[1]();
+  await poll;
+  assert.equal(motions.at(-1),'poll');
+
+  click();
+  const oldPoll=surface.flushPointerWrites('V');
+  surface.reset();
+  view.entry='W';
+  click();
+  releases[2]();
+  await oldPoll;
+  let ready=false;
+  const nextPoll=surface.flushPointerWrites('W').then(()=>{ready=true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(ready,false);
+  releases[3]();
+  await nextPoll;
+  assert.equal(ready,true);
+});
 
 test('editor bindings preserve Vim commands, composition, AltGraph and plain function keys',()=>{
   for(const key of ['p','o','w','g','f','b','v','c','i','['])assert.equal(vimShortcut({ctrlKey:true,key}),null);

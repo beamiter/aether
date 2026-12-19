@@ -2111,28 +2111,79 @@ def exercise_first_remote(driver, owned):
     print(json.dumps({"remote_shell_without_source_tab": True, "remote_shell_reopened_after_close": True}), flush=True)
 
 
-def close_added_tab(driver):
+STALE_CLOSE = "Close workspace tabs: Terminal activity changed during close inspection. Prepare again."
+
+
+def tab_close_state(driver):
+    return driver.execute("""
+        const get = id => document.getElementById(id);
+        const pane = get('active-pane').dataset;
+        return {
+            tabs: Array.from(get('workspace-group-tab-list').children, tab =>
+                [tab.dataset.groupId, tab.dataset.paneKey, tab.getAttribute('aria-current') === 'true']),
+            ready: !get('terminal-close-tab').disabled && !get('input').disabled &&
+                (pane.presentation === 'terminal' || pane.chatSurface === 'prompt'),
+            review: get('terminal-close-review').open,
+            status: get('status').textContent
+        };
+    """)
+
+
+def shell_at_prompt(identity):
+    pid, started = identity
+    stat = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    assert started and stat[19] == started, "the added shell changed before close"
+    return stat[0] == 'S' and int(stat[2]) == int(stat[3]) == int(stat[5]) == pid
+
+
+def close_added_tab(driver, identity, original):
     # Close the entire added tab. The pane-only Close action intentionally
     # leaves unrelated workspace tabs parked when the last split goes away.
+    wait_for(lambda: shell_at_prompt(identity), "the added shell did not regain the foreground")
+    before = tab_close_state(driver)
+    tabs = before["tabs"]
+    assert before["ready"] and not before["review"] and len(tabs) == 2
+    source, = [tab[:2] for tab in tabs if not tab[2]]
+    assert NATIVE["birth"](original[0]) == original[1]
+
+    def result():
+        state = tab_close_state(driver)
+        if state["review"] or len(state["tabs"]) == 1:
+            return state
+        assert state["tabs"] == tabs, "tab selection changed during close"
+        if state["ready"] and state["status"] == STALE_CLOSE and before["status"] != STALE_CLOSE:
+            return state
+
     driver.click("#terminal-close-tab")
-    check(driver, """
-        document.querySelector('#terminal-close-review').open ||
-        document.querySelector('#workspace-group-tab-list').childElementCount === 1
-    """, "tab close did not finish or request confirmation")
-    if driver.execute("return document.querySelector('#terminal-close-review').open"):
+    state = wait_for(result, "tab close did not finish or request confirmation")
+    if state["review"]:
+        assert state["tabs"] == tabs
         assert driver.execute("return document.activeElement.id === 'terminal-close-cancel'")
         driver.click("#terminal-close-confirm")
+    elif len(state["tabs"]) == 2:
+        # An idle jsh can wake during native inspection. Only a fresh explicit
+        # refusal permits one new request for the same owned, foreground shell.
+        # Never reuse an approval or confirm a second request automatically.
+        wait_for(lambda: shell_at_prompt(identity), "the refused shell did not settle")
+        assert NATIVE["birth"](original[0]) == original[1]
+        assert tab_close_state(driver) == state, "the refused close target changed"
+        driver.click("#terminal-close-tab")
+        print(json.dumps({"tab_close_prepared_again": True}), flush=True)
     check(driver, """
         document.querySelector('#active-pane').dataset.presentation === 'terminal' &&
         document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
         document.activeElement.id === 'ime-input' && !document.querySelector('#close').disabled
     """, "the original plain shell did not resume")
+    assert tab_close_state(driver)["tabs"] == [[*source, True]]
+    assert NATIVE["birth"](original[0]) == original[1]
+    wait_for(lambda: NATIVE["birth"](identity[0]) != identity[1], "the added shell survived close")
 
 
 def verify_tab_input(driver, receipt, mode, original):
     driver.type("#ime-input", f"echo $$ > {receipt}" + ENTER)
     wait_for(lambda: receipt.exists() and receipt.stat().st_size, f"{mode} tab ignored input")
-    assert NATIVE["shell_identity"](receipt) != original
+    identity = NATIVE["shell_identity"](receipt)
+    assert identity[1] and identity != original
     # The file can appear before jsh finishes the command. Close only after
     # the new card and prompt have settled, so the close review stays current.
     check(driver, """
@@ -2141,7 +2192,7 @@ def verify_tab_input(driver, receipt, mode, original):
          (document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
           !!document.querySelector('#terminal-chat-transcript .command-block')))
     """, f"{mode} tab did not return to its prompt", mode)
-    close_added_tab(driver)
+    close_added_tab(driver, identity, original)
 
 
 def exercise_custom_shell(driver, owned):
@@ -2171,7 +2222,7 @@ def exercise_custom_shell(driver, owned):
         document.activeElement.id === 'ime-input'
     """, "Ctrl+Shift+T did not open one writable jsh tab with the requested Chat view")
     assert NATIVE["shell_identity"](proof) == (pid, started)
-    close_added_tab(driver)
+    verify_tab_input(driver, owned / "tab-initial", "chat", (pid, started))
     for mode in ("block", "unified", "chat", "terminal"):
         driver.click("#settings-open")
         driver.click(f'#new-tab-view option[value="{mode}"]')

@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 FIXTURE = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
+WORKBENCH = runpy.run_path(str(Path(__file__).with_name("test-workbench-webkit.py")))
 
 
 class Clock:
@@ -99,6 +100,49 @@ class HyperlinkEvidence(unittest.TestCase):
         sent = [c.args[2]["actions"][0] for c in driver.command.call_args_list if c.args[:2] == ("POST", "/actions")]
         self.assertEqual([item["type"] for item in sent], ["pointer", "key"])
         self.assertEqual(sent[1]["actions"], [{"type": "keyDown", "value": "\ue009"}])
+
+
+class TabCloseEvidence(unittest.TestCase):
+    before = {"tabs": [["g1", "3", False], ["g2", "4", True]], "ready": True, "review": False, "status": ""}
+    refused = dict(before, status=WORKBENCH["STALE_CLOSE"])
+    close = call("#terminal-close-tab")
+
+    def setUp(self):
+        self.driver = Mock()
+        self.driver.execute.return_value = True
+
+    def attempt(self, *states, births=("original",) * 3):
+        close_tab = WORKBENCH["close_added_tab"]
+        read = Mock(side_effect=itertools.chain(states, itertools.repeat(states[-1])))
+        clock = Clock()
+        with patch.dict(close_tab.__globals__, tab_close_state=read, shell_at_prompt=lambda owner: owner == (4, "added")), \
+                patch.dict(WORKBENCH["NATIVE"], birth=Mock(side_effect=[*births, None])), \
+                patch.object(FIXTURE["time"], "monotonic", clock.monotonic), \
+                patch.object(FIXTURE["time"], "sleep", clock.sleep), contextlib.redirect_stdout(io.StringIO()):
+            close_tab(self.driver, (4, "added"), (3, "original"))
+
+    def test_fresh_refusal_allows_one_new_request_for_same_shell(self):
+        self.attempt(self.before, self.refused, self.refused, {"tabs": [["g1", "3", True]]})
+        self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
+
+    def test_second_request_cannot_retry_or_confirm_a_new_review(self):
+        self.driver.execute.return_value = False
+        with self.assertRaisesRegex(AssertionError, "original plain shell did not resume"):
+            self.attempt(self.before, self.refused, self.refused, dict(self.refused, review=True))
+        self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
+
+    def test_stale_refusal_or_changed_target_never_repeats_close(self):
+        changed = dict(self.refused, tabs=[["g1", "3", False], ["g2", "5", True]])
+        for name, initial, recheck, birth in [
+            ("old status", self.refused, self.refused, "original"),
+            ("new pane", self.before, changed, "original"),
+            ("reused PID", self.before, self.refused, "replacement"),
+        ]:
+            with self.subTest(name):
+                self.driver.reset_mock()
+                with self.assertRaises(AssertionError):
+                    self.attempt(initial, self.refused, recheck, births=("original", birth, "original"))
+                self.assertEqual(self.driver.click.call_args_list, [self.close])
 
 
 class TabActivationEvidence(unittest.TestCase):

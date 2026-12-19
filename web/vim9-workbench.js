@@ -212,6 +212,10 @@ function installVim9(document, invoke) {
     if(polling||current?.entryId!==entryId)return;
     polling=entryId;
     try {
+      // A poll acknowledges the displayed generation and retires the previous
+      // one. Don't let it overtake a queued drag or release for that frame.
+      await surface.flushPointerWrites(entryId);
+      if(current?.entryId!==entryId)return;
       const receipt = await command('poll', {entryId, terminalRevision: terminal?.revision ?? null, renderGeneration: native?.generation ?? null,
         toolsRevision: project.revision()});
       if (current?.entryId === entryId) apply(receipt);

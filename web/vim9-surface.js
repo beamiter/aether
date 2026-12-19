@@ -21,7 +21,22 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   let serial=0,press=null,move=null,moveFrame=null;
   let wheel=null,wheelFrame=null;
   const locate=(event,scroll)=>vimHit(getSurface(),event.clientX,event.clientY,scroll);
-  const submit=(sample,motion)=>send('surface',{hit:{...sample.hit,motion}},sample.entry);
+  let pointerWrite=null;
+  function submit(sample,motion){
+    const receipt=send('surface',{hit:{...sample.hit,motion}},sample.entry);
+    // Input is serialized. Its last accepted pointer write also covers all
+    // earlier phases, including a drag queued before the button went up.
+    if(motion.kind!=='scroll'&&receipt)pointerWrite=receipt;
+  }
+  async function flushPointerWrites(entry){
+    // A second click can arrive while the previous release is in flight.
+    // Never consume a replacement editor's writes on behalf of the old one.
+    while(pointerWrite&&getEntry()===entry){
+      const receipt=pointerWrite;
+      pointerWrite=null;
+      await receipt;
+    }
+  }
   function cancel(){
     if(moveFrame!==null)cancelAnimationFrame(moveFrame);
     if(wheelFrame!==null)cancelAnimationFrame(wheelFrame);
@@ -120,5 +135,5 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   }
   const observer=new ResizeObserver(fit);
   observer.observe(viewport);
-  return {fit,cancel,reset(){cancel();sizes.cancelPending();fitted=null;}};
+  return {fit,cancel,flushPointerWrites,reset(){cancel();pointerWrite=null;sizes.cancelPending();fitted=null;}};
 }
