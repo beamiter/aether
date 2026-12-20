@@ -47,6 +47,38 @@ def confirm_native_focus(title, focused_title, request_focus):
         return False
 
 
+def enter_fixture_command(driver, state, text):
+    # Tiling the other GTK window can change the drawer layout after Sway
+    # and WebKit agree on focus. Never replay Send or append to a partial draft.
+    owner = state()["current_tab"]
+    require(owner, "clipboard fixture has no selected terminal")
+
+    def ready():
+        current = state()
+        require(current["current_tab"] == owner, "clipboard fixture terminal changed")
+        require(not current["draft"], "clipboard fixture input is not empty")
+        return current["writable"]
+
+    F["wait_for"](ready, "clipboard fixture input did not become writable", timeout=3)
+    try:
+        driver.type("#input", text)
+    except F["ProtocolError"] as error:
+        if error.error != "element not interactable":
+            raise
+        # Reopen the real control through the driver's normal panel handling.
+        F["wait_for"](ready, "clipboard fixture input lost its writer", timeout=3)
+        driver.click("#input")
+        F["wait_for"](
+            lambda: ready() and driver.execute("return document.activeElement === document.querySelector('#input')"),
+            "clipboard fixture input did not regain focus", timeout=3,
+        )
+        driver.type("#input", text)
+    current = state()
+    require(current["current_tab"] == owner and current["draft"] == text,
+            "clipboard fixture command or owner changed before Send")
+    driver.click("#send")
+
+
 CLIPBOARD_DIAGNOSTICS = """
 if (!window.clipboardFixtureDiagnostics) {
   const original = window.fetch.bind(window);
@@ -438,8 +470,7 @@ def run(args):
                 )
 
         def command(text):
-            driver.type("#input", text)
-            driver.click("#send")
+            enter_fixture_command(driver, state, text)
             wait(
                 lambda: state()["writable"] and not state()["draft"],
                 "terminal input did not settle",
