@@ -614,7 +614,7 @@ impl LocalSessions {
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {
             bridge,
-            vim_shell: editor_env
+            vim_shell: shell_env
                 .iter()
                 .any(|(key, _)| key == "JTERM_VIM9_FRONTEND"),
             remote_shell: remote_host.is_some(),
