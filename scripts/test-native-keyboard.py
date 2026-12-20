@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,27 @@ def locked_core():
     if len(engines) != 1:
         raise RuntimeError("expected one locked jterm_engine checkout")
     return engines[0]
+
+
+def await_terminal_fit(timeout=10):
+    # A direct child can negotiate keyboard mode before the WebView receives
+    # open_shell. The fresh profile queues its first resize after focusing the
+    # input surface. Block SIGWINCH before inspecting the initial 80x24 grid so
+    # a resize between the size check and the wait cannot be missed.
+    changes = {signal.SIGWINCH}
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, changes)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            grid = os.get_terminal_size(0)
+            if min(grid) > 0 and grid != (80, 24):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"no initial Aether PTY fit, still at {grid}")
+            signal.sigtimedwait(changes, remaining)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def run(args, state):
@@ -66,7 +88,8 @@ def run(args, state):
     launch = [str(binary), "--no-restore"]
     ready = root / "shell-started"
     if args.mode == "terminal":
-        launch += ["--execute", str(witness)]
+        launch += ["--execute", sys.executable, "-B", str(Path(__file__).resolve()),
+                   "--after-terminal-fit", str(witness)]
     else:
         jsh = shutil.which("jsh")
         if not jsh:
@@ -117,6 +140,9 @@ def run(args, state):
 
 if __name__ == "__main__":
     os.umask(0o077)
+    if len(sys.argv) == 3 and sys.argv[1] == "--after-terminal-fit":
+        await_terminal_fit()
+        os.execl(sys.argv[2], sys.argv[2])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path, help="a new private evidence directory")
