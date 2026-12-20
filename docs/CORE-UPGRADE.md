@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## da5e74d · 2026-12-20
+
+The session, bridge and desktop use `da5e74da15469f86096ccb936f1f2840cc077b97`.
+When a fullscreen application deletes and resends the same PNG at a
+different grid size, the engine can share pixels with a still-visible
+frame. Each placement keeps its own bounds and identity. The existing
+4 MiB retained-image limit still applies to distinct pixel data.
+
 ## 0641235 · 2026-12-20
 
 The session, bridge and desktop use `064123578b5b0a16f020e19250f0055b1a7caa7d`.

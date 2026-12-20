@@ -1172,6 +1172,13 @@ or single code block to your draft. You can start drafting during a reply
 or approval. Each conversation keeps its own text and project images in
 memory. Only an explicit send submits a message.
 
+In fullscreen Codex CLI, click an image link in a reply to preview it.
+In 0.172.0-alpha.2, press `Ctrl+X` then `t` for **Open in sidebar**, select
+a source file, Markdown file or image and press Enter. With a preview open,
+press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
+or restore the pane. Switch images with `←` / `→`. Press Esc in the preview
+to close it, or `Ctrl+X` then `c` to return to the main composer.
+
 When Codex runs inline, scroll up or press Page Up to read retained output.
 Drag directly on the history, double-click a word, or hold Alt and drag
 to select a rectangle. Ctrl+Shift+C copies the selected text and keeps

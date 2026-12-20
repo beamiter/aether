@@ -55,9 +55,11 @@ The engine admits up to 32 raster resources and 4 MiB of RGBA per local PTY,
 including resources referenced by retained history or immutable frames. The
 local canvas displays static direct Kitty RGB, RGBA, and PNG transfers on both
 screens. An image-capable local shell advertises `TERM_PROGRAM=aether-kitty` so
-the Codex CLI can select Kitty graphics for sidebar image previews. Terminal
-updates alongside an unchanged image redraw only the image pixels in damaged
-cells.
+the Codex CLI can select Kitty graphics for sidebar image previews. The canvas
+draws consecutive rows of a single image placement together to prevent
+horizontal seams at fractional display scales. Gaps and overlapping images
+interrupt the run. Terminal updates alongside an unchanged image redraw only
+the image pixels in damaged cells.
 
 The local history request uses the same Channel cell and raster types in a
 read-only page. Each paint row carries its original archive anchor and the

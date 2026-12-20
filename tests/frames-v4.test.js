@@ -792,7 +792,7 @@ test('compact history copy runs recover exact UTF16 offsets with legacy row fall
 });
 
 
-test('aligned consecutive image slices share one draw while unsafe and interrupted runs stay separate',()=>{
+test('continuous image slices share one clip even at fractional scale, without crossing damage or overlays',()=>{
  const rgba=Buffer.from(Array.from({length:16},(_,pixel)=>[pixel*13,50,90,pixel%2?128:255]).flat()).toString('base64');
  const resource={id:'1',width:2,height:8,columns:2,rows:8,rgba};
  const imageCell={text:' ',width:1,style:0,foreground:'#ffffff',background:'#112233'};
@@ -817,8 +817,25 @@ test('aligned consecutive image slices share one draw while unsafe and interrupt
  assert.deepEqual(grouped.draws[0].clip,[12,0,24,192]);
  assert.deepEqual(grouped.draws[0].bounds,[12,0,24,192]);
  assert.equal(grouped.stack.length,0);
+ // At 120%, each 24px terminal row occupies 28.8 backing pixels. Independent
+ // clips along these edges leave dark seams in an opaque Codex sidebar.
+ const alternate=admit({...metadata,stamp:{...metadata.stamp,screen:'alternate'}});
+ const resized=canvas();
+ for(const scale of [1.2,1.25,2]){
+  resized.draws.length=0;
+  paint(resized.surface,alternate,scale);
+  assert.equal(resized.draws.length,1);
+  assert.equal(resized.draws[0].scale,scale);
+  assert.deepEqual(resized.draws[0].clip,[12,0,24,192]);
+  assert.deepEqual(resized.draws[0].bounds,[12,0,24,192]);
+ }
+ const sidebar=resized.draws[0].source;
+ resized.draws.length=0;
+ paint(resized.surface,base,2);
+ assert.equal(resized.draws.length,1);
+ assert.notEqual(resized.draws[0].source,sidebar,'primary image uses its own admitted resource');
  for(const [label,change,scale] of [
-  ['fractional',()=>{},1.25],['alpha',g=>{g.globalAlpha=.5;},1],
+  ['fractional alpha',g=>{g.globalAlpha=.5;},1.2],['alpha',g=>{g.globalAlpha=.5;},1],
   ['blend',g=>{g.globalCompositeOperation='copy';},1],['filter',g=>{g.filter='blur(1px)';},1],
   ['shadow',g=>{g.shadowOffsetY=1;},1],
  ]){
@@ -828,8 +845,6 @@ test('aligned consecutive image slices share one draw while unsafe and interrupt
   assert.ok(current.draws.every(draw=>draw.bounds[1]===0));
   assert.equal(current.stack.length,0);
  }
- const doubled=canvas();paint(doubled.surface,base,2);
- assert.equal(doubled.draws.length,1);assert.equal(doubled.draws[0].scale,2);
  const discontinuous=admit({...metadata,rows:metadata.rows.map((row,index)=>index===2
   ?{...row,image_slices:[{id:'1',column:1,slice:1}]}:row)});
  const discontinuousCanvas=canvas();paint(discontinuousCanvas.surface,discontinuous,1);
@@ -844,6 +859,12 @@ test('aligned consecutive image slices share one draw while unsafe and interrupt
  assert.deepEqual(overlapCanvas.draws.map(draw=>[draw.source.tag,draw.clip]),[
   [0,[12,0,24,48]],[0,[12,48,24,24]],[1,[24,48,24,24]],[0,[12,72,24,120]],
  ]);
+ const fractional=canvas();paint(fractional.surface,overlap,1.2);
+ assert.deepEqual(fractional.draws.map(draw=>draw.clip),overlapCanvas.draws.map(draw=>draw.clip));
+ const shifted=admit({...metadata,rows:metadata.rows.map((row,index)=>index<3?row:
+  {...row,image_slices:[{id:'1',column:2,slice:index}]})});
+ const moving=canvas();paint(moving.surface,shifted,1.2);
+ assert.deepEqual(moving.draws.map(draw=>draw.clip),[[12,0,24,72],[24,72,24,120]]);
  const dirty={kind:'delta',stamp:{...metadata.stamp,revision:String(BigInt(base.revision)+1n)},
   base_revision:base.revision,rows:[0,2,3].map(index=>({index,row:{...metadata.rows[index],
    cells:metadata.rows[index].cells.map((cell,column)=>column===(index===3?0:2)?{...cell,text:'X'}:cell)}}))};

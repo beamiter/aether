@@ -172,13 +172,15 @@ function rentIndices(length) {
   return view;
 }
 
-function paintImages(canvas, g, frame, damage, cw, ch, aligned) {
+function paintImages(canvas, g, frame, damage, cw, ch) {
   let safeComposition;
   for (let index=0; index<damage.length; index++) {
     const {y,first,last} = damage[index];
     const slices = frame.rows[y].imageSlices ?? [];
     let count = 1;
-    if (aligned && safeComposition !== false && slices.length === 1 && first === 0 && last === frame.cols) {
+    // At fractional scales, two antialiased clips on a shared row boundary
+    // let the background show through. Clip a continuous placement once.
+    if (safeComposition !== false && slices.length === 1 && first === 0 && last === frame.cols) {
       const source = slices[0], image = frame.images[source.id];
       if (source.column + image.columns <= frame.cols) {
         let end = index+1;
@@ -202,8 +204,7 @@ function paintImages(canvas, g, frame, damage, cw, ch, aligned) {
       const x = column * cw, width = image.columns * cw;
       g.save();
       try {
-        // Adjacent slices share the exact full-image sampling transform. Only
-        // integer backing edges can merge their clips without changing seams.
+        // Clipping a partial or interrupted run never rescales the source.
         g.beginPath();g.rect(left*cw,y*ch,(right-left)*cw,ch*count);g.clip();
         g.drawImage(source,x,(y-slice)*ch,width,image.rows*ch);
       } finally {
@@ -893,7 +894,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       }
     }
   }
-  paintImages(canvas,g,frame,damage,cw,ch,mergeBackgrounds);
+  paintImages(canvas,g,frame,damage,cw,ch);
   if (frame.selection) {
     g.fillStyle = '#78a8f46b';
     for (const {row,first,last} of frame.selection) g.fillRect(first*cw,row*ch,(last-first)*cw,ch);
