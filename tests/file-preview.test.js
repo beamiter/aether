@@ -297,8 +297,11 @@ test('actual panel controller requires explicit local confirmation after Ctrl-le
 });
 test('plain local terminal click does not open preview; Ctrl-click requires explicit confirmation',async()=>{
  const h=panelHarness();let reads=0;
+ const pointer={clientX:30,clientY:10};
+ assert.equal(h.api.terminalReferenceAt(pointer),null);
  h.el('#preview-folder').files=[{...file('root/src/App.tsx','one'),arrayBuffer:async()=>{reads++;return bytes('one');}}];
  h.el('#preview-folder').handlers.change();
+ assert.equal(h.api.terminalReferenceAt(pointer)?.path,'src/App.tsx');
  h.pointer('pointerdown');h.pointer('pointerup');h.click({ctrlKey:false,isTrusted:true});
  assert.equal(h.el('#file-preview').hidden,true,'plain single-click must not accidentally open preview');
  assert.equal(reads,0);

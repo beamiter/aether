@@ -512,6 +512,41 @@ async fn ack_local_stream<R: tauri::Runtime>(
     .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TerminalImageAction {
+    Open,
+    Copy,
+}
+
+#[tauri::command]
+async fn terminal_image_action<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    revision: local_sessions::Counter,
+    row: u16,
+    col: u16,
+    action: TerminalImageAction,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    let image = run_attached(bridge.inner().clone(), owner, move |bridge, _| {
+        bridge.acknowledged_image(revision.get(), usize::from(row), usize::from(col))
+    })
+    .await?;
+    let (width, height) = (image.width(), image.height());
+    match action {
+        TerminalImageAction::Open => {
+            jterm_core::image_viewer::open_rgba(width, height, image, |image| image.rgba())
+                .map_err(|error| format!("Could not open terminal image: {error}"))
+        }
+        TerminalImageAction::Copy => {
+            jterm_core::image_viewer::copy_rgba(width, height, image, |image| image.rgba())
+                .map_err(|error| format!("Could not copy terminal image: {error}"))
+        }
+    }
+}
+
 #[tauri::command]
 async fn open_terminal_hyperlink<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -1313,6 +1348,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             set_local_observers,
             ack_local_stream,
             open_terminal_hyperlink,
+            terminal_image_action,
             copy_terminal_text,
             shell_status,
             history_shell,

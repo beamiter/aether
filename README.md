@@ -1172,6 +1172,17 @@ or single code block to your draft. You can start drafting during a reply
 or approval. Each conversation keeps its own text and project images in
 memory. Only an explicit send submits a message.
 
+In a local fullscreen Codex CLI session, left-click an image in a reply or
+its sidebar preview to open it in your default image viewer. Ctrl+click
+copies the image to the clipboard. Existing links keep their Ctrl+click
+action. Both operations preserve the pixels Codex sent, which may have a
+lower resolution than the original. Copying images uses `xclip` on X11
+and `wl-copy` on Wayland.
+
+Press `Ctrl+Shift+V` or `Shift+Insert` to paste text or attach a screenshot.
+Press `Shift+Enter` to start another line without submitting the draft.
+These shortcuts were verified with Codex CLI 0.179.0.
+
 In fullscreen Codex CLI, click an image link in a reply to preview it.
 In 0.172.0-alpha.2, press `Ctrl+X` then `t` for **Open in sidebar**, select
 a source file, Markdown file or image and press Enter. With a preview open,

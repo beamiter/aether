@@ -1,5 +1,19 @@
 # Shared core upgrades
 
+## bd8164a · 2026-12-20
+
+The session, bridge and desktop use `bd8164ac1bb456c8b68ff2a2a098612565d3f797`.
+Ctrl+click copies an acknowledged terminal image. The local terminal reads
+the desktop clipboard in input order for Ctrl+Shift+V and Shift+Insert,
+including when WebKit provides no text for a screenshot.
+
+## 3b432ec · 2026-12-20
+
+The session, bridge and desktop use `3b432ec3aa36520dd083a17336cd077548c7a8e3`.
+A plain click on a terminal image opens the system image viewer. The
+desktop checks the active local session and acknowledged frame, then
+exports the selected pixels to a private PNG.
+
 ## da5e74d · 2026-12-20
 
 The session, bridge and desktop use `da5e74da15469f86096ccb936f1f2840cc077b97`.

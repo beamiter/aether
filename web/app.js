@@ -3254,6 +3254,65 @@ function describeCursor(frame=visibleLiveFrame()){
   const description=`${size} cells · cursor row ${frame.cursor_row+1}, column ${frame.cursor_col+1} · ${frame.cursor_shape}${frame.cursor_visible?'':' (hidden)'}${frame.pending_wrap?' · wrap pending':''}`;
   if(cursorStatus.textContent!==description)cursorStatus.textContent=description;
 }
+function imageAt(event,frame=visibleLiveFrame()){
+  if(!owner||owner.session===sshSession||changingTab||recovery||input.disabled||inlineHistory.active()||
+      !frame?.images||frame.session!==owner.session||frame.epoch!==owner.epoch)return null;
+  if(!Object.keys(frame.images).length)return null;
+  const point=terminalCellAt(frame,canvas,event.clientX,event.clientY);
+  if(!point)return null;
+  const slices=admittedRows(frame.rows)[point.row]?.imageSlices;
+  const slice=slices?.findLast(({column,id})=>point.col>=column&&point.col<column+frame.images[id].columns);
+  return slice?{...point,image:frame.images[slice.id],revision:frame.revision}:null;
+}
+// Mouse-reporting applications prevent the DOM click. Observe both pointer
+// edges without interfering with their capture or the selection controller.
+let imagePress=null,lastImageClick=null,imageOwnsClick=false;
+function imageActionAt(event,frame=visibleLiveFrame()){
+  if(!event.isTrusted||!event.isPrimary||event.button!==0||event.altKey||event.shiftKey||
+      event.metaKey||event.getModifierState?.('AltGraph'))return null;
+  const hit=imageAt(event,frame);
+  if(!hit)return null;
+  // Ctrl-click on a link belongs to its original handler, even if a
+  // graphic overlaps the linked cell.
+  if(event.ctrlKey&&(hyperlinkAt(event,frame)||filePreview.terminalReferenceAt?.(event)))return null;
+  return {...hit,action:event.ctrlKey?'copy':'open'};
+}
+const cancelImagePress=()=>{imagePress=null;};
+canvas.addEventListener('pointerdown',event=>{
+  const hit=imageActionAt(event);
+  imageOwnsClick=!!hit;
+  imagePress=hit?{owner,image:hit.image,action:hit.action,id:event.pointerId,
+    x:event.clientX,y:event.clientY,time:event.timeStamp}:null;
+  if(!hit)lastImageClick=null;
+},true);
+function movedFromImage(event){
+  return imagePress&&(imagePress.id!==event.pointerId||
+    Math.hypot(event.clientX-imagePress.x,event.clientY-imagePress.y)>=3);
+}
+canvas.addEventListener('pointerup',event=>{
+  const pressed=imagePress;
+  const valid=pressed&&pressed.owner===owner&&!movedFromImage(event);
+  cancelImagePress();
+  // Selection may still be showing the press frame while a newer one is
+  // already acknowledged. Both must identify the same painted resource.
+  const hit=valid&&imageActionAt(event,state);
+  if(!hit||hit.action!==pressed.action||hit.image!==pressed.image||
+      imageActionAt(event)?.image!==hit.image)return;
+  // PointerEvent.detail is usually zero in WebKit. Match the terminal's
+  // word double-click interval without retaining the raster between clicks.
+  const previous=lastImageClick;
+  const {action,x,y,time}=pressed;
+  lastImageClick={owner,imageId:hit.image.id,action,x,y,time};
+  if(previous?.owner===owner&&previous.imageId===hit.image.id&&previous.action===action&&
+      time>=previous.time&&time-previous.time<=450&&Math.hypot(x-previous.x,y-previous.y)<=5)return;
+  void invoke('terminal_image_action',{owner,action,revision:hit.revision,row:hit.row,col:hit.col}).catch(error=>{
+    if(owner===pressed.owner)status.textContent=String(error?.message??error);
+  });
+},true);
+for(const type of ['pointercancel','pointerleave','lostpointercapture','wheel']){
+  canvas.addEventListener(type,cancelImagePress,true);
+}
+globalThis.addEventListener?.('blur',cancelImagePress);
 function hyperlinkAt(event,frame=visibleLiveFrame()){
   if(!owner||owner.session===sshSession||!supportsChannelRendition(frame?.version)||
       frame.session!==owner.session||frame.epoch!==owner.epoch)return null;
@@ -3297,28 +3356,38 @@ function showHyperlinkUnderline(link){
 function refreshHyperlinkHint(frame=visibleLiveFrame()){
   const pointer=hoveredLinkPoint;
   if(!owner||owner!==pointer?.attachment||!frame)hoveredLinkPoint=null;
-  const link=hoveredLinkPoint?.ctrlOnly?hyperlinkAt(pointer,frame):null;
-  const visible=link&&(!document.elementFromPoint||document.elementFromPoint(pointer.clientX,pointer.clientY)===canvas);
-  const title=visible?`Ctrl-click to open ${link.target}`:'';
+  const image=(hoveredLinkPoint?.plain||hoveredLinkPoint?.ctrlOnly)&&imageAt(pointer,frame);
+  const link=(image||hoveredLinkPoint?.ctrlOnly)&&hyperlinkAt(pointer,frame);
+  const reference=image&&!link&&filePreview.terminalReferenceAt?.(pointer);
+  const visible=(link||image)&&(!document.elementFromPoint||document.elementFromPoint(pointer.clientX,pointer.clientY)===canvas);
+  let title='';
+  if(visible){
+    if(pointer.ctrlOnly&&link)title=`Ctrl-click to open ${link.target}`;
+    else if(pointer.ctrlOnly&&reference)title=`Ctrl+Click to preview ${reference.path}`;
+    else if(pointer.ctrlOnly)title='Ctrl-click to copy image';
+    else title='Click to open in the default image viewer'+(link||reference?'':' · Ctrl-click to copy image');
+  }
   if(canvas.title!==title)canvas.title=title;
   const nextCursor=visible?'pointer':'';
   if(canvas.style.cursor!==nextCursor)canvas.style.cursor=nextCursor;
-  showHyperlinkUnderline(visible?link:null);
+  showHyperlinkUnderline(visible&&pointer.ctrlOnly?link:null);
 }
 function clearHyperlinkHint(){
   hoveredLinkPoint=null;
   refreshHyperlinkHint(null);
 }
-function hyperlinkModifier(event,pressed){
+function pointerModifiers(event,pressed){
   // WebKitGTK may report the modifier mask from just before the key event.
   const held=(key,flag)=>event.key===key?pressed:flag;
-  return Boolean(held('Control',event.ctrlKey)&&!held('Shift',event.shiftKey)&&
-    !held('Alt',event.altKey)&&!held('Meta',event.metaKey));
+  const ctrl=held('Control',event.ctrlKey);
+  const other=held('Shift',event.shiftKey)||held('Alt',event.altKey)||held('Meta',event.metaKey);
+  return {ctrlOnly:Boolean(ctrl&&!other),plain:!ctrl&&!other};
 }
 function updateHyperlinkModifier(event,pressed){
-  const ctrlOnly=hyperlinkModifier(event,pressed);
-  if(!hoveredLinkPoint||hoveredLinkPoint.ctrlOnly===ctrlOnly)return;
+  const {ctrlOnly,plain}=pointerModifiers(event,pressed);
+  if(!hoveredLinkPoint||(hoveredLinkPoint.ctrlOnly===ctrlOnly&&hoveredLinkPoint.plain===plain))return;
   hoveredLinkPoint.ctrlOnly=ctrlOnly;
+  hoveredLinkPoint.plain=plain;
   refreshHyperlinkHint();
 }
 document.addEventListener?.('keydown',event=>updateHyperlinkModifier(event,true),true);
@@ -3326,11 +3395,19 @@ document.addEventListener?.('keyup',event=>updateHyperlinkModifier(event,false),
 globalThis.addEventListener?.('blur',clearHyperlinkHint);
 document.addEventListener?.('visibilitychange',()=>{if(document.hidden)clearHyperlinkHint();});
 canvas.addEventListener('pointermove',event=>{
-  hoveredLinkPoint={attachment:owner,clientX:event.clientX,clientY:event.clientY,ctrlOnly:hyperlinkModifier(event)};
+  if(movedFromImage(event))cancelImagePress();
+  hoveredLinkPoint={attachment:owner,clientX:event.clientX,clientY:event.clientY,...pointerModifiers(event)};
   refreshHyperlinkHint();
 });
 canvas.addEventListener('pointerleave',clearHyperlinkHint);
 canvas.addEventListener('click',event=>{
+  // A new frame may have arrived after the pointerup. Never let the same
+  // image gesture also activate a newly painted file or OSC 8 link.
+  if(imageOwnsClick&&event.isTrusted&&event.button===0&&event.ctrlKey){
+    imageOwnsClick=false;
+    event.preventDefault();
+    return;
+  }
   if(!event.isTrusted||event.defaultPrevented||event.button!==0||!event.ctrlKey||event.altKey||event.shiftKey||event.metaKey)return;
   const link=hyperlinkAt(event);
   if(!link)return;
@@ -3498,6 +3575,15 @@ function clipboardHasImage(data){
   if(Array.from(data.types??[]).some(type=>typeof type==='string'&&type.toLowerCase().startsWith('image/')))return true;
   return false;
 }
+// A desktop paste need not have a physical V keyup. Reserve both events
+// together, keeping Kitty releases behind the native read and press receipt.
+function enqueuePasteShortcut(readPaste){
+  if(keyboardView()){
+    const shortcut={key:'v',code:'KeyV',ctrlKey:true};
+    terminalKeys.down(shortcut,false,(key,receipt)=>enqueueLogical('key_event_shell',{event:key},receipt,{readPaste}));
+    terminalKeys.up(shortcut);
+  }else enqueueLogical('key_shell',{name:'v',shift:false,alt:false,ctrl:true},undefined,{readPaste});
+}
 function keydown(event){
   terminalKeys.clearText();
   // Respect an earlier control or capture handler that already owns this key.
@@ -3509,14 +3595,19 @@ function keydown(event){
       terminalChat.currentSurface()==='prompt')blocks.followOnSubmit();
   if(terminalChat.currentSurface()==='prompt'&&blocks.pageTranscript(event)){event.preventDefault();return;}
   if(inlineHistory.page(event)){event.preventDefault();return;}
-  // Reserve the physical press immediately. GTK decides whether this slot
-  // carries pasted text or the CLI's image shortcut, even if V is already up.
-  if(event.ctrlKey&&!event.shiftKey&&!event.altKey&&!event.metaKey&&event.key.toLowerCase()==='v'){
+  const ctrlV=event.ctrlKey&&!event.altKey&&!event.metaKey&&event.key.toLowerCase()==='v';
+  const desktopPaste=event.shiftKey&&(ctrlV||
+    (event.key==='Insert'&&!event.ctrlKey&&!event.altKey&&!event.metaKey));
+  // WebKit can drop a pure image paste. For local terminals ask GTK for
+  // the same clipboard on all three chords, preserving the physical Ctrl+V
+  // keyup and synthesizing a complete shortcut for desktop image pastes.
+  if((ctrlV&&!event.shiftKey)||(desktopPaste&&localView()&&!remoteShellTabs.has(owner.epoch))){
     if(typeof invoke!=='function'){pasteReview.guardSubmit();return;}
     event.preventDefault?.();
     if(event.repeat)return;
-    const readPaste=pasteReview.readNative(invoke('read_terminal_paste'),event.currentTarget);
-    if(keyboardView()){
+    const readPaste=pasteReview.readNative(invoke('read_terminal_paste'),event.currentTarget,!desktopPaste);
+    if(desktopPaste)enqueuePasteShortcut(readPaste);
+    else if(keyboardView()){
       terminalKeys.down(event,false,(key,receipt)=>enqueueLogical('key_event_shell',{event:key},receipt,{readPaste}));
     }else{
       enqueueLogical('key_shell',{name:event.key,shift:false,alt:false,ctrl:true},undefined,{readPaste});
@@ -3524,9 +3615,7 @@ function keydown(event){
     return;
   }
   // Reserve remaining desktop paste chords. Ctrl+Alt+V belongs to the PTY.
-  if(!event.altKey&&((event.ctrlKey&&event.shiftKey&&!event.metaKey&&event.key.toLowerCase()==='v')||
-      (event.metaKey&&!event.ctrlKey&&event.key.toLowerCase()==='v')||
-      (event.key==='Insert'&&event.shiftKey&&!event.ctrlKey&&!event.metaKey))){
+  if(desktopPaste||(!event.altKey&&event.metaKey&&!event.ctrlKey&&event.key.toLowerCase()==='v')){
     pasteReview.guardSubmit();
     return;
   }
@@ -3553,12 +3642,7 @@ function paste(event){
   event.preventDefault();const text=event.clipboardData?.getData('text/plain')||'';
   if(!text&&clipboardHasImage(event.clipboardData)){
     pasteReview.reset();
-    // A DOM image paste may have no corresponding physical keyup.
-    if(keyboardView()){
-      const shortcut={key:'v',code:'KeyV',ctrlKey:true};
-      terminalKeys.down(shortcut,false);
-      terminalKeys.up(shortcut);
-    }else enqueueLogical('key_shell',{name:'v',shift:false,alt:false,ctrl:true});
+    enqueuePasteShortcut();
     return;
   }
   pasteReview.offer(text,event.currentTarget);

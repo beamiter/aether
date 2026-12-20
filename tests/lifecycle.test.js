@@ -769,6 +769,81 @@ test('local binary cell and image delivery paints before ACK and a truncated pac
  assert.match(h.el('#status').textContent,/binary Channel payload ranges/);
 });
 
+test('trusted clicks open or copy a painted image once, preserving links and rejecting stale gestures',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let publish,reference;
+ const actions=[],links=[];
+ const target='https://aether-hyperlink.test/image';
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':publish=args.stream.onmessage;return null;
+   case 'ack_local_stream':return null;
+   case 'terminal_image_action':actions.push(args);return null;
+   case 'open_terminal_hyperlink':links.push(args);return null;
+   default:throw Error(name);
+  }
+ },undefined,undefined,undefined,{},testChannel(),{
+  mouseCanvas:true,installFilePreviewPanel:()=>({dismiss(){},terminalReferenceAt:()=>reference}),
+ });
+ const canvas=h.el('canvas');
+ canvas.getBoundingClientRect=()=>({left:0,top:0,width:raw.cols*12,height:raw.rows.length*24});
+ async function show(revision,linked=false){
+  const frame=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision},true));
+  const id=String(revision);
+  if(linked){
+   frame.rows[0]=denseChannelRow(raw.rows[0].map((cell,index)=>index===1?{...cell,hyperlink_id:17}:cell));
+   frame.hyperlinks=[{id:17,target}];
+  }
+  frame.images=[{id,width:1,height:1,columns:4,rows:1,rgba:'AQID/w=='}];
+  frame.rows[0].image_slices=[{id,column:1,slice:0}];
+  await publish({owner,kind:'update',sequence:id,frame:JSON.stringify(frame),status:channelHealth(1)});
+ }
+ await h.click('#open');
+ await show(1);
+ const pos={isTrusted:true,clientX:18,clientY:8,timeStamp:100};
+ const pointer=(type,extra={})=>h.pointer(type,{...pos,...extra});
+ const click=event=>{pointer('pointerdown',event);pointer('pointerup',event);pointer('click',event);};
+ const ctrl={ctrlKey:true};
+ pointer('pointermove');
+ assert.equal(canvas.style.cursor,'pointer');
+ assert.match(canvas.title,/Click to open.*Ctrl-click to copy image/);
+ h.keydown({key:'Control'});
+ assert.equal(canvas.title,'Ctrl-click to copy image');
+ h.keyup({key:'Control'});
+ for(const event of [{isTrusted:false},{button:2},{shiftKey:true},{...ctrl,altKey:true},{clientX:60}]){
+  click(event);assert.equal(actions.length,0,JSON.stringify(event));
+ }
+ for(const event of [{},ctrl]){
+  pointer('pointerdown',event);pointer('pointermove',{...event,clientX:44});pointer('pointerup',event);
+  pointer('pointerdown',event);pointer('pointercancel');pointer('pointerup',event);
+  pointer('pointerdown',event);pointer('pointerup',{ctrlKey:!event.ctrlKey});
+ }
+ pointer('pointerdown',ctrl);await show(2);pointer('pointerup',ctrl);
+ pointer('pointerdown');await show(3);pointer('pointerup');
+ assert.deepEqual(actions,[]);
+ click();click({timeStamp:250});
+ click({...ctrl,timeStamp:300});click({...ctrl,timeStamp:460});
+ const cell={epoch:1,revision:'3',col:1,row:0};
+ assert.deepEqual(actions,[{...cell,action:'open'},{...cell,action:'copy'}]);
+ reference={path:'notes.md'};
+ pointer('pointermove',ctrl);
+ assert.match(canvas.title,/preview notes.md/);
+ click({...ctrl,timeStamp:1200});
+ assert.equal(actions.length,2);
+ reference=null;
+ pointer('pointerdown',ctrl);pointer('pointerup',ctrl);
+ await show(4,true);
+ pointer('click',ctrl);
+ assert.equal(actions.length,3);
+ assert.deepEqual(links,[],'a newly painted link cannot take the preceding image click');
+ assert.equal(canvas.title,`Ctrl-click to open ${target}`);
+ click(ctrl);
+ assert.equal(actions.length,3);
+ assert.deepEqual(links,[{...cell,revision:'4'}]);
+});
+
 test('OSC8 hover remains current across a new frame without synthesizing a click',async()=>{
  const owner={session:'a'.repeat(32),epoch:1,generation:1};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
@@ -3000,20 +3075,76 @@ test('current command success still clears draft after exact accepted suffixes',
  assert.deepEqual(writes,[[97,98,99,10],[99,10]]);assert.equal(h.el('#input').value,'');assert.equal(h.el('#input').disabled,false);
 });
 
-test('Shift+Insert leaves browser paste available and multiline text still needs review',async()=>{
- const seen=[];let prevented=0;
- const h=harness(async(name,args)=>{if(name==='open_shell')return 1;if(name==='key_event_shell'||name==='paste_shell')seen.push([name,args]);return null;});
- await h.click('#open');
- for(const selector of ['canvas','#ime-input']){
-  h.el(selector).handlers.keydown({key:'Insert',shiftKey:true,ctrlKey:false,altKey:false,preventDefault(){prevented++;}});
-  await tick();assert.equal(prevented,0);assert.deepEqual(seen,[]);
-  h.el(selector).handlers.paste({clipboardData:{getData:()=> 'echo first\necho second'},preventDefault(){}});
-  await tick();assert.deepEqual(seen,[]);assert.equal(h.el('#paste-review').hidden,false);
-  await h.click('#paste-cancel');
+const desktopPasteKeys=[
+ {key:'V',code:'KeyV',ctrlKey:true,shiftKey:true},
+ {key:'Insert',code:'Insert',shiftKey:true},
+];
+test('Ctrl+Shift+V and Shift+Insert each forward one ordered Ctrl+V for an image and review text',async()=>{
+ for(const chord of desktopPasteKeys){
+  const delayed=deferred(),seen=[];
+  let clipboard=delayed.promise,reads=0;
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='read_terminal_paste'){reads++;return clipboard;}
+   if(name==='key_event_shell'){
+    const {phase,name,ctrl,shift,code}=args.event;seen.push([phase,name,ctrl,shift,code]);return true;
+   }
+   if(name==='paste_shell')seen.push(args.text);
+  });
+  await h.click('#open');
+  const stroke=(origin,key,repeat=false)=>{
+   let prevented=false;
+   origin.handlers.keydown({...key,repeat,currentTarget:origin,preventDefault(){prevented=true;}});
+   assert.equal(prevented,true);
+   if(!repeat)origin.handlers.keyup({...key,currentTarget:origin});
+  };
+  const input=h.el('#ime-input'),canvas=h.el('canvas'),enter={key:'Enter',code:'Enter'};
+  stroke(input,chord);stroke(input,chord,true);stroke(input,enter);
+  await tick();assert.equal(reads,1);assert.deepEqual(seen,[]);
+  delayed.resolve({kind:'image'});await tick();
+  assert.deepEqual(seen.splice(0),[
+   ['press','v',true,false,'KeyV'],['release','v',true,false,'KeyV'],
+   ['press','Enter',false,false,'Enter'],['release','Enter',false,false,'Enter'],
+  ]);
+  clipboard={kind:'text',text:'示例'};
+  stroke(canvas,chord);await tick();assert.deepEqual(seen.splice(0),['示例']);
+  clipboard={kind:'text',text:'echo first\necho second'};
+  for(const button of ['#paste-cancel','#paste-confirm']){
+   stroke(input,chord);stroke(input,enter);await tick();
+   assert.deepEqual(seen,[]);assert.equal(h.el('#paste-review').hidden,false);
+   await h.click(button);await tick();
+  }
+  assert.deepEqual(seen.splice(0),[clipboard.text]);
+  for(const value of [{kind:'empty'},{kind:'too_large'},{kind:'image',blur:true}]){
+   clipboard=value;stroke(canvas,chord);stroke(canvas,enter);
+   if(value.blur)h.windowFocus(false);
+   await tick();assert.deepEqual(seen,[]);
+  }
  }
- h.el('canvas').handlers.paste({clipboardData:{getData:()=> 'echo first\necho second'},preventDefault(){}});
- await h.click('#paste-confirm');await tick();
- assert.equal(seen.length,1);assert.equal(seen[0][0],'paste_shell');assert.equal(seen[0][1].text,'echo first\necho second');
+});
+
+test('SSH desktop paste chords retain browser paste without new native clipboard access',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const calls=[];
+ const h=harness(async(name,args)=>{
+  if(name!=='ssh_terminal'){calls.push(name);return;}
+  if(args.action.operation==='open')return owner;
+  const {kind}=args.action.command;
+  if(kind==='status')return channelHealth(1);
+  if(kind!=='poll')calls.push(kind);
+  return null;
+ });
+ h.el('#ssh-terminal-host').value='lab';await h.submitSsh();
+ assert.equal(h.el('#input').disabled,false);
+ const input=h.el('#ime-input');
+ for(const key of desktopPasteKeys){
+  input.handlers.keydown({...key,currentTarget:input,preventDefault(){assert.fail('browser paste was blocked');}});
+  input.handlers.keyup({...key,currentTarget:input});
+ }
+ await tick();assert.deepEqual(calls,[]);
+ input.handlers.paste({clipboardData:{getData:()=> 'echo first\necho second'},preventDefault(){}});
+ assert.equal(h.el('#paste-review').hidden,false);
+ await h.click('#paste-confirm');await tick();assert.deepEqual(calls,['paste']);
 });
 
 test('plain Insert and modified non-paste Insert keep terminal key semantics',async()=>{

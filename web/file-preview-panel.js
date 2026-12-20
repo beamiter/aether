@@ -1088,7 +1088,9 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    }else if(offer(reference,target.owner))event.preventDefault();
   });
  }
- return {...preview,offerObservedReference(intent,frame){
+ return {...preview,terminalReferenceAt({clientX,clientY}){
+  return hoverReferenceAt(terminalCanvas,clientX,clientY);
+ },offerObservedReference(intent,frame){
   if(observedIntent!==intent)return false;
   observedIntent=null;
   const owner=getOwner(),original=intent.frame;

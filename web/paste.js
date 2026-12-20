@@ -89,7 +89,7 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
   }
   // Start the read at keydown, but consume it in the same queue slot as V.
   // A later key, modifier release or second paste must not overtake this one.
-  function readNative(promise,origin){
+  function readNative(promise,origin,forwardEmpty=true){
     const epoch=getEpoch(), started=generation;
     // A failed read cannot authorize forwarding Ctrl+V to the application.
     const result=promise.catch(()=>null);
@@ -108,7 +108,12 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
         onError('Clipboard read failed. Nothing pasted.');
         return null;
       }
-      if(value?.kind==='image'||value?.kind==='empty'){
+      // Only a physical Ctrl+V can fall through on an empty clipboard.
+      if(value.kind==='empty'&&!forwardEmpty){
+        refuse('Clipboard has no text or image. Nothing pasted.');
+        return null;
+      }
+      if(value.kind==='image'||value.kind==='empty'){
         read.accepted=true;
         return value;
       }

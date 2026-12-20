@@ -47,7 +47,7 @@ if args.local_candidate:
     require(remote_client == {"path": remote_path}, "unexpected local JWM client")
     require((ROOT / "src-tauri" / remote_path / "src/lib.rs").is_file(), "missing sibling JWM client")
     if workspace_core is not None:
-        require(workspace_core == {"path": "../../jterm_core"}, "unexpected local Workspace core")
+        require(workspace_core == {"path": "../../jterm_core", "features": ["image-viewer"]}, "unexpected local Workspace core")
         require((ROOT / "src-tauri/../../jterm_core/src/agent_workspace.rs").is_file(),
                 "missing sibling Workspace core")
     if desktop_engine is not None:
@@ -61,7 +61,7 @@ else:
     require(protocol == {"git": URL, "rev": revision, **projection}, "terminal protocol pin disagrees")
     require(remote_client == {"git": URL, "rev": revision}, "JWM client pin disagrees")
     if workspace_core is not None:
-        require(workspace_core == {"git": URL, "rev": revision}, "Workspace core pin disagrees")
+        require(workspace_core == {"git": URL, "rev": revision, "features": ["image-viewer"]}, "Workspace core pin disagrees")
     if desktop_engine is not None:
         require(desktop_engine == {"git": URL, "rev": revision}, "desktop engine pin disagrees")
     source = f"git+{URL}?rev={revision}#{revision}"

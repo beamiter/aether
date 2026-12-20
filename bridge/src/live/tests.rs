@@ -65,6 +65,28 @@ fn projected_history_reuses_viewport_rows_until_the_archive_changes() {
 }
 
 #[test]
+fn desktop_image_requires_a_visible_slice_at_the_acknowledged_revision() {
+    let mut terminal = Terminal::new(4, 10).unwrap();
+    terminal.enable_inline_graphics((12, 24), |_, _, _| None);
+    terminal
+        .feed(b"ab\x1b_Ga=T,i=51,f=24,s=1,v=1,c=3,r=2,C=1;/wAA\x1b\\")
+        .unwrap();
+    let mut bridge = LiveBridge::local_desktop();
+    let frame = terminal.frame().unwrap();
+    let revision = frame.stamp().revision;
+    assert!(bridge.acknowledged_image(revision, 0, 2).is_err());
+    bridge.accepted = bridge.reserve_publication(frame);
+    assert_eq!(
+        bridge.acknowledged_image(revision, 1, 4).unwrap().rgba(),
+        &[255, 0, 0, 255]
+    );
+    for (row, col) in [(0, 1), (0, 5), (2, 2), (4, 3)] {
+        assert!(bridge.acknowledged_image(revision, row, col).is_err());
+    }
+    assert!(bridge.acknowledged_image(revision + 1, 1, 4).is_err());
+}
+
+#[test]
 fn projected_history_moves_raster_coordinates_and_rejects_evicted_anchors() {
     let mut terminal = Terminal::new(4, 10).unwrap();
     terminal.enable_inline_graphics((12, 24), |_, _, _| None);

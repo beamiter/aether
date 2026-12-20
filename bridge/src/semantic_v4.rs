@@ -1682,7 +1682,10 @@ impl<'a> Projection<'a> {
     }
 }
 
-fn row_images(frame: &CellFrame, index: usize) -> impl Iterator<Item = (usize, &InlineImage, u16)> {
+pub(crate) fn row_images(
+    frame: &CellFrame,
+    index: usize,
+) -> impl Iterator<Item = (usize, &InlineImage, u16)> {
     frame.inline_images(index).filter(|(column, image, _)| {
         image.raster().is_some() && column + usize::from(image.columns()) <= frame.cols()
     })

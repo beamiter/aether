@@ -864,6 +864,29 @@ impl LiveBridge {
         self.flight.is_some()
     }
 
+    /// Resolve the top painted slice in the acknowledged frame. The WebView
+    /// supplies a cell, never a path, encoded image or external URI.
+    pub fn acknowledged_image(
+        &self,
+        revision: u64,
+        row: usize,
+        col: usize,
+    ) -> Result<std::sync::Arc<jterm_engine::terminal::InlineRaster>, String> {
+        let frame = self
+            .accepted
+            .as_ref()
+            .filter(|frame| frame.stamp().revision == revision)
+            .ok_or("terminal image frame changed")?;
+        if row >= frame.rows().len() || col >= frame.cols() {
+            return Err("terminal image outside view".into());
+        }
+        crate::semantic_v4::row_images(frame, row)
+            .filter(|(left, image, _)| col >= *left && col < *left + usize::from(image.columns()))
+            .last()
+            .and_then(|(_, image, _)| image.shared_raster())
+            .ok_or_else(|| "no image at this cell".into())
+    }
+
     /// Resolve a click only against the exact acknowledged publication.
     pub fn acknowledged_hyperlink(
         &self,
