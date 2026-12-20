@@ -405,6 +405,7 @@ pub(crate) struct Preview {
     base64: Option<String>,
     digest: Option<String>,
     line: Option<usize>,
+    column: Option<usize>,
     bytes: Vec<u8>,
 }
 
@@ -432,11 +433,17 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn relative_file(root: &Path, path: &str) -> Result<(Vec<String>, Option<usize>), String> {
+struct FileReference {
+    parts: Vec<String>,
+    line: Option<usize>,
+    column: Option<usize>,
+}
+
+fn relative_file(root: &Path, path: &str) -> Result<FileReference, String> {
     if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
         return Err("Invalid workspace file path.".into());
     }
-    let (clean, line, _) = jterm_core::codex_conversation::strip_line_col(path);
+    let (clean, line, column) = jterm_core::codex_conversation::strip_line_col(path);
     let path = Path::new(clean);
     let relative = if path.is_absolute() {
         path.strip_prefix(root)
@@ -457,12 +464,17 @@ fn relative_file(root: &Path, path: &str) -> Result<(Vec<String>, Option<usize>)
     if parts.is_empty() || parts.len() > 64 {
         return Err("Invalid workspace file path.".into());
     }
-    Ok((parts, line))
+    Ok(FileReference {
+        parts,
+        line,
+        column,
+    })
 }
 
 struct WorkspaceFile {
     path: String,
     line: Option<usize>,
+    column: Option<usize>,
     bytes: Vec<u8>,
 }
 
@@ -471,7 +483,11 @@ fn read_file(root: &Path, authorized: &File, path: &str) -> Result<WorkspaceFile
         ffi::CString,
         os::fd::{AsRawFd, FromRawFd},
     };
-    let (parts, line) = relative_file(root, path)?;
+    let FileReference {
+        parts,
+        line,
+        column,
+    } = relative_file(root, path)?;
     let mut directory = authorized.try_clone().map_err(|e| e.to_string())?;
     for (index, part) in parts.iter().enumerate() {
         let name = CString::new(part.as_bytes()).map_err(|_| "Invalid file name.")?;
@@ -507,6 +523,7 @@ fn read_file(root: &Path, authorized: &File, path: &str) -> Result<WorkspaceFile
     Ok(WorkspaceFile {
         path: parts.join("/"),
         line,
+        column,
         bytes,
     })
 }
@@ -542,7 +559,12 @@ fn attachment_digest(root: &Path, path: &str, mime: &str, bytes: &[u8]) -> Optio
 }
 
 fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview, String> {
-    let WorkspaceFile { path, line, bytes } = read_file(root, authorized, path)?;
+    let WorkspaceFile {
+        path,
+        line,
+        column,
+        bytes,
+    } = read_file(root, authorized, path)?;
     let mime = image_mime(&bytes);
     let digest = mime.and_then(|m| attachment_digest(root, &path, m, &bytes));
     let (mime, text, base64) = if let Some(mime) = mime {
@@ -565,6 +587,7 @@ fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview,
         text,
         base64,
         line,
+        column,
         bytes: Vec::new(),
     })
 }
@@ -693,14 +716,12 @@ mod tests {
     #[test]
     fn workspace_paths_require_all_components_under_the_chosen_root() {
         let root = Path::new("/work/project");
-        assert_eq!(
-            relative_file(root, "/work/project/images/a.png").unwrap(),
-            (vec!["images".to_owned(), "a.png".to_owned()], None)
-        );
-        assert_eq!(
-            relative_file(root, "./src/main.rs:42:7").unwrap(),
-            (vec!["src".to_owned(), "main.rs".to_owned()], Some(42))
-        );
+        let image = relative_file(root, "/work/project/images/a.png").unwrap();
+        assert_eq!(image.parts, ["images", "a.png"]);
+        assert_eq!((image.line, image.column), (None, None));
+        let source = relative_file(root, "./src/main.rs:42:7").unwrap();
+        assert_eq!(source.parts, ["src", "main.rs"]);
+        assert_eq!((source.line, source.column), (Some(42), Some(7)));
         assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
         for path in [
             "../secret",
@@ -728,6 +749,9 @@ mod tests {
         std::fs::write(folder.path().join("outside.txt"), "private").unwrap();
         let directory = File::open(&root).unwrap();
         let read = |path: &str| read_workspace(&root, &directory, path);
+        let marked = read("./notes.txt:1:6").unwrap();
+        assert_eq!(marked.path, "notes.txt");
+        assert_eq!((marked.line, marked.column), (Some(1), Some(6)));
         assert_eq!(
             read("notes.txt").unwrap().text.as_deref(),
             Some("safe workspace bytes")

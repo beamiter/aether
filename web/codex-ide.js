@@ -1,26 +1,15 @@
-import {codexReferences} from './codex-reader.js';
+import {entryReferences, installConversationFiles} from './codex-ide-files.js';
 import {installConversationSearch} from './codex-ide-search.js';
 import {installConversationNavigation} from './codex-ide-navigation.js';
 import {installCodexDrafts} from './codex-ide-drafts.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
-import {detectLanguage, detectLanguageByFence, isMarkdownPath, renderHighlightedSource} from './file-preview-syntax.js';
+import {isMarkdownPath} from './file-preview-syntax.js';
+import {copyText, renderFileSource, renderReply, syncElements} from './codex-ide-render.js';
 
 const MARKDOWN_HINT = /(?:^|\n)(?: {0,3}(?:#{1,6}[ \t]+|[-+*][ \t]+|\d+[.)][ \t]+|>[ \t]?|```|~~~)|\|.+\|)|`[^`\n]+`|\*\*[^*\n]+?\*\*/;
 
 function hasMarkdownSyntax(text) {
   return typeof text === 'string' && MARKDOWN_HINT.test(text);
-}
-
-function copyText(text, button) {
-  const nav = globalThis.navigator;
-  if (nav?.clipboard?.writeText) {
-    void nav.clipboard.writeText(text).then(() => {
-      if (!button) return;
-      const prev = button.textContent;
-      button.textContent = 'Copied';
-      setTimeout(() => { if (button.textContent === 'Copied') button.textContent = prev; }, 1200);
-    }).catch(() => {});
-  }
 }
 
 export function installCodexIde(document, invoke) {
@@ -29,9 +18,12 @@ export function installCodexIde(document, invoke) {
   const get = id => document.querySelector('#codex-ide-' + id);
   const open = document.querySelector('#codex-ide-open');
   const choose = get('choose'), close = get('close'), hide = get('hide'), send = get('send'), input = get('input');
+  const intro = get('intro'), composeHint = get('compose-hint');
   const status = get('status'), root = get('root'), meta = get('meta'), plan = get('plan'), reasoning = get('reasoning');
+  const progress = get('progress'), progressToggle = get('progress-toggle');
   const items = get('entries'), approval = get('approval'), approvalTitle = get('approval-title'), approvalText = get('approval-text');
   const allow = get('allow'), deny = get('deny'), interrupt = get('interrupt'), fresh = get('new');
+  const review = get('review'), reviewText = get('review-text'), expand = get('review-open');
   const refresh = get('refresh'), older = get('older'), archive = get('archive');
   const threadFilter = get('thread-filter'), modelSelect = get('model'), effortSelect = get('effort');
   const threads = get('threads'), preview = get('preview'), previewBody = get('preview-body');
@@ -39,11 +31,33 @@ export function installCodexIde(document, invoke) {
   let pollFailures = 0, threadSignature = '', modelSignature = '', filterQuery = '';
   const expanded = new Set();
   const entryCache = new Map();
-  const search = installConversationSearch(document, get, entryCache, () => transcript.update());
-  const transcript = installConversationNavigation(get, search, entryCache);
+  const search = installConversationSearch(document, get, entryCache, target => {
+    setProgress(false);
+    if (target?.isActivity) expanded.add(target.id);
+    transcript.searchChanged(target);
+  }, change => resizeTranscript(() => {
+    setProgress(false);
+    if (files.visible) files.show(false);
+    if (!preview.hidden && document.defaultView?.matchMedia?.('(max-width:720px)').matches) clearPreview();
+    change();
+  }));
+  const transcript = installConversationNavigation(document, get, search, entryCache);
   const drafts = installCodexDrafts(document, get, showFile);
+  let previewFromFiles = false;
+  const files = installConversationFiles(document, get, {
+    toggle:toggleFiles,
+    preview:file => showFile(file.raw, true),
+    insert:file => drafts.appendMessage(file.path, false),
+    locate(file) {
+      const row = entryCache.get(file.key);
+      if (!row?.refs.some(ref => ref.path === file.path)) return;
+      files.show(false);
+      if (row.isActivity) expanded.add(row.id);
+      transcript.locate(row);
+    },
+  });
   const discard = get('discard');
-  let navigation = null;
+  let navigation = null, turnEpoch = 0;
   let expired = false;
   let renderedOrder = [];
   let renderedRows = [];
@@ -53,11 +67,29 @@ export function installCodexIde(document, invoke) {
     timer = setTimeout(poll, document.hidden ? 1000 : 100);
   }
   function controls() {
-    const ready = !expired && !!snapshot?.ready && !snapshot?.running && !busy && !navigation && !drafts.awaitingTurn;
-    drafts.controls(ready);
-    get('find').disabled = lease === null;
+    const editable = lease !== null && !expired && !navigation;
+    const working = !!(snapshot?.running || snapshot?.approval || drafts.awaitingTurn);
+    panel.dataset.working = String(working);
+    const ready = editable && !!snapshot?.ready && !working && !busy;
+    if (drafts.editable !== editable) {
+      drafts.controls(editable);
+      for (const row of renderedRows) {
+        if (row.insert) row.insert.disabled = !editable;
+        if (row.bodyBox) {
+          for (const code of row.bodyBox.querySelectorAll('.codex-ide-quote-code')) code.disabled = !editable;
+        }
+      }
+    }
+    send.disabled = !ready;
+    const hint = working && editable ? 'Draft your next message · It won’t send automatically' :
+      'Ctrl+Enter sends · Ctrl+F finds · Esc hides';
+    if (composeHint.textContent !== hint) composeHint.textContent = hint;
+    composeHint.dataset.working = String(working && editable);
+    get('find').disabled = get('find-scope').disabled = get('find-toggle').disabled = lease === null;
+    get('files-toggle').disabled = !editable;
+    choose.hidden = intro.hidden = lease !== null;
     choose.disabled = busy || lease !== null;
-    send.disabled = !ready; input.disabled = !ready && !expired; input.readOnly = expired;
+    input.disabled = !editable && !expired; input.readOnly = expired;
     fresh.disabled = !ready; threads.disabled = !ready;
     if (threadFilter) threadFilter.disabled = !ready;
     if (refresh) refresh.disabled = !ready;
@@ -79,6 +111,7 @@ export function installCodexIde(document, invoke) {
     }
     interrupt.disabled = expired || busy || !snapshot?.running;
     allow.disabled = deny.disabled = expired || busy || !snapshot?.approval;
+    expand.disabled = expired || !snapshot?.approval;
     open.setAttribute('aria-expanded', String(!panel.hidden));
   }
   function setStatus(message, isError = false) {
@@ -88,10 +121,28 @@ export function installCodexIde(document, invoke) {
   function error(e) { setStatus(String(e?.message ?? e), true); }
   function clearPreview() {
     previewTicket++;
+    previewFromFiles = false;
     drafts.setPreview(null);
     preview.hidden = true;
     get('preview-title').textContent = '';
     previewBody.replaceChildren();
+  }
+  function resizeTranscript(change) {
+    const position = transcript.capture();
+    change();
+    transcript.restore(renderedRows, position);
+  }
+  function toggleFiles(visible) {
+    setProgress(false);
+    resizeTranscript(() => {
+      clearPreview();
+      files.show(visible);
+    });
+    if (!visible) get('files-toggle').focus();
+  }
+  function closePreview() {
+    if (previewFromFiles) toggleFiles(true);
+    else resizeTranscript(clearPreview);
   }
   async function poll() {
     timer = null;
@@ -115,8 +166,10 @@ export function installCodexIde(document, invoke) {
           ticket++;
           busy = false;
           polling = null;
-          clearPreview();
+          closeReview();
+          clearPreview(); files.reset();
           controls();
+          drafts.retire(snapshot.threads);
         }
       }
     } finally {
@@ -126,106 +179,85 @@ export function installCodexIde(document, invoke) {
       }
     }
   }
-  function paths(entry) {
-    const text = (entry.text || '') + '\n' + (entry.details || '');
-    const explicit = [...text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)\)/g)]
-      .map(match => match[1]).filter(path => !/^[a-z][a-z0-9+.-]*:/i.test(path) && !path.includes('\0'));
-    return [...new Set([
-      ...explicit,
-      ...(Array.isArray(entry.paths) ? entry.paths.filter(p => typeof p === 'string') : []),
-      ...codexReferences(text).map(r => r.path),
-    ])].slice(0, 24);
-  }
-  function formatApproval(req, pendingCount) {
+  function formatApproval(req) {
     if (!req) return '';
     const parts = [];
     if (req.summary) parts.push(req.summary);
     else parts.push(req.kind);
-    if (req.cwd) parts.push('cwd: ' + req.cwd);
-    if (req.command) parts.push('$ ' + req.command);
-    if (req.diff) parts.push(req.diff);
-    if (req.text && (!req.diff && !req.command || !req.text.includes(req.command || req.diff))) {
-      parts.push(req.text);
+    // Summary fields can be truncated. Show the complete frozen request,
+    // including the tail of long commands and every change.
+    if (req.text) parts.push(req.text);
+    else {
+      if (req.cwd) parts.push('cwd: ' + req.cwd);
+      if (req.command) parts.push('$ ' + req.command);
+      if (req.diff) parts.push(req.diff);
     }
-    if (pendingCount > 1) parts.unshift(`[1 / ${pendingCount} pending approvals]`);
     return parts.join('\n\n');
   }
-  function renderAssistantBody(target, text) {
-    if (!hasMarkdownSyntax(text)) {
-      const pre = document.createElement('pre');
-      pre.textContent = text;
-      target.replaceChildren(pre);
-      return;
-    }
-    const md = document.createElement('div');
-    md.className = 'codex-ide-markdown';
-    renderMarkdownPreview(document, md, text);
-    // Enhance fenced code blocks with syntax highlighting and per-block Copy button.
-    const enhanced = [];
-    // Unhighlighted fences are moved into cards. Iterate a snapshot of the
-    // live collection or the paragraph following such a fence gets skipped.
-    for (const child of Array.from(md.children)) {
-      if (child.tag === 'pre' || child.tagName === 'PRE') {
-        const codeNode = child.children?.[0];
-        const rawCode = codeNode ? (codeNode.textContent || '') : (child.textContent || '');
-        const langTag = child.dataset?.lang || '';
-        const card = document.createElement('div');
-        card.className = 'codex-ide-code-card';
-        const head = document.createElement('div');
-        head.className = 'codex-ide-code-head';
-        const badge = document.createElement('span');
-        badge.textContent = langTag || 'code';
-        const copyBtn = document.createElement('button');
-        copyBtn.type = 'button';
-        copyBtn.className = 'codex-ide-copy';
-        copyBtn.textContent = 'Copy code';
-        copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
-        head.append(badge, copyBtn);
-        card.append(head);
-        const lang = langTag ? detectLanguageByFence(langTag) : null;
-        if (lang && lang.id !== 'plain') {
-          const highlighted = document.createElement('div');
-          highlighted.className = 'codex-ide-code-body';
-          renderHighlightedSource(document, highlighted, rawCode, lang);
-          card.append(highlighted);
-        } else {
-          card.append(child);
-        }
-        enhanced.push(card);
-      } else {
-        enhanced.push(child);
-      }
-    }
-    md.replaceChildren(...enhanced);
-    target.replaceChildren(md);
+  function setProgress(expanded) {
+    progress.hidden = !expanded;
+    progressToggle.setAttribute('aria-expanded', String(expanded));
   }
-  async function showFile(path) {
-    if (lease === null || expired) return;
+  function renderProgress(snapshot, changed) {
+    const steps = snapshot?.active_plan ?? '', thought = snapshot?.reasoning_summary ?? '';
+    progressToggle.hidden = !steps && !thought;
+    if (changed || progressToggle.hidden) {
+      setProgress(false);
+      progress.scrollTop = 0;
+    }
+    plan.hidden = !steps;
+    reasoning.hidden = !thought;
+    if (plan.textContent === steps && reasoning.textContent === thought) return;
+    if (plan.textContent !== steps) plan.textContent = steps;
+    if (reasoning.textContent !== thought) reasoning.textContent = thought;
+    const lines = steps.split('\n').filter(line => /^[✓▸○] /.test(line));
+    const done = lines.filter(line => line.startsWith('✓ ')).length;
+    const active = lines.find(line => line.startsWith('▸ '))?.slice(2);
+    const total = lines.length + (steps.endsWith('…') ? '+' : '');
+    const label = lines.length ? 'Plan ' + done + ' / ' + total : steps ? 'Plan' : 'Thinking';
+    const summary = active || thought || (!lines.length && steps);
+    progressToggle.textContent = summary ? label + ' · ' + summary : label;
+    progressToggle.title = 'Show or hide progress and plan';
+  }
+  progressToggle.addEventListener('click', () => {
+    setProgress(progress.hidden);
+    if (!progress.hidden) progress.focus({preventScroll:true});
+  });
+  items.addEventListener('focusin', () => setProgress(false));
+  function renderAssistantBody(target, text, key) {
+    renderReply(document, target, text, drafts.editable, key.startsWith('id:') ? (code, lang) => {
+      if (panel.hidden || discard.open || entryCache.get(key)?.bodyBox !== target) return;
+      drafts.appendCode(code, lang);
+    } : null);
+  }
+  async function showFile(path, fromFiles = false) {
+    if (lease === null || expired || navigation) return;
+    setProgress(false);
     const at = ++previewTicket, session = lease;
-    drafts.setPreview(null);
-    preview.hidden = false; previewBody.replaceChildren(); get('preview-title').textContent = path;
+    resizeTranscript(() => {
+      files.show(false);
+      previewFromFiles = fromFiles;
+      drafts.setPreview(null);
+      preview.hidden = false; previewBody.replaceChildren(); get('preview-title').textContent = path;
+      preview.scrollTop = previewBody.scrollTop = 0;
+    });
+    if (fromFiles) get('preview-close').focus({preventScroll:true});
     const pending = document.createElement('p'); pending.textContent = 'Loading workspace file…'; previewBody.append(pending);
     try {
       const file = await invoke('codex_ide_preview', {lease:session, path});
       if (at !== previewTicket || session !== lease) return;
       previewBody.replaceChildren();
       const displayPath = file.path || path;
-      get('preview-title').textContent = file.line ? `${displayPath}:${file.line}` : displayPath;
+      const location = file.line ? ':' + file.line + (file.column ? ':' + file.column : '') : '';
+      get('preview-title').textContent = displayPath + location;
       if (file.mime === 'text/plain' && typeof file.text === 'string') {
-        if (file.path && isMarkdownPath(file.path)) {
+        if (!file.line && file.path && isMarkdownPath(file.path)) {
           const md = document.createElement('div');
           md.className = 'codex-ide-markdown';
           renderMarkdownPreview(document, md, file.text);
           previewBody.append(md);
         } else {
-          const lang = file.path ? detectLanguage(file.path) : null;
-          if (lang && lang.id !== 'plain' && file.text.length <= 256 * 1024) {
-            renderHighlightedSource(document, previewBody, file.text, lang);
-          } else {
-            const pre = document.createElement('pre');
-            pre.textContent = file.text;
-            previewBody.append(pre);
-          }
+          renderFileSource(document, previewBody, file);
         }
       } else if (['image/png','image/jpeg','image/gif','image/webp'].includes(file.mime)) {
         let data = file.base64;
@@ -256,13 +288,13 @@ export function installCodexIde(document, invoke) {
       previewBody.replaceChildren(message);
     }
   }
-  function buildEntryNode(entry, session, key, refPaths) {
+  function buildEntryNode(entry, session, key, refs, pathSig) {
     const isActivity = entry.kind === 'activity';
     const isAssistant = entry.kind === 'assistant';
     const container = document.createElement(isActivity ? 'details' : 'article');
     container.className = 'codex-ide-entry codex-ide-' +
       (['user','assistant','activity','notice'].includes(entry.kind) ? entry.kind : 'notice');
-    let heading = null;
+    let heading = null, insert = null;
     if (isActivity) {
       container.open = expanded.has(entry.id);
       heading = document.createElement('summary');
@@ -285,6 +317,21 @@ export function installCodexIde(document, invoke) {
             ? 'Codex'
             : 'Session';
       head.append(heading);
+      if (entry.id > 0 && (entry.kind === 'user' || isAssistant)) {
+        insert = document.createElement('button');
+        insert.type = 'button';
+        insert.className = 'codex-ide-insert';
+        insert.textContent = isAssistant ? 'Quote' : 'Reuse';
+        insert.title = isAssistant ? 'Quote this reply in your draft' : 'Append this question to your draft without its attachments';
+        insert.setAttribute('aria-controls', input.id);
+        insert.disabled = !drafts.editable;
+        insert.hidden = !entry.text?.trim();
+        insert.addEventListener('click', () => {
+          if (panel.hidden || discard.open || lease !== session || entryCache.get(key) !== cachedState) return;
+          drafts.appendMessage(cachedState.text, isAssistant);
+        });
+        head.append(insert);
+      }
       if (isAssistant) {
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
@@ -300,28 +347,20 @@ export function installCodexIde(document, invoke) {
     const rawText = isActivity ? (entry.details || entry.text || '') : (entry.text || '');
     if (isAssistant && hasMarkdownSyntax(rawText)) {
       bodyBox = document.createElement('div');
-      renderAssistantBody(bodyBox, rawText);
+      renderAssistantBody(bodyBox, rawText, key);
       container.append(bodyBox);
     } else {
       content = document.createElement('pre');
       content.textContent = rawText;
       container.append(content);
     }
-    for (const path of refPaths) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'codex-ide-path';
-      button.textContent = 'Preview ' + path;
-      button.addEventListener('click', () => {
-        if (lease === session && entryCache.get(key)?.node === container) void showFile(path);
-      });
-      container.append(button);
-    }
     const cachedState = {
       key,
+      id: entry.id,
       kind: entry.kind,
       paths: entry.paths,
       node: container,
+      insert,
       heading,
       content,
       bodyBox,
@@ -331,9 +370,28 @@ export function installCodexIde(document, invoke) {
       text: entry.text || '',
       details: entry.details || '',
       itemType: entry.item_type || '',
-      pathSig: refPaths.join('\0'),
+      links:[],
     };
+    updateLinks(cachedState, refs, pathSig);
     return cachedState;
+  }
+  function updateLinks(row, refs, pathSig) {
+    const previous = new Map(row.refs?.map((ref, i) => [ref.raw, row.links[i]]));
+    const body = Array.from(row.node.children).slice(0, row.node.children.length - row.links.length);
+    row.refs = refs;
+    row.pathSig = pathSig;
+    row.links = refs.map(ref => {
+      if (previous.has(ref.raw)) return previous.get(ref.raw);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'codex-ide-path';
+      button.textContent = 'Preview ' + ref.path + ref.location;
+      button.addEventListener('click', () => {
+        if (entryCache.get(row.key) === row && row.links.includes(button)) void showFile(ref.raw);
+      });
+      return button;
+    });
+    if (row.links.length || previous.size) syncElements(row.node, [...body, ...row.links]);
   }
   function renderThreadOptions() {
     if (!snapshot) return;
@@ -341,7 +399,7 @@ export function installCodexIde(document, invoke) {
     const visibleThreads = query
       ? snapshot.threads.filter(t => (t.title || t.id).toLowerCase().includes(query) || t.id.toLowerCase().includes(query))
       : snapshot.threads;
-    const nextSig = `${query}\u0001` + visibleThreads.map(t => `${t.id}\0${t.title || t.id}`).join('\n');
+    const nextSig = `${query}\u0001` + visibleThreads.map(t => `${t.id}\0${t.title || t.id}\0${drafts.hasDraft(t.id)}`).join('\n');
     if (nextSig !== threadSignature || threads.children.length === 0) {
       threadSignature = nextSig;
       threads.replaceChildren();
@@ -352,7 +410,7 @@ export function installCodexIde(document, invoke) {
       for (const thread of visibleThreads) {
         const option = document.createElement('option');
         option.value = thread.id;
-        option.textContent = thread.title || thread.id;
+        option.textContent = (drafts.hasDraft(thread.id) ? 'Draft · ' : '') + (thread.title || thread.id);
         threads.append(option);
       }
     }
@@ -395,6 +453,7 @@ export function installCodexIde(document, invoke) {
     }
   }
   function render(view) {
+    if (expired) return;
     if (!view || !Number.isInteger(view.lease) || !view.snapshot) throw Error('Invalid Codex session response.');
     if (lease !== null && lease !== view.lease) return;
     if (snapshot && snapshot.revision > view.snapshot.revision) return;
@@ -402,9 +461,13 @@ export function installCodexIde(document, invoke) {
     const projectChanged = !snapshot || snapshot.root !== view.snapshot.root;
     const changed = projectChanged || thread !== (snapshot?.thread_id ?? null);
     const position = changed ? null : transcript.capture();
+    const approvalChanged = changed || snapshot?.approval?.token !== view.snapshot.approval?.token;
+    if (changed || snapshot?.running !== view.snapshot.running) turnEpoch++;
+    if (approvalChanged) closeReview();
     lease = view.lease; snapshot = view.snapshot;
     if (changed) {
       clearPreview();
+      files.reset();
       search.reset();
       drafts.switchTo(thread, projectChanged);
       expanded.clear();
@@ -418,24 +481,17 @@ export function installCodexIde(document, invoke) {
     if (navigation && (thread === navigation.target ||
         snapshot.revision > navigation.revision && snapshot.error)) navigation = null;
     drafts.reconcile(snapshot);
-    root.textContent = snapshot.root;
+    root.title = root.textContent = snapshot.root;
     setStatus(snapshot.error ?? snapshot.status, Boolean(snapshot.error));
     if (meta) {
       meta.hidden = !snapshot.token_summary;
       meta.textContent = snapshot.token_summary || '';
     }
-    if (reasoning) {
-      reasoning.hidden = !snapshot.reasoning_summary;
-      reasoning.textContent = snapshot.reasoning_summary ? `Thinking · ${snapshot.reasoning_summary}` : '';
-    }
-    if (plan) {
-      plan.hidden = !snapshot.active_plan;
-      plan.textContent = snapshot.active_plan || '';
-    }
+    renderProgress(snapshot, changed);
     const retained = new Set();
     const nextOrder = [];
     const nextNodes = [];
-    let structureChanged = changed, newOutput = false;
+    let structureChanged = changed, refsChanged = false, newOutput = false;
     for (let idx = 0; idx < snapshot.entries.length; idx++) {
       const entry = snapshot.entries[idx];
       const key = entry.id > 0 ? `id:${entry.id}` : `pending:${idx}:${entry.kind}`;
@@ -454,10 +510,14 @@ export function installCodexIde(document, invoke) {
       // Concurrent turns can revise an earlier activity while the last
       // message stays unchanged. Loading old history alone is not live output.
       if (cached || (idx === snapshot.entries.length - 1 && entry.id > 0)) newOutput = true;
-      const refPaths = paths(entry);
-      const pathSig = refPaths.join('\0');
+      const refs = entryReferences(snapshot.root, entry);
+      const pathSig = refs.map(ref => (ref.change ? '+' : '=') + ref.raw).join('\0');
       const wantsRich = entry.kind === 'assistant' && hasMarkdownSyntax(entry.text || '');
-      if (sameType && cached.rich === wantsRich && cached.pathSig === pathSig) {
+      if (sameType && cached.rich === wantsRich) {
+        if (cached.pathSig !== pathSig) {
+          updateLinks(cached, refs, pathSig);
+          refsChanged = true;
+        }
         if (cached.isActivity && cached.text !== (entry.text || '')) {
           cached.heading.textContent = entry.text || 'Tool activity';
           cached.text = entry.text || '';
@@ -465,7 +525,7 @@ export function installCodexIde(document, invoke) {
         const nextBody = cached.isActivity ? (entry.details || entry.text || '') : (entry.text || '');
         if (cached.rich && cached.bodyBox) {
           if (cached.text !== nextBody) {
-            renderAssistantBody(cached.bodyBox, nextBody);
+            renderAssistantBody(cached.bodyBox, nextBody, key);
             cached.text = nextBody;
           }
         } else if (cached.content && cached.content.textContent !== nextBody) {
@@ -474,10 +534,11 @@ export function installCodexIde(document, invoke) {
         }
         cached.details = entry.details || '';
         cached.paths = entry.paths;
+        if (cached.insert) cached.insert.hidden = !cached.text.trim();
         cached.matches = null;
         nextNodes.push(cached.node);
       } else {
-        const built = buildEntryNode(entry, lease, key, refPaths);
+        const built = buildEntryNode(entry, lease, key, refs, pathSig);
         entryCache.set(key, built);
         nextNodes.push(built.node);
         structureChanged = true;
@@ -492,10 +553,7 @@ export function installCodexIde(document, invoke) {
     }
     const prepended = renderedOrder.length && nextOrder.indexOf(renderedOrder[0]) > 0;
     if (structureChanged) {
-      if (!changed && nextNodes.length > renderedOrder.length &&
-          renderedOrder.every((key, i) => key === nextOrder[i] && items.children[i] === nextNodes[i])) {
-        items.append(...nextNodes.slice(renderedOrder.length));
-      } else items.replaceChildren(...nextNodes);
+      syncElements(items, nextNodes);
       renderedOrder = nextOrder;
       renderedRows = nextOrder.map(key => entryCache.get(key));
       const keepKeys = new Set(nextOrder);
@@ -511,15 +569,18 @@ export function installCodexIde(document, invoke) {
         ? `Approval required (1 / ${pendingCount})`
         : 'Approval required';
     }
-    const message = formatApproval(snapshot.approval, pendingCount);
+    const message = formatApproval(snapshot.approval);
     if (approvalText.textContent !== message) approvalText.textContent = message;
+    if (approvalChanged) approvalText.scrollTop = 0;
     controls();
+    files.refresh(renderedRows, refsChanged);
     search.refresh(renderedRows, structureChanged);
     transcript.restore(renderedRows, position, prepended, newOutput);
     schedule();
   }
   async function act(action, extra = {}) {
     if (lease === null || expired || busy || navigation) return false;
+    if (!['decide','interrupt','send','sendimages'].includes(action) && send.disabled) return false;
     const at = ticket, session = lease, project = snapshot.root;
     // An accepted action only queues a native request. Its receipt can still
     // show the old thread. Never send that draft while a switch is pending.
@@ -538,6 +599,7 @@ export function installCodexIde(document, invoke) {
     finally { if (at === ticket) { busy = false; controls(); schedule(); } }
   }
   function hidePanel() {
+    closeReview();
     transcript.hide();
     panel.hidden = true;
     if (timer !== null) clearTimeout(timer);
@@ -554,22 +616,29 @@ export function installCodexIde(document, invoke) {
     transcript.show();
     controls();
     if (lease === null) choose.focus();
-    else if (input.disabled) get('find').focus();
+    else if (input.disabled) items.focus();
     else input.focus();
     schedule();
   });
   hide?.addEventListener('click', hidePanel);
   panel.addEventListener('keydown', event => {
-    if (discard.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 || search.keydown(event)) return;
+    if (discard.open || review.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && event.repeat) { event.preventDefault(); return; }
+    if (event.key === 'Escape' && !progress.hidden) {
+      event.preventDefault();
+      setProgress(false);
+      if (event.target === progress) progressToggle.focus();
+      return;
+    }
+    if (event.key === 'Escape' && event.target !== get('find')) {
+      if (!preview.hidden) { event.preventDefault(); closePreview(); return; }
+      if (files.escape()) { event.preventDefault(); return; }
+    }
+    if (search.keydown(event)) return;
     if (event.key === 'Escape') {
-      if (event.repeat) { event.preventDefault(); return; }
-      if (!preview.hidden) {
-        event.preventDefault();
-        clearPreview();
-      } else {
-        event.preventDefault();
-        hidePanel();
-      }
+      event.preventDefault();
+      if (!preview.hidden) closePreview();
+      else if (!files.escape()) hidePanel();
     }
   });
   document.addEventListener?.('visibilitychange', () => {
@@ -599,10 +668,11 @@ export function installCodexIde(document, invoke) {
     return closeSession();
   });
   async function closeSession() {
+    closeReview();
     const active = lease, alreadyClosed = expired;
     expired = false;
     const closing = ++ticket; lease = snapshot = navigation = polling = null; busy = true;
-    clearPreview(); search.reset(); transcript.reset(); drafts.switchTo(null, true);
+    clearPreview(); files.reset(); search.reset(); transcript.reset(); drafts.switchTo(null, true);
     renderedRows = [];
     pollFailures = 0; threadSignature = ''; modelSignature = ''; filterQuery = ''; renderedOrder = []; entryCache.clear();
     if (timer !== null) clearTimeout(timer);
@@ -611,31 +681,65 @@ export function installCodexIde(document, invoke) {
     if (threadFilter) threadFilter.value = '';
     if (modelSelect) { modelSelect.replaceChildren(); modelSelect.hidden = true; }
     if (effortSelect) { effortSelect.replaceChildren(); effortSelect.hidden = true; }
+    root.title = '';
     root.textContent = 'No workspace selected';
     setStatus('Choose a workspace to connect.');
     if (meta) { meta.hidden = true; meta.textContent = ''; }
-    if (reasoning) { reasoning.hidden = true; reasoning.textContent = ''; }
-    if (plan) { plan.hidden = true; plan.textContent = ''; }
+    renderProgress(null, true);
     approval.hidden = true; approvalText.textContent = '';
     input.value = ''; expanded.clear(); controls(); open.focus();
     try { if (!alreadyClosed) await invoke('codex_ide_close', {lease:active}); } catch (e) { error(e); }
     finally { if (ticket === closing) { busy = false; controls(); } }
   }
-  get('preview-close').addEventListener('click', clearPreview);
+  get('preview-close').addEventListener('click', closePreview);
+  // A Space release or mouse-up can land on a new draft, turn or request.
+  // Keep the press bound to its original target. Assistive technologies
+  // can still activate a button directly without a preceding press.
+  function bindPress(button, identity) {
+    let press = null;
+    function arm() {
+      press = {id:identity(), lease, thread:snapshot?.thread_id, disabled:button.disabled};
+    }
+    button.addEventListener('pointerdown', arm);
+    button.addEventListener('pointercancel', () => { press = null; });
+    button.addEventListener('keydown', event => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      if (event.repeat || event.isComposing || event.keyCode === 229 ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        event.preventDefault();
+        return;
+      }
+      arm();
+    });
+    return event => {
+      const target = press;
+      press = null;
+      if (button.disabled || event?.detail > 1 || discard.open || review.open) return false;
+      if (!target) return !(event?.detail > 0);
+      return !target.disabled && target.lease === lease && target.thread === snapshot?.thread_id &&
+        target.id === identity();
+    };
+  }
+  const draftId = () => drafts.generation;
+  const canSend = bindPress(send, draftId), canArchive = bindPress(archive, draftId);
+  send.addEventListener('click', event => {
+    if (!canSend(event)) event?.preventDefault();
+  });
   get('form').addEventListener('submit', async event => {
     event.preventDefault();
-    if (!input.value.trim() || send.disabled) return;
+    if (send.disabled || discard.open || review.open) return;
     const draft = drafts.capture(snapshot);
-    if (await act(draft.action, draft.payload)) {
-      draft.sent();
-      drafts.reconcile(snapshot);
-      controls();
-    }
+    if (!draft) return;
+    if (!panel.hidden) input.focus();
+    const accepted = await act(draft.action, draft.payload);
+    draft.finish(accepted, snapshot);
+    controls();
   });
   input.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && event.keyCode !== 229) {
+    if (event.key === 'Enter' && (!!event.ctrlKey !== !!event.metaKey) && !event.shiftKey &&
+        !event.altKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      if (!event.repeat) get('form').requestSubmit();
+      if (!send.disabled && !event.repeat) get('form').requestSubmit();
     }
   });
   threadFilter?.addEventListener('input', () => {
@@ -655,7 +759,8 @@ export function installCodexIde(document, invoke) {
   });
   fresh.addEventListener('click', () => { clearPreview(); void act('new'); });
   refresh?.addEventListener('click', () => { void act('refresh'); });
-  archive?.addEventListener('click', () => {
+  archive.addEventListener('click', event => {
+    if (!canArchive(event)) return;
     if (snapshot?.thread_id) {
       if (drafts.activeDraft) {
         setStatus('Send or clear this draft before archiving its conversation.');
@@ -673,31 +778,45 @@ export function installCodexIde(document, invoke) {
     const ok = await act('resume', {thread:threads.value});
     if (!ok) threads.value = snapshot?.thread_id ?? '';
   });
-  interrupt.addEventListener('click', () => { void act('interrupt'); });
+  const canInterrupt = bindPress(interrupt, () => turnEpoch);
+  interrupt.addEventListener('click', event => {
+    if (canInterrupt(event)) void act('interrupt');
+  });
+  const requestId = () => snapshot?.approval?.token;
   for (const [button, allowed] of [[allow,true],[deny,false]]) {
-    // The next request can occupy the same button while Space or a pointer
-    // is held. Keep the press bound to the request the user actually saw.
-    let press = null;
-    function arm() {
-      press = {lease, token:snapshot?.approval?.token};
-    }
-    button.addEventListener('pointerdown', arm);
-    button.addEventListener('pointercancel', () => { press = null; });
-    button.addEventListener('keydown', event => {
-      if (event.key !== ' ' && event.key !== 'Enter') return;
-      if (event.repeat || event.isComposing || event.keyCode === 229) {
-        event.preventDefault();
-        return;
-      }
-      arm();
-    });
+    const canDecide = bindPress(button, requestId);
     button.addEventListener('click', event => {
-      const target = press, token = snapshot?.approval?.token;
-      press = null;
-      if (button.disabled || token == null || event?.detail > 1) return;
-      // Assistive technologies can activate a button directly, without a press.
-      if (target ? target.lease !== lease || target.token !== token : event?.detail > 0) return;
-      void act('decide', {token, allow:allowed});
+      const token = requestId();
+      if (canDecide(event) && token != null) void act('decide', {token, allow:allowed});
+    });
+  }
+  // The expanded reader never makes a decision. A replacement request
+  // closes the reader instead of changing the text under the user's eyes.
+  const canExpand = bindPress(expand, requestId);
+  expand.addEventListener('click', event => {
+    if (!canExpand(event) || requestId() == null) return;
+    reviewText.textContent = approvalText.textContent;
+    review.showModal();
+    reviewText.scrollTop = 0;
+    reviewText.focus({preventScroll:true});
+  });
+  function closeReview() {
+    if (review.open) review.close();
+    if (reviewText.textContent) reviewText.textContent = '';
+  }
+  get('review-close').addEventListener('click', closeReview);
+  review.addEventListener('close', () => { if (!review.open) reviewText.textContent = ''; });
+  for (const area of [approvalText, reviewText]) {
+    area.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.altKey || event.shiftKey || approval.hidden) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+        const selection = document.getSelection?.();
+        if (selection) { event.preventDefault(); selection.selectAllChildren(area); }
+      } else if (event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        area.scrollTop = event.key === 'Home' ? 0 : area.scrollHeight;
+      }
     });
   }
   controls();

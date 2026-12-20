@@ -8,34 +8,94 @@ selection that Codex can write inside that workspace and asks for approval
 when required. It uses the installed Codex executable and local login.
 
 The panel lists project conversations, resumes a selected conversation and
-starts a new thread on request. Send uses its own message box. Ctrl+Enter
-sends after composition has settled. An active turn can be interrupted.
+starts a new thread on request. Type in **Message Codex** and press **Send**
+or Ctrl+Enter after input method composition has finished. An active turn
+can be interrupted.
 Commands, file operations and tool results appear as collapsed activities.
-Assistant prose and user messages remain visible. Approval requests display
-their full details with Allow once and Reject actions bound to the current
-request token.
+Assistant prose and user messages remain visible.
 
-Use the arrows beside **Questions** to move between your messages in the
-loaded history. With the conversation focused, Alt+↑ and Alt+↓ do the
-same. Scroll up or choose a question to pause automatic scrolling. Aether
-keeps your place as earlier turns load and shows **New ↓** when a reply
-arrives or grows. Choose **Latest ↓** or **New ↓** (Alt+End) to follow
+## Follow a turn and review requests
+
+The **Plan** button shows completed steps and the current step. A plus sign
+after the total means that the supplied plan ends in an ellipsis. Click
+**Plan** or **Thinking** to read the plan and public summary supplied by
+Codex. Scroll independently and press Esc to return to the conversation.
+
+For an approval, scroll below the summary to inspect the full request.
+Use **Expand approval details** beside **Reject** for a larger read-only
+view. With the details focused, Home and End go to the ends of the request
+and Ctrl+A selects just those details for copying. **Back** and Esc leave
+the decision pending. **Allow once** and **Reject** apply to the displayed
+request only. A replacement closes the expanded view and starts at the top.
+
+## Read and search
+
+Open **Questions** to jump directly to a numbered prompt in the loaded
+history. The list shows a short preview of each confirmed question, in
+conversation order. Use the arrows beside it to move one question at a
+time, or press Alt+↑ and Alt+↓ with the conversation focused.
+Scroll up or choose a question to pause automatic scrolling. Aether
+keeps your place as earlier turns load or the window resizes and shows
+**New ↓** when a reply arrives or grows. Choose **Latest ↓** or **New ↓** (Alt+End) to follow
 replies again. These navigation actions leave search mode and keep the
 draft intact.
 
-**Find in conversation** searches loaded messages, code and tool output.
-Press Ctrl+F in the panel, type literal text and use Enter or Shift+Enter to
-move forward or back. F3 and Shift+F3 also work. Search ignores case and
-wraps around. The counter updates as replies arrive. Press Esc or **Clear**
-to return to your reading position. Use **Load earlier turns** to search
-more of the conversation. **Filter conversations** narrows the title list.
+Choose **Find** or press Ctrl+F in the panel. Search **All** loaded
+messages or narrow the results to **Questions** (confirmed prompts),
+**Replies** (including code and plans) or **Activities** (including folded
+tool output). Search matches literal text without regard to case. The
+counter tracks individual occurrences as replies arrive. Enter and
+Shift+Enter move forward and back, wrapping at either end. F3 and
+Shift+F3 also work.
 
-Each conversation keeps its own unsent text and images in memory. **New
+Choose **Go to match** or press Alt+Enter in the search field to leave
+search and keep reading there. The selected activity stays open and new
+output waits until you resume following. Pending prompts cannot be jump
+targets. Press Esc or **Clear** to return to your previous reading position.
+Both ways of leaving search reset the scope to **All** and keep your draft.
+Use **Load earlier turns** to search more of the conversation. **Filter
+conversations** narrows the title list.
+
+## Files in this conversation
+
+Choose **Files** to filter project paths from the loaded messages and
+activities, ordered by most recent mention. This view uses up to 24
+references per message. It lists each path once, with its message count
+and the latest available source location. **Show more files** reveals
+another 40 results. Filtering searches the whole index without scanning
+the project or reading files.
+
+**Change** marks paths from an explicit file-change record. Grouped
+activities may lack this information. A change record does not establish
+what is currently on disk. Click the path to request a local preview.
+A referenced line and column are highlighted when available. Close the preview to
+return to the filtered list. **Go to message** returns to the last mention,
+opening the activity if necessary. **Insert path** appends just the relative
+path to the current draft. It reads no file contents.
+
+## Compose the next message
+
+**Reuse** adds the text of a question. **Quote** inserts a Markdown
+quotation of the reply so far. **Quote code** inserts just one fenced
+code block and a blank line for your follow-up. These actions keep your
+text and attachments, leave out images from the source message and never
+send or run anything. If an insertion would exceed the 64 KiB UTF-8
+message limit, your draft stays unchanged.
+
+After you send, you can start writing and attaching images immediately,
+even while Codex creates the conversation, streams a reply or waits for
+approval. The next message stays in the editor until you send it yourself.
+If the earlier message is unconfirmed, Aether restores it to an empty
+editor or saves it separately with its images. Use **Switch drafts** to
+cycle through them or **Restore draft** when the editor is empty. Check
+the conversation before resending an unconfirmed message.
+
+Each conversation keeps its own unsent text and images in memory.
+**Draft** marks other conversations with unsent work. **New
 conversation** has a separate draft until its first send. **Hide** keeps
 these drafts. **Close session** asks before discarding them. Reloading the
-page or quitting Aether clears them. Send or clear the active draft before
-archiving its conversation. If a turn fails to start or is interrupted before
-Codex accepts the message, the text and images return to the composer.
+page or quitting Aether clears them. Send or clear all drafts for a
+conversation before archiving it.
 
 To send an image, choose **Attach image…**, enter its project path, and
 choose **Preview**. You can also open an image link from a message.
@@ -47,13 +107,16 @@ view-only. Aether checks the workspace directory and each previewed file's
 digest again before sending. Codex app-server then reads the local paths
 directly, so keep the files unchanged until the request completes.
 
+## Session and preview boundaries
+
 This session does not use the terminal PTY or the existing task planner.
 The client uses the shared `jterm_core::codex_ide` protocol implementation.
 The visible panel polls immutable snapshots every 100 ms, transferring
 content only when the revision changes. A changed workspace lease rejects
 old actions and file previews. When polling reports that the workspace has
-changed, the panel stops polling. Copy any text from the read-only draft
-before closing the session. Closing the session, reloading the main page or
+changed, the panel stops polling. Use **Next draft** to review read-only
+copies of unsent and unconfirmed messages across conversations. Copy the
+text you need before closing. Closing the session, reloading the main page or
 destroying the application window releases the client and its child process.
 
 Workspace paths from tool events or Markdown can be previewed after an

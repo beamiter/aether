@@ -1162,9 +1162,15 @@ drag in either direction to extend by whole words. Soft wraps preserve the
 token. Use Shift to select locally while an application owns the mouse.
 Alt-drag keeps rectangular selection.
 
-The [Codex IDE](docs/CODEX-IDE.md) panel can search the current conversation
-with Ctrl+F. It keeps drafts separate by conversation and lets you preview
-project images before attaching them to a message.
+In [Codex IDE](docs/CODEX-IDE.md), open **Questions** to jump to a prompt
+or use Ctrl+F to search all messages, questions, replies or activities.
+Press Alt+Enter in the search field to keep reading at the match, or Esc
+to return to your previous position. Use **Files** to filter the project
+paths mentioned in this conversation, preview a file or find its last
+mention. **Reuse**, **Quote** and **Quote code** add a question, reply
+or single code block to your draft. You can start drafting during a reply
+or approval. Each conversation keeps its own text and project images in
+memory. Only an explicit send submits a message.
 
 When Codex runs inline, scroll up or press Page Up to read retained output.
 Drag directly on the history, double-click a word, or hold Alt and drag

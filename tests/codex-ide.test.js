@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installCodexIde} from '../web/codex-ide.js';
+import {entryReferences, projectReference} from '../web/codex-ide-files.js';
 const settle=()=>new Promise(r=>setImmediate(r));
 // The panel polls every 100 ms. Drive that clock explicitly so a slow frame
 // cannot slip a poll between a user action and its receipt assertion.
@@ -9,9 +10,15 @@ class Element {
  constructor(){this.ownerDocument={};this.children=[];this.handlers={};this.attributes={};this.dataset={};this.hidden=false;this.value='';this.disabled=false;this.scrollHeight=500;this.scrollTop=0;this.clientHeight=500;}
  append(...nodes){this.children.push(...nodes);}
  replaceChildren(...nodes){this.children=nodes;}
+ removeChild(child){this.children.splice(this.children.indexOf(child),1);}
+ insertBefore(node,child){
+  if(this.children.includes(node))this.removeChild(node);
+  this.children.splice(this.children.indexOf(child),0,node);
+ }
  addEventListener(name,fn){this.handlers[name]=fn;}
  setAttribute(k,v){this.attributes[k]=v;}
  focus(){this.focused=true;}
+ setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;}
  select(){this.selected=true;}
  showModal(){this.open=true;}
  close(){this.open=false;}
@@ -23,10 +30,10 @@ class Element {
  }
  click(){return this.handlers.click?.();}
 }
-function harness(invoke) {
+function harness(invoke,defaultView) {
  const nodes=new Map();const get=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
  get('panel').hidden=true;get('preview').hidden=true;
- const document={hidden:false,querySelector:s=>get(s.replace('#codex-ide-','')),createElement:tag=>Object.assign(new Element(),{tag}),createTextNode:text=>({tag:'#text',textContent:text})};
+ const document={hidden:false,defaultView,querySelector:s=>get(s.replace('#codex-ide-','')),createElement:tag=>Object.assign(new Element(),{tag}),createTextNode:text=>({tag:'#text',textContent:text})};
  const api=installCodexIde(document,invoke);
  return {get,api};
 }
@@ -190,6 +197,7 @@ const key=(h,value,target=h.get('find'),extra={})=>{
  return !!event.defaultPrevented;
 };
 const find=(h,value)=>{h.get('find').value=value;h.get('find').handlers.input({});};
+const scope=(h,value)=>{h.get('find-scope').value=value;h.get('find-scope').handlers.change();};
 const submit=h=>h.get('form').handlers.submit({preventDefault(){}});
 const message=(id,text,kind='assistant')=>({id,kind,text,paths:[]});
 const readImage=async(h,path)=>{
@@ -210,7 +218,7 @@ test('conversation search counts literal Unicode occurrences and restores scroll
  ]}));
  const [first,second,third]=items.children;
  third.open=true;third.handlers.toggle();
- items.scrollTop=137;
+ items.scrollHeight=1100;items.scrollTop=137;
  h.get('thread-filter').value='[字]';h.get('thread-filter').handlers.input();
  assert(key(h,'f',h.get('input'),{ctrlKey:true}));
  assert(h.get('find').focused && h.get('find').selected);
@@ -257,8 +265,8 @@ test('search preserves current match, scroll and approval across streaming, pagi
  assert.deepEqual(calls,[]);
  h.get('deny').click();await settle();assert.deepEqual(calls,[{action:'decide',token:45,allow:false}]);
  items.scrollTop=151;
- const original=items.replaceChildren.bind(items);
- items.replaceChildren=(...rows)=>{items.scrollHeight+=200;original(...rows);};
+ const original=items.insertBefore.bind(items);
+ items.insertBefore=(...rows)=>{items.scrollHeight+=200;original(...rows);};
  latest=view({thread_id:'a',revision:3,entries:[message(8,'café'),...latest.snapshot.entries]});
  h.api.render(latest);
  assert.equal(items.children[2],current);assert.equal(h.get('find-status').textContent,'3 / 5');
@@ -290,8 +298,11 @@ test('queued resume blocks sending until a new snapshot confirms the thread, the
  const snap=(thread_id,revision,root='/work/project')=>view({thread_id,revision,root,threads:all,entries:[message(1,thread_id??'new')]});
  let latest=snap('a',1);
  const h=harness(async(name,args)=>{if(name==='codex_ide_action')calls.push(args.operation);return latest;});
+ h.get('open').click();
  h.api.render(latest);h.get('input').value='  first draft 中文  ';find(h,'a');
+ const quote=draftButton(h.get('entries').children[0]);
  h.get('threads').value='b';await h.get('threads').handlers.change();
+ assert(quote.disabled);quote.click();
  assert(h.get('send').disabled);await submit(h);assert.deepEqual(calls,[{action:'resume',thread:'b'}]);
  h.api.render({...latest,snapshot:{...latest.snapshot,revision:2,ready:false}});
  assert.equal(h.get('input').value,'  first draft 中文  ');
@@ -483,9 +494,11 @@ test('an expired workspace retires polling and actions but leaves the draft avai
   throw Error(name);
  });
  h.get('open').click();
- h.api.render(view());
+ h.api.render(view({entries:[message(1,'old reply')]}));
  h.get('input').value='Recover this draft';
  t.mock.timers.tick(100);await settle();
+ const quote=draftButton(h.get('entries').children[0]);
+ assert(quote.disabled);quote.click();
  assert.equal(h.get('input').value,'Recover this draft');
  assert.equal(h.get('input').readOnly,true);
  assert.equal(h.get('input').disabled,false);
@@ -501,11 +514,11 @@ test('an expired workspace retires polling and actions but leaves the draft avai
 });
 
 // Give the transcript browser-like clamping and variable row geometry.
-function transcriptHarness(invoke=()=>assert.fail('conversation navigation must stay local')) {
- const h=harness(invoke);
+function transcriptHarness(invoke=()=>assert.fail('conversation navigation must stay local'),defaultView) {
+ const h=harness(invoke,defaultView);
  const items=h.get('entries');
  let scroll=0;
- const height=node=>node.textContent.endsWith('long reply')?450:100;
+ const height=node=>node.testHeight??(node.textContent.endsWith('long reply')?450:100);
  const total=nodes=>nodes.reduce((sum,node)=>sum+height(node),0);
  items.clientHeight=200;
  Object.defineProperties(items,{
@@ -513,13 +526,13 @@ function transcriptHarness(invoke=()=>assert.fail('conversation navigation must 
   scrollTop:{get(){return scroll;},set(value){scroll=Math.max(0,Math.min(value,this.scrollHeight-this.clientHeight));}},
  });
  items.getBoundingClientRect=()=>({top:50});
- for(const operation of ['append','replaceChildren']){
+ for(const operation of ['append','replaceChildren','insertBefore']){
   const original=items[operation].bind(items);
   items[operation]=(...nodes)=>{
    original(...nodes);
    for(const node of nodes)node.getBoundingClientRect=()=>{
     const top=50+total(items.children.slice(0,items.children.indexOf(node)))-items.scrollTop;
-    return {top,bottom:top+height(node)};
+    return {top,bottom:top+height(node),height:height(node)};
    };
   };
  }
@@ -531,6 +544,105 @@ function transcriptHarness(invoke=()=>assert.fail('conversation navigation must 
  };
  return {...h,items,scrollTo,shortcut};
 }
+
+test('find scopes count literal occurrences, keep the current hit and exclude unconfirmed questions',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[message(1,'[字] [字]','user'),message(2,'[字]'),
+  {...message(3,'[字]','assistant'),item_type:'plan'},
+  {...message(4,'Read','activity'),details:'Read\n[字]'},
+  message(5,'[字]','notice'),message(0,'[字]','user')];
+ api.render(view({thread_id:'a',entries}));
+ const status=()=>get('find-status').textContent;
+ assert.equal(get('find-scope').value,'all');
+ find(h,'[字]');assert.equal(status(),'1 / 7');
+ get('find-next').click();
+ scope(h,'user');assert.equal(status(),'2 / 2');assert(get('find').focused);
+ scope(h,'assistant');assert.equal(status(),'1 / 2');
+ get('find-next').click();scope(h,'all');assert.equal(status(),'4 / 7');
+ scope(h,'activity');assert.equal(status(),'1 / 1');assert(items.children[3].open);
+ scope(h,'all');assert.equal(status(),'5 / 7');
+ get('find-next').click();get('find-next').click();assert.equal(status(),'7 / 7');
+ assert(!items.children[3].open);assert(get('find-go').disabled);
+ assert(!key(h,'Enter',get('find'),{altKey:true}));
+ get('find-go').click();assert.equal(status(),'7 / 7');
+ scope(h,'user');get('find-go').click();
+ assert.equal(get('questions').value,'id:1');assert.equal(get('find').value,'');
+ scope(h,'activity');assert(!get('find-clear').disabled);
+ assert(key(h,'Escape'));assert.equal(get('find-scope').value,'all');
+ assert.equal(get('questions').value,'id:1');
+ scope(h,'user');find(h,'[字]');
+ api.render(view({thread_id:'b',revision:2,entries}));
+ assert.equal(status(),'');assert.equal(get('find-scope').value,'all');
+ assert(get('find-go').disabled);assert.equal(get('questions').value,'');
+});
+
+test('scoped search restores the previous question on cancel and pins a streamed reply on Alt+Enter',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[message(2,'hello','user'),message(3,'reply'),message(4,'more','user'),message(5,'reply')];
+ const render=(revision,entries)=>api.render(view({thread_id:'a',revision,entries,
+  approval:{token:5,kind:'command',text:'Run this?'}}));
+ render(1,entries);
+ get('input').value='Keep my draft';
+ get('question-prev').click();assert.equal(get('questions').value,'id:4');
+ scope(h,'assistant');find(h,'REPLY');get('find-next').click();
+ const page=[message(1,'reply'),...entries];
+ render(2,page);assert.equal(get('find-status').textContent,'3 / 3');
+ scope(h,'activity');assert.equal(get('find-status').textContent,'No matches');
+ assert(get('find-go').disabled);assert.equal(items.scrollTop,300);
+ assert(key(h,'Escape'));assert.equal(get('questions').value,'id:4');
+ assert.equal(get('find-scope').value,'all');assert.equal(items.scrollTop,300);
+ scope(h,'assistant');find(h,'reply');get('find-prev').click();
+ for(const extra of [{isComposing:true},{keyCode:229},{ctrlKey:true},{shiftKey:true},{metaKey:true}])
+  assert(!key(h,'Enter',get('find'),{altKey:true,...extra}));
+ assert(!key(h,'Enter',get('input'),{altKey:true}));
+ key(h,'Enter',get('find'),{altKey:true,repeat:true});
+ assert.equal(get('find').value,'reply');
+ assert(key(h,'Enter',get('find'),{altKey:true}));
+ assert.equal(get('find').value,'');assert.equal(get('find-scope').value,'all');
+ assert.equal(items.children.at(-1).dataset.contextCurrent,'true');assert(items.focused);
+ assert.equal(items.scrollTop,300);assert(!get('latest').disabled);
+ render(3,[...page.slice(0,-1),message(5,'long reply')]);
+ assert.equal(items.scrollTop,300);assert.equal(get('latest').dataset.unread,'true');
+ get('question-prev').click();assert.equal(get('questions').value,'id:4');
+ assert.equal(items.children.at(-1).dataset.contextCurrent,undefined);
+ assert.equal(get('input').value,'Keep my draft');assert(!get('approval').hidden);
+});
+
+test('Go to match keeps the chosen tool open across rebuilds and leaves other folds alone',()=>{
+ const h=transcriptHarness(),{api,get,items,scrollTo}=h;
+ const entries=[message(1,'begin','user'),{...message(2,'A','activity'),details:'hit'},
+  {...message(3,'B','activity'),details:'hit'},message(4,'C','activity'),message(5,'end','user')];
+ api.render(view({thread_id:'a',entries}));
+ const [,a,b,c]=items.children;
+ c.open=true;c.handlers.toggle();
+ scope(h,'activity');find(h,'hit');assert(a.open);
+ get('find-next').click();assert(!a.open);assert(b.open);
+ scrollTo(300);get('find-go').click();
+ // Center a 100px activity at offset 200 in the 200px viewport.
+ assert.equal(items.scrollTop,150);assert.equal(b.dataset.contextCurrent,'true');
+ assert(b.open && c.open && !a.open);
+ entries[2]={...entries[2],paths:['/work/project/new.rs']};
+ api.render(view({thread_id:'a',revision:2,entries}));
+ assert.equal(items.children[2],b);assert(b.open);
+ assert.equal(b.querySelectorAll('.codex-ide-path')[0].textContent,'Preview new.rs');
+ entries[2]={...entries[2],item_type:'activityGroup'};
+ api.render(view({thread_id:'a',revision:3,entries}));
+ assert.notEqual(items.children[2],b);assert(items.children[2].open);
+ assert.equal(items.children[2].dataset.contextCurrent,'true');
+ get('question-next').click();assert.equal(get('questions').value,'id:5');
+});
+
+test('Go to match accepts live updates to the same hit but never follows a retargeted press',()=>{
+ const h=transcriptHarness(),{api,get,items}=h,go=get('find-go');
+ const render=(revision,entries)=>api.render(view({thread_id:'a',revision,entries}));
+ const press=()=>go.handlers.pointerdown({}),release=()=>go.handlers.click({detail:1});
+ render(1,[message(1,'alpha'),message(2,'alpha')]);find(h,'alpha');
+ press();render(2,[message(2,'alpha')]);release();
+ assert.equal(get('find').value,'alpha');
+ press();scope(h,'assistant');release();assert.equal(get('find').value,'alpha');
+ press();render(3,[message(2,'**alpha** extended')]);release();
+ assert.equal(get('find').value,'');assert.equal(items.children[0].dataset.contextCurrent,'true');
+});
 
 test('questions use accepted user messages, even when several share the final viewport',()=>{
  const {api,get,items,shortcut}=transcriptHarness();
@@ -553,6 +665,501 @@ test('questions use accepted user messages, even when several share the final vi
  assert.equal(items.scrollTop,400);assert.equal(get('latest').dataset.unread,'true');
  assert(shortcut('End'));assert.equal(items.scrollTop,750);
  assert.equal(get('latest').dataset.unread,undefined);assert(get('latest').disabled);
+});
+
+test('question menu follows transcript order, retains the selected ID through paging and ignores provisional echoes',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const menu=get('questions'), input=get('input');
+ const entries=[message(9,'  第一问\n  with\tspaces  ','user'),message(2,'reply'),
+  message(3,'🙂'.repeat(90),'user'),message(4,'hidden match','activity'),message(0,'pending','user')];
+ const render=(revision,entries,thread_id='a')=>api.render(view({revision,entries,thread_id}));
+ render(1,entries);
+ assert(!menu.disabled);
+ assert.deepEqual(menu.children.map(o=>o.value),['','id:9','id:3']);
+ assert.equal(menu.children[0].textContent,'Questions (2)');
+ assert.equal(menu.children[1].textContent,'1 / 2 · 第一问 with spaces');
+ assert.match(menu.children[2].textContent,/^2 \/ 2 · 🙂{1,64}…$/u);
+ const firstOption=menu.children[1];
+ input.value='draft';
+ find(h,'hidden match');
+ menu.value='id:9';menu.handlers.change();
+ assert.equal(get('find').value,'');
+ assert.equal(items.scrollTop,0);assert.equal(items.children[0].dataset.questionCurrent,'true');
+ assert.equal(input.value,'draft');assert(get('question-prev').disabled);
+ render(2,[...entries,message(10,'new reply')]);
+ assert.equal(menu.children[1],firstOption);assert.equal(menu.value,'id:9');
+ assert.equal(get('latest').dataset.unread,'true');
+ render(3,[message(20,'older','user'),...entries]);
+ assert.equal(menu.value,'id:9');assert.match(menu.children[2].textContent,/^2 \/ 3/);
+ assert.equal(items.scrollTop,100);
+ get('question-next').click();assert.equal(menu.value,'id:3');
+ render(4,[message(3,'renamed','user'),message(4,'answer')]);
+ assert.equal(menu.value,'id:3');
+ render(5,[message(3,'corrected\u202e','user'),message(4,'updated')]);
+ assert.equal(menu.children[1].textContent,'1 / 1 · corrected�');
+ get('latest').click();assert.equal(menu.value,'');
+ render(6,[message(0,'pending','user')],'b');
+ assert(menu.disabled);assert.equal(menu.children.length,1);
+});
+
+function draftButton(row){return row.querySelectorAll('.codex-ide-insert')[0];}
+
+test('reuse and quote append raw text to the active draft without copying attachments or sending',async()=>{
+ const calls=[];
+ const {api,get}=harness(async(name,args)=>{
+  calls.push([name,args]);return previewFile(args.path);
+ });
+ get('open').click();
+ const entries=[{...message(9,'  我的提问\n第二行 ','user'),paths:['original.png']},
+  message(4,'**answer**\r\n\rline\n'),message(0,'pending','user'),message(11,'notice','notice'),message(5,'command','activity')];
+ api.render(view({entries,thread_id:'a'}));
+ const input=get('input'),[user,assistant,...others]=get('entries').children;
+ for(const row of others) assert(!draftButton(row));
+ (await readImage({get},'kept.png')).handlers.load();get('image-add').click();
+ input.value='existing  ';input.setSelectionRange(0,8);
+ draftButton(user).click();
+ assert.equal(input.value,'existing  \n\n'+entries[0].text);
+ draftButton(assistant).click();
+ const expected='existing  \n\n'+entries[0].text+'\n\n> **answer**\n> \n> line\n> \n\n';
+ assert.equal(input.value,expected);
+ assert(input.focused);assert.equal(input.selectionStart,expected.length);
+ assert.equal(input.selectionEnd,expected.length);
+ assert.equal(get('images').children.length,1);assert.equal(get('images').children[0].children[0].title,'kept.png');
+ api.render(view({revision:2,thread_id:'b',entries:[message(9,'other','user')]}));
+ draftButton(user).click();assert.equal(input.value,'');
+ api.render(view({revision:3,thread_id:'a',entries}));
+ assert.equal(input.value,expected);assert.equal(get('images').children.length,1);
+ assert.deepEqual(calls,[['codex_ide_preview',{lease:1,path:'kept.png'}]]);
+});
+
+test('successive quotes and file paths add only missing blank lines and respect the exact UTF-8 boundary',()=>{
+ const {get,api}=harness(()=>assert.fail('append must remain local'));
+ get('open').click();api.render(view({entries:[message(1,'~~~rust\nlet a=1;\n~~~\nsrc/a.rs')]}));
+ const input=get('input');
+ get('files-toggle').click();
+ const path='src/a.rs',insert=fileAt(get).insert;
+ for(const [suffix,spacing] of [['','\n\n'],['\n','\n\n'],['\n\n','\n\n'],['\n\n\n','\n\n\n']]){
+  input.value='Keep  '+suffix;insert.click();assert.equal(input.value,'Keep  '+spacing+path);
+ }
+ input.value='';
+ get('entries').children[0].querySelectorAll('.codex-ide-quote-code')[0].click();
+ const quoted=input.value;assert(quoted.endsWith('\n\n'));
+ insert.click();assert.equal(input.value,quoted+path);
+ const limit='a'.repeat(65536-path.length-2)+'\n\n';
+ input.value=limit;insert.click();assert.equal(input.value,limit+path);
+ input.value='x'+limit;insert.click();assert.equal(input.value,'x'+limit);
+ assert.match(get('draft-warning').textContent,/64 KiB/);
+});
+
+test('draft actions track streamed text and reject oversized UTF-8 without truncation',()=>{
+ const {api,get}=harness(()=>assert.fail('draft actions must stay local'));
+ get('open').click();
+ const render=(revision,text,running=false)=>api.render(view({revision,running,entries:[message(1,text)]}));
+ render(1,'   ');
+ const input=get('input'), quote=draftButton(get('entries').children[0]);
+ assert(quote.hidden);
+ render(2,'partial',true);assert(!quote.hidden);assert(!quote.disabled);
+ quote.click();assert.equal(input.value,'> partial\n\n');
+ render(3,'界');assert(!quote.disabled);
+ input.value='a'.repeat(65528);quote.click();
+ assert.equal(input.value,'a'.repeat(65528));assert.match(get('draft-warning').textContent,/64 KiB/);
+ input.value='a'.repeat(65527);quote.click();
+ assert.equal(get('draft-warning').textContent,'');
+ assert.equal(input.value,'a'.repeat(65527)+'\n\n> 界\n\n');
+ render(4,'**new format**');
+ input.value='';quote.click();assert.equal(input.value,'');
+ draftButton(get('entries').children[0]).click();assert.equal(input.value,'> **new format**\n\n');
+});
+
+test('next message stays editable through slow IPC, a first thread ID, approval and streaming without queuing a send',async()=>{
+ let resolveSend;
+ const calls=[];
+ const h=harness((name,args)=>{
+  if(name==='codex_ide_preview')return previewFile(args.path,args.path==='first.png'?1:2);
+  calls.push(args.operation);
+  return new Promise(resolve=>resolveSend=resolve);
+ });
+ const {api,get}=h,input=get('input');
+ get('open').click();api.render(view());
+ (await readImage(h,'first.png')).handlers.load();get('image-add').click();
+ input.value='Identical';const response=submit(h);
+ assert(!input.disabled);assert.equal(input.value,'');assert(get('images').hidden);
+ assert(get('send').disabled);assert.match(get('compose-hint').textContent,/won’t send/);
+ input.value='Identical';input.setSelectionRange(2,4);
+ api.render(view({revision:2,thread_id:'created',running:true,entries:[message(0,'Identical','user')]}));
+ assert.equal(input.value,'Identical');assert.equal(input.selectionEnd,4);
+ (await readImage(h,'next.png')).handlers.load();get('image-add').click();
+ resolveSend(view());await response;
+ assert.equal(input.value,'Identical');assert.equal(get('images').children[0].children[0].title,'next.png');
+ const entries=[message(1,'Identical','user'),message(2,'partial')];
+ api.render(view({revision:3,thread_id:'created',running:true,entries,
+  approval:{token:5,kind:'command',text:'tool'}}));
+ assert(!input.disabled);assert(!get('allow').disabled);assert(get('send').disabled);
+ draftButton(get('entries').children[1]).click();
+ input.requestSubmit=()=>assert.fail();
+ get('form').requestSubmit=()=>assert.fail('never queue a draft');
+ input.handlers.keydown({key:'Enter',ctrlKey:true,preventDefault(){}});
+ await submit(h);
+ api.render(view({revision:4,thread_id:'created',entries:[entries[0],message(2,'partial done')]}));
+ assert.equal(input.value,'Identical\n\n> partial\n\n');
+ assert.equal(get('images').children[0].children[0].title,'next.png');
+ assert(!get('send').disabled);assert(!get('compose-hint').textContent.includes('automatically'));
+ assert.deepEqual(calls,[{action:'sendimages',text:'Identical',thread:null,
+  images:[{path:'first.png',digest:previewFile('').digest}]}]);
+ api.render(view({revision:5,thread_id:null}));
+ assert.equal(input.value,'');assert(get('images').hidden);
+});
+
+test('a late rejection retains both image drafts, their carets and the draft indicator across conversations',async()=>{
+ let reject;
+ const h=harness((name,args)=>name==='codex_ide_preview'?previewFile(args.path,args.path==='one.png'?1:2):
+  new Promise((_,fail)=>reject=fail));
+ const {get,api}=h,input=get('input'),swap=get('draft-swap');
+ const render=(revision,thread_id)=>api.render(view({revision,thread_id,threads:[{id:'a',title:'Review'}]}));
+ render(1,'a');
+ (await readImage(h,'one.png')).handlers.load();get('image-add').click();
+ input.value='One';input.setSelectionRange(1,2);
+ const response=submit(h);
+ (await readImage(h,'two.png')).handlers.load();get('image-add').click();
+ input.value='Two';input.setSelectionRange(2,3);
+ reject(Error('changed file'));await response;
+ assert.equal(input.value,'Two');assert(!swap.hidden);assert.match(get('draft-warning').textContent,/unconfirmed/);
+ assert.equal(get('images').children[0].children[0].title,'two.png');
+ render(2,'b');assert(swap.hidden);assert.equal(input.value,'');
+ assert.match(get('threads').children[1].textContent,/Draft.*Review/);
+ render(3,'a');swap.click();assert.equal(input.value,'One');assert.equal(input.selectionStart,1);
+ assert.match(get('draft-warning').textContent,/before resending/);
+ assert.equal(get('images').children[0].children[0].title,'one.png');
+ swap.click();assert.equal(input.value,'Two');assert.equal(input.selectionEnd,3);
+ assert.equal(get('draft-warning').textContent,'');
+ get('images').children[0].children[0].click();input.value='';input.handlers.input();
+ assert.match(swap.textContent,/Restore/);
+ get('archive').click();assert.match(get('status').textContent,/before archiving/);
+ get('close').click();assert(get('discard').open);get('keep').click();
+ swap.click();assert.equal(input.value,'One');assert(swap.hidden);
+});
+
+test('several unconfirmed turns preserve each later draft, including a composing IME',async()=>{
+ let latest=view();
+ const h=harness(async()=>latest),{api,get}=h,input=get('input'),swap=get('draft-swap');
+ api.render(latest);input.value='first';await submit(h);
+ input.value='second';
+ latest=view({revision:2,thread_id:'created',error:'turn never started'});
+ api.render(latest);assert(!swap.hidden);assert.equal(input.value,'second');
+ await submit(h);
+ input.handlers.compositionstart();
+ latest=view({revision:3,thread_id:'created',error:'interrupted'});
+ api.render(latest);assert.equal(input.value,'');assert(swap.disabled);
+ input.value='第三';input.handlers.compositionend();
+ assert(!swap.disabled);assert.match(swap.textContent,/2/);
+ swap.click();assert.equal(input.value,'second');
+ swap.click();assert.equal(input.value,'first');
+ swap.click();assert.equal(input.value,'第三');
+});
+
+test('lease retirement lets the user copy the active, unconfirmed and parked drafts without any more RPCs',async t=>{
+ const calls=[];
+ const latest=view({revision:2,thread_id:'b',threads:[{id:'a',title:'Review A'},{id:'b',title:'Review B'}]});
+ const h=harness(async name=>{
+  calls.push(name);
+  if(name==='codex_ide_action')return latest;
+  throw Error('The Codex workspace changed.');
+ });
+ const {get,api}=h,input=get('input'),swap=get('draft-swap');
+ get('open').click();api.render(view({thread_id:'a'}));
+ input.value='Parked';
+ api.render(latest);input.value='Unconfirmed';
+ await submit(h);input.value='Next draft';
+ t.mock.timers.tick(100);await settle();
+ assert(input.readOnly&&!input.disabled);assert(!swap.hidden&&!swap.disabled);
+ for(const [text,title] of [['Next draft','Review B'],['Unconfirmed','Review B'],['Parked','Review A']]){
+  assert.equal(input.value,text);
+  assert(get('draft-warning').textContent.endsWith(title));
+  assert(get('image-open').disabled&&get('send').disabled&&get('archive').disabled);
+  await submit(h);swap.click();
+ }
+ assert.equal(input.value,'Next draft');
+ get('close').click();assert(get('discard').open);await get('discard-close').click();
+ assert.equal(input.value,'');assert(swap.hidden);
+ assert.deepEqual(calls,['codex_ide_action','codex_ide_snapshot']);
+});
+
+test('expired workspace recovers a sole pending message even before a late IPC rejection',async t=>{
+ let reject;
+ const h=harness(name=>{
+  if(name==='codex_ide_action')return new Promise((_,fail)=>reject=fail);
+  throw Error('Select a Codex workspace');
+ });
+ const {get,api}=h;
+ get('open').click();api.render(view());
+ get('input').value='Copy me';const submitted=submit(h);
+ t.mock.timers.tick(100);await settle();
+ assert(get('input').readOnly);assert(get('draft-swap').hidden);
+ assert.equal(get('input').value,'Copy me');
+ reject(Error('Late error'));await submitted;
+ assert.equal(get('input').value,'Copy me');assert(get('send').disabled);
+ assert.match(get('status').textContent,/workspace/);
+});
+
+test('only an exact send shortcut submits, and a held button cannot act on a different draft or thread',async()=>{
+ const h=harness(()=>assert.fail('stale activation')), {get,api}=h;
+ const input=get('input'),send=get('send'),archive=get('archive');
+ api.render(view({thread_id:'a'}));input.value='Typing';
+ let submissions=0;
+ get('form').requestSubmit=()=>submissions++;
+ for(const extra of [{shiftKey:true},{metaKey:true},{altKey:true},{isComposing:true},{keyCode:229},{repeat:true}]){
+  input.handlers.keydown({key:'Enter',ctrlKey:true,...extra,preventDefault(){}});
+ }
+ assert.equal(submissions,0);
+ for(const modifier of ['ctrlKey','metaKey']){
+  input.handlers.keydown({key:'Enter',[modifier]:true,preventDefault(){}});
+ }
+ assert.equal(submissions,2);
+ send.handlers.pointerdown();input.value+=' more';input.handlers.input();
+ let blocked=false;
+ send.handlers.click({detail:1,preventDefault(){blocked=true;}});assert(blocked);
+ for(const b of [send,archive,get('allow'),get('deny')]){
+  blocked=false;
+  b.handlers.keydown({key:'Enter',shiftKey:true,preventDefault(){blocked=true;}});assert(blocked);
+ }
+ archive.handlers.keydown({key:' '});api.render(view({revision:2,thread_id:'b'}));
+ archive.handlers.click({detail:0});await settle();
+ assert.equal(get('status').textContent,'Ready');
+});
+
+test('code quotation uses just the selected fence and cannot reuse a detached or stale block',()=>{
+ const {get,api}=harness(()=>assert.fail('no send'));
+ const render=(revision,text)=>api.render(view({revision,entries:[message(1,text)],running:true}));
+ const buttons=()=>get('entries').children[0].querySelectorAll('.codex-ide-quote-code');
+ const ticks='\x60'.repeat(3),body='fn main() { print!("'+ticks+'"); }';
+ const source='Before\n~~~rust\n'+body+'\n~~~\nAfter\n~~~bad<lang>\n中文\n~~~';
+ get('open').click();render(1,source);
+ const input=get('input'),[first,second]=buttons();
+ input.value='Keep';first.click();
+ const fence=ticks+'\x60';
+ const next='Keep\n\n'+fence+'rust\n'+body+'\n'+fence+'\n\n';
+ assert.equal(input.value,next);assert.equal(input.selectionEnd,next.length);
+ render(2,source.replace('中文','更新'));second.click();assert.equal(input.value,next);
+ assert.equal(buttons()[0],first);
+ input.value='';buttons()[1].click();assert.equal(input.value,ticks+'\n更新\n'+ticks+'\n\n');
+ input.value='a'.repeat(65534);buttons()[0].click();assert.equal(input.value.length,65534);
+ assert.match(get('draft-warning').textContent,/64 KiB/);
+ render(3,'~~~\n  \n~~~');assert.equal(buttons().length,0);
+});
+
+test('progress and full approval details stay independently readable across streamed updates',()=>{
+ const h=transcriptHarness(),{get,api}=h;
+ const toggle=get('progress-toggle'),progress=get('progress'),approval=get('approval-text');
+ const render=(revision,token)=>api.render(view({revision,running:true,
+  active_plan:'✓ setup\n▸ build\n○ finish…',reasoning_summary:'Summary',
+  approval:{token,summary:'Review command',command:'Short',text:'x'.repeat(6000)+' LAST '+token}}));
+ get('open').click();render(1,1);
+ assert(progress.hidden);assert.match(toggle.textContent,/Plan 1 \/ 3\+ · build/);
+ toggle.click();assert(!progress.hidden);assert.equal(get('reasoning').textContent,'Summary');
+ assert(approval.textContent.endsWith('LAST 1'));approval.scrollTop=334;
+ render(2,1);assert.equal(approval.scrollTop,334);assert(!progress.hidden);
+ assert(key(h,'Escape',progress));assert(progress.hidden);assert(!get('panel').hidden);
+ render(3,2);assert.equal(approval.scrollTop,0);assert(approval.textContent.endsWith('LAST 2'));
+ approval.handlers.keydown({key:'End',preventDefault(){}});assert.equal(approval.scrollTop,approval.scrollHeight);
+ approval.handlers.keydown({key:'Home',preventDefault(){}});assert.equal(approval.scrollTop,0);
+ toggle.click();assert(key(h,'f',get('input'),{ctrlKey:true}));assert(progress.hidden);
+ assert(!get('find-bar').hidden);assert(get('find').focused);assert(key(h,'Escape'));
+ assert(get('find-bar').hidden);assert(!get('approval').hidden);
+});
+
+test('expanded request stays read-only and cannot carry a decision or interrupt into the next turn',async()=>{
+ const calls=[];
+ let latest;
+ const {get,api}=harness(async(name,args)=>{calls.push(args.operation);return latest;});
+ const render=(revision,token,running=true)=>{
+  latest=view({revision,thread_id:'a',running,approval:token?{token,kind:'command',text:'full '.repeat(1300)+token}:null});
+  api.render(latest);
+ };
+ get('open').click();render(1,11);
+ const dialog=get('review'),text=get('review-text'),expand=get('review-open'),interrupt=get('interrupt');
+ expand.click();assert(dialog.open&&text.focused);assert(text.textContent.endsWith('11'));
+ text.scrollTop=245;render(2,11);assert.equal(text.scrollTop,245);
+ get('allow').click();interrupt.click();assert.deepEqual(calls,[]);
+ render(3,12);assert(!dialog.open);assert.equal(text.textContent,'');
+ expand.handlers.pointerdown();render(4,13);expand.handlers.click({detail:1});assert(!dialog.open);
+ expand.click();assert(text.textContent.endsWith('13'));assert.equal(text.scrollTop,0);
+ get('review-close').click();assert(!dialog.open);assert.equal(text.textContent,'');
+ interrupt.handlers.keydown({key:' '});render(5,null,false);render(6,null);
+ interrupt.handlers.click({detail:0});assert.deepEqual(calls,[]);
+ interrupt.click();await settle();assert.deepEqual(calls,[{action:'interrupt'}]);
+});
+
+test('a late conversation ID can never replace a different parked draft for that ID',async()=>{
+ let latest;
+ const h=harness(async()=>latest),{api,get}=h,input=get('input');
+ api.render(view({thread_id:'old'}));input.value='Keep this separately';
+ latest=view({revision:2});api.render(latest);
+ input.value='Waiting';await submit(h);input.value='New follow-up';
+ api.render(view({revision:3,thread_id:'old'}));
+ assert.equal(input.value,'Keep this separately');assert(get('draft-swap').hidden);
+ api.render(view({revision:4}));assert.equal(input.value,'New follow-up');
+ get('draft-swap').click();assert.equal(input.value,'Waiting');
+ assert.match(get('draft-warning').textContent,/Unconfirmed/);
+});
+
+test('a manual over-limit draft cannot be sent even by keyboard',async()=>{
+ const h=harness(()=>assert.fail('oversize draft must stay local'));
+ h.api.render(view());const input=h.get('input');
+ input.value='界'.repeat(22000);input.handlers.input();
+ assert.match(h.get('draft-warning').textContent,/64 KiB/);
+ await submit(h);assert.equal(input.value.length,22000);
+ input.value='fine';input.handlers.input();assert.equal(h.get('draft-warning').textContent,'');
+});
+
+test('conversation files normalize only local project paths and never infer changes from prose or a group',()=>{
+ const ref=raw=>projectReference('/work/project',raw);
+ assert.deepEqual(ref('/work/project/src/./源码.rs:27:3'),
+  {path:'src/源码.rs',location:':27:3',raw:'/work/project/src/./源码.rs:27:3'});
+ assert.equal(ref('./a file.rs').path,'a file.rs');
+ for(const raw of ['../other','a/../b','/work/project-a/src/main.rs','/work/project','/root/private',
+  'https://ex.org/file.txt','file:abc','//server','~/.ssh/id','x\\y','.git/config','src/.git/config',
+  'scope\nsend','a\u202eb.txt','\0','.',' ','a:0','a:1:0','界'.repeat(1400),'a/'.repeat(64)+'b',
+  'a\u034fb.txt','a\u3164b.txt','a\ufe0fb.txt','a\ufff9b.txt','a\u2028b.txt'])
+  assert.equal(ref(raw),null,raw);
+ const refs=entry=>entryReferences('/work/project',entry);
+ const changed=refs({item_type:'fileChange',paths:['./x.rs','/work/project/x.rs'],details:'+++ b/other.rs\n+hello'});
+ assert.deepEqual(changed,[{path:'x.rs',raw:'./x.rs',location:'',change:true}]);
+ const group=refs({item_type:'activityGroup',paths:['a.rs'],text:'Read [a](a.rs:2:7) or b.py:42'});
+ assert.deepEqual(group.map(r=>[r.path,r.location,r.change]),[['a.rs',':2:7',false],['b.py',':42',false]]);
+ const links=refs(message(1,'[doc](#section) [test](src/a.rs:bad) [x](name.rs\u202e.env) [ok](src/Test(1).rs:5)'));
+ assert.deepEqual(links.map(r=>r.raw),['src/Test(1).rs:5']);
+});
+
+const fileAt=(get,index=0)=>{
+ const [preview,actions]=get('files-list').children[index].children;
+ const [note,insert,locate]=actions.children;
+ return {preview,note,insert,locate};
+};
+test('file index deduplicates messages, filters, previews the latest line explicitly and inserts only a path',async()=>{
+ const calls=[];
+ const h=transcriptHarness(async(name,args)=>{
+  calls.push([name,args]);assert.equal(name,'codex_ide_preview');
+  return {path:'src/test.txt',line:2,mime:'text/plain',text:'intro\nsecret body\ntail'};
+ });
+ const {api,get,items}=h;
+ const entries=[{...message(40,'changed','activity'),paths:['src/test.txt','src/main.rs'],item_type:'fileChange'},
+  message(9,'See [example](/work/project/src/test.txt:2:3) and src/test.txt'),message(7,'third','user'),
+  {...message(0,'tool.png','user'),paths:['pending.png']}];
+ api.render(view({thread_id:'a',entries,running:true}));get('input').value='keep';
+ get('files-toggle').click();
+ const filter=get('files-filter'),list=get('files-list');
+ assert.equal(list.children.length,2);assert(filter.focused);
+ assert.equal(fileAt(get).preview.textContent,'src/test.txt:2:3');
+ assert.match(fileAt(get).note.textContent,/Change.*2 messages/);
+ filter.value='TEST';filter.handlers.input();assert.equal(list.children.length,1);
+ fileAt(get).insert.click();assert.equal(get('input').value,'keep\n\nsrc/test.txt');
+ assert(get('images').hidden);assert.deepEqual(calls,[]);
+ fileAt(get).preview.click();await settle();
+ assert.deepEqual(calls,[['codex_ide_preview',{lease:1,path:'/work/project/src/test.txt:2:3'}]]);
+ const source=get('preview-body').children[0];
+ assert.equal(source.textContent,'intro\nsecret body\ntail');
+ assert.equal(source.children[1].textContent,'secret body');
+ assert(get('files-pane').hidden);assert(!get('preview').hidden);
+ get('preview-close').click();assert(!get('files-pane').hidden);assert.equal(filter.value,'TEST');
+ fileAt(get).locate.click();assert(get('files-pane').hidden);
+ assert.equal(items.children[1].dataset.contextCurrent,'true');
+ assert(!get('latest').disabled);assert.equal(get('input').value,'keep\n\nsrc/test.txt');
+ assert.equal(calls.length,1);
+});
+
+test('source columns highlight one Unicode character and fall back to the full line if missing',async()=>{
+ let column=2;
+ const text='first\r\n中😊a\r\nlast';
+ const {api,get}=harness(async()=>({path:'test.txt',mime:'text/plain',text,line:2,column}));
+ api.render(view({entries:[message(1,'test.txt:2:2')]}));
+ const button=get('entries').children[0].querySelectorAll('.codex-ide-path')[0];
+ for(const [target,expected] of [[2,'😊'],[3,'a'],[1,'中'],[4,'中😊a'],[null,'中😊a']]){
+  column=target;button.click();await settle();
+  const source=get('preview-body').children[0];
+  assert.equal(source.textContent,text);
+  assert.equal(source.children.find(n=>n.className?.endsWith('hit-active'))?.textContent,expected);
+  assert.equal(get('preview-title').textContent,'test.txt:2'+(column?':'+column:''));
+ }
+});
+
+test('file actions survive irrelevant streaming, reject stale references and open only the requested activity',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[{...message(1,'file','activity'),paths:['src/first.rs'],item_type:'fileChange'},
+  {...message(2,'browse','activity'),paths:['src/second.rs']},message(3,'reply')];
+ const render=(revision,entries,thread_id='a')=>api.render(view({thread_id,revision,entries}));
+ render(1,entries);find(h,'browse');
+ get('files-toggle').click();const stale=fileAt(get);
+ render(2,[...entries.slice(0,2),message(3,'reply grew')]);
+ assert.equal(fileAt(get).insert,stale.insert);
+ render(3,[entries[0],entries[2]]);
+ stale.insert.click();stale.locate.click();stale.preview.click();assert.equal(get('input').value,'');
+ assert(!get('files-pane').hidden);
+ const filter=get('files-filter');
+ filter.value='missing';filter.handlers.input();assert.match(get('files-status').textContent,/No matching/);
+ assert(key(h,'Escape',filter));assert.equal(filter.value,'');
+ assert.equal(get('find').value,'browse');
+ fileAt(get).locate.click();
+ assert(items.children[0].open);assert.equal(items.children[0].dataset.contextCurrent,'true');
+ assert.equal(get('find').value,'');
+ get('files-toggle').click();const first=fileAt(get);
+ filter.value='first';filter.handlers.input();
+ render(4,entries,'b');
+ assert(get('files-pane').hidden);assert(!filter.value);
+ get('files-toggle').click();first.insert.click();first.preview.click();
+ assert.equal(get('input').value,'');
+ get('files-scope').value='changes';get('files-scope').handlers.change();
+ assert.equal(get('files-list').children.length,1);
+ assert.equal(fileAt(get).preview.textContent,'src/first.rs');
+});
+
+test('large file indexes page the DOM without limiting case-insensitive filtering or leaking into other threads',()=>{
+ const {get,api}=transcriptHarness();
+ const entries=Array.from({length:64},(_,i)=>message(70-i,'src/file'+i+'.rs'));
+ api.render(view({thread_id:'a',entries}));get('files-toggle').click();
+ assert.equal(get('files-list').children.length,40);assert(!get('files-more').hidden);
+ assert.equal(fileAt(get).preview.textContent,'src/file63.rs');
+ get('files-more').click();assert.equal(get('files-list').children.length,64);
+ assert(get('files-more').hidden);
+ const filter=get('files-filter');filter.value='FILE0';filter.handlers.input();
+ assert.equal(get('files-list').children.length,1);assert.equal(fileAt(get).preview.textContent,'src/file0.rs');
+ api.render(view({thread_id:'b',entries:[],revision:2}));get('files-toggle').click();
+ assert(!filter.value);assert.equal(get('files-list').children.length,0);
+ assert.match(get('files-status').textContent,/No project files/);
+});
+
+test('changing paths leaves unrelated history, visible file actions and completed code in place',()=>{
+ const {get,api,items}=transcriptHarness();
+ const entries=Array.from({length:160},(_,i)=>message(i+1,'read src/file'+i+'.rs'));
+ const render=(revision,tail)=>api.render(view({revision,entries:[...entries,message(161,'~~~rust\nlet n=0;\n~~~\n'+tail)]}));
+ get('open').click();render(1,'src/one.rs');get('files-toggle').click();
+ const old=fileAt(get,1),row=items.children[160],code=row.querySelectorAll('.codex-ide-quote-code')[0];
+ const first=row.querySelectorAll('.codex-ide-path')[0];
+ items.replaceChildren=()=>assert.fail('must not drop the selection in unrelated rows');
+ render(2,'src/one.rs src/two.rs');
+ assert.equal(row,items.children[160]);assert.equal(first,row.querySelectorAll('.codex-ide-path')[0]);
+ assert.equal(old.insert,fileAt(get,2).insert);assert.equal(code,row.querySelectorAll('.codex-ide-quote-code')[0]);
+ assert.equal(get('files-toggle').textContent,'Files (162)');
+ const filter=get('files-filter');filter.value='two.rs';filter.handlers.input();
+ old.insert.click();assert.equal(get('input').value,'');
+ render(3,'src/two.rs');first.click();assert(get('preview').hidden);
+ code.click();assert.match(get('input').value,/let n=0/);
+});
+
+test('after reflow follow the tail or keep the same place in a wrapped message, even before a resize callback',()=>{
+ let resize;
+ class ResizeObserver {constructor(cb){resize=cb;}observe(){}}
+ const {api,items,get,scrollTo}=transcriptHarness(undefined,{ResizeObserver});
+ const entries=Array.from({length:6},(_,i)=>message(i+1,'Message '+i));
+ items.clientWidth=1000;api.render(view({entries}));assert.equal(items.scrollTop,400);
+ items.clientWidth=650;items.children[1].testHeight=600;
+ resize();assert.equal(items.scrollTop,900);assert(get('latest').disabled);
+ scrollTo(400);assert(!get('latest').disabled);
+ items.clientWidth=1000;items.children[1].testHeight=200;
+ items.handlers.scroll();resize();assert.equal(items.scrollTop,200);
+ items.clientWidth=650;items.children[1].testHeight=600;
+ api.render(view({revision:2,entries}));resize();assert.equal(items.scrollTop,400);
+ get('latest').click();items.clientHeight=100;resize();
+ assert.equal(items.scrollTop,1000);assert(get('latest').disabled);
 });
 
 test('preserve the visible row through paging, live growth, eviction and hidden snapshots',()=>{

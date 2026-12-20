@@ -15,29 +15,89 @@ export function readingPosition(items, rows) {
   if (!items.getBoundingClientRect) return {top};
   const edge = items.getBoundingClientRect().top;
   const row = rows[firstIndex(rows, item => item.node.getBoundingClientRect().bottom > edge)];
-  return row ? {top, key:row.key, offset:row.node.getBoundingClientRect().top - edge} : {top};
+  if (!row) return {top};
+  const rect = row.node.getBoundingClientRect();
+  return {top, key:row.key, offset:rect.top - edge, rowHeight:rect.height, width:items.clientWidth};
 }
 
 export function readingTop(items, position, entryCache) {
   const row = entryCache.get(position.key);
   if (!row) return position.top;
-  return items.scrollTop + row.node.getBoundingClientRect().top -
-    items.getBoundingClientRect().top - position.offset;
+  const rect = row.node.getBoundingClientRect();
+  // A wrapped paragraph can become several screens taller in a narrow pane.
+  // Preserve the fraction already read when the line width changes.
+  const offset = position.offset < 0 && position.rowHeight && rect.height && position.width !== items.clientWidth
+    ? position.offset * rect.height / position.rowHeight : position.offset;
+  return items.scrollTop + rect.top - items.getBoundingClientRect().top - offset;
 }
 
-export function installConversationNavigation(get, search, entryCache) {
+function questionPreview(text) {
+  let preview = '', length = 0;
+  for (const char of text) {
+    if (/\s/u.test(char)) {
+      if (!preview || preview.endsWith(' ')) continue;
+      preview += ' ';
+    } else {
+      if (length >= 64) return preview.trimEnd() + '…';
+      preview += /[\p{Cc}\p{Bidi_Control}]/u.test(char) ? '�' : char;
+    }
+    length++;
+  }
+  return preview.trimEnd() || 'Untitled question';
+}
+
+export function installConversationNavigation(document, get, search, entryCache) {
   const items = get('entries'), previous = get('question-prev'), next = get('question-next');
-  const count = get('question-status'), latest = get('latest');
+  const count = get('question-status'), menu = get('questions'), latest = get('latest');
   let rows = [], questions = [], selected = null, observedTop = 0, unread = false;
-  let hiddenPosition = null;
+  let questionTexts = [];
+  let hiddenPosition = null, beforeSearch = null;
+  const Observer = document.defaultView?.ResizeObserver;
+  let frame = null;
   const atEnd = () => items.scrollHeight - items.scrollTop - items.clientHeight <= 2;
   const offset = row => row.node.getBoundingClientRect().top - items.getBoundingClientRect().top;
 
+  function refreshQuestions(entries) {
+    // Keep an open native menu intact when only a reply or tool changes.
+    const updated = entries === rows ? questions :
+      entries.filter(row => row.kind === 'user' && row.key.startsWith('id:'));
+    if (updated.length === questions.length &&
+        updated.every((row, i) => row === questions[i] && row.text === questionTexts[i])) return;
+    questions = updated;
+    questionTexts = questions.map(row => row.text);
+    const title = document.createElement('option');
+    title.value = '';
+    title.disabled = true;
+    title.textContent = questions.length ? `Questions (${questions.length})` : 'Questions';
+    menu.replaceChildren(title, ...questions.map((row, index) => {
+      const option = document.createElement('option');
+      option.value = row.key;
+      option.textContent = `${index + 1} / ${questions.length} · ${questionPreview(row.text)}`;
+      return option;
+    }));
+    menu.disabled = !questions.length;
+  }
   function select(row) {
     if (row === selected) return;
-    if (selected) delete selected.node.dataset.questionCurrent;
+    if (selected) {
+      delete selected.node.dataset.questionCurrent;
+      delete selected.node.dataset.contextCurrent;
+    }
     selected = row;
-    if (row) row.node.dataset.questionCurrent = 'true';
+    if (row) row.node.dataset[row.kind === 'user' ? 'questionCurrent' : 'contextCurrent'] = 'true';
+  }
+  function searchChanged(target) {
+    if (search.active) {
+      if (selected) beforeSearch = selected.key;
+      select(null);
+    } else {
+      // The exact result can be a reply or activity even when the viewport
+      // is clamped at the bottom. Keep it paused until a real scroll.
+      select(target ?? entryCache.get(beforeSearch) ?? null);
+      beforeSearch = null;
+    }
+    observedTop = items.scrollTop;
+    update();
   }
   function releaseMovedSelection() {
     // The native snapshot can arrive before the browser dispatches scroll.
@@ -45,10 +105,18 @@ export function installConversationNavigation(get, search, entryCache) {
   }
   function targets() {
     releaseMovedSelection();
-    if (selected) {
+    if (selected?.kind === 'user') {
       // Several short questions can share the same clamped scroll position.
       const index = questions.indexOf(selected);
       return {before:index - 1, after:index + 1};
+    }
+    if (selected) {
+      let after = 0;
+      for (const row of rows) {
+        if (row === selected) break;
+        if (row === questions[after]) after++;
+      }
+      return {before:after - 1, after};
     }
     if (atEnd() || !items.getBoundingClientRect) return {before:questions.length - 1, after:questions.length};
     const top = items.getBoundingClientRect().top;
@@ -62,7 +130,9 @@ export function installConversationNavigation(get, search, entryCache) {
     if (!selected) observedTop = items.scrollTop;
     previous.disabled = before < 0;
     next.disabled = after >= questions.length;
-    const label = selected ? `Question ${after} / ${questions.length}` : 'Questions';
+    const key = selected?.kind === 'user' ? selected.key : '';
+    if (menu.value !== key) menu.value = key;
+    const label = key ? `Question ${after} / ${questions.length}` : `Questions (${questions.length})`;
     if (count.textContent !== label) count.textContent = label;
     latest.disabled = !rows.length || (!search.active && !selected && atEnd());
     if (latest.disabled) unread = false;
@@ -70,15 +140,19 @@ export function installConversationNavigation(get, search, entryCache) {
     if (latest.textContent !== text) latest.textContent = text;
     if (unread) latest.dataset.unread = 'true';
     else delete latest.dataset.unread;
+    if (Observer) frame = rows.length && items.clientWidth ? measure() : null;
   }
-  function jump(direction) {
-    const row = questions[targets()[direction]];
+  function jumpTo(row) {
     if (!row) return;
     if (search.active) search.reset(true);
+    if (row.isActivity) row.node.open = true;
     select(row);
     items.scrollTop += offset(row);
     observedTop = items.scrollTop;
     update();
+  }
+  function jump(direction) {
+    jumpTo(questions[targets()[direction]]);
   }
   function follow() {
     if (search.active) search.reset(true);
@@ -86,20 +160,26 @@ export function installConversationNavigation(get, search, entryCache) {
     items.scrollTop = items.scrollHeight;
     update();
   }
-  function capture() {
-    if (hiddenPosition) return hiddenPosition;
+  function measure() {
     releaseMovedSelection();
     const follow = !selected && !search.active && atEnd();
     const position = follow ? {top:items.scrollTop} : readingPosition(items, rows);
-    return {...position, height:items.scrollHeight, follow};
+    return {...position, width:items.clientWidth, viewport:items.clientHeight,
+      height:items.scrollHeight, follow, hit:search.visibleHit()};
+  }
+  function resized() {
+    return frame && (frame.width !== items.clientWidth || frame.viewport !== items.clientHeight);
+  }
+  function capture() {
+    return hiddenPosition ?? (resized() ? frame : measure());
   }
   function restore(entries, position, prepended, newOutput) {
+    refreshQuestions(entries);
     if (entries !== rows) {
       rows = entries;
-      questions = rows.filter(row => row.kind === 'user' && row.key.startsWith('id:'));
-      select(position && selected ? questions.find(row => row.key === selected.key) : null);
+      select(position && selected ? entryCache.get(selected.key) : null);
     }
-    if (!position) unread = false;
+    if (!position) { unread = false; beforeSearch = null; }
     else if (!position.follow && newOutput) unread = true;
     if (hiddenPosition) {
       if (!position) hiddenPosition = {follow:true};
@@ -115,15 +195,25 @@ export function installConversationNavigation(get, search, entryCache) {
         : readingTop(items, position, entryCache);
       items.scrollTop = top;
       if (prepended) search.shift(top - position.top);
+      search.keepVisible(position.hit);
     }
     observedTop = items.scrollTop;
     update();
   }
 
+  menu.addEventListener('change', () => jumpTo(questions.find(row => row.key === menu.value)));
   previous.addEventListener('click', () => jump('before'));
   next.addEventListener('click', () => jump('after'));
   latest.addEventListener('click', follow);
-  items.addEventListener('scroll', update);
+  // Unlike an explicit preview toggle, a window resize is observed after
+  // reflow. A scroll event or a new snapshot can arrive before that observer.
+  function resize() {
+    if (hiddenPosition || !resized()) return false;
+    restore(rows, frame);
+    return true;
+  }
+  if (Observer) new Observer(resize).observe(items);
+  items.addEventListener('scroll', () => { if (!resize()) update(); });
   items.addEventListener('keydown', event => {
     if (event.target !== items || event.defaultPrevented || !event.altKey || event.ctrlKey ||
         event.metaKey || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -135,9 +225,13 @@ export function installConversationNavigation(get, search, entryCache) {
   });
   update();
   return {
-    capture, restore, update,
+    capture, restore, searchChanged,
+    locate(row) {
+      jumpTo(row);
+      items.focus({preventScroll:true});
+    },
     // WebKit can defer scroll events until the next composited frame.
-    syncScroll() { if (!hiddenPosition && Math.abs(observedTop - items.scrollTop) > 2) update(); },
+    syncScroll() { if (!hiddenPosition && !resize() && Math.abs(observedTop - items.scrollTop) > 2) update(); },
     hide() { hiddenPosition = capture(); },
     show() {
       if (!hiddenPosition) return;
