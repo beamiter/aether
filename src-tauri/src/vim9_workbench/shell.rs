@@ -5,29 +5,44 @@ use crate::local_sessions::LocalSessions;
 use jterm_core::{
     runtime_wake::WakeSink,
     vim9::{
-        set_shell_vim_wake, shell_argv_eligible, take_shell_vim_requests, Vim9ShellCompletion,
-        Vim9ShellIntegration,
+        set_shell_vim_wake, shell_argv_eligible, take_shell_vim_requests, Vim9EntryRequest,
+        Vim9ShellCompletion, Vim9ShellIntegration,
     },
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::Channel, WebviewWindow};
 
-pub(super) struct Source {
+pub(crate) struct Source {
     pub session: String,
     pub completion: Option<Vim9ShellCompletion>,
+    #[cfg(target_os = "linux")]
+    pub start: Option<crate::codex_preview::VimStart>,
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct Notice {
-    session: String,
-    error: Option<&'static str>,
+#[serde(untagged)]
+pub(crate) enum Notice {
+    Editor {
+        session: String,
+        error: Option<&'static str>,
+    },
+    #[cfg(target_os = "linux")]
+    Reference { session: String, copied: bool },
 }
 
 #[derive(Default)]
 struct Notifications {
     wake: Option<WakeSink>,
     started: bool,
+    #[cfg(target_os = "linux")]
+    terminal: Option<TerminalHost>,
+}
+
+#[derive(Clone)]
+pub(crate) struct TerminalHost {
+    workbench: std::sync::Weak<Mutex<Workbench>>,
+    stream: Channel<Notice>,
 }
 
 // Registering a WebView does not open a socket or modify the environment.
@@ -35,6 +50,8 @@ struct Notifications {
 static NOTIFICATIONS: Mutex<Notifications> = Mutex::new(Notifications {
     wake: None,
     started: false,
+    #[cfg(target_os = "linux")]
+    terminal: None,
 });
 
 pub(crate) fn environment(program: &str, enabled: bool) -> Vec<(String, String)> {
@@ -100,6 +117,41 @@ impl Workbench {
     }
 }
 
+impl TerminalHost {
+    pub(crate) fn start(&self, request: Vim9EntryRequest, source: Source) {
+        let Some(workbench) = self.workbench.upgrade() else {
+            return;
+        };
+        let Ok(mut host) = workbench.lock() else {
+            return;
+        };
+        let session = source.session.clone();
+        let error = if !host.ready_for_shell() {
+            Some("Vim9 is busy. Finish the current editor first.")
+        } else {
+            host.start_with_source(request, None, Some(source))
+                .err()
+                .map(|_| "Could not start Vim9 for this local shell.")
+        };
+        drop(host);
+        self.notify(session, error);
+    }
+
+    pub(crate) fn notify(&self, session: String, error: Option<&'static str>) {
+        let _ = self.stream.send(Notice::Editor { session, error });
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reference_result(&self, session: String, copied: bool) {
+        let _ = self.stream.send(Notice::Reference { session, copied });
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn terminal_host() -> Option<TerminalHost> {
+    NOTIFICATIONS.lock().ok()?.terminal.clone()
+}
+
 #[tauri::command]
 pub(crate) fn watch_vim9_shell<R: tauri::Runtime>(
     window: WebviewWindow<R>,
@@ -112,9 +164,14 @@ pub(crate) fn watch_vim9_shell<R: tauri::Runtime>(
         return Ok(());
     }
     let sessions = Arc::downgrade(sessions.inner());
-    let workbench = Arc::downgrade(workbench.inner());
+    let host = TerminalHost {
+        workbench: Arc::downgrade(workbench.inner()),
+        stream,
+    };
+    #[cfg(target_os = "linux")]
+    let terminal = host.clone();
     let wake = WakeSink::new(move || {
-        let (sessions, workbench, stream) = (sessions.clone(), workbench.clone(), stream.clone());
+        let (sessions, host) = (sessions.clone(), host.clone());
         tauri::async_runtime::spawn_blocking(move || {
             for invocation in take_shell_vim_requests() {
                 let Some(session) = sessions
@@ -123,25 +180,15 @@ pub(crate) fn watch_vim9_shell<R: tauri::Runtime>(
                 else {
                     continue;
                 };
-                let Some(workbench) = workbench.upgrade() else {
-                    continue;
-                };
-                let Ok(mut host) = workbench.lock() else {
-                    continue;
-                };
-                let error = if !host.ready_for_shell() {
-                    Some("Vim9 is busy. Finish the current editor first.")
-                } else {
-                    let source = Source {
-                        session: session.clone(),
+                host.start(
+                    invocation.request,
+                    Source {
+                        session,
                         completion: Some(invocation.completion),
-                    };
-                    host.start_with_source(invocation.request, None, Some(source))
-                        .err()
-                        .map(|_| "Could not start Vim9 for this local shell.")
-                };
-                drop(host);
-                let _ = stream.send(Notice { session, error });
+                        #[cfg(target_os = "linux")]
+                        start: None,
+                    },
+                );
             }
         });
     });
@@ -152,12 +199,30 @@ pub(crate) fn watch_vim9_shell<R: tauri::Runtime>(
         set_shell_vim_wake(wake.clone()).map_err(|error| error.to_string())?;
     }
     listener.wake = Some(wake);
+    #[cfg(target_os = "linux")]
+    {
+        listener.terminal = Some(terminal);
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reference_notice_reports_only_the_owner_and_result() {
+        let notice = Notice::Reference {
+            session: "tab".into(),
+            copied: true,
+        };
+        assert_eq!(
+            serde_json::to_value(notice).unwrap(),
+            serde_json::json!({"session":"tab","copied":true}),
+        );
+    }
+
     #[test]
     fn an_unmanaged_shell_never_inherits_a_parent_workbench() {
         for (program, enabled) in [

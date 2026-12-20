@@ -1190,6 +1190,33 @@ press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
 or restore the pane. Switch images with `←` / `→`. Press Esc in the preview
 to close it, or `Ctrl+X` then `c` to return to the main composer.
 
+In a local fullscreen Codex session, click a file link to preview it. With
+the sidebar focused, these actions also work when the footer omits them.
+
+| Action | Result |
+| --- | --- |
+| `o` or double-click the tab filename | Open code, Markdown and configuration files in Vim9. HTML, TSX, images, audio, video, PDF and office documents use the system default. |
+| `e` | Edit source in Vim9, including HTML, TSX and SVG. Other media still use the desktop viewer. |
+| Double-click a visible line number | Edit that line in Vim9. A single click keeps its normal behavior. |
+| `f` | Show the containing folder. |
+| `y` | Copy a Markdown link with the full path and detected lines, such as `[app.rs:42-45](/work/app.rs#L42-L45)`. |
+| `v` | Open the file with the searchable `:VimrcActions` palette. |
+| `t` / `s` | Reveal the file in SimpleTree or search project files with SimpleFinderFiles. |
+| `b` / `d` | Show SimpleGit blame or compare the current file with HEAD. |
+
+The five plugin shortcuts edit source like `e`. They use your `~/.vimrc` and
+fall back to the file when a command is absent. Git views need a tracked file.
+Vim starts at the highlighted line and temporarily marks the visible range
+until you enter Insert mode or leave the buffer. With no highlight it uses
+the first visible line after scrolling. Narrow previews can resolve several
+consecutive rows in UTF-8 files up to 512 KiB. Ambiguous text leaves Vim's
+usual position intact and `y` copies a file link without line numbers.
+
+Quit with `:q` or save and quit with `:wq` to return to the same Codex session.
+Close all Vim splits with `:qa` after saving. Codex CLI 0.179.0 refreshes the
+preview on save. These actions briefly use the path view. Only `y` writes to
+the clipboard. The integration is disabled in safe mode.
+
 When Codex runs inline, scroll up or press Page Up to read retained output.
 Drag directly on the history, double-click a word, or hold Alt and drag
 to select a rectangle. Ctrl+Shift+C copies the selected text and keeps

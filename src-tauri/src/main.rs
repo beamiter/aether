@@ -17,6 +17,8 @@ mod appearance;
 mod cli;
 #[cfg(target_os = "linux")]
 mod codex_ide;
+#[cfg(target_os = "linux")]
+mod codex_preview;
 #[cfg(not(target_os = "linux"))]
 mod codex_ide {
     #[derive(Default)]
@@ -855,6 +857,13 @@ async fn key_event_shell<R: tauri::Runtime>(
         .lock()
         .ok()
         .and_then(|mut keyboard| keyboard.take(&mut event));
+    #[cfg(target_os = "linux")]
+    if let Some(key) = local_sessions::codex_sidebar::open_key(&event, native) {
+        if local_sessions::codex_sidebar::try_open(&window, &bridge, &owner, key).await {
+            // No physical press went to the PTY, so no Kitty release is due.
+            return Ok(false);
+        }
+    }
     run_keyboard(
         bridge.inner().clone(),
         owner,
@@ -884,6 +893,13 @@ async fn mouse_shell<R: tauri::Runtime>(
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<bool, String> {
     require_terminal_window(&window)?;
+    #[cfg(target_os = "linux")]
+    if let Some(click) = report.plain_left_press() {
+        let gesture = local_sessions::codex_sidebar::Gesture::Press(click);
+        if local_sessions::codex_sidebar::try_open(&window, &bridge, &owner, gesture).await {
+            return Ok(true);
+        }
+    }
     run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
         bridge.mouse(epoch, report)
     })

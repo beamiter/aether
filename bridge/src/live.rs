@@ -35,7 +35,7 @@ pub use command_blocks::{
     RetainedBlock, MAX_FAILED_COMMAND_REVIEW_BYTES,
 };
 pub use keyboard::{KeyEvent, KeyPhase, NativeKeyState};
-pub use mouse::{AlternateScrollView, MouseReport, MouseView};
+pub use mouse::{AlternateScrollView, MouseReport, MouseView, PrimaryPress};
 use raw_suffix::RawSuffix;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -862,6 +862,32 @@ impl LiveBridge {
 
     pub fn has_unacknowledged_frame(&self) -> bool {
         self.flight.is_some()
+    }
+
+    /// A native shortcut may inspect the active alternate screen, never a
+    /// retained history frame. Observe queued PTY updates before trusting the
+    /// cursor, screen and focus for the current attachment.
+    pub fn focused_alternate_frame(&mut self) -> Option<(CellFrame, i32)> {
+        if !self.local_desktop
+            || self.focus_state != Some((self.generation, true))
+            || !self.session.as_ref()?.terminal().alternate_screen_active()
+        {
+            return None;
+        }
+        self.poll_io(self.flight.is_none()).ok()?;
+        let terminal = self.session.as_ref()?.terminal();
+        if !self.input_attached
+            || !terminal.alternate_screen_active()
+            || terminal.publication_held()
+            || self.resize_held(Instant::now())
+        {
+            return None;
+        }
+        let frame = terminal.frame().ok()?;
+        if frame.cursor().visible || !self.matches_live_child(|_| true) {
+            return None;
+        }
+        Some((frame, self.close_pid?))
     }
 
     /// Resolve the top painted slice in the acknowledged frame. The WebView

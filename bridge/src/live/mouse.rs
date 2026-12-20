@@ -1,10 +1,11 @@
-use super::ViewportPixels;
+use super::{LiveBridge, ViewportPixels};
 use crate::protocol_v4::Counter;
 use jterm_engine::{
     frame::Stamp,
     mouse::{MouseEncoding, MouseInput, MouseTracking},
     terminal::Terminal,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,9 +85,36 @@ pub struct MouseReport {
     ctrl: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct PrimaryPress {
+    row: usize,
+    col: usize,
+    revision: u64,
+    layout: u64,
+    generation: u32,
+}
+
+impl MouseReport {
+    /// Only a plain primary press can activate a native terminal action.
+    pub fn plain_left_press(&self) -> Option<PrimaryPress> {
+        (matches!(self.kind, Action::Press)
+            && self.button == Some(Button::Left)
+            && !self.alt
+            && !self.ctrl)
+            .then_some(PrimaryPress {
+                row: self.row,
+                col: self.col,
+                revision: self.revision.get(),
+                layout: self.layout.get(),
+                generation: self.generation,
+            })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Mouse {
     pressed: Option<Pressed>,
+    primary_press: Option<(Instant, PrimaryPress)>,
 }
 
 #[derive(Clone, Copy)]
@@ -96,8 +124,36 @@ struct Pressed {
     button: Button,
 }
 
+impl LiveBridge {
+    /// Resolve a current press, counting it as a double click only after the
+    /// PTY received a press on this cell and the button was released.
+    pub fn native_press_cell(&mut self, press: PrimaryPress) -> Option<(usize, usize, bool)> {
+        let view = self.mouse_view(self.epoch).ok()??;
+        if view.layout.get() != press.layout
+            || view.revision.get() != press.revision
+            || view.generation != press.generation
+            || self.mouse.pressed.is_some()
+        {
+            return None;
+        }
+        let double = self
+            .mouse
+            .primary_press
+            .take()
+            .is_some_and(|(at, previous)| {
+                previous.row == press.row
+                    && previous.col == press.col
+                    && previous.generation == press.generation
+                    && previous.layout == press.layout
+                    && at.elapsed() <= Duration::from_millis(450)
+            });
+        Some((press.row, press.col, double))
+    }
+}
+
 impl Mouse {
     pub(super) fn retire(&mut self) {
+        self.primary_press = None;
         self.pressed = None;
     }
 
@@ -192,6 +248,9 @@ impl Mouse {
         let held = self.pressed.filter(|held| {
             held.generation == report.generation && same_surface(held.stamp, presented)
         });
+        let primary = report
+            .plain_left_press()
+            .filter(|_| terminal.alternate_screen_active());
         let input = match (report.kind, report.button) {
             (Action::Press, Some(button)) if held.is_none() => MouseInput::Press(button.code()),
             (Action::Release, Some(button)) if held.is_some_and(|held| held.button == button) => {
@@ -215,6 +274,19 @@ impl Mouse {
             return Ok(false);
         };
         session.submit_input(bytes)?;
+        match input {
+            MouseInput::Press(_) => self.primary_press = primary.map(|p| (Instant::now(), p)),
+            MouseInput::WheelUp | MouseInput::WheelDown => self.primary_press = None,
+            MouseInput::Release(_) | MouseInput::Motion(Some(_)) => {
+                if self
+                    .primary_press
+                    .is_some_and(|(_, p)| p.row != report.row || p.col != report.col)
+                {
+                    self.primary_press = None;
+                }
+            }
+            _ => {}
+        }
         match input {
             MouseInput::Press(_)
                 if profile.is_some_and(|profile| profile.tracking != MouseTracking::PressOnly) =>

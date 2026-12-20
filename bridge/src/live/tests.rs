@@ -1788,3 +1788,66 @@ fn local_history_compact_offsets_are_opt_in_for_pagination_and_each_search_reque
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn native_sidebar_double_click_requires_a_delivered_press_on_the_same_cell() {
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge.open(6, 80).unwrap();
+    write_owned_line(
+        &mut bridge,
+        epoch,
+        b"stty -echo -icanon; printf '\\033[?1049h\\033[?25l\\033[?1002;1006h'; cat >/dev/null\n",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let view = loop {
+        if let Some(frame) = bridge.poll(epoch).unwrap() {
+            bridge.acknowledge(epoch, frame.revision).unwrap();
+        }
+        if let Some(view) = bridge.mouse_view(epoch).unwrap() {
+            break serde_json::to_value(view).unwrap();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(bridge.focused_alternate_frame().is_none());
+    bridge.focus(epoch, true).unwrap();
+    assert!(bridge.focused_alternate_frame().is_some());
+    let report = |kind: &str, row: usize, col: usize, ctrl: bool| {
+        serde_json::from_value::<MouseReport>(serde_json::json!({
+            "layout":view["layout"],"revision":view["revision"],"generation":view["generation"],
+            "row":row,"col":col,"kind":kind,"button":"left","alt":false,"ctrl":ctrl,
+        }))
+        .unwrap()
+    };
+    assert!(report("press", 0, 3, true).plain_left_press().is_none());
+    assert!(report("release", 0, 3, false).plain_left_press().is_none());
+    for (row, next_row, next_col, double) in [
+        (0, 0, 3, true),
+        (2, 2, 3, true),
+        (2, 3, 3, false),
+        (2, 2, 4, false),
+    ] {
+        let press = report("press", row, 3, false).plain_left_press().unwrap();
+        assert_eq!(bridge.native_press_cell(press), Some((row, 3, false)));
+        assert!(bridge.mouse(epoch, report("press", row, 3, false)).unwrap());
+        assert!(bridge.native_press_cell(press).is_none());
+        assert!(bridge
+            .mouse(epoch, report("release", row, 3, false))
+            .unwrap());
+        let next = report("press", next_row, next_col, false)
+            .plain_left_press()
+            .unwrap();
+        assert_eq!(
+            bridge.native_press_cell(next),
+            Some((next_row, next_col, double))
+        );
+        assert_eq!(
+            bridge.native_press_cell(next),
+            Some((next_row, next_col, false))
+        );
+    }
+    bridge.focus(epoch, false).unwrap();
+    assert!(bridge.focused_alternate_frame().is_none());
+    bridge.close(epoch).unwrap();
+}

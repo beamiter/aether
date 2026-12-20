@@ -4337,9 +4337,24 @@ const workbench=installWorkbench(document,{
   zoom:step=>step>0?appearance.zoomIn():appearance.zoomOut(),
   changeDefault,tabLaunchIssue,launch:launchTabMode,
 });
+let referenceNotice=null;
 document.addEventListener('aether-shell-editor',event=>{
-  const {session,opened,error}=event.detail;
+  const {session,opened,error,copied}=event.detail;
   const source=session===owner?.session&&sshSession===null&&!changingTab;
+  if(typeof copied==='boolean'){
+    if(!source)return;
+    const previous=referenceNotice?.owner===owner&&status.textContent===referenceNotice.message
+      ?referenceNotice.previous:status.textContent;
+    const message=copied?'Markdown reference copied.':'Could not copy the Markdown reference.';
+    const notice=referenceNotice={owner,previous,message};
+    status.textContent=message;
+    setTimeout(()=>{
+      if(referenceNotice!==notice)return;
+      referenceNotice=null;
+      if(owner===notice.owner&&status.textContent===message)status.textContent=previous;
+    },1800);
+    return;
+  }
   if(error){
     if(source)status.textContent=error;
     return;

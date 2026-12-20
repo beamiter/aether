@@ -3,6 +3,8 @@ mod agent_cli;
 mod chat;
 mod clipboard;
 pub(crate) mod close_batch;
+#[cfg(target_os = "linux")]
+pub(crate) mod codex_sidebar;
 mod command_history;
 #[cfg(target_os = "linux")]
 mod companion;

@@ -623,6 +623,14 @@ impl Editor {
         let vim = Vim9Session::start(request).map_err(|error| error.to_string())?;
         let render = vim.watch_render().map_err(|error| error.to_string())?;
         let launch = vim.launch();
+        #[cfg(target_os = "linux")]
+        let positioned = shell.as_ref().and_then(|source| source.start).map(|start| {
+            let mut launch = launch.clone();
+            crate::codex_preview::position_vim(&mut launch.args, Some(start));
+            launch
+        });
+        #[cfg(target_os = "linux")]
+        let launch = positioned.as_ref().unwrap_or(launch);
         let argv = std::iter::once(launch.program.as_str())
             .chain(launch.args.iter().map(String::as_str))
             .map(OsString::from)

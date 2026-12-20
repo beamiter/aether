@@ -320,7 +320,7 @@ function installVim9(document, invoke) {
   if(typeof Channel==='function') {
     const stream=new Channel();
     stream.onmessage=async notice=>{
-      if(notice.error){shellNotice(notice);return;}
+      if(notice.error||typeof notice.copied==='boolean'){shellNotice(notice);return;}
       await ready;
       inspectShell();
     };
