@@ -1,4 +1,5 @@
 //! Local desktop ownership, separate from the SSH transport.
+mod agent_cli;
 mod chat;
 mod clipboard;
 pub(crate) mod close_batch;
@@ -535,12 +536,19 @@ impl LocalSessions {
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
         let local_shell = preferences.local_shell.as_deref().filter(|_| !integrated);
-        let editor_env = if remote_host.is_none() && execute.is_none() {
+        let inline_codex = !launch.safe_mode
+            && remote_host.is_none()
+            && std::env::var_os("JTERM_AGENT_SCROLLBACK").is_some_and(|value| value == "1");
+        let shell_env = if remote_host.is_none() && execute.is_none() {
             let program = local_shell.unwrap_or(if integrated { "jsh" } else { "/bin/sh" });
-            crate::vim9_workbench::shell::environment(
+            let mut env = crate::vim9_workbench::shell::environment(
                 program,
                 preferences.vim_workbench && !launch.safe_mode,
-            )
+            );
+            if inline_codex {
+                agent_cli::prepare_shell(&mut env);
+            }
+            env
         } else {
             vec![]
         };
@@ -554,6 +562,7 @@ impl LocalSessions {
                 crate::TERMINAL_PROGRAM_VERSION,
             )?
         } else if let Some(argv) = execute {
+            let argv = agent_cli::inline_argv(argv, inline_codex);
             let directory = match &launch.working_directory {
                 Some(directory) => directory.clone(),
                 None => std::env::current_dir()
@@ -562,7 +571,7 @@ impl LocalSessions {
             bridge.open_desktop_command(
                 24,
                 80,
-                argv,
+                &argv,
                 &directory,
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
@@ -575,7 +584,7 @@ impl LocalSessions {
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
                 inherited_directory.as_ref().map(AsFd::as_fd),
-                &editor_env,
+                &shell_env,
             )?
         } else {
             bridge.open_desktop_shell_with_environment(
@@ -585,7 +594,7 @@ impl LocalSessions {
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
                 inherited_directory.as_ref().map(AsFd::as_fd),
-                &editor_env,
+                &shell_env,
             )?
         };
         bridge.set_history_row_limit(preferences.scrollback_rows)?;

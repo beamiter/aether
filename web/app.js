@@ -342,7 +342,9 @@ const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,ge
   }});
 const codexReader=installCodexReader(document,{
   getOwner:()=>changingTab||recovery?null:owner,
-  getFrame:visibleLiveFrame,
+  // A selection drag freezes the painted canvas. New prompts and approvals
+  // must still retire the reader as soon as their frame is admitted.
+  getFrame:()=>state,
   fetchHistory:(attachment,options)=>invokeAttached('history_shell',{epoch:attachment.epoch,...options},attachment),
   offerReference:(text,at,source)=>filePreview.offerCompletedReference(text,at,source),
   reveal:()=>revealLiveCursor(),

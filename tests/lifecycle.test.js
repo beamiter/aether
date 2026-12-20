@@ -2736,6 +2736,36 @@ test('Ctrl+V cannot submit an earlier draft on refusal, multiline review or focu
   }
  }
 });
+test('failed Ctrl+V blocks the adjacent Return and its repeats but not a fresh Return',async()=>{
+ for(const queued of [true,false]){
+  const clipboard=deferred(),seen=[];
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='read_terminal_paste')return clipboard.promise;
+   if(name==='paste_shell')seen.push(args.text);
+   if(name==='key_event_shell'){seen.push(args.event.phase+' '+args.event.name);return true;}
+  });
+  await h.click('#open');
+  const input=h.el('#ime-input');
+  function press(key,repeat=false){
+   input.handlers.keydown({key,code:key==='v'?'KeyV':'Enter',ctrlKey:key==='v',
+    repeat,currentTarget:input,preventDefault(){}});
+  }
+  press('v');input.handlers.keyup({key:'v',code:'KeyV',ctrlKey:true});
+  if(queued)press('Enter');
+  clipboard.reject(new Error('Terminal paste callback was cancelled.'));
+  await tick();
+  assert.match(h.el('#status').textContent,/Clipboard read failed/);
+  if(!queued)press('Enter');
+  press('Enter',true);
+  input.handlers.keyup({key:'Enter',code:'Enter'});
+  await tick();
+  assert.deepEqual(seen,[]);
+  press('Enter');input.handlers.keyup({key:'Enter',code:'Enter'});
+  await tick();
+  assert.deepEqual(seen,['press Enter','release Enter']);
+ }
+});
 test('a stuck old keyboard queue does not block a new session',async()=>{
  let epoch=0;const old=deferred(),seen=[];const h=harness(async(name,args)=>{if(name==='open_shell')return ++epoch;if(name==='key_event_shell'){seen.push(args.epoch);if(args.epoch===1)return old.promise;}return null;});
  const key=()=>h.el('canvas').handlers.keydown({key:'a',preventDefault(){}});

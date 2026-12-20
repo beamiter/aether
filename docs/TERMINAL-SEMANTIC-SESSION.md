@@ -376,19 +376,25 @@ motion test in jterm_core checks both and reverses each movement.
 ### Inline Codex conversation reader
 
 When the local primary-screen session reports `inline_codex_history`, a
-bounded recent-output reader can appear above the live terminal. Literal
-Codex activity headings (`• Explored`, `• Ran`, `• Edited`, `• Called` and
-related file activities) form collapsed groups. Indented tool output stays
-with its heading. Ordinary response paragraphs, prompt lines and approval
-questions remain visible. Fenced examples are not interpreted as activity.
+bounded recent-output reader can appear above the live terminal. English
+and Chinese tool headings such as `• Explored`, `• Ran`, `• 已编辑` and
+`• 已调用` form collapsed groups. Each summary counts commands, edits and
+other activities by type. Expand it to read the original output. Branches
+and diff lines stay with their heading. Ordinary paragraphs, questions
+and fenced examples remain visible. Earlier groups and text selections
+stay in place while the last answer grows.
 
 This is a reading projection of actual history and grid text. It does not
 send terminal input, acknowledge frames or replace the terminal canvas. The
 original terminal and its native input stay below it, including approval
-controls and full-screen interfaces. A user can hide the reader, expand an
-activity, or refresh recent output. It reads one existing bounded history
-page and the live grid, coalesces output-driven refreshes, and does no work
-on quiet or hidden pages. Older output remains available in terminal history.
+controls and full-screen interfaces. A detected approval, slash menu,
+`/model` picker or Ctrl+R history search gives the full area back to the
+live terminal. Closing a menu preserves your choice of original-terminal
+mode for that attachment.
+The reader checks the whole live grid before clipping recent text and
+checks again when an asynchronous history request finishes. It reads one
+bounded history page, joins soft wraps, and retains the latest 160,000
+UTF-16 units. Older output remains available in terminal history.
 
 Relative file references and Markdown image destinations offer the existing
 local file preview. The same folder authorization, explicit local-file

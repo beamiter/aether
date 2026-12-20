@@ -59,6 +59,8 @@ Block 底部输入区按终端行高预留空间。默认字号下可显示三�
 
 Codex CLI 在主屏内运行时（例如 `codex --no-alt-screen`），向上滚动或按 Page Up 即可查看历史。直接拖动可跨行选择，双击可选中完整路径，按住 Alt 拖动可矩形框选。Ctrl+Shift+C 复制当前选区并保留阅读位置。换页或切换会话时清除旧选区。用 Page Down 或 **Live** 返回实时画面。
 
+用 `JTERM_AGENT_SCROLLBACK=1 aether` 启动后，本地交互式 Shell 通过 PATH 找到的 `codex` 会自动补上一次 `--no-alt-screen`。直接启动也可用 `JTERM_AGENT_SCROLLBACK=1 aether -e codex resume --last`。已有选项不会重复添加，`--` 后的同名提示词原样保留。未设置或设为 `0` 时沿用 Codex 自己的屏幕偏好。安全模式、SSH、Workspace 后台会话和 Codex IDE 的 app-server 保持原有启动方式。
+
 启动本地 jsh 时可以先输入第一行。键盘、粘贴和 **Send line** 都会等待行编辑器进入原始模式。启动脚本自身需要读取终端时，等待上限为启动后 5 秒。首个中断组合键可以直接送达。等待期间释放终端控制权后，旧按键会被拒绝。
 
 打开 **Shortcuts** 可查找动作名和当前快捷键。`--check-config`、`--doctor` 和备份恢复都会校验动作名与保留的粘贴键。实时重载会跳过错误条目，恢复无效备份时会保留原配置。[动作别名表](../README.md#shortcut-overrides) 列出了命令面板、AI 对话、历史、工作流及折叠操作的兼容写法。

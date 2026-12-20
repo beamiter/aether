@@ -304,9 +304,9 @@ test('Workspace Ctrl+V pastes text in order and leaves image handling to the att
   await h.act('refresh');
   await h.act('attach');
   try{
-    for(const key of ['v','Enter','v','v','Enter']){
-      h.button('input').fire('keydown',{key,ctrlKey:key==='v',shiftKey:false,altKey:false,preventDefault(){}});
-    }
+    const press=key=>h.button('input').fire('keydown',{
+      key,ctrlKey:key==='v',shiftKey:false,altKey:false,preventDefault(){}});
+    for(const key of ['v','Enter','v','v','Enter'])press(key);
     await new Promise(setImmediate);
     assert.deepEqual(sent,[{operation:'paste',text:'中文'},
       {operation:'key',name:'Enter',ctrl:false,shift:false,alt:false},
@@ -314,6 +314,18 @@ test('Workspace Ctrl+V pastes text in order and leaves image handling to the att
     assert.equal(h.button('paste-review').hidden,false);
     await h.act('paste-confirm');
     assert.deepEqual(sent.at(-1),{operation:'paste',text:'a\nb'});
+    sent.length=0;
+    values.push(Promise.reject(new Error('Clipboard unavailable')));
+    press('v');press('Enter');
+    await new Promise(setImmediate);
+    assert.deepEqual(sent,[]);
+    assert.match(h.button('status').textContent,/Clipboard read failed/);
+    values.push({kind:'empty'},{kind:'text',text:'下一条'});
+    press('v');press('v');press('Enter');
+    await new Promise(setImmediate);
+    assert.deepEqual(sent,[{operation:'key',name:'v',ctrl:true,shift:false,alt:false},
+      {operation:'paste',text:'下一条'},
+      {operation:'key',name:'Enter',ctrl:false,shift:false,alt:false}]);
   }finally{await h.act('detach');}
 });
 

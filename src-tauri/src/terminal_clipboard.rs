@@ -426,6 +426,17 @@ fn classify_clipboard_targets<S: AsRef<str>>(targets: &[S]) -> PasteTargetKind {
     }
 }
 
+fn terminal_paste_text(text: Option<&str>) -> Result<TerminalPaste, String> {
+    // This callback only runs after GTK advertised a text target. A failed
+    // conversion must not authorize the CLI's Ctrl+V fallback or a queued Enter.
+    match text {
+        None => Err("Could not read clipboard text.".into()),
+        Some("") => Ok(TerminalPaste::Empty),
+        Some(text) if text.len() > MAX_TERMINAL_PASTE_BYTES => Ok(TerminalPaste::TooLarge),
+        Some(text) => Ok(TerminalPaste::Text { text: text.into() }),
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -436,26 +447,26 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
     window
         .run_on_main_thread(move || {
             let Ok(native) = target.gtk_window() else {
-                let _ = sender.try_send(Ok(TerminalPaste::Empty));
+                let _ = sender.try_send(Err("The terminal window is unavailable.".into()));
                 return;
             };
             let Some(clipboard) = gtk::Clipboard::default(&native.display()) else {
-                let _ = sender.try_send(Ok(TerminalPaste::Empty));
+                let _ = sender.try_send(Err("The system clipboard is unavailable.".into()));
                 return;
             };
             let finished = std::rc::Rc::new(std::cell::Cell::new(false));
             let finish = {
                 let finished = finished.clone();
                 let sender = sender.clone();
-                move |value: TerminalPaste| {
+                move |result: Result<TerminalPaste, String>| {
                     if !finished.replace(true) {
-                        let _ = sender.try_send(Ok(value));
+                        let _ = sender.try_send(result);
                     }
                 }
             };
             let timeout_finish = finish.clone();
             gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-                timeout_finish(TerminalPaste::Empty);
+                timeout_finish(Err("Clipboard read timed out.".into()));
             });
             let target_finish = finish.clone();
             clipboard.request_contents(
@@ -464,6 +475,7 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
                     if finished.get() {
                         return;
                     }
+                    // A clipboard with no owner may have no TARGETS list.
                     let names: Vec<String> = selection
                         .targets()
                         .unwrap_or_default()
@@ -471,23 +483,12 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
                         .map(|atom| atom.name().to_string())
                         .collect();
                     match classify_clipboard_targets(&names) {
-                        PasteTargetKind::Image => target_finish(TerminalPaste::Image),
-                        PasteTargetKind::Empty => target_finish(TerminalPaste::Empty),
+                        PasteTargetKind::Image => target_finish(Ok(TerminalPaste::Image)),
+                        PasteTargetKind::Empty => target_finish(Ok(TerminalPaste::Empty)),
                         PasteTargetKind::Text => {
                             let text_finish = target_finish.clone();
                             clipboard.request_text(move |_, text| {
-                                let paste = match text {
-                                    Some(text) if !text.is_empty() => {
-                                        let text = text.to_string();
-                                        if text.len() > MAX_TERMINAL_PASTE_BYTES {
-                                            TerminalPaste::TooLarge
-                                        } else {
-                                            TerminalPaste::Text { text }
-                                        }
-                                    }
-                                    _ => TerminalPaste::Empty,
-                                };
-                                text_finish(paste);
+                                text_finish(terminal_paste_text(text));
                             });
                         }
                     }
@@ -504,6 +505,22 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_clipboard_text_read_cannot_forward_ctrl_v() {
+        assert!(terminal_paste_text(None).is_err());
+        assert_eq!(terminal_paste_text(Some("")), Ok(TerminalPaste::Empty));
+        let prefix = "中文\n";
+        let text = prefix.to_owned() + &"a".repeat(MAX_TERMINAL_PASTE_BYTES - prefix.len());
+        assert_eq!(
+            terminal_paste_text(Some(&text)),
+            Ok(TerminalPaste::Text { text: text.clone() })
+        );
+        assert_eq!(
+            terminal_paste_text(Some(&(text + "!"))),
+            Ok(TerminalPaste::TooLarge)
+        );
+    }
 
     #[test]
     fn clipboard_target_classification_prioritizes_images_over_text() {

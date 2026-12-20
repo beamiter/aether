@@ -1,13 +1,27 @@
 import {admittedRows, rowCell} from './channel-rows.js';
 import {acceptHistoryProjection, CHANNEL_RENDITION_VERSION, CELL_CONCEALED} from './frames-v4.js';
+import {wrappedCopyEnd} from './terminal-selection.js';
 
-// These are literal Codex CLI activity headings. Other bullets and prose keep
-// their original order and text. Output is a view of terminal data, never input.
-const activity = /^\s*[•◦●]\s+(?:Explored|Ran|Running|Edited|Added|Deleted|Created|Modified|Moved|Read|Searched|Search|Listed|Viewed|Called|Calling|Used tool|Updated plan|已浏览|已运行|正在运行|已编辑|已添加|已删除|已读取|已搜索|已调用|正在调用)\b/;
-const continuation = /^(?:\s{2,}|\s*[└├│┌┊┆↳])/;
-const strictInteractive = /(?:Press (?:enter|Enter|esc|Esc)|Esc to cancel|\[y\/n\]|Yes, proceed|Approve this|approval required|Allow once|按\s*Esc\s*取消|允许一次|确认执行|是否要运行)/i;
-const promptInteractive = /(?:Would you like to (?:run|allow|apply|proceed|edit)|Do you want to (?:run|allow|apply|proceed)|Approve\b|需要批准|是否允许)/i;
+// Only explicit tool headings start a disclosure. A JavaScript word boundary
+// after a Chinese character does not match a following space or colon.
 const bulletHeading = /^\s*[•◦●]\s+/;
+const fileEvidence = /(?:\(\+\d+|\d{1,5}\s*(?:files?\b|个文件)|(?:^|[\s/])(?:Makefile|Dockerfile|README|LICENSE|CHANGELOG|[^\s/]+\.[a-z0-9]{1,12})(?:$|[\s,:，：]))/i;
+function activityKind(text) {
+  if (/^(?:Explored|已浏览|已探索)$/.test(text)) return 'exploration';
+  if (/^(?:Updated plan|已更新计划)$/.test(text)) return 'plan update';
+  if (/^(?:Ran|Running|已运行|正在运行)(?=$|[\s:：])/.test(text) &&
+      !/^(?:Ran|Running) into\b/.test(text)) return 'command';
+  if (/^(?:Called|Calling|Used tool|Spawned|Waited for|Sent input to|Closed agent|Viewed Image|已调用|正在调用)(?=$|[\s:：])/.test(text)) return 'tool call';
+  if (/^(?:Search|Searched|Listed|已搜索|已列出)(?=$|[\s:：])/.test(text)) return 'search';
+  if (/^(?:Read|Viewed|已读取|已查看|已浏览)[\s:：]/.test(text) && fileEvidence.test(text)) return 'read';
+  if (/^(?:Edited|Added|Deleted|Created|Modified|Moved|已编辑|已添加|已删除|已创建|已修改|已移动)[\s:：]/.test(text) &&
+      fileEvidence.test(text)) return 'edit';
+  return null;
+}
+const slashMenu = /^\s*[›❯]\s*\/(?:[a-z][\w-]*)?(?:\s*$|\s{2})/i;
+const picker = /^\s*(?:reverse-i-search\s*[:：]|Select Model and Effort\s*$|Select Reasoning Effort\s*$)|\benter\s+(?:to\s+)?select\s*·\s*esc\s+(?:to\s+)?back\b/i;
+const strictInteractive = /(?:Press (?:enter|esc)|Enter to confirm|Esc to cancel|\[y\/n\]|Yes, proceed|Approve this|approval required|Allow once|按\s*(?:Esc\s*取消|回车\s*确认)|允许一次|确认执行|是否要运行|^\s*[›❯]\s*\d+[.)、]\s*\S)/i;
+const promptInteractive = /(?:(?:Would you like|Do you want) to (?:run|allow|apply|proceed|edit)|Approve\b|Select an option|需要批准|是否允许|请选择一项)/i;
 const MAX_TEXT = 160000;
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -22,49 +36,83 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 
 function isInteractiveLine(line) {
-  if (strictInteractive.test(line)) return true;
+  if (strictInteractive.test(line) || picker.test(line)) return true;
   if (bulletHeading.test(line)) return false;
   return promptInteractive.test(line);
 }
 
-function hasInteractivePrompt(text) {
-  const lines = String(text).split('\n').slice(-18);
-  return lines.some(isInteractiveLine);
+function needsTerminal(text) {
+  let menu = false;
+  for (const line of text.split('\n')) {
+    if (isInteractiveLine(line)) return true;
+    // A previously submitted slash command can remain above a fresh prompt.
+    if (/^\s*[›❯]/.test(line)) menu = slashMenu.test(line);
+  }
+  return menu;
 }
 
-export function gridText(frame) {
+function recent(text) {
+  if (text.length <= MAX_TEXT) return text;
+  const start = text.length - MAX_TEXT;
+  if (text[start - 1] === '\n') return text.slice(start);
+  // Do not interpret a clipped word as a new activity or file reference.
+  const skip = /[\uDC00-\uDFFF]/.test(text[start + 1]) ? 2 : 1;
+  return '…' + text.slice(start + skip);
+}
+
+// An admitted Channel grid has at most 128 rows. Inspect every live row for
+// approvals before applying the smaller budget used to display recent text.
+function readGrid(frame) {
   let text = '';
   for (const [index, row] of admittedRows(frame?.rows ?? []).entries()) {
+    const wrapped = frame.row_wrapped?.[index] ?? row.wrapped;
+    const end = (wrapped ? wrappedCopyEnd(frame, index) : frame.hard_copy_ends?.[index]) ?? row.length;
     let line = '';
-    for (let col = 0; col < row.length; col++) {
+    for (let col = 0; col < end; col++) {
       const cell = rowCell(row, col);
       if (cell.width && !(cell.style & CELL_CONCEALED)) line += cell.text;
     }
-    text += line.trimEnd() + ((frame.row_wrapped?.[index] ?? row.wrapped) ? '' : '\n');
-    if (text.length > MAX_TEXT) break;
+    text += wrapped ? line : line.replace(/ +$/, '') + '\n';
   }
-  return text.slice(0, MAX_TEXT);
+  return text;
+}
+
+export function gridText(frame) {
+  return recent(readGrid(frame));
 }
 
 export function codexSections(text) {
-  const lines = String(text).slice(-MAX_TEXT).split('\n');
+  const lines = recent(String(text)).split('\n');
   const sections = [];
-  let fenced = false, group = null, body = [];
+  let fence = '', group = null, body = [], kind = null, branch = false;
   const flushBody = () => {
     if (body.length) sections.push({kind:'text', text:body.join('\n')});
     body = [];
   };
   for (const line of lines) {
-    if (/^\s*```/.test(line)) fenced = !fenced;
-    const promptLine = !fenced && isInteractiveLine(line);
-    const head = !fenced && !promptLine && activity.exec(line);
+    const bullet = bulletHeading.exec(line);
+    const content = (bullet ? line.slice(bullet[0].length) : line).trim();
+    const marker = /^(`{3,}|~{3,})/.exec(content)?.[0];
+    if (fence || marker) {
+      if (!fence) fence = marker;
+      else if (marker?.startsWith(fence) && marker === content) fence = '';
+      group = null;
+      body.push(line);
+      continue;
+    }
+    const promptLine = isInteractiveLine(line) || /^\s*[›❯]/.test(line);
+    const head = bullet && !promptLine && activityKind(content);
     if (head) {
       flushBody();
-      if (!group) { group = {kind:'activity', text:'', count:0, lines:[]}; sections.push(group); }
+      if (!group) { group = {kind:'activity', count:0, lines:[], counts:new Map()}; sections.push(group); }
+      kind = head;
+      branch = false;
+      group.counts.set(kind, (group.counts.get(kind) ?? 0) + 1);
       group.count++;
       group.lines.push(line);
-    } else if (group && !fenced && !promptLine &&
-               (continuation.test(line) || !line.trim())) {
+    } else if (group && !promptLine && !bullet && (!content || /^[└├│┌┊┆↳…]/.test(content) ||
+               (branch && /^ {4}/.test(line)) || (kind === 'edit' && /^\s+(?:[+@-]|\d+\s)/.test(line)))) {
+      branch = !!content;
       group.lines.push(line);
     } else {
       group = null;
@@ -72,7 +120,10 @@ export function codexSections(text) {
     }
   }
   flushBody();
-  return sections.map(s => s.kind === 'activity' ? {kind:s.kind, count:s.count, text:s.lines.join('\n')} : s);
+  return sections.map(s => s.kind === 'activity' ? {
+    kind:s.kind, count:s.count, text:s.lines.join('\n'),
+    summary:[...s.counts].map(([label, n]) => n + ' ' + label + (n === 1 ? '' : label === 'search' ? 'es' : 's')).join(' · '),
+  } : s);
 }
 
 // Reference buttons only offer the existing authorized local-file preview.
@@ -107,20 +158,50 @@ export function installCodexReader(document, {getOwner, getFrame, fetchHistory, 
   const refresh = root.querySelector('.codex-reader-refresh');
   let owner = null, enabled = false, raw = false, busy = false, pending = null;
   let revision = null, snapshot = null, generation = 0, dirty = false;
-  const opened = new Set();
-  function reset() {
+  let rendered = [], inspected = null;
+  function clear() {
+    snapshot = null;
+    rendered = [];
+    body.replaceChildren();
+    root.hidden = true;
+    presentation(false);
+  }
+  function suspend() {
     generation++;
     if (pending !== null) clearTimeout(pending);
-    pending = null; dirty = false; owner = null; enabled = false; raw = false; revision = snapshot = null;
-    opened.clear();body.replaceChildren();root.hidden = true;presentation(false);
+    pending = null; dirty = false; enabled = false; revision = null;
+    busy = refresh.disabled = false;
+    clear();
   }
-  function appendText(node, text, current) {
+  function reset() {
+    suspend();
+    owner = inspected = null;
+    raw = false;
+  }
+  function schedule() {
+    if (enabled && dirty && (!raw || root.hidden) && !document.hidden && !busy && pending === null)
+      pending = setTimeout(load, 250);
+  }
+  function liveText(attachment) {
+    const frame = getFrame();
+    if (!frame || frame.screen !== 'primary' || attachment !== getOwner() ||
+        (frame.session != null && frame.session !== attachment.session) ||
+        (frame.epoch != null && frame.epoch !== attachment.epoch)) return null;
+    if (inspected?.frame !== frame || inspected.revision !== frame.revision) {
+      const text = readGrid(frame);
+      inspected = {frame, revision:frame.revision, text:needsTerminal(text) ? null : recent(text)};
+    }
+    return inspected.text;
+  }
+  function appendText(node, text, active) {
     const pre = document.createElement('pre');
     pre.textContent = text; node.append(pre);
     for (const ref of codexReferences(text)) {
       const button = document.createElement('button');
       button.type = 'button';button.textContent = 'Preview ' + ref.path;
       button.addEventListener('click', () => {
+        const offered = snapshot;
+        const current = () => active() && !root.hidden && !raw && snapshot === offered;
         if (!current()) return;
         const source = {current, focus:() => {if (!current()) return false;button.focus();return true;}};
         if (!offerReference(text, ref.at, source)) note.textContent =
@@ -130,33 +211,52 @@ export function installCodexReader(document, {getOwner, getFrame, fetchHistory, 
     }
   }
   function render(text, ticket, attachment) {
-    if (text === snapshot && !root.hidden) return;
-    const sections = codexSections(text), groups = sections.filter(s => s.kind === 'activity');
-    if (!groups.length && !codexReferences(text).length) {root.hidden = true;presentation(false);return;}
+    text = recent(text);
+    if (text === snapshot) return;
+    const sections = codexSections(text);
+    if (!sections.some(s => s.kind === 'activity') && !codexReferences(text).length) {
+      clear();
+      return;
+    }
     snapshot = text;
-    const current = () => enabled && generation === ticket && owner === attachment && getOwner() === attachment && snapshot === text;
+    const current = () => enabled && generation === ticket && owner === attachment && getOwner() === attachment;
     const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
     const scroll = body.scrollTop;
-    body.replaceChildren();
-    const retainedKeys = new Set();
+    // Read the actual disclosure state. WebKit may still have a toggle
+    // event queued when the next frame arrives or the owner changes.
+    const opened = new Set(rendered.filter(view => view.details?.open).map(view => view.key));
     const seenHeads = new Map();
     for (const section of sections) {
+      if (section.kind !== 'activity') continue;
+      const head = section.text.split('\n', 1)[0];
+      const count = seenHeads.get(head) ?? 0;
+      seenHeads.set(head, count + 1);
+      section.key = count + ':' + head;
+    }
+    // Only rebuild the changed suffix so an earlier selection or focused
+    // summary survives an answer streaming into the last paragraph.
+    let keep = 0;
+    while (keep < sections.length && rendered[keep]?.text === sections[keep].text &&
+           rendered[keep].kind === sections[keep].kind) keep++;
+    rendered.length = keep;
+    const retained = rendered.at(-1)?.end ?? 0;
+    while (body.children.length > retained) body.removeChild(body.lastElementChild);
+    for (const section of sections.slice(keep)) {
+      const index = rendered.length;
+      const active = () => current() && rendered[index] === section;
       if (section.kind === 'activity') {
         const details = document.createElement('details');
-        const firstLine = (section.text.split('\n')[0] || '').slice(0, 140);
-        const count = seenHeads.get(firstLine) ?? 0;
-        seenHeads.set(firstLine, count + 1);
-        const key = `${count}:${firstLine}`;
-        retainedKeys.add(key);
-        details.open = opened.has(key);
+        section.details = details;
+        details.open = opened.has(section.key);
         const summary = document.createElement('summary');
-        summary.textContent = section.count + (section.count === 1 ? ' activity' : ' activities') + ' · commands, files and tools';
-        details.append(summary);appendText(details, section.text, current);
-        details.addEventListener('toggle', () => details.open ? opened.add(key) : opened.delete(key));
+        summary.textContent = section.summary;
+        details.append(summary);
+        appendText(details, section.text, active);
         body.append(details);
-      } else appendText(body, section.text, current);
+      } else appendText(body, section.text, active);
+      section.end = body.children.length;
+      rendered.push(section);
     }
-    for (const key of opened) if (!retainedKeys.has(key)) opened.delete(key);
     root.hidden = false;body.hidden = raw;presentation(!raw);
     toggle.textContent = raw ? 'Show conversation summary' : 'Use original terminal';
     toggle.setAttribute('aria-expanded', String(!raw));
@@ -164,47 +264,54 @@ export function installCodexReader(document, {getOwner, getFrame, fetchHistory, 
     if (atEnd) body.scrollTop = body.scrollHeight; else body.scrollTop = scroll;
     // The user may have disabled automatic PTY fitting. Keep its actual
     // cursor/input tail visible inside the smaller live viewport as well.
-    const follow = () => {if (current() && !raw) reveal();};
+    const follow = () => {if (current() && !raw && snapshot === text) reveal();};
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(follow);
     else void Promise.resolve().then(follow);
   }
   async function load() {
     pending = null;
     if (busy || !enabled || !owner || document.hidden) return;
-    const attachment = owner, ticket = generation, frame = getFrame();
-    if (!frame || frame.screen === 'alternate') return;
+    const attachment = owner, ticket = generation;
+    if (liveText(attachment) === null) {suspend();return;}
     busy = true;dirty = false;refresh.disabled = true;
+    let page;
     try {
       const encoded = await fetchHistory(attachment, {frameVersion:CHANNEL_RENDITION_VERSION,compactOffsets:true,offset:0});
-      if (generation !== ticket || owner !== attachment || getOwner() !== attachment || !enabled) return;
-      const page = acceptHistoryProjection(encoded, attachment, false, CHANNEL_RENDITION_VERSION);
-      // History holds committed rows. The current grid holds the active tail.
-      const live = getFrame();
-      if (!live || live.screen === 'alternate') return;
-      render(page.text + '\n' + gridText(live), ticket, attachment);
+      if (generation !== ticket || owner !== attachment) return;
+      page = acceptHistoryProjection(encoded, attachment, false, CHANNEL_RENDITION_VERSION);
     } catch {
+      // If the page is unavailable, only the current live grid can be shown.
+    } finally {
       if (generation === ticket) {
-        render(gridText(frame), ticket, attachment);
-        note.textContent = 'Recent visible output only. Use the original terminal to read earlier history.';
+        busy = false;refresh.disabled = false;
+        schedule();
       }
-    } finally {busy = false;refresh.disabled = false;
-      if (dirty && enabled && !raw && pending === null) pending = setTimeout(load, 250);
     }
+    if (generation !== ticket || owner !== attachment) return;
+    const live = liveText(attachment);
+    if (live === null) {suspend();return;}
+    if (document.hidden) {dirty = true;return;}
+    // A wrapped final history row continues on the first live row.
+    const prefix = page?.rows.length ? page.text + (page.rows.at(-1).wrapped ? '' : '\n') : '';
+    render(prefix + live, ticket, attachment);
+    if (!page) note.textContent = 'Recent visible output only. Use the original terminal to read earlier history.';
   }
-  document.addEventListener?.('visibilitychange', () => {
-    if (!document.hidden && enabled && dirty && !raw && !busy && pending === null) pending = setTimeout(load, 250);
-  });
-  toggle.addEventListener('click', () => {raw = !raw;body.hidden = raw;presentation(!raw);
-    if (!raw && dirty && !busy && pending === null) pending = setTimeout(load, 250);
+  document.addEventListener?.('visibilitychange', schedule);
+  toggle.addEventListener('click', () => {
+    if (root.hidden || !enabled || owner !== getOwner()) return;
+    raw = !raw;body.hidden = raw;presentation(!raw);
+    schedule();
     toggle.textContent = raw ? 'Show conversation summary' : 'Use original terminal';
     toggle.setAttribute('aria-expanded', String(!raw));if (raw) focus();});
   refresh.addEventListener('click', () => {if (pending !== null) clearTimeout(pending);pending = null;void load();});
   return {reset, update(attachment, active) {
-    if (!active || !attachment || getFrame()?.screen === 'alternate' || hasInteractivePrompt(gridText(getFrame()))) {if (owner) reset();return;}
-    if (owner !== attachment) {reset();owner = attachment;enabled = true;}
-    const next = getFrame()?.revision;
+    if (!active || !attachment) {if (owner) reset();return;}
+    if (owner !== attachment) {reset();owner = attachment;}
+    if (liveText(attachment) === null) {if (enabled) suspend();return;}
+    enabled = true;
+    const next = inspected.revision;
     if (next === revision) return;
     revision = next;dirty = true;
-    if (!raw && !busy && pending === null) pending = setTimeout(load, 250);
+    schedule();
   }};
 }

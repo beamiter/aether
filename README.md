@@ -1179,6 +1179,15 @@ the reader open. Changing pages clears the selection. Page Down or **Live**
 returns to the running program. Codex's alternate screen keeps its own
 scrolling and mouse behavior.
 
+For one inline session, run `codex --no-alt-screen`. To request inline
+history for new local sessions, start Aether with
+`JTERM_AGENT_SCROLLBACK=1 aether`. This adds the option once for `codex`
+found on the interactive shell's PATH and for direct launches such as
+`JTERM_AGENT_SCROLLBACK=1 aether -e codex resume --last`. Arguments after
+`--` remain prompt text. Leave the variable unset or set it to `0` to keep
+Codex's screen preference. Safe mode, SSH, managed Workspace sessions and
+the Codex IDE app-server use their existing launch settings.
+
 Choose an absolute
 shell executable path to use it for new local terminals, or leave the path
 blank for the default shell. Scrollback capacity accepts 0–65,536 rows and

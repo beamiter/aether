@@ -91,14 +91,23 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
   // A later key, modifier release or second paste must not overtake this one.
   function readNative(promise,origin){
     const epoch=getEpoch(), started=generation;
-    const result=promise.catch(()=>({kind:'empty'}));
-    const read=latestRead={accepted:false};
+    // A failed read cannot authorize forwarding Ctrl+V to the application.
+    const result=promise.catch(()=>null);
+    const read=latestRead={accepted:false,returnQueued:false};
     clearReview();
     return async()=>{
       const value=await result;
       if(latestRead===read)latestRead=null;
       if(started!==generation||epoch===null||epoch!==getEpoch())return null;
       clearReview();
+      if(!value){
+        // A Return already queued behind V will fail its permit. Block its
+        // repeats without swallowing another deliberate press.
+        if(read.returnQueued)blockedReturn=epoch;
+        else guardSubmit();
+        onError('Clipboard read failed. Nothing pasted.');
+        return null;
+      }
       if(value?.kind==='image'||value?.kind==='empty'){
         read.accepted=true;
         return value;
@@ -113,7 +122,9 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
   // single line or a forwarded shortcut, never an unreviewed or refused paste.
   function submitPermit(){
     const read=latestRead;
-    return read&&(()=>read.accepted);
+    if(!read)return null;
+    read.returnQueued=true;
+    return ()=>read.accepted;
   }
   function finish(deliver){
     const item=pending;
