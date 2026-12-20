@@ -60,18 +60,22 @@ conversations** narrows the title list.
 
 Choose **Files** to filter project paths from the loaded messages and
 activities, ordered by most recent mention. This view uses up to 24
-references per message. It lists each path once, with its message count
-and the latest available source location. **Show more files** reveals
-another 40 results. Filtering searches the whole index without scanning
-the project or reading files.
+references per message. Each path appears once. If several messages
+mention it, use **←** and **→** to select one. The counter starts at 1
+for the earliest message. The selection follows the latest mention until
+you choose one, then stays on that message as you filter or load history.
+If the message leaves the loaded history, the latest mention is selected.
+**Show more files** reveals another 40 results. Filtering searches the
+whole index without scanning the project or reading files.
 
 **Change** marks paths from an explicit file-change record. Grouped
 activities may lack this information. A change record does not establish
 what is currently on disk. Click the path to request a local preview.
-A referenced line and column are highlighted when available. Close the preview to
-return to the filtered list. **Go to message** returns to the last mention,
-opening the activity if necessary. **Insert path** appends just the relative
-path to the current draft. It reads no file contents.
+The preview highlights the selected message’s line and column when
+available. Close the preview to return to the filtered list. **Go to
+message** jumps to the selected mention, opening the activity if necessary.
+**Insert path** appends just the relative path to the current draft.
+It reads no file contents.
 
 ## Compose the next message
 

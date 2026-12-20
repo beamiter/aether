@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 0641235 · 2026-12-20
+
+The session, bridge and desktop use `064123578b5b0a16f020e19250f0055b1a7caa7d`.
+The client groups consecutive Codex activities in one pass and updates
+streaming exports incrementally. Terminal rendering also batches redraws
+and keeps inline graphemes aligned in marked letter runs.
+
 ## f30e3a2 · 2026-12-19
 
 The session, bridge and desktop use `f30e3a28704bbf0726ab9b374d2f475b056c90b6`.

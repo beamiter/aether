@@ -31,6 +31,8 @@ EXERCISE = r"""
     id:i+1, kind:i%2 ? 'assistant' : 'user', paths:['src/file'+i+'.rs'],
     text:i%2 ? '**Review**\n\n' + 'Long reply body. '.repeat(190) : 'Question '+i
   }));
+  entries[5].paths.push('src/new.rs:2');
+  entries[20].paths.push('src/new.rs:3:2');
   entries.push({kind:'activity', id:161, text:'Check output',
     details:'before\n'.repeat(35)+'needle\n'+'after\n'.repeat(25), paths:[]});
   const code = 'let value = "'+'\x60'.repeat(3)+'";';
@@ -60,7 +62,27 @@ EXERCISE = r"""
   tail.text += ' src/more.rs ';
   render();
   check(document.activeElement === file, 'file button lost focus');
+  const list = get('files-list'), picker = file.parentElement.querySelector('.codex-ide-file-mentions');
+  const [previous, position, next] = picker.children;
+  check(position.textContent === '3 / 3' && next.disabled && !previous.disabled,
+        'latest file mention not selected');
+  previous.focus();
+  previous.click();
+  check(position.textContent === '2 / 3' && file.textContent === 'src/new.rs:3:2',
+        'previous file mention lost its location');
+  entries[2].paths.push('src/new.rs:1');
+  tail.text += ' src/' + 'long-name'.repeat(8) + '.rs ';
+  render();
+  check(document.activeElement === previous && position.textContent === '3 / 4' &&
+        file.textContent === 'src/new.rs:3:2', 'file choice changed during history update');
+  check(list.scrollWidth <= list.clientWidth + 1 && picker.getBoundingClientRect().width > 0 &&
+        file.getBoundingClientRect().right <= picker.getBoundingClientRect().left + 1,
+        'file mention controls overlap or overflow');
   get('files-close').click();
+  get('files-toggle').click();
+  file.parentElement.querySelector('.codex-ide-file-actions button:last-child').click();
+  check(get('files-pane').hidden && items.children[20].dataset.questionCurrent === 'true',
+        'file jump missed the selected question');
   get('find-toggle').click();
   const query = get('find');
   query.value = 'needle';

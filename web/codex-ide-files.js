@@ -79,26 +79,30 @@ export function entryReferences(root, entry) {
 }
 
 function indexFiles(rows) {
-  const files = new Map();
+  const files = new Map(), seen = new Set();
   // The transcript order, not the numeric ID, defines recency after paging.
   for (let i = rows.length - 1; i >= 0; --i) {
     const row = rows[i];
-    if (!(row.id > 0)) continue;
+    if (!(row.id > 0) || seen.has(row.id)) continue;
+    seen.add(row.id);
+    // entryReferences already collapses repeated paths within one message.
     for (const ref of row.refs) {
-      const existing = files.get(ref.path);
-      if (existing) {
-        existing.count++;
-        if (ref.change) existing.change = true;
-        if (!existing.location && ref.location) {
-          existing.location = ref.location;
-          existing.raw = ref.raw;
-        }
-      } else {
-        files.set(ref.path, {...ref, key:row.key, count:1});
+      let file = files.get(ref.path);
+      if (!file) {
+        file = {path:ref.path, change:false, mentions:[], selected:null};
+        files.set(ref.path, file);
       }
+      if (ref.change) file.change = true;
+      file.mentions.push({...ref, key:row.key});
     }
   }
   return files;
+}
+
+// Null follows the newest mention. An explicit choice, even of that same
+// newest mention, stays with its message through paging and streaming.
+function current(file) {
+  return file.mentions[file.selected ?? 0];
 }
 
 const PAGE = 40;
@@ -119,21 +123,55 @@ export function installConversationFiles(document, get, actions) {
   function item(file) {
     const node = document.createElement('li'), controls = document.createElement('div');
     const note = document.createElement('span');
-    const count = file.count === 1 ? '1 message' : file.count + ' messages';
-    note.textContent = (file.change ? 'Change · ' : '') + count;
     if (file.change) note.dataset.change = 'true';
     const run = fn => () => {
-      if (pane.hidden || toggle.disabled || shown.get(file) !== node || files.get(file.path) !== file) return;
-      fn(file);
+      if (pane.hidden || toggle.disabled || shown.get(file)?.node !== node || files.get(file.path) !== file) return;
+      fn(current(file));
     };
-    const name = file.path + file.location;
-    const preview = button(name, run(actions.preview), 'Preview ' + name);
+    const preview = button('', run(actions.preview), '');
     preview.className = 'codex-ide-file-name';
+    node.append(preview);
+    let previous, position, next;
+    if (file.mentions.length > 1) {
+      const picker = document.createElement('div');
+      picker.className = 'codex-ide-file-mentions';
+      const step = delta => run(() => {
+        const target = (file.selected ?? 0) + delta;
+        if (!file.mentions[target]) return;
+        file.selected = target;
+        update();
+      });
+      previous = button('←', step(1), 'Previous mention of ' + file.path);
+      next = button('→', step(-1), 'Next mention of ' + file.path);
+      position = document.createElement('output');
+      position.setAttribute('aria-label', 'Selected mention of ' + file.path);
+      picker.append(previous, position, next);
+      node.append(picker);
+    }
+    controls.className = 'codex-ide-file-actions';
     controls.append(note,
       button('Insert path', run(actions.insert), 'Append only the path to your draft: ' + file.path),
-      button('Go to message', run(actions.locate), 'Go to the latest mention of ' + file.path));
-    node.append(preview, controls);
-    return node;
+      button('Go to message', run(actions.locate), 'Go to the selected mention of ' + file.path));
+    node.append(controls);
+    let shownCount, shownIndex;
+    function update() {
+      const count = file.mentions.length, index = file.selected ?? 0;
+      // Don't re-announce every visible counter when another path changes.
+      if (shownCount === count && shownIndex === index) return;
+      shownCount = count;
+      shownIndex = index;
+      const name = file.path + current(file).location;
+      preview.textContent = name;
+      preview.title = 'Preview ' + name;
+      preview.setAttribute('aria-label', preview.title);
+      note.textContent = (file.change ? 'Change · ' : '') + (count === 1 ? '1 message' : count + ' messages');
+      if (position) {
+        position.textContent = (count - index) + ' / ' + count;
+        previous.disabled = index === count - 1;
+        next.disabled = index === 0;
+      }
+    }
+    return {node, update};
   }
   function render(reset = false) {
     if (reset) { limit = PAGE; list.scrollTop = 0; }
@@ -147,7 +185,10 @@ export function installConversationFiles(document, get, actions) {
     const active = list.contains?.(document.activeElement) ? document.activeElement : null;
     const top = active?.getBoundingClientRect().top;
     shown = new Map(visible.slice(0, limit).map(file => [file, shown.get(file) ?? item(file)]));
-    syncElements(list, [...shown.values()]);
+    syncElements(list, [...shown.values()].map(view => {
+      view.update();
+      return view.node;
+    }));
     list.scrollTop = active && list.contains(active)
       ? offset + active.getBoundingClientRect().top - top : offset;
     more.hidden = limit >= visible.length;
@@ -160,8 +201,17 @@ export function installConversationFiles(document, get, actions) {
     let unchanged = next.size === files.size;
     for (const [path, file] of next) {
       const prev = files.get(path);
-      if (prev?.key === file.key && prev.raw === file.raw &&
-          prev.change === file.change && prev.count === file.count) {
+      if (prev && prev.selected !== null) {
+        const key = current(prev).key;
+        const index = file.mentions.findIndex(mention => mention.key === key);
+        if (index >= 0) file.selected = index;
+      }
+      // Keep focused controls when the action still targets the exact same
+      // reference. Retire old handlers if the target changed or disappeared.
+      if (prev && current(prev).key === current(file).key && current(prev).raw === current(file).raw &&
+          prev.change === file.change && (prev.mentions.length === 1) === (file.mentions.length === 1)) {
+        if (prev.selected !== file.selected || prev.mentions.length !== file.mentions.length) unchanged = false;
+        Object.assign(prev, file);
         next.set(path, prev);
         if (unchanged && old.next().value !== prev) unchanged = false;
       } else unchanged = false;

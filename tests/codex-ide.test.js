@@ -1031,9 +1031,11 @@ test('conversation files normalize only local project paths and never infer chan
 });
 
 const fileAt=(get,index=0)=>{
- const [preview,actions]=get('files-list').children[index].children;
+ const children=get('files-list').children[index].children;
+ const preview=children[0],actions=children.at(-1);
+ const [previous,position,next]=children.length===3 ? children[1].children : [];
  const [note,insert,locate]=actions.children;
- return {preview,note,insert,locate};
+ return {preview,note,insert,locate,previous,position,next};
 };
 test('file index deduplicates messages, filters, previews the latest line explicitly and inserts only a path',async()=>{
  const calls=[];
@@ -1065,6 +1067,107 @@ test('file index deduplicates messages, filters, previews the latest line explic
  assert.equal(items.children[1].dataset.contextCurrent,'true');
  assert(!get('latest').disabled);assert.equal(get('input').value,'keep\n\nsrc/test.txt');
  assert.equal(calls.length,1);
+});
+
+test('file mentions use distinct loaded messages in transcript order and preview only the chosen location',async()=>{
+ const calls=[];
+ const {api,get,items}=transcriptHarness(async(name,args)=>{
+  calls.push([name,args]);
+  return {path:'src/a.txt',mime:'text/plain',text:'first\n中😊last',line:2,column:2};
+ });
+ const earlier=message(95,'src/a.txt:1 and src/a.txt:2','user');
+ const activity={...message(44,'Edited','activity'),item_type:'fileChange',
+  paths:['./src/a.txt','/work/project/src/a.txt:2:2']};
+ const latest=message(7,'Read src/a.txt');
+ api.render(view({entries:[earlier,activity,activity,latest,message(0,'src/a.txt:8','user')]}));
+ get('files-toggle').click();
+ const f=fileAt(get);
+ assert.equal(f.note.textContent,'Change · 3 messages');
+ assert.equal(f.preview.textContent,'src/a.txt');
+ assert.equal(f.position.textContent,'3 / 3');
+ assert(f.next.disabled && !f.previous.disabled);
+ f.next.click();assert.equal(f.position.textContent,'3 / 3');
+ f.previous.click();
+ assert.equal(f.position.textContent,'2 / 3');
+ assert.equal(f.preview.textContent,'src/a.txt:2:2');
+ assert.equal(f.preview.attributes['aria-label'],'Preview src/a.txt:2:2');
+ assert(!f.previous.disabled && !f.next.disabled);
+ assert(!items.children[1].open && !get('files-pane').hidden);
+ f.insert.click();
+ assert.equal(get('input').value,'src/a.txt');assert.deepEqual(calls,[]);
+ f.preview.click();await settle();
+ assert.deepEqual(calls,[['codex_ide_preview',{lease:1,path:'/work/project/src/a.txt:2:2'}]]);
+ assert.equal(get('preview-body').children[0].children.find(n=>n.className?.endsWith('hit-active')).textContent,'😊');
+ get('preview-close').click();
+ assert.equal(fileAt(get).position.textContent,'2 / 3');
+ fileAt(get).locate.click();
+ assert(items.children[1].open);assert.equal(items.children[1].dataset.contextCurrent,'true');
+ get('files-toggle').click();
+ fileAt(get).previous.click();fileAt(get).previous.click();
+ assert(fileAt(get).previous.disabled && !fileAt(get).next.disabled);
+ assert.equal(fileAt(get).position.textContent,'1 / 3');
+ fileAt(get).locate.click();
+ assert.equal(items.children[0].dataset.questionCurrent,'true');
+ assert.equal(get('input').value,'src/a.txt');assert.equal(calls.length,1);
+});
+
+test('file selection follows new messages until chosen, survives filtering and paging, and resets on eviction',()=>{
+ const {get,api,items}=transcriptHarness();
+ const render=(revision,entries,thread_id='a')=>api.render(view({revision,thread_id,entries,running:true}));
+ const a=message(90,'src/a.rs:1'), b=message(20,'src/a.rs:2'), c=message(10,'src/a.rs:3');
+ const earlier=message(99,'src/a.rs:9'),d=message(2,'src/a.rs:4');
+ render(1,[a]);get('files-toggle').click();
+ assert.equal(fileAt(get).previous,undefined);assert.equal(fileAt(get).note.textContent,'1 message');
+ render(2,[a,b]);render(3,[a,b,c]);
+ const f=fileAt(get);
+ assert.equal(f.preview.textContent,'src/a.rs:3');
+ f.previous.click();assert.equal(f.preview.textContent,'src/a.rs:2');
+ render(4,[earlier,a,b,c,d]);
+ assert.equal(fileAt(get).previous,f.previous);
+ assert.equal(f.position.textContent,'3 / 5');
+ assert.equal(f.preview.textContent,'src/a.rs:2');
+ const filter=get('files-filter');
+ filter.value='missing';filter.handlers.input();
+ f.next.click();f.preview.click();f.insert.click();f.locate.click();
+ assert(!get('files-pane').hidden);assert.equal(get('input').value,'');
+ render(5,[earlier,a,message(b.id,'src/a.rs:22:5'),c,d]);
+ filter.value='';filter.handlers.input();
+ assert.equal(fileAt(get).preview.textContent,'src/a.rs:22:5');
+ fileAt(get).locate.click();assert.equal(items.children[2].dataset.contextCurrent,'true');
+ get('files-toggle').click();
+ const stale=fileAt(get);
+ render(6,[a,c,d]);
+ assert.equal(fileAt(get).position.textContent,'3 / 3');assert.equal(fileAt(get).preview.textContent,'src/a.rs:4');
+ stale.previous.click();stale.insert.click();stale.preview.click();stale.locate.click();
+ assert(!get('files-pane').hidden);assert.equal(get('input').value,'');
+ fileAt(get).previous.click();fileAt(get).next.click();
+ render(7,[a,c,d,earlier]);
+ assert.equal(fileAt(get).position.textContent,'3 / 4');
+ assert.equal(fileAt(get).preview.textContent,'src/a.rs:4');
+ render(8,[a,c,d,earlier],'other');get('files-toggle').click();
+ assert.equal(fileAt(get).position.textContent,'4 / 4');
+});
+
+test('each file keeps its own mention and an unchanged count never hides a revised reference',()=>{
+ const {get,api,items}=transcriptHarness();
+ const first={...message(12,'Changed','activity'),item_type:'fileChange',paths:['a.rs:1']};
+ const latest=message(2,'a.rs:3 b.rs:4');
+ const render=(revision,other)=>api.render(view({revision,entries:[first,other,latest]}));
+ render(1,message(4,'b.rs:2'));get('files-toggle').click();
+ const a=fileAt(get),b=fileAt(get,1);
+ a.previous.click();
+ assert.equal(a.preview.textContent,'a.rs:1');assert.equal(b.preview.textContent,'b.rs:4');
+ render(2,message(4,'b.rs:7'));
+ b.previous.click();assert.equal(b.preview.textContent,'b.rs:7');
+ const scope=get('files-scope');
+ scope.value='changes';scope.handlers.change();
+ assert.equal(get('files-list').children.length,1);
+ assert.equal(fileAt(get).preview.textContent,'a.rs:1');
+ scope.value='all';scope.handlers.change();
+ assert.equal(fileAt(get,1).preview.textContent,'b.rs:7');
+ render(3,message(5,'b.rs:7'));
+ assert.equal(fileAt(get,1).preview.textContent,'b.rs:4');
+ fileAt(get,1).locate.click();assert.equal(items.children[2].dataset.contextCurrent,'true');
 });
 
 test('source columns highlight one Unicode character and fall back to the full line if missing',async()=>{
