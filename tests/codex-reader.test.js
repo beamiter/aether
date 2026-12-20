@@ -139,7 +139,7 @@ test('soft wraps keep word boundaries and the bounded grid keeps the newest comp
 test('the full live grid yields to slash commands, approvals and selection menus, then resumes',async()=>{
  const h=setup();
  const intro='• Ran ls\n  └ main.rs\n';
- for(const prompt of ['  /model    choose a model\n  /ide      include selection\n› /','❯ /mod',
+ for(const prompt of ['  /model    choose a model\n  /ide      include selection\n› /','❯ /model  choose\n❯ /mod',
     '› /model  choose what model and reasoning effort to use\n› /mo',
     'Select Model and Effort','  › 1. Example','  enter select · esc back','  reverse-i-search: 朔',
     '   › 2. Continue','Select an option','  Enter to confirm','是否允许执行？',
@@ -153,6 +153,34 @@ test('the full live grid yields to slash commands, approvals and selection menus
   h.toggle.click();assert.equal(h.pane.dataset.codexReader,undefined);
  }
  assert.equal(h.offers.length,0);assert(!h.doc.focusReturned);
+});
+test('Esc restores the summary with the same slash or mention query still in the composer',async()=>{
+ const h=setup(async owner=>history(owner,'Check src/main.rs',false));
+ const cases=[
+  ['› /model         choose what model\n  /ide           include current selection','› /'],
+  ['› /model  choose what model and reasoning effort to use','› /mo'],
+  ['› /permis… choose\n           what','› /perm'],
+  ['› /approve  approve one retry','› /approve'],
+  ['  enter/tab insert · esc close · ↑/↓ select · ←/→ filter','› @'],
+  ['  enter/tab in…','› @Docs'],
+  ['› OpenAI Docs  Codex and ChatG…  Skill','› @Docs'],
+  ['› main.rs  src/                  File','› check @main'],
+  ['› src      ./                    Dir','› @src'],
+  ['  no matches','› @unknown'],
+ ];
+ for(const [choices,composer] of cases){
+  h.update(choices+'\n\n'+composer);
+  h.refresh.click();await settle();
+  assert(h.root.hidden,choices);
+  h.update(composer);h.refresh.click();await settle();
+  assert.equal(h.pane.dataset.codexReader,'summary',composer);
+ }
+ // The narrow footer may soft-wrap directly into the composer row.
+ h.setFrame({screen:'primary',revision:'50',row_wrapped:[true,false]});
+ h.update('  enter/tab in…\n› @exam');h.refresh.click();await settle();
+ assert(h.root.hidden);
+ assert.equal(h.offers.length,0);assert(!h.doc.focusReturned);
+ h.reader.reset();
 });
 test('closing a live picker respects original-terminal mode until attachment changes',async()=>{
  const h=setup();
@@ -193,7 +221,8 @@ test('a soft wrap at the boundary between projected history and the grid stays o
  h.reader.reset();
 });
 test('a late successful page or failed history request cannot hide a newer interactive screen',async()=>{
- for(const terminal of ['› /mod','Would you like to run the following command?','› 1. Yes, proceed (y)']){
+ for(const terminal of ['› /model  choose a model\n› /mod','  enter/tab insert · esc close\n› @',
+   'Would you like to run the following command?','› 1. Yes, proceed (y)']){
   for(const success of [false,true]){
    let finish;
    const h=setup(owner=>new Promise((resolve,reject)=>{finish=()=>success?resolve(history(owner,'• Ran ls',false)):reject(Error('late'));}));

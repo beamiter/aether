@@ -18,7 +18,9 @@ function activityKind(text) {
       fileEvidence.test(text)) return 'edit';
   return null;
 }
-const slashMenu = /^\s*[›❯]\s*\/(?:[a-z][\w-]*)?(?:\s*$|\s{2})/i;
+const slashChoice = /^\s*(?:[›❯]\s*)?\/[a-z][\w-]*(?:\s{2,}|…\s+)\S/i;
+const mentionHelp = /^\s*enter\/tab\s+(?:insert\b|i\w*…)/i;
+const mentionChoice = /^\s*(?:[›❯]\s+\S.*  (?:Skill|File|Dir|Plugin|Task)|no matches)\s*$/i;
 const picker = /^\s*(?:reverse-i-search\s*[:：]|Select Model and Effort\s*$|Select Reasoning Effort\s*$)|\benter\s+(?:to\s+)?select\s*·\s*esc\s+(?:to\s+)?back\b/i;
 const strictInteractive = /(?:Press (?:enter|esc)|Enter to confirm|Esc to cancel|\[y\/n\]|Yes, proceed|Approve this|approval required|Allow once|按\s*(?:Esc\s*取消|回车\s*确认)|允许一次|确认执行|是否要运行|^\s*[›❯]\s*\d+[.)、]\s*\S)/i;
 const promptInteractive = /(?:(?:Would you like|Do you want) to (?:run|allow|apply|proceed|edit)|Approve\b|Select an option|需要批准|是否允许|请选择一项)/i;
@@ -42,13 +44,20 @@ function isInteractiveLine(line) {
 }
 
 function needsTerminal(text) {
-  let menu = false;
+  let slash = false, mention = false;
   for (const line of text.split('\n')) {
-    if (isInteractiveLine(line)) return true;
-    // A previously submitted slash command can remain above a fresh prompt.
-    if (/^\s*[›❯]/.test(line)) menu = slashMenu.test(line);
+    // Esc dismisses the menu but leaves the typed query in the composer.
+    // The selected row can be the only evidence on a short terminal.
+    if (/^\s*[›❯]\s*\/[\w-]*\s*$/.test(line)) {
+      if (slash) return true;
+      continue;
+    }
+    if (isInteractiveLine(line) || mentionHelp.test(line)) return true;
+    if (mention && /^\s*[›❯] (?:.*\s)?@\S*\s*$/.test(line)) return true;
+    slash ||= slashChoice.test(line);
+    mention ||= mentionChoice.test(line);
   }
-  return menu;
+  return false;
 }
 
 function recent(text) {

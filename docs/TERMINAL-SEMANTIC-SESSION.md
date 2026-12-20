@@ -388,9 +388,9 @@ This is a reading projection of actual history and grid text. It does not
 send terminal input, acknowledge frames or replace the terminal canvas. The
 original terminal and its native input stay below it, including approval
 controls and full-screen interfaces. A detected approval, slash menu,
-`/model` picker or Ctrl+R history search gives the full area back to the
-live terminal. Closing a menu preserves your choice of original-terminal
-mode for that attachment.
+`@` completion list, `/model` picker or Ctrl+R history search gives the full
+area back to the live terminal. Esc returns to the previous reading mode
+even if the menu query remains in the composer.
 The reader checks the whole live grid before clipping recent text and
 checks again when an asynchronous history request finishes. It reads one
 bounded history page, joins soft wraps, and retains the latest 160,000
