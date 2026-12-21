@@ -23,7 +23,11 @@ test('only verified moving transcript rows translate in either direction', () =>
   );
   assert.equal(detectShift(a, a, 1), null);
   assert.equal(
-    detectShift(['x', 'x', 'x', 'x', 'x', 'x', 'y'], ['y', 'x', 'x', 'x', 'x', 'x', 'x'], 1),
+    detectShift(
+      ['x', 'x', 'x', 'x', 'x', 'x', 'y'],
+      ['y', 'x', 'x', 'x', 'x', 'x', 'x'],
+      1,
+    ),
     null,
   );
 });
@@ -42,8 +46,8 @@ test('CJK signatures preserve continuation cells and rendition', () => {
 });
 test('elapsed frame time reaches its destination', () => {
   assert.equal(remainingTravel(24, 0), 24);
-  assert.equal(remainingTravel(24, 41), 6);
-  assert.equal(remainingTravel(24, 82), 0);
+  assert.equal(remainingTravel(24, 32), 6);
+  assert.equal(remainingTravel(24, 64), 0);
   assert.equal(remainingTravel(-24, 200), 0);
 });
 
@@ -113,7 +117,9 @@ test('presentation uses bounded source bands and input cancels to the current ra
   const beforeRefresh = draws.length;
   view.paint(frame(b), () => {});
   assert.equal(callbacks.size, 1);
-  assert.ok(draws.slice(beforeRefresh).some((args) => args.length === 9 && args[6] !== args[2]));
+  assert.ok(
+    draws.slice(beforeRefresh).some((args) => args.length === 9 && args[6] !== args[2]),
+  );
   const [id, tick] = callbacks.entries().next().value;
   callbacks.delete(id);
   draws.length = 0;
@@ -123,7 +129,8 @@ test('presentation uses bounded source bands and input cancels to the current ra
   assert.ok(draws.every((args) => args.length === 9));
   assert.ok(
     draws.every(
-      (args) => args[1] === 0 && args[3] === 100 && args[2] >= 20 && args[2] + args[4] <= 140,
+      (args) =>
+        args[1] === 0 && args[3] === 100 && args[2] >= 20 && args[2] + args[4] <= 140,
     ),
   );
   documentListeners.get('beforeinput')();
@@ -217,7 +224,9 @@ test('file preview and conversation use independent column ranges', () => {
     ];
     return {
       cols: 13,
-      rows: text.map((line) => Array.from(line, (text) => ({ text, width: 1, style: 0 }))),
+      rows: text.map((line) =>
+        Array.from(line, (text) => ({ text, width: 1, style: 0 })),
+      ),
     };
   };
   const old = frame('abcdef', '123456');
@@ -248,7 +257,8 @@ test('Command Center divider stays in physical columns after Chinese and emoji',
   const frame = (values) => {
     const rows = values.map((value, index) => {
       const row = Array.from({ length: 60 }, blank);
-      if (index === 0) Array.from('Command Center').forEach((text, i) => (row[i] = cell(text)));
+      if (index === 0)
+        Array.from('Command Center').forEach((text, i) => (row[i] = cell(text)));
       else {
         row[0] = { text: '中', width: 2, style: 0 };
         row[1] = { text: '', width: 0, style: 0 };
@@ -274,5 +284,78 @@ test('Command Center divider stays in physical columns after Chinese and emoji',
   const both = frame(['title', 'a', 'b', 'c', 'd', 'e', 'f', 'footer']);
   for (const row of both.rows) row[45] = cell('│');
   both.rows[0][49] = cell('×');
-  assert.equal(frameKeys(both), null);
+  assert.equal(frameKeys(both).panes.length, 3);
+  const cache = new WeakMap();
+  const cached = frameKeys(both, cache);
+  const signatures = cache.get(both.rows[3]);
+  assert.deepEqual(frameKeys(both, cache), cached);
+  assert.equal(cache.get(both.rows[3]), signatures);
+  const wider = structuredClone(both);
+  for (const row of wider.rows) {
+    row[45] = cell(' ');
+    row[46] = cell('│');
+  }
+  assert.equal(frameKeys(wider).cut, '24,46');
+  assert.equal(detectPane(cached, frameKeys(wider), 1), null);
+
+  assert.deepEqual(detectPane(frameKeys(both), frameKeys(both), 1), null);
+  const moved = structuredClone(both);
+  ['x', 'a', 'b', 'c', 'd', 'e'].forEach((text, i) => {
+    moved.rows[i + 1][28] = cell(text);
+  });
+  assert.deepEqual(detectPane(frameKeys(both), frameKeys(moved), 1), {
+    top: 1,
+    bottom: 7,
+    rows: 1,
+    first: 25,
+    end: 45,
+  });
+  moved.rows[4][45] = cell(' ');
+  assert.equal(frameKeys(moved), null);
+});
+
+test('short wheel transitions complete within their duration in either direction', () => {
+  for (const duration of [44, 48, 64]) {
+    assert.equal(remainingTravel(24, duration, duration), 0);
+    assert.equal(remainingTravel(-24, duration, duration), 0);
+    assert.equal(remainingTravel(24, duration / 2, duration), 6);
+    assert.ok(remainingTravel(24, 8, duration) < 19);
+  }
+});
+
+test('packed RGB integer publications match CSS colors from the initial snapshot', () => {
+  const old = {
+    cols: 1,
+    rows: a.map((text) => [
+      { text, width: 1, style: 0, foreground: '#89b4fa', background: '#111820' },
+    ]),
+  };
+  const next = {
+    cols: 1,
+    rows: b.map((text) => [
+      { text, width: 1, style: 0, foreground: 0x89b4fa, background: 0x111820 },
+    ]),
+  };
+  assert.deepEqual(detectPane(frameKeys(old), frameKeys(next), 1), {
+    top: 1,
+    bottom: 7,
+    rows: 1,
+    first: 0,
+    end: 1,
+  });
+});
+
+test('compact row keys preserve cell boundaries, styles, links and mixed color encodings', () => {
+  const key = (row) => frameKeys({ cols: row.length, rows: [row] }).left[0];
+  const cell = { text: 'a', style: 0, foreground: '#00AABB', width: 1 };
+  const tail = { ...cell, text: 'b' };
+  const original = key([cell, tail]);
+  assert.equal(key([cell, { ...tail, foreground: 0x00aabb }]), original);
+  for (const attr of [
+    { foreground: 0x00aabc }, { style: 1 }, { hyperlink_id: 3 },
+    { width: 0 }, { underline: 1 }, { underline_color: 0x00aabb },
+  ]) {
+    assert.notEqual(key([cell, { ...tail, ...attr }]), original);
+  }
+  assert.notEqual(key([{ ...cell, text: 'ab' }, { ...tail, text: '' }]), original);
 });

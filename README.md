@@ -1194,10 +1194,11 @@ press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
 or restore the pane. Switch images with `←` / `→`. Press Esc in the preview
 to close it, or `Ctrl+X` then `c` to return to the main composer.
 
-With a file preview beside a local fullscreen Codex conversation, scroll
-over the pane you want to read. Aether animates the moving text and keeps
-the other pane and the divider still. During a resize, tab change or
-ambiguous redraw it shows the current CLI frame directly.
+In local fullscreen Codex, scroll over Command Center, the conversation
+or the file preview. Aether moves only the pane with a verified change
+in scroll position. Dividers and neighboring panes remain fixed. During a
+resize, tab change or ambiguous redraw, Aether shows the current CLI frame
+directly.
 
 In a local fullscreen Codex session, click a file link to preview it. With
 the sidebar focused, these actions also work when the footer omits them.
@@ -1681,4 +1682,4 @@ unverified. A browser without directory selection fails closed instead of guessi
 a root. Shared-core candidate parsing is a follow-up, not an API this slice assumes.
 
 
-Local fullscreen Codex CLI wheel scrolling animates verified translated transcript rows over 82 ms. The composer and unchanged header stay in place. Wide CJK cells and their rendition participate in row matching. Input, selection, tab changes, resizing and ambiguous redraws return directly to the current terminal frame. The effect retains at most two raw canvas images while a wheel gesture is active and sends no additional PTY input. Remote sessions and other fullscreen programs keep their existing rendering.
+Local fullscreen Codex CLI uses a 64 ms wheel transition and shortens it for repeated input and changes in direction. The composer and unchanged header stay in place. Wide CJK cells and their rendition participate in row matching. Input, selection, tab changes, resizing and ambiguous redraws return directly to the current terminal frame. The effect retains at most two raw canvas images while a wheel gesture is active and sends no additional PTY input. Remote sessions and other fullscreen programs keep their existing rendering.

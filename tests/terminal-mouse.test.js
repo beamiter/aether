@@ -8,7 +8,7 @@ function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) 
   let rectReads = 0;
   let frame = {epoch:1, layout:7, revision:11, mouse:{tracking, generation:8}, cols:6, rows:Array(8),
     session:'pty-demo'};
-  let capture = null, epoch = 1, focused = 0, available = true, releaseAllowed = retainRelease;
+  let capture = null, epoch = 1, focused = 0, available = true, waiting = false, releaseAllowed = retainRelease;
   const attachment = {};
   frame.attachment = attachment;
   const canvas = {
@@ -21,7 +21,7 @@ function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) 
   const previousAdd = globalThis.addEventListener;
   globalThis.addEventListener = (kind, fn) => globals.set(kind, fn);
   const input = installTerminalMouse({
-    canvas, getFrame:() => available && frame.epoch === epoch ? frame : null,
+    canvas, getFrame:(pending = false) => available && (!waiting || pending) && frame.epoch === epoch ? frame : null,
     canRelease: painted => releaseAllowed && painted.attachment === attachment && frame.epoch === epoch,
     send(report) {sent.push(report); return dispatch(report);},
     focus() {focused++;},
@@ -29,6 +29,7 @@ function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) 
   if (previousAdd) globalThis.addEventListener = previousAdd;
   else delete globalThis.addEventListener;
   return {
+    setWaiting(next) { waiting = next; input.frameChanged(); },
     setBounds(next) {bounds = {...bounds, ...next}; input.frameChanged();},
     global(type, event={}) {globals.get(type)?.(event);},
     sent, focused:() => focused, capture:() => capture, rectReads:() => rectReads,
@@ -385,4 +386,52 @@ test('trusted WebKit wheel notches send one application pulse while finger trave
   synthetic.event('wheel', {deltaMode:0, deltaY:-78, wheelDeltaY:120, isTrusted:false});
   await settleWheel();
   assert.equal(synthetic.sent.length, 3);
+});
+
+test('wheel pulses survive a repaint gap and use only the newly published revision', async () => {
+  const h = harness('button');
+  h.setWaiting(true);
+  h.event('wheel', {deltaY:-2});
+  h.event('wheel', {deltaY:1});
+  h.event('pointerdown');
+  assert.equal(h.sent.length, 0);
+  h.setFrame({revision:12});
+  assert.equal(h.sent.length, 0);
+  h.setWaiting(false);
+  await settleWheel();
+  assert.deepEqual(h.sent.map(x => [x.kind, x.revision]), [
+    ['wheel_up','12'], ['wheel_up','12'], ['wheel_down','12'],
+  ]);
+});
+
+test('a layout, attachment, generation, geometry or timeout retires deferred wheel input', async () => {
+  for (const change of [
+    h => h.setFrame({layout:9}), h => h.setFrame({attachment:{}}),
+    h => h.setFrame({mouse:{tracking:'button',generation:9}}),
+    h => h.setBounds({width:160}), h => h.setAvailable(false),
+    () => new Promise(resolve => setTimeout(resolve, 140)),
+  ]) {
+    const h = harness('button');
+    h.setWaiting(true);
+    h.event('wheel', {deltaY:-2});
+    await change(h);
+    h.setWaiting(false);
+    await settleWheel();
+    assert.equal(h.sent.length, 0);
+  }
+});
+
+test('a repaint during in-flight input preserves subsequent notches without resending', async () => {
+  let done;
+  const first = new Promise(resolve => { done = resolve; });
+  const h = harness('button', () => first);
+  h.event('wheel', {deltaY:-2});
+  h.setWaiting(true);
+  done(true);
+  await settleWheel();
+  assert.equal(h.sent.length, 1);
+  h.setFrame({revision:14});
+  h.setWaiting(false);
+  await settleWheel();
+  assert.deepEqual(h.sent.map(x => x.revision), ['11','14']);
 });

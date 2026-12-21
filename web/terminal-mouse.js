@@ -39,11 +39,12 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
   let fastFlight = null;
   let pendingMotion = null;
   let pendingWheels = [];
+  let wheelWait = null;
   let wheelFraction = null;
   let recentMotion = null;
 
-  function owner() {
-    const frame = getFrame();
+  function owner(pendingWheel = false) {
+    const frame = getFrame(pendingWheel);
     if (frame?.mouse && frame.mouse.tracking !== 'off') return frame;
     return null;
   }
@@ -77,9 +78,26 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
 
   function wheelKind(payload) { return payload.kind === 'wheel_up' || payload.kind === 'wheel_down'; }
 
+  function endWheelWait() {
+    if (wheelWait !== null) clearTimeout(wheelWait);
+    wheelWait = null;
+  }
+
   function drainFast() {
     if (fastFlight) return;
     const current = owner();
+    // Preserve order across repaint-only gaps. No report is sent until
+    // owner() confirms the live revision, mouse generation and geometry.
+    if (!current && pendingWheels.length && owner(true)) {
+      if (wheelWait === null) {
+        wheelWait = setTimeout(() => {
+          wheelWait = null;
+          pendingWheels = [];
+        }, 120);
+      }
+      return;
+    }
+    endWheelWait();
     const geometry = pendingWheels.length && current && wheelGeometry(current);
     while (pendingWheels.length) {
       const next = pendingWheels.shift();
@@ -209,7 +227,7 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
   }
 
   canvas.addEventListener('wheel', event => {
-    const frame = owner();
+    const frame = owner(true);
     const geometry = frame && wheelGeometry(frame);
     const mode = event.deltaMode ?? 0;
     if (event.defaultPrevented || localOverride(event) || !Number.isFinite(event.deltaY) ||
@@ -258,12 +276,15 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
     frameChanged() {
       const frame = owner();
       if (drag && !sameOwner(drag.frame, frame) && (frame || !canRelease(drag.frame))) clearDrag(null, false);
-      const geometry = (wheelFraction || pendingWheels.length) && frame && wheelGeometry(frame);
-      if (wheelFraction && (!sameOwner(wheelFraction.frame, frame) || !sameGeometry(wheelFraction.geometry, geometry))) resetWheelFraction();
-      pendingWheels = pendingWheels.filter(next => sameOwner(next.frame, frame) && sameGeometry(next.geometry, geometry));
+      const wheelFrame = frame || ((wheelFraction || pendingWheels.length) && owner(true));
+      const geometry = (wheelFraction || pendingWheels.length) && wheelFrame && wheelGeometry(wheelFrame);
+      if (wheelFraction && (!sameOwner(wheelFraction.frame, wheelFrame) || !sameGeometry(wheelFraction.geometry, geometry))) resetWheelFraction();
+      pendingWheels = pendingWheels.filter(next => sameOwner(next.frame, wheelFrame) && sameGeometry(next.geometry, geometry));
       if (pendingMotion && !sameOwner(pendingMotion.frame, frame)) pendingMotion = null;
       if (recentMotion && !sameOwner(recentMotion.frame, frame)) recentMotion = null;
       // Accepted input remains a barrier even after its old view retires.
+      if (pendingWheels.length) drainFast();
+      else endWheelWait();
     },
   };
 }

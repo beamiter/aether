@@ -161,6 +161,7 @@ const localTabDirectories=new Map(),localTabTitles=new Map();
 let layoutDirectories=null,lastLocalEpoch=null,lastDirectoryPrompt=null;
 let changingTab=null,restoringLocalLayout=false;
 let mouseView=null,hoveredLinkPoint=null;
+let pendingWheelView = null;
 let state=null,epoch=null,owner=null,timer=null,polling=null,generation=0,transport=0,recovery=null;
 let keyQueue={chain:Promise.resolve(),pending:0,locked:false};
 let exitedOwner=null;
@@ -357,14 +358,19 @@ function matchesMouseCanvas(mouse) {
 const terminalMouse = typeof canvas.setPointerCapture === 'function'
   ? installTerminalMouse({
     canvas,
-    getFrame() {
-      if (input.disabled || changingTab || recovery || inlineHistory.active() || !canReportMouse(owner) ||
-          mouseView?.owner !== owner || !matchesMouseCanvas(mouseView.mouse)) return null;
+    getFrame(pendingWheel = false) {
+      if (input.disabled || changingTab || recovery || inlineHistory.active() || !canReportMouse(owner)) return null;
       const frame = visibleLiveFrame();
-      if (!frame || frame.session !== owner.session || frame.epoch !== owner.epoch ||
-          String(frame.revision) !== mouseView.mouse.revision ||
-          String(frame.layout) !== mouseView.mouse.layout) return null;
-      return {...frame, mouse: mouseView.mouse, attachment: owner};
+      if (!frame || frame.session !== owner.session || frame.epoch !== owner.epoch) return null;
+      // Synchronized output can briefly omit the mouse profile. The previous
+      // profile may locate a pending wheel, never authorize a PTY write.
+      const canWait = pendingWheel && fullscreenCodexOwner === owner && frame.screen === 'alternate' &&
+        !sshSession && !remoteShellTabs.has(epoch);
+      const view = mouseView ?? (canWait && pendingWheelView?.until > performance.now() ? pendingWheelView : null);
+      if (!view || view.owner !== owner || !matchesMouseCanvas(view.mouse) ||
+          String(frame.layout) !== view.mouse.layout ||
+          (!canWait && String(frame.revision) !== view.mouse.revision)) return null;
+      return {...frame, mouse: view.mouse, attachment: owner};
     },
     canRelease(frame) {
       return !input.disabled && !changingTab && !recovery &&
@@ -1807,6 +1813,8 @@ function showShellStatus(info,mode){
   if(!fullscreenCodexOwner)codexScroll.stop();
   const mouse = info.mouse ?? (info.alternate_scroll
     ? {...info.alternate_scroll, tracking: 'alternate_scroll'} : null);
+  if (mouse || !owner || fullscreenCodexOwner !== owner) pendingWheelView = null;
+  else if (mouseView?.owner === owner) pendingWheelView = {...mouseView, until:performance.now() + 120};
   mouseView = canReportMouse(owner) && mouse ? {owner, mouse} : null;
   terminalMouse?.frameChanged();
   organism?.status(info);
@@ -1822,7 +1830,7 @@ function stopTransport(){
   inlineHistory.update(null,false);
   sshHistoryOwner=null;
   sshPoll = null;
-  mouseView = null;
+  mouseView = pendingWheelView = null;
   terminalMouse?.frameChanged();
   clearInterval(timer);
   if(localStream){
