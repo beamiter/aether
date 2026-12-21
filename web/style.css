@@ -1934,6 +1934,11 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   text-shadow: 0 0 10px rgba(168, 85, 247, .85);
   animation: aether-spark-pulse 3.6s ease-in-out infinite;
 }
+/* Keep the blurred backdrop still while the welcome screen is inert.
+   Resume each effect from the same frame after the last modal closes. */
+body:has(dialog:modal) .welcome-hero :is(.aura-orb, .aura-ring, .terminal-symbol, .symbol-spark) {
+  animation-play-state: paused;
+}
 .welcome-kicker {
   display: inline-flex;
   align-items: center;
