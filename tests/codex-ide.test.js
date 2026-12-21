@@ -2199,3 +2199,94 @@ test('shared diffs scroll only to unique file headers, including both sides of a
  assert.equal(changeHeaderOffset(text+'\n\n'+first,'a.rs'),null);
  assert.equal(changeHeaderOffset('--- a.rs [update]\n+ --- b.rs [add]','b.rs'),null);
 });
+
+test('the review note action returns to the same path and reading position without exposing text on the bar',()=>{
+ const h=noteHarness(),{get,render,items,change,type}=h;
+ const rows=[message(1,'First','user'),change(2,'test.rs'),{...change(3,'a.rs'),paths:['a.rs','b.rs']},
+  message(4,'a.rs:15'),message(5,'a.rs:27'),message(6,'tail')];
+ render(1,rows);get('files-toggle').click();
+ const list=get('files-list'),filter=get('files-filter'),bar=get('file-review');
+ const action=get('file-review-note'),input=get('files-note-input'),draft=get('input');
+ draft.value='Unrelated draft';draft.setSelectionRange(2,7);
+ fileAt(get).previous.click();fileAt(get).pick.click();
+ filter.value='test.rs';filter.handlers.input();list.scrollTop=59;
+ get('files-next').click();assert.equal(get('file-review-path').textContent,'a.rs');
+ items.scrollTop=238;items.handlers.scroll();
+ assert.equal(action.textContent,'Add note');action.click();
+ assert(bar.hidden&&!get('files-pane').hidden&&!get('files-editor').hidden);
+ assert.equal(get('files-note-path').textContent,'a.rs');assert(input.focused);
+ const body='秘密批注\nOnly inside the note editor 🚀';
+ type(body);input.handlers.compositionstart();assert(get('files-note-save').disabled);
+ assert(!key(h,'Escape',input,{keyCode:27}));assert.equal(input.value,body);assert(bar.hidden);
+ input.handlers.compositionend();render(2,[...rows,message(7,'more output')]);
+ get('files-note-save').click();
+ assert(get('files-pane').hidden&&!bar.hidden);assert.equal(items.scrollTop,238);
+ assert.equal(action.textContent,'Edit note');assert(action.focused);
+ assert(!action.title.includes('秘密')&&!action.attributes['aria-label'].includes('秘密'));
+ assert(!input.value);assert.equal(get('file-review-count').textContent,'0 / 3 reviewed');
+ action.click();assert.equal(input.value,body);
+ type('discard this');assert(key(h,'Escape',input));assert(!bar.hidden);
+ action.click();assert.equal(input.value,body);type('replacement');get('files-note-save').click();
+ get('file-review-end').click();
+ assert.equal(filter.value,'test.rs');assert.equal(list.scrollTop,59);assert.equal(list.children.length,1);
+ filter.value='';filter.handlers.input();
+ assert.equal(fileAt(get).preview.textContent,'a.rs:15');assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ assert.equal(draft.value,'Unrelated draft');assert.equal(draft.selectionStart,2);assert.equal(draft.selectionEnd,7);
+ get('files-next').click();get('file-review-next').click();get('file-review-next').click();
+ action.click();assert.equal(input.value,'replacement');
+ get('files-note-remove').click();
+ assert(!bar.hidden&&get('files-pane').hidden&&!list.textContent.includes('replacement'));
+ assert.equal(action.textContent,'Add note');assert(!get('approval').hidden);
+});
+
+test('a change revised or removed while writing in review stays out of drafts until explicitly rechecked',()=>{
+ const {get,render,change,type,filterNotes}=noteHarness();
+ const a=change(1,'a.rs'),changed={...a,details:'+ another revision'};
+ const note=get('file-review-note'),path=get('file-review-path'),save=get('files-note-save');
+ render(1,[a]);get('files-toggle').click();get('files-next').click();
+ note.click();type('Review my note');save.handlers.pointerdown();
+ render(2,[changed]);save.handlers.click({detail:1});
+ assert(!get('files-editor').hidden);assert.equal(save.textContent,'Save note');
+ save.click();assert(note.disabled&&get('file-review-mark').disabled&&!path.disabled);
+ assert(get('files-followup').disabled);assert.match(get('files-note-count').textContent,/1 to check/);
+ path.click();assert.equal(note.textContent,'Check note');assert(!note.disabled);
+ note.click();assert.equal(save.textContent,'Confirm note');save.click();
+ assert.equal(note.textContent,'Edit note');assert(!get('files-followup').disabled);
+ note.click();type('kept after eviction');render(3,[]);save.click();
+ assert(note.disabled&&path.disabled&&get('files-followup').disabled);
+ get('file-review-end').click();filterNotes();
+ assert.match(get('files-list').textContent,/kept after eviction/);
+});
+
+test('delayed note actions cannot cross shared paths or projects, and hidden edits prevent silent session close',()=>{
+ const calls=[];
+ const {get,render,change,type}=noteHarness(async name=>{calls.push(name);});
+ const rows=[{...change(3,'a.rs'),paths:['a.rs','b.rs']}];
+ const action=get('file-review-note'),save=get('files-note-save');
+ render(1,rows);get('files-toggle').click();get('files-next').click();
+ action.handlers.pointerdown();get('file-review-next').click();action.handlers.click({detail:1});
+ assert(get('files-editor').hidden);
+ action.click();assert.equal(get('files-note-path').textContent,'b.rs');
+ type('in progress');get('files-close').click();
+ get('close').click();assert(get('discard').open);get('keep').click();get('files-toggle').click();
+ assert.equal(get('files-note-input').value,'in progress');
+ save.handlers.keydown({key:' '});render(2,rows,{root:'/different'});
+ save.click();assert(get('files-editor').hidden&&get('file-review').hidden);
+ assert(!get('files-note-input').value&&!get('file-review-path').textContent);
+ assert(!action.title&&!get('file-review-mark').title);
+ assert.deepEqual(calls,[]);
+});
+
+test('review notes obey the shared file limit and do not override a deliberate jump elsewhere',()=>{
+ const {get,items,render,change,save,type}=noteHarness();
+ const rows=Array.from({length:33},(_,i)=>change(i+1,'path'+i+'.rs'));
+ render(1,rows);get('files-toggle').click();
+ for(let i=1;i<=32;i++)save('note '+i,i);
+ const action=get('file-review-note');
+ get('files-next').click();assert(action.disabled);assert.match(action.title,/32 files/);
+ get('file-review-next').click();assert(!action.disabled);action.click();
+ type('update');get('latest').click();get('files-note-save').click();
+ assert(get('file-review').hidden&&!get('files-pane').hidden);
+ assert.equal(items.scrollTop,items.scrollHeight-items.clientHeight);
+ assert.match(get('files-list').textContent,/update/);
+});

@@ -134,6 +134,16 @@ Choose **Add note** on a file change and write a question or observation.
 or delete it. Each note can span multiple lines and contain up to 2,000
 Unicode characters. Save notes for up to 32 files.
 
+During **Next unreviewed**, choose **Add note** or **Edit note** on the
+review bar to annotate the displayed path. Saving, deleting or canceling
+returns to your place in the diff. Moving to another message ends that
+return. The review bar shows the path and note action only. Editing a note
+leaves the review mark, draft and selected file locations unchanged.
+
+If the change updates while you write, you can still save your text.
+Reopen the changed path and use **Check note** to confirm it before
+including it in a draft or copied checklist.
+
 Choose **With notes** to see notes in the order you saved them. In this
 view the filter searches both paths and note text, including notes on
 changes that are no longer loaded. Other views filter by path only.

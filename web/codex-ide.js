@@ -48,6 +48,7 @@ export function installCodexIde(document, invoke) {
   let previewFromFiles = false;
   const files = installConversationFiles(document, get, {
     toggle:toggleFiles,
+    resize:resizeTranscript,
     preview:file => showFile(file.raw, true),
     insert:file => drafts.appendMessage(file.path, false),
     bindPress:(button, revision) => bindPress(button, () => revision() + ':' + drafts.generation),
@@ -153,10 +154,10 @@ export function installCodexIde(document, invoke) {
     get('preview-title').textContent = '';
     previewBody.replaceChildren();
   }
-  function resizeTranscript(change) {
-    const position = transcript.capture();
+  function resizeTranscript(change, position = transcript.capture()) {
     change();
     transcript.restore(renderedRows, position);
+    return position;
   }
   function toggleFiles(visible) {
     setProgress(false);
@@ -659,7 +660,8 @@ export function installCodexIde(document, invoke) {
   });
   hide?.addEventListener('click', hidePanel);
   panel.addEventListener('keydown', event => {
-    if (discard.open || review.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (discard.open || review.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        files.composingNote(event.target)) return;
     if (event.key === 'Escape' && event.repeat) { event.preventDefault(); return; }
     if (event.key === 'Escape' && !progress.hidden) {
       event.preventDefault();

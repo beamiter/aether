@@ -268,6 +268,28 @@ EXERCISE = r"""
   secondHeader.setEnd(shared, secondIndex+3);
   check(Math.abs(secondHeader.getBoundingClientRect().top - items.getBoundingClientRect().top - 4) < 2,
         'second file in a shared change opened at the wrong header');
+  const noteAction = get('file-review-note');
+  check(noteAction.textContent === 'Add note' && noteAction.clientWidth > 0 &&
+        mark.offsetTop === get('file-review-end').offsetTop && bar.scrollWidth <= bar.clientWidth + 1,
+        'review actions wrapped or were clipped');
+  items.scrollTop += 137;
+  const readingTop = items.scrollTop;
+  noteAction.click();
+  check(document.activeElement === note && !pane.hidden && bar.hidden && note.clientHeight > 40 &&
+        get('files-note-path').clientHeight < 30 &&
+        get('files-note-path').textContent === 'src/more.rs', 'wrong path or hidden review note editor');
+  note.value = 'Only the editor and notes list should show this sentence.';
+  note.dispatchEvent(new Event('input'));
+  saveNote.click();
+  check(pane.hidden && !bar.hidden && document.activeElement === noteAction && !note.value &&
+        noteAction.textContent === 'Edit note' && !bar.textContent.includes('Only the editor') &&
+        Math.abs(items.scrollTop - readingTop) <= 1 && path.textContent === 'src/more.rs',
+        'review note save lost the diff position, focus or path');
+  noteAction.click();
+  check(note.value.includes('Only the editor'), 'saved review note disappeared');
+  get('files-note-cancel').click();
+  check(document.activeElement === noteAction && Math.abs(items.scrollTop - readingTop) <= 1,
+        'canceling a review note lost reading position or focus');
   mark.click();advance.click();
   check(path.textContent === 'src/new.rs' && get('file-review-count').textContent === '1 / 2 reviewed',
         'manual mark or review wrap failed');

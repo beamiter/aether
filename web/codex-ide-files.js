@@ -178,6 +178,7 @@ export function installConversationFiles(document, get, actions) {
   const nextFile = get('files-next'), review = get('file-review');
   const currentPath = get('file-review-path'), reviewCount = get('file-review-count');
   const markCurrent = get('file-review-mark'), advance = get('file-review-next');
+  const annotateCurrent = get('file-review-note');
   let reviewing = null, lastPath = null;
   let copyId = 0;
   const select = get('files-select'), selected = get('files-selected'), clear = get('files-clear');
@@ -228,6 +229,15 @@ export function installConversationFiles(document, get, actions) {
     markCurrent.setAttribute('aria-label', markCurrent.title);
     markCurrent.setAttribute('aria-pressed', String(checked));
     markCurrent.disabled = reviewing.stale;
+    const note = notes.get(path);
+    const label = note?.stale ? 'Check note' : note ? 'Edit note' : 'Add note';
+    setLabel(annotateCurrent, label);
+    annotateCurrent.dataset.warning = String(!!note?.stale);
+    annotateCurrent.disabled = reviewing.stale || (!note && notes.size >= MAX_NOTES);
+    annotateCurrent.title = !file?.change ? 'Change no longer loaded' :
+      reviewing.stale ? 'Reopen the latest change before editing notes' :
+      annotateCurrent.disabled ? 'Delete a note first. Limit of 32 files.' : label + ' for ' + path;
+    annotateCurrent.setAttribute('aria-label', annotateCurrent.title);
     advance.disabled = done === total;
     review.hidden = false;
     if (active?.disabled && review.contains?.(active)) review.focus({preventScroll:true});
@@ -258,6 +268,17 @@ export function installConversationFiles(document, get, actions) {
   guardedClick(nextFile, nextUnreviewed);
   reviewClick(advance, nextUnreviewed);
   reviewClick(currentPath, () => visit(files.get(reviewing.path)));
+  reviewClick(annotateCurrent, () => {
+    const target = reviewing;
+    if (target.stale || !sameChange(target.change, files.get(target.path)?.change)) return;
+    // Suspend this exact review while the existing Files editor is open.
+    // Keep both scroll positions independent of the filtered list.
+    target.position = actions.resize(() => {
+      endReview();
+      editNote(target.path, target);
+      show(true);
+    });
+  });
   reviewClick(markCurrent, () => {
     const file = files.get(reviewing.path);
     if (reviewing.stale || !sameChange(reviewing.change, file?.change)) return;
@@ -266,11 +287,16 @@ export function installConversationFiles(document, get, actions) {
   });
   reviewClick(get('file-review-end'), () => actions.toggle(true));
   function endReview() {
+    // A deliberate jump elsewhere supersedes the editor's return address.
+    if (editing?.review) editing.review.retired = true;
     if (!reviewing && review.hidden) return;
     revision++;
     reviewing = null;
     review.hidden = true;
     currentPath.title = currentPath.textContent = reviewCount.textContent = '';
+    markCurrent.title = annotateCurrent.title = '';
+    markCurrent.setAttribute('aria-label', 'Mark reviewed');
+    annotateCurrent.setAttribute('aria-label', 'Add note');
   }
   guardedClick(copy, async () => {
     const at = revision, id = ++copyId, label = copy.dataset.label;
@@ -291,6 +317,7 @@ export function installConversationFiles(document, get, actions) {
     const available = !!files.get(editing.path)?.change;
     const state = get('files-note-state'), counter = get('files-note-length');
     state.textContent = !available ? 'Change no longer loaded. This note will stay out of drafts.' :
+      editing.review?.stale ? 'Change updated. Reopen the change and confirm this note before using it in drafts.' :
       editing.stale ? 'Change updated. Confirm only after checking the new diff.' :
       'Local to this conversation. Switching conversations clears notes.';
     state.dataset.warning = String(editing.stale);
@@ -301,26 +328,41 @@ export function installConversationFiles(document, get, actions) {
     counter.dataset.warning = String(invalid);
     remove.hidden = !notes.has(editing.path);
     save.disabled = invalid || composing || !input.value.trim();
-    save.textContent = editing.stale && available ? 'Confirm note' : 'Save note';
+    save.textContent = editing.stale && available && !editing.review?.stale ? 'Confirm note' : 'Save note';
   }
-  function editNote(path) {
+  function editNote(path, review = null) {
     const saved = notes.get(path);
     if (!saved && (notes.size >= MAX_NOTES || !files.get(path)?.change)) return;
-    editing = {path, stale:!!saved?.stale, top:list.scrollTop};
+    editing = {path, review, stale:!!saved?.stale, top:review?.top ?? list.scrollTop};
     revision++;
     get('files-note-path').textContent = path;
     input.value = saved?.text ?? '';
     editor.hidden = false;
     updateEditor();
-    input.focus();
+    if (!review) input.focus();
   }
-  function closeEditor() {
-    const {path, top} = editing;
+  function clearEditor() {
     editing = null;
     composing = false;
     editor.hidden = true;
     input.value = '';
     get('files-note-path').textContent = '';
+  }
+  function closeEditor() {
+    const {path, top, review:target} = editing;
+    if (target && !target.retired) {
+      actions.resize(() => {
+        clearEditor();
+        show(false);
+        // A deleted or replaced note must not linger in the hidden list.
+        render();
+        reviewing = target;
+        updateReview();
+      }, target.position);
+      (annotateCurrent.disabled ? review : annotateCurrent).focus({preventScroll:true});
+      return;
+    }
+    clearEditor();
     render();
     list.scrollTop = top;
     const row = shown.get(files.get(path) ?? notes.get(path)?.missing);
@@ -334,7 +376,8 @@ export function installConversationFiles(document, get, actions) {
     if (save.disabled) return;
     const {path} = editing;
     if (!notes.has(path) && notes.size >= MAX_NOTES) return;
-    notes.set(path, {text:input.value, stale:!files.get(path)?.change, missing:{path, missing:true}});
+    const stale = !files.get(path)?.change || !!editing.review?.stale;
+    notes.set(path, {text:input.value, stale, missing:{path, missing:true}});
     closeEditor();
   }, true);
   guardedClick(remove, () => {
@@ -659,6 +702,7 @@ export function installConversationFiles(document, get, actions) {
     }
     if (editing && !sameChange(files.get(editing.path)?.change, next.get(editing.path)?.change)) {
       editing.stale = true;
+      if (editing.review) editing.review.stale = true;
     }
     files = next;
     setLabel(toggle, files.size ? 'Files (' + files.size + ')' : 'Files');
@@ -683,11 +727,7 @@ export function installConversationFiles(document, get, actions) {
     lastPath = null;
     show(false);
     notes.clear();
-    editing = null;
-    composing = false;
-    editor.hidden = true;
-    input.value = '';
-    get('files-note-path').textContent = '';
+    clearEditor();
     picks.clear();
     inspecting = false;
     shown.clear();
@@ -704,6 +744,7 @@ export function installConversationFiles(document, get, actions) {
   reset();
   return {refresh, reset, show, endReview, get visible() { return !pane.hidden; },
     get hasNotes() { return !!(notes.size || (editing && input.value)); },
+    composingNote(target) { return composing && target === input; },
     escape() {
       if (reviewing) { actions.toggle(true); return true; }
       if (pane.hidden) return false;

@@ -559,8 +559,9 @@
     <output id="codex-ide-file-review-count"></output>
     <div>
       <button type="button" id="codex-ide-file-review-mark" aria-pressed="false">Mark reviewed</button>
-      <button type="button" id="codex-ide-file-review-next" title="Next unreviewed path across all indexed changes" aria-controls="codex-ide-entries">Next unreviewed</button>
-      <button type="button" id="codex-ide-file-review-end" title="Return to conversation files (Esc)" aria-controls="codex-ide-files-pane">Back to files</button>
+      <button type="button" id="codex-ide-file-review-note" aria-controls="codex-ide-files-editor">Add note</button>
+      <button type="button" id="codex-ide-file-review-next" aria-label="Next unreviewed" title="Next unreviewed path across all indexed changes" aria-controls="codex-ide-entries">Next<span> unreviewed</span></button>
+      <button type="button" id="codex-ide-file-review-end" aria-label="Back to files" title="Return to conversation files (Esc)" aria-controls="codex-ide-files-pane">Back<span> to files</span></button>
     </div>
   </section>
   <div class="codex-ide-content">
@@ -577,7 +578,7 @@
       <div class="codex-ide-files-controls" id="codex-ide-files-review-bar" hidden>
         <output id="codex-ide-files-progress" aria-label="Changed files reviewed in this conversation" hidden></output>
         <button id="codex-ide-files-next" type="button" title="Open the next unreviewed change across all indexed files, including hidden paths" aria-controls="codex-ide-entries" disabled>Next unreviewed · all files</button>
-        <button id="codex-ide-files-copy" type="button" aria-live="polite" title="Copy all indexed changes and current notes as a Markdown checklist, including files hidden by filters" disabled>Copy review</button>
+        <button id="codex-ide-files-copy" type="button" aria-live="polite" title="Copy all indexed changed paths, review marks and current notes as a Markdown checklist, including filtered-out files. Diffs are omitted." disabled>Copy review</button>
       </div>
       <div class="codex-ide-files-controls" id="codex-ide-files-filters">
         <input id="codex-ide-files-filter" type="search" placeholder="Filter paths…" aria-label="Filter referenced project files" aria-controls="codex-ide-files-list" maxlength="512" autocomplete="off" spellcheck="false">
