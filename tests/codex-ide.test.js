@@ -94,6 +94,44 @@ test('tool details default closed, response HTML remains text and file previews 
  assert.equal(h.get('preview-body').children[0].textContent,'<script>safe text</script>');
  await h.get('close').click();
 });
+test('project authorization restores the editable composer only while the chooser still owns focus',async()=>{
+ for(const scenario of ['body','chooser','connecting','other','already moved','removed','hide','background',
+                        'hidden document','closed','cancelled','read only','disabled']){
+  let resolve,reject;
+  const {document,get}=harness(name=>{
+   if(name==='codex_ide_open')return new Promise((yes,no)=>{resolve=yes;reject=no;});
+   if(name==='codex_ide_close')return null;
+   assert.fail(name);
+  });
+  const input=get('input'),choose=get('choose'),other=get('hide');
+  let listener,focused=0;
+  document.body=new Element();
+  document.hasFocus=()=>scenario!=='background';
+  document.addEventListener=(name,fn)=>{if(name==='focusin')listener=fn;};
+  document.removeEventListener=(name,fn)=>{if(name==='focusin'&&fn===listener)listener=null;};
+  input.focus=()=>{focused++;document.activeElement=input;};
+  get('open').click();
+  document.activeElement=scenario==='already moved'?other:choose;
+  const pending=choose.click();
+  assert(choose.disabled);assert.equal(focused,0);
+  document.activeElement=scenario==='chooser'?choose:document.body;
+  if(scenario==='other')document.activeElement=other;
+  if(scenario==='removed')listener({target:other});
+  if(scenario==='hide')other.click();
+  if(scenario==='hidden document')document.hidden=true;
+  if(scenario==='closed')await get('close').click();
+  if(scenario==='read only'||scenario==='disabled'){
+   const field=scenario==='disabled'?'disabled':'readOnly';
+   Object.defineProperty(input,field,{get:()=>true,set(){}});
+  }
+  if(scenario==='cancelled')reject(Error('Cancelled'));
+  else resolve(view({ready:scenario!=='connecting'}));
+  await pending;
+  assert.equal(focused,['body','chooser','connecting'].includes(scenario)?1:0,scenario);
+  assert.equal(listener,null,scenario);
+ }
+});
+
 test('late workspace selection and preview results cannot revive a closed session',async()=>{
  let resolveOpen,resolvePreview;
  const h=harness((name)=>{

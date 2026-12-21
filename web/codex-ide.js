@@ -694,12 +694,29 @@ export function installCodexIde(document, invoke) {
   });
   choose.addEventListener('click', async () => {
     if (busy || lease !== null) return;
+    // Disabling the chooser can leave WebKit focused on the document body.
+    // A move to another control while the native picker is open wins, even
+    // if that control is subsequently removed.
+    const pickerFocus = target => target === choose || target === document.body;
+    let restoreFocus = !panel.hidden && pickerFocus(document.activeElement);
+    const moved = event => { if (!pickerFocus(event.target)) restoreFocus = false; };
+    document.addEventListener?.('focusin', moved);
     const at = ++ticket; busy = true; controls(); setStatus('Choose the local project to authorize.');
     try {
       const next = await invoke('codex_ide_open', {});
-      if (at === ticket) { pollFailures = 0; render(next); }
+      if (at !== ticket) return;
+      restoreFocus = restoreFocus && lease === null && pickerFocus(document.activeElement);
+      pollFailures = 0;
+      render(next);
+      if (restoreFocus && pickerFocus(document.activeElement) && !panel.hidden && !document.hidden &&
+          document.hasFocus?.() !== false && !discard.open && !review.open && !input.disabled && !input.readOnly) {
+        input.focus();
+      }
     } catch (e) { if (at === ticket) error(e); }
-    finally { if (at === ticket) { busy = false; controls(); schedule(); } }
+    finally {
+      document.removeEventListener?.('focusin', moved);
+      if (at === ticket) { busy = false; controls(); schedule(); }
+    }
   });
   close.addEventListener('click', () => {
     if (drafts.unsent || files.hasNotes) { discard.showModal(); return; }
