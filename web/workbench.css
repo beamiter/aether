@@ -71,7 +71,8 @@
 #workspace-nav button[aria-pressed="true"]:not(#terminal-tab),
 #workspace-nav #terminal-tab.terminal-selected[aria-pressed="true"],
 #workspace-nav #terminal-sidebar-toggle[aria-expanded="true"],
-#show-session-tools[aria-expanded="true"] {
+#show-session-tools[aria-expanded="true"],
+#workspace-nav #codex-ide-open[aria-expanded="true"] {
   color: var(--accent);
   background: var(--accent-mid);
   border-color: var(--accent-border);

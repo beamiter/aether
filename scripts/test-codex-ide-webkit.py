@@ -26,7 +26,16 @@ EXERCISE = r"""
     if (name !== 'codex_ide_snapshot') calls.push(name);
     return null;
   });
+  const nav = document.querySelector('#workspace-nav');
+  nav.hidden = false;
+  check(get('open').parentElement === nav, 'Codex IDE outside activity bar');
+  check(get('open').previousElementSibling.id === 'rail-search', 'Codex IDE not below search');
+  check(!document.querySelector('#app-header #codex-ide-open'), 'duplicate header entry');
+  const sidebar = document.querySelector('#terminal-sidebar');
+  if (sidebar) sidebar.hidden = true;
+  check(get('open').getBoundingClientRect().width > 0, 'Codex IDE inaccessible with sidebar collapsed');
   get('open').click();
+  check(get('open').getAttribute('aria-expanded') === 'true', 'Codex IDE active state missing');
   const entries = Array.from({length:160}, (_, i) => ({
     id:i+1, kind:i%2 ? 'assistant' : 'user', paths:['src/file'+i+'.rs'],
     text:i%2 ? '**Review**\n\n' + 'Long reply body. '.repeat(190) : 'Question '+i

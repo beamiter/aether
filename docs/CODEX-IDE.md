@@ -1,6 +1,8 @@
 # Local Codex IDE
 
-The Codex IDE button opens an independent local `codex app-server` session.
+The Codex IDE button in the left activity bar, directly below terminal search,
+opens an independent local `codex app-server` session. The button stays available
+when the session sidebar is collapsed and highlights while the panel is open.
 Authorize only a trusted local project. Paste its absolute directory in the
 native authorization dialog and confirm **Open workspace**, or use **Browse
 folders** first. The panel explains before
