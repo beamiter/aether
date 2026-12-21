@@ -1034,9 +1034,167 @@ const fileAt=(get,index=0)=>{
  const children=get('files-list').children[index].children;
  const preview=children[0],actions=children.at(-1);
  const [previous,position,next]=children.length===3 ? children[1].children : [];
- const [note,insert,locate]=actions.children;
- return {preview,note,insert,locate,previous,position,next};
+ const [note,pick,insert,locate]=actions.children;
+ return {preview,note,pick,insert,locate,previous,position,next};
 };
+test('latest changes filters structured changes by question order and preserves earlier locations and selections',()=>{
+ const {api,get}=transcriptHarness();
+ const render=(revision,entries)=>api.render(view({revision,entries,thread_id:'a',running:true}));
+ const changed=(id,...paths)=>({...message(id,'Changed','activity'),item_type:'fileChange',paths});
+ const entries=[message(91,'Earlier','user'),changed(90,'a.rs:2:7','old.rs'),
+  message(55,'Review','user'),changed(12,'a.rs:7'),message(11,'a.rs:9 old.rs:9'),
+  {...message(10,'Grouped','activity'),item_type:'activityGroup',paths:['group.rs']},
+  message(0,'Pending','user'),changed(0,'pending.rs')];
+ get('open').click();render(1,entries);get('files-toggle').click();
+ const scope=get('files-scope'), list=get('files-list'), selected=get('files-selected');
+ scope.value='latest';scope.handlers.change();
+ assert.equal(list.children.length,1);
+ const a=fileAt(get);
+ assert.equal(a.preview.textContent,'a.rs:9');assert.equal(a.position.textContent,'3 / 3');
+ a.previous.click();a.previous.click();
+ assert.equal(a.preview.textContent,'a.rs:2:7');
+ a.pick.click();
+ const earlier=[message(999,'Old question','user'),changed(998,'a.rs:1','padded.rs')];
+ render(2,[...earlier,...entries]);
+ assert.equal(fileAt(get).preview,a.preview);assert.equal(a.position.textContent,'2 / 4');
+ const question=message(3,'Next','user');
+ render(3,[...earlier,...entries,question]);
+ assert.equal(list.children.length,0);assert(get('files-select').disabled);
+ assert.equal(selected.textContent,'Selected 1 / 32');
+ selected.click();assert.equal(fileAt(get).preview.textContent,'a.rs:2:7');selected.click();
+ render(4,[...earlier,...entries,question,changed(2,'/work/project/b.rs:3')]);
+ assert.equal(list.children.length,1);assert.equal(fileAt(get).preview.textContent,'b.rs:3');
+ get('files-select').click();get('files-insert').click();
+ assert.equal(get('input').value,'- a.rs:2:7\n- b.rs:3');
+});
+
+test('latest changes waits for a loaded question and refreshes when paging only the boundary',()=>{
+ const {api,get}=transcriptHarness();
+ const change={...message(4,'Changed','activity'),item_type:'fileChange',paths:['dir/lib.rs']};
+ const render=(revision,...entries)=>api.render(view({revision,entries}));
+ get('open').click();render(1,change);get('files-toggle').click();
+ const scope=get('files-scope'),list=get('files-list'),filter=get('files-filter');
+ scope.value='latest';scope.handlers.change();
+ assert.equal(list.children.length,0);
+ render(2,message(0,'Pending','user'),change);assert.equal(list.children.length,0);
+ render(3,message(82,'Loaded','user'),change);assert.equal(list.children.length,1);
+ filter.value='other';filter.handlers.input();assert.equal(list.children.length,0);
+ filter.value='LIB';filter.handlers.input();assert.equal(fileAt(get).preview.textContent,'dir/lib.rs');
+ render(4,change);assert.equal(list.children.length,0);
+ scope.value='changes';scope.handlers.change();assert.equal(list.children.length,1);
+});
+
+test('file review keeps the chosen message and column across filters, streams and preview navigation',async()=>{
+ const calls=[];
+ const {api,get,items}=transcriptHarness(async(name,args)=>{
+  calls.push([name,args]);return previewFile(args.path);
+ });
+ const a=message(55,'src/a.rs:2:7','user'), b=message(44,'src/b.rs:9');
+ const c={...message(20,'Changed','activity'),item_type:'fileChange',paths:['/work/project/src/a.rs:5','lib.rs']};
+ const render=(revision,entries)=>api.render(view({revision,entries,thread_id:'a',running:true}));
+ get('open').click();render(1,[a,b,c]);
+ (await readImage({get},'kept.png')).handlers.load();get('image-add').click();
+ const input=get('input'), selected=get('files-selected'), scope=get('files-scope');
+ input.value='Keep this';get('files-toggle').click();
+ const first=fileAt(get);
+ first.previous.click();first.pick.click();first.next.click();
+ assert.equal(first.preview.textContent,'src/a.rs:5');
+ assert.match(first.pick.title,/src\/a.rs:2:7/);
+ scope.value='changes';scope.handlers.change();get('files-select').click();
+ get('files-close').click();
+ render(2,[message(77,'src/a.rs:3'),a,b,c,message(5,'src/a.rs:18')]);
+ get('files-toggle').click();
+ assert.equal(selected.textContent,'Selected 2 / 32');
+ selected.click();
+ assert.equal(fileAt(get).preview.textContent,'src/a.rs:2:7');
+ assert.equal(fileAt(get).next,undefined);
+ assert.equal(fileAt(get,1).preview.textContent,'lib.rs');
+ fileAt(get).locate.click();
+ assert.equal(items.children[1].dataset.questionCurrent,'true');
+ get('files-toggle').click();
+ assert.equal(selected.attributes['aria-pressed'],'true');
+ get('files-review').click();
+ assert(input.value.startsWith('Keep this\n\nReview'));
+ assert.match(input.value,/without editing.*correctness.*regressions.*missing tests.*severity.*file:line/);
+ assert(input.value.endsWith('\n\n- src/a.rs:2:7\n- lib.rs'));
+ assert.equal(get('images').children[0].children[0].title,'kept.png');
+ assert.equal(get('images').children.length,1);
+ assert.equal(selected.textContent,'Selected 0 / 32');
+ assert(get('files-draft').hidden);
+ assert.equal(scope.value,'changes');
+ assert.deepEqual(calls,[['codex_ide_preview',{lease:1,path:'kept.png'}]]);
+});
+
+test('visible selection respects the page, filter and 32-file limit, preserving earlier picks first',()=>{
+ const h=transcriptHarness(),{api,get}=h;
+ const entries=Array.from({length:64},(_,i)=>message(80-i,'src/file'+i+'.rs:'+ (i+1)));
+ get('open').click();api.render(view({entries}));get('files-toggle').click();
+ const filter=get('files-filter'), selected=get('files-selected');
+ filter.value='FILE0';filter.handlers.input();
+ get('files-select').click();
+ filter.value='';filter.handlers.input();
+ get('files-select').click();
+ assert.equal(selected.textContent,'Selected 32 / 32');
+ assert(get('files-select').disabled && fileAt(get,31).pick.disabled);
+ fileAt(get,31).pick.click();
+ selected.click();assert.equal(get('files-list').children.length,32);
+ assert.equal(fileAt(get).preview.textContent,'src/file0.rs:1');
+ assert.equal(fileAt(get,31).preview.textContent,'src/file33.rs:34');
+ fileAt(get,1).pick.click();
+ assert.equal(get('files-list').children.length,31);
+ assert(key(h,'Escape',selected));assert(!get('files-filters').hidden);
+ fileAt(get,31).pick.click();
+ get('files-insert').click();
+ const paths=[0,...Array.from({length:31},(_,i)=>62-i)];
+ assert.equal(get('input').value,paths.map(n=>'- src/file'+n+'.rs:'+(n+1)).join('\n'));
+ assert(selected.disabled);
+});
+
+test('file batch rejects stale presses, evicted or changed references and other projects and threads',()=>{
+ const {api,get}=transcriptHarness();
+ const a=message(7,'a.rs:1'), b=message(6,'b.rs:2'), tail=message(5,'a.rs:3');
+ const render=(revision,entries,extra)=>api.render(view({thread_id:'a',revision,entries,...extra}));
+ get('open').click();render(1,[a,b]);get('files-toggle').click();
+ const insert=get('files-insert'), selected=get('files-selected'), select=get('files-select');
+ const stale=fileAt(get).pick;
+ select.handlers.pointerdown();render(2,[a,b,tail]);select.click();
+ assert(selected.disabled);
+ fileAt(get).previous.click();select.click();fileAt(get).next.click();
+ assert.equal(selected.textContent,'Selected 2 / 32');
+ insert.handlers.pointerdown();
+ render(3,[message(7,'a.rs:77'),b,tail]);
+ insert.click();assert.equal(get('input').value,'');
+ assert.equal(selected.textContent,'Selected 1 / 32');
+ selected.click();assert.equal(fileAt(get).preview.textContent,'b.rs:2');
+ render(4,[a,message(9,'b.rs:2'),tail]);
+ assert(selected.disabled && !get('files-filters').hidden);
+ select.click();insert.handlers.pointerdown();
+ render(5,[a,b],{thread_id:'b'});get('files-toggle').click();
+ assert(selected.disabled);stale.click();assert(selected.disabled);
+ select.click();insert.click();assert.equal(get('input').value,'');
+ render(6,[a,b],{thread_id:'b',root:'/other'});get('files-toggle').click();
+ assert(selected.disabled);
+ select.click();insert.handlers.pointerdown();
+ get('input').value='Different draft';get('input').handlers.input();insert.click();
+ assert.equal(get('input').value,'Different draft');
+ get('files-clear').click();assert(selected.disabled);
+});
+
+test('batch insertion is atomic at the UTF-8 limit and preserves selection during composition or overflow',()=>{
+ const {api,get}=transcriptHarness();
+ get('open').click();
+ api.render(view({entries:[{...message(5,'Sources'),paths:['a.rs','目录/b.rs:9']}]}));
+ get('files-toggle').click();get('files-select').click();
+ const input=get('input'), insert=get('files-insert'), refs='\n\n- a.rs\n- 目录/b.rs:9';
+ const fits='x'.repeat(65536-new TextEncoder().encode(refs).length);
+ input.value='x'+fits;insert.click();
+ assert.equal(input.value,'x'+fits);assert.match(get('draft-warning').textContent,/64 KiB/);
+ input.value=fits;input.handlers.compositionstart();insert.click();
+ assert.equal(input.value,fits);input.handlers.compositionend();
+ assert.equal(get('files-selected').textContent,'Selected 2 / 32');
+ insert.click();assert.equal(input.value,fits+refs);
+ assert(get('files-selected').disabled);
+});
 test('file index deduplicates messages, filters, previews the latest line explicitly and inserts only a path',async()=>{
  const calls=[];
  const h=transcriptHarness(async(name,args)=>{

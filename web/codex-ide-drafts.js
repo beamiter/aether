@@ -123,6 +123,7 @@ export function installCodexDrafts(document, get, showFile) {
     input.setSelectionRange(next.length, next.length);
     input.scrollTop = input.scrollHeight;
     controls();
+    return true;
   }
   function appendCode(code, language) {
     if (!code.trim()) return;

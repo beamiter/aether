@@ -81,6 +81,7 @@ export function entryReferences(root, entry) {
 function indexFiles(rows) {
   const files = new Map(), seen = new Set();
   // The transcript order, not the numeric ID, defines recency after paging.
+  const question = rows.findLastIndex(row => row.kind === 'user' && row.id > 0);
   for (let i = rows.length - 1; i >= 0; --i) {
     const row = rows[i];
     if (!(row.id > 0) || seen.has(row.id)) continue;
@@ -89,10 +90,13 @@ function indexFiles(rows) {
     for (const ref of row.refs) {
       let file = files.get(ref.path);
       if (!file) {
-        file = {path:ref.path, change:false, mentions:[], selected:null};
+        file = {path:ref.path, change:false, latest:false, mentions:[], selected:null};
         files.set(ref.path, file);
       }
-      if (ref.change) file.change = true;
+      if (ref.change) {
+        file.change = true;
+        if (question >= 0 && i > question) file.latest = true;
+      }
       file.mentions.push({...ref, key:row.key});
     }
   }
@@ -105,12 +109,59 @@ function current(file) {
   return file.mentions[file.selected ?? 0];
 }
 
-const PAGE = 40;
+const PAGE = 40, MAX_SELECTED = 32;
+const REVIEW = 'Review the following files without editing them. Check correctness, regressions and missing tests. ' +
+  'Prioritize findings by severity and cite file:line evidence for each. If you find no issues, state what remains unverified.';
+
 export function installConversationFiles(document, get, actions) {
   const pane = get('files-pane'), toggle = get('files-toggle'), filter = get('files-filter');
   const list = get('files-list'), status = get('files-status'), scope = get('files-scope');
   const more = get('files-more');
+  const select = get('files-select'), selected = get('files-selected'), clear = get('files-clear');
+  // Keep the reference itself, independent of the live mention cursor. Map
+  // insertion order is also the order in the review draft.
+  const picks = new Map();
+  let inspecting = false, revision = 0, browseTop = 0;
   let rows = null, files = new Map(), shown = new Map(), limit = PAGE;
+  function onSelection(button, action) {
+    const valid = actions.bindPress(button, () => revision);
+    button.addEventListener('click', event => {
+      if (valid(event) && !pane.hidden && !toggle.disabled && !get('panel').hidden) action();
+    });
+  }
+  function showSelected(value) {
+    if (value) browseTop = list.scrollTop;
+    inspecting = value;
+    shown.clear();
+    render();
+    list.scrollTop = value ? 0 : browseTop;
+  }
+  function selectionChanged() {
+    if (inspecting && !picks.size) {
+      showSelected(false);
+      filter.focus({preventScroll:true});
+    } else render();
+  }
+  function append(review) {
+    if (!picks.size) return;
+    const references = Array.from(picks.values(), ref => '- ' + ref.path + ref.location).join('\n');
+    if (actions.append(review ? REVIEW + '\n\n' + references : references)) {
+      picks.clear();
+      if (inspecting) showSelected(false);
+      else render();
+    }
+  }
+  onSelection(select, () => {
+    for (const file of shown.keys()) {
+      if (picks.size >= MAX_SELECTED) break;
+      if (!picks.has(file.path)) picks.set(file.path, current(file));
+    }
+    selectionChanged();
+  });
+  onSelection(selected, () => showSelected(!inspecting));
+  onSelection(clear, () => { picks.clear(); selectionChanged(); });
+  onSelection(get('files-insert'), () => append(false));
+  onSelection(get('files-review'), () => append(true));
   function button(label, action, title) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -121,24 +172,27 @@ export function installConversationFiles(document, get, actions) {
     return button;
   }
   function item(file) {
+    const frozen = inspecting ? picks.get(file.path) : null;
+    const mention = () => frozen ?? current(file);
     const node = document.createElement('li'), controls = document.createElement('div');
     const note = document.createElement('span');
     if (file.change) note.dataset.change = 'true';
     const run = fn => () => {
       if (pane.hidden || toggle.disabled || shown.get(file)?.node !== node || files.get(file.path) !== file) return;
-      fn(current(file));
+      fn(mention());
     };
     const preview = button('', run(actions.preview), '');
     preview.className = 'codex-ide-file-name';
     node.append(preview);
     let previous, position, next;
-    if (file.mentions.length > 1) {
+    if (!frozen && file.mentions.length > 1) {
       const picker = document.createElement('div');
       picker.className = 'codex-ide-file-mentions';
       const step = delta => run(() => {
         const target = (file.selected ?? 0) + delta;
         if (!file.mentions[target]) return;
         file.selected = target;
+        revision++;
         update();
       });
       previous = button('←', step(1), 'Previous mention of ' + file.path);
@@ -148,19 +202,34 @@ export function installConversationFiles(document, get, actions) {
       picker.append(previous, position, next);
       node.append(picker);
     }
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    onSelection(pick, run(ref => {
+      if (!picks.delete(file.path) && picks.size < MAX_SELECTED) picks.set(file.path, ref);
+      selectionChanged();
+    }));
     controls.className = 'codex-ide-file-actions';
-    controls.append(note,
+    controls.append(note, pick,
       button('Insert path', run(actions.insert), 'Append only the path to your draft: ' + file.path),
       button('Go to message', run(actions.locate), 'Go to the selected mention of ' + file.path));
     node.append(controls);
-    let shownCount, shownIndex;
+    let shownCount, shownIndex, shownPick;
     function update() {
       const count = file.mentions.length, index = file.selected ?? 0;
+      const saved = picks.get(file.path);
+      pick.disabled = !saved && picks.size >= MAX_SELECTED;
+      if (shownCount === count && shownIndex === index && shownPick === saved) return;
+      shownPick = saved;
+      pick.textContent = !saved ? 'Select' : saved.location === mention().location ? 'Selected' :
+        'Selected ' + (saved.location || 'path only');
+      pick.setAttribute('aria-pressed', String(!!saved));
+      pick.title = (saved ? 'Deselect ' : 'Select ') + file.path + (saved ?? mention()).location;
+      pick.setAttribute('aria-label', pick.title);
       // Don't re-announce every visible counter when another path changes.
       if (shownCount === count && shownIndex === index) return;
       shownCount = count;
       shownIndex = index;
-      const name = file.path + current(file).location;
+      const name = file.path + mention().location;
       preview.textContent = name;
       preview.title = 'Preview ' + name;
       preview.setAttribute('aria-label', preview.title);
@@ -174,17 +243,27 @@ export function installConversationFiles(document, get, actions) {
     return {node, update};
   }
   function render(reset = false) {
+    revision++;
     if (reset) { limit = PAGE; list.scrollTop = 0; }
     const query = filter.value.trim().toLowerCase();
-    const visible = [...files.values()].filter(file =>
-      (scope.value !== 'changes' || file.change) && file.path.toLowerCase().includes(query));
-    status.textContent = !files.size ? 'No project files mentioned in loaded messages.' :
+    const visible = inspecting ? Array.from(picks.keys(), path => files.get(path)) : [...files.values()].filter(file =>
+      (scope.value !== 'changes' || file.change) && (scope.value !== 'latest' || file.latest) &&
+      file.path.toLowerCase().includes(query));
+    status.textContent = inspecting ? 'Saved locations · In selection order' :
+      scope.value === 'latest' && !visible.length && !query ? 'No file changes after a confirmed question in loaded messages.' :
+      !files.size ? 'No project files mentioned in loaded messages.' :
       !visible.length ? 'No matching paths.' :
       visible.length + ' of ' + files.size + ' · Latest mention first';
     const offset = list.scrollTop;
     const active = list.contains?.(document.activeElement) ? document.activeElement : null;
     const top = active?.getBoundingClientRect().top;
     shown = new Map(visible.slice(0, limit).map(file => [file, shown.get(file) ?? item(file)]));
+    get('files-filters').hidden = select.hidden = inspecting;
+    select.disabled = inspecting || picks.size >= MAX_SELECTED || ![...shown.keys()].some(file => !picks.has(file.path));
+    selected.textContent = 'Selected ' + picks.size + ' / ' + MAX_SELECTED;
+    selected.title = inspecting ? 'Return to all matching files' : 'Show selected locations in selection order';
+    selected.setAttribute('aria-pressed', String(inspecting));
+    selected.disabled = clear.disabled = get('files-draft').hidden = !picks.size;
     syncElements(list, [...shown.values()].map(view => {
       view.update();
       return view.node;
@@ -210,35 +289,46 @@ export function installConversationFiles(document, get, actions) {
       // reference. Retire old handlers if the target changed or disappeared.
       if (prev && current(prev).key === current(file).key && current(prev).raw === current(file).raw &&
           prev.change === file.change && (prev.mentions.length === 1) === (file.mentions.length === 1)) {
-        if (prev.selected !== file.selected || prev.mentions.length !== file.mentions.length) unchanged = false;
+        if (prev.latest !== file.latest || prev.selected !== file.selected ||
+            prev.mentions.length !== file.mentions.length) unchanged = false;
         Object.assign(prev, file);
         next.set(path, prev);
         if (unchanged && old.next().value !== prev) unchanged = false;
       } else unchanged = false;
     }
+    // Even when the displayed mention and total are unchanged, streaming
+    // can revise or evict a different mention pinned for review.
+    for (const [path, saved] of picks) {
+      if (!next.get(path)?.mentions.some(ref =>
+        ref.key === saved.key && ref.raw === saved.raw && ref.change === saved.change)) {
+        picks.delete(path);
+        unchanged = false;
+      }
+    }
     if (unchanged) return;
     files = next;
     toggle.textContent = files.size ? 'Files (' + files.size + ')' : 'Files';
-    if (!pane.hidden) render();
+    if (inspecting && !picks.size) showSelected(false);
+    else if (!pane.hidden) render();
   }
   function show(visible) {
+    revision++;
     pane.hidden = !visible;
     toggle.setAttribute('aria-expanded', String(visible));
     if (visible) {
       render();
-      filter.focus({preventScroll:true});
+      (inspecting ? selected : filter).focus({preventScroll:true});
     }
   }
   function reset() {
     show(false);
+    picks.clear();
+    inspecting = false;
     shown.clear();
     filter.value = '';
     scope.value = 'all';
-    limit = PAGE;
-    list.scrollTop = 0;
-    list.replaceChildren();
-    status.textContent = '';
     refresh([]);
+    render(true);
   }
   filter.addEventListener('input', () => render(true));
   scope.addEventListener('change', () => render(true));
@@ -249,7 +339,8 @@ export function installConversationFiles(document, get, actions) {
   return {refresh, reset, show, get visible() { return !pane.hidden; },
     escape() {
       if (pane.hidden) return false;
-      if (filter.value) { filter.value = ''; render(true); filter.focus(); }
+      if (inspecting) { showSelected(false); selected.focus(); }
+      else if (filter.value) { filter.value = ''; render(true); filter.focus(); }
       else actions.toggle(false);
       return true;
     }};

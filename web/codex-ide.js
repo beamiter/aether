@@ -49,6 +49,8 @@ export function installCodexIde(document, invoke) {
     toggle:toggleFiles,
     preview:file => showFile(file.raw, true),
     insert:file => drafts.appendMessage(file.path, false),
+    bindPress:(button, revision) => bindPress(button, () => revision() + ':' + drafts.generation),
+    append:text => drafts.appendMessage(text, false),
     locate(file) {
       const row = entryCache.get(file.key);
       if (!row?.refs.some(ref => ref.path === file.path)) return;

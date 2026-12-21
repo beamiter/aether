@@ -94,6 +94,34 @@ message** jumps to the selected mention, opening the activity if necessary.
 **Insert path** appends just the relative path to the current draft.
 It reads no file contents.
 
+### Review several files together
+
+Choose **Latest changes** to see paths with a file-change record after
+the most recent confirmed question in the loaded conversation. Pending
+questions do not start a new range. If no confirmed question is loaded,
+this view is empty. The filter preserves your selections and lets you
+navigate earlier mentions of each matching file.
+
+Use the arrows to choose a location, then **Select** to keep that exact
+mention. **Select visible** adds the displayed results in order, up to
+32 distinct files. For a focused review, choose **Changes** or filter by
+path first. **Selected** shows the saved locations in selection order,
+including files hidden by the current filter. Press **Esc** to return to
+the filtered list. Click a selected file’s **Selected** button to remove
+it, or **Clear** to start over.
+
+**Insert references** adds a list of relative paths with any line and
+column numbers to the draft. **Draft review** also asks Codex to check
+correctness, regressions and missing tests without editing files. This
+wording leaves the permission setting unchanged. Both actions keep your
+existing text and attachments. Check the draft before sending it yourself.
+If the result exceeds 64 KiB, the draft and selection stay intact.
+
+Closing **Files** or navigating to another mention keeps the selection.
+If a saved reference changes or leaves the loaded messages, Aether removes
+it. Switching projects or conversations and successfully adding the list
+to a draft clear the selection.
+
 ## Compose the next message
 
 **Reuse** adds the text of a question. **Quote** inserts a Markdown

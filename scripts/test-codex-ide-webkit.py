@@ -87,6 +87,16 @@ EXERCISE = r"""
   check(list.scrollWidth <= list.clientWidth + 1 && picker.getBoundingClientRect().width > 0 &&
         file.getBoundingClientRect().right <= picker.getBoundingClientRect().left + 1,
         'file mention controls overlap or overflow');
+  const original = input.value;
+  file.parentElement.querySelector('.codex-ide-file-actions button[aria-pressed]').click();
+  next.click();
+  const pane = get('files-pane');
+  check(!get('files-draft').hidden && pane.scrollWidth <= pane.clientWidth + 1 &&
+        get('files-review').getBoundingClientRect().width > 0, 'batch controls clipped');
+  get('files-review').click();
+  check(input.value.startsWith(original) && input.value.endsWith('\n- src/new.rs:3:2') &&
+        get('files-draft').hidden && document.activeElement === input, 'review changed locations or draft');
+  previous.click();
   get('files-close').click();
   get('files-toggle').click();
   file.parentElement.querySelector('.codex-ide-file-actions button:last-child').click();
