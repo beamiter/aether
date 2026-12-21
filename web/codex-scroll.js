@@ -7,9 +7,9 @@ export function rowKeys(frame) {
     JSON.stringify(Array.from({ length: frame.cols }, (_, col) => rowCell(row, col))),
   );
 }
-export function detectShift(from, to, direction) {
+export function detectShift(from, to, direction, split = false) {
   if (direction < 0) {
-    const hit = detectShift(to, from, 1);
+    const hit = detectShift(to, from, 1, split);
     return hit ? { ...hit, rows: -hit.rows } : null;
   }
   const n = from.length;
@@ -48,9 +48,56 @@ export function detectShift(from, to, direction) {
       best = { top: start, bottom: i + distance + 1, rows: distance };
     }
   }
-  return best && from.every((row, i) => (i >= best.top && i < best.bottom) || row === to[i])
+  return best &&
+    (split || from.every((row, i) => (i >= best.top && i < best.bottom) || row === to[i]))
     ? best
     : null;
+}
+// A file tab and a continuous divider distinguish the preview from
+// box drawing in source text. Use physical columns even for wide glyphs.
+function divider(frame) {
+  const header = frame.rows[0];
+  if (!header) return -1;
+  let column = -1;
+  for (let x = 0; x < frame.cols; x++) {
+    const text = rowCell(header, x).text;
+    if (text === '│' && column < 0) column = x;
+    if (text === '×' && column >= 8) return column;
+  }
+  return -1;
+}
+
+export function frameKeys(frame, cache = new WeakMap()) {
+  const cut = divider(frame);
+  const left = [],
+    right = [];
+  for (const row of frame.rows) {
+    if (cut >= 0 && rowCell(row, cut).text !== '│') return null;
+    let entry = cache.get(row);
+    if (!entry || entry.cut !== cut || entry.cols !== frame.cols) {
+      const cells = Array.from({ length: frame.cols }, (_, i) => rowCell(row, i));
+      entry = {
+        cols: frame.cols,
+        cut,
+        left: JSON.stringify(cut < 0 ? cells : cells.slice(0, cut)),
+        right: cut < 0 ? null : JSON.stringify(cells.slice(cut + 1)),
+      };
+      cache.set(row, entry);
+    }
+    left.push(entry.left);
+    if (cut >= 0) right.push(entry.right);
+  }
+  return { left, right, cut, cols: frame.cols };
+}
+
+export function detectPane(from, to, direction) {
+  if (!from || !to || from.cols !== to.cols || from.cut !== to.cut) return null;
+  const { cut, cols } = from;
+  const left = detectShift(from.left, to.left, direction, cut >= 0);
+  if (cut < 0) return left && { ...left, first: 0, end: cols };
+  const right = detectShift(from.right, to.right, direction, true);
+  if (Boolean(left) === Boolean(right)) return null;
+  return left ? { ...left, first: 0, end: cut } : { ...right, first: cut + 1, end: cols };
 }
 export const remainingTravel = (pixels, elapsed) =>
   pixels * (1 - Math.min(1, Math.max(0, elapsed / 82))) ** 2 || 0;
@@ -75,15 +122,7 @@ export function installCodexScroll({
   const reduced = () =>
     globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   const rowCache = new WeakMap();
-  const keys = (frame) =>
-    frame.rows.map((row) => {
-      let key = rowCache.get(row);
-      if (key === undefined) {
-        key = rowKeys({ ...frame, rows: [row] })[0];
-        rowCache.set(row, key);
-      }
-      return key;
-    });
+  const keys = (frame) => frameKeys(frame, rowCache);
   let previous = null,
     raw = null,
     travel = null,
@@ -154,41 +193,26 @@ export function installCodexScroll({
       travel = null;
       return;
     }
-    const { top, bottom, delta, old } = travel;
-    context.save();
-    context.beginPath();
-    context.rect(0, top, canvas.width, bottom - top);
-    context.clip();
-    context.clearRect(0, top, canvas.width, bottom - top);
+    const { top, bottom, delta, old, x, width } = travel;
+    const height = bottom - top;
+    // Only copy the visible parts of each source. The other pane and
+    // separator remain untouched on the live canvas.
+    const amount = Math.abs(offset);
+    const start = Math.max(0, offset);
+    context.clearRect(x, top, width, height);
     context.drawImage(
       raw,
-      0,
-      top,
-      canvas.width,
-      bottom - top,
-      0,
-      top - offset,
-      canvas.width,
-      bottom - top,
+      x,
+      top + start,
+      width,
+      height - amount,
+      x,
+      top + Math.max(0, -offset),
+      width,
+      height - amount,
     );
-    // The previous raw frame supplies only the newly uncovered edge.
-    context.save();
-    context.beginPath();
-    context.rect(0, offset > 0 ? bottom - offset : top, canvas.width, Math.abs(offset));
-    context.clip();
-    context.drawImage(
-      old,
-      0,
-      top,
-      canvas.width,
-      bottom - top,
-      0,
-      top + delta - offset,
-      canvas.width,
-      bottom - top,
-    );
-    context.restore();
-    context.restore();
+    const edge = offset > 0 ? bottom - amount : top;
+    context.drawImage(old, x, edge - delta + offset, width, amount, x, edge, width, amount);
     ticket = request(draw);
   }
   canvas.addEventListener(
@@ -274,21 +298,31 @@ export function installCodexScroll({
         travel = null;
         return;
       }
-      const shift = detectShift(oldFrame.keys, previous.keys, gesture.direction);
+      const shift = detectPane(oldFrame.keys, previous.keys, gesture.direction);
       if (!shift) {
         travel = null;
         return;
       }
       const height = canvas.height / frame.rows.length,
         delta = shift.rows * height;
+      const x = Math.round((canvas.width * shift.first) / frame.cols);
+      const width = Math.round((canvas.width * shift.end) / frame.cols) - x;
       let pixels = delta;
-      if (travel && travel.top === shift.top * height && travel.bottom === shift.bottom * height) {
+      if (
+        travel &&
+        travel.x === x &&
+        travel.width === width &&
+        travel.top === shift.top * height &&
+        travel.bottom === shift.bottom * height
+      ) {
         const tail = remainingTravel(travel.pixels, clock() - travel.started);
         pixels += Math.max(-Math.abs(delta), Math.min(Math.abs(delta), tail));
       }
       // One previous raw frame bounds both retained pixels and travel distance.
       pixels = Math.max(-Math.abs(delta), Math.min(Math.abs(delta), pixels));
       travel = {
+        x,
+        width,
         top: shift.top * height,
         bottom: shift.bottom * height,
         delta,

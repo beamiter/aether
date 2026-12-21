@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectShift, rowKeys, remainingTravel } from '../web/codex-scroll.js';
+import {
+  detectShift,
+  rowKeys,
+  remainingTravel,
+  detectPane,
+  frameKeys,
+} from '../web/codex-scroll.js';
 const a = ['prompt', 'a', 'b', 'c', 'd', 'e', 'f', '', '› draft', 'status'];
 const b = ['prompt', 'x', 'a', 'b', 'c', 'd', 'e', '', '› draft', 'status'];
 test('only verified moving transcript rows translate in either direction', () => {
@@ -94,8 +100,11 @@ test('presentation uses bounded source bands and input cancels to the current ra
   view.paint(frame(b), () => {});
   assert.equal(callbacks.size, 1);
   const translated = draws.filter((args) => args.length === 9);
-  assert.ok(translated.length >= 2);
-  assert.ok(translated.every((args) => args[2] === 20 && args[4] === 120));
+  assert.equal(translated.length, 2);
+  assert.ok(translated.every((args) => args[2] >= 20 && args[2] + args[4] <= 140));
+  assert.equal(translated[0][6], 20);
+  assert.equal(translated[0][6] + translated[0][8], translated[1][6]);
+  assert.equal(translated[1][6] + translated[1][8], 140);
   documentListeners.get('beforeinput')();
   assert.equal(callbacks.size, 0);
   assert.equal(draws.at(-1).length, 3);
@@ -177,3 +186,37 @@ for (const boundary of ['owner', 'width', 'height', 'expiry']) {
     assert.equal(draws.length, 0, 'released raw images cannot be restored again');
   });
 }
+
+test('file preview and conversation use independent column ranges', () => {
+  const frame = (l, r) => {
+    const text = [
+      '        │ x ×',
+      ...Array.from(l, (ch, i) => ch + '       │ ' + r[i] + '  '),
+      'draft   │ esc',
+    ];
+    return {
+      cols: 13,
+      rows: text.map((line) => Array.from(line, (text) => ({ text, width: 1, style: 0 }))),
+    };
+  };
+  const old = frame('abcdef', '123456');
+  const right = frame('abcdef', '012345');
+  const left = frame('bcdefg', '012345');
+  assert.deepEqual(detectPane(frameKeys(old), frameKeys(right), 1), {
+    top: 1,
+    bottom: 7,
+    rows: 1,
+    first: 9,
+    end: 13,
+  });
+  assert.deepEqual(detectPane(frameKeys(right), frameKeys(left), -1), {
+    top: 1,
+    bottom: 7,
+    rows: -1,
+    first: 0,
+    end: 8,
+  });
+  assert.equal(detectPane(frameKeys(old), frameKeys(frame('xabcde', '012345')), 1), null);
+  right.rows[3][8].text = ' ';
+  assert.equal(frameKeys(right), null);
+});

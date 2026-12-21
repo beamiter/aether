@@ -1194,6 +1194,11 @@ press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
 or restore the pane. Switch images with `←` / `→`. Press Esc in the preview
 to close it, or `Ctrl+X` then `c` to return to the main composer.
 
+With a file preview beside a local fullscreen Codex conversation, scroll
+over the pane you want to read. Aether animates the moving text and keeps
+the other pane and the divider still. During a resize, tab change or
+ambiguous redraw it shows the current CLI frame directly.
+
 In a local fullscreen Codex session, click a file link to preview it. With
 the sidebar focused, these actions also work when the footer omits them.
 
