@@ -11,6 +11,30 @@ const POLL_MS = 96;
 const VIM9_PAINT_OPTIONS=Object.freeze({ownedOpaqueContext:true});
 const utf8 = new TextEncoder();
 
+// Feedback for native Codex shortcuts belongs to the originating attachment.
+// Keep it out of the status bar so long help text wraps without resizing the PTY.
+export function createPreviewNotice(node, getOwner) {
+  let source = null, timer = null;
+  function clear() {
+    clearTimeout(timer);
+    source = timer = null;
+    node.textContent = '';
+  }
+  return {
+    show(session, message) {
+      const owner = getOwner();
+      if (!owner || owner.session !== session || typeof message !== 'string' || !message) return;
+      clearTimeout(timer);
+      source = owner;
+      node.textContent = message;
+      timer = setTimeout(clear, Math.min(12000, Math.max(2400, message.length * 80)));
+    },
+    updateOwner() {
+      if (source && source !== getOwner()) clear();
+    },
+  };
+}
+
 function installVim9(document, invoke) {
   const byId = id => document.getElementById(id);
   const root = byId('vim9-workbench');
@@ -320,7 +344,7 @@ function installVim9(document, invoke) {
   if(typeof Channel==='function') {
     const stream=new Channel();
     stream.onmessage=async notice=>{
-      if(notice.error||typeof notice.copied==='boolean'){shellNotice(notice);return;}
+      if(notice.error||typeof notice.preview==='string'){shellNotice(notice);return;}
       await ready;
       inspectShell();
     };

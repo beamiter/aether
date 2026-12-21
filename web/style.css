@@ -1656,6 +1656,25 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   grid-template-rows: minmax(0, var(--first-pane-share, 1fr)) minmax(0, var(--second-pane-share, 1fr));
 }
 #terminal-panes:is([data-split="right"], [data-split="bottom"]) #active-pane {order: 1;}
+#codex-preview-notice {
+  position: absolute;
+  z-index: 3;
+  inset-inline-start: 10px;
+  bottom: 10px;
+  max-width: min(42rem, calc(100% - 20px));
+  box-sizing: border-box;
+  color: var(--ui-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+#codex-preview-notice:not(:empty) {
+  padding: 8px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
 #terminal-panes > section {
   display: flex;
   flex-direction: column;

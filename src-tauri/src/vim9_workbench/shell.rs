@@ -28,7 +28,10 @@ pub(crate) enum Notice {
         error: Option<&'static str>,
     },
     #[cfg(target_os = "linux")]
-    Reference { session: String, copied: bool },
+    Preview {
+        session: String,
+        preview: &'static str,
+    },
 }
 
 #[derive(Default)]
@@ -142,8 +145,10 @@ impl TerminalHost {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn reference_result(&self, session: String, copied: bool) {
-        let _ = self.stream.send(Notice::Reference { session, copied });
+    // Only fixed feedback crosses the WebView boundary. Never send a path,
+    // a snippet, or a platform clipboard error to the renderer.
+    pub(crate) fn preview_notice(&self, session: String, preview: &'static str) {
+        let _ = self.stream.send(Notice::Preview { session, preview });
     }
 }
 
@@ -212,14 +217,14 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn reference_notice_reports_only_the_owner_and_result() {
-        let notice = Notice::Reference {
+    fn preview_notice_reports_only_the_owner_and_static_feedback() {
+        let notice = Notice::Preview {
             session: "tab".into(),
-            copied: true,
+            preview: "Code copied.",
         };
         assert_eq!(
             serde_json::to_value(notice).unwrap(),
-            serde_json::json!({"session":"tab","copied":true}),
+            serde_json::json!({"session":"tab","preview":"Code copied."}),
         );
     }
 

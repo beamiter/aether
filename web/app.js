@@ -46,7 +46,7 @@ import {createSshPollController} from './ssh-poll-controller.js';
 import {dividerOffsetCss,dividerShare,splitShareAriaText} from './split-divider.js';
 import {decodeWorkspaceTree,encodeWorkspaceTree} from './workspace-persistence.js';
 import {installFilePreviewPanel} from './file-preview-panel.js';
-import {openVim9Snapshot,openVim9Launch} from './vim9-workbench.js';
+import {createPreviewNotice,openVim9Snapshot,openVim9Launch} from './vim9-workbench.js';
 import {installPasteReview} from './paste.js';
 import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from './viewport.js';
 import {installHistory} from './history.js';
@@ -605,7 +605,10 @@ function renderTerminalLocation(){
     terminalLocation.title=text;
   }
 }
+const previewNotice=createPreviewNotice(document.querySelector('#codex-preview-notice'),
+  ()=>sshSession===null&&!changingTab&&!recovery&&owner!==exitedOwner?owner:null);
 function renderTerminalStage(){
+  previewNotice.updateOwner();
   if(historyPanel.open&&(historyOrigin!==owner||changingTab||recovery))closeHistory(false);
   if(exitedOwner!==owner)exitedOwner=null;
   const phase=owner?(exitedOwner?'exited':keyQueue.locked?'read-only':'live'):state?'preview':'idle';
@@ -4337,24 +4340,13 @@ const workbench=installWorkbench(document,{
   zoom:step=>step>0?appearance.zoomIn():appearance.zoomOut(),
   changeDefault,tabLaunchIssue,launch:launchTabMode,
 });
-let referenceNotice=null;
 document.addEventListener('aether-shell-editor',event=>{
-  const {session,opened,error,copied}=event.detail;
-  const source=session===owner?.session&&sshSession===null&&!changingTab;
-  if(typeof copied==='boolean'){
-    if(!source)return;
-    const previous=referenceNotice?.owner===owner&&status.textContent===referenceNotice.message
-      ?referenceNotice.previous:status.textContent;
-    const message=copied?'Markdown reference copied.':'Could not copy the Markdown reference.';
-    const notice=referenceNotice={owner,previous,message};
-    status.textContent=message;
-    setTimeout(()=>{
-      if(referenceNotice!==notice)return;
-      referenceNotice=null;
-      if(owner===notice.owner&&status.textContent===message)status.textContent=previous;
-    },1800);
+  const {session,opened,error,preview}=event.detail;
+  if(typeof preview==='string'){
+    previewNotice.show(session,preview);
     return;
   }
+  const source=session===owner?.session&&sshSession===null&&!changingTab;
   if(error){
     if(source)status.textContent=error;
     return;

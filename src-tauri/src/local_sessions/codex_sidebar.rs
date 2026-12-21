@@ -28,9 +28,13 @@ pub(crate) fn open_key(event: &KeyEvent, native: Option<NativeKeyState>) -> Opti
     Action::key(ch).map(Gesture::Key)
 }
 
-fn cell_style(frame: &CellFrame, row: usize, col: usize) -> Option<(bool, bool)> {
+fn cell_style(frame: &CellFrame, row: usize, col: usize) -> Option<(bool, bool, bool)> {
     let cell = frame.rows().get(row)?.cells.get(col)?;
-    Some((cell.flags.dim(), cell.background != Color::Default))
+    Some((
+        cell.flags.dim(),
+        cell.background != Color::Default,
+        cell.flags.inverse(),
+    ))
 }
 
 fn screen(frame: &CellFrame) -> Option<String> {
@@ -60,10 +64,11 @@ fn screen(frame: &CellFrame) -> Option<String> {
 enum Receipt {
     Pass,
     Handled,
-    Reference {
+    Copy {
         host: shell::TerminalHost,
         session: String,
         text: String,
+        message: &'static str,
     },
 }
 
@@ -111,13 +116,22 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                 if !preview.capture(|row, col| cell_style(&frame, row, col)) {
                     return Ok(None);
                 }
-                bridge.text(epoch, "p")?;
-                Ok(Some(preview))
+                // Help and unavailable selections consume the physical key
+                // without opening the path view or changing the clipboard.
+                let notice = preview.notice();
+                if notice.is_none() {
+                    bridge.text(epoch, "p")?;
+                }
+                Ok(Some((preview, notice)))
             })
         });
-        let Ok(Some(preview)) = start else {
+        let Ok(Some((preview, notice))) = start else {
             return Receipt::Pass;
         };
+        if let Some(message) = notice {
+            host.preview_notice(owner.session, message);
+            return Receipt::Handled;
+        }
 
         // Once the first p is admitted, never replay the original key/click
         // into a different tab, into the composer, or after a late response.
@@ -155,11 +169,18 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                         host.notify(owner.session, Some("Could not open the system viewer."));
                     }
                 }
-                Ok(Poll::Restore(Some(Target::Reference(text)))) => {
-                    return Receipt::Reference {
+                Ok(Poll::Restore(Some(Target::Notice(message)))) => {
+                    host.preview_notice(owner.session, message);
+                }
+                Ok(Poll::Restore(None)) => {
+                    host.preview_notice(owner.session, "Could not verify the Codex file path.");
+                }
+                Ok(Poll::Restore(Some(Target::Copy { text, message }))) => {
+                    return Receipt::Copy {
                         host,
                         session: owner.session,
                         text,
+                        message,
                     };
                 }
                 _ => {}
@@ -172,17 +193,23 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
     match receipt {
         Ok(Receipt::Pass) | Err(_) => false,
         Ok(Receipt::Handled) => true,
-        Ok(Receipt::Reference {
+        Ok(Receipt::Copy {
             host,
             session,
             text,
+            message,
         }) => {
             // Same GTK write path as explicit selection copy. Keep the text
             // in the native process and finish the write before the next key.
-            let copied = crate::copy_terminal_text(window.clone(), text)
-                .await
-                .is_ok();
-            host.reference_result(session, copied);
+            let result = crate::copy_terminal_text(window.clone(), text).await;
+            host.preview_notice(
+                session,
+                if result.is_ok() {
+                    message
+                } else {
+                    "Could not copy the Codex preview to the clipboard."
+                },
+            );
             true
         }
     }
@@ -231,6 +258,9 @@ mod tests {
         for (ch, action) in [
             ('e', Some(Action::Edit)),
             ('f', Some(Action::Folder)),
+            ('x', Some(Action::Quote)),
+            ('r', Some(Action::Raw)),
+            ('h', Some(Action::Help)),
             ('p', None),
         ] {
             event.name = ch.into();
@@ -246,7 +276,7 @@ mod tests {
             });
             assert_eq!(actual, action);
         }
-        for ch in ['v', 't', 's', 'b', 'd', 'y'] {
+        for ch in ['v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h'] {
             let native = Some(NativeKeyState {
                 base: Some(ch),
                 locks: Default::default(),
@@ -261,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_captures_dim_gutter_and_highlight_in_physical_cells() {
+    fn preview_captures_dim_gutter_highlight_and_inverse_column_in_physical_cells() {
         let mut terminal = Terminal::new(4, 24).unwrap();
         terminal
             .feed(
@@ -270,11 +300,11 @@ mod tests {
             )
             .unwrap();
         let frame = terminal.frame().unwrap();
-        assert_eq!(cell_style(&frame, 0, 4), Some((true, false)));
-        assert_eq!(cell_style(&frame, 0, 6), Some((false, false)));
-        assert_eq!(cell_style(&frame, 0, 7), Some((false, true)));
-        assert_eq!(cell_style(&frame, 0, 8), Some((false, true)));
-        assert_eq!(cell_style(&frame, 1, 0), Some((false, true)));
+        assert_eq!(cell_style(&frame, 0, 4), Some((true, false, false)));
+        assert_eq!(cell_style(&frame, 0, 6), Some((false, false, false)));
+        assert_eq!(cell_style(&frame, 0, 7), Some((false, true, true)));
+        assert_eq!(cell_style(&frame, 0, 8), Some((false, true, false)));
+        assert_eq!(cell_style(&frame, 1, 0), Some((false, true, false)));
         assert!(cell_style(&frame, 0, 24).is_none());
     }
 

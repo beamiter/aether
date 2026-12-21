@@ -1,5 +1,6 @@
 import {installCodexIde} from '../web/codex-ide.js';
 import {installCodexReader} from '../web/codex-reader.js';
+import {createPreviewNotice} from '../web/vim9-workbench.js';
 import {initializeStartup,newTabConfiguration,shellConfiguration} from '../web/startup.js';
 import {installRemoteHosts} from '../web/remote-hosts.js';
 import {installShellAgent} from '../web/shell-agent.js';
@@ -97,7 +98,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
  const context={newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
- installCodexIde,installCodexReader,installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
+ installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
@@ -106,6 +107,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
   renderStage(){context.renderTerminalStage();},
+  shellNotice(detail){for(const fn of pageEvents.get('aether-shell-editor')??[])fn({detail});},
   nativeRefresh(rate){context.setLocalRefreshRate(rate);},
   nativeRefreshEvent(rate){for(const fn of windowEvents.get("aether-display-refresh")??[])fn({detail:rate});},
   visibility(hidden){document.hidden=hidden;fire(pageEvents,'visibilitychange');},
@@ -192,6 +194,33 @@ test('the first history snapshot is positioned before WebKit delivers its first 
  assert.equal(style['--center-width'],'760px');
  assert.equal(style['--center-height'],'646px');
  assert.equal(style['--toolbar-height'],'37px');
+});
+
+test('native Codex feedback is transient and scoped to the active terminal',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let epoch=0;
+ const h=harness(async name=>name==='open_shell'?++epoch:null);
+ const session='1'.padStart(32,'0');
+ const notice=h.el('#codex-preview-notice');
+ await h.click('#open');await tick();
+ const status=h.el('#status').textContent;
+ h.shellNotice({session,preview:'Code copied.'});
+ assert.equal(notice.textContent,'Code copied.');
+ assert.equal(h.el('#status').textContent,status);
+ t.mock.timers.tick(1500);
+ const help='e Edit · y Link · x Quote · r Code · v Actions · t Tree · s Files · b Blame · d Diff';
+ h.shellNotice({session,preview:help});
+ h.shellNotice({session:'other',preview:'Unrelated status'});
+ t.mock.timers.tick(4000);
+ assert.equal(notice.textContent,help);
+ t.mock.timers.tick(8000);
+ assert.equal(notice.textContent,'');
+ h.shellNotice({session,preview:help});
+ await h.click('#close');
+ await h.click('#open');await tick();
+ assert.equal(notice.textContent,'');
+ h.shellNotice({session,preview:'Late feedback'});
+ assert.equal(notice.textContent,'');
 });
 
 test('history Escape returns to the opening pane except during composition or after owner changes',async()=>{
