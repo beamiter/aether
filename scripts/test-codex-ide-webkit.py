@@ -395,6 +395,39 @@ EXERCISE = r"""
   check(progress.textContent === '0 / 1 reviewed' && edit().textContent === 'Check note' &&
         get('files-followup').disabled && calls.length === 1,
         'revised review restored a mark or a current note');
+  const history = get('threads'), threadSearch = get('thread-filter');
+  const narrow = value => {
+    threadSearch.value = value;
+    threadSearch.dispatchEvent(new Event('input'));
+    return Array.from(history.options, option => option.value).join(',');
+  };
+  input.value = 'confidential text';
+  Object.assign(snapshot, {thread_id:'beta', threads:[{id:'alpha', title:'[Fix] @draft'}, {id:'beta', title:'@reviewed'}]});
+  render();
+  input.value = 'keep writing';
+  check(threadSearch.title.includes('@review') && threadSearch.title.includes('@draft') &&
+        narrow('  @REVIEW [fix] ') === ',alpha' && history.value === '' &&
+        history.options[1].textContent === 'Draft · Review · [Fix] @draft',
+        'missing thread filter help or incorrect review match');
+  const parked = history.options[1];
+  render();
+  check(history.options[1] === parked, 'poll rebuilt unchanged thread options');
+  check(narrow('@Draft   ALPHA') === ',alpha' && narrow('@@draft') === ',alpha' &&
+        narrow('@reviewed') === ',beta', 'conversation filter ID or literal match failed');
+  check(narrow('@review Check alpha') === '' && narrow('@draft confidential') === '',
+        'conversation filters searched private text');
+  check(get('new').clientWidth > 0 && input.value === 'keep writing',
+        'conversation filters changed active draft or hid new conversation');
+  narrow('@review');
+  snapshot.thread_id = 'alpha';
+  render();
+  check(history.options.length === 1 && history.value === '' && input.value === 'confidential text' &&
+        threadSearch.value === '@review' && calls.length === 1, 'stale conversation status after switching');
+  narrow('');
+  Object.assign(snapshot, {entries:[], error:'Could not load history'});
+  render();
+  check(history.value === '' && history.options[1].value === 'alpha',
+        'failed empty history cannot be selected again');
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """

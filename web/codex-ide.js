@@ -451,12 +451,22 @@ export function installCodexIde(document, invoke) {
     });
     if (row.links.length || previous.size) syncElements(row.node, [...body, ...row.links]);
   }
+  function canRetryHistory() {
+    return snapshot?.ready && snapshot.error && snapshot.thread_id && !snapshot.entries.length;
+  }
   function renderThreadOptions() {
     if (!snapshot) return;
     const query = filterQuery.trim().toLowerCase();
-    const visibleThreads = query
-      ? snapshot.threads.filter(t => (t.title || t.id).toLowerCase().includes(query) || t.id.toLowerCase().includes(query))
-      : snapshot.threads;
+    // Only the first, complete token can select a status. A doubled @
+    // escapes it. Search literal titles and IDs, never note or draft text.
+    const prefix = /^(@@?)(review|draft)(?:\s+|$)/u.exec(query);
+    const mode = prefix?.[1] === '@' ? prefix[2] : null;
+    const text = mode ? query.slice(prefix[0].length) : prefix ? query.slice(1) : query;
+    const visibleThreads = query ? snapshot.threads.filter(t => {
+      if (mode === 'review' && !files.hasReview(t.id)) return false;
+      if (mode === 'draft' && !drafts.hasDraft(t.id)) return false;
+      return !text || (t.title || t.id).toLowerCase().includes(text) || t.id.toLowerCase().includes(text);
+    }) : snapshot.threads;
     const nextSig = `${query}\u0001` + visibleThreads.map(t =>
       `${t.id}\0${t.title || t.id}\0${drafts.hasDraft(t.id)}\0${files.hasReview(t.id)}`).join('\n');
     if (nextSig !== threadSignature || threads.children.length === 0) {
@@ -475,7 +485,9 @@ export function installCodexIde(document, invoke) {
       }
     }
     const visible = visibleThreads.some(t => t.id === snapshot.thread_id);
-    setProperty(threads, 'value', visible ? (snapshot.thread_id ?? '') : '');
+    // Selecting an already selected native option does not fire change.
+    // Leave the placeholder selected when the first history request failed.
+    setProperty(threads, 'value', visible && !canRetryHistory() ? snapshot.thread_id : '');
   }
   function renderModelSelectors() {
     if (!snapshot || !modelSelect || !effortSelect) return;
@@ -895,11 +907,10 @@ export function installCodexIde(document, invoke) {
   });
   older?.addEventListener('click', () => { void act('older'); });
   threads.addEventListener('change', async () => {
-    const retry = snapshot?.error && !snapshot.entries.length;
-    if (!threads.value || (threads.value === snapshot?.thread_id && !retry)) return;
+    if (!threads.value || (threads.value === snapshot?.thread_id && !canRetryHistory())) return;
     clearPreview();
     const ok = await act('resume', {thread:threads.value});
-    if (!ok) threads.value = snapshot?.thread_id ?? '';
+    if (!ok) renderThreadOptions();
   });
   const canSendSteer = bindPress(steer, () =>
     [turnEpoch, snapshot?.steer_token, drafts.generation].join(':'));

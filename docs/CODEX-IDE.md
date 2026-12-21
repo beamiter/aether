@@ -73,8 +73,21 @@ search and keep reading there. The selected activity stays open and new
 output waits until you resume following. Pending prompts cannot be jump
 targets. Press Esc or **Clear** to return to your previous reading position.
 Both ways of leaving search reset the scope to **All** and keep your draft.
-Use **Load earlier turns** to search more of the conversation. **Filter
-conversations** narrows the title list.
+Use **Load earlier turns** to search more of the conversation.
+
+## Find a project conversation
+
+Use **Filter conversations** to match a title or conversation ID. Enter
+`@review` to see other conversations marked **Review ·** or `@draft` to
+find those marked **Draft ·**. You can add a space and search text after
+one of these filters. For example, `@review orders` finds saved reviews
+with “orders” in the title or ID.
+
+Search ignores case. Use `@@review` or `@@draft` to search for the literal
+prefix. Longer words such as `@reviewed` already count as ordinary text.
+The filter never searches the contents of notes or drafts. Your current
+conversation and draft stay open until you choose another conversation or
+select **New conversation**.
 
 ## Files in this conversation
 

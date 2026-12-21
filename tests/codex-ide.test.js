@@ -1841,6 +1841,80 @@ function noteHarness(invoke) {
  return {...h,change,render,annotate,type,filterNotes,save};
 }
 
+test('conversation filters combine parked status with a literal title or ID without exposing draft or note text',()=>{
+ const calls=[];
+ const {get,render,change,save}=noteHarness(async name=>calls.push(name));
+ const threads=[
+  {id:'a-101',title:'[API] @draft orders'},
+  {id:'b-102',title:'Review only'},
+  {id:'c-103',title:'@review 字段'},
+  {id:'d-104',title:'@reviewed'},
+  {id:'e-105',title:'@drafts and @review+'}
+ ];
+ const dropdown=get('threads'),filter=get('thread-filter'),input=get('input');
+ const visit=(revision,thread_id)=>render(revision,[change(7,'shared.rs')],{thread_id,threads,running:false,approval:null});
+ const search=value=>{
+  filter.value=value;filter.handlers.input();
+  return dropdown.children.slice(1).map(option=>option.value);
+ };
+ visit(1,'a-101');get('files-toggle').click();save('private observation');input.value='secret draft';
+ visit(2,'b-102');get('files-toggle').click();fileAt(get).mark.click();
+ visit(3,'c-103');input.value='another private message';
+ visit(4,'d-104');input.value='keep this live draft';
+ assert.deepEqual(search('  @ReVieW  '),['a-101','b-102']);
+ assert.equal(dropdown.children[1].textContent,'Draft · Review · [API] @draft orders');
+ assert.equal(dropdown.value,'');
+ assert.deepEqual(search('@DRAFT'),['a-101','c-103']);
+ assert.deepEqual(search('@draft  10'),['a-101','c-103']);
+ assert.deepEqual(search('@review\tB-102 '),['b-102']);
+ assert.deepEqual(search('@review　[api]'),['a-101']);
+ assert.deepEqual(search('@review @draft'),['a-101']);
+ assert.deepEqual(search('@draft @review'),['c-103']);
+ assert.deepEqual(search('@@DRAFT orders'),['a-101']);
+ assert.deepEqual(search('@@review 字'),['c-103']);
+ assert.deepEqual(search('@drafts'),['e-105']);
+ assert.deepEqual(search('@review+'),['e-105']);
+ assert.deepEqual(search('@reviewed'),['d-104']);assert.equal(dropdown.value,'d-104');
+ for(const value of ['@review private','@draft secret','keep this','@draft .*','@review z-100']){
+  assert.deepEqual(search(value),[]);
+  assert.equal(dropdown.children[0].textContent,'Matching conversations (0)');
+  assert.equal(dropdown.value,'');
+  assert(!get('new').hidden && !get('new').disabled);
+ }
+ assert.equal(input.value,'keep this live draft');assert.deepEqual(calls,[]);
+ assert.deepEqual(search('  '),threads.map(thread=>thread.id));
+ assert.equal(dropdown.value,'d-104');
+ visit(5,'a-101');assert.equal(input.value,'secret draft');
+});
+
+test('conversation status filters update when switching owners and preserve stable options between polls',async()=>{
+ const calls=[];
+ const threads=[{id:'a',title:'One'},{id:'b',title:'Two'}];
+ const {get,api,change,save}=noteHarness(async(name,args)=>{
+  calls.push(args.operation);
+  return state(4,'a');
+ });
+ const state=(revision,thread_id)=>view({revision,thread_id,threads,entries:[change(2,'a.rs')]});
+ const filter=get('thread-filter'),dropdown=get('threads'),input=get('input');
+ api.render(state(1,'a'));get('files-toggle').click();save('waiting');input.value='first draft';
+ api.render(state(2,'b'));get('files-toggle').click();fileAt(get).mark.click();
+ filter.value='@review';filter.handlers.input();
+ const before=dropdown.children[1];
+ assert.equal(before.value,'a');
+ api.render(state(3,'b'));assert.equal(before,dropdown.children[1]);
+ dropdown.value='a';await dropdown.handlers.change();
+ assert.deepEqual(calls,[{action:'resume',thread:'a'}]);
+ assert.equal(input.value,'first draft');assert.equal(filter.value,'@review');
+ assert.equal(dropdown.value,'');assert.equal(dropdown.children[1].value,'b');
+ filter.value='@draft';filter.handlers.input();assert.equal(dropdown.children.length,1);
+ api.render(state(5,'b'));assert.equal(dropdown.children[1].value,'a');
+ api.render(state(6,'a'));input.value='';
+ api.render(state(7,'b'));assert.equal(dropdown.children.length,1);
+ api.render(view({revision:8,thread_id:'a',threads,root:'/another'}));
+ assert.equal(filter.value,'');assert.equal(dropdown.value,'a');
+ assert.equal(dropdown.children[1].textContent,'One');
+});
+
 test('returning to a conversation restores only its saved review across rekeyed entries',()=>{
  const {get,change,render,annotate,type,save,filterNotes}=noteHarness();
  const a=change(1,'lib.rs','Edit\n--- lib.rs [update]\n+ current');
@@ -1995,6 +2069,8 @@ test('a failed first history page can be retried without automatically confirmin
  render(1,[a]);get('files-toggle').click();save('prior');
  render(2,[],{thread_id:'b'});
  render(3,[],{threads,error:'unable to load history',running:false,approval:null});
+ assert.equal(get('threads').value,'');
+ get('threads').value=thread_id;
  await get('threads').handlers.change();assert.deepEqual(actions,[{action:'resume',thread:thread_id}]);
  render(5,[a]);get('files-toggle').click();
  assert.equal(annotate().textContent,'Check note');
