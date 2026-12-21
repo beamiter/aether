@@ -468,7 +468,12 @@ export function installCodexIde(document, invoke) {
     // WebKit keeps a separate native menu and reports the selected index.
     // Reordering its DOM options mid-click can resume a different thread.
     // An idle poll also flushes pending updates if the user cancels.
-    if (tracksPopup && threads.matches(':open')) {
+    // Older WebKitGTK keeps the select active while its native popup
+    // takes focus away from the document. Focus on the select alone is
+    // not enough to pause updates during ordinary keyboard navigation.
+    const popupOpen = tracksPopup ? threads.matches(':open') :
+      document.activeElement === threads && document.hasFocus?.() === false;
+    if (popupOpen) {
       threadOptionsDeferred = true;
       return;
     }

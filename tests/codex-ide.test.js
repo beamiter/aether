@@ -1963,6 +1963,32 @@ test('native menu selection keeps the displayed thread ID through a background r
  assert.equal(calls.length,1);assert.equal(menu.value,'b');
 });
 
+test('older WebKit keeps native menu indices stable while ordinary select focus still allows refresh',async t=>{
+ const a={id:'a'},b={id:'b'},calls=[];
+ const state=(revision,threads,thread_id=null)=>view({revision,threads,thread_id});
+ const {api,get,document}=harness(async(name,args)=>{
+  if(name==='codex_ide_snapshot')return null;
+  calls.push(args.operation);return state(5,[b,a],'a');
+ },{CSS:{supports:()=>false}});
+ const menu=get('threads');
+ menu.matches=()=>assert.fail('unsupported :open selector');
+ let focused=true;
+ document.hasFocus=()=>focused;
+ get('open').click();
+ api.render(state(1,[b,a]));
+ document.activeElement=menu;
+ api.render(state(2,[a,b]));assert.equal(menu.children[1].value,'a');
+ focused=false;api.render(state(3,[b,a]));assert.equal(menu.children[1].value,'a');
+ focused=true;t.mock.timers.tick(100);await settle();
+ assert.equal(menu.children[1].value,'b');
+ // Native activation reports the old index before focus returns to the page.
+ focused=false;api.render(state(4,[a,b]));menu.value=menu.children[2].value;
+ await menu.handlers.change();
+ focused=true;t.mock.timers.tick(100);await settle();
+ assert.deepEqual(calls,[{action:'resume',thread:'a'}]);
+ assert.equal(menu.value,'a');
+});
+
 test('retry after the only review or draft match failed keeps the filter, active draft and unresolved note',async()=>{
  for(const keyword of ['@review','@draft 订单']){
   const calls=[],threads=[{id:'a',title:'订单查询'},{id:'b',title:'Billing'}];
