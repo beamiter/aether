@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## b3c5fc6 · 2026-12-21
+
+The session, bridge and desktop use `b3c5fc668261345a52f63626534fb6978b169581`.
+An unnamed local conversation keeps its ID through retries, refreshes
+and switches while it remains listed. A server name or preview takes
+precedence. An empty event leaves the draft recoverable. A confirmed
+image-only message prevents a later prompt from becoming the title.
+
 ## c56ece6 · 2026-12-21
 
 The session, bridge and desktop use `c56ece63776c5842c92a6b4ecca8952233daea0b`.
