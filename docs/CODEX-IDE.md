@@ -122,8 +122,11 @@ Choose **Add note** on a file change and write a question or observation.
 or delete it. Each note can span multiple lines and contain up to 2,000
 Unicode characters. Save notes for up to 32 files.
 
-Choose **With notes** to see notes in the order you saved them. **Draft
-from notes** appends the current notes and their relative paths, including
+Choose **With notes** to see notes in the order you saved them. In this
+view the filter searches both paths and note text, including notes on
+changes that are no longer loaded. Other views filter by path only.
+
+**Draft from notes** appends the current notes and their relative paths, including
 those hidden by filters, to the message you are composing. Your selections
 and notes stay in place. You can edit the draft before sending. If the
 combined draft exceeds 64 KiB, its contents stay unchanged.
@@ -133,6 +136,19 @@ text available and excludes it from new drafts. Review the latest change
 and choose **Confirm note** to include it again. If the change is no
 longer loaded, you can still find the note in **With notes**. Switching
 conversations or projects and closing the session clear all notes.
+
+### Copy a review checklist
+
+Choose **Copy review** next to the progress count to copy a Markdown
+checklist to the system clipboard. It covers **all indexed changes**,
+including those outside the visible page, filter or selection. Each
+relative path has a checkbox and its current note, if present. Notes
+awaiting confirmation contribute only to the skipped count. Paths and
+notes use code formatting so links and images stay literal.
+
+Only the review counts, paths and notes are copied. The action leaves
+your draft, selections and review marks alone. **Copy failed** means
+the clipboard was unavailable or denied access.
 
 ### Review several files together
 

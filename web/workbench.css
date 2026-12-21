@@ -1423,7 +1423,9 @@ select:not([multiple]) {
 #codex-ide-files-pane:not([hidden]){display:flex;flex-direction:column;flex:0 1 36%;min-width:290px;gap:6px;border-left:1px solid var(--border);padding-left:12px;overflow:auto}
 #codex-ide-files-pane header,.codex-ide-files-controls,#codex-ide-files-list li>div{display:flex;align-items:center;justify-content:space-between;gap:6px}
 #codex-ide-files-pane header{font-size:13px}
-#codex-ide-files-progress{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;margin-left:auto}
+#codex-ide-files-progress{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+#codex-ide-files-review-bar{flex-wrap:wrap}
+#codex-ide-files-copy{font-size:11px;padding:4px 6px;white-space:nowrap}
 #codex-ide-files-filter{min-width:0;flex:1;font-size:12px}
 #codex-ide-files-scope{font-size:12px}
 #codex-ide-files-status,#codex-ide-files-list span{font-size:11px;color:var(--muted);margin:0}

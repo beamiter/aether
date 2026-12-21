@@ -1,5 +1,5 @@
 import {codexReferences} from './codex-reader.js';
-import {syncElements} from './codex-ide-render.js';
+import {copyText, syncElements} from './codex-ide-render.js';
 
 // This only identifies references for the UI. Opening a file still goes
 // through the native, lease-checked directory descriptor on every preview.
@@ -117,6 +117,40 @@ function current(file) {
   return file.mentions[file.selected ?? 0];
 }
 
+// Keep arbitrary paths in inline code and every note in an indented
+// fenced block under its list item. A longer delimiter also protects
+// literal fences, task markers, links, HTML and images in untrusted text.
+function delimiter(text, minimum) {
+  let length = minimum;
+  for (const [run] of text.matchAll(/`+/g)) length = Math.max(length, run.length + 1);
+  return '`'.repeat(length);
+}
+
+function reviewChecklist(files, notes) {
+  const lines = [];
+  let done = 0, included = 0;
+  for (const file of files.values()) {
+    if (!file.change) continue;
+    if (file.reviewed) done++;
+    const ticks = delimiter(file.path, 1);
+    const pad = file.path.startsWith('`') || file.path.endsWith('`') ? ' ' : '';
+    const path = ticks + pad + file.path + pad + ticks;
+    let item = (file.reviewed ? '- [x] ' : '- [ ] ') + path;
+    const note = notes.get(file.path);
+    if (note && !note.stale) {
+      const text = note.text.replace(/\r\n?/g, '\n');
+      const fence = '  ' + delimiter(text, 3);
+      item += '\n' + fence + '\n  ' + text.replaceAll('\n', '\n  ') + '\n' + fence;
+      included++;
+    }
+    lines.push(item);
+  }
+  const skipped = notes.size - included;
+  const summary = '## File review · ' + done + ' / ' + lines.length + ' reviewed';
+  return summary + '\n\n' + lines.join('\n') +
+    (skipped ? '\n\nSkipped notes pending review: ' + skipped : '');
+}
+
 const PAGE = 40, MAX_SELECTED = 32, MAX_NOTES = 32, NOTE_LIMIT = 2000;
 const REVIEW = 'Review the following files without editing them. Check correctness, regressions and missing tests. ' +
   'Prioritize findings by severity and cite file:line evidence for each. If you find no issues, state what remains unverified.';
@@ -125,6 +159,8 @@ export function installConversationFiles(document, get, actions) {
   const pane = get('files-pane'), toggle = get('files-toggle'), filter = get('files-filter');
   const list = get('files-list'), status = get('files-status'), scope = get('files-scope');
   const more = get('files-more'), progress = get('files-progress');
+  const copy = get('files-copy');
+  let copyId = 0;
   const select = get('files-select'), selected = get('files-selected'), clear = get('files-clear');
   // Keep the reference itself, independent of the live mention cursor. Map
   // insertion order is also the order in the review draft.
@@ -145,6 +181,20 @@ export function installConversationFiles(document, get, actions) {
           inEditor === !!editing) action();
     });
   }
+  guardedClick(copy, async () => {
+    const at = revision, id = ++copyId, label = copy.dataset.label;
+    const ok = await copyText(reviewChecklist(files, notes));
+    // A completion from an earlier click or another thread cannot report
+    // success on a new review. Never move focus to perform a fallback copy.
+    if (copyId !== id || revision !== at || pane.hidden || get('panel').hidden) return;
+    copy.textContent = ok ? 'Review copied' : 'Copy failed';
+    copy.dataset.warning = String(!ok);
+    setTimeout(() => {
+      if (copyId !== id) return;
+      copy.textContent = label;
+      copy.dataset.warning = 'false';
+    }, 2000);
+  });
   function updateEditor() {
     if (!editing) return;
     const available = !!files.get(editing.path)?.change;
@@ -408,7 +458,11 @@ export function installConversationFiles(document, get, actions) {
       if (file.change) total++;
       if (file.reviewed) done++;
     }
-    progress.hidden = !total;
+    progress.hidden = copy.disabled = get('files-review-bar').hidden = !total;
+    copyId++;
+    copy.dataset.label = 'Copy review · all ' + total;
+    if (copy.textContent !== copy.dataset.label) copy.textContent = copy.dataset.label;
+    copy.dataset.warning = 'false';
     const count = total ? done + ' / ' + total + ' reviewed' : '';
     if (progress.textContent !== count) progress.textContent = count;
     const stale = [...notes.values()].filter(note => note.stale).length;
@@ -419,9 +473,12 @@ export function installConversationFiles(document, get, actions) {
     followup.disabled = notes.size === stale;
     followup.textContent = 'Draft from notes (' + (notes.size - stale) + ')';
     const noted = scope.value === 'notes';
+    filter.placeholder = noted ? 'Filter paths or notes…' : 'Filter paths…';
+    filter.setAttribute('aria-label', noted ? 'Filter paths or note text' : 'Filter referenced project files');
     const visible = inspecting ? Array.from(picks.keys(), path => files.get(path)) :
       noted ? Array.from(notes, ([path, note]) => files.get(path) ?? note.missing)
-        .filter(file => file.path.toLowerCase().includes(query)) : [...files.values()].filter(file =>
+        .filter(file => file.path.toLowerCase().includes(query) ||
+          notes.get(file.path).text.toLowerCase().includes(query)) : [...files.values()].filter(file =>
       (scope.value !== 'changes' || file.change) && (scope.value !== 'latest' || file.latest) &&
       (scope.value !== 'unreviewed' || (file.change && !file.reviewed)) &&
       file.path.toLowerCase().includes(query));

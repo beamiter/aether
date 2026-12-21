@@ -563,9 +563,12 @@
     <aside id="codex-ide-files-pane" hidden aria-label="Conversation files">
       <header>
         <strong>Conversation files</strong>
-        <output id="codex-ide-files-progress" aria-label="Changed files reviewed in this conversation" hidden></output>
         <button type="button" id="codex-ide-files-close" aria-label="Close conversation files" title="Close files (Esc)">×</button>
       </header>
+      <div class="codex-ide-files-controls" id="codex-ide-files-review-bar" hidden>
+        <output id="codex-ide-files-progress" aria-label="Changed files reviewed in this conversation" hidden></output>
+        <button id="codex-ide-files-copy" type="button" aria-live="polite" title="Copy all indexed changes and current notes as a Markdown checklist, including files hidden by filters" disabled>Copy review</button>
+      </div>
       <div class="codex-ide-files-controls" id="codex-ide-files-filters">
         <input id="codex-ide-files-filter" type="search" placeholder="Filter paths…" aria-label="Filter referenced project files" aria-controls="codex-ide-files-list" maxlength="512" autocomplete="off" spellcheck="false">
         <select id="codex-ide-files-scope" aria-label="Filter by file activity" aria-controls="codex-ide-files-list">

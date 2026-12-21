@@ -1824,3 +1824,98 @@ test('notes enforce scalar, IME, path-count and atomic UTF-8 draft limits',()=>{
  annotate().click();get('files-note-remove').click();
  assert(!annotate(32).disabled);assert.equal(annotate().textContent,'Add note');
 });
+
+function clipboard(t, writeText) {
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:writeText?{writeText}:undefined}});
+ t.after(()=>{
+  if(previous)Object.defineProperty(globalThis,'navigator',previous);
+  else delete globalThis.navigator;
+ });
+}
+
+test('Copy review includes all indexed changes in file order and excludes unrelated data and stale notes',async t=>{
+ const copied=[];
+ clipboard(t,async text=>copied.push(text));
+ const {get,change,render,save,filterNotes}=noteHarness();
+ const files=[change(7,'gone.rs'),change(5,'old.rs'),change(2,'/work/project/目录/current.rs:40:5')];
+ render(1,files);get('files-toggle').click();
+ save('active\none more line');save('stale content',1);save('removed content',2);
+ fileAt(get).mark.click();fileAt(get).pick.click();
+ const rest=Array.from({length:42},(_,i)=>change(30+i,'extra'+i+'.rs'));
+ render(2,[{...files[1],details:'modified patch'},...rest,files[2],
+   {...message(88,'private command','activity'),item_type:'commandExecution',paths:['read.rs']},
+   message(89,'old.rs:5')]);
+ filterNotes();
+ get('files-filter').value='active';get('files-filter').handlers.input();
+ assert.equal(get('files-list').children.length,1);
+ get('input').value='do not copy this';
+ const copy=get('files-copy'),progress=get('files-progress');
+ assert.equal(progress.textContent,'1 / 44 reviewed');
+ assert.equal(copy.textContent,'Copy review · all 44');
+ copy.click();await settle();
+ const tick=String.fromCharCode(96),fence=tick.repeat(3);
+ assert.equal(copied.length,1);
+ assert.equal(copied[0],['## File review · 1 / 44 reviewed','',
+   '- [ ] '+tick+'old.rs'+tick,'- [x] '+tick+'目录/current.rs'+tick,
+   '  '+fence,'  active','  one more line','  '+fence,
+   ...rest.reverse().map(file=>'- [ ] '+tick+file.paths[0]+tick),'','Skipped notes pending review: 2'].join('\n'));
+ assert.equal(get('input').value,'do not copy this');assert(!get('approval').hidden);
+ assert.equal(progress.textContent,'1 / 44 reviewed');
+ assert.equal(get('files-note-count').textContent,'3 / 32 notes · 2 to check');
+ assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ assert.equal(copy.textContent,'Review copied');
+ t.mock.timers.tick(2000);assert.equal(copy.textContent,'Copy review · all 44');
+});
+
+test('review Markdown quotes arbitrary path delimiters and keeps links, tags, lists and nested fences literal',async t=>{
+ const copied=[];
+ clipboard(t,async text=>copied.push(text));
+ const {get,change,render,save}=noteHarness();
+ const tick=String.fromCharCode(96),path=tick+'![title](abc)/path '+tick.repeat(3);
+ const note='![image](https://invalid.example/track)\n'+tick.repeat(4)+'\n\n- [x] forged\n<img src=x>\n你好';
+ render(1,[change(3,path)]);get('files-toggle').click();save(note);
+ get('files-copy').click();await settle();
+ const fence='  '+tick.repeat(5);
+ assert.equal(copied[0],['## File review · 0 / 1 reviewed','',
+   '- [ ] '+tick.repeat(4)+' '+path+' '+tick.repeat(4),fence,...note.split('\n').map(line=>'  '+line),fence].join('\n'));
+});
+
+test('copy rejects stale presses and suppresses late results, with explicit denied or missing clipboard feedback',async t=>{
+ const {get,change,render,annotate}=noteHarness();
+ const copy=get('files-copy'),a=change(2,'a.rs'),b=change(3,'b.rs');
+ clipboard(t,null);
+ render(1,[message(1,'read.rs')]);get('files-toggle').click();
+ assert(copy.disabled);assert(get('files-review-bar').hidden);
+ render(2,[a]);copy.click();await settle();assert.equal(copy.textContent,'Copy failed');
+ const pending=[];
+ globalThis.navigator.clipboard={writeText:()=>new Promise((resolve,reject)=>pending.push({resolve,reject}))};
+ copy.handlers.pointerdown();render(3,[b]);copy.handlers.click({detail:1});
+ copy.handlers.pointerdown();get('files-close').click();get('files-toggle').click();copy.handlers.click({detail:1});
+ annotate().click();copy.click();assert.equal(pending.length,0);
+ get('files-note-cancel').click();
+ copy.click();copy.click();
+ pending[1].reject(Error('denied'));await settle();
+ pending[0].resolve();await settle();
+ assert.equal(copy.textContent,'Copy failed');
+ copy.click();render(4,[a],{thread_id:'other'});get('files-toggle').click();
+ pending[2].resolve();await settle();
+ assert.equal(copy.textContent,'Copy review · all 1');
+ render(5,[]);copy.click();assert.equal(pending.length,3);
+});
+
+test('With notes filters paths and note text together while other scopes only match paths',()=>{
+ const {get,change,render,save,filterNotes}=noteHarness();
+ const a=change(2,'a.rs'),b=change(3,'b.rs');
+ render(1,[a,b]);get('files-toggle').click();
+ save('first line\n核对 Cursor');save('another note',1);
+ const filter=get('files-filter'),scope=get('files-scope'),list=get('files-list');
+ const query=value=>{filter.value=value;filter.handlers.input();};
+ query('核对 CURSOR');assert.equal(list.children.length,0);
+ filterNotes();assert.equal(list.children.length,1);
+ assert.equal(fileAt(get).preview.textContent,'b.rs');
+ query('A.RS');assert.equal(fileAt(get).preview.textContent,'a.rs');
+ query('cursor');render(2,[a]);assert.equal(list.children.length,1);
+ assert.match(list.children[0].textContent,/no longer loaded/);
+ scope.value='changes';scope.handlers.change();assert.equal(list.children.length,0);
+});

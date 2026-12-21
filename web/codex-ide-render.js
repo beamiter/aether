@@ -63,16 +63,20 @@ export function renderFileSource(document, body, {text, path, line, column}) {
     body.getBoundingClientRect().top - body.clientHeight / 3;
 }
 
-export function copyText(text, button) {
-  const nav = globalThis.navigator;
-  if (nav?.clipboard?.writeText) {
-    void nav.clipboard.writeText(text).then(() => {
-      if (!button || button.textContent === 'Copied') return;
-      const prev = button.textContent;
-      button.textContent = 'Copied';
-      setTimeout(() => { if (button.textContent === 'Copied') button.textContent = prev; }, 1200);
-    }).catch(() => {});
+export async function copyText(text, button) {
+  try {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (!clipboard?.writeText) return false;
+    await clipboard.writeText(text);
+  } catch {
+    return false;
   }
+  if (button && button.textContent !== 'Copied') {
+    const prev = button.textContent;
+    button.textContent = 'Copied';
+    setTimeout(() => { if (button.textContent === 'Copied') button.textContent = prev; }, 1200);
+  }
+  return true;
 }
 
 const codeBlocks = new WeakMap();

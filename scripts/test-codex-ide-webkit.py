@@ -157,6 +157,12 @@ EXERCISE = r"""
   render();
   check(progress.textContent === '0 / 2 reviewed' && list.children.length === 2,
         'review mark survived changed diff');
+  const copy = get('files-copy');
+  let checklist = '';
+  Object.defineProperty(navigator, 'clipboard', {configurable:true,
+    value:{async writeText(value) { checklist = value; }}});
+  check(copy.clientWidth > 0 && !copy.disabled && copy.textContent.includes('all 2') &&
+        pane.scrollWidth <= pane.clientWidth + 1, 'Copy review unavailable');
   const note = get('files-note-input'), saveNote = get('files-note-save');
   const initialDraft = input.value;
   list.querySelector('.codex-ide-file-annotate').click();
@@ -174,12 +180,23 @@ EXERCISE = r"""
         get('files-followup').clientWidth > 0 && list.scrollWidth <= list.clientWidth + 1 &&
         pane.scrollWidth <= pane.clientWidth + 1 && input.value === initialDraft,
         'saved note disturbed draft, focus or layout');
+  scope.value = 'notes';
+  scope.dispatchEvent(new Event('change'));
+  const filter = get('files-filter');
+  filter.value = '回归测试';
+  filter.dispatchEvent(new Event('input'));
+  check(list.children.length === 1 && filter.placeholder.includes('notes'), 'note filter missed body');
+  copy.click();
+  check(checklist.includes('src/new.rs') && checklist.includes('src/more.rs') &&
+        checklist.includes('补充回归测试') && !checklist.includes('newer') &&
+        !checklist.includes('/work/demo') && input.value === initialDraft, 'copy lost files outside filter');
   change.details = '+ newer';
   render();
   check(get('files-followup').disabled && list.querySelector('.codex-ide-file-annotate').textContent === 'Check note',
         'stale review note available for draft');
-  scope.value = 'notes';
-  scope.dispatchEvent(new Event('change'));
+  copy.click();
+  check(checklist.includes('Skipped notes pending review: 1') &&
+        !checklist.includes('补充回归测试'), 'stale note leaked to clipboard');
   list.querySelector('.codex-ide-file-annotate').click();
   check(saveNote.textContent === 'Confirm note' && note.value.endsWith('🚀'), 'lost stale note');
   saveNote.click();
