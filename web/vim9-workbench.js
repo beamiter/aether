@@ -4,7 +4,7 @@ import {CELL_WIDTH,CELL_HEIGHT,TERMINAL_FONT,clearPaint,paint} from './frames.js
 import {installIme} from './ime.js';
 import {installPasteReview} from './paste.js';
 import {canPaintVim9, paintVim9} from './vim9-canvas.js';
-import {installProjectTools,vimShortcut} from './vim9-project.js';
+import {installProjectTools} from './vim9-project.js';
 import {installVimSurface} from './vim9-surface.js';
 
 const POLL_MS = 96;
@@ -302,7 +302,7 @@ function installVim9(document, invoke) {
     }
     if(ime.isComposing()||!byId('vim9-paste-review').hidden||!root.open||
        event.target!==input&&event.target.closest?.('input,textarea,select,[contenteditable]'))return;
-    const shortcut=vimShortcut(event);
+    const shortcut=project.binding(event,current?.mode);
     if(!shortcut||shortcut!=='open'&&(!current?.connected||!inputEntry())||shortcut==='open'&&open.disabled)return;
     event.preventDefault();event.stopPropagation();
     if(event.repeat||busy)return;

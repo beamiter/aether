@@ -1609,9 +1609,27 @@ be stopped while running. The Canvas paints Vim's completion menu and
 supported plugin popups in Vim's stacking order. Vim handles selection and
 dismissal. Unsupported frames switch to the live terminal.
 
+With the Simple vimrc integration, a **Simple** bar shows cached Git and
+language-service status. Its shortcuts open Vim's own **Quick Open**,
+**Actions**, **Problems**, **Windows** and **Changes** views when advertised
+by the current buffer. Select **Simple** to browse the native command list.
+Inside **Project tools**, choose a group such as **Git** or **Code** to see
+its status and narrow the list. You can also type `>simplegit diff` or
+`>simplecc` in the picker. Browsing these groups only reads cached state.
+Hover over a disabled command for its reason.
+
+Aether checks the Vim session, window, buffer, edit revision, line and byte
+column before sending a Simple action. If the source changes, choose again
+from the updated view. With ordinary Vim, the Simple bar stays hidden and
+the file picker and built-in commands remain available.
+
 Inside the editor, use Ctrl+Shift+P for the project picker, Ctrl+Shift+G
 to jump, Ctrl+Shift+F for project search, Ctrl+S to save, F5 to run the
-visible build command, and F8 or Shift+F8 for diagnostics. Choose **Save all & build** to write first. The buffer picker rechecks
+visible build command, and F8 or Shift+F8 for diagnostics. Vim's embedded
+terminal always receives both function keys. With **Project tools** closed,
+SimpleTerminal can claim F8 to toggle a terminal and Shift+F8 to create one.
+Open **Project tools** in a regular buffer to use those keys for diagnostics.
+Choose **Save all & build** to write first. The buffer picker rechecks
 the file and buffer number. A click on either half of a wide character
 targets the same character. Scroll gestures operate on Vim's view.
 

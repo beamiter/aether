@@ -204,6 +204,7 @@ pub struct EditorView {
     byte_column: u64,
     window_count: usize,
     activity: Option<project::ActivityUpdate>,
+    workbench_source: Option<Uuid>,
     error: Option<String>,
     terminal: Option<String>,
     render: Option<RenderView>,
@@ -759,6 +760,7 @@ impl Editor {
                 tauri_terminal_frame_bridge::SnapshotFormat::Channel,
             )?
             .map(|(_, frame)| frame);
+        let workbench_source = self.project.source(&editor);
         let activity = tools_revision
             .map(|seen| self.project.activity(self.vim.root(), &mut editor, seen))
             .transpose()?
@@ -787,6 +789,7 @@ impl Editor {
             byte_column: editor.column,
             window_count: editor.window_count,
             activity,
+            workbench_source,
             error: self
                 .transport_error
                 .clone()

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {installTerminalKeys} from '../web/terminal-keys.js';
 import {installProjectTools,vimShortcut} from '../web/vim9-project.js';
 import {installVimSurface,vimHit} from '../web/vim9-surface.js';
 
@@ -111,7 +112,8 @@ function fixture(){
     ]}};
     return {kind:'accepted'};
   },()=>{focused='vim';});
-  const update=(entryId,revision=1)=>project.update({connected:true,ptyLive:true,entryId,activity:{revision,value:{
+  const update=(entryId,revision=1,workbench=null,workbenchSource=null)=>project.update({connected:true,ptyLive:true,entryId,workbenchSource,activity:{revision,value:{
+    workbench,
     root:'/project',buffers:[],diagnostics:[{filename:'app.rs',line:9,column:4,text:'old'}],quickfix:{count:1},
     build:{output:[]},search:{errors:[]},
   }}});
@@ -157,4 +159,107 @@ test('a late project lookup or diagnostic cannot affect a new entry or a new act
   await settle();
   assert.equal(h.el('choices').children.length,0);
   assert.deepEqual(h.calls.map(x=>x.name),['lookup']);
+});
+
+const simple={
+  status:'Simple · <workspace> · +3',
+  quick:[{label:'Windows'},{label:'Changes',unavailable:'Finish editing first'}],
+  sections:[{title:'Git',query:'>simplegit',summary:'<branch> · +3'}]
+};
+test('Simple actions bind to the displayed source and revision even on cursor-only updates',async()=>{
+  const h=fixture();
+  assert.equal(h.el('simple').hidden,true);
+  h.update('one',2,simple,'first');
+  assert.equal(h.el('simple').hidden,false);
+  assert.equal(h.el('context').textContent,simple.status);
+  const [old,disabled]=h.el('quick').children;
+  assert.equal(old.textContent,'Windows');
+  assert.equal(disabled.title,'Finish editing first');
+  disabled.click();
+  h.project.update({connected:true,ptyLive:true,entryId:'one',workbenchSource:'next'});
+  old.click();
+  assert.deepEqual(h.calls,[]);
+  h.el('quick').children[0].click();
+  h.el('quick').children[0].click();
+  await settle();
+  assert.deepEqual(h.calls,[{name:'job',body:{entryId:'one',
+    job:{kind:'workbench',source:'next',revision:2,index:0}}}]);
+  assert.equal(h.focus(),'vim');
+  assert.equal(h.root.open,false);
+  h.project.update(null);
+  assert.equal(h.el('simple').hidden,true);
+  assert.equal(h.el('quick').children.length,0);
+  assert.equal(h.el('context').textContent,'');
+});
+test('Simple sections filter the native command menu and never send provider text as a command',async()=>{
+  const h=fixture();
+  h.update('one',2,simple,'first');
+  h.el('palette').click();await settle();
+  assert.equal(h.el('query').value,'>simple ');
+  const git=h.el('sections').children[0];
+  git.click();await settle();
+  assert.equal(h.focus(),h.el('query'));
+  assert.equal(git.attributes['aria-pressed'],'true');
+  assert.equal(h.el('detail').textContent,simple.sections[0].summary);
+  assert.deepEqual(h.calls.map(c=>[c.name,c.body.query]),[['lookup','>simple '],['lookup','>simplegit ']]);
+  h.key('Enter');await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'menu',key:'A'}});
+  h.update('two');
+  git.click();
+  assert.equal(h.calls.length,3);
+  assert.equal(h.el('sections').hidden,true);
+  assert.equal(h.el('detail').textContent,'');
+});
+
+test('moving the Vim cursor retires a displayed Simple command without replaying it',async()=>{
+  const h=fixture();
+  h.update('one',2,simple,'first');
+  h.el('palette').click();await settle();
+  const old=h.el('choices').children[1];
+  h.project.update({connected:true,ptyLive:true,entryId:'one',workbenchSource:'next'});
+  old.click();
+  assert.equal(h.el('choices').children.length,0);
+  assert.match(h.el('status').textContent,/refresh/);
+  h.key('Enter');await settle();
+  assert.deepEqual(h.calls.map(c=>c.name),['lookup','lookup']);
+});
+
+test('Vim terminal modes keep F8 and Shift+F8 through the terminal keyboard path',()=>{
+  const sent=[];
+  const keyboard=installTerminalKeys({getOwner:()=>'one',send(event){sent.push(event);return true;}});
+  for(const mode of ['t','nt','ntT']){
+    for(const shiftKey of [false,true]){
+      const event={key:'F8',code:'F8',shiftKey};
+      assert.equal(vimShortcut(event,mode),null);
+      assert.equal(keyboard.down(event,true),true);
+      assert.equal(sent.at(-1).name,'F8');
+      assert.equal(sent.at(-1).shift,shiftKey);
+      keyboard.up(event);
+    }
+    assert.equal(vimShortcut({key:'F8',ctrlKey:true},mode),null);
+  }
+});
+test('a collapsed project panel yields only advertised SimpleTerminal mappings',()=>{
+  const h=fixture(),f8={key:'F8'},shift={...f8,shiftKey:true};
+  const binding=(key,mode='n')=>h.project.binding(key,mode);
+  h.root.open=false;
+  assert.equal(binding(f8),'next_problem');
+  h.update('one',2,{...simple,terminal_toggle:true},'source');
+  assert.equal(binding(f8),null);
+  assert.equal(binding(shift),'previous_problem');
+  h.update('one',3,{...simple,terminal_new:true},'source');
+  assert.equal(binding(f8),'next_problem');
+  assert.equal(binding(shift),null);
+  h.update('one',4,{...simple,terminal_toggle:true,terminal_new:true},'source');
+  assert.equal(binding(f8),null);
+  assert.equal(binding(shift),null);
+  h.root.open=true;
+  assert.equal(binding(f8),'next_problem');
+  assert.equal(binding(shift),'previous_problem');
+  assert.equal(binding(shift,'ntT'),null);
+  assert.equal(binding({...f8,ctrlKey:true}),null);
+  h.root.open=false;
+  h.project.update({connected:true,ptyLive:true,entryId:'one',workbenchSource:null});
+  assert.equal(binding(f8),'next_problem');
+  assert.equal(binding(shift),'previous_problem');
 });

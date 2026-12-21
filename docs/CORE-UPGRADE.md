@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 99d461c · 2026-12-21
+
+The session, bridge and desktop use `99d461ce7a0047b2a03487fea6256b4f19b4ab39`.
+The Project menu can launch Quick Open, Actions, Problems, Windows and
+Changes in an authenticated Vim session. New commands verify the original
+window, buffer, revision and cursor before dispatch.
+
 ## ea13726 · 2026-12-21
 
 The session, bridge and desktop use `ea1372605540cc70265c3cb227b2145ad738c50b`.

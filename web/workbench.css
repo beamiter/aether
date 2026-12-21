@@ -1231,6 +1231,36 @@ select:not([multiple]) {
 #vim9-status {color: var(--muted); font-size: .95rem; overflow-wrap: anywhere; margin: 6px 0;}
 #vim9-error {color: var(--failure);}
 #vim9-error:empty {display: none;}
+#vproject-simple, #vproject-sections {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+#vproject-quick {display: contents;}
+#vproject-simple button, #vproject-sections button {
+  flex: 0 0 auto;
+  font-size: .93rem;
+  padding: 4px 8px;
+}
+#vproject-palette, #vproject-sections button[aria-pressed=true] {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+#vproject-context, #vproject-detail {
+  color: var(--muted);
+  font-size: .93rem;
+  unicode-bidi: plaintext;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin: 0 4px;
+}
+#vproject-context {min-width: 7rem;}
 #vproject-buffers {
   display: flex;
   align-items: center;
@@ -1272,7 +1302,7 @@ select:not([multiple]) {
 #vproject-diagnostics button {text-align: left; unicode-bidi: plaintext; overflow-wrap: anywhere; border-color: transparent; background: transparent;}
 #vproject-diagnostics button:hover:enabled {color: var(--accent); background: var(--accent-soft);}
 #vproject-status {color: var(--muted); font-size: .93rem;}
-#vim9-project[data-picker] > :not(summary,#vproject-root,#vproject-lookup,#vproject-choices,#vproject-status) {display: none;}
+#vim9-project[data-picker] > :not(summary,#vproject-root,#vproject-lookup,#vproject-sections,#vproject-detail,#vproject-choices,#vproject-status) {display: none;}
 #vim9-project[data-picker] #vproject-root {overflow: hidden; white-space: nowrap; text-overflow: ellipsis;}
 #vim9-project[data-picker] #vproject-choices {max-height: min(18vh,12rem);}
 #terminal-tools[data-center="vim9-workbench"] #vim9-workbench[open],

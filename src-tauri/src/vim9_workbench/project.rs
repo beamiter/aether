@@ -2,19 +2,21 @@
 use jterm_core::vim9::{
     vim9_palette_matches, vim9_palette_query, Vim9Build, Vim9Command, Vim9Diagnostic,
     Vim9PaletteCommand, Vim9ProjectIndex, Vim9ProjectSnapshot, Vim9Quickfix, Vim9Search,
-    Vim9SearchCase, Vim9SearchOptions, Vim9Session, Vim9Snapshot,
+    Vim9SearchCase, Vim9SearchOptions, Vim9Session, Vim9Snapshot, Vim9WorkbenchAction,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, mem, path::Path, sync::Arc};
 use uuid::Uuid;
 
 const MENU_LIMIT: usize = 64;
+const PALETTE_LIMIT: usize = 128;
 
 #[derive(Default)]
 pub(super) struct Tools {
     index: Option<Vim9ProjectIndex>,
     menu: Option<Menu>,
     activity: Option<ActivityUpdate>,
+    source: Option<(Cursor, Uuid)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -67,6 +69,7 @@ struct Choice {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Activity {
     root: String,
+    workbench: Option<Workbench>,
     buffers: Vec<Buffer>,
     buffers_truncated: bool,
     build: Vim9Build,
@@ -74,6 +77,81 @@ pub(super) struct Activity {
     quickfix: Vim9Quickfix,
     diagnostics: Vec<Vim9Diagnostic>,
     diagnostics_truncated: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+struct Workbench {
+    status: String,
+    terminal_toggle: bool,
+    terminal_new: bool,
+    quick: Vec<QuickAction>,
+    sections: Vec<Section>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+struct QuickAction {
+    #[serde(skip)]
+    command: Vim9PaletteCommand,
+    label: &'static str,
+    unavailable: Option<&'static str>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+struct Section {
+    title: &'static str,
+    query: &'static str,
+    summary: String,
+}
+
+fn simple_active(state: &Vim9Snapshot) -> bool {
+    let provider = &state.workbench;
+    state.connected
+        && provider.native
+        && provider.provider == "simple"
+        && state.window > 0
+        && state.buffer > 0
+        && provider.window == state.window
+        && provider.buffer == state.buffer
+        && provider.changedtick == state.changedtick
+}
+
+impl Workbench {
+    fn read(state: &Vim9Snapshot) -> Option<Self> {
+        if !simple_active(state) {
+            return None;
+        }
+        let advertised = |action: Vim9WorkbenchAction| {
+            state.capabilities.iter().any(|c| c == action.capability())
+        };
+        let quick = Vim9WorkbenchAction::QUICK_ACTIONS
+            .into_iter()
+            .filter(|(action, _)| advertised(*action))
+            .map(|(action, label)| {
+                let command = Vim9PaletteCommand::Workbench(action);
+                QuickAction {
+                    command,
+                    label,
+                    unavailable: command.unavailable_reason(state),
+                }
+            })
+            .collect();
+        Some(Self {
+            status: state.workbench.status_text(),
+            terminal_toggle: advertised(Vim9WorkbenchAction::SimpleTerminalToggle),
+            terminal_new: advertised(Vim9WorkbenchAction::SimpleTerminalNew),
+            quick,
+            sections: state
+                .workbench
+                .sections()
+                .into_iter()
+                .map(|s| Section {
+                    title: s.title,
+                    query: s.query,
+                    summary: s.summary,
+                })
+                .collect(),
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -94,6 +172,11 @@ pub(crate) struct ActivityUpdate {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Job {
+    Workbench {
+        revision: u32,
+        source: Uuid,
+        index: usize,
+    },
     Search {
         query: String,
         #[serde(default)]
@@ -140,6 +223,29 @@ impl Job {
         root: &Path,
     ) -> Result<Vim9Command, String> {
         let palette = match self {
+            Self::Workbench {
+                revision,
+                source,
+                index,
+            } => {
+                let action = tools
+                    .seen(revision)?
+                    .workbench
+                    .as_ref()
+                    .and_then(|wb| wb.quick.get(index))
+                    .ok_or("Choose a current Simple action.")?;
+                if !simple_active(state)
+                    || !tools.source.as_ref().is_some_and(|(cursor, token)| {
+                        *token == source && *cursor == Cursor::from(state)
+                    })
+                {
+                    return Err("Vim's source position changed. Choose the action again.".into());
+                }
+                if let Some(reason) = action.unavailable {
+                    return Err(reason.into());
+                }
+                action.command
+            }
             Self::Search {
                 query,
                 case,
@@ -245,6 +351,26 @@ fn valid_input(value: &str) -> Result<(), String> {
 }
 
 impl Tools {
+    // Keep cursor changes out of Activity so scrolling does not retransmit
+    // diagnostics, job output and buffer lists on every frame.
+    pub(super) fn source(&mut self, state: &Vim9Snapshot) -> Option<Uuid> {
+        let current = simple_active(state).then(|| Cursor::from(state));
+        if self.source.as_ref().map(|(cursor, _)| cursor) != current.as_ref() {
+            // A round trip back to the same cursor must not revive an old menu.
+            if self.source.is_some()
+                && self.menu.as_ref().is_some_and(|m| {
+                    m.actions.values().any(|target| {
+                        matches!(target, Target::Palette(Vim9PaletteCommand::Workbench(_)))
+                    })
+                })
+            {
+                self.menu = None;
+            }
+            self.source = current.map(|cursor| (cursor, Uuid::new_v4()));
+        }
+        self.source.as_ref().map(|(_, token)| *token)
+    }
+
     fn seen(&self, revision: u32) -> Result<&Activity, String> {
         self.activity
             .as_ref()
@@ -281,16 +407,7 @@ impl Tools {
             entries: Vec::new(),
         };
         if let Some(filter) = vim9_palette_query(query) {
-            for command in vim9_palette_matches(filter, MENU_LIMIT) {
-                let title = command.title().to_owned();
-                result.entries.push(Choice {
-                    key: title.clone(),
-                    title: title.clone(),
-                    directory: false,
-                    unavailable: command.unavailable_reason(&state),
-                });
-                menu.actions.insert(title, Target::Palette(command));
-            }
+            menu.palette(&mut result, filter, &state);
         } else {
             if refresh {
                 self.index = None;
@@ -344,6 +461,9 @@ impl Tools {
             .ok_or("Choose an available result from the current project list.")?;
         self.menu = None;
         match target {
+            Target::Palette(Vim9PaletteCommand::Workbench(_)) if !simple_active(&state) => {
+                Err("The Simple workbench changed. Find again.".into())
+            }
             Target::Palette(command) => command.command(&state).map_err(String::from),
             Target::Navigation(command) => {
                 if let Vim9Command::Open { path, .. } = &command {
@@ -367,6 +487,7 @@ impl Tools {
     ) -> Result<Option<ActivityUpdate>, String> {
         let value = Activity {
             root: root.to_string_lossy().into_owned(),
+            workbench: Workbench::read(state),
             buffers: mem::take(&mut state.buffers)
                 .into_iter()
                 .map(|b| Buffer {
@@ -404,6 +525,32 @@ impl Tools {
 }
 
 impl Menu {
+    fn palette(&mut self, result: &mut Choices, filter: &str, state: &Vim9Snapshot) {
+        // Keep the shared ranking and disabled hints. File-menu limits would
+        // otherwise hide the tail of the finite Simple catalog.
+        let simple = simple_active(state);
+        for command in vim9_palette_matches(filter, PALETTE_LIMIT + 1) {
+            if !simple && matches!(command, Vim9PaletteCommand::Workbench(_)) {
+                continue;
+            }
+            if result.entries.len() == PALETTE_LIMIT {
+                result.truncated = true;
+                break;
+            }
+            let title = command.title().to_owned();
+            let unavailable = command.unavailable_reason(state);
+            if unavailable.is_none() {
+                self.actions.insert(title.clone(), Target::Palette(command));
+            }
+            result.entries.push(Choice {
+                key: title.clone(),
+                title,
+                directory: false,
+                unavailable,
+            });
+        }
+    }
+
     fn navigation(&mut self, result: &mut Choices, title: &str, command: Vim9Command) {
         self.actions
             .insert(title.into(), Target::Navigation(command));
@@ -467,6 +614,204 @@ impl Menu {
 mod tests {
     use super::*;
     use jterm_core::vim9::Vim9Buffer;
+
+    fn simple() -> Vim9Snapshot {
+        let mut state = Vim9Snapshot {
+            connected: true,
+            mode: "n".into(),
+            buffer: 3,
+            window: 1002,
+            line: 8,
+            column: 4,
+            changedtick: 12,
+            capabilities: vec![
+                "simple_changes".into(),
+                "unknown".into(),
+                "simple_quick_open".into(),
+            ],
+            ..Default::default()
+        };
+        state.workbench.provider = "simple".into();
+        state.workbench.native = true;
+        state.workbench.window = state.window;
+        state.workbench.buffer = state.buffer;
+        state.workbench.changedtick = state.changedtick;
+        state.workbench.git.head = "feature".into();
+        state
+    }
+
+    #[test]
+    fn terminal_key_ownership_tracks_each_published_action_on_the_current_source() {
+        let mut state = simple();
+        let wb = Workbench::read(&state).unwrap();
+        assert!(!wb.terminal_toggle && !wb.terminal_new);
+        state.capabilities = vec!["simple_terminal_toggle".into()];
+        let wb = Workbench::read(&state).unwrap();
+        assert!(wb.terminal_toggle && !wb.terminal_new);
+        state.capabilities = vec!["simple_terminal_new".into()];
+        let wb = Workbench::read(&state).unwrap();
+        assert!(!wb.terminal_toggle && wb.terminal_new);
+        state.workbench.changedtick += 1;
+        assert!(Workbench::read(&state).is_none());
+    }
+
+    #[test]
+    fn native_quick_actions_require_visible_capability_and_current_source() {
+        let mut state = simple();
+        let root = Path::new(".");
+        let mut tools = Tools::default();
+        let source = tools.source(&state).unwrap();
+        assert_eq!(tools.source(&state), Some(source));
+        let update = tools
+            .activity(root, &mut state.clone(), 0)
+            .unwrap()
+            .unwrap();
+        let wb = update.value.workbench.as_ref().unwrap();
+        assert!(wb.status.contains("feature"));
+        assert!(wb
+            .sections
+            .iter()
+            .any(|s| s.query == ">simplegit" && s.summary.contains("feature")));
+        assert_eq!(
+            wb.quick.iter().map(|a| a.label).collect::<Vec<_>>(),
+            ["Quick Open", "Changes"]
+        );
+        let revision = update.revision;
+        let action = |index| Job::Workbench {
+            revision,
+            source,
+            index,
+        };
+        assert!(matches!(
+            action(1).command(&state, &tools, root).unwrap(),
+            Vim9Command::Workbench {
+                command: Vim9WorkbenchAction::SimpleChanges,
+                window: 1002,
+                buffer: 3,
+                changedtick: 12,
+                line: 8,
+                column: 4
+            }
+        ));
+        assert!(action(2).command(&state, &tools, root).is_err());
+        assert!(Job::Workbench {
+            revision,
+            source: Uuid::new_v4(),
+            index: 1
+        }
+        .command(&state, &tools, root)
+        .is_err());
+        assert!(serde_json::from_value::<Job>(serde_json::json!({
+            "kind":"workbench","revision":revision,"source":source,"index":1,"command":"arbitrary"
+        }))
+        .is_err());
+        for change in [
+            Vim9Snapshot {
+                mode: "c".into(),
+                ..state.clone()
+            },
+            Vim9Snapshot {
+                capabilities: vec![],
+                ..state.clone()
+            },
+            Vim9Snapshot {
+                connected: false,
+                ..state.clone()
+            },
+            Vim9Snapshot {
+                line: 9,
+                ..state.clone()
+            },
+            Vim9Snapshot {
+                column: 5,
+                ..state.clone()
+            },
+            Vim9Snapshot {
+                window: 1003,
+                ..state.clone()
+            },
+            Vim9Snapshot {
+                buffer: 4,
+                ..state.clone()
+            },
+            Vim9Snapshot {
+                changedtick: 13,
+                ..state.clone()
+            },
+        ] {
+            assert!(action(1).command(&change, &tools, root).is_err());
+        }
+        state.line += 1;
+        assert_ne!(tools.source(&state), Some(source));
+        assert!(tools
+            .activity(root, &mut state.clone(), revision)
+            .unwrap()
+            .is_none());
+        state.line -= 1;
+        tools.source(&state);
+        assert!(action(1).command(&state, &tools, root).is_err());
+        state.workbench.native = false;
+        assert!(tools.source(&state).is_none());
+        assert!(tools
+            .activity(root, &mut state, revision)
+            .unwrap()
+            .unwrap()
+            .value
+            .workbench
+            .is_none());
+    }
+
+    #[test]
+    fn command_menu_keeps_the_full_catalog_and_only_registers_enabled_targets() {
+        let mut state = simple();
+        for active in [true, false] {
+            state.workbench.native = active;
+            let id = Uuid::new_v4();
+            let mut menu = Menu {
+                id,
+                source: Cursor::from(&state),
+                actions: BTreeMap::new(),
+            };
+            let mut result = Choices {
+                id,
+                scanning: false,
+                truncated: false,
+                entries: Vec::new(),
+            };
+            menu.palette(&mut result, "", &state);
+            assert!(!result.truncated);
+            assert!(result.entries.len() <= PALETTE_LIMIT);
+            let enabled = menu
+                .actions
+                .values()
+                .filter(|entry| matches!(entry, Target::Palette(Vim9PaletteCommand::Workbench(_))))
+                .count();
+            assert_eq!(enabled, if active { 2 } else { 0 });
+            for command in Vim9WorkbenchAction::ALL {
+                assert_eq!(
+                    result
+                        .entries
+                        .iter()
+                        .any(|row| row.title == command.title()),
+                    active
+                );
+            }
+            for row in result.entries {
+                assert_eq!(
+                    menu.actions.contains_key(&row.key),
+                    row.unavailable.is_none()
+                );
+            }
+            if active {
+                let mut tools = Tools::default();
+                tools.source(&state);
+                tools.menu = Some(menu);
+                state.column += 1;
+                tools.source(&state);
+                assert!(tools.menu.is_none());
+            }
+        }
+    }
 
     #[test]
     fn search_settings_and_build_intent_are_passed_literally() {

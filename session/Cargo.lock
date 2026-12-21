@@ -46,7 +46,7 @@ dependencies = [
 [[package]]
 name = "jterm_engine"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=ea1372605540cc70265c3cb227b2145ad738c50b#ea1372605540cc70265c3cb227b2145ad738c50b"
+source = "git+https://github.com/beamiter/jterm_core?rev=99d461ce7a0047b2a03487fea6256b4f19b4ab39#99d461ce7a0047b2a03487fea6256b4f19b4ab39"
 dependencies = [
  "miniz_oxide",
  "simdutf8",
@@ -59,7 +59,7 @@ dependencies = [
 [[package]]
 name = "jterm_runtime"
 version = "0.1.0"
-source = "git+https://github.com/beamiter/jterm_core?rev=ea1372605540cc70265c3cb227b2145ad738c50b#ea1372605540cc70265c3cb227b2145ad738c50b"
+source = "git+https://github.com/beamiter/jterm_core?rev=99d461ce7a0047b2a03487fea6256b4f19b4ab39#99d461ce7a0047b2a03487fea6256b4f19b4ab39"
 dependencies = [
  "crossbeam-channel",
  "jterm_engine",

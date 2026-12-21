@@ -5,7 +5,7 @@ const shiftedCommands = new Map([
 
 // Match only the IDE's explicit chords. Vim keeps Ctrl+P, Ctrl+G, Ctrl+O,
 // Ctrl+W and all ordinary editing keys, including in its terminal fallback.
-export function vimShortcut(event) {
+export function vimShortcut(event,mode='',workbench=null) {
   if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.metaKey||
       event.getModifierState?.('AltGraph')||event.key==='Process'||event.key==='Dead')return null;
   const key=event.key.toLowerCase();
@@ -16,7 +16,13 @@ export function vimShortcut(event) {
   if(event.ctrlKey)return null;
   if(event.altKey&&!event.shiftKey)return key==='arrowleft'?'back':key==='arrowright'?'forward':null;
   if(event.altKey)return null;
-  if(key==='f8')return event.shiftKey?'previous_problem':'next_problem';
+  if(key==='f8'){
+    // Terminal job/normal mode always owns these keys. Outside the terminal,
+    // a collapsed project panel yields each advertised SimpleTerminal mapping.
+    if(mode==='t'||mode?.startsWith('nt'))return null;
+    if(event.shiftKey?workbench?.terminal_new:workbench?.terminal_toggle)return null;
+    return event.shiftKey?'previous_problem':'next_problem';
+  }
   return key==='f5'&&!event.shiftKey?'run':null;
 }
 
@@ -26,6 +32,60 @@ export function installProjectTools(document, command, focusVim) {
   const buffers=el('buffers'),search=el('search-query'),build=el('build-command');
   let entry = null, folder = '', activity = null, intent = 0, scanning = null, sending = false;
   let items=[],selected=-1,shortcutPicker=false;
+  let source=null, quick=[], sections=[];
+
+  function describeSection() {
+    const filter=query.value.trim().toLowerCase();
+    const prefix=filter.replace(/^>\s*/, '>').split(/\s+/,1)[0];
+    const current=prefix==='>simplestatusbar'?'>simpleline':prefix;
+    const detail=el('detail');
+    detail.title=detail.textContent='';
+    for(const {button,section} of sections){
+      const selected=current===section.query;
+      button.setAttribute('aria-pressed',String(selected));
+      if(selected)detail.title=detail.textContent=section.summary;
+    }
+  }
+
+  function describeSimple() {
+    const snapshot=activity;
+    const workbench=source && snapshot?.value.workbench;
+    el('simple').hidden=!workbench;
+    el('context').title=el('context').textContent=workbench?.status??'';
+    sections=(workbench?.sections??[]).map(section=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=section.title;
+      button.title=section.summary;
+      button.addEventListener('click',()=>{
+        if(!sending&&source&&snapshot===activity)showField('find',section.query+' ');
+      });
+      return {button,section};
+    });
+    el('sections').hidden=!sections.length;
+    el('sections').replaceChildren(...sections.map(row=>row.button));
+    describeSection();
+    describeQuick();
+  }
+
+  function describeQuick() {
+    const snapshot=activity, token=source;
+    const actions=token?snapshot?.value.workbench?.quick:[];
+    quick=(actions??[]).map((action,index)=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=action.label;
+      if(action.unavailable)button.title=action.unavailable;
+      button.addEventListener('click',async()=>{
+        if(sending||action.unavailable||snapshot!==activity||token!==source)return;
+        const job={kind:'workbench',revision:snapshot.revision,source:token,index};
+        if(await send('job',{job},'Sent to Vim.'))leaveTools();
+      });
+      return {button,action};
+    });
+    el('quick').replaceChildren(...quick.map(row=>row.button));
+    controls();
+  }
 
   function setPicker(enabled) {
     shortcutPicker = enabled;
@@ -42,6 +102,9 @@ export function installProjectTools(document, command, focusVim) {
   }
   function controls() {
     el('parent').disabled = !entry || !folder || sending;
+    el('palette').disabled = sending || !source || !activity?.value.workbench;
+    for(const {button,action} of quick)button.disabled = sending || !!action.unavailable;
+    for(const {button} of sections)button.disabled = sending;
     const jobs = activity?.value;
     el('stop-search').disabled = sending || !jobs?.search.running;
     el('stop-build').disabled = sending || !jobs?.build.running;
@@ -143,6 +206,7 @@ export function installProjectTools(document, command, focusVim) {
   async function lookup(refresh = false) {
     retireMenu();
     if (!entry || !root.open) return;
+    describeSection();
     const target = entry, ticket = intent, filter = query.value;
     status.textContent = '';
     try {
@@ -180,7 +244,7 @@ export function installProjectTools(document, command, focusVim) {
       controls();
     } catch (error) { if (ticket === intent) status.textContent = String(error?.message ?? error); }
   }
-  function showField(name) {
+  function showField(name,prefix='') {
     if(!entry)return;
     const opening=!root.open;
     if(opening)root.open=true;
@@ -188,11 +252,11 @@ export function installProjectTools(document, command, focusVim) {
     const field=shortcutPicker?query:name==='search'?search:build;
     if(shortcutPicker){
       retireMenu();
-      query.value=name==='goto'?':':'';
+      query.value=name==='goto'?':':prefix;
       if(!opening)void lookup();
     }
     field.focus();
-    if(name==='goto')query.setSelectionRange(1,1);
+    if(name==='goto'||prefix)query.setSelectionRange(query.value.length,query.value.length);
     else field.select();
     field.scrollIntoView({block:'nearest'});
   }
@@ -248,6 +312,9 @@ export function installProjectTools(document, command, focusVim) {
     if(Number.isInteger(destination)){event.preventDefault();highlight(destination);}
   });
   build.addEventListener('input',controls);
+  el('palette').addEventListener('click',()=>{
+    if(source&&!sending&&activity?.value.workbench)showField('find','>simple ');
+  });
   el('return').addEventListener('click',leaveTools);
   el('expand').addEventListener('click',()=>showField('search'));
   for(const [id,kind] of [['find','find'],['save-all','save_all'],['back','back'],['forward','forward'],
@@ -270,9 +337,12 @@ export function installProjectTools(document, command, focusVim) {
   }
   return {
     revision: () => entry ? activity?.revision ?? 0 : null,
+    binding: (event,mode) => vimShortcut(event,mode,!root.open&&source?activity?.value.workbench:null),
     shortcut,
     update(view) {
       const target = view?.connected && view.ptyLive ? view.entryId : null;
+      const previousSource=source, previousActivity=activity;
+      source=target?view.workbenchSource??null:null;
       if (target !== entry) {
         retireMenu(); folder = query.value = ''; sending = false; entry = target; activity = null;setPicker(false);
         el('search-query').value = el('build-command').value = status.textContent = '';
@@ -293,6 +363,12 @@ export function installProjectTools(document, command, focusVim) {
           el('jobs').scrollIntoView({block:'nearest'});
         }
       }
+      if(previousSource&&source!==previousSource&&root.open&&!sending&&query.value.trimStart().startsWith('>')){
+        retireMenu();
+        status.textContent='Vim’s source changed. Press Enter to refresh the commands.';
+      }
+      if(previousActivity!==activity||!!previousSource!==!!source)describeSimple();
+      else if(source!==previousSource)describeQuick();
       if (entry) {
         root.dataset.line = String(view.line);
         root.dataset.byteColumn = String(view.byteColumn);
