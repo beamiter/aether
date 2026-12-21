@@ -59,8 +59,9 @@ draft intact.
 
 Choose **Find** or press Ctrl+F in the panel. Search **All** loaded
 messages or narrow the results to **Questions** (confirmed prompts),
-**Replies** (including code and plans) or **Activities** (including folded
-tool output). Search matches literal text without regard to case. The
+**Replies** (including code and plans), **Activities** (including folded
+tool output), or **Changes**. Choose **Changes** to search file-change records
+and their diff previews while skipping replies and command output. Search matches literal text without regard to case. The
 counter tracks individual occurrences as replies arrive. Enter and
 Shift+Enter move forward and back, wrapping at either end. F3 and
 Shift+F3 also work.

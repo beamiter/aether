@@ -76,6 +76,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
 
   function inScope(row) {
+    if (scope.value === 'changes') return row.kind === 'activity' && row.itemType === 'fileChange';
     return scope.value === 'all' ||
       (row.kind === scope.value && (row.kind !== 'user' || row.id > 0));
   }

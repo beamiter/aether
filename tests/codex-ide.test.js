@@ -576,6 +576,26 @@ test('find scopes count literal occurrences, keep the current hit and exclude un
  assert(get('find-go').disabled);assert.equal(get('questions').value,'');
 });
 
+test('Changes finds only recorded patches, tracks revisions and opens the matched diff',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[message(1,'same.rs'),
+  {...message(2,'Build','activity'),item_type:'commandExecution',details:'same.rs'},
+  {...message(3,'Patch','activity'),item_type:'fileChange',details:'--- same.rs\n+字'},
+  {...message(4,'Patch','activity'),item_type:'fileChange',details:'--- next.rs'}];
+ api.render(view({thread_id:'a',entries}));
+ scope(h,'changes');find(h,'same.rs');
+ assert.equal(get('find-status').textContent,'1 / 1');
+ assert(!items.children[1].open);assert(items.children[2].open);
+ entries[2]={...entries[2],details:'--- moved.rs'};
+ api.render(view({thread_id:'a',revision:2,entries}));
+ assert.equal(get('find-status').textContent,'No matches');
+ entries[3]={...entries[3],details:'--- same.rs'};
+ api.render(view({thread_id:'a',revision:3,entries}));
+ assert.equal(get('find-status').textContent,'1 / 1');
+ get('find-go').click();assert(items.children[3].open);
+ assert.equal(get('find-scope').value,'all');
+});
+
 test('scoped search restores the previous question on cancel and pins a streamed reply on Alt+Enter',()=>{
  const h=transcriptHarness(),{api,get,items}=h;
  const entries=[message(2,'hello','user'),message(3,'reply'),message(4,'more','user'),message(5,'reply')];
