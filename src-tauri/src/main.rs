@@ -936,7 +936,7 @@ async fn mouse_shell<R: tauri::Runtime>(
                 }
             }
         }
-        return Ok(accepted);
+        Ok(accepted)
     }
     #[cfg(not(target_os = "linux"))]
     run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
