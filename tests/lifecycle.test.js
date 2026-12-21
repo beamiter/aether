@@ -1,4 +1,5 @@
 import {installCodexScroll} from '../web/codex-scroll.js';
+import {createArtifactHitTest} from '../web/codex-artifact-links.js';
 import {installCodexIde} from '../web/codex-ide.js';
 import {installCodexReader} from '../web/codex-reader.js';
 import {createPreviewNotice} from '../web/vim9-workbench.js';
@@ -98,7 +99,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
- const context={installCodexScroll,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={createArtifactHitTest,installCodexScroll,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
@@ -5424,4 +5425,49 @@ test('native monitor events change output budgets without resizing, polling or w
  h.nativeRefreshEvent(120000);h.nativeRefreshEvent(null);await tick();
  assert.equal(animations.size,0);assert.equal(deadlines.size,0);
  assert.equal(commands.length,count,'display changes alone never paint or send terminal IPC');
+});
+
+test('local Codex artifact hints follow visible ranges and clear after repaint, modifiers and leave',async()=>{
+ const owner={session:'f'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let receive;
+ const calls=[];
+ const h=harness(async(name,args)=>{
+  calls.push(name);
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell'){receive=args.stream.onmessage;return null;}
+  if(name==='ack_local_stream')return null;
+  throw Error(name);
+ },undefined,undefined,undefined,{},testChannel(),{mouseCanvas:true});
+ const canvas=h.el('canvas');
+ canvas.getBoundingClientRect=()=>({left:0,top:0,width:raw.cols*12,height:raw.rows.length*24});
+ const deliver=async(sequence,text,local=true)=>{
+  const payload=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision:sequence}));
+  payload.stamp.screen='alternate';
+  const characters=Array.from(text);
+  payload.rows[0]=denseChannelRow(raw.rows[0].map((cell,index)=>({...cell,text:characters[index]??' ',width:1,style:0})));
+  await receive({owner,kind:'update',sequence:String(sequence),frame:JSON.stringify(payload),status:{...channelHealth(1),fullscreen_codex:local}});
+ };
+ await h.click('#open');
+ await deliver(1,'see sandbox:/mnt/data/artifact.md)');
+ const before=calls.length;
+ h.pointer('pointermove',{clientX:6*12+1,clientY:2});
+ assert.equal(canvas.style.cursor,'pointer');
+ assert.equal(canvas.title,'Click to preview /mnt/data/artifact.md');
+ for(let n=0;n<20;n++)h.pointer('pointermove',{clientX:6*12+1,clientY:2});
+ assert.equal(calls.length,before,'hover does not send IPC');
+ h.keydown({key:'Control',ctrlKey:true});
+ assert.equal(canvas.style.cursor,'');
+ h.keyup({key:'Control',ctrlKey:false});
+ assert.equal(canvas.style.cursor,'pointer');
+ await deliver(2,'ordinary output');
+ assert.equal(canvas.style.cursor,'');
+ assert.equal(canvas.title,'');
+ await deliver(3,'see sandbox:/mnt/data/artifact.md)');
+ assert.equal(canvas.style.cursor,'pointer');
+ h.pointer('pointerleave');
+ assert.equal(canvas.style.cursor,'');
+ await deliver(4,'see sandbox:/mnt/data/artifact.md)',false);
+ h.pointer('pointermove',{clientX:6*12+1,clientY:2});
+ assert.equal(canvas.style.cursor,'');
 });

@@ -1,4 +1,5 @@
 import {installCodexScroll} from './codex-scroll.js';
+import {createArtifactHitTest} from './codex-artifact-links.js';
 import {installCodexIde} from './codex-ide.js';
 import {installCodexReader} from './codex-reader.js';
 import {EVA_ACTIONS} from './eva-actions-generated.js';
@@ -382,14 +383,12 @@ const terminalMouse = typeof canvas.setPointerCapture === 'function'
   : null;
 // Retire a native file gesture when the pointer drags or input/focus changes.
 let codexLinkPointer = null;
+const artifactHit = createArtifactHitTest();
 canvas.addEventListener('pointerdown', event => {
   codexLinkPointer = null;
   if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       fullscreenCodexOwner !== owner) return;
-  const frame = visibleLiveFrame(), bounds = canvas.getBoundingClientRect();
-  const y = Math.floor((event.clientY - bounds.top) * (frame?.rows.length ?? 0) / bounds.height);
-  const row = frame?.rows[y];
-  if (!row || !Array.from({length:frame.cols}, (_, x) => rowCell(row,x).text).join('').includes('sandbox:/mnt/data/')) return;
+  if (!artifactAt({clientX:event.clientX,clientY:event.clientY})) return;
   codexLinkPointer = { x:event.clientX, y:event.clientY, owner };
 }, true);
 function cancelCodexLink() {
@@ -3399,16 +3398,27 @@ function showHyperlinkUnderline(link){
   linkHint.style.width=`${(end-start)*CELL_WIDTH}px`;
   linkHint.hidden=false;
 }
+function artifactAt(event, frame=visibleLiveFrame()) {
+  if (!event || !owner || fullscreenCodexOwner !== owner || owner.session === sshSession ||
+      remoteShellTabs.has(epoch) || changingTab || recovery || input.disabled || inlineHistory.active() ||
+      frame?.screen !== 'alternate' || frame.session !== owner.session || frame.epoch !== owner.epoch ||
+      liveSelection?.snapshot() || event.buttons) return null;
+  const point = terminalCellAt(frame,canvas,event.clientX,event.clientY);
+  if (!point) return null;
+  return artifactHit(admittedRows(frame.rows)[point.row],frame.cols,point.col);
+}
 function refreshHyperlinkHint(frame=visibleLiveFrame()){
   const pointer=hoveredLinkPoint;
   if(!owner||owner!==pointer?.attachment||!frame)hoveredLinkPoint=null;
   const image=(hoveredLinkPoint?.plain||hoveredLinkPoint?.ctrlOnly)&&imageAt(pointer,frame);
   const link=(image||hoveredLinkPoint?.ctrlOnly)&&hyperlinkAt(pointer,frame);
   const reference=image&&!link&&filePreview.terminalReferenceAt?.(pointer);
-  const visible=(link||image)&&(!document.elementFromPoint||document.elementFromPoint(pointer.clientX,pointer.clientY)===canvas);
+  const artifact=hoveredLinkPoint?.plain&&artifactAt(pointer,frame);
+  const visible=(link||image||artifact)&&(!document.elementFromPoint||document.elementFromPoint(pointer.clientX,pointer.clientY)===canvas);
   let title='';
   if(visible){
-    if(pointer.ctrlOnly&&link)title=`Ctrl-click to open ${link.target}`;
+    if(artifact)title='Click to preview ' + artifact.uri.slice('sandbox:'.length);
+    else if(pointer.ctrlOnly&&link)title=`Ctrl-click to open ${link.target}`;
     else if(pointer.ctrlOnly&&reference)title=`Ctrl+Click to preview ${reference.path}`;
     else if(pointer.ctrlOnly)title='Ctrl-click to copy image';
     else title='Click to open in the default image viewer'+(link||reference?'':' · Ctrl-click to copy image');
@@ -3442,7 +3452,7 @@ globalThis.addEventListener?.('blur',clearHyperlinkHint);
 document.addEventListener?.('visibilitychange',()=>{if(document.hidden)clearHyperlinkHint();});
 canvas.addEventListener('pointermove',event=>{
   if(movedFromImage(event))cancelImagePress();
-  hoveredLinkPoint={attachment:owner,clientX:event.clientX,clientY:event.clientY,...pointerModifiers(event)};
+  hoveredLinkPoint={attachment:owner,clientX:event.clientX,clientY:event.clientY,buttons:event.buttons,...pointerModifiers(event)};
   refreshHyperlinkHint();
 });
 canvas.addEventListener('pointerleave',clearHyperlinkHint);

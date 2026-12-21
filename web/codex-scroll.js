@@ -336,10 +336,6 @@ export function installCodexScroll({
         stop();
         return;
       }
-      if (!gesture && previous?.frame) {
-        raw = copy();
-        previous.keys = keys(previous.frame);
-      }
       gesture = {
         direction,
         owner: getOwner(),
@@ -372,8 +368,15 @@ export function installCodexScroll({
         cancel(ticket);
         ticket = null;
       }
-      const old = raw,
-        oldFrame = previous;
+      // Capture the still-visible source only when a publication arrives.
+      // Wheel dispatch stays free of canvas uploads and full-grid signatures.
+      // A reversal already restored the last raw frame in stop().
+      const oldFrame = previous;
+      if (!raw && valid() && sameSurface()) {
+        raw = copy();
+        if (oldFrame && !oldFrame.keys) oldFrame.keys = keys(oldFrame.frame);
+      }
+      const old = raw;
       restoreRaw();
       paint();
       const active = valid() && frame.screen === 'alternate';

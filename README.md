@@ -1200,9 +1200,11 @@ in scroll position. Dividers and neighboring panes remain fixed. During a
 resize, tab change or ambiguous redraw, Aether shows the current CLI frame
 directly.
 
-In a local foreground Codex CLI session, click a visible
-`sandbox:/mnt/data/…` path to open an image, report, spreadsheet or ZIP
-archive in its default desktop application. No Ctrl key is needed. The file
+In a local foreground Codex CLI session, hover over a visible
+`sandbox:/mnt/data/…` path to see the hand cursor and file hint. Click
+the path to open the image, report, spreadsheet or ZIP archive in its
+default desktop application. No Ctrl key is needed. Dragging selects
+text without opening the file. The file
 must exist under the local `/mnt/data` directory. Remote sessions and
 symlinks leading outside this directory cannot trigger this action.
 

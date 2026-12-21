@@ -56,7 +56,7 @@ test('presentation uses bounded source bands and input cancels to the current ra
   const listeners = new Map(),
     documentListeners = new Map(),
     draws = [];
-  let allocations = 0;
+  let allocations = 0, cellReads = 0;
   const context = {
     drawImage(...args) {
       draws.push(args);
@@ -98,10 +98,19 @@ test('presentation uses bounded source bands and input cancels to the current ra
     screen: 'alternate',
     layout: 1,
     cols: 1,
-    rows: lines.map((text) => [{ text, width: 1, style: 0 }]),
+    rows: lines.map((text) => new Proxy([{ text, width: 1, style: 0 }], {
+      get(target, key) {
+        if (key === '0') cellReads++;
+        return Reflect.get(target, key);
+      },
+    })),
   });
   view.paint(frame(a), () => {});
+  const workBeforeWheel = draws.length;
   listeners.get('wheel')({ defaultPrevented: true, deltaY: -1 });
+  assert.equal(allocations, 0, 'wheel does not allocate a canvas');
+  assert.equal(cellReads, 0, 'wheel does not scan terminal cells');
+  assert.equal(draws.length, workBeforeWheel, 'wheel does not upload pixels');
   view.paint(frame(b), () => {});
   assert.equal(callbacks.size, 1);
   const rectangles = draws.filter((args) => args.length === 9);
