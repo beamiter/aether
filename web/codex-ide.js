@@ -210,6 +210,7 @@ export function installCodexIde(document, invoke) {
           clearPreview(); files.reset();
           controls();
           drafts.retire(snapshot.threads);
+          renderThreadOptions();
         }
       }
     } finally {
@@ -414,7 +415,7 @@ export function installCodexIde(document, invoke) {
       key,
       id: entry.id,
       kind: entry.kind,
-      paths: entry.paths,
+      paths: entry.paths?.slice(),
       node: container,
       insert,
       heading,
@@ -456,7 +457,8 @@ export function installCodexIde(document, invoke) {
     const visibleThreads = query
       ? snapshot.threads.filter(t => (t.title || t.id).toLowerCase().includes(query) || t.id.toLowerCase().includes(query))
       : snapshot.threads;
-    const nextSig = `${query}\u0001` + visibleThreads.map(t => `${t.id}\0${t.title || t.id}\0${drafts.hasDraft(t.id)}`).join('\n');
+    const nextSig = `${query}\u0001` + visibleThreads.map(t =>
+      `${t.id}\0${t.title || t.id}\0${drafts.hasDraft(t.id)}\0${files.hasReview(t.id)}`).join('\n');
     if (nextSig !== threadSignature || threads.children.length === 0) {
       threadSignature = nextSig;
       threads.replaceChildren();
@@ -467,7 +469,8 @@ export function installCodexIde(document, invoke) {
       for (const thread of visibleThreads) {
         const option = document.createElement('option');
         option.value = thread.id;
-        option.textContent = (drafts.hasDraft(thread.id) ? 'Draft · ' : '') + (thread.title || thread.id);
+        option.textContent = (drafts.hasDraft(thread.id) ? 'Draft · ' : '') +
+          (files.hasReview(thread.id) ? 'Review · ' : '') + (thread.title || thread.id);
         threads.append(option);
       }
     }
@@ -516,8 +519,9 @@ export function installCodexIde(document, invoke) {
     if (lease !== null && lease !== view.lease) return;
     if (snapshot && snapshot.revision > view.snapshot.revision) return;
     const thread = view.snapshot.thread_id ?? null;
+    const previousThread = snapshot?.thread_id ?? null;
     const projectChanged = !snapshot || snapshot.root !== view.snapshot.root;
-    const changed = projectChanged || thread !== (snapshot?.thread_id ?? null);
+    const changed = projectChanged || thread !== previousThread;
     const position = changed ? null : transcript.capture();
     const approvalChanged = changed || snapshot?.approval?.token !== view.snapshot.approval?.token;
     if (changed || snapshot?.running !== view.snapshot.running) turnEpoch++;
@@ -525,7 +529,8 @@ export function installCodexIde(document, invoke) {
     lease = view.lease; snapshot = view.snapshot;
     if (changed) {
       clearPreview();
-      files.reset();
+      files.switchThread(previousThread, thread, projectChanged,
+        navigation?.action === 'archive' && thread === null);
       search.reset();
       drafts.switchTo(thread, projectChanged);
       expanded.clear();
@@ -600,7 +605,7 @@ export function installCodexIde(document, invoke) {
           cached.text = entry.text || '';
         }
         cached.details = entry.details || '';
-        cached.paths = entry.paths;
+        cached.paths = entry.paths?.slice();
         if (cached.insert) cached.insert.hidden = !cached.text.trim();
         cached.matches = null;
         nextNodes.push(cached.node);
@@ -640,7 +645,7 @@ export function installCodexIde(document, invoke) {
     if (approvalText.textContent !== message) approvalText.textContent = message;
     if (approvalChanged) approvalText.scrollTop = 0;
     controls();
-    files.refresh(renderedRows, refsChanged);
+    files.refresh(renderedRows, refsChanged, !!snapshot.ready);
     search.refresh(renderedRows, structureChanged);
     transcript.restore(renderedRows, position, prepended, newOutput);
     schedule();
@@ -652,7 +657,7 @@ export function installCodexIde(document, invoke) {
     // An accepted action only queues a native request. Its receipt can still
     // show the old thread. Never send that draft while a switch is pending.
     if (action === 'resume' || action === 'new' || action === 'archive') {
-      navigation = {target:action === 'resume' ? extra.thread : null, revision:snapshot.revision};
+      navigation = {action, target:action === 'resume' ? extra.thread : null, revision:snapshot.revision};
     }
     busy = true; controls();
     try {
@@ -890,7 +895,8 @@ export function installCodexIde(document, invoke) {
   });
   older?.addEventListener('click', () => { void act('older'); });
   threads.addEventListener('change', async () => {
-    if (!threads.value) return;
+    const retry = snapshot?.error && !snapshot.entries.length;
+    if (!threads.value || (threads.value === snapshot?.thread_id && !retry)) return;
     clearPreview();
     const ok = await act('resume', {thread:threads.value});
     if (!ok) threads.value = snapshot?.thread_id ?? '';

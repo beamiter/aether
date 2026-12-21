@@ -354,6 +354,47 @@ EXERCISE = r"""
   check(items.lastElementChild.querySelector('.codex-ide-copy').disabled, 'empty message can overwrite clipboard');
   entries.pop();
   render();
+  // Replaying a thread can change every local entry ID. Wait for its first
+  // ready page and keep saved notes separate even for identical diffs.
+  const sharedChange = {...change, id:8, paths:['src/shared.rs'], details:'+ shared'};
+  Object.assign(snapshot, {thread_id:'alpha', ready:true, approval:null, entries:[sharedChange],
+    threads:[{id:'alpha', title:'Alpha'}, {id:'beta', title:'Beta'}]});
+  render();
+  get('files-toggle').click();
+  list.querySelector('.codex-ide-file-review button:last-child').click();
+  const edit = () => list.querySelector('.codex-ide-file-annotate');
+  edit().click();
+  note.value = 'Check alpha only';
+  note.dispatchEvent(new Event('input'));
+  saveNote.click();
+  edit().click();
+  note.value = 'unfinished edit';
+  note.dispatchEvent(new Event('input'));
+  snapshot.thread_id = 'beta';
+  render();
+  get('files-toggle').click();
+  check(get('threads').options[1].textContent === 'Review · Alpha' && !note.value &&
+        get('files-editor').hidden && progress.textContent === '0 / 1 reviewed' &&
+        edit().textContent === 'Add note' && !list.textContent.includes('Check alpha only'),
+        'review leaked across conversations');
+  Object.assign(snapshot, {thread_id:'alpha', ready:false, entries:[]});
+  render();
+  get('files-toggle').click();
+  Object.assign(snapshot, {ready:true, entries:[{...sharedChange, id:34}]});
+  render();
+  check(progress.textContent === '1 / 1 reviewed' && edit().textContent === 'Edit note' &&
+        edit().clientWidth && pane.scrollWidth <= pane.clientWidth + 1 &&
+        list.textContent.includes('Check alpha only') && !list.textContent.includes('unfinished edit'),
+        'saved review failed to resume after paginated loading');
+  snapshot.thread_id = 'beta';
+  render();
+  snapshot.thread_id = 'alpha';
+  snapshot.entries[0].details = '+ changed';
+  render();
+  get('files-toggle').click();
+  check(progress.textContent === '0 / 1 reviewed' && edit().textContent === 'Check note' &&
+        get('files-followup').disabled && calls.length === 1,
+        'revised review restored a mark or a current note');
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """

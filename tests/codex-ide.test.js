@@ -1841,6 +1841,186 @@ function noteHarness(invoke) {
  return {...h,change,render,annotate,type,filterNotes,save};
 }
 
+test('returning to a conversation restores only its saved review across rekeyed entries',()=>{
+ const {get,change,render,annotate,type,save,filterNotes}=noteHarness();
+ const a=change(1,'lib.rs','Edit\n--- lib.rs [update]\n+ current');
+ const threads=[{id:'review',title:'Alpha'},{id:'b',title:'Beta'}];
+ const dropdown=get('threads'),toggle=get('files-toggle'),draft=get('files-followup');
+ render(1,[a],{threads});toggle.click();
+ fileAt(get).mark.click();fileAt(get).pick.click();
+ save('Alpha only');filterNotes();
+ draft.handlers.pointerdown();
+ const oldMark=fileAt(get).mark,oldEdit=annotate();
+ oldEdit.click();type('unfinished');
+ render(2,[a],{thread_id:'b',threads});toggle.click();
+ assert.equal(dropdown.children[1].textContent,'Review · Alpha');
+ assert.equal(get('files-note-input').value,'');assert(get('files-editor').hidden);
+ assert.equal(get('files-progress').textContent,'0 / 1 reviewed');
+ assert(!get('files-list').textContent.includes('Alpha only'));
+ assert.equal(annotate().textContent,'Add note');
+ save('Beta only');
+ render(3,[{...a,id:18}],{threads});toggle.click();
+ oldEdit.click();oldMark.click();draft.handlers.click({detail:1});
+ assert.equal(get('input').value,'');assert(get('files-editor').hidden);
+ assert.equal(get('files-scope').value,'all');assert(get('files-selected').disabled);
+ assert.equal(dropdown.children[1].textContent,'Alpha');
+ assert.equal(dropdown.children[2].textContent,'Review · Beta');
+ assert.equal(get('files-progress').textContent,'1 / 1 reviewed');
+ assert.equal(annotate().textContent,'Edit note');
+ draft.click();assert(get('input').value.endsWith('Alpha only'));
+ assert(!get('input').value.includes('Beta only'));
+ render(4,[{...a,id:19}],{thread_id:'b'});toggle.click();
+ assert.equal(get('files-progress').textContent,'0 / 1 reviewed');
+ annotate().click();assert.equal(get('files-note-input').value,'Beta only');
+});
+
+test('a missing, partial, unfinished or revised change cannot silently restore review progress',()=>{
+ for(const [before,after] of [
+  [{},{text:'Renamed'}],[{},{details:'+ next'}],[{},{status:'inProgress'}],
+  [{},{paths:['lib.rs','../hidden']}],[{},{paths:['./lib.rs']}],
+  ...[{status:'inProgress'},{status:'failed'},{paths:['lib.rs',null]},{details:''},{details:'+'+'x'.repeat(24*1024)},
+      {details:'--- lib.rs\n+ clipped…'},{details:'clipped…\n\n--- another.rs\n+ text'},
+      {details:'Edit\n--- lib.rs [update]'},{details:'Edit\n--- lib.rs [update]\n\n--- second.rs\n+ text'},
+      {details:'Edit\n--- first.rs\n+ text\n\n--- lib.rs [update]'},{details:'Edit\n'},
+      {text:'文件 1 · 差异预览已达上限'},{text:'文件 25 · 仅统计前 24 项'},
+      {text:'文件 14 · 仅索引前 24 个路径'}].map(patch=>[patch,patch])
+ ]){
+  const {get,change,render,save,annotate}=noteHarness();
+  const a={...change(1,'lib.rs'),...before},b={...a,...after};
+  render(1,[a]);get('files-toggle').click();save('keep this');fileAt(get).mark.click();
+  render(2,[],{thread_id:'other'});
+  render(3,[b]);get('files-toggle').click();
+  assert.equal(get('files-progress').textContent,'0 / 1 reviewed');
+  assert.equal(annotate().textContent,'Check note');
+  assert(get('files-followup').disabled);
+  render(4,[],{thread_id:'other'});
+  render(5,[a]);get('files-toggle').click();
+  assert.equal(annotate().textContent,'Check note');
+  annotate().click();assert.equal(get('files-note-input').value,'keep this');
+ }
+});
+
+test('bounded evidence charges shared diffs once and keeps excess notes for manual review',()=>{
+ const {get,change,render,save,filterNotes,annotate}=noteHarness();
+ // 85 such rows fit the two-million-unit budget. The 86th does not.
+ const entries=Array.from({length:86},(_,i)=>change(i+1,i+'.rs','+'.repeat(24*1024-16)));
+ entries.at(-1).paths.push('shared.rs');
+ render(1,entries);get('files-toggle').click();
+ get('files-scope').value='unreviewed';get('files-scope').handlers.change();
+ for(let i=0;i<87;i++){
+  if(i===86)save('older change');
+  fileAt(get).mark.click();
+ }
+ render(2,[],{thread_id:'b'});render(3,entries);get('files-toggle').click();
+ assert.equal(get('files-progress').textContent,'86 / 87 reviewed');
+ filterNotes();assert.equal(annotate().textContent,'Check note');
+ assert(get('files-list').textContent.includes('older change'));
+});
+
+test('only the first ready page restores reviews, including after interrupted loading',()=>{
+ const {get,change,render,save,annotate,filterNotes}=noteHarness();
+ const a=change(1,'a.rs'),b=change(2,'b.rs'),toggle=get('files-toggle');
+ render(1,[a,b]);toggle.click();save('b');fileAt(get).mark.click();fileAt(get,1).mark.click();
+ render(2,[],{thread_id:null});render(3,[],{ready:false});
+ get('close').click();assert(get('discard').open);get('keep').click();
+ render(4,[],{thread_id:'other'});render(5,[],{ready:false});
+ toggle.click();assert(get('files-notes').hidden);
+ render(6,[{...a,id:4},{...b,id:5}]);
+ assert.equal(get('files-progress').textContent,'2 / 2 reviewed');
+ assert.equal(annotate().textContent,'Edit note');
+ render(7,[],{thread_id:'other'});render(8,[],{ready:false});render(9,[],{has_more_turns:true});
+ toggle.click();filterNotes();
+ assert.match(get('files-note-count').textContent,/1 to check/);
+ assert.match(get('files-list').textContent,/Change no longer loaded/);
+ render(10,[a,b]);
+ assert.equal(get('files-progress').textContent,'0 / 2 reviewed');
+ assert.equal(annotate().textContent,'Check note');
+ assert(get('files-followup').disabled);annotate().click();
+ get('files-note-save').click();assert(!get('files-followup').disabled);
+});
+
+test('the review cache holds eight inactive conversations and evicts least recently used first',()=>{
+ const {get,change,render,save,annotate}=noteHarness();
+ let revision=0;
+ const visit=i=>{
+  render(++revision,[change(revision,'same.rs')],{thread_id:'t'+i});
+  get('files-toggle').click();
+ };
+ for(let i=0;i<9;i++){visit(i);save('question '+i);fileAt(get).mark.click();}
+ visit(0);assert.equal(get('files-progress').textContent,'1 / 1 reviewed');
+ assert(get('files-list').textContent.includes('question 0'));
+ visit(9);save('question 9');
+ visit(1);assert.equal(annotate().textContent,'Add note');
+ assert.equal(get('files-progress').textContent,'0 / 1 reviewed');
+ visit(0);assert.equal(annotate().textContent,'Edit note');
+ visit(8);assert(get('files-list').textContent.includes('question 8'));
+});
+
+test('new conversations do not inherit a review and successful archive forgets only its owner',async()=>{
+ let receipt;
+ const actions=[];
+ const {get,api,change,save,annotate}=noteHarness(async(name,args)=>{
+  actions.push(args.operation.action);
+  return receipt;
+ });
+ const show=(revision,thread_id,extra={})=>{
+  receipt=view({revision,thread_id,entries:[change(3,'a.rs')],...extra});
+  api.render(receipt);
+ };
+ const toggle=get('files-toggle');
+ show(1,'a',{threads:[{id:'a'}]});toggle.click();save('A');
+ await get('threads').handlers.change(); // Selecting the current thread avoids reloading it.
+ get('new').click();await settle();
+ show(2,null);toggle.click();assert(get('files-notes').hidden);save('temporary');
+ show(3,'b');toggle.click();assert(get('files-notes').hidden);save('B');
+ get('archive').click();await settle();
+ show(4,'b',{error:'could not archive'});
+ show(5,null);toggle.click();assert(get('files-notes').hidden);
+ show(6,'b');toggle.click();assert.equal(annotate().textContent,'Edit note');
+ get('archive').click();await settle();
+ show(7,'b',{ready:false});show(8,null);show(9,'b');toggle.click();
+ assert.equal(annotate().textContent,'Add note');
+ show(10,'a');toggle.click();annotate().click();
+ assert.equal(get('files-note-input').value,'A');
+ assert.deepEqual(actions,['new','archive','archive']);
+});
+
+test('a failed first history page can be retried without automatically confirming the missing note',async()=>{
+ const actions=[],thread_id='review',threads=[{id:thread_id}];
+ const {get,render,save,change,annotate}=noteHarness(async(name,args)=>{
+  actions.push(args.operation);
+  return view({revision:4,thread_id,threads,ready:false});
+ });
+ const a=change(1,'a.rs');
+ render(1,[a]);get('files-toggle').click();save('prior');
+ render(2,[],{thread_id:'b'});
+ render(3,[],{threads,error:'unable to load history',running:false,approval:null});
+ await get('threads').handlers.change();assert.deepEqual(actions,[{action:'resume',thread:thread_id}]);
+ render(5,[a]);get('files-toggle').click();
+ assert.equal(annotate().textContent,'Check note');
+});
+
+test('project changes and closing or losing a lease purge parked reviews',async t=>{
+ const {get,api,change,render,save,annotate}=noteHarness(async name=>{
+  if(name==='codex_ide_snapshot')throw Error('The Codex workspace changed.');
+ });
+ const a=change(1,'a.rs'),toggle=get('files-toggle');
+ render(1,[a]);toggle.click();save('secret');
+ render(2,[a],{thread_id:'b'});toggle.click();save('other');
+ render(3,[a],{thread_id:'b',root:'/another'});toggle.click();assert(get('files-notes').hidden);
+ render(4,[a]);toggle.click();assert.equal(annotate().textContent,'Add note');
+ save('secret');render(5,[],{thread_id:'b'});get('close').click();
+ assert(get('discard').open);await get('discard-close').click();
+ get('open').click();
+ api.render({...view({entries:[a],thread_id:'review'}),lease:2});toggle.click();
+ assert.equal(annotate().textContent,'Add note');
+ save('secret');api.render({...view({revision:2,thread_id:'b',threads:[{id:'review'}]}),lease:2});
+ assert.match(get('threads').textContent,/Review ·/);
+ t.mock.timers.tick(100);await settle();
+ assert(!get('threads').textContent.includes('Review ·'));
+ assert(toggle.disabled);await get('close').click();assert(!get('discard').open);
+});
+
 test('closing protects hidden note edits and saved notes even with an empty composer',async()=>{
  const calls=[];
  const {get,change,render,annotate,type}=noteHarness(async name=>{calls.push(name);});

@@ -125,9 +125,8 @@ unique matching header. Otherwise it opens the full change at the top.
 Marks stay in memory while you filter, close and reopen **Files**, or
 continue the conversation. A new change, a revised diff or status, or
 removal of the change from loaded history clears its mark. A revision to
-a shared diff can clear marks for several paths. Switching conversations
-or projects clears all marks. Marking a file never grants approval, sends
-a message or reads the file.
+a shared diff can clear marks for several paths. Marking a file never
+grants approval, sends a message or reads the file.
 
 ### Add review notes to changed files
 
@@ -158,8 +157,27 @@ combined draft exceeds 64 KiB, its contents stay unchanged.
 When a change updates or disappears, **Check note** keeps the original
 text available and excludes it from new drafts. Review the latest change
 and choose **Confirm note** to include it again. If the change is no
-longer loaded, you can still find the note in **With notes**. Switching
-conversations or projects and closing the session clear all notes.
+longer loaded, you can still find the note in **With notes**.
+
+### Return to a file review
+
+Look for **Review ·** in the project conversation list. While this workspace
+stays open, the panel keeps saved notes and review marks in memory for the
+active conversation and up to eight others. Returning to a review makes it
+the most recent one. When the cache fills, the least recently used review
+is discarded. Save edits before switching. Unfinished notes, file selections
+and filters reset when you switch.
+
+On return, Aether checks the latest change for each reviewed path on the
+first loaded page. Both versions must be complete and have matching paths,
+status, summary and diff. A missing, incomplete, revised or possibly
+truncated change loses its mark. Its note stays available under
+**Check note**. Loading older
+history later still requires you to confirm that note.
+
+Archiving a conversation discards its review. Changing projects, losing
+the workspace connection or closing the session clears all reviews. Hide
+the panel to keep them. The review cache is never written to disk.
 
 ### Copy a review checklist
 

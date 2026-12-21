@@ -95,9 +95,9 @@ function indexFiles(rows) {
       }
       if (ref.change && !file.change) {
         // Keep the newest structured change independent of the mention
-        // cursor. Snapshot immutable strings since cached rows mutate in place.
+        // cursor. Keep only immutable fields since cached rows mutate in place.
         file.change = {key:row.key, path:ref.path, raw:ref.raw, status:row.status,
-          text:row.text, details:row.details};
+          text:row.text, details:row.details, paths:row.paths};
         file.latest = question >= 0 && i > question;
       }
       file.mentions.push({...ref, key:row.key});
@@ -106,9 +106,52 @@ function indexFiles(rows) {
   return files;
 }
 
+function sameRevision(a, b) {
+  return !!(a && b && a.raw === b.raw && a.status === b.status &&
+    a.text === b.text && a.details === b.details &&
+    a.paths.length === b.paths.length && a.paths.every((path, i) => path === b.paths[i]));
+}
+
 function sameChange(a, b) {
-  return a === b || !!(a && b && a.key === b.key && a.raw === b.raw &&
-    a.status === b.status && a.text === b.text && a.details === b.details);
+  return a === b || !!(a && b && a.key === b.key && sameRevision(a, b));
+}
+
+const MAX_PARKED = 8, MAX_EVIDENCE = 2 * 1024 * 1024;
+const PARTIAL = /差异预览已达上限|仅统计前 24 项|仅索引前 24 个路径/u;
+const EMPTY_SECTION = /(?:^|\n\n)--- [^\n]*(?:\n[ \t]*)*(?=\n\n--- |$)/u;
+
+function completeRevision({status, text, details, paths}) {
+  if (status !== 'completed' || !text || PARTIAL.test(text) || details === text ||
+      paths.some(path => typeof path !== 'string')) return false;
+  // Native activity details include the title. A header without a patch
+  // is insufficient, even if another file in the same group has a diff.
+  const patch = details.startsWith(text + '\n') ? details.slice(text.length + 1) : details;
+  // Removing CRs after clipping can leave only the ellipsis, even when
+  // the preview ends up below the native limit.
+  return patch.length < 24 * 1024 && !!patch.trim() &&
+    !patch.includes('…') && !EMPTY_SECTION.test(patch);
+}
+
+// Entry IDs are local to the loaded transcript. Retain exact evidence for
+// reviewed or annotated changes only. Share the immutable strings and charge
+// each multi-file row once, in UTF-16 code units. Never retain transcript nodes.
+function captureReview(files, notes) {
+  const versions = new Map(), counted = new Set();
+  let remaining = MAX_EVIDENCE;
+  for (const [path, {change, reviewed}] of files) {
+    const note = notes.get(path);
+    if (!change || (!reviewed && (!note || note.stale))) continue;
+    if (!counted.has(change.key)) {
+      if (!completeRevision(change)) continue;
+      const size = change.text.length + change.details.length +
+        change.paths.reduce((sum, path) => sum + path.length, 0);
+      if (size > remaining) continue;
+      remaining -= size;
+      counted.add(change.key);
+    }
+    versions.set(path, {change, reviewed});
+  }
+  return versions.size || notes.size ? {notes:new Map(notes), versions} : null;
 }
 
 // A single change can describe several files. The native formatter separates
@@ -185,9 +228,10 @@ export function installConversationFiles(document, get, actions) {
   // Keep the reference itself, independent of the live mention cursor. Map
   // insertion order is also the order in the review draft.
   const picks = new Map();
-  // Notes outlive the loaded history, never the conversation. Once a
-  // revision changes, only explicit reconfirmation can make a note current.
-  const notes = new Map();
+  // The panel owns a single project and lease. Neither parked reviews nor
+  // the one waiting for its first ready snapshot are written to storage.
+  const notes = new Map(), parked = new Map();
+  let restoring = null;
   const editor = get('files-editor'), input = get('files-note-input');
   const save = get('files-note-save'), remove = get('files-note-remove');
   const followup = get('files-followup'), noteCount = get('files-note-count');
@@ -319,7 +363,7 @@ export function installConversationFiles(document, get, actions) {
     state.textContent = !available ? 'Change no longer loaded. This note will stay out of drafts.' :
       editing.review?.stale ? 'Change updated. Reopen the change and confirm this note before using it in drafts.' :
       editing.stale ? 'Change updated. Confirm only after checking the new diff.' :
-      'Local to this conversation. Switching conversations clears notes.';
+      'Saved in memory for this conversation and up to 8 others. Closing the workspace clears notes.';
     state.dataset.warning = String(editing.stale);
     // Count Unicode scalar values, including supplementary characters.
     const length = input.value.length > 2 * NOTE_LIMIT ? null : Array.from(input.value).length;
@@ -659,8 +703,9 @@ export function installConversationFiles(document, get, actions) {
     const shifted = anchor.getBoundingClientRect().top - (retained ? buttonTop : rowTop);
     if (shifted) list.scrollTop += shifted;
   }
-  function refresh(entries, refsChanged = false) {
-    if (!refsChanged && entries === rows) return;
+  function refresh(entries, refsChanged = false, ready = true) {
+    if (restoring && !ready) return;
+    if (!restoring && !refsChanged && entries === rows) return;
     rows = entries;
     const next = indexFiles(entries);
     const old = files.values();
@@ -694,7 +739,7 @@ export function installConversationFiles(document, get, actions) {
         unchanged = false;
       }
     }
-    if (unchanged) return;
+    if (unchanged && !restoring) return;
     // An evicted note stays accessible in With notes, but never silently
     // re-enters a draft if the old record later reappears in history.
     for (const [path, note] of notes) {
@@ -703,6 +748,19 @@ export function installConversationFiles(document, get, actions) {
     if (editing && !sameChange(files.get(editing.path)?.change, next.get(editing.path)?.change)) {
       editing.stale = true;
       if (editing.review) editing.review.stale = true;
+    }
+    if (restoring) {
+      // Consume once, even when the initial page is empty. Older pages
+      // must never silently confirm a previously missing note.
+      for (const [path, note] of restoring.notes) {
+        if (!sameRevision(restoring.versions.get(path)?.change, next.get(path)?.change)) note.stale = true;
+        notes.set(path, note);
+      }
+      for (const [path, {change, reviewed}] of restoring.versions) {
+        const file = next.get(path);
+        if (reviewed && sameRevision(change, file?.change)) file.reviewed = true;
+      }
+      restoring = null;
     }
     files = next;
     setLabel(toggle, files.size ? 'Files (' + files.size + ')' : 'Files');
@@ -722,7 +780,8 @@ export function installConversationFiles(document, get, actions) {
       (editing ? input : inspecting ? selected : filter).focus({preventScroll:true});
     }
   }
-  function reset() {
+  function clearActive() {
+    restoring = null;
     endReview();
     lastPath = null;
     show(false);
@@ -736,14 +795,36 @@ export function installConversationFiles(document, get, actions) {
     refresh([]);
     render(true);
   }
+  function reset() {
+    parked.clear();
+    clearActive();
+  }
+  function switchThread(previous, thread, projectChanged, archived) {
+    if (projectChanged) return reset();
+    // Take the target out before evicting, even when it is currently oldest.
+    const incoming = parked.get(thread);
+    parked.delete(thread);
+    if (!archived && typeof previous === 'string' && previous.trim()) {
+      const outgoing = restoring ?? captureReview(files, notes);
+      if (outgoing) parked.set(previous, outgoing);
+      if (parked.size > MAX_PARKED) parked.delete(parked.keys().next().value);
+    }
+    clearActive();
+    restoring = incoming ?? null;
+  }
   filter.addEventListener('input', () => render(true));
   scope.addEventListener('change', () => render(true));
   more.addEventListener('click', () => { limit += PAGE; render(); });
   toggle.addEventListener('click', () => { if (!toggle.disabled) actions.toggle(pane.hidden); });
   get('files-close').addEventListener('click', () => actions.toggle(false));
   reset();
-  return {refresh, reset, show, endReview, get visible() { return !pane.hidden; },
-    get hasNotes() { return !!(notes.size || (editing && input.value)); },
+  return {refresh, reset, switchThread, show, endReview,
+    hasReview(thread) { return parked.has(thread); },
+    get visible() { return !pane.hidden; },
+    get hasNotes() {
+      return !!(notes.size || (editing && input.value) || restoring?.notes.size ||
+        [...parked.values()].some(review => review.notes.size));
+    },
     composingNote(target) { return composing && target === input; },
     escape() {
       if (reviewing) { actions.toggle(true); return true; }
