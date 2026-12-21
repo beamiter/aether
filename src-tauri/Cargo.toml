@@ -9,9 +9,9 @@ default = ["eva-handoff-recovery"]
 eva-handoff-recovery = []
 
 [dependencies]
-jterm_core = { features = ["image-viewer"], git = "https://github.com/beamiter/jterm_core", rev = "b3aaf0a0e88e9cf3e803813081da07af428db407" }
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "b3aaf0a0e88e9cf3e803813081da07af428db407" }
-jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "b3aaf0a0e88e9cf3e803813081da07af428db407" }
+jterm_core = { features = ["image-viewer"], git = "https://github.com/beamiter/jterm_core", rev = "ea1372605540cc70265c3cb227b2145ad738c50b" }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "ea1372605540cc70265c3cb227b2145ad738c50b" }
+jterm_remote_client = { git = "https://github.com/beamiter/jterm_core", rev = "ea1372605540cc70265c3cb227b2145ad738c50b" }
 libc = "0.2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }

@@ -1,5 +1,18 @@
 # Shared core upgrades
 
+## ea13726 · 2026-12-21
+
+The session, bridge and desktop use `ea1372605540cc70265c3cb227b2145ad738c50b`.
+Starting a new turn clears the previous plan. The client ignores delayed
+plans and errors that identify a different turn. If a start request fails
+or the connection drops before confirmation, a local status entry keeps
+the original text separate from the warning and any local image paths.
+Check the conversation before resending.
+
+If the server acknowledges a stop but sends no completion within 45 seconds,
+the client disconnects and asks you to reconnect. It never resends the
+message automatically.
+
 ## b3aaf0a · 2026-12-21
 
 The session, bridge and desktop use `b3aaf0a0e88e9cf3e803813081da07af428db407`.
