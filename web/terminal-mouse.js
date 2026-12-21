@@ -230,7 +230,14 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
         wheelFraction.ctrl !== ctrl || wheelFraction.direction !== direction) {
       wheelFraction = {frame, geometry, alt, ctrl, direction, rows: 0};
     }
-    let rows = mode === 0 ? event.deltaY / (geometry[3] / frame.rows.length)
+    // WebKitGTK exposes an X11 wheel notch as a pixel distance (usually
+    // 78 px) plus a legacy 120-unit notch. Preserve genuine pixel gestures,
+    // including Wayland finger motion whose legacy axis is -3 * deltaY.
+    const legacy = event.wheelDeltaY ?? event.wheelDelta;
+    const discrete = mode === 0 && event.isTrusted === true &&
+      Math.abs(legacy) === 120 && Math.sign(legacy) === -direction &&
+      Math.abs(legacy + 3 * event.deltaY) > 0.5;
+    let rows = discrete ? direction : mode === 0 ? event.deltaY / (geometry[3] / frame.rows.length)
       : mode === 1 ? event.deltaY : event.deltaY * frame.rows.length;
     if (!Number.isFinite(rows)) rows = direction * 64;
     wheelFraction.rows += Math.max(-64, Math.min(64, rows));

@@ -1172,6 +1172,10 @@ or single code block to your draft. You can start drafting during a reply
 or approval. Each conversation keeps its own text and project images in
 memory. Only an explicit send submits a message.
 
+For fullscreen Codex CLI and other applications using mouse reporting,
+Aether sends one wheel event per recognized WebKitGTK mouse notch. Touchpad
+gestures keep accumulating fractional rows using the terminal cell height.
+
 In a local fullscreen Codex CLI session, left-click an image in a reply or
 its sidebar preview to open it in your default image viewer. Ctrl+click
 copies the image to the clipboard. Existing links keep their Ctrl+click
@@ -1670,3 +1674,6 @@ Node tests cover container admission and the actual controller with a model DOM,
 WebKit directory chooser, physical Ctrl-click and screen-reader acceptance remain
 unverified. A browser without directory selection fails closed instead of guessing
 a root. Shared-core candidate parsing is a follow-up, not an API this slice assumes.
+
+
+Local fullscreen Codex CLI wheel scrolling animates verified translated transcript rows over 82 ms. The composer and unchanged header stay in place. Wide CJK cells and their rendition participate in row matching. Input, selection, tab changes, resizing and ambiguous redraws return directly to the current terminal frame. The effect retains at most two raw canvas images while a wheel gesture is active and sends no additional PTY input. Remote sessions and other fullscreen programs keep their existing rendering.

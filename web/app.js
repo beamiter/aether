@@ -1,3 +1,4 @@
+import {installCodexScroll} from './codex-scroll.js';
 import {installCodexIde} from './codex-ide.js';
 import {installCodexReader} from './codex-reader.js';
 import {EVA_ACTIONS} from './eva-actions-generated.js';
@@ -493,9 +494,14 @@ function reportPaintedWindowPixels(frame) {
     reportWindowPixels(active, String(frame.layout), frame.rows.length, frame.cols, canvas.width, canvas.height);
   }
 }
+let fullscreenCodexOwner=null;
+const codexScroll=installCodexScroll({canvas,
+  eligible:()=>!!owner&&fullscreenCodexOwner===owner&&!sshSession&&!remoteShellTabs.has(epoch)&&!changingTab&&!recovery,
+  getOwner:()=>owner,
+});
 function paintTerminalFrame(frame) {
   lastPaintScale = globalThis.devicePixelRatio || 1;
-  terminalCursor.paint(frame,lastPaintScale);
+  codexScroll.paint(frame,()=>terminalCursor.paint(frame,lastPaintScale));
   reportPaintedWindowPixels(frame);
 }
 function windowPixels(rows, cols) {
@@ -1797,6 +1803,8 @@ function showShellStatus(info,mode){
     codexReader.update(owner,typeof Channel==='function'&&info.inline_codex_history===true&&
       !remoteShellTabs.has(epoch)&&!document.querySelector('#active-pane')?.hidden);
   }
+  fullscreenCodexOwner=info.fullscreen_codex===true&&owner?.session!==sshSession?owner:null;
+  if(!fullscreenCodexOwner)codexScroll.stop();
   const mouse = info.mouse ?? (info.alternate_scroll
     ? {...info.alternate_scroll, tracking: 'alternate_scroll'} : null);
   mouseView = canReportMouse(owner) && mouse ? {owner, mouse} : null;
@@ -1808,6 +1816,7 @@ function showShellStatus(info,mode){
 }
 const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
 function stopTransport(){
+  fullscreenCodexOwner=null;codexScroll.stop();
   codexReader.reset();
   sshPoller.reset();
   inlineHistory.update(null,false);

@@ -366,3 +366,23 @@ test('ignored hover avoids geometry reads while any-motion and captured button p
  assert.equal(button.sent.at(-1).kind,'release');
  assert.deepEqual([button.sent.at(-1).row,button.sent.at(-1).col],[4,4]);
 });
+
+
+test('trusted WebKit wheel notches send one application pulse while finger travel keeps pixel units', async () => {
+  for (const tracking of ['button', 'alternate_scroll', 'any']) {
+    const h = harness(tracking);
+    for (const direction of [-1, 1]) {
+      h.event('wheel', {deltaMode:0, deltaY:78 * direction, wheelDeltaY:-120 * direction, isTrusted:true});
+      await settleWheel();
+    }
+    assert.deepEqual(h.sent.map(report => report.kind), ['wheel_up', 'wheel_down']);
+  }
+  const finger = harness('button');
+  finger.event('wheel', {deltaMode:0, deltaY:-40, wheelDeltaY:120, isTrusted:true});
+  await settleWheel();
+  assert.equal(finger.sent.length, 2);
+  const synthetic = harness('button');
+  synthetic.event('wheel', {deltaMode:0, deltaY:-78, wheelDeltaY:120, isTrusted:false});
+  await settleWheel();
+  assert.equal(synthetic.sent.length, 3);
+});

@@ -128,6 +128,12 @@ impl LiveBridge {
             .and_then(crate::protocol_v4::Counter::new))
     }
 
+    pub fn fullscreen_codex(&self, epoch: u32) -> Result<bool, String> {
+        self.check(epoch)?;
+        let session = self.session.as_ref().unwrap();
+        Ok(session.foreground_is_codex())
+    }
+
     pub fn inline_codex_history(&self, epoch: u32) -> Result<bool, String> {
         self.check(epoch)?;
         let session = self.session.as_ref().unwrap();
