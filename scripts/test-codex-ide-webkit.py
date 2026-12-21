@@ -217,9 +217,13 @@ EXERCISE = r"""
   check(steer.clientWidth > 0 && !steer.disabled && get('send').disabled &&
         panel.scrollWidth <= panel.clientWidth + 1, 'steer clipped or confused with Send');
   const steeringText = input.value;
-  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));
+  const enter = (target, flags={}, type='keydown') => target.dispatchEvent(
+    new KeyboardEvent(type,{key:'Enter',code:'Enter',bubbles:true,cancelable:true,...flags}));
+  enter(input,{ctrlKey:true});
+  enter(input,{},'keyup');
   check(!calls.length, 'ordinary Send shortcut steered a running turn');
   steer.focus();
+  enter(steer);
   steer.click();
   check(calls.length === 1 && calls[0] === 'codex_ide_action' && steer.disabled &&
         input.value === steeringText && document.activeElement === input, 'draft lost before steer confirmation');
@@ -227,6 +231,11 @@ EXERCISE = r"""
   snapshot.steer_accepted = 701;
   render();
   check(!input.value && get('send').disabled, 'confirmed steer did not retire its own draft');
+  check(!enter(input,{repeat:true}) && !enter(input,{ctrlKey:true}),
+        'holding Enter on Steer crossed into the composer');
+  enter(input,{},'keyup');
+  check(enter(input) && enter(input,{repeat:true}), 'ordinary repeated line breaks blocked');
+  enter(input,{},'keyup');
   get('files-toggle').click();
   const retired = list.querySelector('.codex-ide-file-annotate');
   retired.focus();
@@ -308,6 +317,26 @@ EXERCISE = r"""
   get('file-review-end').click();
   check(bar.hidden && !pane.hidden && Math.abs(list.scrollTop-savedTop) <= 1 && document.activeElement === filter &&
         !input.value && calls.length === 1, 'review navigation lost list position or invoked a native operation');
+  get('files-toggle').click();
+  snapshot.running = snapshot.ready = false;
+  const unsent = {kind:'status', id:165, item_type:'unconfirmedInput', status:'unconfirmed',
+    text:' **原文**\n<img src=x>\n', details:'只供本地核对', paths:['src/attached.png']};
+  entries.push(unsent);
+  input.value = 'do not send';
+  render();
+  const notice = items.lastElementChild, copyText = notice.querySelector('.codex-ide-copy');
+  check(notice.querySelector('strong').textContent === 'Send unconfirmed' &&
+        notice.querySelector('pre').textContent === unsent.text && !notice.querySelector('img') &&
+        !notice.textContent.includes(unsent.details) && copyText.clientWidth > 0 &&
+        notice.scrollWidth <= notice.clientWidth + 1, 'unconfirmed notice unsafe, missing or clipped');
+  copyText.click();
+  check(checklist === unsent.text && input.value === 'do not send' && calls.length === 1,
+        'Copy text changed the draft, included metadata or sent a message');
+  unsent.text = '';
+  render();
+  check(items.lastElementChild.querySelector('.codex-ide-copy').disabled, 'empty message can overwrite clipboard');
+  entries.pop();
+  render();
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """

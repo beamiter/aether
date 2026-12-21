@@ -34,6 +34,8 @@ function harness(invoke,defaultView) {
  const nodes=new Map();const get=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
  get('panel').hidden=true;get('preview').hidden=true;
  const document={hidden:false,defaultView,querySelector:s=>get(s.replace('#codex-ide-','')),createElement:tag=>Object.assign(new Element(),{tag}),createTextNode:text=>({tag:'#text',textContent:text})};
+ document.handlers={};
+ document.addEventListener=(name,fn)=>{document.handlers[name]=fn;};
  const api=installCodexIde(document,invoke);
  return {get,api,document};
 }
@@ -977,17 +979,19 @@ test('expired workspace recovers a sole pending message even before a late IPC r
 });
 
 test('only an exact send shortcut submits, and a held button cannot act on a different draft or thread',async()=>{
- const h=harness(()=>assert.fail('stale activation')), {get,api}=h;
+ const h=harness(()=>assert.fail('stale activation')), {get,api,document}=h;
  const input=get('input'),send=get('send'),archive=get('archive');
  api.render(view({thread_id:'a'}));input.value='Typing';
  let submissions=0;
  get('form').requestSubmit=()=>submissions++;
  for(const extra of [{shiftKey:true},{metaKey:true},{altKey:true},{isComposing:true},{keyCode:229},{repeat:true}]){
   input.handlers.keydown({key:'Enter',ctrlKey:true,...extra,preventDefault(){}});
+  document.handlers.keyup({key:'Enter'});
  }
  assert.equal(submissions,0);
  for(const modifier of ['ctrlKey','metaKey']){
   input.handlers.keydown({key:'Enter',[modifier]:true,preventDefault(){}});
+  document.handlers.keyup({key:'Enter'});
  }
  assert.equal(submissions,2);
  send.handlers.pointerdown();input.value+=' more';input.handlers.input();
@@ -1943,6 +1947,39 @@ function clipboard(t, writeText) {
  });
 }
 
+test('Send unconfirmed copies only literal text and never becomes a question or a send action',async t=>{
+ const copied=[];
+ clipboard(t,async text=>copied.push(text));
+ const h=transcriptHarness(),{get,api,items}=h;
+ const text='  **中文** <img src=x>\n[link](secret.rs)\n  ';
+ const entry={id:84,kind:'status',item_type:'unconfirmedInput',status:'unconfirmed',
+  text,paths:['/work/project/screen.png'],details:'请先核对会话再决定是否重发。'};
+ const render=(revision,record)=>api.render(view({thread_id:'a',revision,entries:record?[record]:[]}));
+ get('open').click();render(1,entry);
+ const input=get('input'),row=items.children[0];
+ input.value='next draft';input.setSelectionRange(3,6);
+ assert.equal(row.querySelectorAll('strong')[0].textContent,'Send unconfirmed');
+ assert.match(row.textContent,/Check the conversation before resending manually/);
+ assert(!row.textContent.includes(entry.details));
+ assert.equal(row.querySelectorAll('pre')[0].textContent,text);
+ assert.deepEqual(row.querySelectorAll('.codex-ide-path').map(b=>b.textContent),['Preview screen.png']);
+ assert(!row.querySelectorAll('.codex-ide-insert').length);
+ assert.equal(get('questions').value,'');
+ find(h,'中文');scope(h,'user');assert.equal(get('find-status').textContent,'No matches');
+ const copy=row.querySelectorAll('.codex-ide-copy')[0];
+ assert.equal(copy.textContent,'Copy text');await copy.click();
+ assert.equal(copy.textContent,'Copied');assert.deepEqual(copied,[text]);
+ assert.equal(input.value,'next draft');assert.equal(input.selectionStart,3);assert.equal(input.selectionEnd,6);
+ render(2,{...entry,text:''});
+ const empty=items.children[0].querySelectorAll('.codex-ide-copy')[0];
+ assert(empty.disabled);assert(items.children[0].querySelectorAll('pre')[0].hidden);
+ await empty.click();await copy.click();
+ render(3,{...entry,text:'replaced'});
+ const detached=items.children[0].querySelectorAll('.codex-ide-copy')[0];
+ render(4);await detached.click();
+ assert.deepEqual(copied,[text]);
+});
+
 test('Copy review includes all indexed changes in file order and excludes unrelated data and stale notes',async t=>{
  const copied=[];
  clipboard(t,async text=>copied.push(text));
@@ -2047,6 +2084,57 @@ function steeringHarness(reply) {
  get('open').click();
  return {...h,render,type,input,steer,calls};
 }
+
+test('held Enter stays bound to Steer or a shortcut through turn completion and modifier changes',async()=>{
+ const {render,type,input,steer,get,calls,document}=steeringHarness();
+ let submissions=0;
+ get('form').requestSubmit=()=>submissions++;
+ const press=(target,flags={})=>{
+  const event={target,key:'Enter',code:'Enter',...flags,preventDefault(){this.defaultPrevented=true;}};
+  target.handlers.keydown(event);get('panel').handlers.keydown(event);
+  return !!event.defaultPrevented;
+ };
+ const release=(code='Enter')=>document.handlers.keyup({code});
+ render(1,28);type('additional instruction');
+ assert(!press(steer));await steer.click();assert.equal(calls.length,1);
+ assert(press(input,{repeat:true}));
+ render(2,null,{running:false,steer_accepted:28});
+ assert.equal(input.value,'');type('keep this draft');
+ // WebKitGTK restarts Enter with repeat=false when Ctrl is pressed.
+ assert(press(input,{ctrlKey:true}));assert(press(input,{metaKey:true}));
+ assert.equal(submissions,0);release();
+ render(3,29);
+ assert(press(input,{ctrlKey:true}));render(4,null,{running:false});
+ release('ControlLeft');
+ assert(press(input));assert(press(input,{ctrlKey:true,repeat:true}));assert.equal(submissions,0);
+ release();
+ assert(press(input,{ctrlKey:true}));assert.equal(submissions,1);
+ assert(!press(input,{code:'NumpadEnter'}));
+ assert(!press(input,{code:'NumpadEnter',repeat:true}));
+ release();release('NumpadEnter');
+ for(const shiftKey of [true,false]){
+  assert(!press(input,{shiftKey}));assert(!press(input,{shiftKey,repeat:true}));
+  assert(press(input,{ctrlKey:true}));release();
+ }
+ input.handlers.compositionstart();
+ assert(!press(input,{ctrlKey:true}));
+ get('panel').handlers.keydown({key:'Escape',target:input,keyCode:27});
+ assert(!get('panel').hidden);input.handlers.compositionend();
+ assert(press(input,{ctrlKey:true}));release();
+ assert.equal(submissions,1);
+ assert.equal(input.value,'keep this draft');
+ assert.equal(calls.length,1);
+});
+
+test('pressing Steer keeps an active editor focused but respects keyboard and other focus targets',()=>{
+ const {render,type,input,steer,document}=steeringHarness();
+ render(1,28);type('additional instruction');
+ for(const [target,button,blocked] of [[input,0,true],[input,2,false],[steer,0,false]]){
+  document.activeElement=target;
+  const event={button,preventDefault(){this.blocked=true;}};
+  steer.handlers.mousedown(event);assert.equal(!!event.blocked,blocked);
+ }
+});
 
 test('only an explicit steer sends text to the running turn and only a matching receipt clears it',async()=>{
  const {render,type,input,steer,get,calls}=steeringHarness();

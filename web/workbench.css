@@ -1471,6 +1471,9 @@ select:not([multiple]) {
 #codex-ide-files-list .codex-ide-file-name{padding:2px 0;justify-self:start;text-align:left;overflow-wrap:anywhere;max-width:100%;white-space:normal;font:12px/1.5 var(--mono-font,monospace);color:var(--accent);background:none;border:0}
 #codex-ide-files-list .codex-ide-file-name:hover{text-decoration:underline}
 .codex-ide-user{margin-left:8%;background:var(--surface-2,#172637);padding:10px 12px;border-radius:8px}
+.codex-ide-unconfirmed{border-inline-start:3px solid var(--warning,#f9c974);padding-inline-start:12px}
+.codex-ide-unconfirmed strong{color:var(--warning,#f9c974)}
+.codex-ide-unconfirmed p{font-size:12px;margin:4px 0;overflow-wrap:anywhere}
 #codex-ide-preview{flex:1;min-width:220px;max-width:55%;overflow:auto;border-left:1px solid var(--border,#344455);padding:10px}
 #codex-ide-preview[hidden],#codex-ide-approval[hidden]{display:none}
 #codex-ide-preview:not([hidden]){display:flex;flex-direction:column;min-height:0}

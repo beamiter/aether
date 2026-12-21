@@ -347,6 +347,7 @@ export function installCodexDrafts(document, get, showFile) {
   return {controls, switchTo, appendMessage, appendCode, capture, setPreview, reconcile, hasDraft, retire,
     steerControls, captureSteer, cancelSteer,
     get steering() { return !!steering; },
+    get composing() { return composing; },
     get generation() { return generation; },
     get editable() { return ready; },
     get awaitingTurn() { return !!pending; },

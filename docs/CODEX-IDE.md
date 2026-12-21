@@ -207,7 +207,8 @@ Codex** and choose **Steer turn** to send it to that turn. This action
 accepts text only, up to 64 KiB of UTF-8. Remove attachments or keep the
 draft for your next turn. The button is unavailable during approvals.
 **Ctrl+Enter** and **Cmd+Enter** remain shortcuts for sending a new
-message once the current turn ends.
+message once the current turn ends. Release Enter before starting another
+action. Holding Enter in the editor still inserts multiple line breaks.
 
 Your text stays in the editor until Codex confirms that specific
 instruction. If you edit the draft or add images while waiting, the
@@ -229,8 +230,13 @@ even while Codex creates the conversation, streams a reply or waits for
 approval. The next message stays in the editor until you send it yourself.
 If the earlier message is unconfirmed, Aether restores it to an empty
 editor or saves it separately with its images. Use **Switch drafts** to
-cycle through them or **Restore draft** when the editor is empty. Check
-the conversation before resending an unconfirmed message.
+cycle through them or **Restore draft** when the editor is empty.
+
+**Send unconfirmed** is a local notice. Check the conversation before
+resending manually, since Codex may already have received the message.
+**Copy text** copies the original message without the reminder or
+attachments. It is disabled for an image-only message. Copying leaves your
+draft unchanged and never resends the message.
 
 Each conversation keeps its own unsent text and images in memory.
 **Draft** marks other conversations with unsent work. **New

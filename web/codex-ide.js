@@ -319,9 +319,11 @@ export function installCodexIde(document, invoke) {
   function buildEntryNode(entry, session, key, refs, pathSig) {
     const isActivity = entry.kind === 'activity';
     const isAssistant = entry.kind === 'assistant';
+    const unconfirmed = entry.kind === 'status' && entry.item_type === 'unconfirmedInput';
     const container = document.createElement(isActivity ? 'details' : 'article');
     container.className = 'codex-ide-entry codex-ide-' +
       (['user','assistant','activity','notice'].includes(entry.kind) ? entry.kind : 'notice');
+    if (unconfirmed) container.className += ' codex-ide-unconfirmed';
     let heading = null, insert = null;
     if (isActivity) {
       container.open = expanded.has(entry.id);
@@ -344,7 +346,7 @@ export function installCodexIde(document, invoke) {
           ? 'Codex · Plan'
           : isAssistant
             ? 'Codex'
-            : 'Session';
+            : unconfirmed ? 'Send unconfirmed' : 'Session';
       head.append(heading);
       if (entry.id > 0 && (entry.kind === 'user' || isAssistant)) {
         insert = document.createElement('button');
@@ -361,15 +363,25 @@ export function installCodexIde(document, invoke) {
         });
         head.append(insert);
       }
-      if (isAssistant) {
+      if (isAssistant || unconfirmed) {
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
         copyBtn.className = 'codex-ide-copy';
-        copyBtn.textContent = 'Copy';
-        copyBtn.addEventListener('click', () => copyText(cachedState.text, copyBtn));
+        copyBtn.textContent = unconfirmed ? 'Copy text' : 'Copy';
+        copyBtn.disabled = unconfirmed && !entry.text;
+        copyBtn.addEventListener('click', () => {
+          if (copyBtn.disabled || panel.hidden || discard.open || review.open ||
+              lease !== session || entryCache.get(key) !== cachedState) return;
+          return copyText(cachedState.text, copyBtn);
+        });
         head.append(copyBtn);
       }
       container.append(head);
+      if (unconfirmed) {
+        const reminder = document.createElement('p');
+        reminder.textContent = 'Check the conversation before resending manually. Copy text excludes attachments.';
+        container.append(reminder);
+      }
     }
     let content = null;
     let bodyBox = null;
@@ -381,6 +393,7 @@ export function installCodexIde(document, invoke) {
     } else {
       content = document.createElement('pre');
       content.textContent = rawText;
+      if (unconfirmed && !rawText) content.hidden = true;
       container.append(content);
     }
     const cachedState = {
@@ -545,7 +558,8 @@ export function installCodexIde(document, invoke) {
       const refs = entryReferences(snapshot.root, entry);
       const pathSig = refs.map(ref => (ref.change ? '+' : '=') + ref.raw).join('\0');
       const wantsRich = entry.kind === 'assistant' && hasMarkdownSyntax(entry.text || '');
-      if (sameType && cached.rich === wantsRich) {
+      // Replacing an unconfirmed message retires its original Copy text button.
+      if (sameType && cached.rich === wantsRich && entry.item_type !== 'unconfirmedInput') {
         // A change can finish or receive a replacement diff without any
         // path changing. The Files review checkmarks depend on this too.
         if (entry.item_type === 'fileChange') {
@@ -659,9 +673,15 @@ export function installCodexIde(document, invoke) {
     schedule();
   });
   hide?.addEventListener('click', hidePanel);
+  // GTK can restart auto-repeat with repeat=false after a modifier changes.
+  // Only Enter presses that started as line breaks may repeat in the editor.
+  const heldEnter = new Map();
+  document.addEventListener?.('keyup', event => heldEnter.delete(event.code || event.key), true);
+  document.defaultView?.addEventListener?.('blur', () => heldEnter.clear());
   panel.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && event.target !== input) heldEnter.set(event.code || event.key, false);
     if (discard.open || review.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        files.composingNote(event.target)) return;
+        (event.target === input && drafts.composing) || files.composingNote(event.target)) return;
     // Only a fresh, unmodified Escape may cancel an unsaved review note.
     // A dialog can return focus here while the key is still held.
     if (event.key === 'Escape' && (event.repeat || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey)) {
@@ -686,6 +706,7 @@ export function installCodexIde(document, invoke) {
     }
   });
   document.addEventListener?.('visibilitychange', () => {
+    if (document.hidden) heldEnter.clear();
     if (!document.hidden && lease !== null && !panel.hidden && !polling) {
       if (timer !== null) clearTimeout(timer);
       timer = null;
@@ -797,10 +818,24 @@ export function installCodexIde(document, invoke) {
     controls();
   });
   input.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && (!!event.ctrlKey !== !!event.metaKey) && !event.shiftKey &&
-        !event.altKey && !event.isComposing && event.keyCode !== 229) {
+    if (event.key !== 'Enter') return;
+    const code = event.code || event.key;
+    if (event.isComposing || event.keyCode === 229 || drafts.composing || event.defaultPrevented) {
+      heldEnter.set(code, false);
+      return;
+    }
+    const newline = !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (event.repeat || heldEnter.has(code)) {
+      if (!newline || !heldEnter.get(code)) {
+        heldEnter.set(code, false);
+        event.preventDefault();
+      }
+      return;
+    }
+    heldEnter.set(code, newline);
+    if ((!!event.ctrlKey !== !!event.metaKey) && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      if (!send.disabled && !event.repeat) get('form').requestSubmit();
+      if (!send.disabled) get('form').requestSubmit();
     }
   });
   threadFilter?.addEventListener('input', () => {
@@ -847,6 +882,10 @@ export function installCodexIde(document, invoke) {
   });
   const canSendSteer = bindPress(steer, () =>
     [turnEpoch, snapshot?.steer_token, drafts.generation].join(':'));
+  steer.addEventListener('mousedown', event => {
+    // Keep typing in the editor while WebKit dispatches the click.
+    if (event.button === 0 && document.activeElement === input) event.preventDefault();
+  });
   steer.addEventListener('click', async event => {
     if (panel.hidden || steer.hidden || !canSendSteer(event)) return;
     const request = drafts.captureSteer(snapshot);

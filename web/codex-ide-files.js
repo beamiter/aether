@@ -65,8 +65,8 @@ export function entryReferences(root, entry) {
   }
   for (const raw of entry.paths ?? []) add(raw, entry.item_type === 'fileChange');
   // Diff lines can contain unrelated source text and synthetic a/ or b/
-  // prefixes. Only the structured file list identifies change records.
-  if (refs.size < 24 && entry.item_type !== 'fileChange') {
+  // prefixes. For unconfirmed messages show only the actual attachments.
+  if (refs.size < 24 && entry.item_type !== 'fileChange' && entry.item_type !== 'unconfirmedInput') {
     const text = extractLinks((entry.text || '') + '\n' + (entry.details || ''), add);
     for (const {path, at} of codexReferences(text)) {
       const after = text.slice(at + path.length);
