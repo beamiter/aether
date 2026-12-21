@@ -207,6 +207,45 @@ EXERCISE = r"""
   list.querySelector('.codex-ide-file-review button').click();
   check(pane.hidden && items.children[162].open && items.children[162].dataset.contextCurrent === 'true' &&
         !calls.length && !get('approval').hidden, 'change jump missed diff or handled approval');
+  snapshot.steer_token = 701;
+  render();
+  const steer = get('steer');
+  check(steer.disabled && steer.hidden, 'steer available during approval');
+  snapshot.approval = null;
+  snapshot.approvals_pending = 0;
+  render();
+  check(steer.clientWidth > 0 && !steer.disabled && get('send').disabled &&
+        panel.scrollWidth <= panel.clientWidth + 1, 'steer clipped or confused with Send');
+  const steeringText = input.value;
+  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));
+  check(!calls.length, 'ordinary Send shortcut steered a running turn');
+  steer.focus();
+  steer.click();
+  check(calls.length === 1 && calls[0] === 'codex_ide_action' && steer.disabled &&
+        input.value === steeringText && document.activeElement === input, 'draft lost before steer confirmation');
+  snapshot.steer_token = 702;
+  snapshot.steer_accepted = 701;
+  render();
+  check(!input.value && get('send').disabled, 'confirmed steer did not retire its own draft');
+  get('files-toggle').click();
+  const retired = list.querySelector('.codex-ide-file-annotate');
+  retired.focus();
+  change.details = '+ another revision';
+  render();
+  check(document.activeElement === list.children[0] && list.children[0].tabIndex === -1 &&
+        !retired.isConnected, 'a revised diff did not leave focus on a neutral row');
+  retired.click();
+  check(get('files-editor').hidden, 'retired note button opened a new editor');
+  filter.value = '';
+  scope.value = 'all';
+  scope.dispatchEvent(new Event('change'));
+  const anchor = list.children[15].querySelector('.codex-ide-file-name');
+  anchor.focus();
+  const anchorTop = anchor.getBoundingClientRect().top;
+  tail.text += ' src/inserted.rs ';
+  render();
+  check(document.activeElement === anchor && Math.abs(anchor.getBoundingClientRect().top-anchorTop) <= 1,
+        'inserting a new reference shifted the focused button');
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """

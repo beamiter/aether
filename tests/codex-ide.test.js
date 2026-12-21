@@ -35,7 +35,7 @@ function harness(invoke,defaultView) {
  get('panel').hidden=true;get('preview').hidden=true;
  const document={hidden:false,defaultView,querySelector:s=>get(s.replace('#codex-ide-','')),createElement:tag=>Object.assign(new Element(),{tag}),createTextNode:text=>({tag:'#text',textContent:text})};
  const api=installCodexIde(document,invoke);
- return {get,api};
+ return {get,api,document};
 }
 function view(extra={}) {
  return {lease:1,snapshot:{revision:1,root:'/work/project',ready:true,running:false,status:'Ready',threads:[],
@@ -156,6 +156,23 @@ test('streaming updates reuse DOM nodes in place and close clears stale workspac
  assert.equal(h.get('threads').children.length,0);
  assert.equal(h.get('meta').hidden,true);
  assert.equal(h.get('plan').hidden,true);
+});
+test('streaming keeps unchanged header text nodes intact, including approval and context labels',()=>{
+ const {get,api}=harness();
+ const data={token_summary:'500 tokens',approval:{token:2,kind:'command',text:'Confirm?'},approvals_pending:2};
+ api.render(view(data));
+ const writes=[];
+ for(const id of ['root','status','meta','approval-title']){
+  const element=get(id);
+  let text=element.textContent;
+  Object.defineProperty(element,'textContent',{get:()=>text,set:value=>{writes.push(id);text=value;}});
+ }
+ api.render(view({...data,revision:2,entries:[message(3,'still working')]}));
+ assert.deepEqual(writes,[]);
+ api.render(view({...data,revision:3,token_summary:'702 tokens',approvals_pending:1,status:'Waiting'}));
+ assert.deepEqual(writes,['status','meta','approval-title']);
+ assert.equal(get('meta').textContent,'702 tokens');
+ assert.equal(get('approval-title').textContent,'Approval required');
 });
 test('markdown replies render code cards, model/effort configure and thread filter/archive work',async()=>{
  const calls=[];
@@ -1160,6 +1177,37 @@ test('review status follows the change identity, diff and status even under an u
  assert.equal(progress.textContent,'0 / 2 reviewed');
 });
 
+test('a retired file action leaves keyboard focus on a neutral row or an empty filter, without activating a replacement',()=>{
+ const {get,api,document}=transcriptHarness();
+ const list=get('files-list'),filter=get('files-filter');
+ const create=document.createElement;
+ document.createElement=tag=>{
+  const element=create(tag);
+  if(tag==='li'){
+   element.closest=()=>element;
+   element.getBoundingClientRect=()=>({top:100*list.children.indexOf(element)-list.scrollTop});
+   element.focus=()=>{document.activeElement=element;};
+  }
+  return element;
+ };
+ list.contains=el=>list.children.includes(el?.closest?.('li'));
+ filter.focus=()=>{document.activeElement=filter;};
+ const render=(revision,entries)=>api.render(view({revision,entries}));
+ const entry={...message(1,'Edit','activity'),item_type:'fileChange',paths:['src/a.rs'],details:'+ before'};
+ get('open').click();render(1,[entry]);get('files-toggle').click();
+ const first=list.children[0],{mark}=fileAt(get);
+ mark.closest=()=>first;
+ mark.getBoundingClientRect=first.getBoundingClientRect;
+ document.activeElement=mark;
+ mark.handlers.keydown({key:' '});
+ render(2,[{...entry,details:'+ after'}]);
+ const updated=list.children[0];
+ assert.notEqual(first,updated);
+ assert.equal(document.activeElement,updated);assert.equal(updated.tabIndex,-1);
+ mark.click();assert.equal(get('files-progress').textContent,'0 / 1 reviewed');
+ render(3,[]);assert.equal(document.activeElement,filter);
+});
+
 test('review buttons reject delayed activations across file filters and closes',()=>{
  const {api,get}=transcriptHarness();
  const activity={...message(2,'Edit','activity'),item_type:'fileChange',paths:['a.rs']};
@@ -1701,8 +1749,8 @@ test('a late paste cannot cross threads and permission requests carry the displa
  assert.equal(h.get('permission').value,'readOnly');
 });
 
-function noteHarness() {
- const h=transcriptHarness(),{api,get}=h;
+function noteHarness(invoke) {
+ const h=transcriptHarness(invoke),{api,get}=h;
  const change=(id,path,details='+ current')=>({...message(id,'Edit','activity'),status:'completed',
    item_type:'fileChange',paths:[path],details});
  const render=(revision,entries,extra={})=>api.render(view({revision,entries,thread_id:'review',running:true,
@@ -1714,6 +1762,29 @@ function noteHarness() {
  get('open').click();
  return {...h,change,render,annotate,type,filterNotes,save};
 }
+
+test('closing protects hidden note edits and saved notes even with an empty composer',async()=>{
+ const calls=[];
+ const {get,change,render,annotate,type}=noteHarness(async name=>{calls.push(name);});
+ render(1,[change(5,'a.rs')]);get('files-toggle').click();
+ annotate().click();type('Keep my question');get('files-close').click();
+ get('close').click();assert(get('discard').open);assert.deepEqual(calls,[]);
+ get('keep').click();get('files-toggle').click();
+ assert.equal(get('files-note-input').value,'Keep my question');
+ get('files-note-save').click();render(2,[]);
+ get('close').click();assert(get('discard').open);assert.deepEqual(calls,[]);
+ get('keep').click();assert.match(get('files-note-count').textContent,/1 to check/);
+ get('close').click();await get('discard-close').click();
+ assert.deepEqual(calls,['codex_ide_close']);assert(get('files-notes').hidden);
+});
+
+test('a blank new note does not block closing a clean session',async()=>{
+ const calls=[];
+ const {get,change,render,annotate}=noteHarness(async name=>{calls.push(name);});
+ render(1,[change(5,'a.rs')]);get('files-toggle').click();annotate().click();
+ await get('close').click();
+ assert(!get('discard').open);assert.deepEqual(calls,['codex_ide_close']);
+});
 
 test('multiline notes follow changed paths, append in save order without disturbing draft locations or approvals',()=>{
  const {get,change,render,save,annotate,filterNotes}=noteHarness();
@@ -1918,4 +1989,105 @@ test('With notes filters paths and note text together while other scopes only ma
  query('cursor');render(2,[a]);assert.equal(list.children.length,1);
  assert.match(list.children[0].textContent,/no longer loaded/);
  scope.value='changes';scope.handlers.change();assert.equal(list.children.length,0);
+});
+
+function steeringHarness(reply) {
+ const calls=[];
+ let latest;
+ const h=harness(async(name,args)=>{
+  if(name==='codex_ide_preview')return previewFile(args.path);
+  assert.equal(name,'codex_ide_action');
+  calls.push(args);
+  return reply?reply(args,latest):latest;
+ });
+ const {api,get}=h,input=get('input'),steer=get('steer');
+ const render=(revision,steer_token,extra={})=>{
+  latest=view({revision,thread_id:'a',running:true,steer_token,...extra});
+  api.render(latest);
+ };
+ const type=text=>{input.value=text;input.handlers.input();};
+ get('open').click();
+ return {...h,render,type,input,steer,calls};
+}
+
+test('only an explicit steer sends text to the running turn and only a matching receipt clears it',async()=>{
+ const {render,type,input,steer,get,calls}=steeringHarness();
+ const text='Also check the case with two cursors.';
+ render(1,28);assert(!steer.hidden && steer.disabled);type(text);
+ assert(!steer.disabled && get('send').disabled);
+ for(const modifier of ['ctrlKey','metaKey']){
+  input.handlers.keydown({key:'Enter',[modifier]:true,preventDefault(){}});
+ }
+ assert.equal(calls.length,0);
+ await steer.click();
+ assert.equal(input.value,text);assert(steer.disabled);
+ assert.deepEqual(calls,[{lease:1,operation:{action:'steer',thread:'a',text,token:28}}]);
+ render(2,null,{entries:[message(41,text,'user')],steer_accepted:26});
+ assert.equal(input.value,text);assert(steer.disabled);await steer.click();assert.equal(calls.length,1);
+ assert.match(get('compose-hint').textContent,/confirm/);
+ render(3,29,{steer_accepted:28});assert.equal(input.value,'');
+ type('second');assert(!steer.disabled);render(4,29,{steer_accepted:28});
+ assert.equal(input.value,'second');assert.equal(calls.length,1);
+});
+
+test('steering preserves newer drafts, composition and attachments even when the old text is identical',async()=>{
+ const h=steeringHarness(),{render,type,input,steer,get,calls}=h;
+ render(1,2);type('first');await steer.click();
+ type('new');type('first');input.setSelectionRange(1,4);
+ render(2,3,{steer_accepted:2});assert.equal(input.value,'first');assert.equal(input.selectionEnd,4);
+ await steer.click();input.handlers.compositionstart();
+ render(3,4,{steer_accepted:3});assert.equal(input.value,'first');assert(steer.disabled);
+ input.handlers.compositionend();await steer.click();
+ (await readImage(h,'later.png')).handlers.load();get('image-add').click();
+ render(4,5,{steer_accepted:4});assert.equal(get('images').children.length,1);
+ assert.equal(input.value,'first');assert(steer.disabled);await steer.click();assert.equal(calls.length,3);
+ get('images').children[0].children[0].click();assert(!steer.disabled);
+});
+
+test('steering rejects delayed activation after draft, turn, token or approval changes and enforces UTF-8 limits',async()=>{
+ const {render,type,input,steer,calls,get}=steeringHarness();
+ render(1,11);type('original');
+ steer.handlers.pointerdown();type('edited');await steer.handlers.click({detail:1});
+ steer.handlers.keydown({key:' '});render(2,12);await steer.click();
+ steer.handlers.pointerdown();render(3,13,{thread_id:'b'});type('other');await steer.handlers.click({detail:1});
+ render(4,14,{approval:{token:1,text:'do not approve'}});
+ assert(steer.hidden && steer.disabled);await steer.click();
+ render(5,15,{approvals_pending:1});assert(steer.disabled);
+ render(6,16,{running:false});assert(steer.hidden);
+ render(7,17,{ready:false});assert(steer.disabled);
+ for(const token of [null,0,-1,2**53,'18',1.5]){
+  render(8,token);assert(steer.disabled);await steer.click();
+ }
+ render(9,18);type('   ');assert(steer.disabled);
+ type('界'.repeat(22000));await steer.click();assert.match(get('draft-warning').textContent,/64 KiB/);
+ assert.equal(input.value.length,22000);assert.equal(calls.length,0);
+ type('🚀'.repeat(16384));await steer.click();assert.equal(calls.length,1);
+});
+
+test('rejection, interruption or loss of confirmation keeps the instruction editable without a retry',async()=>{
+ const h=steeringHarness(),{render,type,get,input,steer,calls}=h;
+ render(1,20);type('keep');await steer.click();
+ render(2,null);render(3,21,{error:'Follow-up rejected'});
+ assert.equal(input.value,'keep');assert(!steer.disabled);assert.match(get('draft-warning').textContent,/unconfirmed/);
+ assert.equal(calls.length,1);await steer.click();
+ get('interrupt').click();await settle();
+ render(4,null,{running:false,steer_accepted:21});assert.equal(input.value,'keep');
+ assert.deepEqual(calls.map(call=>call.operation.action),['steer','steer','interrupt']);
+ render(5,22);await steer.click();render(6,null,{running:false});
+ assert.equal(input.value,'keep');assert(!get('send').disabled);
+ const failure=steeringHarness(()=>{throw Error('offline');});
+ failure.render(1,1);failure.type('retry manually');await failure.steer.click();
+ assert.equal(failure.input.value,'retry manually');assert(!failure.steer.disabled);
+ assert.match(failure.get('status').textContent,/offline/);
+ assert.match(failure.get('draft-warning').textContent,/unconfirmed/);
+});
+
+test('steering cannot clear a new conversation with a delayed confirmation',async()=>{
+ let resolve;
+ const {render,type,input,steer}=steeringHarness(()=>new Promise(done=>{resolve=done;}));
+ render(1,90);type('old instruction');const queued=steer.click();
+ render(4,91,{thread_id:'b',steer_accepted:90});type('different');
+ resolve(view({revision:2,thread_id:'a',steer_accepted:90}));await queued;
+ assert.equal(input.value,'different');
+ render(5,92,{thread_id:'a'});assert.equal(input.value,'old instruction');
 });

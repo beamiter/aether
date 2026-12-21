@@ -1,5 +1,16 @@
 # Shared core upgrades
 
+## b3aaf0a · 2026-12-21
+
+The session, bridge and desktop use `b3aaf0a0e88e9cf3e803813081da07af428db407`.
+While Codex is working, the user can explicitly send a text-only
+follow-up with `turn/steer`. The request identifies the current
+conversation and its expected turn. The client waits for the matching
+acknowledgment before clearing the submitted draft. Steering pauses
+during approvals and interruption. It never sends attachments.
+Each handle accepts one submission. Stopping a turn automatically
+declines any late approval requests for that turn.
+
 ## 88e5a4a · 2026-12-21
 
 The session, bridge and desktop use `88e5a4a4090b6bb28d70a04432e29ae94f1248ad`.

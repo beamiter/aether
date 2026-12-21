@@ -4,7 +4,7 @@ import {installConversationNavigation} from './codex-ide-navigation.js';
 import {installCodexDrafts} from './codex-ide-drafts.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 import {isMarkdownPath} from './file-preview-syntax.js';
-import {copyText, renderFileSource, renderReply, syncElements} from './codex-ide-render.js';
+import {copyText, renderFileSource, renderReply, setLabel, syncElements} from './codex-ide-render.js';
 
 const MARKDOWN_HINT = /(?:^|\n)(?: {0,3}(?:#{1,6}[ \t]+|[-+*][ \t]+|\d+[.)][ \t]+|>[ \t]?|```|~~~)|\|.+\|)|`[^`\n]+`|\*\*[^*\n]+?\*\*/;
 
@@ -18,7 +18,7 @@ export function installCodexIde(document, invoke) {
   const get = id => document.querySelector('#codex-ide-' + id);
   const open = document.querySelector('#codex-ide-open');
   const choose = get('choose'), close = get('close'), hide = get('hide'), send = get('send'), input = get('input');
-  const intro = get('intro'), composeHint = get('compose-hint');
+  const intro = get('intro'), composeHint = get('compose-hint'), steer = get('steer');
   const status = get('status'), root = get('root'), meta = get('meta'), plan = get('plan'), reasoning = get('reasoning');
   const progress = get('progress'), progressToggle = get('progress-toggle');
   const items = get('entries'), approval = get('approval'), approvalTitle = get('approval-title'), approvalText = get('approval-text');
@@ -84,12 +84,19 @@ export function installCodexIde(document, invoke) {
       }
     }
     send.disabled = !ready;
+    const canSteer = editable && snapshot?.ready && snapshot.running && !!snapshot.thread_id &&
+      !snapshot.approval && !snapshot.approvals_pending && !drafts.awaitingTurn &&
+      Number.isSafeInteger(snapshot.steer_token) && snapshot.steer_token > 0;
+    steer.hidden = !canSteer && !drafts.steering;
+    drafts.steerControls(canSteer && !busy);
     if (permission) {
       permission.hidden = lease === null;
       permission.disabled = !ready;
       permission.value = snapshot?.permission || 'workspace';
     }
-    const hint = working && editable ? 'Draft your next message · It won’t send automatically' :
+    const hint = drafts.steering ? 'Waiting for Codex to confirm your instruction…' :
+      canSteer ? 'Steer turn sends text now · Images need a new turn' :
+      working && editable ? 'Draft your next message · It won’t send automatically' :
       'Ctrl+V attaches images · Ctrl+Enter sends · Ctrl+F finds · Esc hides';
     if (composeHint.textContent !== hint) composeHint.textContent = hint;
     composeHint.dataset.working = String(working && editable);
@@ -123,7 +130,7 @@ export function installCodexIde(document, invoke) {
     open.setAttribute('aria-expanded', String(!panel.hidden));
   }
   function setStatus(message, isError = false) {
-    status.textContent = message;
+    setLabel(status, message);
     status.dataset && (status.dataset.error = isError ? 'true' : 'false');
   }
   function error(e) { setStatus(String(e?.message ?? e), true); }
@@ -490,11 +497,12 @@ export function installCodexIde(document, invoke) {
     if (navigation && (thread === navigation.target ||
         snapshot.revision > navigation.revision && snapshot.error)) navigation = null;
     drafts.reconcile(snapshot);
-    root.title = root.textContent = snapshot.root;
+    if (root.title !== snapshot.root) root.title = snapshot.root;
+    setLabel(root, snapshot.root);
     setStatus(snapshot.error ?? snapshot.status, Boolean(snapshot.error));
     if (meta) {
       meta.hidden = !snapshot.token_summary;
-      meta.textContent = snapshot.token_summary || '';
+      setLabel(meta, snapshot.token_summary || '');
     }
     renderProgress(snapshot, changed);
     const retained = new Set();
@@ -581,9 +589,9 @@ export function installCodexIde(document, invoke) {
     approval.hidden = !snapshot.approval;
     const pendingCount = snapshot.approvals_pending || (snapshot.approval ? 1 : 0);
     if (approvalTitle) {
-      approvalTitle.textContent = pendingCount > 1
+      setLabel(approvalTitle, pendingCount > 1
         ? `Approval required (1 / ${pendingCount})`
-        : 'Approval required';
+        : 'Approval required');
     }
     const message = formatApproval(snapshot.approval);
     if (approvalText.textContent !== message) approvalText.textContent = message;
@@ -596,7 +604,7 @@ export function installCodexIde(document, invoke) {
   }
   async function act(action, extra = {}) {
     if (lease === null || expired || busy || navigation) return false;
-    if (!['decide','interrupt','send','sendimages'].includes(action) && send.disabled) return false;
+    if (!['decide','interrupt','send','sendimages','steer'].includes(action) && send.disabled) return false;
     const at = ticket, session = lease, project = snapshot.root;
     // An accepted action only queues a native request. Its receipt can still
     // show the old thread. Never send that draft while a switch is pending.
@@ -674,7 +682,7 @@ export function installCodexIde(document, invoke) {
     finally { if (at === ticket) { busy = false; controls(); schedule(); } }
   });
   close.addEventListener('click', () => {
-    if (drafts.unsent) { discard.showModal(); return; }
+    if (drafts.unsent || files.hasNotes) { discard.showModal(); return; }
     return closeSession();
   });
   get('keep').addEventListener('click', () => discard.close());
@@ -800,9 +808,23 @@ export function installCodexIde(document, invoke) {
     const ok = await act('resume', {thread:threads.value});
     if (!ok) threads.value = snapshot?.thread_id ?? '';
   });
+  const canSendSteer = bindPress(steer, () =>
+    [turnEpoch, snapshot?.steer_token, drafts.generation].join(':'));
+  steer.addEventListener('click', async event => {
+    if (panel.hidden || steer.hidden || !canSendSteer(event)) return;
+    const request = drafts.captureSteer(snapshot);
+    if (!request) return;
+    input.focus();
+    const queued = await act('steer', request.payload);
+    request.finish(queued);
+    controls();
+  });
   const canInterrupt = bindPress(interrupt, () => turnEpoch);
   interrupt.addEventListener('click', event => {
-    if (canInterrupt(event)) void act('interrupt');
+    if (canInterrupt(event)) {
+      drafts.cancelSteer();
+      void act('interrupt');
+    }
   });
   const requestId = () => snapshot?.approval?.token;
   for (const [button, allowed] of [[allow,true],[deny,false]]) {

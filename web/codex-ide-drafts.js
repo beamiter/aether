@@ -4,7 +4,8 @@ export function installCodexDrafts(document, get, showFile) {
   const input = get('input'), images = get('images'), add = get('image-add');
   const warning = get('draft-warning'), swap = get('draft-swap');
   const form = get('image-form'), path = get('image-path'), open = get('image-open');
-  const drafts = new Map();
+  const drafts = new Map(), steer = get('steer');
+  let steering = null, steerAllowed = false;
   let current, preview = null, ready = false, pending = null, composing = false;
   let draftEpoch = 0, pasting = false;
   let generation = 0, recovery = null, recoveryIndex = 0;
@@ -15,8 +16,17 @@ export function installCodexDrafts(document, get, showFile) {
   };
   const fits = text => text.length <= 16384 || new TextEncoder().encode(text).length <= 65536;
 
+  function steerControls(enabled = steerAllowed) {
+    steerAllowed = enabled;
+    const attached = !!current?.images.length;
+    steer.disabled = !enabled || !ready || !!pending || !!steering || composing || pasting || attached ||
+      !input.value.trim();
+    steer.title = attached ? 'Remove attachments before steering this turn' :
+      'Send this text to the current turn';
+  }
   function controls(enabled = ready) {
     ready = enabled;
+    steerControls();
     open.disabled = path.disabled = get('image-preview').disabled = !ready;
     const duplicate = preview && current?.images.some(i => i.path === preview.path || i.digest === preview.digest);
     const full = current?.images.length >= 8;
@@ -84,6 +94,7 @@ export function installCodexDrafts(document, get, showFile) {
     renderImages();
   }
   function switchTo(thread, clear = false) {
+    steering = null;
     if (clear) { drafts.clear(); pending = recovery = null; }
     else if (pending && pending.owner === current && current.thread === null &&
              thread !== null && !drafts.has(thread)) {
@@ -134,6 +145,32 @@ export function installCodexDrafts(document, get, showFile) {
     const fence = '`'.repeat(length);
     appendMessage(fence + tag + '\n' + code + '\n' + fence + '\n\n', false);
   }
+  function captureSteer(snapshot) {
+    steerControls();
+    if (steer.disabled || !current || current.thread !== snapshot.thread_id) return;
+    const text = input.value;
+    if (!fits(text)) {
+      warning.textContent = 'This message exceeds 64 KiB. Shorten it before sending.';
+      return;
+    }
+    // Keep the live editor in place until the *server* accepts this token.
+    // A queue acknowledgement or unrelated user message is not a receipt.
+    const token = snapshot.steer_token;
+    const request = {generation, text, token, revision:snapshot.revision};
+    steering = request;
+    return {
+      payload:{thread:current.thread, token, text},
+      finish(queued) {
+        if (!queued && steering === request) cancelSteer();
+      },
+    };
+  }
+  function cancelSteer() {
+    if (steering?.generation === generation) {
+      warning.textContent = 'Instruction unconfirmed. Check the conversation before resending.';
+    }
+    steering = null;
+  }
   function capture(snapshot) {
     if (!ready || !current || composing || pending || pasting || (!input.value.trim() && !current.images.some(i => i.paste))) return;
     const draft = read(), {thread} = current, {text, images} = draft;
@@ -174,6 +211,17 @@ export function installCodexDrafts(document, get, showFile) {
     }
   }
   function reconcile(snapshot) {
+    if (steering && snapshot.revision > steering.revision) {
+      if (snapshot.steer_accepted === steering.token) {
+        const untouched = steering.generation === generation && input.value === steering.text &&
+          !composing && !pasting && !current.images.length;
+        steering = null;
+        if (untouched) write(null);
+      } else if (!snapshot.running || (snapshot.steer_token && snapshot.steer_token !== steering.token) ||
+                 (!snapshot.steer_token && snapshot.error)) {
+        cancelSteer();
+      }
+    }
     if (!pending || snapshot.revision <= pending.revision) return;
     // Acknowledging the IPC queue is not a successful turn/start. Only an
     // actual user item is a receipt. ID zero is the server's temporary echo.
@@ -200,6 +248,7 @@ export function installCodexDrafts(document, get, showFile) {
     // A changed workspace invalidates every RPC. Keep *all* in-memory drafts
     // available for manual copying, including an unacknowledged submission.
     ready = false;
+    steering = null;
     if (pending) recover();
     composing = false;
     recovery = [];
@@ -233,6 +282,7 @@ export function installCodexDrafts(document, get, showFile) {
     const tooLarge = () => owner.images.length + files.length > 8 ||
       bytes(owner.images) + bytes(files) > 8 * 1024 * 1024;
     pasting = true;
+    steerControls();
     try {
       if (tooLarge()) throw Error('Limit of 8 images and 8 MiB of pasted data per message.');
       const added = await Promise.all(files.map(async file => {
@@ -254,7 +304,10 @@ export function installCodexDrafts(document, get, showFile) {
     } catch (error) {
       if (owner === current && epoch === draftEpoch) warning.textContent = error.message;
     } finally {
-      if (epoch === draftEpoch) pasting = false;
+      if (epoch === draftEpoch) {
+        pasting = false;
+        steerControls();
+      }
     }
   });
   input.addEventListener('compositionstart', () => { composing = true; controls(); });
@@ -264,6 +317,7 @@ export function installCodexDrafts(document, get, showFile) {
     if (current) current.unconfirmed = false;
     warning.textContent = fits(input.value) ? '' : 'This message exceeds 64 KiB. Shorten it before sending.';
     if (current?.saved.length) controls();
+    else steerControls();
   });
   swap.addEventListener('click', () => {
     if (recovery && !swap.disabled) {
@@ -291,6 +345,8 @@ export function installCodexDrafts(document, get, showFile) {
     input.focus();
   });
   return {controls, switchTo, appendMessage, appendCode, capture, setPreview, reconcile, hasDraft, retire,
+    steerControls, captureSteer, cancelSteer,
+    get steering() { return !!steering; },
     get generation() { return generation; },
     get editable() { return ready; },
     get awaitingTurn() { return !!pending; },

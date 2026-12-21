@@ -296,6 +296,11 @@ pub(crate) enum Operation {
         text: String,
         thread: Option<String>,
     },
+    Steer {
+        text: String,
+        thread: String,
+        token: u64,
+    },
     SendImages {
         text: String,
         thread: Option<String>,
@@ -399,6 +404,14 @@ pub(crate) async fn codex_ide_action<R: Runtime>(
             }
             check_message(&text)?;
             active.client.send(&text)?;
+        }
+        Operation::Steer {
+            text,
+            thread,
+            token,
+        } => {
+            check_steer(&snapshot, &thread, token, &text)?;
+            active.client.steer(token, &text)?;
         }
         Operation::Interrupt if snapshot.running => active.client.interrupt()?,
         Operation::New if snapshot.ready && !snapshot.running => active.client.new_thread()?,
@@ -658,6 +671,23 @@ pub(crate) struct ImageAttachment {
     digest: String,
 }
 
+fn check_steer(snapshot: &Snapshot, thread: &str, token: u64, text: &str) -> Result<(), String> {
+    if !snapshot.ready
+        || !snapshot.running
+        || thread.is_empty()
+        || snapshot.thread_id.as_deref() != Some(thread)
+        || snapshot.approval.is_some()
+        || snapshot.approvals_pending != 0
+        || !(1..(1_u64 << 53)).contains(&token)
+        || snapshot.steer_token != Some(token)
+    {
+        return Err(
+            "The current turn cannot accept this instruction. Check the conversation.".into(),
+        );
+    }
+    check_message(text)
+}
+
 fn check_message(text: &str) -> Result<(), String> {
     if text.trim().is_empty() || text.len() > 65536 {
         return Err("Message must contain 1 to 65536 bytes.".into());
@@ -875,6 +905,52 @@ mod tests {
             .unwrap();
         big.set_len(8 * 1024 * 1024 + 1).unwrap();
         assert!(read("large.txt").is_err());
+    }
+
+    #[test]
+    fn steering_binds_plain_text_to_an_active_conversation_and_token() {
+        use serde_json::{from_value, json};
+        let request =
+            json!({"action":"steer","thread":"active","token":11,"text":"Please run tests"});
+        let Operation::Steer {
+            text,
+            thread,
+            token,
+        } = from_value(request).unwrap()
+        else {
+            panic!("wrong Codex action")
+        };
+        for wrong in [
+            json!({"action":"steer","text":"Go","token":11}),
+            json!({"action":"steer","thread":"active","text":"Go"}),
+            json!({"action":"steer","thread":"active","token":11,"text":"Go","images":[]}),
+            json!({"action":"steer","thread":"active","token":11,"text":"Go","allow":true}),
+        ] {
+            assert!(from_value::<Operation>(wrong).is_err());
+        }
+        let mut snapshot = Snapshot {
+            ready: true,
+            running: true,
+            thread_id: Some("active".into()),
+            steer_token: Some(11),
+            ..Default::default()
+        };
+        assert!(check_steer(&snapshot, &thread, token, &text).is_ok());
+        assert!(check_steer(&snapshot, &thread, token, &"a".repeat(65536)).is_ok());
+        assert!(check_steer(&snapshot, &thread, token, &"界".repeat(22000)).is_err());
+        assert!(check_steer(&snapshot, &thread, token, "  ").is_err());
+        assert!(check_steer(&snapshot, "other", token, &text).is_err());
+        assert!(check_steer(&snapshot, &thread, 12, &text).is_err());
+        snapshot.approvals_pending = 1;
+        assert!(check_steer(&snapshot, &thread, token, &text).is_err());
+        snapshot.approvals_pending = 0;
+        snapshot.running = false;
+        assert!(check_steer(&snapshot, &thread, token, &text).is_err());
+        snapshot.running = true;
+        for invalid in [0, 1 << 53] {
+            snapshot.steer_token = Some(invalid);
+            assert!(check_steer(&snapshot, &thread, invalid, &text).is_err());
+        }
     }
 
     #[test]

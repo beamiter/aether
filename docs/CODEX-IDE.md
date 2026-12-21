@@ -178,6 +178,21 @@ If a saved reference changes or leaves the loaded messages, Aether removes
 it. Switching projects or conversations and successfully adding the list
 to a draft clear the selection.
 
+## Steer the current turn
+
+When a turn is running, type an additional instruction in **Message
+Codex** and choose **Steer turn** to send it to that turn. This action
+accepts text only, up to 64 KiB of UTF-8. Remove attachments or keep the
+draft for your next turn. The button is unavailable during approvals.
+**Ctrl+Enter** and **Cmd+Enter** remain shortcuts for sending a new
+message once the current turn ends.
+
+Your text stays in the editor until Codex confirms that specific
+instruction. If you edit the draft or add images while waiting, the
+updated draft stays in place. If the instruction is rejected, interrupted
+or unconfirmed, check the conversation before trying again. Aether never
+retries automatically.
+
 ## Compose the next message
 
 **Reuse** adds the text of a question. **Quote** inserts a Markdown

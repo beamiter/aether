@@ -638,6 +638,7 @@
     <textarea id="codex-ide-input" rows="3" maxlength="65536" aria-describedby="codex-ide-compose-hint codex-ide-draft-warning" placeholder="Describe a task in this project" disabled></textarea>
     <div>
       <button id="codex-ide-send" type="submit" disabled>Send</button>
+      <button id="codex-ide-steer" type="button" aria-controls="codex-ide-input" title="Send this text to the current turn" hidden disabled>Steer turn</button>
       <button id="codex-ide-image-open" type="button" aria-controls="codex-ide-image-form" aria-expanded="false" disabled>Attach image…</button>
       <button id="codex-ide-interrupt" type="button" disabled>Interrupt turn</button>
       <span id="codex-ide-compose-hint">Ctrl+Enter sends · Ctrl+F finds · Esc hides</span>
@@ -651,8 +652,8 @@
     <pre id="codex-ide-review-text" tabindex="0" aria-label="Full approval request"></pre>
   </dialog>
   <dialog id="codex-ide-discard" aria-labelledby="codex-ide-discard-title">
-    <h2 id="codex-ide-discard-title">Discard unsent drafts?</h2>
-    <p>Closing this session clears text and image attachments in all conversations. Hide the panel to keep them.</p>
+    <h2 id="codex-ide-discard-title">Discard drafts and review notes?</h2>
+    <p>Closing this session clears all message drafts, image attachments and review notes, including edits in progress. Hide the panel to keep them.</p>
     <div class="buttons">
       <button type="button" id="codex-ide-keep" autofocus>Keep editing</button>
       <button type="button" id="codex-ide-discard-close">Discard and close</button>

@@ -1,5 +1,5 @@
 import {codexReferences} from './codex-reader.js';
-import {copyText, syncElements} from './codex-ide-render.js';
+import {copyText, setLabel, syncElements} from './codex-ide-render.js';
 
 // This only identifies references for the UI. Opening a file still goes
 // through the native, lease-checked directory descriptor on every preview.
@@ -317,11 +317,16 @@ export function installConversationFiles(document, get, actions) {
           files.get(file.path) !== file) return;
       fn(mention());
     };
-    let annotate, excerpt;
+    let annotate, excerpt, noteState;
     function updateNote() {
       if (!annotate) return;
       const saved = notes.get(file.path);
-      annotate.disabled = !saved && notes.size >= MAX_NOTES;
+      const disabled = !saved && notes.size >= MAX_NOTES;
+      // Edits replace a note, but a new diff marks it stale in place.
+      if (noteState && noteState.saved === saved && noteState.stale === saved?.stale &&
+          noteState.disabled === disabled) return;
+      noteState = {saved, stale:saved?.stale, disabled};
+      annotate.disabled = disabled;
       const label = saved?.stale ? 'Check note' : saved ? 'Edit note' : 'Add note';
       annotate.title = annotate.disabled ? 'Delete a note first. Limit of 32 files.' : label + ' for ' + file.path;
       annotate.setAttribute('aria-label', annotate.title);
@@ -423,7 +428,8 @@ export function installConversationFiles(document, get, actions) {
       }
       const count = file.mentions.length, index = file.selected ?? 0;
       const saved = picks.get(file.path);
-      pick.disabled = !saved && picks.size >= MAX_SELECTED;
+      const disabled = !saved && picks.size >= MAX_SELECTED;
+      if (pick.disabled !== disabled) pick.disabled = disabled;
       if (shownCount === count && shownIndex === index && shownPick === saved) return;
       shownPick = saved;
       pick.textContent = !saved ? 'Select' : saved.location === mention().location ? 'Selected' :
@@ -452,6 +458,12 @@ export function installConversationFiles(document, get, actions) {
     revision++;
     if (reset) { limit = PAGE; list.scrollTop = 0; }
     if (editing) { updateEditor(); return; }
+    const active = !reset && list.contains?.(document.activeElement) ? document.activeElement : null;
+    const row = active?.closest('li');
+    const index = row ? Array.from(list.children).indexOf(row) : -1;
+    const rowTop = row?.getBoundingClientRect().top;
+    const buttonTop = active?.getBoundingClientRect().top;
+    const offset = list.scrollTop;
     const query = filter.value.trim().toLowerCase();
     let total = 0, done = 0;
     for (const file of files.values()) {
@@ -471,7 +483,7 @@ export function installConversationFiles(document, get, actions) {
     if (noteCount.textContent !== summary) noteCount.textContent = summary;
     noteCount.dataset.warning = String(!!stale);
     followup.disabled = notes.size === stale;
-    followup.textContent = 'Draft from notes (' + (notes.size - stale) + ')';
+    setLabel(followup, 'Draft from notes (' + (notes.size - stale) + ')');
     const noted = scope.value === 'notes';
     filter.placeholder = noted ? 'Filter paths or notes…' : 'Filter paths…';
     filter.setAttribute('aria-label', noted ? 'Filter paths or note text' : 'Filter referenced project files');
@@ -482,7 +494,7 @@ export function installConversationFiles(document, get, actions) {
       (scope.value !== 'changes' || file.change) && (scope.value !== 'latest' || file.latest) &&
       (scope.value !== 'unreviewed' || (file.change && !file.reviewed)) &&
       file.path.toLowerCase().includes(query));
-    status.textContent = inspecting ? 'Saved locations · In selection order' :
+    setLabel(status, inspecting ? 'Saved locations · In selection order' :
       noted ? (!notes.size ? 'No review notes yet.' : !visible.length ? 'No matching notes.' :
         visible.length + ' of ' + notes.size + ' · In note order') :
       scope.value === 'unreviewed' && !total ? 'No changes in loaded messages.' :
@@ -490,14 +502,11 @@ export function installConversationFiles(document, get, actions) {
       scope.value === 'latest' && !visible.length && !query ? 'No file changes after a confirmed question in loaded messages.' :
       !files.size ? 'No project files mentioned in loaded messages.' :
       !visible.length ? 'No matching paths.' :
-      visible.length + ' of ' + files.size + ' · Latest mention first';
-    const offset = list.scrollTop;
-    const active = list.contains?.(document.activeElement) ? document.activeElement : null;
-    const top = active?.getBoundingClientRect().top;
+      visible.length + ' of ' + files.size + ' · Latest mention first');
     shown = new Map(visible.slice(0, limit).map(file => [file, shown.get(file) ?? item(file)]));
     get('files-filters').hidden = select.hidden = inspecting;
     select.disabled = inspecting || picks.size >= MAX_SELECTED || ![...shown.keys()].some(file => !file.missing && !picks.has(file.path));
-    selected.textContent = 'Selected ' + picks.size + ' / ' + MAX_SELECTED;
+    setLabel(selected, 'Selected ' + picks.size + ' / ' + MAX_SELECTED);
     selected.title = inspecting ? 'Return to all matching files' : 'Show selected locations in selection order';
     selected.setAttribute('aria-pressed', String(inspecting));
     selected.disabled = clear.disabled = get('files-draft').hidden = !picks.size;
@@ -505,9 +514,19 @@ export function installConversationFiles(document, get, actions) {
       view.update();
       return view.node;
     }));
-    list.scrollTop = active && list.contains(active)
-      ? offset + active.getBoundingClientRect().top - top : offset;
     more.hidden = limit >= visible.length;
+    if (!row) { list.scrollTop = offset; return; }
+    // A revised diff or a new mention invalidates old controls. Restore
+    // focus to a neutral list item at the old position, never to another
+    // action that a pending keystroke could trigger.
+    const retained = list.contains(active) && !active.disabled;
+    const anchor = retained ? active : list.children[Math.min(index, list.children.length - 1)];
+    if (!anchor) { filter.focus({preventScroll:true}); return; }
+    if (!retained) anchor.tabIndex = -1;
+    if (document.activeElement !== anchor) anchor.focus({preventScroll:true});
+    // Native scroll anchoring can already have compensated for a prepend.
+    const shifted = anchor.getBoundingClientRect().top - (retained ? buttonTop : rowTop);
+    if (shifted) list.scrollTop += shifted;
   }
   function refresh(entries, refsChanged = false) {
     if (!refsChanged && entries === rows) return;
@@ -554,7 +573,7 @@ export function installConversationFiles(document, get, actions) {
       editing.stale = true;
     }
     files = next;
-    toggle.textContent = files.size ? 'Files (' + files.size + ')' : 'Files';
+    setLabel(toggle, files.size ? 'Files (' + files.size + ')' : 'Files');
     if (inspecting && !picks.size) showSelected(false);
     else if (!pane.hidden) render();
   }
@@ -590,6 +609,7 @@ export function installConversationFiles(document, get, actions) {
   get('files-close').addEventListener('click', () => actions.toggle(false));
   reset();
   return {refresh, reset, show, get visible() { return !pane.hidden; },
+    get hasNotes() { return !!(notes.size || (editing && input.value)); },
     escape() {
       if (pane.hidden) return false;
       if (editing) closeEditor();

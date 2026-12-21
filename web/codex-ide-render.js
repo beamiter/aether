@@ -1,6 +1,12 @@
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 import {detectLanguage, detectLanguageByFence, renderHighlightedSource, tokenizeSource} from './file-preview-syntax.js';
 
+// Replacing even an identical text node can force layout of the transcript
+// before the next scroll measurement and re-announce a live region.
+export function setLabel(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
 // Do not detach existing elements just to prepend history, update file links
 // or append a new block. WebKit drops focus and text selections on removal.
 export function syncElements(parent, nodes) {
