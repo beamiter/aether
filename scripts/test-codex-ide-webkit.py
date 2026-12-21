@@ -54,6 +54,22 @@ EXERCISE = r"""
   const items = get('entries'), panel = get('panel'), input = get('input');
   const first = items.querySelector('pre'), card = items.querySelector('.codex-ide-code-card');
   input.value = 'Draft';
+  const checkStableControls = () => {
+    const observer = new MutationObserver(() => {});
+    for (const id of ['status','progress-toggle','progress','approval','approval-title','allow','deny',
+         'input','send','steer','threads','permission','compose-hint']) {
+      observer.observe(get(id), {attributes:true, childList:true});
+    }
+    render();
+    const records = observer.takeRecords();
+    observer.disconnect();
+    check(!records.length, 'unchanged snapshot rewrote controls ' + records.map(r=>r.target.id).join(', '));
+  };
+  input.focus();
+  input.setSelectionRange(1,4,'backward');
+  checkStableControls();
+  check(document.activeElement === input && input.selectionStart === 1 && input.selectionEnd === 4 &&
+        input.selectionDirection === 'backward', 'repeated snapshot changed composer focus or selection');
   const selection = document.getSelection();
   selection.selectAllChildren(first);
   tail.text += ' src/new.rs:7 ';
@@ -118,6 +134,7 @@ EXERCISE = r"""
   snapshot.approval = {token:1, kind:'command', text:'x'.repeat(5400)+' END'};
   snapshot.approvals_pending = 2;
   render();
+  checkStableControls();
   check(visible(), 'new approval obscured search result');
   check(panel.scrollWidth <= panel.clientWidth+1 && panel.scrollHeight <= panel.clientHeight+1,
         'outer panel clipped');
@@ -332,7 +349,7 @@ EXERCISE = r"""
   copyText.click();
   check(checklist === unsent.text && input.value === 'do not send' && calls.length === 1,
         'Copy text changed the draft, included metadata or sent a message');
-  unsent.text = '';
+  unsent.text = ' \n\t\u3000';
   render();
   check(items.lastElementChild.querySelector('.codex-ide-copy').disabled, 'empty message can overwrite clipboard');
   entries.pop();

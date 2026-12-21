@@ -17,6 +17,7 @@ class Element {
  }
  addEventListener(name,fn){this.handlers[name]=fn;}
  setAttribute(k,v){this.attributes[k]=v;}
+ getAttribute(k){return this.attributes[k]??null;}
  focus(){this.focused=true;}
  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;}
  select(){this.selected=true;}
@@ -1026,6 +1027,41 @@ test('code quotation uses just the selected fence and cannot reuse a detached or
  render(3,'~~~\n  \n~~~');assert.equal(buttons().length,0);
 });
 
+test('unchanged snapshots reconcile live controls without reassigning disabled, text or ARIA state',()=>{
+ const {get,api}=harness(()=>assert.fail('no native operation'));
+ const input=get('input'),steer=get('steer'),progress=get('progress-toggle');
+ const render=(revision,extra={})=>api.render(view({revision,thread_id:'a',running:true,
+  active_plan:'▸ Check',steer_token:23,threads:[{id:'a'}],...extra}));
+ get('open').click();render(1);
+ input.focus();input.value='retain this';input.handlers.input();input.setSelectionRange(3,7);
+ const writes=[];
+ function watch(target,key){
+  let value=target[key];
+  Object.defineProperty(target,key,{get(){return value;},set(next){writes.push(key);value=next;}});
+ }
+ for(const control of [input,steer,get('send'),get('allow'),get('deny'),get('new')])watch(control,'disabled');
+ for(const control of [get('approval'),progress,get('plan'),get('reasoning')])watch(control,'hidden');
+ watch(progress.attributes,'aria-expanded');
+ watch(get('panel').dataset,'working');watch(get('status').dataset,'error');
+ watch(steer,'title');watch(get('permission'),'value');watch(get('threads'),'value');
+ render(2);assert.deepEqual(writes,[]);
+ assert(!steer.hidden&&!steer.disabled);assert.equal(progress.attributes['aria-expanded'],'false');
+ const waiting={approval:{token:7,kind:'command',text:'read'},approvals_pending:2};
+ progress.click();render(3,waiting);
+ assert.equal(progress.attributes['aria-expanded'],'true');assert(!get('progress').hidden);
+ assert(steer.hidden&&steer.disabled);assert(!get('allow').disabled&&!get('deny').disabled);
+ assert.match(get('approval-title').textContent,/1 \/ 2/);
+ writes.length=0;render(4,waiting);assert.deepEqual(writes,[]);
+ // Correct a live control even if the snapshot inputs themselves did not change.
+ get('send').disabled=false;get('allow').disabled=true;
+ render(5,waiting);assert(get('send').disabled);assert(!get('allow').disabled);
+ render(6,{running:false,active_plan:null,error:'Check the connection'});
+ assert(!get('send').disabled&&get('allow').disabled&&get('deny').disabled);
+ assert(get('approval').hidden&&get('progress').hidden);
+ assert.equal(progress.attributes['aria-expanded'],'false');assert.equal(get('status').dataset.error,'true');
+ assert.equal(input.value,'retain this');assert.equal(input.selectionStart,3);assert.equal(input.selectionEnd,7);
+});
+
 test('progress and full approval details stay independently readable across streamed updates',()=>{
  const h=transcriptHarness(),{get,api}=h;
  const toggle=get('progress-toggle'),progress=get('progress'),approval=get('approval-text');
@@ -1970,13 +2006,16 @@ test('Send unconfirmed copies only literal text and never becomes a question or 
  assert.equal(copy.textContent,'Copy text');await copy.click();
  assert.equal(copy.textContent,'Copied');assert.deepEqual(copied,[text]);
  assert.equal(input.value,'next draft');assert.equal(input.selectionStart,3);assert.equal(input.selectionEnd,6);
- render(2,{...entry,text:''});
- const empty=items.children[0].querySelectorAll('.codex-ide-copy')[0];
- assert(empty.disabled);assert(items.children[0].querySelectorAll('pre')[0].hidden);
- await empty.click();await copy.click();
- render(3,{...entry,text:'replaced'});
+ let revision=1;
+ for(const text of ['', ' \n\t\u3000', null]){
+  render(++revision,{...entry,text});
+  const empty=items.children[0].querySelectorAll('.codex-ide-copy')[0];
+  assert(empty.disabled);assert(items.children[0].querySelectorAll('pre')[0].hidden);
+  await empty.click();await copy.click();
+ }
+ render(++revision,{...entry,text:'replaced'});
  const detached=items.children[0].querySelectorAll('.codex-ide-copy')[0];
- render(4);await detached.click();
+ render(++revision);await detached.click();
  assert.deepEqual(copied,[text]);
 });
 

@@ -12,6 +12,21 @@ function hasMarkdownSyntax(text) {
   return typeof text === 'string' && MARKDOWN_HINT.test(text);
 }
 
+// Reconcile the live controls on every snapshot. Rewriting an identical
+// reflected property can still invalidate styles or notify an observer.
+function setProperty(target, key, value) {
+  if (target[key] !== value) target[key] = value;
+}
+function setDisabled(disabled, ...controls) {
+  for (const control of controls) {
+    if (control && control.disabled !== disabled) control.disabled = disabled;
+  }
+}
+function setExpanded(button, expanded) {
+  const value = String(expanded);
+  if (button.getAttribute?.('aria-expanded') !== value) button.setAttribute('aria-expanded', value);
+}
+
 export function installCodexIde(document, invoke) {
   const panel = document.querySelector('#codex-ide-panel');
   if (!panel?.ownerDocument) return;
@@ -84,7 +99,7 @@ export function installCodexIde(document, invoke) {
   function controls() {
     const editable = lease !== null && !expired && !navigation;
     const working = !!(snapshot?.running || snapshot?.approval || drafts.awaitingTurn);
-    panel.dataset.working = String(working);
+    setProperty(panel.dataset, 'working', String(working));
     const ready = editable && !!snapshot?.ready && !working && !busy;
     if (drafts.editable !== editable) {
       drafts.controls(editable);
@@ -95,55 +110,53 @@ export function installCodexIde(document, invoke) {
         }
       }
     }
-    send.disabled = !ready;
+    setDisabled(!ready, send, permission, fresh, threads, threadFilter, refresh);
     const canSteer = editable && snapshot?.ready && snapshot.running && !!snapshot.thread_id &&
       !snapshot.approval && !snapshot.approvals_pending && !drafts.awaitingTurn &&
       Number.isSafeInteger(snapshot.steer_token) && snapshot.steer_token > 0;
-    steer.hidden = !canSteer && !drafts.steering;
+    setProperty(steer, 'hidden', !canSteer && !drafts.steering);
     drafts.steerControls(canSteer && !busy);
     if (permission) {
-      permission.hidden = lease === null;
-      permission.disabled = !ready;
-      permission.value = snapshot?.permission || 'workspace';
+      setProperty(permission, 'hidden', lease === null);
+      setProperty(permission, 'value', snapshot?.permission || 'workspace');
     }
     const hint = drafts.steering ? 'Waiting for Codex to confirm your instruction…' :
       canSteer ? 'Steer turn sends text now · Images need a new turn' :
       working && editable ? 'Draft your next message · It won’t send automatically' :
       'Ctrl+V attaches images · Ctrl+Enter sends · Ctrl+F finds · Esc hides';
     if (composeHint.textContent !== hint) composeHint.textContent = hint;
-    composeHint.dataset.working = String(working && editable);
-    get('find').disabled = get('find-scope').disabled = get('find-toggle').disabled = lease === null;
-    get('files-toggle').disabled = !editable;
-    choose.hidden = intro.hidden = lease !== null;
-    choose.disabled = busy || lease !== null;
-    input.disabled = !editable && !expired; input.readOnly = expired;
-    fresh.disabled = !ready; threads.disabled = !ready;
-    if (threadFilter) threadFilter.disabled = !ready;
-    if (refresh) refresh.disabled = !ready;
-    if (archive) archive.disabled = !ready || !snapshot?.thread_id;
+    setProperty(composeHint.dataset, 'working', String(working && editable));
+    setDisabled(lease === null, get('find'), get('find-scope'), get('find-toggle'));
+    setDisabled(!editable, get('files-toggle'));
+    setProperty(choose, 'hidden', lease !== null);
+    setProperty(intro, 'hidden', lease !== null);
+    setDisabled(busy || lease !== null, choose);
+    setDisabled(!editable && !expired, input);
+    setProperty(input, 'readOnly', expired);
+    setDisabled(!ready || !snapshot?.thread_id, archive);
     if (modelSelect) {
       const hasModels = Array.isArray(snapshot?.models) && snapshot.models.length > 0;
-      modelSelect.hidden = !hasModels;
-      modelSelect.disabled = !ready || !hasModels;
+      setProperty(modelSelect, 'hidden', !hasModels);
+      setDisabled(!ready || !hasModels, modelSelect);
     }
     if (effortSelect) {
       const activeModel = snapshot?.models?.find(m => m.id === snapshot?.selected_model) ?? snapshot?.models?.[0];
       const hasEfforts = Array.isArray(activeModel?.efforts) && activeModel.efforts.length > 0;
-      effortSelect.hidden = !hasEfforts;
-      effortSelect.disabled = !ready || !hasEfforts;
+      setProperty(effortSelect, 'hidden', !hasEfforts);
+      setDisabled(!ready || !hasEfforts, effortSelect);
     }
     if (older) {
-      older.hidden = !snapshot?.has_more_turns;
-      older.disabled = !ready || !snapshot?.has_more_turns;
+      setProperty(older, 'hidden', !snapshot?.has_more_turns);
+      setDisabled(!ready || !snapshot?.has_more_turns, older);
     }
-    interrupt.disabled = expired || busy || !snapshot?.running;
-    allow.disabled = deny.disabled = expired || busy || !snapshot?.approval;
-    expand.disabled = expired || !snapshot?.approval;
-    open.setAttribute('aria-expanded', String(!panel.hidden));
+    setDisabled(expired || busy || !snapshot?.running, interrupt);
+    setDisabled(expired || busy || !snapshot?.approval, allow, deny);
+    setDisabled(expired || !snapshot?.approval, expand);
+    setExpanded(open, !panel.hidden);
   }
   function setStatus(message, isError = false) {
     setLabel(status, message);
-    status.dataset && (status.dataset.error = isError ? 'true' : 'false');
+    if (status.dataset) setProperty(status.dataset, 'error', String(isError));
   }
   function error(e) { setStatus(String(e?.message ?? e), true); }
   function clearPreview() {
@@ -222,18 +235,18 @@ export function installCodexIde(document, invoke) {
     return parts.join('\n\n');
   }
   function setProgress(expanded) {
-    progress.hidden = !expanded;
-    progressToggle.setAttribute('aria-expanded', String(expanded));
+    setProperty(progress, 'hidden', !expanded);
+    setExpanded(progressToggle, expanded);
   }
   function renderProgress(snapshot, changed) {
     const steps = snapshot?.active_plan ?? '', thought = snapshot?.reasoning_summary ?? '';
-    progressToggle.hidden = !steps && !thought;
+    setProperty(progressToggle, 'hidden', !steps && !thought);
     if (changed || progressToggle.hidden) {
       setProgress(false);
       progress.scrollTop = 0;
     }
-    plan.hidden = !steps;
-    reasoning.hidden = !thought;
+    setProperty(plan, 'hidden', !steps);
+    setProperty(reasoning, 'hidden', !thought);
     if (plan.textContent === steps && reasoning.textContent === thought) return;
     if (plan.textContent !== steps) plan.textContent = steps;
     if (reasoning.textContent !== thought) reasoning.textContent = thought;
@@ -320,6 +333,7 @@ export function installCodexIde(document, invoke) {
     const isActivity = entry.kind === 'activity';
     const isAssistant = entry.kind === 'assistant';
     const unconfirmed = entry.kind === 'status' && entry.item_type === 'unconfirmedInput';
+    const emptyNotice = unconfirmed && !entry.text?.trim();
     const container = document.createElement(isActivity ? 'details' : 'article');
     container.className = 'codex-ide-entry codex-ide-' +
       (['user','assistant','activity','notice'].includes(entry.kind) ? entry.kind : 'notice');
@@ -368,7 +382,7 @@ export function installCodexIde(document, invoke) {
         copyBtn.type = 'button';
         copyBtn.className = 'codex-ide-copy';
         copyBtn.textContent = unconfirmed ? 'Copy text' : 'Copy';
-        copyBtn.disabled = unconfirmed && !entry.text;
+        copyBtn.disabled = emptyNotice;
         copyBtn.addEventListener('click', () => {
           if (copyBtn.disabled || panel.hidden || discard.open || review.open ||
               lease !== session || entryCache.get(key) !== cachedState) return;
@@ -393,7 +407,7 @@ export function installCodexIde(document, invoke) {
     } else {
       content = document.createElement('pre');
       content.textContent = rawText;
-      if (unconfirmed && !rawText) content.hidden = true;
+      if (emptyNotice) content.hidden = true;
       container.append(content);
     }
     const cachedState = {
@@ -457,7 +471,8 @@ export function installCodexIde(document, invoke) {
         threads.append(option);
       }
     }
-    threads.value = visibleThreads.some(t => t.id === snapshot.thread_id) ? (snapshot.thread_id ?? '') : '';
+    const visible = visibleThreads.some(t => t.id === snapshot.thread_id);
+    setProperty(threads, 'value', visible ? (snapshot.thread_id ?? '') : '');
   }
   function renderModelSelectors() {
     if (!snapshot || !modelSelect || !effortSelect) return;
@@ -475,7 +490,7 @@ export function installCodexIde(document, invoke) {
     }
     if (models.length > 0) {
       const activeId = snapshot.selected_model || models[0].id;
-      modelSelect.value = activeId;
+      setProperty(modelSelect, 'value', activeId);
       const activeModel = models.find(m => m.id === activeId) ?? models[0];
       const efforts = Array.isArray(activeModel?.efforts) ? activeModel.efforts : [];
       const curEfforts = Array.from(effortSelect.children, c => c.value).join(',');
@@ -489,9 +504,9 @@ export function installCodexIde(document, invoke) {
         }
       }
       if (efforts.length > 0) {
-        effortSelect.value = snapshot.selected_effort && efforts.includes(snapshot.selected_effort)
+        setProperty(effortSelect, 'value', snapshot.selected_effort && efforts.includes(snapshot.selected_effort)
           ? snapshot.selected_effort
-          : (activeModel.default_effort || efforts[0]);
+          : (activeModel.default_effort || efforts[0]));
       }
     }
   }
@@ -528,7 +543,7 @@ export function installCodexIde(document, invoke) {
     setLabel(root, snapshot.root);
     setStatus(snapshot.error ?? snapshot.status, Boolean(snapshot.error));
     if (meta) {
-      meta.hidden = !snapshot.token_summary;
+      setProperty(meta, 'hidden', !snapshot.token_summary);
       setLabel(meta, snapshot.token_summary || '');
     }
     renderProgress(snapshot, changed);
@@ -614,7 +629,7 @@ export function installCodexIde(document, invoke) {
     for (const id of expanded) if (!retained.has(id)) expanded.delete(id);
     renderThreadOptions();
     renderModelSelectors();
-    approval.hidden = !snapshot.approval;
+    setProperty(approval, 'hidden', !snapshot.approval);
     const pendingCount = snapshot.approvals_pending || (snapshot.approval ? 1 : 0);
     if (approvalTitle) {
       setLabel(approvalTitle, pendingCount > 1

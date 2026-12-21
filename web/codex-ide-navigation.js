@@ -128,18 +128,20 @@ export function installConversationNavigation(document, get, search, entryCache,
     const {before, after} = targets();
     // Keep the selected row's original baseline for slow touchpad scrolling.
     if (!selected) observedTop = items.scrollTop;
-    previous.disabled = before < 0;
-    next.disabled = after >= questions.length;
+    const first = before < 0, last = after >= questions.length;
+    if (previous.disabled !== first) previous.disabled = first;
+    if (next.disabled !== last) next.disabled = last;
     const key = selected?.kind === 'user' ? selected.key : '';
     if (menu.value !== key) menu.value = key;
     const label = key ? `Question ${after} / ${questions.length}` : `Questions (${questions.length})`;
     if (count.textContent !== label) count.textContent = label;
-    latest.disabled = !rows.length || (!search.active && !selected && atEnd());
+    const disableLatest = !rows.length || (!search.active && !selected && atEnd());
+    if (latest.disabled !== disableLatest) latest.disabled = disableLatest;
     if (latest.disabled) unread = false;
     const text = unread ? 'New ↓' : 'Latest ↓';
     if (latest.textContent !== text) latest.textContent = text;
-    if (unread) latest.dataset.unread = 'true';
-    else delete latest.dataset.unread;
+    if (unread && latest.dataset.unread !== 'true') latest.dataset.unread = 'true';
+    else if (!unread && latest.dataset.unread !== undefined) delete latest.dataset.unread;
     if (Observer) frame = rows.length && items.clientWidth ? measure() : null;
   }
   function jumpTo(row, anchor) {

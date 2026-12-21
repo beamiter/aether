@@ -19,10 +19,12 @@ export function installCodexDrafts(document, get, showFile) {
   function steerControls(enabled = steerAllowed) {
     steerAllowed = enabled;
     const attached = !!current?.images.length;
-    steer.disabled = !enabled || !ready || !!pending || !!steering || composing || pasting || attached ||
+    const disabled = !enabled || !ready || !!pending || !!steering || composing || pasting || attached ||
       !input.value.trim();
-    steer.title = attached ? 'Remove attachments before steering this turn' :
+    if (steer.disabled !== disabled) steer.disabled = disabled;
+    const title = attached ? 'Remove attachments before steering this turn' :
       'Send this text to the current turn';
+    if (steer.title !== title) steer.title = title;
   }
   function controls(enabled = ready) {
     ready = enabled;
