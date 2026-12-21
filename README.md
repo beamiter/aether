@@ -1204,7 +1204,10 @@ the sidebar focused, these actions also work when the footer omits them.
 | `x` | Copy a fenced Markdown quote with a source link, line range and language tag. |
 | `r` | Copy just the source, preserving indentation and joining soft wraps. |
 | `a` | Add the visible excerpt and show the count. Leave the clipboard unchanged. |
-| `w` | Copy all collected Markdown quotes in insertion order. Keep the collection. |
+| `i` | Verify the collection and show the count or the first invalid position. |
+| `l` (lowercase L) | Copy only the Markdown links with paths and line ranges, one per line. |
+| `w` | Copy all links and code blocks in collection order. |
+| `g` | Recheck and remove all changed or unreadable excerpts, keeping the others in order. |
 | `u` / `z` | Remove the last addition or clear all excerpts. |
 | `v` | Open the file with the searchable `:VimrcActions` palette. |
 | `t` / `s` | Reveal the file in SimpleTree or search project files with SimpleFinderFiles. |
@@ -1227,21 +1230,26 @@ of code. An incomplete final line, changed text or a symlink in place of
 the file leaves the clipboard unchanged.
 
 **Collect across files.** Press `a` in an implementation, switch to a test
-file, press `a` again, then press `w`. Review the absolute paths and source
+file and press `a` again. Use `l` to point Codex to both locations, or `w`
+to include the code. Both formats contain absolute paths. Review them
 before sharing. Each addition uses the same code as `x`. Different ranges
 of one file stay separate. Adding the same range again updates it in place.
 Keep up to eight excerpts and 64 KiB including links, fences and separators.
 
-Before copying, `w` checks each range against the file. If any source is
-missing or changed, the clipboard stays untouched. Re-add that range from
-a refreshed preview or clear the collection and start again. Collections
-stay in memory, scoped to one terminal and foreground Codex process.
-Neither `u` nor `z` changes the clipboard.
+Both `l` and `w` check every range before copying. If a range has changed
+or cannot be read, the clipboard stays untouched. Press `i` to check again
+after restoring a file, or use `a` on the refreshed range to update it.
+To keep just the verified excerpts, press `g` before copying. This also
+drops temporarily unavailable excerpts from the in-memory collection.
+It leaves files and the clipboard untouched. Each terminal and foreground
+Codex process has its own collection.
 
 Quit with `:q` or save and quit with `:wq` to return to the same Codex session.
 Close all Vim splits with `:qa` after saving. Codex CLI 0.179.0 refreshes the
-preview on save. These actions briefly use the path view. Only `y`, `x`, `r` and `w`
-write to the clipboard. Nothing is pasted or sent automatically.
+preview on save. Actions that need the current path briefly open the path
+view. Checking, pruning and copying the collection leave the preview in
+place. Only `y`, `x`, `r`, `l` and `w` write to the clipboard. Nothing is
+pasted or sent automatically.
 Safe mode disables this integration.
 
 When Codex runs inline, scroll up or press Page Up to read retained output.

@@ -116,7 +116,7 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                 if !preview.capture(|row, col| cell_style(&frame, row, col)) {
                     return Ok(None);
                 }
-                // Bundle, undo, clear and help do not toggle the path view.
+                // Local collection actions and help leave the path view alone.
                 let feedback = owned.codex_collection.local(&preview);
                 if feedback.is_none() {
                     bridge.text(epoch, "p")?;
@@ -279,6 +279,9 @@ mod tests {
             ('h', Some(Action::Help)),
             ('a', Some(Action::Add)),
             ('w', Some(Action::Bundle)),
+            ('l', Some(Action::Links)),
+            ('i', Some(Action::Check)),
+            ('g', Some(Action::Prune)),
             ('u', Some(Action::Undo)),
             ('z', Some(Action::Clear)),
             ('p', None),
@@ -297,7 +300,7 @@ mod tests {
             assert_eq!(actual, action);
         }
         for ch in [
-            'v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h', 'a', 'w', 'u', 'z',
+            'v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h', 'a', 'w', 'l', 'i', 'g', 'u', 'z',
         ] {
             let native = Some(NativeKeyState {
                 base: Some(ch),
