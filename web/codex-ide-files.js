@@ -117,7 +117,7 @@ function current(file) {
   return file.mentions[file.selected ?? 0];
 }
 
-const PAGE = 40, MAX_SELECTED = 32;
+const PAGE = 40, MAX_SELECTED = 32, MAX_NOTES = 32, NOTE_LIMIT = 2000;
 const REVIEW = 'Review the following files without editing them. Check correctness, regressions and missing tests. ' +
   'Prioritize findings by severity and cite file:line evidence for each. If you find no issues, state what remains unverified.';
 
@@ -129,14 +129,90 @@ export function installConversationFiles(document, get, actions) {
   // Keep the reference itself, independent of the live mention cursor. Map
   // insertion order is also the order in the review draft.
   const picks = new Map();
+  // Notes outlive the loaded history, never the conversation. Once a
+  // revision changes, only explicit reconfirmation can make a note current.
+  const notes = new Map();
+  const editor = get('files-editor'), input = get('files-note-input');
+  const save = get('files-note-save'), remove = get('files-note-remove');
+  const followup = get('files-followup'), noteCount = get('files-note-count');
+  let editing = null, composing = false;
   let inspecting = false, revision = 0, browseTop = 0;
   let rows = null, files = new Map(), shown = new Map(), limit = PAGE;
-  function guardedClick(button, action) {
+  function guardedClick(button, action, inEditor = false) {
     const valid = actions.bindPress(button, () => revision);
     button.addEventListener('click', event => {
-      if (valid(event) && !pane.hidden && !toggle.disabled && !get('panel').hidden) action();
+      if (valid(event) && !pane.hidden && !toggle.disabled && !get('panel').hidden &&
+          inEditor === !!editing) action();
     });
   }
+  function updateEditor() {
+    if (!editing) return;
+    const available = !!files.get(editing.path)?.change;
+    const state = get('files-note-state'), counter = get('files-note-length');
+    state.textContent = !available ? 'Change no longer loaded. This note will stay out of drafts.' :
+      editing.stale ? 'Change updated. Confirm only after checking the new diff.' :
+      'Local to this conversation. Switching conversations clears notes.';
+    state.dataset.warning = String(editing.stale);
+    // Count Unicode scalar values, including supplementary characters.
+    const length = input.value.length > 2 * NOTE_LIMIT ? null : Array.from(input.value).length;
+    const invalid = length === null || length > NOTE_LIMIT || /\p{Cs}/u.test(input.value);
+    counter.textContent = invalid ? 'Use at most 2,000 Unicode characters.' : length + ' / 2,000';
+    counter.dataset.warning = String(invalid);
+    remove.hidden = !notes.has(editing.path);
+    save.disabled = invalid || composing || !input.value.trim();
+    save.textContent = editing.stale && available ? 'Confirm note' : 'Save note';
+  }
+  function editNote(path) {
+    const saved = notes.get(path);
+    if (!saved && (notes.size >= MAX_NOTES || !files.get(path)?.change)) return;
+    editing = {path, stale:!!saved?.stale, top:list.scrollTop};
+    revision++;
+    get('files-note-path').textContent = path;
+    input.value = saved?.text ?? '';
+    editor.hidden = false;
+    updateEditor();
+    input.focus();
+  }
+  function closeEditor() {
+    const {path, top} = editing;
+    editing = null;
+    composing = false;
+    editor.hidden = true;
+    input.value = '';
+    get('files-note-path').textContent = '';
+    render();
+    list.scrollTop = top;
+    const row = shown.get(files.get(path) ?? notes.get(path)?.missing);
+    (row?.annotate ?? scope).focus({preventScroll:true});
+  }
+  input.addEventListener('compositionstart', () => { composing = true; updateEditor(); });
+  input.addEventListener('compositionend', () => { composing = false; updateEditor(); });
+  input.addEventListener('input', () => { revision++; updateEditor(); });
+  guardedClick(save, () => {
+    updateEditor();
+    if (save.disabled) return;
+    const {path} = editing;
+    if (!notes.has(path) && notes.size >= MAX_NOTES) return;
+    notes.set(path, {text:input.value, stale:!files.get(path)?.change, missing:{path, missing:true}});
+    closeEditor();
+  }, true);
+  guardedClick(remove, () => {
+    if (!notes.delete(editing.path)) return;
+    // A later plain mention no longer needs controls for a removed change.
+    if (!files.get(editing.path)?.change) shown.delete(files.get(editing.path));
+    closeEditor();
+  }, true);
+  guardedClick(get('files-note-cancel'), closeEditor, true);
+  guardedClick(followup, () => {
+    const lines = [];
+    for (const [path, note] of notes) {
+      if (!note.stale && files.get(path)?.change) {
+        lines.push('- ' + path + '\n  ' + note.text.replaceAll('\n', '\n  '));
+      }
+    }
+    if (lines.length) actions.append('Please address these review notes and explain your findings for each file.\n\n' +
+      lines.join('\n\n'));
+  });
   function showSelected(value) {
     if (value) browseTop = list.scrollTop;
     inspecting = value;
@@ -162,6 +238,7 @@ export function installConversationFiles(document, get, actions) {
   guardedClick(select, () => {
     for (const file of shown.keys()) {
       if (picks.size >= MAX_SELECTED) break;
+      if (file.missing) continue;
       if (!picks.has(file.path)) picks.set(file.path, current(file));
     }
     selectionChanged();
@@ -186,9 +263,47 @@ export function installConversationFiles(document, get, actions) {
     const note = document.createElement('span');
     if (file.change) note.dataset.change = 'true';
     const run = fn => () => {
-      if (pane.hidden || toggle.disabled || shown.get(file)?.node !== node || files.get(file.path) !== file) return;
+      if (editing || pane.hidden || toggle.disabled || shown.get(file)?.node !== node ||
+          files.get(file.path) !== file) return;
       fn(mention());
     };
+    let annotate, excerpt;
+    function updateNote() {
+      if (!annotate) return;
+      const saved = notes.get(file.path);
+      annotate.disabled = !saved && notes.size >= MAX_NOTES;
+      const label = saved?.stale ? 'Check note' : saved ? 'Edit note' : 'Add note';
+      annotate.title = annotate.disabled ? 'Delete a note first. Limit of 32 files.' : label + ' for ' + file.path;
+      annotate.setAttribute('aria-label', annotate.title);
+      annotate.dataset.warning = String(!!saved?.stale);
+      if (annotate.textContent !== label) annotate.textContent = label;
+      excerpt.hidden = !saved;
+      const text = saved?.text ?? '';
+      if (excerpt.textContent !== text) excerpt.textContent = text;
+    }
+    function addNoteControls() {
+      annotate = document.createElement('button');
+      annotate.type = 'button';
+      annotate.className = 'codex-ide-file-annotate';
+      annotate.setAttribute('aria-controls', editor.id);
+      guardedClick(annotate, () => {
+        if (shown.get(file)?.node === node) editNote(file.path);
+      });
+      excerpt = document.createElement('span');
+      excerpt.className = 'codex-ide-file-note';
+      controls.append(annotate, excerpt);
+    }
+    controls.className = 'codex-ide-file-actions';
+    if (file.missing) {
+      const label = document.createElement('span');
+      label.className = 'codex-ide-file-missing';
+      label.textContent = file.path;
+      note.textContent = 'Change no longer loaded';
+      controls.append(note);
+      addNoteControls();
+      node.append(label, controls);
+      return {node, update:updateNote, annotate};
+    }
     const preview = button('', run(actions.preview), '');
     preview.className = 'codex-ide-file-name';
     node.append(preview);
@@ -216,7 +331,6 @@ export function installConversationFiles(document, get, actions) {
       if (!picks.delete(file.path) && picks.size < MAX_SELECTED) picks.set(file.path, ref);
       selectionChanged();
     }));
-    controls.className = 'codex-ide-file-actions';
     controls.append(note, pick,
       button('Insert path', run(actions.insert), 'Append only the path to your draft: ' + file.path),
       button('Go to message', run(actions.locate), 'Go to the selected mention of ' + file.path));
@@ -245,9 +359,11 @@ export function installConversationFiles(document, get, actions) {
       pair.append(view, mark);
       controls.append(pair);
     }
+    if (file.change || notes.has(file.path)) addNoteControls();
     node.append(controls);
     let shownCount, shownIndex, shownPick, shownReviewed;
     function update() {
+      updateNote();
       if (mark && shownReviewed !== file.reviewed) {
         shownReviewed = file.reviewed;
         mark.textContent = file.reviewed ? '✓ Reviewed' : 'Mark reviewed';
@@ -280,11 +396,12 @@ export function installConversationFiles(document, get, actions) {
         next.disabled = index === 0;
       }
     }
-    return {node, update, view};
+    return {node, update, view, annotate};
   }
   function render(reset = false) {
     revision++;
     if (reset) { limit = PAGE; list.scrollTop = 0; }
+    if (editing) { updateEditor(); return; }
     const query = filter.value.trim().toLowerCase();
     let total = 0, done = 0;
     for (const file of files.values()) {
@@ -294,11 +411,23 @@ export function installConversationFiles(document, get, actions) {
     progress.hidden = !total;
     const count = total ? done + ' / ' + total + ' reviewed' : '';
     if (progress.textContent !== count) progress.textContent = count;
-    const visible = inspecting ? Array.from(picks.keys(), path => files.get(path)) : [...files.values()].filter(file =>
+    const stale = [...notes.values()].filter(note => note.stale).length;
+    get('files-notes').hidden = !notes.size;
+    const summary = notes.size + ' / ' + MAX_NOTES + ' notes' + (stale ? ' · ' + stale + ' to check' : '');
+    if (noteCount.textContent !== summary) noteCount.textContent = summary;
+    noteCount.dataset.warning = String(!!stale);
+    followup.disabled = notes.size === stale;
+    followup.textContent = 'Draft from notes (' + (notes.size - stale) + ')';
+    const noted = scope.value === 'notes';
+    const visible = inspecting ? Array.from(picks.keys(), path => files.get(path)) :
+      noted ? Array.from(notes, ([path, note]) => files.get(path) ?? note.missing)
+        .filter(file => file.path.toLowerCase().includes(query)) : [...files.values()].filter(file =>
       (scope.value !== 'changes' || file.change) && (scope.value !== 'latest' || file.latest) &&
       (scope.value !== 'unreviewed' || (file.change && !file.reviewed)) &&
       file.path.toLowerCase().includes(query));
     status.textContent = inspecting ? 'Saved locations · In selection order' :
+      noted ? (!notes.size ? 'No review notes yet.' : !visible.length ? 'No matching notes.' :
+        visible.length + ' of ' + notes.size + ' · In note order') :
       scope.value === 'unreviewed' && !total ? 'No changes in loaded messages.' :
       scope.value === 'unreviewed' && done === total ? 'All changed files reviewed.' :
       scope.value === 'latest' && !visible.length && !query ? 'No file changes after a confirmed question in loaded messages.' :
@@ -310,7 +439,7 @@ export function installConversationFiles(document, get, actions) {
     const top = active?.getBoundingClientRect().top;
     shown = new Map(visible.slice(0, limit).map(file => [file, shown.get(file) ?? item(file)]));
     get('files-filters').hidden = select.hidden = inspecting;
-    select.disabled = inspecting || picks.size >= MAX_SELECTED || ![...shown.keys()].some(file => !picks.has(file.path));
+    select.disabled = inspecting || picks.size >= MAX_SELECTED || ![...shown.keys()].some(file => !file.missing && !picks.has(file.path));
     selected.textContent = 'Selected ' + picks.size + ' / ' + MAX_SELECTED;
     selected.title = inspecting ? 'Return to all matching files' : 'Show selected locations in selection order';
     selected.setAttribute('aria-pressed', String(inspecting));
@@ -359,6 +488,14 @@ export function installConversationFiles(document, get, actions) {
       }
     }
     if (unchanged) return;
+    // An evicted note stays accessible in With notes, but never silently
+    // re-enters a draft if the old record later reappears in history.
+    for (const [path, note] of notes) {
+      if (!sameChange(files.get(path)?.change, next.get(path)?.change)) note.stale = true;
+    }
+    if (editing && !sameChange(files.get(editing.path)?.change, next.get(editing.path)?.change)) {
+      editing.stale = true;
+    }
     files = next;
     toggle.textContent = files.size ? 'Files (' + files.size + ')' : 'Files';
     if (inspecting && !picks.size) showSelected(false);
@@ -370,11 +507,17 @@ export function installConversationFiles(document, get, actions) {
     toggle.setAttribute('aria-expanded', String(visible));
     if (visible) {
       render();
-      (inspecting ? selected : filter).focus({preventScroll:true});
+      (editing ? input : inspecting ? selected : filter).focus({preventScroll:true});
     }
   }
   function reset() {
     show(false);
+    notes.clear();
+    editing = null;
+    composing = false;
+    editor.hidden = true;
+    input.value = '';
+    get('files-note-path').textContent = '';
     picks.clear();
     inspecting = false;
     shown.clear();
@@ -392,7 +535,8 @@ export function installConversationFiles(document, get, actions) {
   return {refresh, reset, show, get visible() { return !pane.hidden; },
     escape() {
       if (pane.hidden) return false;
-      if (inspecting) { showSelected(false); selected.focus(); }
+      if (editing) closeEditor();
+      else if (inspecting) { showSelected(false); selected.focus(); }
       else if (filter.value) { filter.value = ''; render(true); filter.focus(); }
       else actions.toggle(false);
       return true;

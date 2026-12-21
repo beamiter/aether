@@ -115,6 +115,25 @@ a shared diff can clear marks for several paths. Switching conversations
 or projects clears all marks. Marking a file never grants approval, sends
 a message or reads the file.
 
+### Add review notes to changed files
+
+Choose **Add note** on a file change and write a question or observation.
+**Save note** keeps it in this conversation. **Edit note** lets you revise
+or delete it. Each note can span multiple lines and contain up to 2,000
+Unicode characters. Save notes for up to 32 files.
+
+Choose **With notes** to see notes in the order you saved them. **Draft
+from notes** appends the current notes and their relative paths, including
+those hidden by filters, to the message you are composing. Your selections
+and notes stay in place. You can edit the draft before sending. If the
+combined draft exceeds 64 KiB, its contents stay unchanged.
+
+When a change updates or disappears, **Check note** keeps the original
+text available and excludes it from new drafts. Review the latest change
+and choose **Confirm note** to include it again. If the change is no
+longer loaded, you can still find the note in **With notes**. Switching
+conversations or projects and closing the session clear all notes.
+
 ### Review several files together
 
 Choose **Latest changes** to see paths with a file-change record after

@@ -157,6 +157,36 @@ EXERCISE = r"""
   render();
   check(progress.textContent === '0 / 2 reviewed' && list.children.length === 2,
         'review mark survived changed diff');
+  const note = get('files-note-input'), saveNote = get('files-note-save');
+  const initialDraft = input.value;
+  list.querySelector('.codex-ide-file-annotate').click();
+  check(document.activeElement === note && note.clientHeight > 40 &&
+        !list.clientHeight && pane.scrollWidth <= pane.clientWidth + 1, 'note editor clipped or unfocused');
+  note.value = '确认边界条件\n补充回归测试 🚀';
+  note.dispatchEvent(new Event('input'));
+  note.setSelectionRange(1,3);
+  tail.text += ' more context';
+  render();
+  check(document.activeElement === note && note.selectionStart === 1 && note.selectionEnd === 3,
+        'note selection changed on stream');
+  saveNote.click();
+  check(document.activeElement === list.querySelector('.codex-ide-file-annotate') &&
+        get('files-followup').clientWidth > 0 && list.scrollWidth <= list.clientWidth + 1 &&
+        pane.scrollWidth <= pane.clientWidth + 1 && input.value === initialDraft,
+        'saved note disturbed draft, focus or layout');
+  change.details = '+ newer';
+  render();
+  check(get('files-followup').disabled && list.querySelector('.codex-ide-file-annotate').textContent === 'Check note',
+        'stale review note available for draft');
+  scope.value = 'notes';
+  scope.dispatchEvent(new Event('change'));
+  list.querySelector('.codex-ide-file-annotate').click();
+  check(saveNote.textContent === 'Confirm note' && note.value.endsWith('🚀'), 'lost stale note');
+  saveNote.click();
+  get('files-followup').click();
+  check(document.activeElement === input && input.value.startsWith(initialDraft) &&
+        input.value.endsWith('- src/new.rs\n  确认边界条件\n  补充回归测试 🚀') && !calls.length &&
+        !get('approval').hidden, 'note draft was not local or lost content');
   list.querySelector('.codex-ide-file-review button').click();
   check(pane.hidden && items.children[162].open && items.children[162].dataset.contextCurrent === 'true' &&
         !calls.length && !get('approval').hidden, 'change jump missed diff or handled approval');

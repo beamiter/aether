@@ -573,6 +573,7 @@
           <option value="changes">Changes</option>
           <option value="latest">Latest changes</option>
           <option value="unreviewed">Unreviewed</option>
+          <option value="notes">With notes</option>
         </select>
       </div>
       <div class="codex-ide-files-batch">
@@ -585,10 +586,25 @@
         <button id="codex-ide-files-more" type="button" hidden>Show more files</button>
       </div>
       <ul id="codex-ide-files-list"></ul>
+      <div class="codex-ide-files-controls" id="codex-ide-files-notes" hidden>
+        <output id="codex-ide-files-note-count"></output>
+        <button type="button" id="codex-ide-files-followup" title="Append all current notes, including filtered files, to your draft">Draft from notes</button>
+      </div>
       <div class="codex-ide-files-batch" id="codex-ide-files-draft" hidden>
         <button id="codex-ide-files-insert" type="button" title="Append all selected paths and locations to your draft">Insert references</button>
         <button id="codex-ide-files-review" type="button" title="Append a read-only review request for all selected files to your draft">Draft review</button>
       </div>
+      <section id="codex-ide-files-editor" aria-label="Review note" hidden>
+        <label for="codex-ide-files-note-input" id="codex-ide-files-note-path"></label>
+        <p id="codex-ide-files-note-state" role="status"></p>
+        <textarea id="codex-ide-files-note-input" rows="5" placeholder="What should Codex check about this change?" autocomplete="off" aria-describedby="codex-ide-files-note-state codex-ide-files-note-length"></textarea>
+        <output id="codex-ide-files-note-length"></output>
+        <div class="codex-ide-files-batch">
+          <button id="codex-ide-files-note-remove" type="button" hidden>Delete note</button>
+          <button id="codex-ide-files-note-cancel" type="button">Cancel</button>
+          <button id="codex-ide-files-note-save" type="button">Save note</button>
+        </div>
+      </section>
     </aside>
     <aside id="codex-ide-preview" hidden aria-label="Workspace file preview"><header><strong id="codex-ide-preview-title"></strong><button type="button" id="codex-ide-preview-close">Close preview</button></header>
       <button type="button" id="codex-ide-image-add" hidden disabled>Add image to draft</button>

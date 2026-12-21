@@ -1700,3 +1700,127 @@ test('a late paste cannot cross threads and permission requests carry the displa
  assert.deepEqual(actions,[{action:'permission',mode:'readOnly',revision:2}]);
  assert.equal(h.get('permission').value,'readOnly');
 });
+
+function noteHarness() {
+ const h=transcriptHarness(),{api,get}=h;
+ const change=(id,path,details='+ current')=>({...message(id,'Edit','activity'),status:'completed',
+   item_type:'fileChange',paths:[path],details});
+ const render=(revision,entries,extra={})=>api.render(view({revision,entries,thread_id:'review',running:true,
+   approval:{token:12,kind:'file',text:'File approval'},...extra}));
+ const annotate=(index=0)=>get('files-list').children[index].querySelectorAll('.codex-ide-file-annotate')[0];
+ const type=text=>{get('files-note-input').value=text;get('files-note-input').handlers.input();};
+ const filterNotes=()=>{get('files-scope').value='notes';get('files-scope').handlers.change();};
+ const save=(text,index=0)=>{annotate(index).click();type(text);get('files-note-save').click();};
+ get('open').click();
+ return {...h,change,render,annotate,type,filterNotes,save};
+}
+
+test('multiline notes follow changed paths, append in save order without disturbing draft locations or approvals',()=>{
+ const {get,change,render,save,annotate,filterNotes}=noteHarness();
+ render(1,[change(5,'a.rs'),change(6,'b.rs'),message(7,'a.rs:2:4'),
+   {...message(8,'Read','activity'),item_type:'commandExecution',paths:['read.rs']}]);
+ get('files-toggle').click();
+ const input=get('input'),list=get('files-list');
+ input.value='keep this';
+ assert.equal(annotate(),undefined);
+ list.scrollTop=71;
+ fileAt(get,1).pick.click();
+ fileAt(get,1).previous.click();
+ save('补充跨页的例子\n再覆盖空页',2);
+ assert.equal(list.scrollTop,71);
+ save('<i>plain text</i>',1);
+ assert.equal(list.querySelectorAll('i').length,0);
+ assert.equal(get('files-note-count').textContent,'2 / 32 notes');
+ assert.equal(get('files-progress').textContent,'0 / 2 reviewed');
+ assert.equal(input.value,'keep this');
+ filterNotes();
+ assert.equal(list.children.length,2);
+ assert.equal(fileAt(get).preview.textContent,'b.rs');
+ get('files-filter').value='B';get('files-filter').handlers.input();
+ get('files-followup').click();
+ assert(input.value.startsWith('keep this\n\n'));
+ assert(input.value.endsWith('- b.rs\n  补充跨页的例子\n  再覆盖空页\n\n- a.rs\n  <i>plain text</i>'));
+ assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ get('files-selected').click();
+ assert.equal(fileAt(get).preview.textContent,'a.rs:2:4');
+ assert(!get('approval').hidden);
+ assert.equal(get('files-note-count').textContent,'2 / 32 notes');
+});
+
+test('patch replacement, eviction and reappearance leave recoverable notes out of drafts until reconfirmed',()=>{
+ const {get,change,render,save,annotate,filterNotes}=noteHarness();
+ const a=change(2,'a.rs'),b=change(3,'b.rs');
+ render(1,[a,b]);get('files-toggle').click();
+ save('Question B');save('Question A',1);filterNotes();
+ const draft=get('files-followup'),edit=annotate(1),list=get('files-list');
+ draft.handlers.pointerdown();
+ render(2,[{...a,details:'+ revised'},b]);
+ draft.handlers.click({detail:1});edit.click();
+ assert.equal(get('input').value,'');assert(get('files-editor').hidden);
+ assert.equal(annotate(1).textContent,'Check note');
+ assert.equal(get('files-note-count').textContent,'2 / 32 notes · 1 to check');
+ render(3,[b]);
+ assert.equal(list.children.length,2);
+ assert.match(list.children[1].textContent,/Change no longer loaded/);
+ get('files-select').click();assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ annotate(1).click();assert.equal(get('files-note-input').value,'Question A');
+ assert.match(get('files-note-state').textContent,/no longer loaded/);
+ get('files-note-save').click();draft.click();
+ assert(get('input').value.endsWith('Question B'));assert(!get('input').value.includes('Question A'));
+ render(4,[a,b]);
+ assert.equal(annotate(1).textContent,'Check note');
+ annotate(1).click();
+ assert.equal(get('files-note-save').textContent,'Confirm note');
+ get('files-note-save').click();draft.click();
+ assert(get('input').value.endsWith('Question A'));
+ render(5,[{...a,status:'inProgress'},b]);
+ assert.equal(annotate(1).textContent,'Check note');
+ get('files-close').click();render(6,[b,message(7,'a.rs:5')]);get('files-toggle').click();
+ annotate(1).click();get('files-note-remove').click();
+ assert.equal(list.children.length,1);
+});
+
+test('note editor keeps in-flight text, rejects stale clicks and resets on conversation or project change',()=>{
+ const h=noteHarness(),{get,change,render,annotate,type,save}=h;
+ const a=change(2,'src/lib.rs'),editor=get('files-editor'),input=get('files-note-input');
+ render(1,[a]);get('files-toggle').click();save('saved');
+ annotate().click();type('working');
+ get('files-close').click();get('files-toggle').click();
+ assert.equal(input.value,'working');assert(!editor.hidden);
+ const commit=get('files-note-save');
+ commit.handlers.pointerdown();
+ render(2,[change(2,'src/lib.rs','+ update')]);
+ commit.handlers.click({detail:1});
+ assert(!editor.hidden);assert.equal(input.value,'working');assert.equal(commit.textContent,'Confirm note');
+ assert(key(h,'Escape',input));assert(editor.hidden);
+ annotate().click();assert.equal(input.value,'saved');
+ commit.handlers.pointerdown();
+ render(3,[a],{thread_id:'b'});get('files-toggle').click();
+ assert(editor.hidden);assert.equal(input.value,'');assert(get('files-notes').hidden);
+ annotate().click();type('different');commit.handlers.click({detail:1});
+ assert(!editor.hidden);assert(get('files-notes').hidden);commit.click();
+ render(4,[a],{thread_id:'b',root:'/other'});get('files-toggle').click();
+ assert(get('files-notes').hidden);assert.equal(annotate().textContent,'Add note');
+});
+
+test('notes enforce scalar, IME, path-count and atomic UTF-8 draft limits',()=>{
+ const {get,change,render,annotate,type,save}=noteHarness();
+ render(1,Array.from({length:33},(_,i)=>change(i+1,'file'+i+'.rs')));get('files-toggle').click();
+ const commit=get('files-note-save'),note=get('files-note-input');
+ annotate().click();
+ for(const invalid of ['   ','\ud800','🚀'.repeat(2001)]) {
+   type(invalid);assert(commit.disabled);commit.click();assert(!get('files-editor').hidden);
+ }
+ type('🚀'.repeat(2000));assert(!commit.disabled);
+ assert.equal(get('files-note-length').textContent,'2000 / 2,000');
+ note.handlers.compositionstart();commit.click();assert(!get('files-editor').hidden);
+ note.handlers.compositionend();commit.click();
+ for(let i=1;i<32;i++) save('多行问题 '+i,i);
+ assert(annotate(32).disabled);assert(!annotate(31).disabled);
+ const before='中'.repeat(21000);
+ get('input').value=before;get('files-followup').click();
+ assert.equal(get('input').value,before);
+ assert.equal(get('files-note-count').textContent,'32 / 32 notes');
+ annotate().click();get('files-note-remove').click();
+ assert(!annotate(32).disabled);assert.equal(annotate().textContent,'Add note');
+});

@@ -1433,6 +1433,18 @@ select:not([multiple]) {
 #codex-ide-files-list span[data-change]{color:var(--accent)}
 #codex-ide-files-list .codex-ide-file-actions{grid-column:1/-1;flex-wrap:wrap;justify-content:flex-start;gap:4px}
 .codex-ide-file-review{display:flex;gap:4px;margin-left:auto}
+#codex-ide-files-pane:has(#codex-ide-files-editor:not([hidden]))>:not(header,#codex-ide-files-editor){display:none}
+#codex-ide-files-editor:not([hidden]){display:flex;flex:1;flex-direction:column;gap:6px;font-size:12px}
+#codex-ide-files-note-path,#codex-ide-files-list .codex-ide-file-missing{overflow-wrap:anywhere;font:12px/1.5 var(--mono-font,monospace);color:var(--accent)}
+#codex-ide-files-note-input{box-sizing:border-box;width:100%;min-height:64px;flex:1;resize:none;font:inherit;line-height:1.5}
+#codex-ide-files-note-state,#codex-ide-files-note-length,#codex-ide-files-note-count{margin:0;color:var(--muted);font-size:11px}
+#codex-ide-files-note-length{text-align:right;font-variant-numeric:tabular-nums}
+#codex-ide-files-pane [data-warning="true"]{color:var(--warning,#f9c974)}
+#codex-ide-files-note-remove{color:var(--failure)}
+#codex-ide-files-notes{border-top:1px solid var(--border);padding-top:5px;flex-wrap:wrap}
+#codex-ide-files-followup{font-size:11px;padding:4px 6px}
+#codex-ide-files-note-save:enabled,#codex-ide-files-followup:enabled{background:var(--accent);color:var(--accent-ink)}
+#codex-ide-files-list .codex-ide-file-note{flex-basis:100%;padding-left:7px;border-left:2px solid var(--accent);font-size:12px;line-height:1.45;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 #codex-ide-files-list button,#codex-ide-files-more,#codex-ide-files-close,.codex-ide-files-batch button{font-size:11px;padding:4px 5px}
 #codex-ide-files-more{flex:none}
 .codex-ide-files-batch:not([hidden]){display:flex;gap:5px;flex-wrap:wrap}
