@@ -99,12 +99,33 @@ test('presentation uses bounded source bands and input cancels to the current ra
   listeners.get('wheel')({ defaultPrevented: true, deltaY: -1 });
   view.paint(frame(b), () => {});
   assert.equal(callbacks.size, 1);
-  const translated = draws.filter((args) => args.length === 9);
+  const rectangles = draws.filter((args) => args.length === 9);
+  assert.deepEqual(rectangles[0].slice(1), [0, 20, 100, 120, 0, 20, 100, 120]);
+  const translated = rectangles.slice(1);
   assert.equal(translated.length, 2);
   assert.ok(translated.every((args) => args[2] >= 20 && args[2] + args[4] <= 140));
   assert.equal(translated[0][6], 20);
   assert.equal(translated[0][6] + translated[0][8], translated[1][6]);
   assert.equal(translated[1][6] + translated[1][8], 140);
+  now = 24;
+  // A new publication of the same rows must continue the existing animation.
+  // It must not reset elapsed time or snap to the latest raw screen.
+  const beforeRefresh = draws.length;
+  view.paint(frame(b), () => {});
+  assert.equal(callbacks.size, 1);
+  assert.ok(draws.slice(beforeRefresh).some((args) => args.length === 9 && args[6] !== args[2]));
+  const [id, tick] = callbacks.entries().next().value;
+  callbacks.delete(id);
+  draws.length = 0;
+  now = 40;
+  tick();
+  assert.ok(draws.length > 0);
+  assert.ok(draws.every((args) => args.length === 9));
+  assert.ok(
+    draws.every(
+      (args) => args[1] === 0 && args[3] === 100 && args[2] >= 20 && args[2] + args[4] <= 140,
+    ),
+  );
   documentListeners.get('beforeinput')();
   assert.equal(callbacks.size, 0);
   assert.equal(draws.at(-1).length, 3);
@@ -219,4 +240,39 @@ test('file preview and conversation use independent column ranges', () => {
   assert.equal(detectPane(frameKeys(old), frameKeys(frame('xabcde', '012345')), 1), null);
   right.rows[3][8].text = ' ';
   assert.equal(frameKeys(right), null);
+});
+
+test('Command Center divider stays in physical columns after Chinese and emoji', () => {
+  const blank = () => ({ text: ' ', width: 1, style: 0 });
+  const cell = (text) => ({ text, width: 1, style: 0 });
+  const frame = (values) => {
+    const rows = values.map((value, index) => {
+      const row = Array.from({ length: 60 }, blank);
+      if (index === 0) Array.from('Command Center').forEach((text, i) => (row[i] = cell(text)));
+      else {
+        row[0] = { text: '中', width: 2, style: 0 };
+        row[1] = { text: '', width: 0, style: 0 };
+        row[2] = { text: '👩‍💻', width: 2, style: 0 };
+        row[3] = { text: '', width: 0, style: 0 };
+      }
+      row[24] = cell('│');
+      row[28] = cell(value);
+      return row;
+    });
+    return { cols: 60, rows };
+  };
+  const first = frame(['title', 'a', 'b', 'c', 'd', 'e', 'f', 'footer']);
+  const next = frame(['title', 'x', 'a', 'b', 'c', 'd', 'e', 'footer']);
+  assert.equal(frameKeys(first).cut, 24);
+  assert.deepEqual(detectPane(frameKeys(first), frameKeys(next), 1), {
+    top: 1,
+    bottom: 7,
+    rows: 1,
+    first: 25,
+    end: 60,
+  });
+  const both = frame(['title', 'a', 'b', 'c', 'd', 'e', 'f', 'footer']);
+  for (const row of both.rows) row[45] = cell('│');
+  both.rows[0][49] = cell('×');
+  assert.equal(frameKeys(both), null);
 });

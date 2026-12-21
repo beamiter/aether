@@ -53,22 +53,32 @@ export function detectShift(from, to, direction, split = false) {
     ? best
     : null;
 }
-// A file tab and a continuous divider distinguish the preview from
-// box drawing in source text. Use physical columns even for wide glyphs.
+// A header label and a continuous physical divider distinguish native
+// sidebars from box drawing in source text. Width-zero continuation cells
+// still occupy their column and must not be flattened into JavaScript text.
 function divider(frame) {
   const header = frame.rows[0];
   if (!header) return -1;
-  let column = -1;
-  for (let x = 0; x < frame.cols; x++) {
-    const text = rowCell(header, x).text;
-    if (text === '│' && column < 0) column = x;
-    if (text === '×' && column >= 8) return column;
+  const columns = [];
+  const text = (first, last) => {
+    let value = '';
+    for (let x = first; x < last; x++) value += rowCell(header, x).text;
+    return value;
+  };
+  for (let x = 8; x < frame.cols - 1; x++) {
+    if (rowCell(header, x).text !== '│') continue;
+    const left = text(0, x);
+    const right = text(x + 1, frame.cols);
+    if (left.includes('Command Center') || right.includes('×')) columns.push(x);
   }
-  return -1;
+  // Two sidebars require three independent clips. Until that layout has an
+  // unambiguous match, show the current raw screen directly.
+  return columns.length > 1 ? -2 : (columns[0] ?? -1);
 }
 
 export function frameKeys(frame, cache = new WeakMap()) {
   const cut = divider(frame);
+  if (cut === -2) return null;
   const left = [],
     right = [];
   for (const row of frame.rows) {
@@ -188,7 +198,20 @@ export function installCodexScroll({
       return;
     }
     const offset = Math.round(remainingTravel(travel.pixels, clock() - travel.started));
-    context.drawImage(raw, 0, 0);
+    // Only the moving rectangle was modified by the preceding animation
+    // frame. Restoring the full canvas would upload fixed panes every tick.
+    const { x: restoreX, width: restoreWidth, top: restoreTop, bottom: restoreBottom } = travel;
+    context.drawImage(
+      raw,
+      restoreX,
+      restoreTop,
+      restoreWidth,
+      restoreBottom - restoreTop,
+      restoreX,
+      restoreTop,
+      restoreWidth,
+      restoreBottom - restoreTop,
+    );
     if (Math.abs(offset) < 0.25) {
       travel = null;
       return;
@@ -296,6 +319,18 @@ export function installCodexScroll({
         !previous.keys
       ) {
         travel = null;
+        return;
+      }
+      // Cursor/status publications can retain identical text while a wheel
+      // transition is running. Continue that transition against the refreshed
+      // raw pixels instead of snapping to its destination.
+      const sameRows =
+        oldFrame.keys.cut === previous.keys.cut &&
+        oldFrame.keys.cols === previous.keys.cols &&
+        oldFrame.keys.left.every((key, i) => key === previous.keys.left[i]) &&
+        oldFrame.keys.right.every((key, i) => key === previous.keys.right[i]);
+      if (sameRows && travel) {
+        draw();
         return;
       }
       const shift = detectPane(oldFrame.keys, previous.keys, gesture.direction);
