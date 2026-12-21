@@ -94,6 +94,26 @@ message** jumps to the selected mention, opening the activity if necessary.
 **Insert path** appends just the relative path to the current draft.
 It reads no file contents.
 
+### Track changes as you review
+
+Choose **View change** to open the latest recorded change for that path in
+the conversation. This jumps straight to its diff even when a later reply
+mentions the file. The mention arrows and any locations selected for a
+draft stay where you left them.
+
+Click **Mark reviewed** to check off that file. Click **✓ Reviewed** to
+undo. The count covers all distinct changed paths in loaded messages.
+**Unreviewed** shows remaining files across questions and combines with
+the path filter. Use **Select visible** to prepare a follow-up about those
+files. Check **Selected** first if you have earlier selections.
+
+Marks stay in memory while you filter, close and reopen **Files**, or
+continue the conversation. A new change, a revised diff or status, or
+removal of the change from loaded history clears its mark. A revision to
+a shared diff can clear marks for several paths. Switching conversations
+or projects clears all marks. Marking a file never grants approval, sends
+a message or reads the file.
+
 ### Review several files together
 
 Choose **Latest changes** to see paths with a file-change record after

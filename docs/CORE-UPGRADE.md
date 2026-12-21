@@ -1,5 +1,19 @@
 # Shared core upgrades
 
+## 88e5a4a · 2026-12-21
+
+The session, bridge and desktop use `88e5a4a4090b6bb28d70a04432e29ae94f1248ad`.
+Each Codex file change has its own message ID, paths, status and diff.
+When the App Server sends `item/fileChange/patchUpdated`, the active
+record refreshes automatically. If the patch changes, the client
+dismisses the old approval card and declines that pending request.
+The revision changes even when the edit falls outside the visible
+part of a truncated diff.
+
+The preview shows both paths of a move and counts lines in created and
+deleted files. Each record covers up to 24 changes, 24 indexed paths
+and 24 KiB of diff text. The summary flags these limits when reached.
+
 ## c23956e · 2026-12-21
 
 The session, bridge and desktop use `c23956e5ad6a41e1ac7b9c90ff92fd1d9eb31c27`. The IDE supports model-specific reasoning efforts, in-memory clipboard images and per-conversation permissions.

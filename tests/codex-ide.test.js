@@ -1034,9 +1034,126 @@ const fileAt=(get,index=0)=>{
  const children=get('files-list').children[index].children;
  const preview=children[0],actions=children.at(-1);
  const [previous,position,next]=children.length===3 ? children[1].children : [];
- const [note,pick,insert,locate]=actions.children;
- return {preview,note,pick,insert,locate,previous,position,next};
+ const [note,pick,insert,locate,pair]=actions.children;
+ const [viewChange,mark]=pair?.children??[];
+ return {preview,note,pick,insert,locate,previous,position,next,viewChange,mark};
 };
+test('View change opens the newest structured diff independently of the selected or pinned mention',()=>{
+ const {api,get,items}=transcriptHarness();
+ const edits=(id,details)=>({...message(id,'Edit','activity'),item_type:'fileChange',paths:['src/a.rs'],details});
+ const entries=[edits(91,'+ old'),message(85,'src/a.rs:2','user'),edits(6,'+ current'),
+   message(3,'src/a.rs:31'),message(0,'unsent','user')];
+ get('open').click();api.render(view({entries,thread_id:'first',running:true,
+   approval:{token:6,kind:'command',text:'Some pending command'}}));
+ get('input').value='keep';get('files-toggle').click();
+ let file=fileAt(get);
+ file.previous.click();file.previous.click();
+ assert.equal(file.preview.textContent,'src/a.rs:2');
+ file.pick.click();
+ get('files-selected').click();
+ file=fileAt(get);
+ file.viewChange.click();
+ assert(get('files-pane').hidden && items.children[2].open);
+ assert(!items.children[0].open);
+ assert.equal(items.children[2].dataset.contextCurrent,'true');
+ get('files-toggle').click();
+ assert.equal(get('files-progress').textContent,'0 / 1 reviewed');
+ assert.equal(fileAt(get).preview.textContent,'src/a.rs:2');
+ assert.equal(get('input').value,'keep');
+ assert(!get('approval').hidden);
+ fileAt(get).mark.click();
+ assert.equal(get('files-progress').textContent,'1 / 1 reviewed');
+ assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ get('files-selected').click();
+ fileAt(get).locate.click();
+ assert.equal(items.children[1].dataset.questionCurrent,'true');
+});
+
+test('unreviewed files span questions, retain marks across filters and paging, and support batch insertion',()=>{
+ const {api,get}=transcriptHarness();
+ const edited=(id,path)=>({...message(id,'Edit','activity'),item_type:'fileChange',paths:[path],details:'+ changed'});
+ const entries=[message(81,'Old','user'),edited(77,'old.rs'),message(51,'New','user'),edited(4,'new.rs'),
+  {...message(3,'Read','activity'),item_type:'activityGroup',paths:['read.rs']},message(2,'old.rs:9')];
+ const render=(revision,rows)=>api.render(view({revision,entries:rows,thread_id:'a'}));
+ get('open').click();render(1,entries);get('files-toggle').click();
+ const list=get('files-list'),scope=get('files-scope'),filter=get('files-filter'),progress=get('files-progress');
+ assert.equal(progress.textContent,'0 / 2 reviewed');
+ assert.equal(fileAt(get,1).mark,undefined);
+ scope.value='unreviewed';scope.handlers.change();
+ assert.equal(list.children.length,2);
+ fileAt(get).mark.click();
+ assert.equal(progress.textContent,'1 / 2 reviewed');
+ assert.equal(list.children.length,1);
+ assert(fileAt(get).viewChange.focused);
+ assert.equal(fileAt(get).preview.textContent,'new.rs');
+ filter.value='NEW';filter.handlers.input();get('files-select').click();
+ get('files-insert').click();assert.equal(get('input').value,'- new.rs');
+ get('files-close').click();
+ render(2,[edited(900,'old.rs'),...entries,message(44,'old.rs:10')]);
+ get('files-toggle').click();
+ filter.value='';filter.handlers.input();
+ assert.equal(list.children.length,1);
+ fileAt(get).mark.click();assert.equal(list.children.length,0);
+ assert.equal(progress.textContent,'2 / 2 reviewed');
+ assert.match(get('files-status').textContent,/All changed files reviewed/);
+ assert(scope.focused);
+ scope.value='changes';scope.handlers.change();
+ assert.equal(fileAt(get).mark.attributes['aria-pressed'],'true');
+ fileAt(get).mark.click();
+ assert.equal(progress.textContent,'1 / 2 reviewed');
+ assert.equal(get('input').value,'- new.rs');
+});
+
+test('review status follows the change identity, diff and status even under an unchanged later mention',()=>{
+ const {api,get}=transcriptHarness();
+ const changed=(id,path)=>({...message(id,'Edit','activity'),item_type:'fileChange',paths:[path],status:'inProgress',details:'+ a'});
+ const original=changed(7,'a.rs'), other=changed(6,'b.rs'), reply=message(3,'a.rs:5 b.rs:6');
+ const render=(revision,a,tail=[],thread_id='a',root='/work/project')=>
+   api.render(view({revision,thread_id,root,entries:[a,other,reply,...tail]}));
+ get('open').click();render(1,original);get('files-toggle').click();
+ const progress=get('files-progress');
+ const stale=fileAt(get);
+ stale.mark.click();fileAt(get,1).mark.click();
+ assert.equal(progress.textContent,'2 / 2 reviewed');
+ const replacement={...original,details:'+ updated'};
+ render(2,replacement);
+ assert.equal(progress.textContent,'1 / 2 reviewed');
+ assert.equal(fileAt(get).mark.attributes['aria-pressed'],'false');
+ stale.mark.click();stale.viewChange.click();
+ assert(!get('files-pane').hidden);
+ assert.equal(progress.textContent,'1 / 2 reviewed');
+ fileAt(get).mark.click();
+ const finished={...replacement,status:'completed'};
+ render(3,finished);assert.equal(progress.textContent,'1 / 2 reviewed');
+ fileAt(get).mark.click();
+ render(4,finished,[changed(1,'a.rs'),message(4,'a.rs:5')]);
+ assert.equal(progress.textContent,'1 / 2 reviewed');
+ fileAt(get).mark.click();assert.equal(progress.textContent,'2 / 2 reviewed');
+ render(5,finished);assert.equal(progress.textContent,'1 / 2 reviewed');
+ fileAt(get).mark.click();
+ const old=fileAt(get,1);
+ render(6,finished,[],'b');get('files-toggle').click();
+ old.mark.click();old.viewChange.click();
+ assert.equal(progress.textContent,'0 / 2 reviewed');assert(!get('files-pane').hidden);
+ fileAt(get).mark.click();
+ render(7,finished,[],'b','/work/elsewhere');get('files-toggle').click();
+ assert.equal(progress.textContent,'0 / 2 reviewed');
+});
+
+test('review buttons reject delayed activations across file filters and closes',()=>{
+ const {api,get}=transcriptHarness();
+ const activity={...message(2,'Edit','activity'),item_type:'fileChange',paths:['a.rs']};
+ get('open').click();api.render(view({entries:[activity]}));get('files-toggle').click();
+ const {mark,viewChange}=fileAt(get),scope=get('files-scope');
+ mark.handlers.pointerdown();
+ scope.value='changes';scope.handlers.change();
+ mark.handlers.click({detail:1});
+ assert.equal(get('files-progress').textContent,'0 / 1 reviewed');
+ viewChange.handlers.keydown({key:' '});
+ get('files-close').click();get('files-toggle').click();viewChange.click();
+ assert(!get('files-pane').hidden);
+});
+
 test('latest changes filters structured changes by question order and preserves earlier locations and selections',()=>{
  const {api,get}=transcriptHarness();
  const render=(revision,entries)=>api.render(view({revision,entries,thread_id:'a',running:true}));

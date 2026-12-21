@@ -1423,6 +1423,7 @@ select:not([multiple]) {
 #codex-ide-files-pane:not([hidden]){display:flex;flex-direction:column;flex:0 1 36%;min-width:290px;gap:6px;border-left:1px solid var(--border);padding-left:12px;overflow:auto}
 #codex-ide-files-pane header,.codex-ide-files-controls,#codex-ide-files-list li>div{display:flex;align-items:center;justify-content:space-between;gap:6px}
 #codex-ide-files-pane header{font-size:13px}
+#codex-ide-files-progress{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;margin-left:auto}
 #codex-ide-files-filter{min-width:0;flex:1;font-size:12px}
 #codex-ide-files-scope{font-size:12px}
 #codex-ide-files-status,#codex-ide-files-list span{font-size:11px;color:var(--muted);margin:0}
@@ -1431,6 +1432,7 @@ select:not([multiple]) {
 #codex-ide-files-list span{margin-right:auto}
 #codex-ide-files-list span[data-change]{color:var(--accent)}
 #codex-ide-files-list .codex-ide-file-actions{grid-column:1/-1;flex-wrap:wrap;justify-content:flex-start;gap:4px}
+.codex-ide-file-review{display:flex;gap:4px;margin-left:auto}
 #codex-ide-files-list button,#codex-ide-files-more,#codex-ide-files-close,.codex-ide-files-batch button{font-size:11px;padding:4px 5px}
 #codex-ide-files-more{flex:none}
 .codex-ide-files-batch:not([hidden]){display:flex;gap:5px;flex-wrap:wrap}

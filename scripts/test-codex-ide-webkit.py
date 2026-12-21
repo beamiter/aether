@@ -136,6 +136,30 @@ EXERCISE = r"""
   render();
   check(!review.open && !text.textContent && !get('approval-text').scrollTop, 'stale approval');
   check(!calls.length && !input.disabled && get('send').disabled, 'unexpected action or editor state');
+  const change = {kind:'activity', id:163, item_type:'fileChange', text:'Change',
+    details:'+ new', status:'completed', paths:['src/new.rs', 'src/more.rs']};
+  entries.push(change, {kind:'assistant', id:164, text:'See src/new.rs:41'});
+  render();
+  get('files-toggle').click();
+  const scope = get('files-scope'), progress = get('files-progress');
+  scope.value = 'unreviewed';
+  scope.dispatchEvent(new Event('change'));
+  const pair = list.querySelector('.codex-ide-file-review');
+  check(progress.textContent === '0 / 2 reviewed' && pair && pair.clientWidth > 0 &&
+        pane.scrollWidth <= pane.clientWidth + 1 && list.scrollWidth <= list.clientWidth + 1,
+        'review controls clipped');
+  pair.lastElementChild.focus();
+  pair.lastElementChild.click();
+  check(progress.textContent === '1 / 2 reviewed' && list.children.length === 1 &&
+        document.activeElement === list.querySelector('.codex-ide-file-review button'),
+        'review progress or keyboard focus lost');
+  change.details = '+ revised';
+  render();
+  check(progress.textContent === '0 / 2 reviewed' && list.children.length === 2,
+        'review mark survived changed diff');
+  list.querySelector('.codex-ide-file-review button').click();
+  check(pane.hidden && items.children[162].open && items.children[162].dataset.contextCurrent === 'true' &&
+        !calls.length && !get('approval').hidden, 'change jump missed diff or handled approval');
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """
@@ -169,7 +193,7 @@ def exercise(html, bundle, width, height):
     window.destroy()
     if result:
         GLib.source_remove(timer)
-    if result != [[width, height, 162]]:
+    if result != [[width, height, 164]]:
         raise RuntimeError(f"{width}×{height} failed, {result or 'timeout'}")
     print(f"PASS {width}×{height}")
 

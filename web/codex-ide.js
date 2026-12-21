@@ -378,6 +378,7 @@ export function installCodexIde(document, invoke) {
       text: entry.text || '',
       details: entry.details || '',
       itemType: entry.item_type || '',
+      status: entry.status || '',
       links:[],
     };
     updateLinks(cachedState, refs, pathSig);
@@ -510,6 +511,7 @@ export function installCodexIde(document, invoke) {
       // Unchanged history needs no path extraction, Markdown or match scan
       // when a single reply streams or only the approval state changes.
       if (sameType && cached.text === (entry.text || '') && cached.details === (entry.details || '') &&
+          (entry.item_type !== 'fileChange' || cached.status === (entry.status || '')) &&
           (cached.paths ?? []).length === (entry.paths ?? []).length &&
           (cached.paths ?? []).every((path, i) => path === entry.paths[i])) {
         nextNodes.push(cached.node);
@@ -522,6 +524,12 @@ export function installCodexIde(document, invoke) {
       const pathSig = refs.map(ref => (ref.change ? '+' : '=') + ref.raw).join('\0');
       const wantsRich = entry.kind === 'assistant' && hasMarkdownSyntax(entry.text || '');
       if (sameType && cached.rich === wantsRich) {
+        // A change can finish or receive a replacement diff without any
+        // path changing. The Files review checkmarks depend on this too.
+        if (entry.item_type === 'fileChange') {
+          cached.status = entry.status || '';
+          refsChanged = true;
+        }
         if (cached.pathSig !== pathSig) {
           updateLinks(cached, refs, pathSig);
           refsChanged = true;

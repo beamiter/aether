@@ -300,13 +300,12 @@ impl Mouse {
         match input {
             MouseInput::Press(_) => self.primary_press = primary.map(|p| (Instant::now(), p)),
             MouseInput::WheelUp | MouseInput::WheelDown => self.primary_press = None,
-            MouseInput::Release(_) | MouseInput::Motion(Some(_)) => {
+            MouseInput::Release(_) | MouseInput::Motion(Some(_))
                 if self
                     .primary_press
-                    .is_some_and(|(_, p)| p.row != report.row || p.col != report.col)
-                {
-                    self.primary_press = None;
-                }
+                    .is_some_and(|(_, p)| p.row != report.row || p.col != report.col) =>
+            {
+                self.primary_press = None;
             }
             _ => {}
         }
