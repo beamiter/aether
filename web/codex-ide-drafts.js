@@ -6,6 +6,7 @@ export function installCodexDrafts(document, get, showFile) {
   const form = get('image-form'), path = get('image-path'), open = get('image-open');
   const drafts = new Map();
   let current, preview = null, ready = false, pending = null, composing = false;
+  let draftEpoch = 0, pasting = false;
   let generation = 0, recovery = null, recoveryIndex = 0;
   const hasContent = draft => !!(draft?.text || draft?.images.length);
   const hasDraft = thread => {
@@ -70,6 +71,8 @@ export function installCodexDrafts(document, get, showFile) {
       top:input.scrollTop, unconfirmed:current.unconfirmed};
   }
   function write(draft) {
+    draftEpoch++;
+    pasting = false;
     current.unconfirmed = !!draft?.unconfirmed;
     warning.textContent = current.unconfirmed ? 'Unconfirmed. Check the conversation before resending.' : '';
     current.images = draft?.images ?? [];
@@ -131,7 +134,7 @@ export function installCodexDrafts(document, get, showFile) {
     appendMessage(fence + tag + '\n' + code + '\n' + fence + '\n\n', false);
   }
   function capture(snapshot) {
-    if (!ready || !current || composing || pending || !input.value.trim()) return;
+    if (!ready || !current || composing || pending || pasting || (!input.value.trim() && !current.images.some(i => i.paste))) return;
     const draft = read(), {thread} = current, {text, images} = draft;
     if (!fits(text)) {
       warning.textContent = 'This message exceeds 64 KiB. Shorten it before sending.';
@@ -145,7 +148,7 @@ export function installCodexDrafts(document, get, showFile) {
     write(null);
     return {
       action: images.length ? 'sendimages' : 'send',
-      payload: images.length ? {text, thread, images} : thread ? {text, thread} : {text},
+      payload: images.length ? {text, thread, images:images.map(i => i.paste ? {paste:i.paste} : i)} : thread ? {text, thread} : {text},
       finish(accepted, latest) {
         if (pending !== submission) return;
         if (!accepted) { recover(); return; }
@@ -215,6 +218,44 @@ export function installCodexDrafts(document, get, showFile) {
       ? {path:file.path, digest:file.digest} : null;
     controls();
   }
+  input.addEventListener('paste', async event => {
+    if (!ready || !current || composing) return;
+    const clipboard = event.clipboardData;
+    const offered = clipboard?.files?.length ? Array.from(clipboard.files) :
+      Array.from(clipboard?.items ?? []).filter(item => item.kind === 'file').map(item => item.getAsFile());
+    const files = offered.filter(file => file && ['image/png','image/jpeg','image/webp','image/gif'].includes(file.type));
+    if (!files.length) return; // Leave native text paste and undo intact.
+    event.preventDefault();
+    if (pasting) return;
+    const owner = current, epoch = draftEpoch;
+    const bytes = list => list.reduce((sum, item) => sum + (item.size || 0), 0);
+    const tooLarge = () => owner.images.length + files.length > 8 ||
+      bytes(owner.images) + bytes(files) > 8 * 1024 * 1024;
+    pasting = true;
+    try {
+      if (tooLarge()) throw Error('Limit of 8 images and 8 MiB of pasted data per message.');
+      const added = await Promise.all(files.map(async file => {
+        const paste = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reader.onabort = () => reject(Error('Could not read clipboard image.'));
+          reader.readAsDataURL(file);
+        });
+        return {paste, size:file.size, path:'Clipboard · ' + file.type.slice(6).toUpperCase() +
+          ' · ' + Math.ceil(file.size / 1024) + ' KiB'};
+      }));
+      if (owner !== current || epoch !== draftEpoch || !ready) return;
+      if (tooLarge()) throw Error('Attachment limit reached.');
+      for (const item of added) {
+        if (!owner.images.some(i => i.paste === item.paste)) owner.images.push(item);
+      }
+      renderImages();
+    } catch (error) {
+      if (owner === current && epoch === draftEpoch) warning.textContent = error.message;
+    } finally {
+      if (epoch === draftEpoch) pasting = false;
+    }
+  });
   input.addEventListener('compositionstart', () => { composing = true; controls(); });
   input.addEventListener('compositionend', () => { composing = false; controls(); });
   input.addEventListener('input', () => {

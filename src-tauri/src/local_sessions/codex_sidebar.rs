@@ -283,6 +283,7 @@ mod tests {
             ('w', Some(Action::Bundle)),
             ('l', Some(Action::Links)),
             ('i', Some(Action::Check)),
+            ('n', Some(Action::Relocate)),
             ('g', Some(Action::Prune)),
             ('u', Some(Action::Undo)),
             ('z', Some(Action::Clear)),
@@ -302,7 +303,7 @@ mod tests {
             assert_eq!(actual, action);
         }
         for ch in [
-            'v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h', 'a', 'w', 'l', 'i', 'g', 'u', 'z',
+            'v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h', 'a', 'w', 'l', 'i', 'n', 'g', 'u', 'z',
         ] {
             let native = Some(NativeKeyState {
                 base: Some(ch),

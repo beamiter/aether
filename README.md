@@ -1225,6 +1225,7 @@ the sidebar focused, these actions also work when the footer omits them.
 | `i` | Verify the collection and show the count or the first invalid position. |
 | `l` (lowercase L) | Copy only the Markdown links with paths and line ranges, one per line. |
 | `w` | Copy all links and code blocks in collection order. |
+| `n` | Relocate shifted excerpts in their original files without copying. |
 | `g` | Recheck and remove all changed or unreadable excerpts, keeping the others in order. |
 | `u` / `z` | Remove the last addition or clear all excerpts. |
 | `v` | Open the file with the searchable `:VimrcActions` palette. |
@@ -1257,6 +1258,10 @@ Keep up to eight excerpts and 64 KiB including links, fences and separators.
 Both `l` and `w` check every range before copying. If a range has changed
 or cannot be read, the clipboard stays untouched. Press `i` to check again
 after restoring a file, or use `a` on the refreshed range to update it.
+If an insertion shifted lines 42–45 to 43–46, press `n` before copying.
+Each stale excerpt needs one unique, complete, nonblank block of matching
+lines in its original file. If any lookup fails or two ranges collide,
+all references stay unchanged. The clipboard stays untouched.
 To keep just the verified excerpts, press `g` before copying. This also
 drops temporarily unavailable excerpts from the in-memory collection.
 It leaves files and the clipboard untouched. Each terminal and foreground

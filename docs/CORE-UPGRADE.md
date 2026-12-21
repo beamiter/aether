@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## c23956e · 2026-12-21
+
+The session, bridge and desktop use `c23956e5ad6a41e1ac7b9c90ff92fd1d9eb31c27`. The IDE supports model-specific reasoning efforts, in-memory clipboard images and per-conversation permissions.
+
 ## bd8164a · 2026-12-20
 
 The session, bridge and desktop use `bd8164ac1bb456c8b68ff2a2a098612565d3f797`.

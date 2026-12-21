@@ -1,5 +1,5 @@
 //! Independent, window-owned local Codex app-server session.
-use jterm_core::codex_ide::{Client, Snapshot};
+use jterm_core::codex_ide::{Attachment, Client, PastedImage, Permission, Snapshot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -299,7 +299,7 @@ pub(crate) enum Operation {
     SendImages {
         text: String,
         thread: Option<String>,
-        images: Vec<ImageAttachment>,
+        images: Vec<ImageInput>,
     },
     Interrupt,
     New,
@@ -311,6 +311,10 @@ pub(crate) enum Operation {
     Archive {
         thread: String,
     },
+    Permission {
+        mode: Permission,
+        revision: u64,
+    },
     Configure {
         model: Option<String>,
         effort: Option<String>,
@@ -321,6 +325,38 @@ pub(crate) enum Operation {
     },
 }
 
+// Escalation must originate from the native modal, never just a WebView request.
+async fn confirm_full<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    project: String,
+) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        use gtk::prelude::*;
+        let Ok(parent) = target.gtk_window() else {return};
+        let dialog = gtk::MessageDialog::new(Some(&parent),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Warning, gtk::ButtonsType::None,
+            "Allow full access for this conversation?");
+        dialog.set_secondary_text(Some(&format!("{project}\n\nCodex can edit files outside the project, use the network and run commands without prompting. Switching conversations resets full access.")));
+        dialog.add_buttons(&[("Cancel",gtk::ResponseType::Cancel),("Allow full access",gtk::ResponseType::Accept)]);
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        dialog.connect_response(move |dialog, response| {
+            let _ = tx.send(response == gtk::ResponseType::Accept);
+            dialog.close();
+        });
+        dialog.show_all();
+    }).map_err(|e| e.to_string())?;
+    let accepted = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())?;
+    if !accepted {
+        return Err("Full access cancelled.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn codex_ide_action<R: Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -329,6 +365,17 @@ pub(crate) async fn codex_ide_action<R: Runtime>(
     operation: Operation,
 ) -> Result<View, String> {
     super::require_terminal_window(&window)?;
+    if let Operation::Permission {
+        mode: Permission::Full,
+        revision,
+    } = &operation
+    {
+        let before = checked(&*lock(state.inner())?, lease)?.client.snapshot();
+        if !before.ready || before.running || before.revision != *revision {
+            return Err("Conversation changed. Review the permissions again.".into());
+        }
+        confirm_full(window, before.root.clone()).await?;
+    }
     if let Operation::SendImages {
         text,
         thread,
@@ -372,6 +419,11 @@ pub(crate) async fn codex_ide_action<R: Runtime>(
                 return Err("Conversation is no longer listed for this workspace.".into());
             }
             active.client.archive_thread(&thread)?;
+        }
+        Operation::Permission { mode, revision }
+            if snapshot.ready && !snapshot.running && revision == snapshot.revision =>
+        {
+            active.client.set_permission(mode)?;
         }
         Operation::Configure { model, effort } if snapshot.ready && !snapshot.running => {
             active.client.set_model(model, effort)?;
@@ -593,6 +645,13 @@ fn read_workspace(root: &Path, authorized: &File, path: &str) -> Result<Preview,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum ImageInput {
+    Workspace(ImageAttachment),
+    Clipboard { paste: String },
+}
+
+#[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImageAttachment {
     path: String,
@@ -651,9 +710,17 @@ fn send_images(
     lease: u32,
     thread: Option<String>,
     text: String,
-    images: Vec<ImageAttachment>,
+    images: Vec<ImageInput>,
 ) -> Result<View, String> {
-    check_message(&text)?;
+    if images.is_empty() || images.len() > 8 || text.len() > 65536 {
+        return Err("Attach 1–8 images with at most 64 KiB of text.".into());
+    }
+    if images
+        .iter()
+        .all(|item| matches!(item, ImageInput::Workspace(_)))
+    {
+        check_message(&text)?;
+    }
     let (root, directory, revision) = {
         let state = lock(shared)?;
         let active = checked(&state, lease)?;
@@ -669,14 +736,37 @@ fn send_images(
     };
     // Recheck the preview bytes on a blocking worker, without holding the
     // session lock or taking authority from a path supplied by the webview.
-    let paths = checked_images(&root, &directory, &images)?;
+    let files: Vec<_> = images
+        .iter()
+        .filter_map(|image| match image {
+            ImageInput::Workspace(file) => Some(file.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut paths = if files.is_empty() {
+        Vec::new()
+    } else {
+        checked_images(&root, &directory, &files)?
+    }
+    .into_iter();
+    let mut attachments = Vec::new();
+    for image in images {
+        match image {
+            ImageInput::Workspace(_) => attachments.push(Attachment::File(
+                paths.next().ok_or("Missing workspace image")?,
+            )),
+            ImageInput::Clipboard { paste } => {
+                Attachment::paste_into(&mut attachments, PastedImage::from_data_url(&paste)?)?
+            }
+        }
+    }
     let state = lock(shared)?;
     let active = checked(&state, lease)?;
     let snapshot = active.client.snapshot();
     if snapshot.revision != revision || snapshot.thread_id != thread {
         return Err("The conversation changed. Review the draft before sending.".into());
     }
-    active.client.send_with_images(&text, paths)?;
+    active.client.send_with_attachments(&text, attachments)?;
     Ok(view(&state))
 }
 
@@ -797,7 +887,7 @@ mod tests {
         };
         assert_eq!(thread.as_deref(), Some("a"));
         assert_eq!(images.len(), 1);
-        assert_eq!(images[0].path, "src/ui.png");
+        assert!(matches!(&images[0], ImageInput::Workspace(file) if file.path == "src/ui.png"));
         for wrong in [
             json!({"action":"send","text":"Review","images":[file]}),
             json!({"action":"sendimages","text":"Review","images":[{"path":"a.png"}]}),

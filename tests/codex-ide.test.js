@@ -1365,3 +1365,43 @@ test('clearing search returns to its own reading anchor across eviction and simu
  find(h,'missing');assert.equal(items.scrollTop,672);
  get('find-clear').click();assert.equal(items.scrollTop,672);
 });
+
+test('Ctrl+V attaches clipboard bytes to this draft, preserves text paste and requires explicit send',async t=>{
+ const url='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+ const original=globalThis.FileReader;
+ t.after(()=>{globalThis.FileReader=original;});
+ globalThis.FileReader=class { readAsDataURL(file){this.result=file.url;this.onload();} };
+ const sent=[];
+ const h=harness(async(name,args)=>{sent.push(args.operation);return view({revision:2,thread_id:'a',running:true});});
+ h.api.render(view({thread_id:'a'}));
+ const paste=h.get('input').handlers.paste;
+ await paste({clipboardData:{files:[]},preventDefault(){assert.fail('text paste intercepted');}});
+ let prevented=0;
+ const event={clipboardData:{files:[{url,type:'image/png',size:68}]},preventDefault(){prevented++;}};
+ await paste(event);
+ await paste({clipboardData:{items:[{kind:'file',getAsFile:()=>event.clipboardData.files[0]}]},preventDefault(){prevented++;}});
+ assert.equal(prevented,2);assert.equal(h.get('images').children.length,1);
+ assert.equal(sent.length,0);
+ h.get('images').children[0].children[0].click();
+ assert(h.get('images').hidden);
+ await paste(event);await submit(h);
+ assert.deepEqual(sent,[{action:'sendimages',thread:'a',images:[{paste:url}],text:''}]);
+});
+
+test('a late paste cannot cross threads and permission requests carry the displayed revision',async t=>{
+ const original=globalThis.FileReader;
+ t.after(()=>{globalThis.FileReader=original;});
+ let finish;
+ globalThis.FileReader=class {readAsDataURL(){finish=()=>{this.result='data:image/png;base64,test';this.onload();};}};
+ const actions=[];
+ const h=harness(async(name,args)=>{actions.push(args.operation);return view({revision:3,thread_id:'b',permission:'readOnly'});});
+ h.api.render(view({thread_id:'a'}));
+ const pending=h.get('input').handlers.paste({clipboardData:{files:[{size:32,type:'image/png'}]},preventDefault(){}});
+ h.api.render(view({revision:2,thread_id:'b'}));
+ finish();await pending;
+ assert(h.get('images').hidden);
+ h.get('permission').value='readOnly';
+ h.get('permission').handlers.change();await settle();
+ assert.deepEqual(actions,[{action:'permission',mode:'readOnly',revision:2}]);
+ assert.equal(h.get('permission').value,'readOnly');
+});

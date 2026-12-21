@@ -16,6 +16,21 @@ can be interrupted.
 Commands, file operations and tool results appear as collapsed activities.
 Assistant prose and user messages remain visible.
 
+Choose the model and reasoning effort while the IDE is idle. The available
+levels come from the local Codex server, including `max`, `ultra` and
+`persistent` on models that offer them.
+
+Select **Read only**, **Workspace write** (default) or **Full access** for the next message.
+Confirm full access only for trusted work. It allows commands, network
+access and edits outside the project without individual prompts. Starting
+or resuming another conversation clears full access. The selection does
+not change the global configuration or override managed policies.
+
+Press **Ctrl+V** in the composer to attach a screenshot to the current draft.
+Review or remove it before sending. Pasted images are sent inline without
+saving files in the project. The limit is eight attachments and 8 MiB of
+pasted PNG, JPEG, WebP or GIF data per message.
+
 ## Follow a turn and review requests
 
 The **Plan** button shows completed steps and the current step. A plus sign
@@ -103,11 +118,11 @@ these drafts. **Close session** asks before discarding them. Reloading the
 page or quitting Aether clears them. Send or clear all drafts for a
 conversation before archiving it.
 
-To send an image, choose **Attach image…**, enter its project path, and
+To send an image from the project, choose **Attach image…**, enter its project path, and
 choose **Preview**. You can also open an image link from a message.
 Review the image, click **Add image to draft**, then enter a message and
 press **Send**. Attach up to eight distinct images. Click an attachment to
-remove it. Attachments require a matching PNG, JPEG, WebP or GIF extension
+remove it. Project files require a matching PNG, JPEG, WebP or GIF extension
 and an absolute path of at most 2,048 UTF-8 bytes. Other previews remain
 view-only. Aether checks the workspace directory and each previewed file's
 digest again before sending. Codex app-server then reads the local paths

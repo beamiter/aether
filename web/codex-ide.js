@@ -25,6 +25,7 @@ export function installCodexIde(document, invoke) {
   const allow = get('allow'), deny = get('deny'), interrupt = get('interrupt'), fresh = get('new');
   const review = get('review'), reviewText = get('review-text'), expand = get('review-open');
   const refresh = get('refresh'), older = get('older'), archive = get('archive');
+  const permission = get('permission');
   const threadFilter = get('thread-filter'), modelSelect = get('model'), effortSelect = get('effort');
   const threads = get('threads'), preview = get('preview'), previewBody = get('preview-body');
   let lease = null, snapshot = null, busy = false, ticket = 0, timer = null, polling = null, previewTicket = 0;
@@ -81,8 +82,13 @@ export function installCodexIde(document, invoke) {
       }
     }
     send.disabled = !ready;
+    if (permission) {
+      permission.hidden = lease === null;
+      permission.disabled = !ready;
+      permission.value = snapshot?.permission || 'workspace';
+    }
     const hint = working && editable ? 'Draft your next message · It won’t send automatically' :
-      'Ctrl+Enter sends · Ctrl+F finds · Esc hides';
+      'Ctrl+V attaches images · Ctrl+Enter sends · Ctrl+F finds · Esc hides';
     if (composeHint.textContent !== hint) composeHint.textContent = hint;
     composeHint.dataset.working = String(working && editable);
     get('find').disabled = get('find-scope').disabled = get('find-toggle').disabled = lease === null;
@@ -749,8 +755,14 @@ export function installCodexIde(document, invoke) {
   modelSelect?.addEventListener('change', () => {
     const model = modelSelect.value || null;
     const activeModel = snapshot?.models?.find(m => m.id === model);
-    const effort = activeModel?.default_effort || effortSelect?.value || null;
+    const effort = activeModel?.default_effort || activeModel?.efforts?.[0] || null;
     void act('configure', {model, effort});
+  });
+  permission?.addEventListener('change', () => {
+    if (permission.disabled || !snapshot) return;
+    const mode = permission.value;
+    permission.value = snapshot.permission || 'workspace';
+    void act('permission', {mode, revision:snapshot.revision});
   });
   effortSelect?.addEventListener('change', () => {
     const model = modelSelect?.value || snapshot?.selected_model || null;
