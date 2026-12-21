@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## c56ece6 · 2026-12-21
+
+The session, bridge and desktop use `c56ece63776c5842c92a6b4ecca8952233daea0b`.
+A new Codex conversation initially shows its ID. The shared client waits
+for the server to confirm the first user message before using its text
+as a searchable title. A rejected draft stays out of the title list.
+
 ## 99d461c · 2026-12-21
 
 The session, bridge and desktop use `99d461ce7a0047b2a03487fea6256b4f19b4ab39`.
