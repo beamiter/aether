@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installCodexIde} from '../web/codex-ide.js';
-import {entryReferences, projectReference} from '../web/codex-ide-files.js';
+import {changeHeaderOffset, entryReferences, projectReference} from '../web/codex-ide-files.js';
 const settle=()=>new Promise(r=>setImmediate(r));
 // The panel polls every 100 ms. Drive that clock explicitly so a slow frame
 // cannot slip a poll between a user action and its receipt assertion.
@@ -2090,4 +2090,112 @@ test('steering cannot clear a new conversation with a delayed confirmation',asyn
  resolve(view({revision:2,thread_id:'a',steer_accepted:90}));await queued;
  assert.equal(input.value,'different');
  render(5,92,{thread_id:'a'});assert.equal(input.value,'old instruction');
+});
+
+test('Next unreviewed visits the latest change across all paths without moving references, notes or draft',()=>{
+ const h=noteHarness(),{get,items,change,render,save,filterNotes}=h;
+ render(1,[change(90,'a.rs'),change(5,'b.rs'),change(4,'a.rs','+ latest'),
+   message(1,'a.rs:9'),message(9,'a.rs:12'),message(10,'read.rs')]);
+ const start=get('files-next'),path=get('file-review-path'),mark=get('file-review-mark');
+ const count=get('file-review-count'),next=get('file-review-next'),input=get('input');
+ const scope=get('files-scope'),filter=get('files-filter'),pane=get('files-pane');
+ get('files-toggle').click();
+ assert.equal(get('files-progress').textContent,'0 / 2 reviewed');
+ assert.equal(fileAt(get,1).preview.textContent,'a.rs:12');
+ fileAt(get,1).previous.click();fileAt(get,1).pick.click();save('保留批注',1);
+ filterNotes();filter.value='no matches';filter.handlers.input();
+ assert.equal(get('files-list').children.length,0);
+ input.value='draft';input.setSelectionRange(2,4);
+ start.click();
+ assert(pane.hidden&&!get('file-review').hidden);
+ assert.equal(path.textContent,'a.rs');assert(!items.children[0].open);
+ assert(items.children[2].open&&items.children[2].dataset.contextCurrent==='true');
+ next.click();assert.equal(path.textContent,'b.rs');assert(items.children[1].open);
+ next.click();assert.equal(path.textContent,'a.rs');assert.equal(count.textContent,'0 / 2 reviewed');
+ mark.click();assert.equal(mark.attributes['aria-pressed'],'true');
+ next.click();assert.equal(path.textContent,'b.rs');next.click();assert.equal(path.textContent,'b.rs');
+ mark.click();assert(next.disabled);assert.equal(count.textContent,'2 / 2 reviewed');
+ mark.click();assert(!next.disabled);mark.click();
+ assert(key(h,'Escape',items));assert(!pane.hidden&&get('file-review').hidden);
+ assert(start.disabled);assert.equal(scope.value,'notes');assert.equal(filter.value,'no matches');
+ filter.value='保留';filter.handlers.input();
+ assert.equal(get('files-list').children.length,1);
+ assert.equal(fileAt(get).preview.textContent,'a.rs:9');
+ assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ assert.equal(input.value,'draft');assert.equal(input.selectionStart,2);assert.equal(input.selectionEnd,4);
+ assert(!get('approval').hidden);
+});
+
+test('unreviewed navigation includes unloaded list pages, wraps and restores selection mode',()=>{
+ const {get,change,render}=noteHarness();
+ render(1,Array.from({length:42},(_,i)=>change(i+1,'file'+i+'.rs')));
+ get('files-toggle').click();
+ const list=get('files-list'),start=get('files-next'),next=get('file-review-next'),path=get('file-review-path');
+ assert.equal(list.children.length,40);fileAt(get).pick.click();
+ get('files-selected').click();assert.equal(list.children.length,1);
+ start.click();assert.equal(path.textContent,'file41.rs');
+ for(let i=40;i>=0;i--){next.click();assert.equal(path.textContent,'file'+i+'.rs');}
+ next.click();assert.equal(path.textContent,'file41.rs');
+ get('file-review-end').click();
+ assert.equal(get('files-selected').attributes['aria-pressed'],'true');assert.equal(list.children.length,1);
+ assert.equal(get('files-progress').textContent,'0 / 42 reviewed');
+ start.click();assert.equal(path.textContent,'file40.rs');
+});
+
+test('unreviewed navigation rejects delayed actions and requires an explicit revisit after revision or eviction',()=>{
+ const {get,change,render}=noteHarness();
+ const file=change(2,'folder/<literal>.rs'),revision={...file,details:'+ changed'};
+ const earlier=change(1,'older.rs');
+ const start=get('files-next'),path=get('file-review-path'),mark=get('file-review-mark'),
+   next=get('file-review-next'),count=get('file-review-count');
+ render(1,[earlier,file]);get('files-toggle').click();start.handlers.pointerdown();
+ render(2,[earlier,revision]);start.handlers.click({detail:1});assert(get('file-review').hidden);
+ start.click();assert.equal(path.textContent,'folder/<literal>.rs');
+ mark.handlers.keydown({key:' '});render(3,[earlier,file]);mark.click();
+ assert(mark.disabled);assert.match(count.textContent,/reopen/);path.click();
+ assert(!mark.disabled);assert.equal(count.textContent,'0 / 2 reviewed');
+ mark.click();assert.equal(count.textContent,'1 / 2 reviewed');
+ next.handlers.pointerdown();render(4,[earlier]);next.handlers.click({detail:1});
+ assert(path.disabled&&mark.disabled&&!next.disabled);assert.match(count.textContent,/no longer loaded/);
+ render(5,[earlier,file]);assert(mark.disabled);path.click();
+ assert.equal(count.textContent,'0 / 2 reviewed');
+ mark.handlers.pointerdown();render(6,[earlier,file],{thread_id:'other'});
+ assert(get('file-review').hidden&&!path.textContent);
+ get('files-toggle').click();start.click();mark.handlers.click({detail:1});
+ assert.equal(count.textContent,'0 / 2 reviewed');
+ render(7,[],{thread_id:'other'});assert(path.disabled&&mark.disabled&&next.disabled);
+ get('file-review-end').click();assert(start.disabled&&get('files-review-bar').hidden);
+});
+
+test('the review bar binds to one path in a shared change and retires on View change or explicit transcript navigation',()=>{
+ const {get,items,change,render,shortcut}=noteHarness();
+ const pair={...change(6,'a.rs'),paths:['a.rs','b.rs']};
+ render(1,[message(3,'First','user'),change(4,'other.rs'),message(5,'Second','user'),pair]);
+ const bar=get('file-review'),path=get('file-review-path'),mark=get('file-review-mark');
+ const start=()=>{get('files-toggle').click();get('files-next').click();assert(!bar.hidden);};
+ start();assert.equal(path.textContent,'a.rs');
+ mark.handlers.pointerdown();get('file-review-next').click();mark.handlers.click({detail:1});
+ assert.equal(path.textContent,'b.rs');assert.match(mark.attributes['aria-label'],/b\.rs/);
+ assert.equal(get('file-review-count').textContent,'0 / 3 reviewed');mark.click();
+ mark.handlers.keydown({key:' '});get('files-toggle').click();fileAt(get,2).viewChange.click();
+ assert(bar.hidden&&!path.textContent);assert.equal(items.children[1].dataset.contextCurrent,'true');
+ mark.click();get('files-toggle').click();
+ assert.equal(fileAt(get,0).mark.attributes['aria-pressed'],'false');
+ assert.equal(fileAt(get,1).mark.attributes['aria-pressed'],'true');
+ assert.equal(fileAt(get,2).mark.attributes['aria-pressed'],'false');
+ get('files-next').click();shortcut('ArrowUp');assert(bar.hidden);
+ start();get('questions').value='id:3';get('questions').handlers.change();assert(bar.hidden);
+ start();get('latest').click();assert(bar.hidden);
+ start();items.children[1].children[0].click();assert(bar.hidden);
+});
+
+test('shared diffs scroll only to unique file headers, including both sides of a move',()=>{
+ const first='--- a.rs [update] (+1 -0)\n+ added content';
+ const other='--- src/old.rs → src/新 名.rs [update] (+2 -3)\n more';
+ const text=first+'\n\n'+other;
+ assert.equal(changeHeaderOffset(text,'a.rs'),0);
+ for(const path of ['src/old.rs','src/新 名.rs'])assert.equal(changeHeaderOffset(text,path),first.length+2);
+ assert.equal(changeHeaderOffset(text,'src/old'),null);
+ assert.equal(changeHeaderOffset(text+'\n\n'+first,'a.rs'),null);
+ assert.equal(changeHeaderOffset('--- a.rs [update]\n+ --- b.rs [add]','b.rs'),null);
 });

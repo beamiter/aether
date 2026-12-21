@@ -1,4 +1,4 @@
-import {entryReferences, installConversationFiles} from './codex-ide-files.js';
+import {changeHeaderOffset, entryReferences, installConversationFiles} from './codex-ide-files.js';
 import {installConversationSearch} from './codex-ide-search.js';
 import {installConversationNavigation} from './codex-ide-navigation.js';
 import {installCodexDrafts} from './codex-ide-drafts.js';
@@ -39,10 +39,11 @@ export function installCodexIde(document, invoke) {
   }, change => resizeTranscript(() => {
     setProgress(false);
     if (files.visible) files.show(false);
+    files.endReview();
     if (!preview.hidden && document.defaultView?.matchMedia?.('(max-width:720px)').matches) clearPreview();
     change();
   }));
-  const transcript = installConversationNavigation(document, get, search, entryCache);
+  const transcript = installConversationNavigation(document, get, search, entryCache, () => files.endReview());
   const drafts = installCodexDrafts(document, get, showFile);
   let previewFromFiles = false;
   const files = installConversationFiles(document, get, {
@@ -51,12 +52,22 @@ export function installCodexIde(document, invoke) {
     insert:file => drafts.appendMessage(file.path, false),
     bindPress:(button, revision) => bindPress(button, () => revision() + ':' + drafts.generation),
     append:text => drafts.appendMessage(text, false),
-    locate(file) {
+    locate(file, change = false) {
       const row = entryCache.get(file.key);
       if (!row?.refs.some(ref => ref.path === file.path)) return;
       files.show(false);
       if (row.isActivity) expanded.add(row.id);
-      transcript.locate(row);
+      let anchor;
+      const text = row.content?.firstChild;
+      if (change && row.itemType === 'fileChange' && row.refs.length > 1 && text?.nodeType === 3) {
+        const at = changeHeaderOffset(text.data, file.raw);
+        if (at > 0) {
+          anchor = document.createRange();
+          anchor.setStart(text, at);
+          anchor.setEnd(text, at + 3);
+        }
+      }
+      transcript.locate(row, anchor);
     },
   });
   const discard = get('discard');
@@ -250,6 +261,7 @@ export function installCodexIde(document, invoke) {
     setProgress(false);
     const at = ++previewTicket, session = lease;
     resizeTranscript(() => {
+      files.endReview();
       files.show(false);
       previewFromFiles = fromFiles;
       drafts.setPreview(null);
@@ -313,6 +325,7 @@ export function installCodexIde(document, invoke) {
     if (isActivity) {
       container.open = expanded.has(entry.id);
       heading = document.createElement('summary');
+      heading.addEventListener('click', () => files.endReview());
       heading.textContent = entry.text || 'Tool activity';
       container.append(heading);
       container.addEventListener('toggle', () => {

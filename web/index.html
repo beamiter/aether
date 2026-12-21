@@ -554,6 +554,15 @@
         <button type="button" id="codex-ide-find-close" aria-label="Close search" title="Close search (Esc)">×</button>
       </div>
   </div>
+  <section id="codex-ide-file-review" hidden tabindex="-1" aria-label="Review all indexed changes">
+    <button type="button" id="codex-ide-file-review-path" aria-live="polite" aria-controls="codex-ide-entries"></button>
+    <output id="codex-ide-file-review-count"></output>
+    <div>
+      <button type="button" id="codex-ide-file-review-mark" aria-pressed="false">Mark reviewed</button>
+      <button type="button" id="codex-ide-file-review-next" title="Next unreviewed path across all indexed changes" aria-controls="codex-ide-entries">Next unreviewed</button>
+      <button type="button" id="codex-ide-file-review-end" title="Return to conversation files (Esc)" aria-controls="codex-ide-files-pane">Back to files</button>
+    </div>
+  </section>
   <div class="codex-ide-content">
     <div id="codex-ide-progress" hidden tabindex="0" role="region" aria-label="Codex progress">
       <p id="codex-ide-reasoning" hidden></p>
@@ -567,6 +576,7 @@
       </header>
       <div class="codex-ide-files-controls" id="codex-ide-files-review-bar" hidden>
         <output id="codex-ide-files-progress" aria-label="Changed files reviewed in this conversation" hidden></output>
+        <button id="codex-ide-files-next" type="button" title="Open the next unreviewed change across all indexed files, including hidden paths" aria-controls="codex-ide-entries" disabled>Next unreviewed · all files</button>
         <button id="codex-ide-files-copy" type="button" aria-live="polite" title="Copy all indexed changes and current notes as a Markdown checklist, including files hidden by filters" disabled>Copy review</button>
       </div>
       <div class="codex-ide-files-controls" id="codex-ide-files-filters">

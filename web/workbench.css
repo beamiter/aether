@@ -1425,7 +1425,14 @@ select:not([multiple]) {
 #codex-ide-files-pane header{font-size:13px}
 #codex-ide-files-progress{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
 #codex-ide-files-review-bar{flex-wrap:wrap}
-#codex-ide-files-copy{font-size:11px;padding:4px 6px;white-space:nowrap}
+#codex-ide-files-next,#codex-ide-files-copy,#codex-ide-file-review button{font-size:11px;padding:4px 6px;white-space:nowrap}
+#codex-ide-files-next:enabled,#codex-ide-file-review-mark[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+#codex-ide-file-review:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;padding:5px;border-left:3px solid var(--accent);background:var(--surface-2,#172637)}
+#codex-ide-file-review > div{display:flex;flex-wrap:wrap;gap:5px}
+#codex-ide-file-review #codex-ide-file-review-path{flex:1;min-width:8em;text-overflow:ellipsis;overflow:hidden;font:12px/1.4 var(--mono-font,monospace);text-align:left;color:var(--accent)}
+#codex-ide-file-review-count{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+#codex-ide-file-review-count[data-warning=true]{color:var(--warning,#f9c974)}
+@media(max-width:600px){#codex-ide-file-review > div{flex-basis:100%;justify-content:space-between}}
 #codex-ide-files-filter{min-width:0;flex:1;font-size:12px}
 #codex-ide-files-scope{font-size:12px}
 #codex-ide-files-status,#codex-ide-files-list span{font-size:11px;color:var(--muted);margin:0}

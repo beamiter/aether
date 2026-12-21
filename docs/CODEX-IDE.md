@@ -108,6 +108,18 @@ undo. The count covers all distinct changed paths in loaded messages.
 the path filter. Use **Select visible** to prepare a follow-up about those
 files. Check **Selected** first if you have earlier selections.
 
+Choose **Next unreviewed · all files** to open the latest recorded diff for
+the first unreviewed path. **Next unreviewed** continues in file-list
+order and wraps around, including changes outside your filter, selection
+and visible page. Moving between files leaves the review marks alone.
+Use **Mark reviewed** or **✓ Reviewed** on the review bar to update a mark.
+Click the relative path to reopen the current diff. If it changes, reopen
+it before marking it reviewed. **Back to files** or Escape restores the
+list with your filters, selected locations and review notes intact.
+For multi-file changes the path on the bar identifies the file you will
+mark. Aether scrolls to its section when the recorded diff contains a
+unique matching header. Otherwise it opens the full change at the top.
+
 Marks stay in memory while you filter, close and reopen **Files**, or
 continue the conversation. A new change, a revised diff or status, or
 removal of the change from loaded history clears its mark. A revision to

@@ -111,6 +111,21 @@ function sameChange(a, b) {
     a.status === b.status && a.text === b.text && a.details === b.details);
 }
 
+// A single change can describe several files. The native formatter separates
+// its headers with a blank line. Use a unique exact match only for scrolling.
+// Never derive paths or review marks from the contents of a diff.
+export function changeHeaderOffset(details, raw) {
+  let offset = null;
+  for (const match of details.matchAll(/(?:^|\n\n)(--- [^\n]+)/g)) {
+    const name = match[1].slice(4).replace(/ \(\+\d+ -\d+\)$/, '')
+      .replace(/ \[(?:add|delete|update)\]$/, '');
+    if (name !== raw && !name.startsWith(raw + ' → ') && !name.endsWith(' → ' + raw)) continue;
+    if (offset !== null) return null;
+    offset = match.index + match[0].length - match[1].length;
+  }
+  return offset;
+}
+
 // Null follows the newest mention. An explicit choice, even of that same
 // newest mention, stays with its message through paging and streaming.
 function current(file) {
@@ -160,6 +175,10 @@ export function installConversationFiles(document, get, actions) {
   const list = get('files-list'), status = get('files-status'), scope = get('files-scope');
   const more = get('files-more'), progress = get('files-progress');
   const copy = get('files-copy');
+  const nextFile = get('files-next'), review = get('file-review');
+  const currentPath = get('file-review-path'), reviewCount = get('file-review-count');
+  const markCurrent = get('file-review-mark'), advance = get('file-review-next');
+  let reviewing = null, lastPath = null;
   let copyId = 0;
   const select = get('files-select'), selected = get('files-selected'), clear = get('files-clear');
   // Keep the reference itself, independent of the live mention cursor. Map
@@ -180,6 +199,78 @@ export function installConversationFiles(document, get, actions) {
       if (valid(event) && !pane.hidden && !toggle.disabled && !get('panel').hidden &&
           inEditor === !!editing) action();
     });
+  }
+  function reviewTotals() {
+    let total = 0, done = 0;
+    for (const file of files.values()) {
+      if (file.change) total++;
+      if (file.reviewed) done++;
+    }
+    return {total, done};
+  }
+  function updateReview() {
+    revision++;
+    const active = document.activeElement;
+    const {path, change} = reviewing;
+    const file = files.get(path);
+    // Once superseded, even a diff loaded again needs an explicit visit.
+    if (!sameChange(change, file?.change)) reviewing.stale = true;
+    const {total, done} = reviewTotals();
+    const checked = !reviewing.stale && file.reviewed;
+    setLabel(currentPath, path);
+    currentPath.title = file?.change ? 'Open latest change for ' + path : path;
+    currentPath.disabled = !file?.change;
+    setLabel(reviewCount, !file?.change ? 'Change no longer loaded' :
+      reviewing.stale ? 'Updated · reopen path' : done + ' / ' + total + ' reviewed');
+    reviewCount.dataset.warning = String(reviewing.stale);
+    setLabel(markCurrent, checked ? '✓ Reviewed' : 'Mark reviewed');
+    markCurrent.title = 'Mark ' + path + (checked ? ' unreviewed' : ' reviewed');
+    markCurrent.setAttribute('aria-label', markCurrent.title);
+    markCurrent.setAttribute('aria-pressed', String(checked));
+    markCurrent.disabled = reviewing.stale;
+    advance.disabled = done === total;
+    review.hidden = false;
+    if (active?.disabled && review.contains?.(active)) review.focus({preventScroll:true});
+  }
+  function visit(file) {
+    if (!file?.change) return;
+    lastPath = file.path;
+    reviewing = {path:file.path, change:file.change, stale:false, top:reviewing?.top ?? list.scrollTop};
+    updateReview();
+    actions.locate(file.change, true);
+  }
+  function nextUnreviewed() {
+    // The full index is in latest-mention order. A later ordinary mention
+    // must not replace the actual change or move the user's mention cursor.
+    const paths = [...files.values()];
+    const index = paths.findIndex(file => file.path === lastPath);
+    for (let step = 1; step <= paths.length; step++) {
+      const file = paths[(index + step) % paths.length];
+      if (file.change && !file.reviewed) { visit(file); return; }
+    }
+  }
+  function reviewClick(button, action) {
+    const valid = actions.bindPress(button, () => revision);
+    button.addEventListener('click', event => {
+      if (valid(event) && reviewing && !review.hidden && !toggle.disabled && !get('panel').hidden) action();
+    });
+  }
+  guardedClick(nextFile, nextUnreviewed);
+  reviewClick(advance, nextUnreviewed);
+  reviewClick(currentPath, () => visit(files.get(reviewing.path)));
+  reviewClick(markCurrent, () => {
+    const file = files.get(reviewing.path);
+    if (reviewing.stale || !sameChange(reviewing.change, file?.change)) return;
+    file.reviewed = !file.reviewed;
+    updateReview();
+  });
+  reviewClick(get('file-review-end'), () => actions.toggle(true));
+  function endReview() {
+    if (!reviewing && review.hidden) return;
+    revision++;
+    reviewing = null;
+    review.hidden = true;
+    currentPath.title = currentPath.textContent = reviewCount.textContent = '';
   }
   guardedClick(copy, async () => {
     const at = revision, id = ++copyId, label = copy.dataset.label;
@@ -399,7 +490,7 @@ export function installConversationFiles(document, get, actions) {
       view.textContent = 'View change';
       view.title = 'Open the latest recorded change for ' + file.path;
       view.setAttribute('aria-label', view.title);
-      guardedClick(view, run(() => actions.locate(file.change)));
+      guardedClick(view, run(() => actions.locate(file.change, true)));
       guardedClick(mark, run(() => {
         const leaves = !inspecting && scope.value === 'unreviewed';
         const index = leaves ? [...shown.keys()].indexOf(file) : -1;
@@ -465,11 +556,8 @@ export function installConversationFiles(document, get, actions) {
     const buttonTop = active?.getBoundingClientRect().top;
     const offset = list.scrollTop;
     const query = filter.value.trim().toLowerCase();
-    let total = 0, done = 0;
-    for (const file of files.values()) {
-      if (file.change) total++;
-      if (file.reviewed) done++;
-    }
+    const {total, done} = reviewTotals();
+    nextFile.disabled = done === total;
     progress.hidden = copy.disabled = get('files-review-bar').hidden = !total;
     copyId++;
     copy.dataset.label = 'Copy review · all ' + total;
@@ -574,6 +662,7 @@ export function installConversationFiles(document, get, actions) {
     }
     files = next;
     setLabel(toggle, files.size ? 'Files (' + files.size + ')' : 'Files');
+    if (reviewing) updateReview();
     if (inspecting && !picks.size) showSelected(false);
     else if (!pane.hidden) render();
   }
@@ -582,11 +671,16 @@ export function installConversationFiles(document, get, actions) {
     pane.hidden = !visible;
     toggle.setAttribute('aria-expanded', String(visible));
     if (visible) {
+      const top = reviewing?.top;
+      if (reviewing) endReview();
       render();
+      if (top !== undefined) list.scrollTop = top;
       (editing ? input : inspecting ? selected : filter).focus({preventScroll:true});
     }
   }
   function reset() {
+    endReview();
+    lastPath = null;
     show(false);
     notes.clear();
     editing = null;
@@ -608,9 +702,10 @@ export function installConversationFiles(document, get, actions) {
   toggle.addEventListener('click', () => { if (!toggle.disabled) actions.toggle(pane.hidden); });
   get('files-close').addEventListener('click', () => actions.toggle(false));
   reset();
-  return {refresh, reset, show, get visible() { return !pane.hidden; },
+  return {refresh, reset, show, endReview, get visible() { return !pane.hidden; },
     get hasNotes() { return !!(notes.size || (editing && input.value)); },
     escape() {
+      if (reviewing) { actions.toggle(true); return true; }
       if (pane.hidden) return false;
       if (editing) closeEditor();
       else if (inspecting) { showSelected(false); selected.focus(); }

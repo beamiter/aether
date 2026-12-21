@@ -246,6 +246,41 @@ EXERCISE = r"""
   render();
   check(document.activeElement === anchor && Math.abs(anchor.getBoundingClientRect().top-anchorTop) <= 1,
         'inserting a new reference shifted the focused button');
+  const startReview = get('files-next'), bar = get('file-review');
+  const path = get('file-review-path'), mark = get('file-review-mark'), advance = get('file-review-next');
+  change.details = '--- src/new.rs [update]\n' + '+ first\n'.repeat(80) +
+    '\n--- src/more.rs [update]\n' + '+ second\n'.repeat(80);
+  render();
+  const savedTop = list.scrollTop;
+  check(!startReview.disabled && startReview.clientWidth && pane.scrollWidth <= pane.clientWidth+1,
+        'Next unreviewed missing or clipped');
+  startReview.click();
+  check(pane.hidden && !bar.hidden && path.textContent === 'src/new.rs' &&
+        items.children[162].open && items.children[162].dataset.contextCurrent === 'true' &&
+        bar.scrollWidth <= bar.clientWidth+1 && path.clientWidth && mark.clientWidth && advance.clientWidth &&
+        document.activeElement === items, 'review bar clipped or wrong change focused');
+  advance.click();
+  check(path.textContent === 'src/more.rs' && get('file-review-count').textContent === '0 / 2 reviewed',
+        'navigating marked a file or skipped another path in the same diff');
+  const secondHeader = document.createRange(), shared = items.children[162].querySelector('pre').firstChild;
+  const secondIndex = shared.data.indexOf('--- src/more.rs');
+  secondHeader.setStart(shared, secondIndex);
+  secondHeader.setEnd(shared, secondIndex+3);
+  check(Math.abs(secondHeader.getBoundingClientRect().top - items.getBoundingClientRect().top - 4) < 2,
+        'second file in a shared change opened at the wrong header');
+  mark.click();advance.click();
+  check(path.textContent === 'src/new.rs' && get('file-review-count').textContent === '1 / 2 reviewed',
+        'manual mark or review wrap failed');
+  mark.focus();
+  change.details = '+ revised during review';
+  render();
+  check(mark.disabled && !path.disabled && document.activeElement === bar,
+        'revised review target still markable or keyboard focus lost');
+  path.click();
+  check(!mark.disabled && get('file-review-count').textContent === '0 / 2 reviewed', 'reopening a revised diff failed');
+  get('file-review-end').click();
+  check(bar.hidden && !pane.hidden && Math.abs(list.scrollTop-savedTop) <= 1 && document.activeElement === filter &&
+        !input.value && calls.length === 1, 'review navigation lost list position or invoked a native operation');
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """

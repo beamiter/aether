@@ -46,7 +46,7 @@ function questionPreview(text) {
   return preview.trimEnd() || 'Untitled question';
 }
 
-export function installConversationNavigation(document, get, search, entryCache) {
+export function installConversationNavigation(document, get, search, entryCache, leaveReview) {
   const items = get('entries'), previous = get('question-prev'), next = get('question-next');
   const count = get('question-status'), menu = get('questions'), latest = get('latest');
   let rows = [], questions = [], selected = null, observedTop = 0, unread = false;
@@ -142,19 +142,22 @@ export function installConversationNavigation(document, get, search, entryCache)
     else delete latest.dataset.unread;
     if (Observer) frame = rows.length && items.clientWidth ? measure() : null;
   }
-  function jumpTo(row) {
+  function jumpTo(row, anchor) {
     if (!row) return;
     if (search.active) search.reset(true);
     if (row.isActivity) row.node.open = true;
     select(row);
-    items.scrollTop += offset(row);
+    const target = anchor?.getBoundingClientRect();
+    items.scrollTop += target?.height ? target.top - items.getBoundingClientRect().top - 4 : offset(row);
     observedTop = items.scrollTop;
     update();
   }
   function jump(direction) {
+    leaveReview();
     jumpTo(questions[targets()[direction]]);
   }
   function follow() {
+    leaveReview();
     if (search.active) search.reset(true);
     select(null);
     items.scrollTop = items.scrollHeight;
@@ -201,7 +204,10 @@ export function installConversationNavigation(document, get, search, entryCache)
     update();
   }
 
-  menu.addEventListener('change', () => jumpTo(questions.find(row => row.key === menu.value)));
+  menu.addEventListener('change', () => {
+    leaveReview();
+    jumpTo(questions.find(row => row.key === menu.value));
+  });
   previous.addEventListener('click', () => jump('before'));
   next.addEventListener('click', () => jump('after'));
   latest.addEventListener('click', follow);
@@ -226,8 +232,8 @@ export function installConversationNavigation(document, get, search, entryCache)
   update();
   return {
     capture, restore, searchChanged,
-    locate(row) {
-      jumpTo(row);
+    locate(row, anchor) {
+      jumpTo(row, anchor);
       items.focus({preventScroll:true});
     },
     // WebKit can defer scroll events until the next composited frame.
