@@ -886,6 +886,22 @@ async fn focus_shell<R: tauri::Runtime>(
     .await
 }
 #[tauri::command]
+async fn cancel_codex_link<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    #[cfg(target_os = "linux")]
+    return run_local(bridge.inner().clone(), move |local| {
+        local.cancel_sandbox_click(&owner)
+    })
+    .await;
+    #[cfg(not(target_os = "linux"))]
+    Ok(())
+}
+
+#[tauri::command]
 async fn mouse_shell<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
@@ -900,6 +916,29 @@ async fn mouse_shell<R: tauri::Runtime>(
             return Ok(true);
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        let (accepted, target) = run_local(bridge.inner().clone(), move |local| {
+            let (accepted, uri) = local.sandbox_mouse(&owner, report)?;
+            Ok((accepted, uri.map(|uri| (owner.session, uri))))
+        })
+        .await?;
+        if let Some((session, uri)) = target {
+            let error = tauri::async_runtime::spawn_blocking(move || {
+                crate::codex_preview::sandbox::open(&uri).err()
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(message) = error {
+                if let Some(host) = crate::vim9_workbench::shell::terminal_host() {
+                    host.preview_notice(session, message);
+                }
+            }
+        }
+        return Ok(accepted);
+    }
+    #[cfg(not(target_os = "linux"))]
     run_input(bridge.inner().clone(), owner, move |bridge, epoch| {
         bridge.mouse(epoch, report)
     })
@@ -1391,6 +1430,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             key_shell,
             key_event_shell,
             mouse_shell,
+            cancel_codex_link,
             focus_shell,
             native_ime::refresh_terminal_ime_geometry,
             submit_local_chat,

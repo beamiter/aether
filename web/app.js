@@ -380,6 +380,32 @@ const terminalMouse = typeof canvas.setPointerCapture === 'function'
     focus: () => imeInput.focus({preventScroll:true}),
   })
   : null;
+// Retire a native file gesture when the pointer drags or input/focus changes.
+let codexLinkPointer = null;
+canvas.addEventListener('pointerdown', event => {
+  codexLinkPointer = null;
+  if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      fullscreenCodexOwner !== owner) return;
+  const frame = visibleLiveFrame(), bounds = canvas.getBoundingClientRect();
+  const y = Math.floor((event.clientY - bounds.top) * (frame?.rows.length ?? 0) / bounds.height);
+  const row = frame?.rows[y];
+  if (!row || !Array.from({length:frame.cols}, (_, x) => rowCell(row,x).text).join('').includes('sandbox:/mnt/data/')) return;
+  codexLinkPointer = { x:event.clientX, y:event.clientY, owner };
+}, true);
+function cancelCodexLink() {
+  const target = codexLinkPointer?.owner;
+  codexLinkPointer = null;
+  if (target && target === owner) void invokeAttached('cancel_codex_link', {}, target).catch(() => {});
+}
+canvas.addEventListener('pointermove', event => {
+  if (codexLinkPointer && (Math.abs(event.clientX - codexLinkPointer.x) > 4 ||
+      Math.abs(event.clientY - codexLinkPointer.y) > 4)) cancelCodexLink();
+}, true);
+for (const type of ['keydown','blur','pointercancel','compositionstart']) {
+  document.addEventListener(type, cancelCodexLink, true);
+}
+canvas.addEventListener('pointerup', () => { codexLinkPointer = null; });
+
 const terminalChatSend=document.querySelector('#terminal-chat-send');
 const inputOwner=()=>!input.disabled?owner:null;
 let shellAgent=null,organism=null;

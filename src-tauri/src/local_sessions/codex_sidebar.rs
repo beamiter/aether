@@ -6,7 +6,9 @@ use crate::vim9_workbench::shell;
 use jterm_engine::{frame::CellFrame, grid::Color};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri_terminal_frame_bridge::live::{KeyEvent, KeyPhase, NativeKeyState, PrimaryPress};
+use tauri_terminal_frame_bridge::live::{
+    KeyEvent, KeyPhase, LinkGesture, NativeKeyState, PrimaryPress,
+};
 
 pub(crate) enum Gesture {
     Key(Action),
@@ -348,5 +350,128 @@ mod tests {
         );
         terminal.feed(b"\x1b[8mX").unwrap();
         assert!(screen(&terminal.frame().unwrap()).is_none());
+    }
+}
+
+pub(super) struct SandboxClick {
+    at: std::time::Instant,
+    point: (usize, usize, u32, u64),
+    uri: String,
+    foreground: i32,
+}
+
+fn sandbox_link(frame: &CellFrame, row: usize, col: usize) -> Option<String> {
+    let cells = &frame.rows().get(row)?.cells;
+    let cell = cells.get(col)?;
+    if cell.flags.concealed() {
+        return None;
+    }
+    let lead = if cell.flags.wide_continuation() {
+        col.checked_sub(1)?
+    } else {
+        col
+    };
+    let mut line = String::new();
+    let mut index = None;
+    for (x, cell) in cells.iter().enumerate() {
+        if cell.flags.wide_continuation() {
+            continue;
+        }
+        if cell.flags.concealed() {
+            return None;
+        }
+        if x == lead {
+            index = Some(line.chars().count());
+        }
+        if let Some(text) = frame.cluster_text(row, x) {
+            line.push_str(text);
+        } else {
+            line.push(cell.character);
+        }
+    }
+    crate::codex_preview::sandbox::link_at(&line, index?).map(str::to_owned)
+}
+
+impl LocalSessions {
+    pub(crate) fn sandbox_mouse(
+        &mut self,
+        owner: &Attachment,
+        report: tauri_terminal_frame_bridge::live::MouseReport,
+    ) -> Result<(bool, Option<String>), String> {
+        self.input_pty(owner, |owned, epoch| {
+            let (kind, row, col, generation, layout) = report.local_link_gesture();
+            let point = (row, col, generation, layout);
+            let pending = owned.sandbox_click.take();
+            let current = if (kind == LinkGesture::Press
+                || (kind == LinkGesture::Release && pending.is_some()))
+                && !owned.remote_shell
+                && !crate::cli::launch_options().safe_mode
+            {
+                owned.bridge.focused_link_frame().and_then(|(frame, pid)| {
+                    crate::codex_preview::foreground_codex(pid).and_then(|foreground| {
+                        sandbox_link(&frame, row, col).map(|uri| (uri, foreground))
+                    })
+                })
+            } else {
+                None
+            };
+            // Forward both halves of the physical gesture before opening.
+            let accepted = owned.bridge.mouse(epoch, report)?;
+            let mut open = None;
+            if accepted {
+                match (kind, current, pending) {
+                    (LinkGesture::Press, Some((uri, foreground)), _) => {
+                        owned.sandbox_click = Some(SandboxClick {
+                            at: std::time::Instant::now(),
+                            point,
+                            uri,
+                            foreground,
+                        });
+                    }
+                    (LinkGesture::Release, Some((uri, foreground)), Some(prior))
+                        if prior.point == point
+                            && prior.uri == uri
+                            && prior.foreground == foreground
+                            && prior.at.elapsed() < Duration::from_millis(600) =>
+                    {
+                        open = Some(uri);
+                    }
+                    (LinkGesture::Motion, _, Some(prior)) if prior.point == point => {
+                        owned.sandbox_click = Some(prior)
+                    }
+                    _ => {}
+                }
+            }
+            Ok((accepted, open))
+        })
+    }
+
+    pub(crate) fn cancel_sandbox_click(&mut self, owner: &Attachment) -> Result<(), String> {
+        self.input_pty(owner, |owned, _| {
+            owned.sandbox_click = None;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::*;
+    use jterm_engine::terminal::Terminal;
+
+    #[test]
+    fn sandbox_hit_testing_uses_unicode_scalars_after_cjk_and_wide_continuations() {
+        let mut terminal = Terminal::new(3, 100).unwrap();
+        terminal.enable_grapheme_clusters();
+        terminal
+            .feed("中文图片 sandbox:/mnt/data/preview.jpg".as_bytes())
+            .unwrap();
+        let frame = terminal.frame().unwrap();
+        assert_eq!(
+            sandbox_link(&frame, 0, 10).as_deref(),
+            Some("sandbox:/mnt/data/preview.jpg")
+        );
+        assert!(sandbox_link(&frame, 0, 0).is_none());
+        assert!(sandbox_link(&frame, 0, 100).is_none());
     }
 }

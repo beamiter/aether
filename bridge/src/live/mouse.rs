@@ -94,7 +94,30 @@ pub struct PrimaryPress {
     generation: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkGesture {
+    Press,
+    Release,
+    Motion,
+    Cancel,
+}
+
 impl MouseReport {
+    /// Native observers may inspect gestures without accepting a renderer path.
+    pub fn local_link_gesture(&self) -> (LinkGesture, usize, usize, u32, u64) {
+        let kind = if self.alt || self.ctrl {
+            LinkGesture::Cancel
+        } else {
+            match (&self.kind, &self.button) {
+                (Action::Press, Some(Button::Left)) => LinkGesture::Press,
+                (Action::Release, Some(Button::Left)) => LinkGesture::Release,
+                (Action::Motion, _) => LinkGesture::Motion,
+                _ => LinkGesture::Cancel,
+            }
+        };
+        (kind, self.row, self.col, self.generation, self.layout.get())
+    }
+
     /// Only a plain primary press can activate a native terminal action.
     pub fn plain_left_press(&self) -> Option<PrimaryPress> {
         (matches!(self.kind, Action::Press)
@@ -310,4 +333,41 @@ fn generation(terminal: &Terminal) -> Option<u32> {
 
 fn same_surface(left: Stamp, right: Stamp) -> bool {
     left.epoch == right.epoch && left.layout == right.layout && left.screen == right.screen
+}
+
+#[cfg(test)]
+mod link_observer_tests {
+    use super::*;
+    #[test]
+    fn native_link_observer_requires_unmodified_primary_button_and_keeps_layout() {
+        let make = |kind: &str, button: &str, ctrl: bool| {
+            serde_json::from_value::<MouseReport>(serde_json::json!({
+                "layout":"7","revision":"11","generation":9,"row":2,"col":3,
+                "kind":kind,"button":button,"alt":false,"ctrl":ctrl
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            make("press", "left", false).local_link_gesture(),
+            (LinkGesture::Press, 2, 3, 9, 7)
+        );
+        assert_eq!(
+            make("release", "left", false).local_link_gesture().0,
+            LinkGesture::Release
+        );
+        assert_eq!(
+            make("motion", "left", false).local_link_gesture().0,
+            LinkGesture::Motion
+        );
+        for (kind, button, ctrl) in [
+            ("press", "left", true),
+            ("press", "right", false),
+            ("wheel_up", "left", false),
+        ] {
+            assert_eq!(
+                make(kind, button, ctrl).local_link_gesture().0,
+                LinkGesture::Cancel
+            );
+        }
+    }
 }

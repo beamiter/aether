@@ -35,7 +35,7 @@ pub use command_blocks::{
     RetainedBlock, MAX_FAILED_COMMAND_REVIEW_BYTES,
 };
 pub use keyboard::{KeyEvent, KeyPhase, NativeKeyState};
-pub use mouse::{AlternateScrollView, MouseReport, MouseView, PrimaryPress};
+pub use mouse::{AlternateScrollView, LinkGesture, MouseReport, MouseView, PrimaryPress};
 use raw_suffix::RawSuffix;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -868,6 +868,16 @@ impl LiveBridge {
     /// retained history frame. Observe queued PTY updates before trusting the
     /// cursor, screen and focus for the current attachment.
     pub fn focused_alternate_frame(&mut self) -> Option<(CellFrame, i32)> {
+        self.focused_alternate(false)
+    }
+
+    /// Visible transcript links remain clickable while the composer caret is
+    /// visible. Native file-sidebar shortcuts still require a hidden caret.
+    pub fn focused_link_frame(&mut self) -> Option<(CellFrame, i32)> {
+        self.focused_alternate(true)
+    }
+
+    fn focused_alternate(&mut self, allow_cursor: bool) -> Option<(CellFrame, i32)> {
         if !self.local_desktop
             || self.focus_state != Some((self.generation, true))
             || !self.session.as_ref()?.terminal().alternate_screen_active()
@@ -884,7 +894,7 @@ impl LiveBridge {
             return None;
         }
         let frame = terminal.frame().ok()?;
-        if frame.cursor().visible || !self.matches_live_child(|_| true) {
+        if (!allow_cursor && frame.cursor().visible) || !self.matches_live_child(|_| true) {
             return None;
         }
         Some((frame, self.close_pid?))

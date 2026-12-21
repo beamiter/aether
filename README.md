@@ -1200,6 +1200,12 @@ in scroll position. Dividers and neighboring panes remain fixed. During a
 resize, tab change or ambiguous redraw, Aether shows the current CLI frame
 directly.
 
+In a local foreground Codex CLI session, click a visible
+`sandbox:/mnt/data/…` path to open an image, report, spreadsheet or ZIP
+archive in its default desktop application. No Ctrl key is needed. The file
+must exist under the local `/mnt/data` directory. Remote sessions and
+symlinks leading outside this directory cannot trigger this action.
+
 In a local fullscreen Codex session, click a file link to preview it. With
 the sidebar focused, these actions also work when the footer omits them.
 
@@ -1682,4 +1688,4 @@ unverified. A browser without directory selection fails closed instead of guessi
 a root. Shared-core candidate parsing is a follow-up, not an API this slice assumes.
 
 
-Local fullscreen Codex CLI uses a 64 ms wheel transition and shortens it for repeated input and changes in direction. The composer and unchanged header stay in place. Wide CJK cells and their rendition participate in row matching. Input, selection, tab changes, resizing and ambiguous redraws return directly to the current terminal frame. The effect retains at most two raw canvas images while a wheel gesture is active and sends no additional PTY input. Remote sessions and other fullscreen programs keep their existing rendering.
+Local fullscreen Codex CLI uses a 64 ms wheel transition and shortens it for repeated input and changes in direction. The composer and unchanged header stay in place. Wide CJK cells and their rendition participate in row matching. Input, selection, tab changes, resizing and ambiguous redraws return directly to the current terminal frame. While the wheel gesture is active, Aether reuses up to three canvases for the two source frames and the next snapshot. It sends no additional PTY input. Remote sessions and other fullscreen programs keep their existing rendering.

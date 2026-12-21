@@ -1851,3 +1851,32 @@ fn native_sidebar_double_click_requires_a_delivered_press_on_the_same_cell() {
     assert!(bridge.focused_alternate_frame().is_none());
     bridge.close(epoch).unwrap();
 }
+
+#[test]
+fn transcript_link_frame_allows_composer_caret_but_requires_native_focus() {
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge.open(6, 80).unwrap();
+    write_owned_line(
+        &mut bridge,
+        epoch,
+        b"stty -echo -icanon; printf '\\033[?1049h\\033[?25h\\033[?1002;1006h'; cat >/dev/null\n",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(frame) = bridge.poll(epoch).unwrap() {
+            bridge.acknowledge(epoch, frame.revision).unwrap();
+        }
+        if bridge.mouse_view(epoch).unwrap().is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(bridge.focused_link_frame().is_none());
+    bridge.focus(epoch, true).unwrap();
+    assert!(bridge.focused_link_frame().is_some());
+    assert!(bridge.focused_alternate_frame().is_none());
+    bridge.focus(epoch, false).unwrap();
+    assert!(bridge.focused_link_frame().is_none());
+    bridge.close(epoch).unwrap();
+}

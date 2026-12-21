@@ -56,6 +56,7 @@ test('presentation uses bounded source bands and input cancels to the current ra
   const listeners = new Map(),
     documentListeners = new Map(),
     draws = [];
+  let allocations = 0;
   const context = {
     drawImage(...args) {
       draws.push(args);
@@ -69,7 +70,7 @@ test('presentation uses bounded source bands and input cancels to the current ra
   };
   const doc = {
     hidden: false,
-    createElement: () => ({ getContext: () => context }),
+    createElement: () => { allocations++; return { getContext: () => context }; },
     addEventListener: (name, fn) => documentListeners.set(name, fn),
   };
   const canvas = {
@@ -104,8 +105,7 @@ test('presentation uses bounded source bands and input cancels to the current ra
   view.paint(frame(b), () => {});
   assert.equal(callbacks.size, 1);
   const rectangles = draws.filter((args) => args.length === 9);
-  assert.deepEqual(rectangles[0].slice(1), [0, 20, 100, 120, 0, 20, 100, 120]);
-  const translated = rectangles.slice(1);
+  const translated = rectangles;
   assert.equal(translated.length, 2);
   assert.ok(translated.every((args) => args[2] >= 20 && args[2] + args[4] <= 140));
   assert.equal(translated[0][6], 20);
@@ -133,9 +133,14 @@ test('presentation uses bounded source bands and input cancels to the current ra
         args[1] === 0 && args[3] === 100 && args[2] >= 20 && args[2] + args[4] <= 140,
     ),
   );
+  for (let i = 0; i < 20; i++) {
+    now = 41 + i * 0.1;
+    view.paint(frame(b), () => {});
+  }
+  assert.ok(allocations <= 3, 'status publications reuse at most three backing canvases');
   documentListeners.get('beforeinput')();
   assert.equal(callbacks.size, 0);
-  assert.equal(draws.at(-1).length, 3);
+  assert.deepEqual(draws.at(-1).slice(1), [0, 20, 100, 120, 0, 20, 100, 120]);
   now = 200;
   view.paint(frame(a), () => {});
   assert.equal(callbacks.size, 0);

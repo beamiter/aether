@@ -203,11 +203,20 @@ export function installCodexScroll({
     lastWheel = -Infinity,
     nextDuration = 64;
   const context = canvas.getContext('2d');
+  const snapshots = [];
   const copy = () => {
-    const image = canvas.ownerDocument.createElement('canvas');
-    image.width = canvas.width;
-    image.height = canvas.height;
-    image.getContext('2d').drawImage(canvas, 0, 0);
+    // A status-only publication can retain the older exposed strip.
+    // Keep that source and the latest raw frame immutable while copying.
+    let image = snapshots.find((item) => item !== raw && item !== travel?.old);
+    if (!image) {
+      image = canvas.ownerDocument.createElement('canvas');
+      snapshots.push(image);
+    }
+    if (image.width !== canvas.width) image.width = canvas.width;
+    if (image.height !== canvas.height) image.height = canvas.height;
+    const source = image.getContext('2d');
+    source.clearRect(0, 0, canvas.width, canvas.height);
+    source.drawImage(canvas, 0, 0);
     return image;
   };
   function sameSurface() {
@@ -227,7 +236,8 @@ export function installCodexScroll({
       raw.width === canvas.width &&
       raw.height === canvas.height
     ) {
-      context.drawImage(raw, 0, 0);
+      const { x, top, width, bottom } = travel;
+      context.drawImage(raw, x, top, width, bottom - top, x, top, width, bottom - top);
     }
   }
   function stop() {
@@ -239,6 +249,7 @@ export function installCodexScroll({
     raw = null;
     travel = null;
     gesture = null;
+    snapshots.length = 0;
   }
   function valid() {
     return (
@@ -263,26 +274,8 @@ export function installCodexScroll({
     const offset = Math.round(
       remainingTravel(travel.pixels, clock() - travel.started, travel.duration),
     );
-    // Only the moving rectangle was modified by the preceding animation
-    // frame. Restoring the full canvas would upload fixed panes every tick.
-    const {
-      x: restoreX,
-      width: restoreWidth,
-      top: restoreTop,
-      bottom: restoreBottom,
-    } = travel;
-    context.drawImage(
-      raw,
-      restoreX,
-      restoreTop,
-      restoreWidth,
-      restoreBottom - restoreTop,
-      restoreX,
-      restoreTop,
-      restoreWidth,
-      restoreBottom - restoreTop,
-    );
     if (Math.abs(offset) < 0.25) {
+      restoreRaw();
       travel = null;
       return;
     }

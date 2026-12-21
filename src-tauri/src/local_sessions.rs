@@ -189,6 +189,8 @@ struct OwnedLocalPty {
     // It never enters an attachment snapshot or recovery record.
     #[cfg(target_os = "linux")]
     codex_collection: crate::codex_preview::Collection,
+    #[cfg(target_os = "linux")]
+    sandbox_click: Option<codex_sidebar::SandboxClick>,
     vim_shell: bool,
     // The launcher runs locally, but its output and working directory do
     // not belong to a local shell. Keep this identity across view changes.
@@ -622,6 +624,8 @@ impl LocalSessions {
             bridge,
             #[cfg(target_os = "linux")]
             codex_collection: Default::default(),
+            #[cfg(target_os = "linux")]
+            sandbox_click: None,
             vim_shell: shell_env
                 .iter()
                 .any(|(key, _)| key == "JTERM_VIM9_FRONTEND"),
