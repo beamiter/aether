@@ -1915,6 +1915,90 @@ test('conversation status filters update when switching owners and preserve stab
  assert.equal(dropdown.children[1].textContent,'One');
 });
 
+test('New conversation restores the unsent draft with a hidden active owner and a late action receipt',async()=>{
+ let resolve;
+ const calls=[];
+ const {api,get}=harness((name,args)=>new Promise(done=>{calls.push(args.operation);resolve=done;}));
+ const threads=[{id:'a',title:'订单查询'}],input=get('input'),filter=get('thread-filter');
+ const state=(revision,thread_id)=>view({revision,thread_id,threads});
+ api.render(state(1,null));input.value='new draft';input.setSelectionRange(1,4);
+ api.render(state(2,'a'));input.value='existing draft';
+ filter.value='@review 订单';filter.handlers.input();
+ assert.equal(get('threads').value,'');assert(!get('new').disabled);
+ get('new').click();
+ api.render(state(3,'a'));assert(input.disabled);assert.equal(input.value,'existing draft');
+ api.render(state(4,null));resolve(state(2,'a'));await settle();
+ assert.equal(input.value,'new draft');assert.equal(input.selectionStart,1);assert.equal(input.selectionEnd,4);
+ assert.equal(filter.value,'@review 订单');assert.deepEqual(calls,[{action:'new'}]);
+ api.render(state(5,'a'));assert.equal(input.value,'existing draft');
+});
+
+test('native menu selection keeps the displayed thread ID through a background reorder',async t=>{
+ const a={id:'a',title:'订单 [A]'},b={id:'b',title:'订单 [B]'};
+ const calls=[];
+ const state=(revision,threads,thread_id=null)=>view({revision,threads,thread_id});
+ const {api,get}=harness(async(name,args)=>{
+  if(name==='codex_ide_snapshot')return null;
+  calls.push(args.operation);return state(6,[a,b],'a');
+ },{CSS:{supports:selector=>selector==='selector(select:open)'}});
+ const menu=get('threads');
+ let open=false;
+ menu.matches=selector=>selector===':open'&&open;
+ get('open').click();
+ api.render(state(1,[a,b]));
+ open=true;api.render(state(2,[b,a]));
+ assert.equal(menu.children[1].value,'a');
+ // Cancel the menu. The next unchanged poll must apply the pending order.
+ open=false;t.mock.timers.tick(100);await settle();
+ assert.equal(menu.children[1].value,'b');
+ open=true;api.render(state(3,[a]));
+ open=false;menu.value=menu.children[1].value;await menu.handlers.change();
+ assert.deepEqual(calls,[]);assert.equal(menu.children[1].value,'a');
+ api.render(state(4,[a,b]));
+ open=true;api.render(state(5,[b,a]));
+ open=false;menu.value=menu.children[1].value;await menu.handlers.change();
+ assert.deepEqual(calls,[{action:'resume',thread:'a'}]);
+ open=true;api.render(state(7,[a,b],'b'));
+ open=false;menu.value='a';await menu.handlers.change();
+ assert.equal(calls.length,1);assert.equal(menu.value,'b');
+});
+
+test('retry after the only review or draft match failed keeps the filter, active draft and unresolved note',async()=>{
+ for(const keyword of ['@review','@draft 订单']){
+  const calls=[],threads=[{id:'a',title:'订单查询'},{id:'b',title:'Billing'}];
+  let current;
+  const {api,get,change,save,annotate}=noteHarness(async(name,args)=>{
+   calls.push(args.operation);
+   return current; // Native IPC can acknowledge the queue before a new snapshot.
+  });
+  const render=(revision,thread_id,entries,extra={})=>{
+   current=view({revision,thread_id,entries,threads,...extra});api.render(current);
+  };
+  const toggle=get('files-toggle'),filter=get('thread-filter'),menu=get('threads');
+  const retry=get('retry-history'),input=get('input'),a=change(2,'shared.rs');
+  render(1,'a',[a]);toggle.click();save('Check page two');
+  input.value='keep A';input.setSelectionRange(2,5);
+  render(2,'b',[]);input.value='keep B';filter.value=keyword;filter.handlers.input();
+  assert.equal(menu.children.length,2);menu.value='a';await menu.handlers.change();
+  render(3,'a',[],{ready:false});assert(retry.hidden);
+  render(4,'a',[],{error:'History failed'});
+  assert(!retry.hidden && !retry.disabled);assert.equal(menu.children.length,1);
+  assert.equal(input.value,'keep A');assert.equal(filter.value,keyword);
+  retry.handlers.pointerdown();
+  render(5,'a',[],{error:'History failed'});
+  retry.handlers.click({detail:1});assert.equal(calls.length,1);
+  retry.click();await settle();
+  assert(retry.disabled && get('send').disabled);
+  retry.click();await settle();
+  assert.deepEqual(calls,[{action:'resume',thread:'a'},{action:'resume',thread:'a'}]);
+  render(6,'a',[],{ready:false});render(7,'a',[{...a,id:15}]);
+  assert(retry.hidden);assert.equal(filter.value,keyword);assert.equal(input.value,'keep A');
+  assert.equal(input.selectionStart,2);assert.equal(input.selectionEnd,5);
+  toggle.click();assert.equal(annotate().textContent,'Check note');
+  render(8,'b',[]);assert.equal(input.value,'keep B');
+ }
+});
+
 test('returning to a conversation restores only its saved review across rekeyed entries',()=>{
  const {get,change,render,annotate,type,save,filterNotes}=noteHarness();
  const a=change(1,'lib.rs','Edit\n--- lib.rs [update]\n+ current');

@@ -89,6 +89,11 @@ The filter never searches the contents of notes or drafts. Your current
 conversation and draft stay open until you choose another conversation or
 select **New conversation**.
 
+If the first page fails to load, choose **Retry history** beside the error.
+This reloads the current conversation even if it disappeared from the
+filtered list. Your filter and draft stay in place. Notes that need
+confirmation still require a manual check after the retry.
+
 ## Files in this conversation
 
 Choose **Files** to filter project paths from the loaded messages and

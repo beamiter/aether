@@ -423,11 +423,18 @@ EXERCISE = r"""
   render();
   check(history.options.length === 1 && history.value === '' && input.value === 'confidential text' &&
         threadSearch.value === '@review' && calls.length === 1, 'stale conversation status after switching');
-  narrow('');
   Object.assign(snapshot, {entries:[], error:'Could not load history'});
   render();
+  const retryHistory = get('retry-history');
+  check(history.options.length === 1 && retryHistory.clientWidth > 0 &&
+        panel.scrollWidth <= panel.clientWidth + 1 && threadSearch.value === '@review' &&
+        input.value === 'confidential text', 'failed filtered history has no retry or lost its draft');
+  narrow('');
   check(history.value === '' && history.options[1].value === 'alpha',
         'failed empty history cannot be selected again');
+  Object.assign(snapshot, {entries:[sharedChange], error:null});
+  render();
+  check(retryHistory.hidden && input.value === 'confidential text', 'retry survived successful history load');
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """

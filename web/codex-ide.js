@@ -40,11 +40,14 @@ export function installCodexIde(document, invoke) {
   const allow = get('allow'), deny = get('deny'), interrupt = get('interrupt'), fresh = get('new');
   const review = get('review'), reviewText = get('review-text'), expand = get('review-open');
   const refresh = get('refresh'), older = get('older'), archive = get('archive');
+  const retryHistory = get('retry-history');
   const permission = get('permission');
   const threadFilter = get('thread-filter'), modelSelect = get('model'), effortSelect = get('effort');
   const threads = get('threads'), preview = get('preview'), previewBody = get('preview-body');
   let lease = null, snapshot = null, busy = false, ticket = 0, timer = null, polling = null, previewTicket = 0;
   let pollFailures = 0, threadSignature = '', modelSignature = '', filterQuery = '';
+  const tracksPopup = document.defaultView?.CSS?.supports?.('selector(select:open)');
+  let threadOptionsDeferred = false, menuEpoch = 0;
   const expanded = new Set();
   const entryCache = new Map();
   const search = installConversationSearch(document, get, entryCache, target => {
@@ -111,6 +114,9 @@ export function installCodexIde(document, invoke) {
       }
     }
     setDisabled(!ready, send, permission, fresh, threads, threadFilter, refresh);
+    const retryable = !expired && canRetryHistory();
+    setProperty(retryHistory, 'hidden', !retryable);
+    setDisabled(!ready || !retryable, retryHistory);
     const canSteer = editable && snapshot?.ready && snapshot.running && !!snapshot.thread_id &&
       !snapshot.approval && !snapshot.approvals_pending && !drafts.awaitingTurn &&
       Number.isSafeInteger(snapshot.steer_token) && snapshot.steer_token > 0;
@@ -194,7 +200,10 @@ export function installCodexIde(document, invoke) {
       if (at !== ticket || active !== lease) return;
       pollFailures = 0;
       if (next) render(next);
-      else if (!document.hidden) transcript.syncScroll();
+      else if (!document.hidden) {
+        if (threadOptionsDeferred) renderThreadOptions();
+        transcript.syncScroll();
+      }
     } catch (e) {
       if (at === ticket) {
         pollFailures++;
@@ -456,6 +465,15 @@ export function installCodexIde(document, invoke) {
   }
   function renderThreadOptions() {
     if (!snapshot) return;
+    // WebKit keeps a separate native menu and reports the selected index.
+    // Reordering its DOM options mid-click can resume a different thread.
+    // An idle poll also flushes pending updates if the user cancels.
+    if (tracksPopup && threads.matches(':open')) {
+      threadOptionsDeferred = true;
+      return;
+    }
+    threadOptionsDeferred = false;
+    menuEpoch = turnEpoch;
     const query = filterQuery.trim().toLowerCase();
     // Only the first, complete token can select a status. A doubled @
     // escapes it. Search literal titles and IDs, never note or draft text.
@@ -553,7 +571,7 @@ export function installCodexIde(document, invoke) {
       filterQuery = threadFilter.value = '';
       navigation = null;
     }
-    if (navigation && (thread === navigation.target ||
+    if (navigation && (thread === navigation.target && (changed || snapshot.revision > navigation.revision) ||
         snapshot.revision > navigation.revision && snapshot.error)) navigation = null;
     drafts.reconcile(snapshot);
     if (root.title !== snapshot.root) root.title = snapshot.root;
@@ -788,6 +806,7 @@ export function installCodexIde(document, invoke) {
     const closing = ++ticket; lease = snapshot = navigation = polling = null; busy = true;
     clearPreview(); files.reset(); search.reset(); transcript.reset(); drafts.switchTo(null, true);
     renderedRows = [];
+    threadOptionsDeferred = false;
     pollFailures = 0; threadSignature = ''; modelSignature = ''; filterQuery = ''; renderedOrder = []; entryCache.clear();
     if (timer !== null) clearTimeout(timer);
     timer = null; panel.hidden = true; items.replaceChildren();
@@ -906,10 +925,22 @@ export function installCodexIde(document, invoke) {
     }
   });
   older?.addEventListener('click', () => { void act('older'); });
-  threads.addEventListener('change', async () => {
-    if (!threads.value || (threads.value === snapshot?.thread_id && !canRetryHistory())) return;
+  const canRetry = bindPress(retryHistory, () => snapshot?.revision);
+  retryHistory.addEventListener('click', event => {
+    if (!canRetry(event) || !canRetryHistory()) return;
     clearPreview();
-    const ok = await act('resume', {thread:threads.value});
+    void act('resume', {thread:snapshot.thread_id});
+  });
+  threads.addEventListener('change', async () => {
+    const thread = threads.value;
+    if (threadOptionsDeferred) {
+      const valid = menuEpoch === turnEpoch && snapshot?.threads.some(t => t.id === thread);
+      renderThreadOptions();
+      if (!valid) return;
+    }
+    if (!thread || (thread === snapshot?.thread_id && !canRetryHistory())) return;
+    clearPreview();
+    const ok = await act('resume', {thread});
     if (!ok) renderThreadOptions();
   });
   const canSendSteer = bindPress(steer, () =>
