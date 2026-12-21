@@ -185,6 +185,10 @@ impl<T, const LIMIT: usize> Registry<T, LIMIT> {
 
 struct OwnedLocalPty {
     bridge: LiveBridge,
+    // Keep collected code with the originating PTY across tab switches.
+    // It never enters an attachment snapshot or recovery record.
+    #[cfg(target_os = "linux")]
+    codex_collection: crate::codex_preview::Collection,
     vim_shell: bool,
     // The launcher runs locally, but its output and working directory do
     // not belong to a local shell. Keep this identity across view changes.
@@ -616,6 +620,8 @@ impl LocalSessions {
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {
             bridge,
+            #[cfg(target_os = "linux")]
+            codex_collection: Default::default(),
             vim_shell: shell_env
                 .iter()
                 .any(|(key, _)| key == "JTERM_VIM9_FRONTEND"),
@@ -1575,9 +1581,17 @@ impl LocalSessions {
         owner: &Attachment,
         operation: impl FnOnce(&mut LiveBridge, u32) -> Result<R, String>,
     ) -> Result<R, String> {
+        self.input_pty(owner, |owned, epoch| operation(&mut owned.bridge, epoch))
+    }
+
+    fn input_pty<R>(
+        &mut self,
+        owner: &Attachment,
+        operation: impl FnOnce(&mut OwnedLocalPty, u32) -> Result<R, String>,
+    ) -> Result<R, String> {
         let owned = self.registry.reader(&owner.session)?;
         let epoch = owned.bridge.validate_logical_input(owner)?;
-        let result = operation(&mut owned.bridge, epoch);
+        let result = operation(owned, epoch);
         if result.is_ok() {
             // Write newly enqueued bytes straight to the PTY fd on the IPC
             // thread instead of paying an extra worker wakeup hop first.

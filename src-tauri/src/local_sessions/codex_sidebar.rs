@@ -1,7 +1,7 @@
 //! Resolve native Codex file actions entirely on the local PTY owner. Never
 //! accept a renderer-supplied path or read the desktop clipboard.
 use super::{Attachment, LocalSessions};
-use crate::codex_preview::{open_system, Action, Poll, Preview, Target};
+use crate::codex_preview::{open_system, Action, Feedback, Poll, Preview, Target};
 use crate::vim9_workbench::shell;
 use jterm_engine::{frame::CellFrame, grid::Color};
 use std::sync::{Arc, Mutex};
@@ -64,11 +64,10 @@ fn screen(frame: &CellFrame) -> Option<String> {
 enum Receipt {
     Pass,
     Handled,
-    Copy {
+    Feedback {
         host: shell::TerminalHost,
         session: String,
-        text: String,
-        message: &'static str,
+        feedback: Feedback,
     },
 }
 
@@ -91,7 +90,8 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
     let receipt = tauri::async_runtime::spawn_blocking(move || {
         let start = LocalSessions::with_lock(&sessions, |local| {
             local.check_folder_source(Some(&owner))?;
-            local.input(&owner, |bridge, epoch| {
+            local.input_pty(&owner, |owned, epoch| {
+                let bridge = &mut owned.bridge;
                 let Some((frame, pid)) = bridge.focused_alternate_frame() else {
                     return Ok(None);
                 };
@@ -116,21 +116,23 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                 if !preview.capture(|row, col| cell_style(&frame, row, col)) {
                     return Ok(None);
                 }
-                // Help and unavailable selections consume the physical key
-                // without opening the path view or changing the clipboard.
-                let notice = preview.notice();
-                if notice.is_none() {
+                // Bundle, undo, clear and help do not toggle the path view.
+                let feedback = owned.codex_collection.local(&preview);
+                if feedback.is_none() {
                     bridge.text(epoch, "p")?;
                 }
-                Ok(Some((preview, notice)))
+                Ok(Some((preview, feedback)))
             })
         });
-        let Ok(Some((preview, notice))) = start else {
+        let Ok(Some((preview, feedback))) = start else {
             return Receipt::Pass;
         };
-        if let Some(message) = notice {
-            host.preview_notice(owner.session, message);
-            return Receipt::Handled;
+        if let Some(feedback) = feedback {
+            return Receipt::Feedback {
+                host,
+                session: owner.session,
+                feedback,
+            };
         }
 
         // Once the first p is admitted, never replay the original key/click
@@ -138,7 +140,8 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(10));
             let result = LocalSessions::with_lock(&sessions, |local| {
-                local.input(&owner, |bridge, epoch| {
+                local.input_pty(&owner, |owned, epoch| {
+                    let bridge = &mut owned.bridge;
                     let Some((frame, pid)) = bridge.focused_alternate_frame() else {
                         return Ok(Poll::Waiting);
                     };
@@ -146,10 +149,17 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                         return Ok(Poll::Cancel);
                     };
                     let result = preview.poll(&text, pid);
-                    if matches!(result, Poll::Restore(_)) {
-                        bridge.text(epoch, "p")?;
-                    }
-                    Ok(result)
+                    let Poll::Restore(target) = result else {
+                        return Ok(result);
+                    };
+                    // Admit the restore for the same live lease before adding.
+                    bridge.text(epoch, "p")?;
+                    Ok(Poll::Restore(match target {
+                        Some(Target::Collect(excerpt)) => {
+                            Some(Target::Notice(owned.codex_collection.add(excerpt)))
+                        }
+                        other => other,
+                    }))
                 })
             });
             match result {
@@ -176,11 +186,10 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                     host.preview_notice(owner.session, "Could not verify the Codex file path.");
                 }
                 Ok(Poll::Restore(Some(Target::Copy { text, message }))) => {
-                    return Receipt::Copy {
+                    return Receipt::Feedback {
                         host,
                         session: owner.session,
-                        text,
-                        message,
+                        feedback: Feedback::Copy { text, message },
                     };
                 }
                 _ => {}
@@ -193,11 +202,18 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
     match receipt {
         Ok(Receipt::Pass) | Err(_) => false,
         Ok(Receipt::Handled) => true,
-        Ok(Receipt::Copy {
+        Ok(Receipt::Feedback {
             host,
             session,
-            text,
-            message,
+            feedback: Feedback::Notice(message),
+        }) => {
+            host.preview_notice(session, message);
+            true
+        }
+        Ok(Receipt::Feedback {
+            host,
+            session,
+            feedback: Feedback::Copy { text, message },
         }) => {
             // Same GTK write path as explicit selection copy. Keep the text
             // in the native process and finish the write before the next key.
@@ -261,6 +277,10 @@ mod tests {
             ('x', Some(Action::Quote)),
             ('r', Some(Action::Raw)),
             ('h', Some(Action::Help)),
+            ('a', Some(Action::Add)),
+            ('w', Some(Action::Bundle)),
+            ('u', Some(Action::Undo)),
+            ('z', Some(Action::Clear)),
             ('p', None),
         ] {
             event.name = ch.into();
@@ -276,7 +296,9 @@ mod tests {
             });
             assert_eq!(actual, action);
         }
-        for ch in ['v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h'] {
+        for ch in [
+            'v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h', 'a', 'w', 'u', 'z',
+        ] {
             let native = Some(NativeKeyState {
                 base: Some(ch),
                 locks: Default::default(),

@@ -1203,6 +1203,9 @@ the sidebar focused, these actions also work when the footer omits them.
 | `y` | Copy a Markdown link with the full path and detected lines, such as `[app.rs:42-45](/work/app.rs#L42-L45)`. |
 | `x` | Copy a fenced Markdown quote with a source link, line range and language tag. |
 | `r` | Copy just the source, preserving indentation and joining soft wraps. |
+| `a` | Add the visible excerpt and show the count. Leave the clipboard unchanged. |
+| `w` | Copy all collected Markdown quotes in insertion order. Keep the collection. |
+| `u` / `z` | Remove the last addition or clear all excerpts. |
 | `v` | Open the file with the searchable `:VimrcActions` palette. |
 | `t` / `s` | Reveal the file in SimpleTree or search project files with SimpleFinderFiles. |
 | `b` / `d` | Show SimpleGit blame or compare the current file with HEAD. |
@@ -1223,9 +1226,21 @@ local UTF-8 files up to 1 MiB and allows up to 256 screen rows and 64 KiB
 of code. An incomplete final line, changed text or a symlink in place of
 the file leaves the clipboard unchanged.
 
+**Collect across files.** Press `a` in an implementation, switch to a test
+file, press `a` again, then press `w`. Review the absolute paths and source
+before sharing. Each addition uses the same code as `x`. Different ranges
+of one file stay separate. Adding the same range again updates it in place.
+Keep up to eight excerpts and 64 KiB including links, fences and separators.
+
+Before copying, `w` checks each range against the file. If any source is
+missing or changed, the clipboard stays untouched. Re-add that range from
+a refreshed preview or clear the collection and start again. Collections
+stay in memory, scoped to one terminal and foreground Codex process.
+Neither `u` nor `z` changes the clipboard.
+
 Quit with `:q` or save and quit with `:wq` to return to the same Codex session.
 Close all Vim splits with `:qa` after saving. Codex CLI 0.179.0 refreshes the
-preview on save. These actions briefly use the path view. Only `y`, `x` and `r`
+preview on save. These actions briefly use the path view. Only `y`, `x`, `r` and `w`
 write to the clipboard. Nothing is pasted or sent automatically.
 Safe mode disables this integration.
 

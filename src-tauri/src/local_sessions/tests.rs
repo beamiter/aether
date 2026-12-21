@@ -435,6 +435,8 @@ fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() 
             format!("{epoch:032x}"),
             super::OwnedLocalPty {
                 bridge: tauri_terminal_frame_bridge::live::LiveBridge::local_desktop(),
+                #[cfg(target_os = "linux")]
+                codex_collection: Default::default(),
                 vim_shell: false,
                 remote_shell: false,
                 history: None,
@@ -516,6 +518,35 @@ fn grouped_reload_is_one_use_and_only_restores_native_parked_permissions() {
         let retained = sessions.refresh_retained_attachment(&owner).unwrap();
         sessions.close_pane(&retained, true).unwrap();
     }
+}
+
+#[test]
+fn pty_local_actions_require_the_current_writable_attachment() {
+    let shared = Arc::new(Mutex::new(LocalSessions::default()));
+    let mut sessions = shared.lock().unwrap();
+    let format = SnapshotFormat::Channel;
+    let owner = sessions
+        .open(false, format.into(), None, None, Arc::downgrade(&shared))
+        .unwrap()
+        .owner;
+    let mut stale = owner.clone();
+    stale.generation += 1;
+    assert!(sessions
+        .input_pty::<()>(&stale, |_, _| panic!("stale generation"))
+        .is_err());
+    sessions.detach(&owner, Arc::downgrade(&shared)).unwrap();
+    assert!(sessions
+        .input_pty::<()>(&owner, |_, _| panic!("detached reader"))
+        .is_err());
+    let view = sessions
+        .attach_selected(owner.epoch, format.into())
+        .unwrap()
+        .unwrap();
+    assert!(!view.input_allowed);
+    assert!(sessions
+        .input_pty::<()>(&view.view.owner, |_, _| panic!("read-only reader"))
+        .is_err());
+    sessions.close(&view.view.owner).unwrap();
 }
 
 #[test]
