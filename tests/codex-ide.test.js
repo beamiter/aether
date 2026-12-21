@@ -2290,3 +2290,21 @@ test('review notes obey the shared file limit and do not override a deliberate j
  assert.equal(items.scrollTop,items.scrollHeight-items.clientHeight);
  assert.match(get('files-list').textContent,/update/);
 });
+
+test('modified or repeated Escape after a dialog keeps the active note and never interrupts a running turn',()=>{
+ const calls=[];
+ const h=noteHarness(async(name,args)=>{calls.push([name,args]);});
+ const {get,render,change,type}=h;
+ render(1,[change(1,'file.rs')]);get('files-toggle').click();get('files-next').click();
+ get('file-review-note').click();type('批注草稿');
+ const note=get('files-note-input'),editor=get('files-editor');
+ get('input').value='next message';
+ get('close').click();assert(get('discard').open);get('keep').click();
+ for(const flag of ['repeat','ctrlKey','shiftKey','altKey','metaKey']){
+  assert(key(h,'Escape',note,{[flag]:true}));assert(!editor.hidden);
+  assert.equal(note.value,'批注草稿');assert.equal(get('input').value,'next message');
+ }
+ assert(key(h,'Escape',note));assert(editor.hidden&&!get('file-review').hidden);
+ assert(key(h,'Escape',get('file-review-note'),{repeat:true}));assert(!get('file-review').hidden);
+ assert.deepEqual(calls,[]);
+});

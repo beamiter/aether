@@ -662,7 +662,12 @@ export function installCodexIde(document, invoke) {
   panel.addEventListener('keydown', event => {
     if (discard.open || review.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
         files.composingNote(event.target)) return;
-    if (event.key === 'Escape' && event.repeat) { event.preventDefault(); return; }
+    // Only a fresh, unmodified Escape may cancel an unsaved review note.
+    // A dialog can return focus here while the key is still held.
+    if (event.key === 'Escape' && (event.repeat || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey)) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && !progress.hidden) {
       event.preventDefault();
       setProgress(false);

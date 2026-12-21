@@ -280,6 +280,11 @@ EXERCISE = r"""
         get('files-note-path').textContent === 'src/more.rs', 'wrong path or hidden review note editor');
   note.value = 'Only the editor and notes list should show this sentence.';
   note.dispatchEvent(new Event('input'));
+  for (const flag of ['repeat','ctrlKey','shiftKey','altKey','metaKey']) {
+    note.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true,[flag]:true}));
+    check(!pane.hidden && document.activeElement === note && note.value.startsWith('Only the editor'),
+          flag + ' Escape discarded an active note');
+  }
   saveNote.click();
   check(pane.hidden && !bar.hidden && document.activeElement === noteAction && !note.value &&
         noteAction.textContent === 'Edit note' && !bar.textContent.includes('Only the editor') &&
