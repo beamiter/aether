@@ -552,6 +552,7 @@ impl LocalSessions {
             let mut env = crate::vim9_workbench::shell::environment(
                 program,
                 preferences.vim_workbench && !launch.safe_mode,
+                launch.terminal_only,
             );
             if inline_codex {
                 agent_cli::prepare_shell(&mut env);

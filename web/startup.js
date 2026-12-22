@@ -13,10 +13,10 @@ export function startupProfile(preference, {defaultView, startupOverride, jshAva
   return jshAvailable === false && integratedProfiles.includes(profile) ? 'terminal' : profile;
 }
 
-// The default tab action has its own preference. Launch overrides and
-// restoration apply to the first window; a chosen tab mode survives both.
+// Normal launches keep the saved tab choice. A one-off terminal or
+// safe-mode window overrides Ctrl+Shift+T without saving a preference.
 export function newTabConfiguration(preference, startup, options) {
-  if (options.safeMode) return shellConfiguration('terminal');
+  if (options.safeMode || options.terminalOnly) return shellConfiguration('terminal');
   const profile = profiles.includes(preference)
     ? startupProfile(preference, {jshAvailable:options.jshAvailable})
     : startupProfile(startup, options);
@@ -36,20 +36,25 @@ export async function initializeStartup({invoke, canOpen, noRestore, open, openI
         ![null, ...profiles].includes(options.mode) ||
         (options.defaultView !== undefined && !profiles.includes(options.defaultView)) ||
         (options.startupOverride != null && ![...profiles,'welcome'].includes(options.startupOverride)) ||
-        [options.workspaceEnabled,options.jshAvailable,options.safeMode,options.ide].some(flag => flag !== undefined && typeof flag !== 'boolean') ||
+        [options.workspaceEnabled,options.jshAvailable,options.safeMode,options.ide,options.terminalOnly].some(flag => flag !== undefined && typeof flag !== 'boolean') ||
+        (options.terminalOnly && (!options.noRestore || !options.start || options.execute ||
+          options.mode !== 'terminal' || options.safeMode || options.workspaceEnabled !== false)) ||
         (options.ide && (!options.noRestore || options.start || options.execute || options.mode || options.safeMode || typeof openIde !== 'function'))) {
       throw new Error('Invalid native startup options.');
     }
     const saved = preference();
     const profile = startupProfile(saved, options);
     configure({defaultView: options.defaultView, startupOverride: options.startupOverride,
-      jshAvailable: options.jshAvailable, workspace: options.workspaceEnabled !== false, safeMode:options.safeMode === true, preference:saved});
-    if (!options.apply && !options.ide) return;
-    if (options.noRestore) noRestore();
+      jshAvailable: options.jshAvailable, workspace: options.workspaceEnabled !== false, safeMode:options.safeMode === true,
+      terminalOnly:options.terminalOnly === true, preference:saved});
+    // A WebView reload must still protect the previous layout without
+    // opening a second shell for the same --terminal invocation.
+    if (options.noRestore && (options.apply || options.ide || options.terminalOnly)) noRestore();
     if (options.ide) {
       await openIde(options.apply);
       return;
     }
+    if (!options.apply) return;
     if (!options.start && (!profiles.includes(profile) || (!options.noRestore && hasLayout()))) return;
     if (!canOpen()) {
       if (options.start) report('Startup terminal is waiting for the current session operation to finish.');

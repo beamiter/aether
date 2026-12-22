@@ -35,6 +35,7 @@ export function installProjectTools(document, command, focusVim) {
   let source=null, quick=[], sections=[];
   let pendingQuery=null, queryMenu=false, quickDraft=null, directMenu=null;
   const quickSource=()=>activity?.value.workbench?.quick_query?source:null;
+  const extendedQuery=()=>activity?.value.workbench?.extended_query===true;
   const fileHint=query.placeholder;
 
   function describeSection() {
@@ -42,8 +43,13 @@ export function installProjectTools(document, command, focusVim) {
     const prefix=filter.replace(/^>\s*/, '>').split(/\s+/,1)[0];
     const current=prefix==='>simplestatusbar'?'>simpleline':prefix;
     const detail=el('detail');
-    detail.title=detail.textContent=quickSource()&&!filter?
-      '@ symbols · # workspace symbols · ! text · = problems · ~ windows · % buffers · ^ TODOs · , edits · ; tasks · * related files':'';
+    const prefixes=quickSource()&&!filter;
+    const extra=prefixes&&extendedQuery();
+    if(extra)detail.dataset.queries='';
+    else delete detail.dataset.queries;
+    detail.title=detail.textContent=prefixes?
+      '@ symbols · # workspace symbols · ! text · = problems · ~ windows · % buffers · ^ TODOs · , edits · ; tasks · * related files'+
+      (extra?" · ] Compare ref · $ Commits · + Search changes · & Quickfix · ' Recent files · ? Key bindings":''):'';
     for(const {button,section} of sections){
       const selected=current===section.query;
       button.setAttribute('aria-pressed',String(selected));
@@ -232,7 +238,8 @@ export function installProjectTools(document, command, focusVim) {
     const target = entry, ticket = intent, filter = query.value, token=quickSource();
     // Closing a menu or losing the provider must not reinterpret the same
     // confirmed input as a file on the next Enter. Editing starts a new draft.
-    if(!token&&quickDraft===filter){
+    const extended=extendedQuery();
+    if(quickDraft?.filter===filter&&(!token||quickDraft.extended!==extended)){
       status.textContent='Simple queries are unavailable. Edit the query or use ./ for a filename.';
       return;
     }
@@ -252,7 +259,7 @@ export function installProjectTools(document, command, focusVim) {
       pendingQuery=null;
       const page = result.value;
       queryMenu=!!page.quick_query;
-      if(queryMenu)quickDraft=filter;
+      if(queryMenu)quickDraft={filter,extended};
       if(queryMenu&&(!token||token!==quickSource())){sourceChanged();return;}
       if (page.scanning) {
         status.textContent = 'Reading project files…'; scanning = setTimeout(() => void lookup(), 180); return;
@@ -297,12 +304,11 @@ export function installProjectTools(document, command, focusVim) {
       // choose an unseen target, even if only one button is enabled.
       if(queryMenu&&typed?.confirm&&!matches&&page.entries.length===1)items[0]?.click();
     } catch (error) { if (ticket === intent) {
-      if(token)quickDraft=filter;
+      if(token)quickDraft={filter,extended};
       pendingQuery=null;status.textContent = String(error?.message ?? error);
     } }
   }
   function sourceChanged(){
-    if(pendingQuery)quickDraft=query.value;
     retireMenu();
     status.textContent='Vim’s source changed. Press Enter to refresh the list.';
   }
@@ -358,6 +364,7 @@ export function installProjectTools(document, command, focusVim) {
     retireMenu();status.textContent='';
     if(entry&&root.open){
       pendingQuery=quickSource()?{confirm:false}:null;
+      if(pendingQuery)quickDraft={filter:query.value,extended:extendedQuery()};
       scanning=setTimeout(()=>void lookup(false,pendingQuery),140);
     }
   }

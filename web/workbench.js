@@ -291,7 +291,7 @@ export function installWorkbench(document, options) {
     write('aether.new-tab-view',tabView.value);
     const actual=changeDefault(startup.value,tabView.value);
     info.textContent=actual==='terminal' && ['block','unified','chat'].includes(tabView.value)
-      ? 'Integrated views require jsh outside safe mode. New tabs will use Shell for now.'
+      ? 'New tabs will use Shell for this launch. To use this preference, start Aether normally with jsh available.'
       : 'Applies to Ctrl+Shift+T and the + button. Open terminals keep their current view.';
   });
   startup.addEventListener('change',() => {

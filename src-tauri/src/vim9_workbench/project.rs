@@ -9,7 +9,8 @@ use std::{collections::BTreeMap, mem, path::Path, sync::Arc};
 use uuid::Uuid;
 
 const MENU_LIMIT: usize = 64;
-const PALETTE_LIMIT: usize = 128;
+// Reserve room for Vim's built-ins alongside every shared Simple action.
+const PALETTE_LIMIT: usize = Vim9WorkbenchAction::ALL.len() + 32;
 const SIMPLE_LIMIT: usize = 9; // Eight snapshot matches and the Vim picker.
 const QUERY_KEY: &str = "simple-query";
 
@@ -23,6 +24,9 @@ pub(super) struct Tools {
 
 #[derive(PartialEq, Eq)]
 struct Cursor {
+    // A delayed extended query must never become a filename when the
+    // provider drops support while Vim stays on the same line.
+    extended_query: bool,
     window: i64,
     buffer: i64,
     changedtick: u64,
@@ -32,6 +36,7 @@ struct Cursor {
 impl From<&Vim9Snapshot> for Cursor {
     fn from(s: &Vim9Snapshot) -> Self {
         Self {
+            extended_query: Vim9SimpleQuery::extended(s),
             window: s.window,
             buffer: s.buffer,
             changedtick: s.changedtick,
@@ -97,6 +102,7 @@ pub(super) struct Activity {
 struct Workbench {
     status: String,
     quick_query: bool,
+    extended_query: bool,
     terminal_toggle: bool,
     terminal_new: bool,
     quick: Vec<QuickAction>,
@@ -153,6 +159,7 @@ impl Workbench {
         Some(Self {
             status: state.workbench.status_text(),
             quick_query: Vim9SimpleQuery::supported(state),
+            extended_query: Vim9SimpleQuery::extended(state),
             terminal_toggle: advertised(Vim9WorkbenchAction::SimpleTerminalToggle),
             terminal_new: advertised(Vim9WorkbenchAction::SimpleTerminalNew),
             quick,
@@ -760,6 +767,35 @@ mod tests {
             .lookup(root, &state, ">save", "", false, source)
             .unwrap();
         assert!(!palette.quick_query && !palette.entries.is_empty());
+        assert!(tools.index.is_none());
+    }
+
+    #[test]
+    fn extended_queries_follow_provider_capabilities_and_retire_inflight_lookups() {
+        let root = Path::new(".");
+        let mut tools = Tools::default();
+        let mut state = simple();
+        state.capabilities.push("simple_quick_query".into());
+        assert!(!Workbench::read(&state).unwrap().extended_query);
+        let legacy = tools.source(&state);
+        state.capabilities.push("simple_quick_query_v2".into());
+        assert!(Workbench::read(&state).unwrap().extended_query);
+        let current = tools.source(&state);
+        assert_ne!(current, legacy);
+        for input in ["]main", "$fix", "+TODO", "&warning", "'config", "?format"] {
+            let page = tools
+                .lookup(root, &state, input, "", false, current)
+                .unwrap();
+            assert!(page.quick_query);
+            assert!(matches!(
+                tools.choose(root, &state, page.id, QUERY_KEY).unwrap(),
+                Vim9Command::WorkbenchQuery { query, .. } if query == input
+            ));
+        }
+        state.capabilities.pop();
+        assert!(tools
+            .lookup(root, &state, "$fix", "", false, current)
+            .is_err());
         assert!(tools.index.is_none());
     }
 

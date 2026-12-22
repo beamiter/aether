@@ -103,6 +103,25 @@ test('an explicit Shell launch bypasses integrated preferences for the first tab
   }
 });
 
+test('--terminal protects the layout across reloads and keeps default local tabs plain for this launch',async()=>{
+  const options={terminalOnly:true,mode:'terminal',start:true,noRestore:true,workspaceEnabled:false,
+    layout:true,saved:'chat',startupOverride:'block'};
+  const first=await startup(options);
+  assert.deepEqual(first.events,['protect layout',plain]);
+  assert.equal(first.settings.preference,'chat');
+  assert.equal(first.settings.safeMode,false);
+  assert.equal(first.settings.workspace,false);
+  const reload=await startup({...options,apply:false});
+  assert.deepEqual(reload.events,['protect layout']);
+  assert.deepEqual(newTabConfiguration('unified','chat',reload.settings),plain);
+  for(const fields of [{noRestore:false},{start:false},{mode:'block'},{workspaceEnabled:true},
+      {safeMode:true},{execute:true},{terminalOnly:'true'}]){
+    const invalid=await startup({...options,...fields});
+    assert.deepEqual(invalid.events,[]);
+    assert.match(invalid.messages[0],/Invalid native startup options/);
+  }
+});
+
 test('continuous history follows explicit CLI choice, preferences, restore and missing jsh',async()=>{
   const unified={shell:'jsh',presentation:'unified'};
   assert.deepEqual((await startup({saved:'unified'})).events,[unified]);
@@ -144,7 +163,7 @@ test('reload still configures the sidebar and future tabs without replaying star
   assert.deepEqual(result.events,[]);
   assert.deepEqual(result.messages,[]);
   assert.deepEqual(result.settings,{defaultView:'block',startupOverride:undefined,jshAvailable:true,
-    workspace:true,safeMode:false,preference:'terminal'});
+    workspace:true,safeMode:false,terminalOnly:false,preference:'terminal'});
 });
 
 test('the isolated safe-mode receipt wins over saved preferences',async () => {

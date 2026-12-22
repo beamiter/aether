@@ -17,7 +17,7 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n  aether --ide [--] [PROJECT_OR_FILE]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --ide [PATH]              Start Vim9 in a project or file (default current directory)\n      --mode shell|block|unified|chat\n                                Choose the initial terminal presentation\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check shortcut syntax, chords and actions\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
+pub(crate) const HELP: &str = "aether — terminal and Agent workspace\n\nUsage\n  aether [OPTIONS] [DIRECTORY]\n  aether --ide [--] [PROJECT_OR_FILE]\n  aether --terminal [--] [DIRECTORY]\n\nLaunch options\n  -d, --working-directory PATH  Select startup project / command directory\n  -e, --execute COMMAND ...    Run a command in the initial terminal\n      --ide [PATH]              Start Vim9 in a project or file (default current directory)\n      --terminal [DIRECTORY]    Fresh plain shell, keep interactive Vim in the terminal\n      --mode shell|block|unified|chat\n                                Choose the initial terminal presentation\n      --no-restore              Start without offering the saved layout\n      --safe-mode               Use isolated defaults and a fresh plain shell\n      --title TEXT              Set the native window title\n      --fullscreen              Start in fullscreen\n      --maximized               Start maximized\n  -c, --config PATH             Use an alternate keybindings TOML file\n\nHeadless utilities\n      --doctor [--json]         Inspect configuration and local runtime helpers\n      --check-config [PATH] [--json]\n                                Check shortcut syntax, chords and actions\n      --config-path             Print the effective keybindings file path\n      --print-config-path       Alias for --config-path\n      --init-config             Create a keybindings file without overwriting\n      --print-default-config    Print example keybindings TOML\n      --restore-config-backup   Validate and restore keybindings.toml.bak\n      --shell-integration SHELL Print bash/zsh/fish/pwsh integration\n      --generate-completion SHELL\n                                Print shell completion (--completion alias)\n  -h, --help                    Print this help\n  -V, --version                 Print version\n\nAETHER_CONFIG supplies the same keybindings-path override as --config.\nAppearance, notifications and correction preferences use their existing settings.\n";
 
 const DEFAULT_CONFIG: &str = "# Aether shortcut overrides, merged with the built-in shortcuts.\n# Keep entries commented to use defaults.\n# Set an action to 'none' to unbind a shortcut.\n# \"ctrl+shift+t\" = \"session:new\"\n# \"ctrl+shift+p\" = \"ui:command_palette\"\n";
 
@@ -25,6 +25,7 @@ const DEFAULT_CONFIG: &str = "# Aether shortcut overrides, merged with the built
 pub(crate) struct LaunchOptions {
     pub execute: Option<Vec<OsString>>,
     pub ide: Option<PathBuf>,
+    pub terminal_only: bool,
     pub mode: Option<LaunchMode>,
     pub no_restore: bool,
     pub safe_mode: bool,
@@ -96,8 +97,27 @@ fn set_path(target: &mut Option<PathBuf>, value: OsString, label: &str) -> Resul
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let args: Vec<_> = args.into_iter().collect();
     let mut parsed = Parsed::default();
-    // IDE intent has its own standalone grammar. In particular, --ide
-    // following --execute belongs to the child, never to the host.
+    // Both standalone forms must be first. After --execute or -- these
+    // strings belong to the child or the directory, never to the host.
+    if args.first().is_some_and(|flag| flag == "--terminal") {
+        // The default PTY otherwise starts in HOME. Pin the caller's
+        // directory through the same descriptor path as an explicit target.
+        let directory = match &args[1..] {
+            [] => OsString::from("."),
+            [path] if !path.as_encoded_bytes().starts_with(b"-") => path.clone(),
+            [separator, path] if separator == "--" => path.clone(),
+            _ => return Err("Use --terminal [--] [DIRECTORY] without other options.".into()),
+        };
+        set_path(
+            &mut parsed.launch.working_directory,
+            directory,
+            "working directory",
+        )?;
+        parsed.launch.terminal_only = true;
+        parsed.launch.mode = Some(LaunchMode::Shell);
+        parsed.launch.no_restore = true;
+        return Ok(parsed);
+    }
     if let Some(target) = jterm_core::vim9::explicit_ide_target(&args)? {
         parsed.launch.ide = Some(target);
         parsed.launch.no_restore = true;
@@ -550,6 +570,7 @@ pub(crate) fn prepare() -> Result<Option<i32>, String> {
 pub(crate) struct StartupOptions {
     apply: bool,
     ide: bool,
+    terminal_only: bool,
     start: bool,
     no_restore: bool,
     execute: bool,
@@ -591,11 +612,13 @@ pub(crate) fn claim_startup_options<R: tauri::Runtime>(
     };
     Ok(StartupOptions {
         ide: launch.ide.is_some(),
+        terminal_only: launch.terminal_only,
         default_view: if use_jsh { "block" } else { "terminal" },
         jsh_available,
         startup_override,
         safe_mode: launch.safe_mode,
         workspace_enabled: !launch.safe_mode
+            && !launch.terminal_only
             && std::env::var("AETHER_AGENT_WORKSPACE").as_deref() != Ok("0"),
         apply,
         start: launch.safe_mode
@@ -644,6 +667,47 @@ mod tests {
             .ends_with("new-file-文.rs"));
         assert!(ide_path(PathBuf::from("not\na-name")).is_err());
         assert!(ide_path(PathBuf::from("/dev/null")).is_err());
+    }
+    #[test]
+    fn terminal_is_standalone_and_preserves_child_arguments() {
+        let launch = args(&["--terminal"]).unwrap().launch;
+        assert!(launch.terminal_only && launch.no_restore && !launch.safe_mode);
+        assert!(launch.ide.is_none());
+        assert_eq!(launch.working_directory, Some(".".into()));
+        assert_eq!(launch.mode, Some(LaunchMode::Shell));
+        for options in [
+            &["--terminal", "项目 one"][..],
+            &["--terminal", "--", "-project"],
+        ] {
+            let launch = args(options).unwrap().launch;
+            assert_eq!(
+                launch.working_directory.unwrap(),
+                Path::new(options.last().unwrap())
+            );
+        }
+        for options in [
+            &["--terminal", "--ide"][..],
+            &["--ide", "--terminal"],
+            &["--terminal", "--mode", "shell"],
+            &["--terminal", "-e", "vim"],
+            &["--terminal", "--terminal"],
+            &["--terminal", "--"],
+            &["--terminal", "--safe-mode"],
+            &["--terminal", "one", "two"],
+            &["--terminal", ""],
+        ] {
+            assert!(args(options).is_err(), "{options:?}");
+        }
+        let child = args(&["-e", "echo", "--terminal"]).unwrap().launch;
+        assert_eq!(
+            child.execute.unwrap(),
+            ["echo", "--terminal"].map(OsString::from)
+        );
+        assert!(!child.terminal_only);
+        let literal = args(&["--", "--terminal"]).unwrap().launch;
+        assert_eq!(literal.working_directory, Some("--terminal".into()));
+        assert!(!literal.terminal_only);
+        assert!(!args(&["--mode", "shell"]).unwrap().launch.terminal_only);
     }
     #[test]
     fn shell_launch_preserves_the_plain_terminal_profile() {

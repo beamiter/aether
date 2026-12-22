@@ -1321,6 +1321,7 @@ aether --mode chat --no-restore
 aether --mode unified
 aether --ide ~/project
 aether --ide -- ./src/main.rs
+aether --terminal ~/project
 aether --title 'Build' -d ~/project -e /usr/bin/make
 aether --doctor --json
 aether --config ~/.config/aether/custom-keys.toml --init-config
@@ -1335,6 +1336,14 @@ aether --generate-completion bash
 directory.
 
 `-e` / `--execute` passes the remaining arguments directly to the initial terminal process. Its working directory comes from `-d` / `--working-directory`, and arguments retain their boundaries. Opening another tab or reloading the WebView keeps the existing command process. `--mode shell` starts the configured plain shell, even when the startup preference uses jsh. `--mode block` opens an integrated jsh session with the command reader visible, and completed commands appear as cards as they finish. `--mode unified` opens the continuous transcript. `--mode chat` opens its prompt and transcript presentation. `--title`, `--fullscreen` and `--maximized` configure the native window.
+
+Use `aether --terminal [--] [DIRECTORY]` on its own to start a plain shell in
+the current or selected directory. For this window, new default tabs use Shell,
+startup skips the saved layout and automatic Agent Workspace, and local shells
+keep interactive Vim in the terminal (`JTERM_VIM9_AUTO_GUI=0`). The window
+still uses your preferences and shortcuts. You can explicitly open a Vim9
+workbench or a jsh tab. A normal launch uses your saved startup and Vim choices
+again. Use `aether --terminal -- -project` for a directory beginning with `-`.
 
 `--no-restore` hides the saved-layout offer for this launch and preserves the previous layout on disk. An explicit command launch also enables this behavior.
 
@@ -1645,6 +1654,12 @@ project text and `=warning` for problems. Use `~` for windows, `%` for
 buffers, `^` for TODOs, `,` for recent edits, `;` for task output and `*`
 for related files. A prefix alone opens the corresponding picker. The
 available pickers depend on the installed Simple plugins.
+
+When Vimrc advertises extended queries, six more filters appear in the empty
+picker. Try `]main` to compare a Git ref, `$fix` to filter commits, `+TODO`
+to search changed files, `&warning` for quickfix entries, `'config` for
+recent files or `?format` for key bindings. Older configurations keep those
+prefixes available for filenames.
 
 These prefixes apply when Vim advertises direct queries. For a literal
 filename, type `./@main`. File locations such as `src/lib.rs:42:8`,

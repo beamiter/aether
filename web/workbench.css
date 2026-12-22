@@ -1281,6 +1281,7 @@ select:not([multiple]) {
   margin: 0 4px;
 }
 #vproject-context {min-width: 7rem;}
+#vproject-detail[data-queries] {white-space: normal; overflow-wrap: anywhere;}
 #vproject-buffers {
   display: flex;
   align-items: center;

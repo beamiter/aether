@@ -57,7 +57,14 @@ static NOTIFICATIONS: Mutex<Notifications> = Mutex::new(Notifications {
     terminal: None,
 });
 
-pub(crate) fn environment(program: &str, enabled: bool) -> Vec<(String, String)> {
+pub(crate) fn environment(
+    program: &str,
+    enabled: bool,
+    terminal_only: bool,
+) -> Vec<(String, String)> {
+    if terminal_only {
+        return terminal_environment();
+    }
     let disabled = || unmanaged_environment(std::env::var_os("JTERM_VIM9_FRONTEND").is_some());
     if !enabled
         || jterm_core::host::is_flatpak()
@@ -89,10 +96,14 @@ pub(crate) fn environment(program: &str, enabled: bool) -> Vec<(String, String)>
 // Only suppress an actual shim inherited from another frontend.
 fn unmanaged_environment(inherited: bool) -> Vec<(String, String)> {
     if inherited {
-        vec![("JTERM_VIM9_AUTO_GUI".into(), "0".into())]
+        terminal_environment()
     } else {
         Vec::new()
     }
+}
+
+fn terminal_environment() -> Vec<(String, String)> {
+    vec![("JTERM_VIM9_AUTO_GUI".into(), "0".into())]
 }
 
 impl Workbench {
@@ -229,6 +240,16 @@ mod tests {
     }
 
     #[test]
+    fn terminal_launch_overrides_saved_vim_integration_without_a_shim() {
+        for enabled in [true, false] {
+            assert_eq!(
+                environment("/bin/bash", enabled, true),
+                [("JTERM_VIM9_AUTO_GUI".into(), "0".into())]
+            );
+        }
+    }
+
+    #[test]
     fn an_unmanaged_shell_never_inherits_a_parent_workbench() {
         for (program, enabled) in [
             ("/bin/sh", false),
@@ -237,7 +258,7 @@ mod tests {
             ("ssh", true),
         ] {
             assert_eq!(
-                environment(program, enabled),
+                environment(program, enabled, false),
                 unmanaged_environment(std::env::var_os("JTERM_VIM9_FRONTEND").is_some())
             );
         }

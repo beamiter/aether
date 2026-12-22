@@ -24,10 +24,10 @@ impl Shell {
         }
     }
     pub(super) fn completion(self) -> String {
-        let flags="--help --version --doctor --json --check-config --config-path --print-config-path --init-config --print-default-config --restore-config-backup --shell-integration --generate-completion --completion --safe-mode --no-restore --ide --mode --working-directory --execute --title --fullscreen --maximized --config";
+        let flags="--help --version --doctor --json --check-config --config-path --print-config-path --init-config --print-default-config --restore-config-backup --shell-integration --generate-completion --completion --safe-mode --no-restore --ide --terminal --mode --working-directory --execute --title --fullscreen --maximized --config";
         match self{
  Self::Bash=>format!("# Aether Bash completion\n_aether() {{ local cur=${{COMP_WORDS[COMP_CWORD]}} prev=${{COMP_WORDS[COMP_CWORD-1]}}; case $prev in --mode) COMPREPLY=($(compgen -W 'shell block unified chat' -- \"$cur\"));; --shell-integration|--generate-completion|--completion) COMPREPLY=($(compgen -W 'bash zsh fish pwsh' -- \"$cur\"));; *) COMPREPLY=($(compgen -W '{flags}' -- \"$cur\"));; esac; }}\ncomplete -o default -o bashdefault -F _aether aether\n"),
- Self::Zsh=>format!("#compdef aether\n_aether() {{ _arguments '--ide[Vim9 project or file]:path:_files' '--mode[Initial mode]:mode:(shell block unified chat)' '--working-directory[Startup directory]:directory:_directories' '--config[Keybindings file]:file:_files' '*:argument:({flags})'; }}\ncompdef _aether aether\n"),
+ Self::Zsh=>format!("#compdef aether\n_aether() {{ _arguments '--ide[Vim9 project or file]:path:_files' '--terminal[Plain shell with terminal Vim]:directory:_directories' '--mode[Initial mode]:mode:(shell block unified chat)' '--working-directory[Startup directory]:directory:_directories' '--config[Keybindings file]:file:_files' '*:argument:({flags})'; }}\ncompdef _aether aether\n"),
  Self::Fish=>flags.split_whitespace().map(|flag|format!("complete -c aether -l {}\n",&flag[2..])).collect(),
  Self::Pwsh=>format!("Register-ArgumentCompleter -Native -CommandName aether -ScriptBlock {{ param($wordToComplete,$commandAst,$cursorPosition) @({}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_,$_, 'ParameterName',$_) }} }}\n",flags.split_whitespace().map(|flag|format!("'{flag}'")).collect::<Vec<_>>().join(",")),
  }
@@ -42,6 +42,7 @@ mod tests {
             assert!(shell.integration().contains("133;"));
             let completion = shell.completion();
             assert!(completion.contains("safe-mode"));
+            assert!(completion.contains("terminal"));
             assert!(completion.contains("restore-config-backup"));
         }
         assert_eq!(Shell::parse("powershell").unwrap(), Shell::Pwsh);

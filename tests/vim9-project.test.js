@@ -236,6 +236,26 @@ function typeQuery(h,text){
   h.el('query').value=text;
   h.el('query').events.input({});
 }
+test('extended Simple hints follow the live source and a stale prefix cannot turn into a file',async()=>{
+  const h=fixture(),detail=h.el('detail');
+  h.update('one',2,quickSimple,'old');
+  assert.ok(!detail.title.includes('Compare ref'));
+  h.update('one',3,{...quickSimple,extended_query:true},'extended');
+  for(const hint of ['] Compare ref','$ Commits','+ Search changes','& Quickfix',"' Recent files",'? Key bindings']){
+    assert.ok(detail.title.includes(hint),hint);
+  }
+  assert.equal(detail.title,detail.textContent);
+  assert.ok('queries' in detail.dataset);
+  typeQuery(h,'$fix');
+  h.update('one',4,quickSimple,'old-again');
+  h.key('Enter');await settle();
+  assert.equal(h.calls.length,0);
+  assert.match(h.el('status').textContent,/Edit the query/);
+  assert.ok(!('queries' in detail.dataset));
+  typeQuery(h,'./$fix');h.key('Enter');await settle();
+  assert.equal(h.calls.at(-1).body.query,'./$fix');
+});
+
 test('quick Enter paints direct matches and preserves the selected row across activity updates',async()=>{
   const h=fixture(),field=h.el('query'),list=h.el('choices');
   h.update('one',2,quickSimple,'source');

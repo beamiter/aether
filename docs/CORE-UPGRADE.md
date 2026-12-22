@@ -1,5 +1,14 @@
 # Shared core upgrades
 
+## a14e35d · 2026-12-22
+
+The session, bridge and desktop use `a14e35d19d8206bed588a1bae4b080cd493e6a41`.
+Vimrc v16 adds six Quick Open filters for Git refs, commits, changed
+files, quickfix entries, recent files and key bindings. The workbench
+checks support before showing these filters and retires pending queries
+when support changes. The command picker includes the full Simple action
+list. The bundled host adapter retains its original source identity.
+
 ## dcacfe3 · 2026-12-22
 
 The session, bridge and desktop use `dcacfe34c3b524b5061274b8a9a26dbeff105264`.
