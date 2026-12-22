@@ -1676,6 +1676,18 @@ source cursor. **Space vf** in Vim opens the same picker. **Esc** returns,
 project, **Ctrl+T** selects a session runner. **Ctrl+R** runs only the selected
 test, **Ctrl+E** visits its failure and **Ctrl+L** opens that run's log.
 
+With JVide's Python adapter installed (`jvide --setup-debug`), use
+`>debug` in Quick Open or **Space db** to toggle a breakpoint and
+**Space df** to launch the saved Python file. **Ctrl+B** in a focused
+pytest preview debugs just that case. A current failure stops at its
+reported line. Press **i** to step into a function, **n** for the next
+line, **s** for the stack or **x** to stop. **Esc** hides the panel and
+**Space dv** reopens it. Only launch code in trusted local projects.
+
+The picker binds each command to the source and debugger state that was
+visible when the result appeared. Reopen a stale picker after stepping.
+
+
 With Vimrc v17, choose **Tests** on the Simple bar or type `>tests` in the
 picker. You can run the nearest test, run a file or project, repeat the
 last test, inspect results or move to the next or previous failure. Choose

@@ -28,6 +28,7 @@ struct Cursor {
     // provider drops support while Vim stays on the same line.
     extended_query: bool,
     file_picker: bool,
+    debug_epoch: u64,
     window: i64,
     buffer: i64,
     changedtick: u64,
@@ -39,6 +40,7 @@ impl From<&Vim9Snapshot> for Cursor {
         Self {
             extended_query: Vim9SimpleQuery::extended(s),
             file_picker: Vim9SimpleQuery::parse("[", s).is_some(),
+            debug_epoch: s.workbench.debug_epoch,
             window: s.window,
             buffer: s.buffer,
             changedtick: s.changedtick,
@@ -884,6 +886,28 @@ mod tests {
         assert!(preview.command(&state).is_err());
         assert!(rows[0].peek(&state).is_none());
         assert!(rows[0].command(&state).is_ok());
+    }
+
+    #[test]
+    fn debug_menu_does_not_retarget_a_new_stop_on_the_same_source_line() {
+        let root = Path::new("/project");
+        let mut source = simple();
+        let mut tools = Tools::default();
+        source.capabilities.push("simple_debug_next".into());
+        source.workbench.debug_phase = "paused".into();
+        source.workbench.debug_epoch = 17;
+        let first = tools.source(&source).unwrap();
+        let menu = tools
+            .lookup(root, &source, ">debug next", "", false, None)
+            .unwrap();
+        let step = menu
+            .entries
+            .iter()
+            .find(|entry| entry.unavailable.is_none())
+            .unwrap();
+        source.workbench.debug_epoch += 1;
+        assert_ne!(tools.source(&source), Some(first));
+        assert!(tools.choose(root, &source, menu.id, &step.key).is_err());
     }
 
     #[test]

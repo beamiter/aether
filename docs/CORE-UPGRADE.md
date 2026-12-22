@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 824117f · 2026-12-22
+
+The session, bridge and desktop use `824117f6f42d5111d31db9a900dd60e6145ab21b`.
+Add a typed debugger palette for JVide, binding a command to both the
+source and the selected stop. The native provider advertises only its
+phase and revision. Local values and output remain in Vim's own panels.
+
 ## 92f573f · 2026-12-22
 
 The session, bridge and desktop use `92f573faaa73245e58c8a98e897be20104457e38`.
