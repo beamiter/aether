@@ -256,6 +256,76 @@ test('extended Simple hints follow the live source and a stale prefix cannot tur
   assert.equal(h.calls.at(-1).body.query,'./$fix');
 });
 
+test('Tests filters the native command menu and requires a separate choice before running anything',async()=>{
+  const h=fixture(),button=h.el('tests');
+  h.update('one',2,simple,'legacy');
+  assert.ok(button.hidden);
+  h.update('one',3,{...simple,tests:true},'source');
+  assert.equal(button.hidden,false);
+  h.defer({kind:'choices',value:{id:'tests',entries:[
+    {title:'Run nearest test',key:'one',unavailable:'No matching test'},
+    {title:'Run project tests',key:'all'}
+  ]}});
+  button.click();await settle();
+  assert.equal(h.focus(),h.el('query'));
+  assert.equal(h.el('query').value,'>tests ');
+  assert.deepEqual(h.calls,[{name:'lookup',body:{entryId:'one',folder:'',query:'>tests ',refresh:false}}]);
+  h.el('choices').children[0].click();
+  assert.equal(h.calls.length,1);
+  h.key('Enter');await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'tests',key:'all'}});
+  h.update('one',4,simple,'new');
+  assert.ok(button.hidden);
+  button.click();
+  assert.equal(h.calls.length,2);
+});
+
+const quickfixSimple={...quickSimple,extended_query:true,quickfix_results:true};
+const quickfixMenu={kind:'choices',value:{id:'quickfix',quick_query:true,entries:[
+  {title:'tests/例.rs:8:2 · failed <check>',key:'first',direct:true},
+  {title:'tests/lib.rs:24:9 · failed assertion',key:'second',direct:true},
+  {title:'Quickfix · failed',key:'simple-query',direct:false}
+]}};
+test('Quickfix opens an empty filter, waits for explicit selection, and sends only a bound key',async()=>{
+  const h=fixture(),button=h.el('quickfix'),field=h.el('query');
+  h.update('one',2,{...quickSimple,extended_query:true},'old');
+  assert.ok(button.hidden);
+  h.update('one',3,quickfixSimple,'source');
+  assert.equal(button.hidden,false);
+  assert.match(field.placeholder,/&quickfix/);
+  h.defer({kind:'choices',value:{id:'picker',quick_query:true,entries:[{title:'Quickfix',key:'simple-query'}]}});
+  button.click();await settle();
+  assert.equal(field.value,'&');
+  assert.equal(h.calls[0].body.query,'&');
+  assert.match(h.el('status').textContent,/Type to filter quickfix/);
+  h.defer(quickfixMenu);
+  typeQuery(h,'&failed');h.key('Enter');await settle();
+  assert.equal(h.calls.length,2);
+  assert.equal(h.el('choices').children[0].textContent,'tests/例.rs:8:2 · failed <check>');
+  h.key('ArrowDown');h.key('Enter');await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'quickfix',key:'second'}});
+  assert.equal(h.focus(),'vim');
+});
+
+test('a changed quickfix list disables stale matches in place and keeps the full picker available',async()=>{
+  const h=fixture();
+  h.update('one',2,quickfixSimple,'source');
+  h.defer(quickfixMenu);
+  typeQuery(h,'&failed');h.key('Enter');await settle();
+  const [first,second,picker]=h.el('choices').children;
+  h.project.update({connected:true,ptyLive:true,entryId:'one',workbenchSource:'source',
+    expiredChoices:{menu:'quickfix',keys:['first','second']}});
+  assert.ok(first.disabled&&second.disabled&&!picker.disabled);
+  assert.equal(first.attributes['aria-selected'],'true');
+  assert.match(h.el('status').textContent,/quickfix entry changed/);
+  first.click();h.key('Enter');await settle();
+  assert.equal(h.calls.length,1);
+  h.key('ArrowDown');h.key('Enter');await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'quickfix',key:'simple-query'}});
+  h.update('two');
+  assert.ok(h.el('quickfix').hidden);
+});
+
 test('quick Enter paints direct matches and preserves the selected row across activity updates',async()=>{
   const h=fixture(),field=h.el('query'),list=h.el('choices');
   h.update('one',2,quickSimple,'source');

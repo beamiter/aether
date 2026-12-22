@@ -103,6 +103,8 @@ struct Workbench {
     status: String,
     quick_query: bool,
     extended_query: bool,
+    quickfix_results: bool,
+    tests: bool,
     terminal_toggle: bool,
     terminal_new: bool,
     quick: Vec<QuickAction>,
@@ -160,6 +162,11 @@ impl Workbench {
             status: state.workbench.status_text(),
             quick_query: Vim9SimpleQuery::supported(state),
             extended_query: Vim9SimpleQuery::extended(state),
+            quickfix_results: Vim9SimpleQuery::quickfix_results(state)
+                && !state.quickfix.items.is_empty(),
+            tests: Vim9WorkbenchAction::ALL.iter().any(|&action| {
+                action.capability().starts_with("simple_test_") && advertised(action)
+            }),
             terminal_toggle: advertised(Vim9WorkbenchAction::SimpleTerminalToggle),
             terminal_new: advertised(Vim9WorkbenchAction::SimpleTerminalNew),
             quick,
@@ -796,6 +803,163 @@ mod tests {
         assert!(tools
             .lookup(root, &state, "$fix", "", false, current)
             .is_err());
+        assert!(tools.index.is_none());
+    }
+
+    #[test]
+    fn tests_menu_binds_each_advertised_action_and_rechecks_on_activation() {
+        let root = Path::new("/project");
+        let mut state = simple();
+        let mut tools = Tools::default();
+        state.capabilities.push("simple_test_unknown".into());
+        assert!(!Workbench::read(&state).unwrap().tests);
+        assert!(tools.source(&state).is_some());
+        let actions = Vim9WorkbenchAction::ALL
+            .into_iter()
+            .filter(|action| action.capability().starts_with("simple_test_"))
+            .collect::<Vec<_>>();
+        assert_eq!(actions.len(), 7);
+        for action in actions {
+            state.capabilities.push(action.capability().into());
+            assert!(Workbench::read(&state).unwrap().tests);
+            let menu = tools
+                .lookup(root, &state, ">tests ", "", false, None)
+                .unwrap();
+            assert_eq!(menu.entries.len(), 7);
+            let enabled: Vec<_> = menu
+                .entries
+                .iter()
+                .filter(|row| row.unavailable.is_none())
+                .collect();
+            assert_eq!(enabled.len(), 1);
+            assert_eq!(enabled[0].title, action.title());
+            assert!(matches!(
+                tools.choose(root, &state, menu.id, &enabled[0].key).unwrap(),
+                Vim9Command::Workbench { command, window: 1002, buffer: 3, changedtick: 12, line: 8, column: 4 }
+                    if command == action
+            ));
+            let select = |tools: &mut Tools| {
+                tools
+                    .lookup(root, &state, ">tests", "", false, None)
+                    .unwrap()
+                    .id
+            };
+            // A newer, equally capable Simple snapshot must never retarget
+            // an action from the original menu to a different test.
+            let edits: [fn(&mut Vim9Snapshot); 5] = [
+                |s| s.window += 1,
+                |s| s.buffer += 1,
+                |s| s.changedtick += 1,
+                |s| s.line += 1,
+                |s| s.column += 1,
+            ];
+            for edit in edits {
+                let mut newer = state.clone();
+                edit(&mut newer);
+                newer.workbench.window = newer.window;
+                newer.workbench.buffer = newer.buffer;
+                newer.workbench.changedtick = newer.changedtick;
+                assert!(Workbench::read(&newer).unwrap().tests);
+                let id = select(&mut tools);
+                assert!(tools.choose(root, &newer, id, &enabled[0].key).is_err());
+            }
+            let id = select(&mut tools);
+            let source = tools.source(&state);
+            tools.source(&Vim9Snapshot {
+                line: 9,
+                ..state.clone()
+            });
+            assert_ne!(tools.source(&state), source);
+            assert!(tools.choose(root, &state, id, &enabled[0].key).is_err());
+            let id = select(&mut tools);
+            state.capabilities.pop();
+            assert!(tools.choose(root, &state, id, &enabled[0].key).is_err());
+        }
+        assert!(tools.index.is_none());
+    }
+
+    #[test]
+    fn quickfix_choices_keep_list_identity_native_and_expire_in_place() {
+        let root = Path::new("/project");
+        let mut state = simple();
+        state.root = "/project".into();
+        state.file = "/project/main.rs".into();
+        state.capabilities.extend([
+            "simple_quick_query".into(),
+            "simple_quick_query_v2".into(),
+            "simple_finder_quickfix".into(),
+        ]);
+        let fingerprint = "a".repeat(64);
+        state.quickfix = Vim9Quickfix {
+            list_id: 24,
+            changedtick: 7,
+            count: 3,
+            index: 1,
+            items: vec![jterm_core::vim9::Vim9QuickfixItem {
+                index: 3,
+                file: "/project/tests/例.rs".into(),
+                line: 8,
+                column: 2,
+                kind: "E".into(),
+                text: "failed assertion".into(),
+                fingerprint: fingerprint.clone(),
+            }],
+            ..Default::default()
+        };
+        let mut tools = Tools::default();
+        let source = tools.source(&state);
+        let lookup = |tools: &mut Tools, state: &Vim9Snapshot| {
+            tools
+                .lookup(root, state, "&failed", "", false, source)
+                .unwrap()
+        };
+        assert!(!Workbench::read(&state).unwrap().quickfix_results);
+        assert_eq!(lookup(&mut tools, &state).entries.len(), 1);
+        state.capabilities.push("simple_quickfix_results".into());
+        assert!(Workbench::read(&state).unwrap().quickfix_results);
+        let activity = tools
+            .activity(root, &mut state.clone(), 0)
+            .unwrap()
+            .unwrap();
+        let summary = serde_json::to_value(activity).unwrap();
+        assert_eq!(
+            summary["value"]["quickfix"],
+            serde_json::json!({
+                "title":"", "source":"", "index":1, "count":3
+            })
+        );
+        let page = lookup(&mut tools, &state);
+        assert_eq!(page.entries.len(), 2);
+        assert!(page.entries[0].direct);
+        assert!(!serde_json::to_string(&page).unwrap().contains(&fingerprint));
+        let command = tools
+            .choose(root, &state, page.id, &page.entries[0].key)
+            .unwrap();
+        let wire = serde_json::to_value(command).unwrap();
+        assert_eq!(wire["action"], "workbench_pick");
+        assert_eq!(
+            wire["quickfix"],
+            serde_json::json!({
+                "list_id":24, "changedtick":7, "index":3, "fingerprint":fingerprint
+            })
+        );
+        let page = lookup(&mut tools, &state);
+        state.quickfix.changedtick += 1;
+        assert_eq!(tools.source(&state), source);
+        assert_eq!(
+            tools.expired_choices().unwrap().keys,
+            [page.entries[0].key.clone()]
+        );
+        assert!(tools
+            .choose(root, &state, page.id, &page.entries[0].key)
+            .is_err());
+        assert!(matches!(
+            tools.choose(root, &state, page.id, QUERY_KEY).unwrap(),
+            Vim9Command::WorkbenchQuery { query, .. } if query == "&failed"
+        ));
+        state.workbench.remote.connected = true;
+        assert!(!Workbench::read(&state).unwrap().quickfix_results);
+        assert_eq!(lookup(&mut tools, &state).entries.len(), 1);
         assert!(tools.index.is_none());
     }
 

@@ -1661,6 +1661,22 @@ to search changed files, `&warning` for quickfix entries, `'config` for
 recent files or `?format` for key bindings. Older configurations keep those
 prefixes available for filenames.
 
+With Vimrc v17, choose **Tests** on the Simple bar or type `>tests` in the
+picker. You can run the nearest test, run a file or project, repeat the
+last test, inspect results or move to the next or previous failure. Choose
+an action to run it. The button appears when Vim advertises a test action.
+Hover over an unavailable action in the picker to see what it requires.
+
+To find a specific failure, choose **Quickfix** or type `&failed`. Quick
+Open shows up to eight matches across files from the current Vim quickfix
+list. Try a path, message, severity or location. Select a row and press
+**Enter** to jump. Aether disables stale matches when the list changes.
+Edit the query to refresh or choose **Open Vim picker** to search the full
+list. The native filter uses up to 64 local results from the open project
+within a 64 KiB budget. The **Quickfix** button appears when local results
+are available. A bare `&` and sessions with only the Vimrc v16 picker
+continue in Vim.
+
 These prefixes apply when Vim advertises direct queries. For a literal
 filename, type `./@main`. File locations such as `src/lib.rs:42:8`,
 `:42` and `>command` still work. Enter up to 256 characters including

@@ -1,5 +1,14 @@
 # Shared core upgrades
 
+## 7f107a5 · 2026-12-22
+
+The session, bridge and desktop use `7f107a58efa288da208be5bbed1b0cb6d09112ce`.
+Vimrc v17 brings seven testing actions to the command palette. Quick
+Open filters local quickfix entries using the list identity and revision
+published by Vim. The WebView receives result labels and menu keys. Vim
+rechecks the selected entry before jumping. The bundled host adapter
+retains its original source identity.
+
 ## a14e35d · 2026-12-22
 
 The session, bridge and desktop use `a14e35d19d8206bed588a1bae4b080cd493e6a41`.

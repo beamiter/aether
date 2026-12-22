@@ -37,6 +37,7 @@ export function installProjectTools(document, command, focusVim) {
   const quickSource=()=>activity?.value.workbench?.quick_query?source:null;
   const extendedQuery=()=>activity?.value.workbench?.extended_query===true;
   const fileHint=query.placeholder;
+  const hasQuickfix=()=>!!quickSource()&&extendedQuery()&&activity.value.workbench.quickfix_results===true;
 
   function describeSection() {
     const filter=query.value.trim().toLowerCase();
@@ -60,7 +61,10 @@ export function installProjectTools(document, command, focusVim) {
   function describeSimple() {
     const snapshot=activity;
     const workbench=source && snapshot?.value.workbench;
-    query.placeholder=quickSource()?'file:line, >command, @symbol, %buffer or =problem':fileHint;
+    query.placeholder=hasQuickfix()?'file:line, >command, @symbol, %buffer, =problem or &quickfix':
+      quickSource()?'file:line, >command, @symbol, %buffer or =problem':fileHint;
+    el('tests').hidden=workbench?.tests!==true;
+    el('quickfix').hidden=!hasQuickfix();
     el('simple').hidden=!workbench;
     el('context').title=el('context').textContent=workbench?.status??'';
     sections=(workbench?.sections??[]).map(section=>{
@@ -116,6 +120,8 @@ export function installProjectTools(document, command, focusVim) {
   function controls() {
     el('parent').disabled = !entry || !folder || sending;
     el('palette').disabled = sending || !source || !activity?.value.workbench;
+    el('tests').disabled=sending||el('tests').hidden;
+    el('quickfix').disabled=sending||el('quickfix').hidden;
     for(const {button,action} of quick)button.disabled = sending || !!action.unavailable;
     for(const {button} of sections)button.disabled = sending;
     const jobs = activity?.value;
@@ -226,10 +232,13 @@ export function installProjectTools(document, command, focusVim) {
       const button=directMenu.buttons.get(key);
       if(!button||button.disabled)continue;
       // Keep the active descendant in place. Enter must never silently
-      // choose a neighbour when a buffer or a diagnostic disappears.
+      // choose a neighbour when a buffer, diagnostic or quickfix item changes.
       button.disabled=true;
       button.textContent='Unavailable · '+button.textContent;
       button.title='This target changed. Edit your query to refresh.';
+      if(query.value.startsWith('&')&&button===items[selected]){
+        status.textContent='This quickfix entry changed. Edit your query or choose Open Vim picker.';
+      }
     }
   }
   async function lookup(refresh = false, typed = null) {
@@ -295,8 +304,11 @@ export function installProjectTools(document, command, focusVim) {
       choices.scrollTop=0;
       query.setAttribute('aria-expanded',String(!!page.entries.length));
       highlight(0,false);
+      const quickfixHint=hasQuickfix()&&filter.startsWith('&')?
+        (filter.trim()==='&'?'Type to filter quickfix entries. Enter opens the Vim picker.':
+          'No local matches. Press Enter to search the full list in Vim.'):'';
       status.textContent = matches ? '↑/↓ to select · Enter to open · Last row opens the full Vim picker.' :
-        queryMenu ? (page.entries[0]?.unavailable || 'Enter opens the picker in Vim. Use ./ for a literal filename.') :
+        queryMenu ? (page.entries[0]?.unavailable || quickfixHint || 'Enter opens the picker in Vim. Use ./ for a literal filename.') :
         page.truncated ? 'Showing a limited list. Narrow the file or command query.' :
         (page.entries.length ? '' : 'No matching project entries.');
       controls();
@@ -395,6 +407,12 @@ export function installProjectTools(document, command, focusVim) {
   build.addEventListener('input',controls);
   el('palette').addEventListener('click',()=>{
     if(source&&!sending&&activity?.value.workbench)showField('find','>simple ');
+  });
+  el('tests').addEventListener('click',()=>{
+    if(source&&!sending&&activity?.value.workbench?.tests)showField('find','>tests ');
+  });
+  el('quickfix').addEventListener('click',()=>{
+    if(!sending&&hasQuickfix())showField('find','&');
   });
   el('return').addEventListener('click',leaveTools);
   el('expand').addEventListener('click',()=>showField('search'));
