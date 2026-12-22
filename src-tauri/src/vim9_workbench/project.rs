@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 const MENU_LIMIT: usize = 64;
 const PALETTE_LIMIT: usize = 128;
+const SIMPLE_LIMIT: usize = 9; // Eight snapshot matches and the Vim picker.
 const QUERY_KEY: &str = "simple-query";
 
 #[derive(Default)]
@@ -44,6 +45,15 @@ struct Menu {
     id: Uuid,
     source: Cursor,
     actions: BTreeMap<String, Target>,
+    expired: Vec<String>,
+}
+
+// Project activity can stay unchanged while a target capability disappears.
+// Send only the affected keys, scoped to this specific menu.
+#[derive(Serialize)]
+pub(super) struct ExpiredChoices {
+    menu: Uuid,
+    keys: Vec<String>,
 }
 
 enum Target {
@@ -66,6 +76,7 @@ struct Choice {
     key: String,
     title: String,
     directory: bool,
+    direct: bool,
     unavailable: Option<&'static str>,
 }
 
@@ -360,15 +371,25 @@ impl Tools {
     // diagnostics, job output and buffer lists on every frame.
     pub(super) fn source(&mut self, state: &Vim9Snapshot) -> Option<Uuid> {
         let current = simple_active(state).then(|| Cursor::from(state));
-        // Retire the typed row even when a mode or capability change leaves
+        // Retire the query even when a mode or capability change leaves
         // the source coordinates alone. Returning to Normal can't revive it.
-        if let Some(Target::Query(query)) =
-            self.menu.as_ref().and_then(|m| m.actions.get(QUERY_KEY))
-        {
-            if current.is_none() || query.unavailable_reason(state).is_some() {
-                self.menu = None;
-                // Rotate the view token so the WebView also retires this row.
-                self.source = None;
+        if let Some(menu) = &mut self.menu {
+            if let Some(Target::Query(query)) = menu.actions.get(QUERY_KEY) {
+                if current.is_none() || query.unavailable_reason(state).is_some() {
+                    self.menu = None;
+                    self.source = None;
+                } else {
+                    // Never rebuild the visible list on a poll. Expire only
+                    // invalid targets, even if their old identity returns.
+                    menu.actions.retain(|key, target| {
+                        let expired = matches!(target, Target::Query(q)
+                            if q.is_direct() && q.unavailable_reason(state).is_some());
+                        if expired {
+                            menu.expired.push(key.clone());
+                        }
+                        !expired
+                    });
+                }
             }
         }
         if self.source.as_ref().map(|(cursor, _)| cursor) != current.as_ref() {
@@ -385,6 +406,14 @@ impl Tools {
             self.source = current.map(|cursor| (cursor, Uuid::new_v4()));
         }
         self.source.as_ref().map(|(_, token)| *token)
+    }
+
+    pub(super) fn expired_choices(&self) -> Option<ExpiredChoices> {
+        let menu = self.menu.as_ref()?;
+        (!menu.expired.is_empty()).then(|| ExpiredChoices {
+            menu: menu.id,
+            keys: menu.expired.clone(),
+        })
     }
 
     fn seen(&self, revision: u32) -> Result<&Activity, String> {
@@ -425,6 +454,7 @@ impl Tools {
             id: Uuid::new_v4(),
             source: Cursor::from(state),
             actions: BTreeMap::new(),
+            expired: Vec::new(),
         };
         let mut result = Choices {
             id: menu.id,
@@ -439,16 +469,25 @@ impl Tools {
             if quick_source.is_none() {
                 return Err("Refresh the Simple picker before searching.".into());
             }
-            let unavailable = typed.unavailable_reason(state);
             result.quick_query = true;
-            result.entries.push(Choice {
-                key: QUERY_KEY.into(),
-                title: typed.title(),
-                directory: false,
-                unavailable,
-            });
-            if unavailable.is_none() {
-                menu.actions.insert(QUERY_KEY.into(), Target::Query(typed));
+            for row in typed.rows(state, SIMPLE_LIMIT) {
+                let direct = row.is_direct();
+                let key = if direct {
+                    format!("simple-match-{}", result.entries.len())
+                } else {
+                    QUERY_KEY.into()
+                };
+                let unavailable = row.unavailable_reason(state);
+                result.entries.push(Choice {
+                    key: key.clone(),
+                    title: row.title(),
+                    directory: false,
+                    direct,
+                    unavailable,
+                });
+                if unavailable.is_none() {
+                    menu.actions.insert(key, Target::Query(row));
+                }
             }
         } else {
             if refresh {
@@ -592,6 +631,7 @@ impl Menu {
                 key: title.clone(),
                 title,
                 directory: false,
+                direct: false,
                 unavailable,
             });
         }
@@ -604,6 +644,7 @@ impl Menu {
             key: title.into(),
             title: title.into(),
             directory: false,
+            direct: false,
             unavailable: None,
         });
     }
@@ -649,6 +690,7 @@ impl Menu {
                     key: format!("{prefix}{name}"),
                     title: format!("{name}/"),
                     directory: true,
+                    direct: false,
                     unavailable: None,
                 });
             }
@@ -718,6 +760,133 @@ mod tests {
             .lookup(root, &state, ">save", "", false, source)
             .unwrap();
         assert!(!palette.quick_query && !palette.entries.is_empty());
+        assert!(tools.index.is_none());
+    }
+
+    #[test]
+    fn native_buffer_matches_keep_their_bound_target_and_an_explicit_picker() {
+        let root = Path::new("/project");
+        let mut state = simple();
+        state.file = "/project/main.rs".into();
+        state
+            .capabilities
+            .extend(["simple_quick_query".into(), "simple_buffers".into()]);
+        state.buffers = (10..21)
+            .map(|id| Vim9Buffer {
+                id,
+                name: format!("/project/lib{id}.rs"),
+                modified: true,
+                current: false,
+            })
+            .collect();
+        let mut tools = Tools::default();
+        let source = tools.source(&state);
+        let lookup = |tools: &mut Tools, state: &Vim9Snapshot, text: &str| {
+            tools.lookup(root, state, text, "", false, source).unwrap()
+        };
+        for query in ["%", "%missing"] {
+            let page = lookup(&mut tools, &state, query);
+            assert_eq!(page.entries.len(), 1);
+            assert_eq!(page.entries[0].key, QUERY_KEY);
+        }
+        let page = lookup(&mut tools, &state, "%lib");
+        assert_eq!(page.entries.len(), 9);
+        assert!(page.entries[..8].iter().all(|row| row.direct));
+        assert_eq!(page.entries[8].key, QUERY_KEY);
+        let selected = &page.entries[1];
+        let expected = state
+            .buffers
+            .iter()
+            .find(|b| {
+                selected
+                    .title
+                    .contains(Path::new(&b.name).file_name().unwrap().to_str().unwrap())
+            })
+            .unwrap()
+            .clone();
+        state.buffers.reverse();
+        assert_eq!(tools.source(&state), source);
+        assert!(tools.expired_choices().is_none());
+        let command = tools.choose(root, &state, page.id, &selected.key).unwrap();
+        let wire = serde_json::to_value(command).unwrap();
+        assert_eq!(wire["action"], "workbench_pick");
+        assert_eq!(wire["target_buffer"], expected.id);
+        assert_eq!(wire["target_name"], expected.name);
+        assert_eq!(wire["target_modified"], true);
+        assert!(tools.choose(root, &state, page.id, QUERY_KEY).is_err());
+
+        // A changed target cannot be revived by restoring its old metadata.
+        let page = lookup(&mut tools, &state, "%lib10");
+        state.buffers.last_mut().unwrap().modified = false;
+        assert_eq!(tools.source(&state), source);
+        state.buffers.last_mut().unwrap().modified = true;
+        assert_eq!(tools.source(&state), source);
+        let expired = tools.expired_choices().unwrap();
+        assert_eq!(expired.menu, page.id);
+        assert_eq!(expired.keys, [page.entries[0].key.clone()]);
+        assert!(tools
+            .choose(root, &state, page.id, &page.entries[0].key)
+            .is_err());
+        let page = lookup(&mut tools, &state, "%lib");
+        assert!(tools.expired_choices().is_none());
+        state.capabilities.retain(|s| s != "simple_buffers");
+        assert_eq!(tools.source(&state), source);
+        assert_eq!(tools.expired_choices().unwrap().keys.len(), 8);
+        assert!(matches!(
+            tools.choose(root, &state, page.id, QUERY_KEY).unwrap(),
+            Vim9Command::WorkbenchQuery {query,..} if query == "%lib"
+        ));
+        assert!(tools.index.is_none());
+    }
+
+    #[test]
+    fn native_problem_choice_revalidates_the_original_current_file_diagnostic() {
+        let root = Path::new("/project");
+        let mut state = simple();
+        state.file = "/project/main.rs".into();
+        state
+            .capabilities
+            .extend(["simple_quick_query".into(), "simple_problems".into()]);
+        let diagnostic = Vim9Diagnostic {
+            filename: state.file.clone(),
+            line: 5,
+            column: 3,
+            kind: "W".into(),
+            text: "unused 变量".into(),
+        };
+        state.diagnostics = vec![
+            Vim9Diagnostic {
+                filename: "/project/lib.rs".into(),
+                ..diagnostic.clone()
+            },
+            diagnostic.clone(),
+        ];
+        let mut tools = Tools::default();
+        let source = tools.source(&state);
+        let lookup = |tools: &mut Tools, state: &Vim9Snapshot| {
+            tools
+                .lookup(root, state, "=unused", "", false, source)
+                .unwrap()
+        };
+        let page = lookup(&mut tools, &state);
+        assert_eq!(page.entries.len(), 2);
+        assert!(page.entries[0].direct && page.entries[0].title.contains("变量"));
+        state.diagnostics.reverse();
+        let command = tools
+            .choose(root, &state, page.id, &page.entries[0].key)
+            .unwrap();
+        let wire = serde_json::to_value(command).unwrap();
+        assert_eq!(wire["action"], "workbench_pick");
+        assert_eq!(
+            wire["diagnostic"],
+            serde_json::to_value(diagnostic).unwrap()
+        );
+        let page = lookup(&mut tools, &state);
+        state.diagnostics[0].text = "unused replacement".into();
+        assert!(tools
+            .choose(root, &state, page.id, &page.entries[0].key)
+            .is_err());
+        assert!(tools.choose(root, &state, page.id, QUERY_KEY).is_err());
         assert!(tools.index.is_none());
     }
 
@@ -893,6 +1062,7 @@ mod tests {
                 id,
                 source: Cursor::from(&state),
                 actions: BTreeMap::new(),
+                expired: Vec::new(),
             };
             let mut result = Choices {
                 id,

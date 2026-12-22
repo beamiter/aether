@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## dcacfe3 · 2026-12-22
+
+The session, bridge and desktop use `dcacfe34c3b524b5061274b8a9a26dbeff105264`.
+Quick Open shows up to eight local buffers for `%name` or current-file
+diagnostics for `=text`. Vim verifies the selected target and the original
+window, revision and cursor again before jumping. The final row opens the
+full Vim picker with the query intact.
+
 ## c0a3846 · 2026-12-21
 
 The session, bridge and desktop use `c0a38469a519fb4d11fd28e66373c2ae95b42b8a`.

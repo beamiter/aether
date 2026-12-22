@@ -206,6 +206,8 @@ pub struct EditorView {
     window_count: usize,
     activity: Option<project::ActivityUpdate>,
     workbench_source: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expired_choices: Option<project::ExpiredChoices>,
     error: Option<String>,
     terminal: Option<String>,
     render: Option<RenderView>,
@@ -797,6 +799,7 @@ impl Editor {
             window_count: editor.window_count,
             activity,
             workbench_source,
+            expired_choices: self.project.expired_choices(),
             error: self
                 .transport_error
                 .clone()

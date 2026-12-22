@@ -33,7 +33,7 @@ export function installProjectTools(document, command, focusVim) {
   let entry = null, folder = '', activity = null, intent = 0, scanning = null, sending = false;
   let items=[],selected=-1,shortcutPicker=false;
   let source=null, quick=[], sections=[];
-  let pendingQuery=null, queryMenu=false, quickDraft=null;
+  let pendingQuery=null, queryMenu=false, quickDraft=null, directMenu=null;
   const quickSource=()=>activity?.value.workbench?.quick_query?source:null;
   const fileHint=query.placeholder;
 
@@ -54,7 +54,7 @@ export function installProjectTools(document, command, focusVim) {
   function describeSimple() {
     const snapshot=activity;
     const workbench=source && snapshot?.value.workbench;
-    query.placeholder=quickSource()?'file:line, >command, @symbol, #workspace or !text':fileHint;
+    query.placeholder=quickSource()?'file:line, >command, @symbol, %buffer or =problem':fileHint;
     el('simple').hidden=!workbench;
     el('context').title=el('context').textContent=workbench?.status??'';
     sections=(workbench?.sections??[]).map(section=>{
@@ -101,7 +101,8 @@ export function installProjectTools(document, command, focusVim) {
 
   function retireMenu() {
     ++intent; clearTimeout(scanning); scanning = null; choices.replaceChildren();
-    pendingQuery=null;queryMenu=false;
+    delete choices.dataset.matches;
+    pendingQuery=null;queryMenu=false;directMenu=null;
     items=[]; selected=-1;
     query.setAttribute('aria-expanded','false');
     query.removeAttribute('aria-activedescendant');
@@ -203,11 +204,27 @@ export function installProjectTools(document, command, focusVim) {
   }
   function highlight(index,scroll=true) {
     if(!items.length)return;
-    selected=Math.max(0,Math.min(index,items.length-1));
+    const step=index<=0?1:index>=items.length-1?-1:index>selected?1:-1;
+    let next=Math.max(0,Math.min(index,items.length-1));
+    while(items[next]?.disabled)next+=step;
+    if(!items[next])return;
+    selected=next;
     const button=items[selected];
     for(const node of items)node.setAttribute('aria-selected',String(node===button));
     query.setAttribute('aria-activedescendant',button.id);
     if(scroll)button.scrollIntoView({block:'nearest'});
+  }
+  function expireMatches(expired) {
+    if(!directMenu||expired?.menu!==directMenu.id)return;
+    for(const key of expired.keys){
+      const button=directMenu.buttons.get(key);
+      if(!button||button.disabled)continue;
+      // Keep the active descendant in place. Enter must never silently
+      // choose a neighbour when a buffer or a diagnostic disappears.
+      button.disabled=true;
+      button.textContent='Unavailable · '+button.textContent;
+      button.title='This target changed. Edit your query to refresh.';
+    }
   }
   async function lookup(refresh = false, typed = null) {
     retireMenu();
@@ -240,11 +257,19 @@ export function installProjectTools(document, command, focusVim) {
       if (page.scanning) {
         status.textContent = 'Reading project files…'; scanning = setTimeout(() => void lookup(), 180); return;
       }
+      const matches=queryMenu&&page.entries.some(item=>item.direct);
+      if(matches){
+        choices.dataset.matches='';
+        directMenu={id:page.id,buttons:new Map()};
+      }
       choices.replaceChildren(...page.entries.map((item,index) => {
         const button = document.createElement('button');
         button.id='vproject-choice-'+index;
         button.setAttribute('role','option');button.setAttribute('aria-selected','false');
-        button.type = 'button'; button.textContent = item.title; button.disabled = !!item.unavailable;
+        button.type = 'button';
+        button.textContent = matches&&!item.direct ? 'Open Vim picker · '+item.title : item.title;
+        button.disabled = !!item.unavailable;
+        if(item.direct)directMenu?.buttons.set(item.key,button);
         if (item.unavailable) button.title = item.unavailable;
         else items.push(button);
         button.addEventListener('click', async () => {
@@ -260,19 +285,24 @@ export function installProjectTools(document, command, focusVim) {
         });
         return button;
       }));
+      choices.scrollTop=0;
       query.setAttribute('aria-expanded',String(!!page.entries.length));
       highlight(0,false);
-      status.textContent = queryMenu ? (page.entries[0]?.unavailable || 'Enter opens the picker in Vim. Use ./ for a literal filename.') :
+      status.textContent = matches ? '↑/↓ to select · Enter to open · Last row opens the full Vim picker.' :
+        queryMenu ? (page.entries[0]?.unavailable || 'Enter opens the picker in Vim. Use ./ for a literal filename.') :
         page.truncated ? 'Showing a limited list. Narrow the file or command query.' :
         (page.entries.length ? '' : 'No matching project entries.');
       controls();
-      // Enter can arrive before the debounce or while IPC is in flight.
-      // Only the single typed row confirmed by Rust may consume that Enter.
-      if(queryMenu&&typed?.confirm&&items.length===1)items[0].click();
-    } catch (error) { if (ticket === intent) {pendingQuery=null;status.textContent = String(error?.message ?? error);} }
+      // An early Enter can open a lone prefilled picker. Never let it
+      // choose an unseen target, even if only one button is enabled.
+      if(queryMenu&&typed?.confirm&&!matches&&page.entries.length===1)items[0]?.click();
+    } catch (error) { if (ticket === intent) {
+      if(token)quickDraft=filter;
+      pendingQuery=null;status.textContent = String(error?.message ?? error);
+    } }
   }
   function sourceChanged(){
-    if(pendingQuery?.confirm)quickDraft=query.value;
+    if(pendingQuery)quickDraft=query.value;
     retireMenu();
     status.textContent='Vim’s source changed. Press Enter to refresh the list.';
   }
@@ -416,6 +446,7 @@ export function installProjectTools(document, command, focusVim) {
       }
       if(previousActivity!==activity||!!previousSource!==!!source)describeSimple();
       else if(source!==previousSource)describeQuick();
+      expireMatches(view?.expiredChoices);
       if (entry) {
         root.dataset.line = String(view.line);
         root.dataset.byteColumn = String(view.byteColumn);

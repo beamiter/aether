@@ -100,7 +100,7 @@ function fixture(){
     querySelector(){return this.submit??={};},replaceChildren(...nodes){this.children=nodes;},
     append(...items){this.children.push(...items);},
     click(){if(!this.disabled)return this.events.click?.();},
-    focus(){focused=this;},select(){},scrollIntoView(){},setSelectionRange(){},
+    focus(){focused=this;},select(){},scrollIntoView(options){this.scroll=options;},setSelectionRange(){},
   });
   const get=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id);};
   const el=id=>get('vproject-'+id);
@@ -227,10 +227,98 @@ test('moving the Vim cursor retires a displayed Simple command without replaying
 const quickSimple={...simple,quick_query:true};
 const typedRow={kind:'choices',value:{id:'typed',quick_query:true,
   entries:[{title:'Document symbols · <main>',key:'simple-query'}]}};
+const directRows={kind:'choices',value:{id:'bound',quick_query:true,entries:[
+  {title:'main.rs [+] · /project/<src>',key:'first',direct:true},
+  {title:'main.rs · /project/lib',key:'second',direct:true},
+  {title:'Buffers · main',key:'simple-query',direct:false},
+]}};
 function typeQuery(h,text){
   h.el('query').value=text;
   h.el('query').events.input({});
 }
+test('quick Enter paints direct matches and preserves the selected row across activity updates',async()=>{
+  const h=fixture(),field=h.el('query'),list=h.el('choices');
+  h.update('one',2,quickSimple,'source');
+  h.project.shortcut('find');await settle();
+  list.scrollTop=50;
+  h.defer(directRows);
+  typeQuery(h,'%main');h.key('Enter');h.key('Enter');await settle();
+  assert.equal(h.calls.at(-1).name,'lookup');
+  assert.ok('matches' in list.dataset);assert.equal(list.scrollTop,0);
+  assert.equal(field.attributes['aria-activedescendant'],'vproject-choice-0');
+  assert.equal(list.children[0].textContent,'main.rs [+] · /project/<src>');
+  assert.match(list.children[2].textContent,/Open Vim picker/);
+  h.key('PageDown');
+  assert.deepEqual(list.children[2].scroll,{block:'nearest'});
+  h.key('ArrowUp');
+  const second=list.children[1];
+  h.update('one',3,quickSimple,'source');
+  assert.equal(list.children[1],second);
+  assert.equal(second.attributes['aria-selected'],'true');
+  h.key('Enter');second.click();await settle();
+  assert.deepEqual(h.calls.slice(2),[{name:'choose',body:{entryId:'one',menu:'bound',key:'second'}}]);
+  assert.ok(!('matches' in list.dataset));assert.equal(h.focus(),'vim');
+});
+test('a click or Enter sends just the original bound key, including the explicit picker',async()=>{
+  for(const key of ['first','second','simple-query']){
+    const h=fixture();
+    h.update('one',2,quickSimple,'source');
+    h.defer(directRows);
+    typeQuery(h,'%main');h.key('Enter');await settle();
+    if(key==='second')h.el('choices').children[1].click();
+    else{
+      if(key==='simple-query')h.key('End',{ctrlKey:true});
+      h.key('Enter');
+    }
+    await settle();
+    assert.deepEqual(h.calls.slice(1),[{name:'choose',body:{entryId:'one',menu:'bound',key}}]);
+  }
+});
+test('a live target change disables just that key without moving the selection or replaying Enter',async()=>{
+  const h=fixture();
+  h.update('one',2,quickSimple,'source');
+  h.defer(directRows);
+  typeQuery(h,'%main');h.key('Enter');await settle();
+  const [first,second,picker]=h.el('choices').children;
+  const expire=(menu,keys)=>h.project.update({connected:true,ptyLive:true,entryId:'one',
+    workbenchSource:'source',expiredChoices:{menu,keys}});
+  expire('old',['first']);
+  assert.equal(first.disabled,false);
+  expire('bound',['first']);
+  expire('bound',['first']);
+  assert.equal(first.disabled,true);
+  assert.equal(first.attributes['aria-selected'],'true');
+  assert.match(first.textContent,/^Unavailable · main/);
+  first.click();h.key('Enter');await settle();
+  assert.equal(h.calls.length,1);
+  h.key('ArrowDown');
+  assert.equal(second.attributes['aria-selected'],'true');
+  expire('bound',['first','second']);
+  h.key('Home',{ctrlKey:true});
+  assert.equal(picker.attributes['aria-selected'],'true');
+  h.key('Enter');await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'bound',key:'simple-query'}});
+});
+test('early Enter cannot choose an unseen diagnostic or a substitute after source loss',async()=>{
+  const h=fixture();
+  h.update('one',2,quickSimple,'source');
+  const problem={key:'item',title:'W 3:8 · warning',direct:true};
+  h.defer({kind:'choices',value:{id:'page',quick_query:true,entries:[
+    problem,{key:'picker',title:'Problems',unavailable:'Disabled'}
+  ]}});
+  typeQuery(h,'=warning');h.key('Enter');await settle();
+  const old=h.el('choices').children[0];
+  assert.equal(h.calls.length,1);
+  h.update('one',3,quickSimple,'changed');
+  old.click();await settle();
+  assert.equal(h.calls.length,1);
+  assert.equal(h.el('choices').children.length,0);
+  typeQuery(h,'=error');
+  h.update('one',4,simple,'changed');
+  h.key('Enter');await settle();
+  assert.equal(h.calls.length,1);
+  assert.match(h.el('status').textContent,/Edit the query/);
+});
 test('Enter during debounce opens one prefilled Simple picker without replaying query text',async()=>{
   const h=fixture(),field=h.el('query'),original=field.placeholder;
   h.update('one',2,quickSimple,'source');

@@ -1618,7 +1618,20 @@ its status and narrow the list. You can also type `>simplegit diff` or
 `>simplecc` in the picker. Browsing these groups only reads cached state.
 Hover over a disabled command for its reason.
 
-With Vimrc v14, press **Ctrl+Shift+P** in the editor and type `@main`.
+With Vimrc v15, press **Ctrl+Shift+P** in the editor. Try `%test` to
+switch to another named local buffer or `=warning` to jump to a diagnostic
+in the current file. Aether shows up to eight matches from Vim's latest
+snapshot. A **[+]** marks unsaved changes. Use **↑** or **↓** and **Enter**,
+or click a result. **Ctrl+O** in Vim returns to the previous location.
+
+If you press **Enter** before matches appear, review the results and
+press it again to confirm. A changed target becomes unavailable in place.
+Edit the query to refresh, or choose **Open Vim picker** on the last row
+to continue in Vim with the same filter. A bare `%` or `=` goes straight
+to the corresponding picker. Direct matches require a local session and
+the relevant Simple action.
+
+For document symbols, type `@main`.
 Press **Enter** to open Vim's document symbols with `main` already filled
 in. The same picker accepts `#name` for workspace symbols, `!text` for
 project text and `=warning` for problems. Use `~` for windows, `%` for

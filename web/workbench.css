@@ -1296,6 +1296,8 @@ select:not([multiple]) {
 #vim9-project form label:has(input:not([type=checkbox])) {display: flex; flex: 1 1 15rem; align-items: center; gap: 6px;}
 #vim9-project form input:not([type=checkbox]) {flex: 1; min-width: 7rem;}
 #vproject-choices {gap: 3px; max-height: 12rem; overflow: auto;}
+#vproject-choices[data-matches] {overscroll-behavior: contain;}
+#vproject-choices[data-matches] button {flex: 0 0 100%;}
 #vproject-choices:empty {display: none;}
 #vproject-choices button {max-width: 100%; text-align: start; unicode-bidi: plaintext; white-space: pre-wrap; overflow-wrap: anywhere;}
 #vproject-choices button[aria-selected=true] {border-color: var(--accent); background: var(--accent-soft); color: var(--accent);}
