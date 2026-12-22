@@ -88,7 +88,15 @@ struct Choice {
     direct: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<String>,
+    actions: Vec<FileActionChoice>,
     unavailable: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct FileActionChoice {
+    key: String,
+    label: String,
+    shortcut: char,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -507,7 +515,23 @@ impl Tools {
                     menu.actions.insert(key.clone(), Target::Query(peek));
                     key
                 });
+                let actions = row
+                    .file_actions(state)
+                    .into_iter()
+                    .filter_map(|action| {
+                        let target = row.file_action(action, state)?;
+                        let key =
+                            format!("simple-action-{}-{}", result.entries.len(), action.key());
+                        menu.actions.insert(key.clone(), Target::Query(target));
+                        Some(FileActionChoice {
+                            key,
+                            label: action.label().into(),
+                            shortcut: action.key(),
+                        })
+                    })
+                    .collect();
                 result.entries.push(Choice {
+                    actions,
                     key: key.clone(),
                     title: row.title(),
                     directory: false,
@@ -663,6 +687,7 @@ impl Menu {
                 directory: false,
                 direct: false,
                 preview: None,
+                actions: Vec::new(),
                 unavailable,
             });
         }
@@ -677,6 +702,7 @@ impl Menu {
             directory: false,
             direct: false,
             preview: None,
+            actions: Vec::new(),
             unavailable: None,
         });
     }
@@ -724,6 +750,7 @@ impl Menu {
                     directory: true,
                     direct: false,
                     preview: None,
+                    actions: Vec::new(),
                     unavailable: None,
                 });
             }
@@ -886,6 +913,53 @@ mod tests {
         assert!(preview.command(&state).is_err());
         assert!(rows[0].peek(&state).is_none());
         assert!(rows[0].command(&state).is_ok());
+    }
+
+    #[test]
+    fn file_action_menu_expires_old_handles_and_checks_live_capabilities() {
+        let mut state: Vim9Snapshot = serde_json::from_value(serde_json::json!({
+            "connected":true,"mode":"n","file":"/src/test.py","root":"/src",
+            "window":1001,"buffer":4,"line":1,"column":2,"changedtick":5,"line_count":24,
+            "capabilities":["simple_quick_query","simple_quick_query_v3","simple_inspector",
+                "simple_file_results","simple_file_items","simple_file_peek","simple_file_actions",
+                "simple_test_nearest","simple_debug_test"],
+            "file_items":[{"label":"test_login","detail":"test failed","kind":"test",
+                "line":14,"column":5,"fingerprint":"a".repeat(64),"actions":["run","debug"]}]
+        }))
+        .unwrap();
+        state.workbench.provider = "simple".into();
+        state.workbench.native = true;
+        state.workbench.window = state.window;
+        state.workbench.buffer = state.buffer;
+        state.workbench.changedtick = state.changedtick;
+        let root = Path::new("/src");
+        let mut tools = Tools::default();
+        let source = tools.source(&state);
+        let old = tools
+            .lookup(root, &state, "[test", "", false, source)
+            .unwrap();
+        assert_eq!(old.entries[0].actions.len(), 2);
+        assert!(old.entries[1].actions.is_empty());
+        let old_key = old.entries[0].actions[0].key.clone();
+        let current = tools
+            .lookup(root, &state, "[test", "", false, source)
+            .unwrap();
+        assert!(tools.choose(root, &state, old.id, &old_key).is_err());
+        let key = &current.entries[0].actions[0].key;
+        let command = tools.choose(root, &state, current.id, key).unwrap();
+        let wire = serde_json::to_value(command).unwrap();
+        assert_eq!(wire["action"], "workbench_file_action");
+        assert_eq!(wire["operation"], "run");
+        assert_eq!(wire["file_item"]["fingerprint"], "a".repeat(64));
+        assert!(tools.choose(root, &state, current.id, key).is_err());
+        let again = tools
+            .lookup(root, &state, "[test", "", false, source)
+            .unwrap();
+        state.capabilities.retain(|id| id != "simple_file_actions");
+        tools.source(&state);
+        assert!(tools
+            .choose(root, &state, again.id, &again.entries[0].actions[0].key)
+            .is_err());
     }
 
     #[test]

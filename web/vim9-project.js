@@ -230,8 +230,9 @@ export function installProjectTools(document, command, focusVim) {
     for(const node of items)node.setAttribute('aria-selected',String(node===button));
     query.setAttribute('aria-activedescendant',button.id);
     const preview=directMenu?.previews.get(button);
-    peek.hidden=!preview||!!preview.disabled;
-    peek.replaceChildren(...(peek.hidden?[]:[preview]));
+    const actions=(directMenu?.actions.get(button)??[]).filter(row=>!row.button.disabled);
+    peek.hidden=(!preview||!!preview.disabled)&&!actions.length;
+    peek.replaceChildren(...(preview&&!preview.disabled?[preview]:[]),...actions.map(row=>row.button));
     if(scroll)button.scrollIntoView({block:'nearest'});
   }
   function expireMatches(expired) {
@@ -291,7 +292,7 @@ export function installProjectTools(document, command, focusVim) {
       const matches=queryMenu&&page.entries.some(item=>item.direct);
       if(matches){
         choices.dataset.matches='';
-        directMenu={id:page.id,buttons:new Map(),previews:new Map(),previewKeys:new Map()};
+        directMenu={id:page.id,buttons:new Map(),previews:new Map(),previewKeys:new Map(),actions:new Map()};
       }
       choices.replaceChildren(...page.entries.map((item,index) => {
         const button = document.createElement('button');
@@ -325,6 +326,19 @@ export function installProjectTools(document, command, focusVim) {
           });
           directMenu.previews.set(button,preview);
           directMenu.previewKeys.set(item.preview,preview);
+        }
+        if(item.direct&&!button.disabled){
+          const actions=(item.actions??[]).map(action=>{
+            const control=document.createElement('button');
+            control.type='button';
+            control.textContent=action.label+' · Ctrl+'+action.shortcut.toUpperCase();
+            control.addEventListener('click',()=>{
+              if(items[selected]===button&&!peek.hidden&&!control.disabled)return choose(action.key);
+            });
+            directMenu.previewKeys.set(action.key,control);
+            return {button:control,shortcut:action.shortcut};
+          });
+          directMenu.actions.set(button,actions);
         }
         return button;
       }));
@@ -421,6 +435,13 @@ export function installProjectTools(document, command, focusVim) {
   query.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.shiftKey)return;
     const key=event.key;
+    const selectedAction=event.ctrlKey&&key.length===1&&!peek.hidden?
+      directMenu?.actions.get(items[selected])?.find(row=>row.shortcut===key.toLowerCase()&&!row.button.disabled):null;
+    if(selectedAction){
+      event.preventDefault();
+      if(!event.repeat&&!sending)selectedAction.button.click();
+      return;
+    }
     if(key==='Enter'&&event.ctrlKey){
       event.preventDefault();
       if(event.repeat||sending)return;

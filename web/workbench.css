@@ -1398,7 +1398,13 @@ select:not([multiple]) {
 #vim9-project[data-picker] #vproject-status {margin: 4px 0;}
 #vim9-project[data-picker] #vproject-choices {max-height: min(32vh, 18rem);}
 #vim9-project[data-picker] #vproject-choices button {padding: 7px 9px;}
-#vproject-peek button {color: var(--accent); border-color: var(--accent-border);}
+#vproject-peek {display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin-block: 6px;}
+#vproject-peek[hidden] {display: none;}
+#vproject-peek button {
+  color: var(--accent); border-color: var(--accent-border);
+  max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+  padding: 5px 9px; font-size: .85rem;
+}
 #terminal-tools[data-center="ssh-files"] #ssh-files {padding-inline: 4px; max-width: 90rem; margin: auto;}
 #terminal-tools[data-center="ssh-files"] #files-entries {
   width: 100%;

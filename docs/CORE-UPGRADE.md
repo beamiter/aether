@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## db5e125 · 2026-12-22
+
+The session, bridge and desktop use `db5e125187b37bb2528a692fed000a7510f39638`.
+Quick Open binds operations to the displayed JVide result. The WebView sends
+only an opaque menu key. Vim rechecks the selected test, diagnostic or Git
+hunk before it acts.
+
 ## 824117f · 2026-12-22
 
 The session, bridge and desktop use `824117f6f42d5111d31db9a900dd60e6145ab21b`.

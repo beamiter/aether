@@ -628,3 +628,45 @@ test('a queued preview can only inspect its bound result and is retired on blur,
     h.root.open=false;h.root.events.toggle();
   }
 });
+
+test('file actions bind the selected row and reject repeats, expired keys and detached buttons',async()=>{
+  const h=fixture();
+  h.update('one',2,{...quickSimple,file_picker:true},'source');
+  h.defer({kind:'choices',value:{id:'pick',quick_query:true,entries:[
+    {title:'alpha',key:'jump-a',direct:true,actions:[{key:'run-a',label:'Run',shortcut:'r'}]},
+    {title:'beta',key:'jump-b',direct:true,actions:[{key:'debug-b',label:'Debug',shortcut:'b'}]},
+  ]}});
+  typeQuery(h,'[test');h.key('Enter');await settle();
+  const detached=h.el('peek').children[0];
+  h.key('r',{ctrlKey:true,repeat:true});
+  h.key('r',{ctrlKey:true,isComposing:true});
+  assert.equal(h.calls.length,1);
+  h.key('ArrowDown');detached.click();
+  h.key('r',{ctrlKey:true});
+  assert.equal(h.calls.length,1);
+  h.key('b',{ctrlKey:true});await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'pick',key:'debug-b'}});
+  detached.click();assert.equal(h.calls.length,2);
+});
+
+test('file action shortcuts claim only the supported selected action and expire across menu generations',async()=>{
+  const h=fixture();
+  h.update('one',2,{...quickSimple,file_picker:true},'source');
+  const page=id=>({kind:'choices',value:{id,quick_query:true,entries:[
+    {title:'alpha',key:'jump',direct:true,actions:[{key:'run',label:'Run',shortcut:'r'}]},
+    {title:'Vim',key:'picker',direct:false},
+  ]}});
+  h.defer(page('old'));typeQuery(h,'[test');h.key('Enter');await settle();
+  const old=h.el('peek').children[0];
+  let claimed=false;
+  h.key('b',{ctrlKey:true,preventDefault(){claimed=true;}});
+  assert.equal(claimed,false);
+  h.key('ArrowDown');h.key('r',{ctrlKey:true,preventDefault(){claimed=true;}});
+  assert.equal(claimed,false);
+  h.defer(page('new'));typeQuery(h,'[test');h.key('Enter');await settle();
+  const count=h.calls.length;
+  old.click();assert.equal(h.calls.length,count);
+  h.key('r',{ctrlKey:true,preventDefault(){claimed=true;}});await settle();
+  assert.equal(claimed,true);
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'new',key:'run'}});
+});
