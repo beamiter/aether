@@ -2,7 +2,7 @@
 use jterm_core::vim9::{
     vim9_palette_matches, vim9_palette_query, Vim9Build, Vim9Command, Vim9Diagnostic,
     Vim9PaletteCommand, Vim9ProjectIndex, Vim9ProjectSnapshot, Vim9Quickfix, Vim9Search,
-    Vim9SearchCase, Vim9SearchOptions, Vim9Session, Vim9Snapshot, Vim9WorkbenchAction,
+    Vim9SearchCase, Vim9SearchOptions, Vim9SimpleQuery, Vim9Snapshot, Vim9WorkbenchAction,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, mem, path::Path, sync::Arc};
@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 const MENU_LIMIT: usize = 64;
 const PALETTE_LIMIT: usize = 128;
+const QUERY_KEY: &str = "simple-query";
 
 #[derive(Default)]
 pub(super) struct Tools {
@@ -47,6 +48,7 @@ struct Menu {
 
 enum Target {
     Palette(Vim9PaletteCommand),
+    Query(Vim9SimpleQuery),
     Navigation(Vim9Command),
 }
 
@@ -55,6 +57,7 @@ pub(crate) struct Choices {
     id: Uuid,
     scanning: bool,
     truncated: bool,
+    quick_query: bool,
     entries: Vec<Choice>,
 }
 
@@ -82,6 +85,7 @@ pub(super) struct Activity {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 struct Workbench {
     status: String,
+    quick_query: bool,
     terminal_toggle: bool,
     terminal_new: bool,
     quick: Vec<QuickAction>,
@@ -137,6 +141,7 @@ impl Workbench {
             .collect();
         Some(Self {
             status: state.workbench.status_text(),
+            quick_query: Vim9SimpleQuery::supported(state),
             terminal_toggle: advertised(Vim9WorkbenchAction::SimpleTerminalToggle),
             terminal_new: advertised(Vim9WorkbenchAction::SimpleTerminalNew),
             quick,
@@ -355,6 +360,17 @@ impl Tools {
     // diagnostics, job output and buffer lists on every frame.
     pub(super) fn source(&mut self, state: &Vim9Snapshot) -> Option<Uuid> {
         let current = simple_active(state).then(|| Cursor::from(state));
+        // Retire the typed row even when a mode or capability change leaves
+        // the source coordinates alone. Returning to Normal can't revive it.
+        if let Some(Target::Query(query)) =
+            self.menu.as_ref().and_then(|m| m.actions.get(QUERY_KEY))
+        {
+            if current.is_none() || query.unavailable_reason(state).is_some() {
+                self.menu = None;
+                // Rotate the view token so the WebView also retires this row.
+                self.source = None;
+            }
+        }
         if self.source.as_ref().map(|(cursor, _)| cursor) != current.as_ref() {
             // A round trip back to the same cursor must not revive an old menu.
             if self.source.is_some()
@@ -381,40 +397,66 @@ impl Tools {
 
     pub(super) fn lookup(
         &mut self,
-        vim: &Vim9Session,
+        root: &Path,
+        state: &Vim9Snapshot,
         query: &str,
         folder: &str,
         refresh: bool,
+        quick_source: Option<Uuid>,
     ) -> Result<Choices, String> {
         self.menu = None;
-        if query.chars().count() > 256 || query.contains(['\r', '\n', '\0']) || folder.len() > 4096
+        if query.chars().nth(256).is_some()
+            || query.contains(['\r', '\n', '\0'])
+            || folder.len() > 4096
         {
             return Err("Invalid project query.".into());
         }
-        let state = vim.snapshot();
         if !state.connected {
             return Err("Vim's project bridge is disconnected.".into());
         }
+        // A delayed lookup from a Simple picker must never turn into a
+        // filename search because Vim switched sources or lost its provider.
+        if quick_source.is_some()
+            && (!Vim9SimpleQuery::supported(state) || self.source(state) != quick_source)
+        {
+            return Err("Vim's source changed. Find again.".into());
+        }
         let mut menu = Menu {
             id: Uuid::new_v4(),
-            source: Cursor::from(&state),
+            source: Cursor::from(state),
             actions: BTreeMap::new(),
         };
         let mut result = Choices {
             id: menu.id,
             scanning: false,
             truncated: false,
+            quick_query: false,
             entries: Vec::new(),
         };
         if let Some(filter) = vim9_palette_query(query) {
-            menu.palette(&mut result, filter, &state);
+            menu.palette(&mut result, filter, state);
+        } else if let Some(typed) = Vim9SimpleQuery::parse(query, state) {
+            if quick_source.is_none() {
+                return Err("Refresh the Simple picker before searching.".into());
+            }
+            let unavailable = typed.unavailable_reason(state);
+            result.quick_query = true;
+            result.entries.push(Choice {
+                key: QUERY_KEY.into(),
+                title: typed.title(),
+                directory: false,
+                unavailable,
+            });
+            if unavailable.is_none() {
+                menu.actions.insert(QUERY_KEY.into(), Target::Query(typed));
+            }
         } else {
             if refresh {
                 self.index = None;
             }
             let index = self
                 .index
-                .get_or_insert_with(|| Vim9ProjectIndex::start(vim.root()))
+                .get_or_insert_with(|| Vim9ProjectIndex::start(root))
                 .snapshot();
             if let Some(error) = &index.error {
                 return Err(error.clone());
@@ -442,7 +484,8 @@ impl Tools {
 
     pub(super) fn choose(
         &mut self,
-        vim: &Vim9Session,
+        root: &Path,
+        state: &Vim9Snapshot,
         id: Uuid,
         key: &str,
     ) -> Result<Vim9Command, String> {
@@ -451,8 +494,8 @@ impl Tools {
             .as_mut()
             .filter(|menu| menu.id == id)
             .ok_or("The project choices changed. Find again.")?;
-        let state = vim.snapshot();
-        if !state.connected || menu.source != Cursor::from(&state) {
+        if !state.connected || menu.source != Cursor::from(state) {
+            self.menu = None;
             return Err("Vim's source position changed. Find again.".into());
         }
         let target = menu
@@ -461,14 +504,17 @@ impl Tools {
             .ok_or("Choose an available result from the current project list.")?;
         self.menu = None;
         match target {
-            Target::Palette(Vim9PaletteCommand::Workbench(_)) if !simple_active(&state) => {
+            Target::Palette(Vim9PaletteCommand::Workbench(_)) | Target::Query(_)
+                if !simple_active(state) =>
+            {
                 Err("The Simple workbench changed. Find again.".into())
             }
-            Target::Palette(command) => command.command(&state).map_err(String::from),
+            Target::Palette(command) => command.command(state).map_err(String::from),
+            Target::Query(query) => query.command(state).map_err(String::from),
             Target::Navigation(command) => {
                 if let Vim9Command::Open { path, .. } = &command {
                     let resolved = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
-                    if !resolved.starts_with(vim.root()) || !resolved.is_file() {
+                    if !resolved.starts_with(root) || !resolved.is_file() {
                         return Err(
                             "The selected file no longer belongs to the open Vim project.".into(),
                         );
@@ -641,6 +687,82 @@ mod tests {
     }
 
     #[test]
+    fn simple_query_uses_one_bound_row_and_preserves_literal_unicode() {
+        let mut state = simple();
+        assert!(!Workbench::read(&state).unwrap().quick_query);
+        state.capabilities.push("simple_quick_query".into());
+        assert!(Workbench::read(&state).unwrap().quick_query);
+        let root = Path::new(".");
+        let mut tools = Tools::default();
+        let source = tools.source(&state);
+        for prefix in "@#!=~%^,;*".chars() {
+            let input = format!(r#"{prefix}  你好 🐈 | "quoted" \:42:8 "#);
+            let page = tools
+                .lookup(root, &state, &input, "", false, source)
+                .unwrap();
+            assert!(page.quick_query && !page.scanning && !page.truncated);
+            assert_eq!(page.entries.len(), 1);
+            let choice = &page.entries[0];
+            assert!(choice.title.contains("你好 🐈"));
+            assert!(choice.unavailable.is_none());
+            assert!(tools.choose(root, &state, page.id, &input).is_err());
+            assert!(matches!(
+                tools.choose(root, &state, page.id, &choice.key).unwrap(),
+                Vim9Command::WorkbenchQuery {
+                    query, window: 1002, buffer: 3, changedtick: 12, line: 8, column: 4
+                } if query == input
+            ));
+            assert!(tools.choose(root, &state, page.id, &choice.key).is_err());
+        }
+        let palette = tools
+            .lookup(root, &state, ">save", "", false, source)
+            .unwrap();
+        assert!(!palette.quick_query && !palette.entries.is_empty());
+        assert!(tools.index.is_none());
+    }
+
+    #[test]
+    fn stale_and_disabled_queries_never_fall_back_to_a_project_file() {
+        let mut state = simple();
+        state.capabilities.push("simple_quick_query".into());
+        let root = Path::new(".");
+        let mut tools = Tools::default();
+        let source = tools.source(&state);
+        let lookup = |tools: &mut Tools, state: &Vim9Snapshot, query: &str| {
+            tools.lookup(root, state, query, "", false, source)
+        };
+        let page = lookup(&mut tools, &state, "@main").unwrap();
+        state.line += 1;
+        assert!(tools.choose(root, &state, page.id, QUERY_KEY).is_err());
+        state.line -= 1;
+        assert!(tools.choose(root, &state, page.id, QUERY_KEY).is_err());
+        let invalid = lookup(&mut tools, &state, "@invalid\ttext").unwrap();
+        assert!(invalid.quick_query && invalid.entries[0].unavailable.is_some());
+        assert!(tools.choose(root, &state, invalid.id, QUERY_KEY).is_err());
+        let full = format!("@{}", "🐈".repeat(255));
+        assert!(lookup(&mut tools, &state, &full).unwrap().quick_query);
+        assert!(lookup(&mut tools, &state, &(full + "x")).is_err());
+        let page = lookup(&mut tools, &state, "!main").unwrap();
+        state.capabilities.clear();
+        assert!(tools.choose(root, &state, page.id, QUERY_KEY).is_err());
+        assert!(lookup(&mut tools, &state, "@main").is_err());
+        state.capabilities.push("simple_quick_query".into());
+        state.column += 1;
+        assert!(lookup(&mut tools, &state, "@main").is_err());
+        state.column -= 1;
+        assert!(lookup(&mut tools, &state, "@main").is_err());
+        let fresh = tools.source(&state);
+        let page = tools
+            .lookup(root, &state, "@main", "", false, fresh)
+            .unwrap();
+        state.mode = "i".into();
+        assert_ne!(tools.source(&state), fresh);
+        state.mode = "n".into();
+        assert!(tools.choose(root, &state, page.id, QUERY_KEY).is_err());
+        assert!(tools.index.is_none());
+    }
+
+    #[test]
     fn terminal_key_ownership_tracks_each_published_action_on_the_current_source() {
         let mut state = simple();
         let wb = Workbench::read(&state).unwrap();
@@ -776,6 +898,7 @@ mod tests {
                 id,
                 scanning: false,
                 truncated: false,
+                quick_query: false,
                 entries: Vec::new(),
             };
             menu.palette(&mut result, "", &state);

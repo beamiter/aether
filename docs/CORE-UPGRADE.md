@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## c0a3846 · 2026-12-21
+
+The session, bridge and desktop use `c0a38469a519fb4d11fd28e66373c2ae95b42b8a`.
+With Vimrc v14 the project picker passes a prefixed query directly to a
+Vim picker. Each query is bound to its original window, buffer, revision
+and cursor. Sessions without this capability keep the usual file syntax.
+
 ## b3c5fc6 · 2026-12-21
 
 The session, bridge and desktop use `b3c5fc668261345a52f63626534fb6978b169581`.

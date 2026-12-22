@@ -1618,6 +1618,19 @@ its status and narrow the list. You can also type `>simplegit diff` or
 `>simplecc` in the picker. Browsing these groups only reads cached state.
 Hover over a disabled command for its reason.
 
+With Vimrc v14, press **Ctrl+Shift+P** in the editor and type `@main`.
+Press **Enter** to open Vim's document symbols with `main` already filled
+in. The same picker accepts `#name` for workspace symbols, `!text` for
+project text and `=warning` for problems. Use `~` for windows, `%` for
+buffers, `^` for TODOs, `,` for recent edits, `;` for task output and `*`
+for related files. A prefix alone opens the corresponding picker. The
+available pickers depend on the installed Simple plugins.
+
+These prefixes apply when Vim advertises direct queries. For a literal
+filename, type `./@main`. File locations such as `src/lib.rs:42:8`,
+`:42` and `>command` still work. Enter up to 256 characters including
+the prefix. Vim receives the query as text, including bars and quotes.
+
 Aether checks the Vim session, window, buffer, edit revision, line and byte
 column before sending a Simple action. If the source changes, choose again
 from the updated view. With ordinary Vim, the Simple bar stays hidden and

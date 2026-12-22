@@ -1297,6 +1297,7 @@ select:not([multiple]) {
 #vim9-project form input:not([type=checkbox]) {flex: 1; min-width: 7rem;}
 #vproject-choices {gap: 3px; max-height: 12rem; overflow: auto;}
 #vproject-choices:empty {display: none;}
+#vproject-choices button {max-width: 100%; text-align: start; unicode-bidi: plaintext; white-space: pre-wrap; overflow-wrap: anywhere;}
 #vproject-choices button[aria-selected=true] {border-color: var(--accent); background: var(--accent-soft); color: var(--accent);}
 #vproject-diagnostics {list-style: none; margin: 8px 0; padding: 0;}
 #vproject-diagnostics button {text-align: left; unicode-bidi: plaintext; overflow-wrap: anywhere; border-color: transparent; background: transparent;}

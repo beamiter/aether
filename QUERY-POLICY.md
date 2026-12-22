@@ -2,7 +2,7 @@
 
 ## Hosted profile · 2026-12-18
 
-Aether, Anvil and Forge share the Hosted parser in `jterm_core@b3c5fc66`. Aether keeps its own title, clipboard permission and input ownership rules.
+Aether, Anvil and Forge share the Hosted parser in `jterm_core@c0a38469`. Aether keeps its own title, clipboard permission and input ownership rules.
 
 - A primary DA query receives VT220 with color text (62, 22). Secondary DA reports model 1 with zero firmware and cartridge fields. DA3 returns the anonymous unit ID `00000000`. Query parameters must be empty or zero and contain no intermediate bytes.
 - [Session tests](session/tests/archive_margin_copy.rs) check exact reply bytes across every input partition, malformed requests, response order and screen preservation. A reset on its own still sends no identity.

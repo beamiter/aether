@@ -126,6 +126,7 @@ pub enum Request {
         query: String,
         folder: String,
         refresh: bool,
+        quick_source: Option<Uuid>,
     },
     Choose {
         entry_id: Uuid,
@@ -483,12 +484,18 @@ impl Workbench {
                 query,
                 folder,
                 refresh,
+                quick_source,
             } => {
                 editor.require_input(entry_id)?;
                 let Editor { vim, project, .. } = &mut *editor;
-                return Ok(Response::Choices(
-                    project.lookup(vim, &query, &folder, refresh)?,
-                ));
+                return Ok(Response::Choices(project.lookup(
+                    vim.root(),
+                    &vim.snapshot(),
+                    &query,
+                    &folder,
+                    refresh,
+                    quick_source,
+                )?));
             }
             Request::Choose {
                 entry_id,
@@ -497,7 +504,7 @@ impl Workbench {
             } => {
                 editor.require_input(entry_id)?;
                 let Editor { vim, project, .. } = &mut *editor;
-                let command = project.choose(vim, menu, &key)?;
+                let command = project.choose(vim.root(), &vim.snapshot(), menu, &key)?;
                 editor.command(command)?;
             }
             Request::Job { entry_id, job } => {

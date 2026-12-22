@@ -224,6 +224,91 @@ test('moving the Vim cursor retires a displayed Simple command without replaying
   assert.deepEqual(h.calls.map(c=>c.name),['lookup','lookup']);
 });
 
+const quickSimple={...simple,quick_query:true};
+const typedRow={kind:'choices',value:{id:'typed',quick_query:true,
+  entries:[{title:'Document symbols · <main>',key:'simple-query'}]}};
+function typeQuery(h,text){
+  h.el('query').value=text;
+  h.el('query').events.input({});
+}
+test('Enter during debounce opens one prefilled Simple picker without replaying query text',async()=>{
+  const h=fixture(),field=h.el('query'),original=field.placeholder;
+  h.update('one',2,quickSimple,'source');
+  h.project.shortcut('find');await settle();
+  assert.match(field.placeholder,/@symbol/);
+  assert.match(h.el('detail').textContent,/! text/);
+  h.defer(typedRow);
+  const input='@ 你好 🐈 | "quoted" ';
+  typeQuery(h,input);
+  h.key('Enter',{isComposing:true});h.key('Enter',{repeat:true});
+  assert.equal(h.calls.length,1);
+  h.key('Enter');h.key('Enter');await settle();
+  assert.deepEqual(h.calls.slice(1),[
+    {name:'lookup',body:{entryId:'one',folder:'',query:input,refresh:false,quickSource:'source'}},
+    {name:'choose',body:{entryId:'one',menu:'typed',key:'simple-query'}},
+  ]);
+  assert.equal(h.focus(),'vim');assert.equal(h.root.open,false);
+  h.update('one',3,simple,'source');
+  assert.equal(field.placeholder,original);
+});
+test('only a current typed row can consume a pending Enter, never a file or a disabled row',async()=>{
+  const h=fixture();h.update('one',2,quickSimple,'first');
+  typeQuery(h,'./@main');h.key('Enter');await settle();
+  assert.equal(h.calls.length,1);
+  assert.equal(h.el('choices').children.length,3);
+  h.defer({kind:'choices',value:{...typedRow.value,entries:[{...typedRow.value.entries[0],unavailable:'Return to Normal'}]}});
+  typeQuery(h,'@main');h.key('Enter');await settle();
+  assert.equal(h.el('choices').children[0].disabled,true);
+  assert.equal(h.el('status').textContent,'Return to Normal');
+  assert.equal(h.calls.length,2);
+  let resolve;
+  h.defer(new Promise(done=>{resolve=done;}));
+  typeQuery(h,'@main');h.key('Enter');
+  h.update('one',3,quickSimple,'second');
+  resolve(typedRow);await settle();
+  assert.deepEqual(h.calls.map(c=>c.name),['lookup','lookup','lookup']);
+  assert.match(h.el('status').textContent,/refresh/);
+  assert.equal(h.el('choices').children.length,0);
+  h.key('Enter');await settle();
+  const stale=h.el('choices').children[0];
+  assert.equal(stale.textContent,'Document symbols · <main>');
+  h.update('one',4,simple,'second');stale.click();await settle();
+  assert.equal(h.el('choices').children.length,0);
+  assert.equal(h.calls.at(-1).name,'lookup');
+  const before=h.calls.length;
+  h.defer({kind:'choices',value:{id:'file',entries:[{title:'@main',key:'file'}]}});
+  h.key('Enter');await settle();h.key('Enter');await settle();
+  assert.equal(h.calls.length,before);
+  assert.match(h.el('status').textContent,/Edit the query/);
+  typeQuery(h,'./@main');h.key('Enter');await settle();h.key('Enter');await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'file',key:'file'}});
+});
+test('the picker counts Unicode scalars and rejects oversized input before IPC',async()=>{
+  const h=fixture();h.update('one',2,quickSimple,'source');
+  const full='!'+ '🐈'.repeat(255);
+  typeQuery(h,full+'x');h.key('Enter');await settle();
+  assert.equal(h.calls.length,0);assert.match(h.el('status').textContent,/256/);
+  typeQuery(h,full);h.key('Enter');await settle();
+  assert.equal(h.calls[0].body.query,full);
+});
+test('a queued details toggle preserves quick Enter, but changing focus withdraws it',async()=>{
+  for(const next of ['toggle','search','blur']){
+    const h=fixture();
+    h.update('one',2,quickSimple,'source');
+    h.root.open=false;
+    h.project.shortcut('find');
+    let resolve;
+    h.defer(new Promise(done=>{resolve=done;}));
+    typeQuery(h,'@main');h.key('Enter');
+    h.root.events.toggle();
+    if(next==='search')h.el('expand').click();
+    if(next==='blur')h.el('query').events.blur();
+    resolve(typedRow);await settle();
+    assert.deepEqual(h.calls.map(c=>c.name),next==='toggle'?['lookup','choose']:['lookup']);
+    if(next==='search')assert.equal(h.focus(),h.el('search-query'));
+  }
+});
+
 test('Vim terminal modes keep F8 and Shift+F8 through the terminal keyboard path',()=>{
   const sent=[];
   const keyboard=installTerminalKeys({getOwner:()=>'one',send(event){sent.push(event);return true;}});
