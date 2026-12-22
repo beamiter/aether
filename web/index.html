@@ -359,7 +359,10 @@
     </div>
     <section id="workspace-library" aria-label="Conversations" hidden>
       <label class="sidebar-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="library-query" placeholder="Search workspace" aria-label="Search workspace" title="Search by name, project, provider:codex, status:review or tag:…" autocomplete="off" maxlength="4096" spellcheck="false"></label>
-      <select id="library-project" aria-label="Project"><option value="">All projects</option></select>
+      <div class="sidebar-project">
+        <select id="library-project" aria-label="Project"><option value="">All projects</option></select>
+        <button type="button" id="library-codex" title="Show Codex CLI conversations" aria-label="Codex CLI conversations only" aria-pressed="false" aria-controls="library-rows"><svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg>Codex</button>
+      </div>
       <div class="sidebar-filters">
         <select id="library-kind" aria-label="Conversation type"><option value="">All types</option><option value="Cli">CLI</option><option value="Api">API chats</option><option value="Task">Tasks</option></select>
         <select id="library-archive" aria-label="Library"><option value="active">Active library</option><option value="archived">Archived</option><option value="all">All records</option></select>

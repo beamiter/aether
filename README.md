@@ -820,6 +820,12 @@ budget of 20 model turns.
 
 ## Agent Workspace
 
+Click **Codex** beside the project selector to show just Codex CLI conversations.
+You can also press `Ctrl+Shift+P`, search for `codex cli`, and choose **Show Codex CLI conversations**
+to focus sidebar search. This keeps your current project, search and activity filters.
+Click **Codex** again to restore the previous type. Filtering never starts or resumes a session.
+To assign a custom shortcut, use `workspace:codex`.
+
 The sidebar lists CLI conversations, API chats and native tasks from the
 shared local host. Filter by project, type, archive, pin, activity or a query
 such as `provider:codex`. Open the row menu to rename, pin, archive or restore
@@ -1194,6 +1200,7 @@ press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
 or restore the pane. Switch images with `←` / `→`. Press Esc in the preview
 to close it, or `Ctrl+X` then `c` to return to the main composer.
 
+In Codex CLI 0.179.0, enter `/agents` in the composer to open Command Center.
 In local fullscreen Codex, scroll over Command Center, the conversation
 or the file preview. Aether moves only the pane with a verified change
 in scroll position. Dividers and neighboring panes remain fixed. During a
@@ -1213,7 +1220,7 @@ the sidebar focused, these actions also work when the footer omits them.
 
 | Action | Result |
 | --- | --- |
-| `h` | Show a temporary shortcut guide without switching views. |
+| `h` | Cycle through four short guides for files, excerpts, tools and navigation. Press again within eight seconds to advance. |
 | `o` or double-click the tab filename | Open code, Markdown and configuration files in Vim9. HTML, TSX, images, audio, video, PDF and office documents use the system default. |
 | `e` | Edit source in Vim9, including HTML, TSX and SVG. Other media still use the desktop viewer. |
 | Double-click a visible line number | Edit that line in Vim9. A single click keeps its normal behavior. |

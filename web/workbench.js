@@ -360,7 +360,7 @@ export function installWorkbench(document, options) {
     }, showTool, closeCenter, toggleChat, layout:layout.layout,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
     toggleTabs,
-    search:query => {exitRemote(); layout.show(true); navigation.find(query);},
+    search:(query,options) => {exitRemote(); layout.show(true); navigation.find(query,options);},
     newApi:() => navigation.open('Api'), newTask:() => navigation.open('Task'),
     askBlock:target => navigation.open('Api',null,target)};
 }

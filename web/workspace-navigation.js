@@ -76,12 +76,16 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   const library = get('workspace-library'), toggle = get('toggle-agent'), refresh = get('library-refresh');
   const query = get('library-query'), pinned = get('library-pinned'), project = get('library-project');
   const kind = get('library-kind'), archive = get('library-archive'), reset = get('library-reset');
+  const codex = get('library-codex');
   const activities = [...library.querySelectorAll('[data-activity]')];
   const list = get('library-rows'), status = get('library-status'), enabled = get('agent-enabled');
   const dialog = get('conversation-actions'), name = get('conversation-name'), note = get('conversation-note');
   const pin = get('conversation-pin'), move = get('conversation-archive');
   const revert = get('conversation-revert'), draftNote = get('conversation-draft');
   let activity = 'all', offset = 0, onlyPinned = false, page = null;
+  // The empty string is a real scope ("All types"). Only null means off.
+  let kindBeforeCodex = null;
+  let projectOptions = null;
   let operation = null, busy = false, selection = null, timer = null, ready = false, lastSync = 0;
   let items = [], afterResults = null, opening = null;
   const entries = new Map();
@@ -90,12 +94,15 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   const visible = () => ready && !library.hidden;
   const active = row => workspaceView(document,row.kind)?.current() === row.id;
   const filters = () => ({query:query.value, project:project.value || null, kind:kind.value || null,
+    ...(kindBeforeCodex !== null && {codex_cli:true}),
     library:archive.value, pinned:onlyPinned, activity, offset});
   const filtered = () => !!(query.value || project.value || kind.value || onlyPinned ||
     archive.value !== 'active' || activity !== 'all');
 
   function updateButtons() {
     pinned.setAttribute('aria-pressed',String(onlyPinned));
+    codex.setAttribute('aria-pressed',String(kindBeforeCodex !== null));
+    codex.title = kindBeforeCodex === null ? 'Show Codex CLI conversations' : 'Restore previous conversation type';
     for (const button of activities) button.setAttribute('aria-pressed',String(button.dataset.activity === activity));
     reset.hidden = !filtered();
     library.setAttribute('aria-busy',String(busy || !!operation));
@@ -214,14 +221,19 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     const previousOffset = list.scrollTop;
     const projects = page.projects.slice();
     if (project.value && !projects.includes(project.value)) projects.unshift(project.value);
-    const path = project.value;
-    project.replaceChildren(...['',...projects].map(path => {
-      const option = document.createElement('option');
-      option.value = path;
-      option.textContent = path || 'All projects';
-      return option;
-    }));
-    project.value = path;
+    // A search or scope change normally leaves all project choices intact.
+    // Keep the existing select and its options across those filter receipts.
+    if (projects.length !== projectOptions?.length || projects.some((path,i) => path !== projectOptions[i])) {
+      const path = project.value;
+      project.replaceChildren(...['',...projects].map(path => {
+        const option = document.createElement('option');
+        option.value = path;
+        option.textContent = path || 'All projects';
+        return option;
+      }));
+      project.value = path;
+      projectOptions = projects;
+    }
     get('library-running').textContent = page.running || '';
     get('library-attention').textContent = page.attention || '';
     offset = page.offset;
@@ -380,7 +392,16 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   toggle.addEventListener('click', () => setVisible(library.hidden,true));
   enabled.addEventListener('change', () => setVisible(enabled.checked,true));
   refresh.addEventListener('click', () => setVisible(true));
-  for (const field of [project,kind,archive]) field.addEventListener('change', () => filter());
+  for (const field of [project,archive]) field.addEventListener('change', () => filter());
+  kind.addEventListener('change',() => { kindBeforeCodex = null; filter(); });
+  function setCodexScope(on) {
+    if (on === (kindBeforeCodex !== null)) return;
+    const previous = kind.value;
+    kind.value = on ? 'Cli' : kindBeforeCodex;
+    kindBeforeCodex = on ? previous : null;
+    filter();
+  }
+  codex.addEventListener('click',() => setCodexScope(kindBeforeCodex === null));
   query.addEventListener('compositionstart',cancelChoice);
   query.addEventListener('input',event => { if (!event.isComposing) filter(140); });
   query.addEventListener('compositionend',() => filter(140));
@@ -393,6 +414,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   get('library-next').addEventListener('click',() => filter(0,offset+pageSize));
   function resetFilters(search) {
     project.value = kind.value = '';
+    kindBeforeCodex = null;
     query.value = search;
     activity = 'all';
     archive.value = 'active';
@@ -454,13 +476,14 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       if (!ready) toggle.title = 'Agent Workspace sidebar is off for this launch';
     },
     open, markActive,
-    find(search) {
+    find(search, {codexOnly = false} = {}) {
       if (!ready) return;
       cancelChoice();
       const supplied = typeof search === 'string';
       if (supplied) resetFilters(search);
+      if (codexOnly) setCodexScope(true);
       if (library.hidden) setVisible(true,true);
-      else if (supplied) filter();
+      else if (supplied && !codexOnly) filter();
       query.focus();
       query.select();
     },

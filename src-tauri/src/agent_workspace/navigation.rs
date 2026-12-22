@@ -19,7 +19,37 @@ const MAX_PROJECTS: usize = 256;
 pub(super) struct Navigator {
     catalog: Catalog,
     generation: u32,
-    index: Option<WorkspaceSearchIndex>,
+    snapshot: Option<Snapshot>,
+}
+
+// Projects span the full catalog, so filtering or paging never changes them.
+// Retire them together with the search index on refresh or mutation.
+struct Snapshot {
+    index: WorkspaceSearchIndex,
+    projects: Vec<String>,
+}
+
+impl Snapshot {
+    fn new(rows: &[WorkspaceRow]) -> Self {
+        let projects = rows
+            .iter()
+            .map(|row| row.cwd.as_str())
+            .filter(|cwd| {
+                !cwd.is_empty()
+                    && cwd.len() <= 8192
+                    && !contains_visual_spoofing(cwd)
+                    && !cwd.chars().any(char::is_control)
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(MAX_PROJECTS)
+            .map(String::from)
+            .collect();
+        Self {
+            index: WorkspaceSearchIndex::new(rows),
+            projects,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -72,6 +102,10 @@ pub(crate) struct Filters {
     query: String,
     project: Option<String>,
     kind: Option<ConversationKind>,
+    // Keep this separate from query so toggling it never changes the user's
+    // search terms, escaping or input limits.
+    #[serde(default)]
+    codex_cli: bool,
     library: Library,
     pinned: bool,
     activity: Activity,
@@ -117,7 +151,7 @@ impl Navigator {
         let query = WorkspaceQuery::parse(&filters.query)?;
         match action {
             Action::Refresh => self.refresh(true)?,
-            Action::Sync => self.refresh(self.index.is_none())?,
+            Action::Sync => self.refresh(self.snapshot.is_none())?,
             Action::Filter { generation } => {
                 self.current(generation)?;
             }
@@ -152,7 +186,7 @@ impl Navigator {
                 };
                 // A failed receipt can still mean the host committed the change.
                 // Only a new snapshot can authorize another change in this case.
-                self.index = None;
+                self.snapshot = None;
                 if !matches!(self.catalog.request(command)?, WorkspaceReply::Ack) {
                     return Err(
                         "Unexpected Workspace organization receipt. Refresh the list.".into(),
@@ -169,7 +203,7 @@ impl Navigator {
             .generation
             .checked_add(1)
             .ok_or("Workspace catalog exhausted")?;
-        self.index = None;
+        self.snapshot = None;
         if discover {
             self.catalog.discover()?;
         }
@@ -182,13 +216,13 @@ impl Navigator {
             return Err("Invalid Workspace catalog snapshot.".into());
         }
         self.catalog.index_cli(&rows)?;
-        self.index = Some(WorkspaceSearchIndex::new(&rows));
+        self.snapshot = Some(Snapshot::new(&rows));
         self.generation = generation;
         Ok(())
     }
 
-    fn current(&self, generation: u32) -> Result<&WorkspaceSearchIndex, String> {
-        self.index
+    fn current(&self, generation: u32) -> Result<&Snapshot, String> {
+        self.snapshot
             .as_ref()
             .filter(|_| generation == self.generation)
             .ok_or_else(|| "The Workspace catalog changed. Refresh the list.".into())
@@ -196,6 +230,7 @@ impl Navigator {
 
     fn row(&self, generation: u32, id: &ConversationId) -> Result<&WorkspaceRow, String> {
         self.current(generation)?
+            .index
             .rows()
             .iter()
             .find(|row| row.id == *id)
@@ -224,22 +259,8 @@ impl Navigator {
     }
 
     fn project(&self, filters: Filters, query: &WorkspaceQuery) -> Result<Page, String> {
-        let index = self.current(self.generation)?;
+        let Snapshot { index, projects } = self.current(self.generation)?;
         let rows = index.rows();
-        let projects = rows
-            .iter()
-            .map(|row| row.cwd.as_str())
-            .filter(|cwd| {
-                !cwd.is_empty()
-                    && cwd.len() <= 8192
-                    && !contains_visual_spoofing(cwd)
-                    && !cwd.chars().any(char::is_control)
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .take(MAX_PROJECTS)
-            .map(String::from)
-            .collect();
         let mut attention = 0;
         let mut running = 0;
         let matches: Vec<_> = index
@@ -253,6 +274,9 @@ impl Navigator {
             })
             .filter(|row| {
                 filters.kind.is_none_or(|kind| kind == row.kind)
+                    && (!filters.codex_cli
+                        || (row.kind == ConversationKind::Cli
+                            && row.provider.eq_ignore_ascii_case("Codex")))
                     && (!filters.pinned || row.pinned)
                     && filters
                         .project
@@ -294,7 +318,7 @@ impl Navigator {
             .collect();
         Ok(Page {
             generation: self.generation,
-            projects,
+            projects: projects.clone(),
             total,
             attention,
             running,
@@ -328,7 +352,7 @@ mod tests {
 
     fn navigator(rows: &[WorkspaceRow]) -> Navigator {
         Navigator {
-            index: Some(WorkspaceSearchIndex::new(rows)),
+            snapshot: Some(Snapshot::new(rows)),
             generation: 7,
             ..Default::default()
         }
@@ -339,6 +363,7 @@ mod tests {
             query: String::new(),
             project: None,
             kind: None,
+            codex_cli: false,
             library: Library::Active,
             activity: Activity::All,
             pinned: false,
@@ -439,6 +464,45 @@ mod tests {
         assert_eq!(page.total, 1);
         assert!(!page.rows[0].available);
         assert!(nav.source(7, &rows[1].id).is_err());
+    }
+
+    #[test]
+    fn codex_scope_counts_only_exact_cli_matches_before_activity_and_paging() {
+        let mut rows: Vec<_> = (0..40).map(row).collect();
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.provider = "Codex".into();
+            row.runtime = RuntimeState::Running;
+            if index != 3 {
+                row.kind = ConversationKind::Cli;
+                row.id = ConversationId(format!("jterm:cli:v1:{index}"));
+            }
+        }
+        rows[0].provider = "codex".into();
+        rows[1].runtime = RuntimeState::Idle;
+        rows[1].facts.interrupted = true;
+        rows[2].tags.clear();
+        rows[4].cwd.push_str("-other");
+        rows[5].provider = "Codex Beta".into();
+        rows[6].provider = "Claude".into();
+        rows[7].kind = ConversationKind::Task;
+        let mut nav = navigator(&rows);
+        let result = page(
+            &mut nav,
+            Filters {
+                query: "tag:feature".into(),
+                project: Some("/projects/alpha".into()),
+                codex_cli: true,
+                activity: Activity::Running,
+                offset: PAGE,
+                ..filters()
+            },
+        );
+        assert_eq!(
+            (result.total, result.running, result.attention),
+            (33, 33, 1)
+        );
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0].id, rows[0].id);
     }
 
     #[test]

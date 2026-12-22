@@ -4998,6 +4998,13 @@ availableActions.push(
   {id:'workspace:search',label:'Search workspace conversations',enabled:()=>!document.querySelector('#toggle-agent').disabled,run:workbench.search},
   {id:'workspace:sessions',label:'Find CLI agent sessions',shortcuts:[['ctrl+shift+alt+g','Ctrl+Shift+Alt+G']],
     enabled:()=>!document.querySelector('#toggle-agent').disabled,run:()=>workbench.search('kind:cli')},
+  {id:'workspace:codex',label:'Show Codex CLI conversations',
+    paletteDetail:'Search the sidebar without starting a session',
+    paletteIcon:document.querySelector('#library-codex .ui-icon'),
+    shortcutTargets:[document.querySelector('#library-codex')],
+    enabled:()=>!document.querySelector('#toggle-agent').disabled,
+    unavailableReason:()=> 'Agent Workspace is disabled for this launch.',
+    run:()=>workbench.search(undefined,{codexOnly:true})},
   {id:'workspace:api_new',label:'New API conversation',enabled:()=>!document.querySelector('#workspace-api').hidden,run:workbench.newApi},
   {id:'workspace:task_new',label:'New native task',enabled:()=>!document.querySelector('#workspace-native').hidden,run:workbench.newTask},
 );

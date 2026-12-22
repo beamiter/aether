@@ -288,6 +288,10 @@ test('Command Center divider stays in physical columns after Chinese and emoji',
   const first = frame(['title', 'a', 'b', 'c', 'd', 'e', 'f', 'footer']);
   const next = frame(['title', 'x', 'a', 'b', 'c', 'd', 'e', 'footer']);
   assert.equal(frameKeys(first).cut, 24);
+  const decorated = structuredClone(first);
+  Array.from('▸ Command Center').forEach((text, i) => (decorated.rows[0][i] = cell(text)));
+  assert.equal(frameKeys(decorated).cut, 24);
+  assert.equal(detectPane(frameKeys(decorated), frameKeys(next), 1), null);
   assert.deepEqual(detectPane(frameKeys(first), frameKeys(next), 1), {
     top: 1,
     bottom: 7,
@@ -372,4 +376,42 @@ test('compact row keys preserve cell boundaries, styles, links and mixed color e
     assert.notEqual(key([cell, { ...tail, ...attr }]), original);
   }
   assert.notEqual(key([{ ...cell, text: 'ab' }, { ...tail, text: '' }]), original);
+});
+
+test('a changed file tab cancels motion even with an identical divider and overlapping source', () => {
+  const keys = (file, lines) => frameKeys({
+    cols: 14,
+    rows: [`        │ ${file} × `, ...[...lines].map(c => `        │ ${c}   `)]
+      .map(line => Array.from(line, text => ({ text, width: 1 }))),
+  });
+  const old = keys('a', 'abcdef');
+  assert.ok(detectPane(old, keys('a', 'xabcde'), 1));
+  assert.equal(detectPane(old, keys('b', 'xabcde'), 1), null);
+});
+
+test('a packed chat delta reuses both stationary panes only for the admitted base', async () => {
+  const { markCellSpan } = await import('../web/channel-rows.js');
+  const line = text => Array.from(text, text => ({ text, width: 1 }));
+  const header = line('Command Center│chat│a ×');
+  const base = line('Needs you     │abcd│src');
+  const frame = row => ({ cols: header.length, rows: [header, row] });
+  const cache = new WeakMap();
+  const old = frame(base);
+  frameKeys(old, cache);
+  const reads = [];
+  const changed = new Proxy(line('Needs you     │efgh│src'), {
+    get(row, key) {
+      if (/^\d+$/.test(String(key))) reads.push(Number(key));
+      return Reflect.get(row, key);
+    },
+  });
+  markCellSpan(changed, base, 15, 19);
+  const current = frame(changed);
+  const actual = frameKeys(current, cache, old);
+  assert.deepEqual(reads, [14, 19, 15, 16, 17, 18]);
+  assert.deepEqual(actual, frameKeys(current));
+  const unrelated = frame(line('Other         │abcd│src'));
+  const otherCache = new WeakMap();
+  frameKeys(unrelated, otherCache);
+  assert.deepEqual(frameKeys(current, otherCache, unrelated), actual);
 });

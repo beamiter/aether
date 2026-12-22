@@ -300,3 +300,21 @@ test('scoped queries transfer the complete search string only on explicit activa
   ui.enter();
   assert.deepEqual(calls, ['Provider:Codex 中文']);
 });
+
+test('palette searches the sidebar hint and restores it after temporary unavailability', () => {
+  let enabled = true;
+  const action = {
+    id:'workspace:codex', label:'Show Codex CLI conversations', paletteDetail:'Search the sidebar',
+    enabled:() => enabled, unavailableReason:() => 'Disabled for this launch', run:() => {},
+  };
+  const ui = palette([action]);
+  ui.search('codex sidebar');
+  const hint = ui.buttons[0].children[0].children[0];
+  assert.equal(hint.textContent, action.paletteDetail);
+  enabled = false;
+  ui.shell.refreshAvailability();
+  assert.equal(hint.textContent, 'Disabled for this launch');
+  enabled = true;
+  ui.shell.refreshAvailability();
+  assert.equal(hint.textContent, action.paletteDetail);
+});

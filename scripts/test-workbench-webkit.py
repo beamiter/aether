@@ -159,6 +159,18 @@ def exercise_commands(driver):
     """, "workspace search was not routed to the sidebar")
     rows(driver, 2)
     driver.click("#library-reset")
+    palette(driver, "Show Codex CLI conversations")
+    check(driver, """
+        document.activeElement.id === 'library-query' && !document.activeElement.value &&
+        document.querySelector('#library-kind').value === 'Cli' &&
+        document.querySelector('#library-codex').getAttribute('aria-pressed') === 'true'
+    """, "Codex palette action did not focus the scoped sidebar")
+    rows(driver, 2)
+    driver.click("#library-codex")
+    check(driver, """
+        !document.querySelector('#library-kind').value &&
+        document.querySelector('#library-codex').getAttribute('aria-pressed') === 'false'
+    """, "Codex scope did not restore the previous conversation type")
     rows(driver, 2)
     print(json.dumps({"palette_search": True, "tab_actions": True, "block_clear_and_undo": True}), flush=True)
 

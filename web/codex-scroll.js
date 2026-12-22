@@ -1,4 +1,4 @@
-import { rowCell } from './channel-rows.js';
+import { admittedRows, cellSpanForBase, rowCell } from './channel-rows.js';
 
 // Compare complete cells, including wide continuations and rendition. Never
 // infer row locations from JavaScript string length or glyph measurements.
@@ -21,6 +21,8 @@ export function detectShift(from, to, direction, split = false) {
   let best = null,
     score = 2;
   for (let distance = 1; distance <= Math.min(12, Math.floor(n / 3)); distance++) {
+    // Keep ties for ambiguity detection, skip strictly shorter overlaps.
+    if (end - top < distance + score) break;
     let start = top,
       weight = 0,
       first = null,
@@ -56,32 +58,27 @@ export function detectShift(from, to, direction, split = false) {
 // A header label and a continuous physical divider distinguish native
 // sidebars from box drawing in source text. Width-zero continuation cells
 // still occupy their column and must not be flattened into JavaScript text.
-function divider(frame) {
-  const header = frame.rows[0];
-  if (!header) return -1;
+function layout(header, cols) {
   const columns = [];
-  const text = (first, last) => {
-    let value = '';
-    for (let x = first; x < last; x++) value += rowCell(header, x).text;
-    return value;
-  };
-  for (let x = 8; x < frame.cols - 1; x++) {
-    if (rowCell(header, x).text !== '│') continue;
-    const left = text(0, x);
-    const right = text(x + 1, frame.cols);
-    if (left.includes('Command Center') || right.includes('×')) columns.push(x);
+  let title = '', center = '', file = '';
+  // Read the header once. Reject ambiguous dividers instead of repeatedly
+  // rebuilding prefixes and suffixes for every box glyph on the line.
+  for (let x = 0; x < cols; x++) {
+    const ch = rowCell(header, x).text;
+    if (ch !== '│') {
+      title += ch;
+      continue;
+    }
+    if (!columns.length && title.includes('Command Center')) center = title;
+    if (columns.length === 2) return null;
+    columns.push(x);
+    title = '';
   }
-  // Admit two rails only with both sidebar headers in their outer panes.
-  if (columns.length > 2) return -2;
-  if (columns.length === 2) {
-    if (
-      !text(0, columns[0]).includes('Command Center') ||
-      !text(columns[1] + 1, frame.cols).includes('×')
-    )
-      return -2;
-    return columns;
-  }
-  return columns[0] ?? -1;
+  if (columns.length && (!center || columns.length === 2) && title.includes('×')) file = title;
+  if (!center && !file) return { columns: [], center, file };
+  if (columns[0] < 8 || columns.at(-1) >= cols - 1 ||
+      (columns.length === 2 && (!center || !file || columns[1] <= columns[0] + 1))) return null;
+  return { columns, center, file };
 }
 
 // Initial channel snapshots use CSS colors; packed deltas can use RGB integers.
@@ -122,28 +119,36 @@ function paneKey(row, start, end) {
   return JSON.stringify([text, runs]);
 }
 
-export function frameKeys(frame, cache = new WeakMap()) {
-  const dividerColumns = divider(frame);
-  if (dividerColumns === -2) return null;
-  const columns = Array.isArray(dividerColumns)
-    ? dividerColumns
-    : dividerColumns < 0
-      ? []
-      : [dividerColumns];
-  const cut = Array.isArray(dividerColumns) ? columns.join(',') : dividerColumns;
+export function frameKeys(frame, cache = new WeakMap(), previousFrame = null) {
+  const rows = admittedRows(frame.rows);
+  if (!rows.length || rows.length > 512) return null;
+  const header = layout(rows[0], frame.cols);
+  if (!header) return null;
+  const { columns, center, file } = header;
+  const cut = columns.length === 2 ? columns.join(',') : columns[0] ?? -1;
+  const previous = columns.length && previousFrame ? admittedRows(previousFrame.rows) : null;
   const ranges = [...columns, frame.cols].map((end, i) => [
     i === 0 ? 0 : columns[i - 1] + 1,
     end,
   ]);
   const panes = ranges.map(() => []);
-  for (const row of frame.rows) {
+  for (let y = 0; y < rows.length; y++) {
+    const row = rows[y];
     if (columns.some((x) => rowCell(row, x).text !== '│')) return null;
     let entry = cache.get(row);
     if (!entry || entry.cut !== cut || entry.cols !== frame.cols) {
+      // A packed update can replace the whole row just to change one pane.
+      // Reuse only signatures proven unchanged against this exact base row.
+      const base = previous?.[y];
+      const before = base && cache.get(base);
+      const span = before?.cut === cut && before.cols === frame.cols
+        ? cellSpanForBase(row, base) : null;
       entry = {
         cut,
         cols: frame.cols,
-        panes: ranges.map(([start, end]) => paneKey(row, start, end)),
+        panes: ranges.map(([start, end], i) =>
+          span && (span.last <= start || span.first >= end)
+            ? before.panes[i] : paneKey(row, start, end)),
       };
       cache.set(row, entry);
     }
@@ -152,6 +157,8 @@ export function frameKeys(frame, cache = new WeakMap()) {
   return {
     cut,
     cols: frame.cols,
+    center,
+    file,
     ranges,
     panes,
     left: panes[0],
@@ -160,7 +167,8 @@ export function frameKeys(frame, cache = new WeakMap()) {
 }
 
 export function detectPane(from, to, direction) {
-  if (!from || !to || from.cols !== to.cols || from.cut !== to.cut) return null;
+  if (!from || !to || from.cols !== to.cols || from.cut !== to.cut ||
+      from.center !== to.center || from.file !== to.file) return null;
   const hits = from.panes
     .map((pane, i) => {
       const hit = detectShift(pane, to.panes[i], direction, from.panes.length > 1);
@@ -192,7 +200,7 @@ export function installCodexScroll({
   const reduced = () =>
     globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   const rowCache = new WeakMap();
-  const keys = (frame) => frameKeys(frame, rowCache);
+  const keys = (frame, base) => frameKeys(frame, rowCache, base);
   let previous = null,
     raw = null,
     travel = null,
@@ -386,7 +394,7 @@ export function installCodexScroll({
         width: canvas.width,
         height: canvas.height,
         layout: frame.layout,
-        keys: active ? keys(frame) : null,
+        keys: active ? keys(frame, oldFrame?.frame) : null,
       };
       if (!active) {
         travel = null;
@@ -413,12 +421,10 @@ export function installCodexScroll({
       const sameRows =
         oldFrame.keys.cut === previous.keys.cut &&
         oldFrame.keys.cols === previous.keys.cols &&
-        oldFrame.keys.left.every((key, i) => key === previous.keys.left[i]) &&
-        oldFrame.keys.right.every((key, i) => key === previous.keys.right[i]) &&
-        (!oldFrame.keys.panes ||
-          oldFrame.keys.panes.every((pane, p) =>
-            pane.every((key, i) => key === previous.keys.panes?.[p]?.[i]),
-          ));
+        oldFrame.keys.panes.every((pane, p) =>
+          pane.length === previous.keys.panes[p].length &&
+          pane.every((key, i) => key === previous.keys.panes[p][i]),
+        );
       if (sameRows && travel) {
         draw();
         return;

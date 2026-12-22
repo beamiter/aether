@@ -110,6 +110,15 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                         Action::Click { row, col, double }
                     }
                 };
+                // Command Center also hides the cursor. Skip the full text
+                // projection unless a closable tab could be present.
+                if !frame
+                    .rows()
+                    .first()
+                    .is_some_and(|row| row.cells.iter().any(|c| c.character == '×'))
+                {
+                    return Ok(None);
+                }
                 let Some(mut preview) =
                     screen(&frame).and_then(|text| Preview::begin(&text, pid, action))
                 else {

@@ -131,6 +131,7 @@ vim9:open
 workflow:open workflows_palette open_workflows
 workspace:api toggle_ai_panel open_ai_panel
 workspace:api_new
+workspace:codex
 workspace:mission
 workspace:native
 workspace:queue toggle_tasks_panel

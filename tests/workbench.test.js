@@ -126,6 +126,11 @@ function sidebar(allowed=true) {
   const calls = [], opens = [], renamed = [];
   const library = get('workspace-library'), search = get('library-query');
   const list = get('library-rows');
+  library.querySelectorAll = selector => selector === '[data-activity]' ? ['all','running','attention'].map(activity => {
+    const button = get('activity-'+activity);
+    button.dataset.activity = activity;
+    return button;
+  }) : [];
   get('library-archive').value = 'active';
   const navigation = installWorkspaceNavigation(document,{
     read:() => '', write:() => {},
@@ -313,6 +318,72 @@ test('pin and rename use exact IDs and archive is blocked while a session is att
   assert.deepEqual(h.calls[3].action,{operation:'organize',id:peer.id,generation:3,change:{field:'archive',value:true}});
   await h.calls[3].reply(page([active],4));
   assert.equal(h.list.children.length,1);
+});
+
+test('Codex scope preserves other filters and restores the previous type without opening a session',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page());
+  const project = h.get('library-project'), option = project.children[1];
+  const kind = h.get('library-kind'), button = h.get('library-codex');
+  project.value = '/work';
+  kind.value = 'Task';
+  h.get('library-archive').value = 'all';
+  h.get('activity-running').click();
+  await h.calls[1].reply(page());
+  h.input('title:"修改 UI"');
+  button.click();
+  const filters = {query:'title:"修改 UI"',kind:'Cli',project:'/work',codex_cli:true,
+    library:'all',activity:'running',pinned:false,offset:0};
+  assert.deepEqual(h.calls[2].filters,filters);
+  assert.deepEqual(h.calls[2].action,{operation:'filter',generation:1});
+  assert.equal(button.getAttribute('aria-pressed'),'true');
+  assert.equal(kind.value,'Cli');
+  await h.calls[2].reply(page());
+  assert.equal(project.children[1],option);
+  h.navigation.find(undefined,{codexOnly:true});
+  h.flush();
+  assert.equal(h.document.activeElement,h.search);
+  assert.equal(h.calls.length,3);
+  button.click();
+  assert.equal(button.getAttribute('aria-pressed'),'false');
+  assert.equal(kind.value,'Task');
+  delete filters.codex_cli;
+  assert.deepEqual(h.calls[3].filters,{...filters,kind:'Task'});
+  await h.calls[3].reply({...page(),projects:['/work','/new']});
+  assert.equal(project.children[2].value,'/new');
+  assert.equal(project.value,'/work');
+  assert.deepEqual(h.opens,[]);
+});
+
+test('Codex palette entry reveals the sidebar, respects disabled mode and yields to manual filters',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page());
+  const button = h.get('library-codex'), kind = h.get('library-kind');
+  h.get('toggle-agent').click();
+  h.navigation.find(undefined,{codexOnly:true});
+  assert.equal(h.document.activeElement,h.search);
+  assert.equal(h.calls[1].action.operation,'refresh');
+  assert.equal(h.calls[1].filters.codex_cli,true);
+  assert.equal(h.calls[1].filters.kind,'Cli');
+  await h.calls[1].reply(page([],2));
+  assert.equal(h.calls.length,2);
+  kind.value = 'Api';
+  kind.emit('change');
+  assert.equal(button.getAttribute('aria-pressed'),'false');
+  assert.equal(h.calls[2].filters.codex_cli,undefined);
+  await h.calls[2].reply(page([],2));
+  button.click();
+  h.get('library-reset').click();
+  await h.calls[3].reply(page([],2));
+  assert.equal(h.calls[4].filters.kind,null);
+  assert.equal(h.calls[4].filters.codex_cli,undefined);
+  assert.equal(button.getAttribute('aria-pressed'),'false');
+  await h.calls[4].reply(page([],2));
+  assert.deepEqual(h.opens,[]);
+  const off = sidebar(false);
+  off.navigation.find(undefined,{codexOnly:true});
+  assert.deepEqual(off.calls,[]);
+  assert.equal(off.get('workspace-library').hidden,true);
 });
 
 test('palette search resets stale filters and disabled sidebar performs no discovery',async () => {

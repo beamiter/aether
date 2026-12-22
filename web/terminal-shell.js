@@ -24,7 +24,7 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
   const lowerTerm = term.toLowerCase();
   const words = lowerTerm.split(/\s+/);
   const strict = rows.filter(action => {
-    const text = [action.label, ...keysFor(action)].join(' ').toLowerCase();
+    const text = [action.label, action.paletteDetail ?? '', ...keysFor(action)].join(' ').toLowerCase();
     return words.every(word => text.includes(word));
   });
   if (strict.length) {
@@ -101,8 +101,12 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
       const message = action.unavailableReason?.() ?? 'Not available in this view.';
       if (reason.textContent !== message) reason.textContent = message;
-    } else if (button.getAttribute('aria-disabled') !== null) button.removeAttribute('aria-disabled');
-    if (reason.hidden !== !unavailable) reason.hidden = !unavailable;
+    } else {
+      if (button.getAttribute('aria-disabled') !== null) button.removeAttribute('aria-disabled');
+      if (action.paletteDetail && reason.textContent !== action.paletteDetail) reason.textContent = action.paletteDetail;
+    }
+    const hideReason = !unavailable && !action.paletteDetail;
+    if (reason.hidden !== hideReason) reason.hidden = hideReason;
     return !unavailable;
   }
 
@@ -137,6 +141,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       const label = document.createElement('span');
       label.textContent = action.label;
       button.type = 'button';
+      if (action.paletteIcon?.localName === 'svg') button.append(action.paletteIcon.cloneNode(true));
       button.append(label);
       const reason = document.createElement('small');
       label.append(reason);

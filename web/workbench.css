@@ -244,6 +244,24 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   font-size: .97rem;
 }
 #terminal-sidebar .sidebar-search input::placeholder {color: var(--muted);}
+.sidebar-project {display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px;}
+#terminal-sidebar #library-codex {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-weight: 600;
+  border-color: var(--border);
+}
+#terminal-sidebar #library-codex .ui-icon {width: 1.15em; height: 1.15em; stroke-width: 2.5;}
+#terminal-sidebar #library-codex[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+@container sidebar (width < 13rem) {
+  .sidebar-project {grid-template-columns: minmax(0,1fr);}
+}
 .sidebar-filters {display: grid; grid-template-columns: minmax(0,.82fr) minmax(0,1.1fr) auto; gap: 5px;}
 .sidebar-activity, #workspace-jumps {display: flex; align-items: center; gap: 2px;}
 #terminal-sidebar :is(.sidebar-activity,#workspace-jumps) button {
@@ -1213,6 +1231,8 @@ select:not([multiple]) {
 }
 #command-palette-results {margin: 0; max-height: min(45vh,32rem);}
 #command-palette-results button span {min-width: 0; overflow-wrap: anywhere; unicode-bidi: plaintext;}
+#command-palette-results button > .ui-icon {color: var(--accent); width: 1.4rem; height: 1.4rem;}
+#command-palette-results button > .ui-icon + span {flex: 1;}
 #command-palette-results button kbd {white-space: normal; text-align: end;}
 #block-clear-review {max-width: min(32rem,calc(100vw - 32px));}
 #workspace-tab-title-menu {
