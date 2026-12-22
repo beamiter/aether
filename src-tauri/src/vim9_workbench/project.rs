@@ -868,7 +868,10 @@ mod tests {
         let mut no_peek = state.clone();
         no_peek.capabilities.retain(|id| id != "simple_file_peek");
         tools.source(&no_peek);
-        assert_eq!(tools.expired_choices().unwrap().keys, [key.clone()]);
+        assert_eq!(
+            tools.expired_choices().unwrap().keys.as_slice(),
+            std::slice::from_ref(key)
+        );
         assert!(tools.choose(root, &state, again.id, key).is_err());
         assert!(matches!(
             tools.choose(root, &state, again.id, &again.entries[0].key),
