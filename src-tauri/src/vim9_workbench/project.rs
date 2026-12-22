@@ -27,6 +27,7 @@ struct Cursor {
     // A delayed extended query must never become a filename when the
     // provider drops support while Vim stays on the same line.
     extended_query: bool,
+    file_picker: bool,
     window: i64,
     buffer: i64,
     changedtick: u64,
@@ -37,6 +38,7 @@ impl From<&Vim9Snapshot> for Cursor {
     fn from(s: &Vim9Snapshot) -> Self {
         Self {
             extended_query: Vim9SimpleQuery::extended(s),
+            file_picker: Vim9SimpleQuery::parse("[", s).is_some(),
             window: s.window,
             buffer: s.buffer,
             changedtick: s.changedtick,
@@ -82,6 +84,8 @@ struct Choice {
     title: String,
     directory: bool,
     direct: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<String>,
     unavailable: Option<&'static str>,
 }
 
@@ -103,6 +107,7 @@ struct Workbench {
     status: String,
     quick_query: bool,
     extended_query: bool,
+    file_picker: bool,
     quickfix_results: bool,
     tests: bool,
     terminal_toggle: bool,
@@ -162,6 +167,7 @@ impl Workbench {
             status: state.workbench.status_text(),
             quick_query: Vim9SimpleQuery::supported(state),
             extended_query: Vim9SimpleQuery::extended(state),
+            file_picker: Vim9SimpleQuery::parse("[", state).is_some(),
             quickfix_results: Vim9SimpleQuery::quickfix_results(state)
                 && !state.quickfix.items.is_empty(),
             tests: Vim9WorkbenchAction::ALL.iter().any(|&action| {
@@ -492,11 +498,19 @@ impl Tools {
                     QUERY_KEY.into()
                 };
                 let unavailable = row.unavailable_reason(state);
+                // Keep the preview and jump as separate one-shot actions. The
+                // WebView receives only menu keys, never a source selector.
+                let preview = row.peek(state).map(|peek| {
+                    let key = format!("simple-preview-{}", result.entries.len());
+                    menu.actions.insert(key.clone(), Target::Query(peek));
+                    key
+                });
                 result.entries.push(Choice {
                     key: key.clone(),
                     title: row.title(),
                     directory: false,
                     direct,
+                    preview,
                     unavailable,
                 });
                 if unavailable.is_none() {
@@ -646,6 +660,7 @@ impl Menu {
                 title,
                 directory: false,
                 direct: false,
+                preview: None,
                 unavailable,
             });
         }
@@ -659,6 +674,7 @@ impl Menu {
             title: title.into(),
             directory: false,
             direct: false,
+            preview: None,
             unavailable: None,
         });
     }
@@ -705,6 +721,7 @@ impl Menu {
                     title: format!("{name}/"),
                     directory: true,
                     direct: false,
+                    preview: None,
                     unavailable: None,
                 });
             }
@@ -807,6 +824,66 @@ mod tests {
     }
 
     #[test]
+    fn source_preview_is_bound_to_the_displayed_item_and_optional_protocol() {
+        let mut state: Vim9Snapshot = serde_json::from_value(serde_json::json!({
+            "connected": true, "mode":"n", "file":"/src/test.py", "root":"/src",
+            "window":1001, "buffer":4, "line":1, "column":2, "changedtick":5, "line_count":24,
+            "capabilities":["simple_quick_query","simple_quick_query_v3","simple_inspector",
+                "simple_file_results","simple_file_items","simple_file_peek"],
+            "file_items":[{"label":"test_login","detail":"test failed","kind":"test",
+                "line":14,"column":5,"fingerprint":"a".repeat(64)}]
+        }))
+        .unwrap();
+        let query = Vim9SimpleQuery::parse("[test", &state).unwrap();
+        let rows = query.rows(&state, 9);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].peek(&state).is_none());
+        let preview = rows[0].peek(&state).unwrap();
+        state.workbench.provider = "simple".into();
+        state.workbench.native = true;
+        state.workbench.window = state.window;
+        state.workbench.buffer = state.buffer;
+        state.workbench.changedtick = state.changedtick;
+        let mut tools = Tools::default();
+        let root = Path::new("/src");
+        let source = tools.source(&state);
+        let menu = tools
+            .lookup(root, &state, "[test", "", false, source)
+            .unwrap();
+        let key = menu.entries[0].preview.as_ref().unwrap();
+        assert_ne!(key, &menu.entries[0].key);
+        assert!(menu.entries[1].preview.is_none());
+        assert!(!serde_json::to_string(&menu)
+            .unwrap()
+            .contains("fingerprint"));
+        let command = tools.choose(root, &state, menu.id, key).unwrap();
+        assert_eq!(
+            serde_json::to_value(command).unwrap()["action"],
+            "workbench_peek"
+        );
+        assert!(tools.choose(root, &state, menu.id, key).is_err());
+        let again = tools
+            .lookup(root, &state, "[test", "", false, source)
+            .unwrap();
+        let mut no_peek = state.clone();
+        no_peek.capabilities.retain(|id| id != "simple_file_peek");
+        tools.source(&no_peek);
+        assert_eq!(tools.expired_choices().unwrap().keys, [key.clone()]);
+        assert!(tools.choose(root, &state, again.id, key).is_err());
+        assert!(matches!(
+            tools.choose(root, &state, again.id, &again.entries[0].key),
+            Ok(Vim9Command::WorkbenchPick { .. })
+        ));
+        let wire = serde_json::to_value(preview.command(&state).unwrap()).unwrap();
+        assert_eq!(wire["action"], "workbench_peek");
+        assert_eq!(wire["file_item"]["fingerprint"], "a".repeat(64));
+        state.capabilities.retain(|id| id != "simple_file_peek");
+        assert!(preview.command(&state).is_err());
+        assert!(rows[0].peek(&state).is_none());
+        assert!(rows[0].command(&state).is_ok());
+    }
+
+    #[test]
     fn tests_menu_binds_each_advertised_action_and_rechecks_on_activation() {
         let root = Path::new("/project");
         let mut state = simple();
@@ -818,14 +895,22 @@ mod tests {
             .into_iter()
             .filter(|action| action.capability().starts_with("simple_test_"))
             .collect::<Vec<_>>();
-        assert_eq!(actions.len(), 7);
+        let count = if actions
+            .iter()
+            .any(|action| action.capability() == "simple_test_setup")
+        {
+            8
+        } else {
+            7
+        };
+        assert_eq!(actions.len(), count);
         for action in actions {
             state.capabilities.push(action.capability().into());
             assert!(Workbench::read(&state).unwrap().tests);
             let menu = tools
                 .lookup(root, &state, ">tests ", "", false, None)
                 .unwrap();
-            assert_eq!(menu.entries.len(), 7);
+            assert_eq!(menu.entries.len(), count);
             let enabled: Vec<_> = menu
                 .entries
                 .iter()

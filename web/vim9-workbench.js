@@ -136,6 +136,9 @@ function installVim9(document, invoke) {
     fallback.disabled = !current;
     input.disabled = !inputEntry();
     viewport.hidden = !current;
+    const body=byId('vim9-body');
+    if(current?.ptyLive&&current.connected)body.dataset.vimLive='';
+    else delete body.dataset.vimLive;
   }
 
   function paintView() {
@@ -160,6 +163,13 @@ function installVim9(document, invoke) {
     if (current) {
       const label = liveLabel+(current.file?' · '+current.file:'')+(current.mode?' · '+current.mode:'')+(current.modified?' · Modified':'');
       if(report.textContent!==label)report.textContent=label;
+      if(byId('terminal-tools').dataset.center==='vim9-workbench' && current.ptyLive && current.connected){
+        const heading=byId('center-heading');
+        const filename=(current.file||'').split('/').pop() || 'Vim';
+        const title=(current.modified?'● ':'')+filename;
+        if(heading.textContent!==title)heading.textContent=title;
+        if(heading.title!==label)heading.title=label;
+      }
     }
     const cursor = showNative ? frame.cursor : terminal && {row: terminal.cursor_row, column: terminal.cursor_col};
     if (cursor) {
@@ -187,6 +197,10 @@ function installVim9(document, invoke) {
       clearPaint(terminalCanvas);
       guiCanvas.hidden = true;
       report.textContent = 'Choose a local file or project to open in Vim9.';
+      if(byId('terminal-tools').dataset.center==='vim9-workbench'){
+        byId('center-heading').textContent='Vim9 Workbench';
+        byId('center-heading').removeAttribute('title');
+      }
       controls();
       return;
     }
@@ -351,6 +365,7 @@ function installVim9(document, invoke) {
     void invoke('watch_vim9_shell',{stream}).catch(()=>error('Shell Vim integration unavailable.'));
   }
   byId('terminal-tools').addEventListener('aether-center-change',()=>{
+    byId('center-heading').removeAttribute('title');
     if(inputEntry() && byId('terminal-tools').dataset.center==='vim9-workbench'){
       requestAnimationFrame(()=>{
         if(inputEntry()&&root.open&&byId('terminal-tools').dataset.center==='vim9-workbench'&&

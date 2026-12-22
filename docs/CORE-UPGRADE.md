@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## 92f573f · 2026-12-22
+
+The session, bridge and desktop use `92f573faaa73245e58c8a98e897be20104457e38`.
+The five Vim9 workbenches share the file picker, source previews and
+session test setup. Quick Open binds preview and jump to separate menu
+keys. The WebView never supplies a file item, runner or command string.
+The host adapter retains its original source identity.
+
 ## 7f107a5 · 2026-12-22
 
 The session, bridge and desktop use `7f107a58efa288da208be5bbed1b0cb6d09112ce`.

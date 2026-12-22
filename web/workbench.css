@@ -1307,7 +1307,8 @@ select:not([multiple]) {
 #vim9-screen > canvas {display: block;}
 #vim9-project {border: 1px solid var(--border); border-radius: var(--radius-md); margin: 6px 0; background: var(--panel);}
 #vim9-project > summary {cursor: pointer; padding: 6px 10px; font-weight: 600;}
-#vim9-project > summary span {font-weight: normal; color: var(--muted); font-size: .92em; padding-inline-start: 6px;}
+#vim9-project:not([data-picker]) .vim9-picker-label,
+#vim9-project[data-picker] .vim9-project-label {display: none;}
 #vim9-project[open] {padding: 0 10px 8px; max-height: min(45vh,26rem); overflow: auto; overscroll-behavior: contain;}
 #vim9-project[open] > summary {padding-inline: 0;}
 #vim9-project :is(#vproject-root,#vproject-jobs) {margin: 4px 0; color: var(--muted); unicode-bidi: plaintext; white-space: pre-wrap;}
@@ -1326,7 +1327,7 @@ select:not([multiple]) {
 #vproject-diagnostics button {text-align: left; unicode-bidi: plaintext; overflow-wrap: anywhere; border-color: transparent; background: transparent;}
 #vproject-diagnostics button:hover:enabled {color: var(--accent); background: var(--accent-soft);}
 #vproject-status {color: var(--muted); font-size: .93rem;}
-#vim9-project[data-picker] > :not(summary,#vproject-root,#vproject-lookup,#vproject-sections,#vproject-detail,#vproject-choices,#vproject-status) {display: none;}
+#vim9-project[data-picker] > :not(summary,#vproject-simple,#vproject-root,#vproject-lookup,#vproject-sections,#vproject-detail,#vproject-choices,#vproject-status) {display: none;}
 #vim9-project[data-picker] #vproject-root {overflow: hidden; white-space: nowrap; text-overflow: ellipsis;}
 #vim9-project[data-picker] #vproject-choices {max-height: min(18vh,12rem);}
 #terminal-tools[data-center="vim9-workbench"] #vim9-workbench[open],
@@ -1345,6 +1346,59 @@ select:not([multiple]) {
 #terminal-tools[data-center="vim9-workbench"] #vim9-project {flex: 0 1 auto; min-height: 7rem;}
 #terminal-tools[data-center="vim9-workbench"] #vim9-project:not([open]) {min-height: 0;}
 #terminal-tools[data-center="vim9-workbench"] #vim9-project:not([open]) {flex-shrink: 0;}
+/* Keep the terminal grid stable while a result is inspected. The project
+   browser can expand in the layout. Quick Open floats above a live editor. */
+#terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] {
+  position: relative;
+  min-height: 0;
+}
+#terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] #vim9-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] #vim9-toolbar {
+  margin: 0 9rem 6px 0;
+  min-height: 2.35rem;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+#vim9-body[data-vim-live] #vim9-toolbar > * {flex-shrink: 0; white-space: nowrap;}
+#terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] #vim9-project:not([open]) {
+  position: absolute;
+  inset: 0 0 auto auto;
+  z-index: 1;
+  margin: 0;
+  min-height: 0;
+}
+#terminal-tools[data-center="vim9-workbench"] #vim9-project[open][data-picker] {
+  position: absolute;
+  z-index: 3;
+  inset: 0 auto auto 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(100%, 50rem);
+  max-height: min(96%, 36rem);
+  margin: 0;
+  padding: 6px 14px 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 12px 40px #0008;
+  scrollbar-width: thin;
+}
+#vim9-project[data-picker] :is(#vproject-parent,#vproject-refresh),
+#vim9-project[data-picker][data-filtered] :is(#vproject-simple,#vproject-root,#vproject-sections) {display: none;}
+#vim9-project[data-picker] #vproject-root {font-size: .91rem;}
+#vim9-project[data-picker] #vproject-detail {max-height: 4.5em; overflow: auto;}
+#vim9-project[data-picker] #vproject-status {margin: 4px 0;}
+#vim9-project[data-picker] #vproject-choices {max-height: min(32vh, 18rem);}
+#vim9-project[data-picker] #vproject-choices button {padding: 7px 9px;}
+#vproject-peek button {color: var(--accent); border-color: var(--accent-border);}
 #terminal-tools[data-center="ssh-files"] #ssh-files {padding-inline: 4px; max-width: 90rem; margin: auto;}
 #terminal-tools[data-center="ssh-files"] #files-entries {
   width: 100%;

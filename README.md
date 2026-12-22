@@ -1661,6 +1661,21 @@ to search changed files, `&warning` for quickfix entries, `'config` for
 recent files or `?format` for key bindings. Older configurations keep those
 prefixes available for filenames.
 
+With the matching JVide bridge, Quick Open accepts `[` to search the current
+file's diagnostics, tests, Git changes and symbols. Try `[test login`, `[git`,
+`[symbol` or `[error`. `@name` also offers direct symbol results. Enter on a
+result moves Vim's cursor, and the final row opens the full Vim picker. The
+`>inspector` action opens JVide's file sidebar. Results retain their source
+identity and become unavailable when the source or provider changes. The
+bridge advertises these entries only when JVide supplies the matching hooks.
+
+With the matching JVide preview capability, press **Ctrl+Enter** on a
+current-file or symbol result to inspect the exact item without moving the
+source cursor. **Space vf** in Vim opens the same picker. **Esc** returns,
+**Ctrl+V** splits, and **Ctrl+D** previews a selected Git hunk. For a trusted
+project, **Ctrl+T** selects a session runner. **Ctrl+R** runs only the selected
+test, **Ctrl+E** visits its failure and **Ctrl+L** opens that run's log.
+
 With Vimrc v17, choose **Tests** on the Simple bar or type `>tests` in the
 picker. You can run the nearest test, run a file or project, repeat the
 last test, inspect results or move to the next or previous failure. Choose

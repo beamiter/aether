@@ -526,3 +526,105 @@ test('a collapsed project panel yields only advertised SimpleTerminal mappings',
   assert.equal(binding(f8),'next_problem');
   assert.equal(binding(shift),'previous_problem');
 });
+
+test('file overview hints follow negotiated support and retire on provider loss',()=>{
+  const h=fixture();
+  h.update('one',2,{...quickSimple,file_picker:true},'file-items');
+  assert.match(h.el('detail').textContent,/\[test tests/);
+  assert.match(h.el('query').placeholder,/\[file overview/);
+  typeQuery(h,'[test login');
+  h.update('one',3,quickSimple,'provider-lost');
+  assert.ok(!h.el('query').placeholder.includes('[file overview'));
+  assert.equal(h.el('choices').children.length,0);
+});
+
+test('file previews follow only the selected live row and never fall back to a jump',async()=>{
+  const h=fixture();
+  h.update('one',2,{...quickSimple,file_picker:true},'source');
+  h.defer({kind:'choices',value:{id:'pick',quick_query:true,entries:[
+    {title:'alpha',key:'jump-a',preview:'peek-a',direct:true},
+    {title:'beta',key:'jump-b',preview:'peek-b',direct:true},
+    {title:'Vim',key:'simple-query',direct:false},
+  ]}});
+  typeQuery(h,'[test');
+  h.key('Enter',{ctrlKey:true,isComposing:true});
+  assert.equal(h.calls.length,0);
+  h.key('Enter');await settle();
+  const first=h.el('peek').children[0];
+  assert.equal(h.el('peek').hidden,false);
+  h.key('ArrowDown');
+  first.click();
+  h.key('Enter',{ctrlKey:true,isComposing:true});
+  h.key('Enter',{ctrlKey:true,repeat:true});
+  assert.equal(h.calls.length,1);
+  h.key('ArrowDown');
+  assert.ok(h.el('peek').hidden);
+  h.key('Enter',{ctrlKey:true});
+  assert.equal(h.calls.length,1);
+  h.key('ArrowUp');
+  h.key('Enter',{ctrlKey:true});await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'pick',key:'peek-b'}});
+  assert.equal(h.focus(),'vim');assert.ok(h.el('peek').hidden);
+});
+
+test('an expired preview cannot reactivate or invalidate a still-current jump',async()=>{
+  const h=fixture();
+  h.update('one',2,{...quickSimple,file_picker:true},'source');
+  h.defer({kind:'choices',value:{id:'pick',quick_query:true,entries:[
+    {title:'alpha',key:'jump',preview:'preview',direct:true},
+    {title:'Vim',key:'simple-query',direct:false},
+  ]}});
+  typeQuery(h,'@alpha');h.key('Enter');await settle();
+  const stale=h.el('peek').children[0];
+  h.project.update({entryId:'one',connected:true,ptyLive:true,workbenchSource:'source',
+    expiredChoices:{menu:'pick',keys:['preview']}});
+  assert.equal(h.el('peek').hidden,true);
+  h.key('Enter',{ctrlKey:true});stale.click();await settle();
+  assert.equal(h.calls.length,1);
+  h.key('Enter');await settle();
+  assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'pick',key:'jump'}});
+});
+
+test('an arrow queued before file matches arrive follows its own search draft',async()=>{
+  const h=fixture();
+  h.update('one',2,{...quickSimple,file_picker:true},'source');
+  h.defer({kind:'choices',value:{id:'pick',quick_query:true,entries:[
+    {title:'alpha',key:'jump-a',preview:'peek-a',direct:true},
+    {title:'beta',key:'jump-b',preview:'peek-b',direct:true},
+    {title:'Vim',key:'simple-query',direct:false},
+  ]}});
+  typeQuery(h,'[test');
+  h.key('ArrowDown');
+  h.key('Enter');await settle();
+  assert.equal(h.el('query').attributes['aria-activedescendant'],'vproject-choice-1');
+  assert.equal(h.calls.length,1);
+  h.key('Enter',{ctrlKey:true});await settle();
+  assert.equal(h.calls.at(-1).body.key,'peek-b');
+});
+
+test('a queued preview can only inspect its bound result and is retired on blur, edit or source change',async()=>{
+  for(const scenario of ['bound','blur','edit','source','picker','file']){
+    const h=fixture();
+    const wb={...quickSimple,file_picker:true};
+    h.update('one',2,wb,'here');
+    let resolve;
+    h.defer(new Promise(done=>{resolve=done;}));
+    typeQuery(h,'[test');
+    h.key('ArrowDown');
+    h.key('Enter',{ctrlKey:true});
+    assert.equal(h.calls.length,1);
+    if(scenario==='blur')h.el('query').events.blur();
+    if(scenario==='edit')typeQuery(h,'>save');
+    if(scenario==='source')h.update('one',3,wb,'there');
+    resolve(scenario==='picker'?typedRow:{kind:'choices',value:{id:'pick',quick_query:scenario!=='file',entries:[
+      {title:'alpha',key:'jump-a',preview:'peek-a',direct:scenario!=='file'},
+      {title:'beta',key:'jump-b',preview:'peek-b',direct:scenario!=='file'},
+      {title:'Vim',key:'simple-query',direct:false}
+    ]}});
+    await settle();
+    if(scenario==='bound'){
+      assert.deepEqual(h.calls.at(-1),{name:'choose',body:{entryId:'one',menu:'pick',key:'peek-b'}});
+    }else assert.equal(h.calls.length,1,scenario);
+    h.root.open=false;h.root.events.toggle();
+  }
+});

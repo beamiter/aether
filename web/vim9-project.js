@@ -28,7 +28,7 @@ export function vimShortcut(event,mode='',workbench=null) {
 
 export function installProjectTools(document, command, focusVim) {
   const root = document.getElementById('vim9-project'), el = key => document.getElementById('vproject-' + key);
-  const query = el('query'), status = el('status'), choices = el('choices');
+  const query = el('query'), status = el('status'), choices = el('choices'), peek = el('peek');
   const buffers=el('buffers'),search=el('search-query'),build=el('build-command');
   let entry = null, folder = '', activity = null, intent = 0, scanning = null, sending = false;
   let items=[],selected=-1,shortcutPicker=false;
@@ -36,11 +36,14 @@ export function installProjectTools(document, command, focusVim) {
   let pendingQuery=null, queryMenu=false, quickDraft=null, directMenu=null;
   const quickSource=()=>activity?.value.workbench?.quick_query?source:null;
   const extendedQuery=()=>activity?.value.workbench?.extended_query===true;
+  const filePicker=()=>!!quickSource()&&activity.value.workbench.file_picker===true;
+  const vocabulary=()=>`${extendedQuery()}:${filePicker()}`;
   const fileHint=query.placeholder;
   const hasQuickfix=()=>!!quickSource()&&extendedQuery()&&activity.value.workbench.quickfix_results===true;
 
   function describeSection() {
     const filter=query.value.trim().toLowerCase();
+    if(filter)root.dataset.filtered='';else delete root.dataset.filtered;
     const prefix=filter.replace(/^>\s*/, '>').split(/\s+/,1)[0];
     const current=prefix==='>simplestatusbar'?'>simpleline':prefix;
     const detail=el('detail');
@@ -50,6 +53,7 @@ export function installProjectTools(document, command, focusVim) {
     else delete detail.dataset.queries;
     detail.title=detail.textContent=prefixes?
       '@ symbols · # workspace symbols · ! text · = problems · ~ windows · % buffers · ^ TODOs · , edits · ; tasks · * related files'+
+      (prefixes&&filePicker()?' · [ File overview · [test tests · [git changes · [symbol symbols · [error diagnostics':'')+
       (extra?" · ] Compare ref · $ Commits · + Search changes · & Quickfix · ' Recent files · ? Key bindings":''):'';
     for(const {button,section} of sections){
       const selected=current===section.query;
@@ -61,7 +65,7 @@ export function installProjectTools(document, command, focusVim) {
   function describeSimple() {
     const snapshot=activity;
     const workbench=source && snapshot?.value.workbench;
-    query.placeholder=hasQuickfix()?'file:line, >command, @symbol, %buffer, =problem or &quickfix':
+    query.placeholder=filePicker()?'file:line, >command, @symbol or [file overview':hasQuickfix()?'file:line, >command, @symbol, %buffer, =problem or &quickfix':
       quickSource()?'file:line, >command, @symbol, %buffer or =problem':fileHint;
     el('tests').hidden=workbench?.tests!==true;
     el('quickfix').hidden=!hasQuickfix();
@@ -113,6 +117,7 @@ export function installProjectTools(document, command, focusVim) {
     ++intent; clearTimeout(scanning); scanning = null; choices.replaceChildren();
     delete choices.dataset.matches;
     pendingQuery=null;queryMenu=false;directMenu=null;
+    peek.replaceChildren();peek.hidden=true;
     items=[]; selected=-1;
     query.setAttribute('aria-expanded','false');
     query.removeAttribute('aria-activedescendant');
@@ -224,11 +229,20 @@ export function installProjectTools(document, command, focusVim) {
     const button=items[selected];
     for(const node of items)node.setAttribute('aria-selected',String(node===button));
     query.setAttribute('aria-activedescendant',button.id);
+    const preview=directMenu?.previews.get(button);
+    peek.hidden=!preview||!!preview.disabled;
+    peek.replaceChildren(...(peek.hidden?[]:[preview]));
     if(scroll)button.scrollIntoView({block:'nearest'});
   }
   function expireMatches(expired) {
     if(!directMenu||expired?.menu!==directMenu.id)return;
     for(const key of expired.keys){
+      const preview=directMenu.previewKeys.get(key);
+      if(preview){
+        preview.disabled=true;
+        if(preview===directMenu.previews.get(items[selected]))peek.hidden=true;
+        continue;
+      }
       const button=directMenu.buttons.get(key);
       if(!button||button.disabled)continue;
       // Keep the active descendant in place. Enter must never silently
@@ -236,6 +250,7 @@ export function installProjectTools(document, command, focusVim) {
       button.disabled=true;
       button.textContent='Unavailable · '+button.textContent;
       button.title='This target changed. Edit your query to refresh.';
+      if(button===items[selected])peek.hidden=true;
       if(query.value.startsWith('&')&&button===items[selected]){
         status.textContent='This quickfix entry changed. Edit your query or choose Open Vim picker.';
       }
@@ -247,7 +262,7 @@ export function installProjectTools(document, command, focusVim) {
     const target = entry, ticket = intent, filter = query.value, token=quickSource();
     // Closing a menu or losing the provider must not reinterpret the same
     // confirmed input as a file on the next Enter. Editing starts a new draft.
-    const extended=extendedQuery();
+    const extended=vocabulary();
     if(quickDraft?.filter===filter&&(!token||quickDraft.extended!==extended)){
       status.textContent='Simple queries are unavailable. Edit the query or use ./ for a filename.';
       return;
@@ -276,7 +291,7 @@ export function installProjectTools(document, command, focusVim) {
       const matches=queryMenu&&page.entries.some(item=>item.direct);
       if(matches){
         choices.dataset.matches='';
-        directMenu={id:page.id,buttons:new Map()};
+        directMenu={id:page.id,buttons:new Map(),previews:new Map(),previewKeys:new Map()};
       }
       choices.replaceChildren(...page.entries.map((item,index) => {
         const button = document.createElement('button');
@@ -288,22 +303,36 @@ export function installProjectTools(document, command, focusVim) {
         if(item.direct)directMenu?.buttons.set(item.key,button);
         if (item.unavailable) button.title = item.unavailable;
         else items.push(button);
-        button.addEventListener('click', async () => {
+        const choose=async key=>{
           if (ticket !== intent || sending || entry !== target||!root.open||query.value!==filter||button.disabled) return;
           if (item.directory) { folder = item.key; query.value=''; describe(); query.focus();void lookup(); return; }
           const closeAfter=shortcutPicker;
           retireMenu();
           const current=intent;
-          if(await send('choose', {menu:page.id,key:item.key},'Sent to Vim.')&&entry===target&&current===intent){
+          if(await send('choose', {menu:page.id,key},'Sent to Vim.')&&entry===target&&current===intent){
             if(closeAfter)root.open=false;
             focusVim();
           }
-        });
+        };
+        button.addEventListener('click',()=>choose(item.key));
+        if(item.direct&&!button.disabled&&item.preview){
+          const preview=document.createElement('button');
+          preview.type='button';
+          preview.textContent='Preview · Ctrl+Enter';
+          preview.title='Preview source and actions in JVide';
+          preview.addEventListener('click',()=>{
+            if(items[selected]===button&&!peek.hidden&&!preview.disabled)return choose(item.preview);
+          });
+          directMenu.previews.set(button,preview);
+          directMenu.previewKeys.set(item.preview,preview);
+        }
         return button;
       }));
       choices.scrollTop=0;
       query.setAttribute('aria-expanded',String(!!page.entries.length));
-      highlight(0,false);
+      // A down-arrow can precede the WebKit debounce and the host reply.
+      // Apply it to this draft only. No hidden result is ever submitted.
+      highlight(typed?.offset??0,!!typed?.offset);
       const quickfixHint=hasQuickfix()&&filter.startsWith('&')?
         (filter.trim()==='&'?'Type to filter quickfix entries. Enter opens the Vim picker.':
           'No local matches. Press Enter to search the full list in Vim.'):'';
@@ -314,7 +343,9 @@ export function installProjectTools(document, command, focusVim) {
       controls();
       // An early Enter can open a lone prefilled picker. Never let it
       // choose an unseen target, even if only one button is enabled.
-      if(queryMenu&&typed?.confirm&&!matches&&page.entries.length===1)items[0]?.click();
+      if(typed?.preview){
+        if(matches&&!peek.hidden)directMenu?.previews.get(items[selected])?.click();
+      }else if(queryMenu&&typed?.confirm&&!matches&&page.entries.length===1)items[0]?.click();
     } catch (error) { if (ticket === intent) {
       if(token)quickDraft={filter,extended};
       pendingQuery=null;status.textContent = String(error?.message ?? error);
@@ -376,7 +407,7 @@ export function installProjectTools(document, command, focusVim) {
     retireMenu();status.textContent='';
     if(entry&&root.open){
       pendingQuery=quickSource()?{confirm:false}:null;
-      if(pendingQuery)quickDraft={filter:query.value,extended:extendedQuery()};
+      if(pendingQuery)quickDraft={filter:query.value,extended:vocabulary()};
       scanning=setTimeout(()=>void lookup(false,pendingQuery),140);
     }
   }
@@ -384,10 +415,25 @@ export function installProjectTools(document, command, focusVim) {
     if(event.isComposing)retireMenu();else scheduleLookup();
   });
   query.addEventListener('compositionend',scheduleLookup);
-  query.addEventListener('blur',()=>{if(pendingQuery)pendingQuery.confirm=false;});
+  query.addEventListener('blur',()=>{
+    if(pendingQuery){pendingQuery.confirm=false;pendingQuery.preview=false;}
+  });
   query.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.shiftKey)return;
     const key=event.key;
+    if(key==='Enter'&&event.ctrlKey){
+      event.preventDefault();
+      if(event.repeat||sending)return;
+      if(!peek.hidden)directMenu?.previews.get(items[selected])?.click();
+      else if(pendingQuery&&filePicker()&&['[','@'].includes(query.value[0])){
+        // Queue only a read-only preview on this draft, never an ordinary
+        // activation, a file open or a test run. Blur and editing retire it.
+        pendingQuery.preview=true;
+        pendingQuery.confirm=false;
+        if(scanning!==null)void lookup(false,pendingQuery);
+      }
+      return;
+    }
     if(key==='Enter'&&!event.ctrlKey){
       event.preventDefault();
       if(event.repeat||sending)return;
@@ -402,7 +448,15 @@ export function installProjectTools(document, command, focusVim) {
     const destination=event.ctrlKey?
       ({Home:0,End:items.length-1,n:selected+1,p:selected-1})[key]:
       ({ArrowUp:selected-1,ArrowDown:selected+1,PageUp:selected-8,PageDown:selected+8})[key];
-    if(Number.isInteger(destination)){event.preventDefault();highlight(destination);}
+    if(Number.isInteger(destination)){
+      event.preventDefault();
+      if(!items.length&&pendingQuery){
+        const delta=({ArrowDown:1,ArrowUp:-1,PageDown:8,PageUp:-8,n:1,p:-1})[key];
+        if(delta)pendingQuery.offset=Math.max(0,Math.min(255,(pendingQuery.offset??0)+delta));
+        return;
+      }
+      highlight(destination);
+    }
   });
   build.addEventListener('input',controls);
   el('palette').addEventListener('click',()=>{
