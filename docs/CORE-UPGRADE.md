@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## 2a277cb · 2026-12-23
+
+The session, bridge and desktop use `2a277cb62727998e7701892cdea71cdc9ea30c8d`.
+The command palette now offers >resume peek and >继续项目预览 when JVide
+has saved a text query in the current project. Vim reruns the search and
+restores its filter, focus and excluded matches. The desktop tracks the
+checkbox when recognizing a double-click in the result list.
+
 ## 02830da · 2026-12-23
 
 The session, bridge and desktop use `02830da6752ae2a5fefcfbee17b9364929465af1`.

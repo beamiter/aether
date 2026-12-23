@@ -136,8 +136,18 @@ EXERCISE = r"""
   render();
   checkStableControls();
   check(visible(), 'new approval obscured search result');
-  check(panel.scrollWidth <= panel.clientWidth+1 && panel.scrollHeight <= panel.clientHeight+1,
-        'outer panel clipped');
+  const checkPanel = () => check(
+    panel.scrollWidth <= panel.clientWidth+1 && panel.scrollHeight <= panel.clientHeight+1,
+    'outer panel clipped: ' + panel.scrollWidth + '×' + panel.scrollHeight +
+    ' inside ' + panel.clientWidth + '×' + panel.clientHeight);
+  checkPanel();
+  if (window.innerHeight <= 540) {
+    // Wider system fonts used to push the shortcut hint onto its own row.
+    const hint = get('compose-hint');
+    hint.style.letterSpacing = '2px';
+    checkPanel();
+    hint.style.removeProperty('letter-spacing');
+  }
   items.scrollTop += 280;
   const top = items.scrollTop;
   tail.text += 'growing';
@@ -331,9 +341,70 @@ EXERCISE = r"""
         'revised review target still markable or keyboard focus lost');
   path.click();
   check(!mark.disabled && get('file-review-count').textContent === '0 / 2 reviewed', 'reopening a revised diff failed');
+  const markNext = get('file-review-mark-next');
+  check(markNext.clientWidth && !markNext.disabled && markNext.offsetTop === mark.offsetTop,
+        'Mark & next missing or wrapped');
+  markNext.click();
+  check(path.textContent === 'src/more.rs' && get('file-review-count').textContent === '1 / 2 reviewed' &&
+        markNext.hidden && !mark.disabled && document.activeElement === items, 'Mark & next lost its target');
+  mark.click();
+  check(advance.disabled && markNext.hidden && get('file-review-count').textContent === '2 / 2 reviewed',
+        'last review did not finish in place');
   get('file-review-end').click();
   check(bar.hidden && !pane.hidden && Math.abs(list.scrollTop-savedTop) <= 1 && document.activeElement === filter &&
         !input.value && calls.length === 1, 'review navigation lost list position or invoked a native operation');
+  const older = {...change, id:991, paths:['src/new.rs', 'src/' + 'long'.repeat(80) + '.rs'],
+    details:'--- src/new.rs [update]\n+ old change'};
+  entries.splice(158, 0, older);
+  render();
+  filter.value = 'src/new.rs';
+  filter.dispatchEvent(new Event('input'));
+  scope.value = 'questions';
+  scope.dispatchEvent(new Event('change'));
+  check(!filter.value && list.children.length === 4 && list.firstElementChild.textContent.includes('Question 80') &&
+        get('files-review-bar').hidden && get('files-batch').hidden && get('files-notes').hidden &&
+        list.scrollWidth <= list.clientWidth + 1 && pane.scrollWidth <= pane.clientWidth + 1,
+        'Changes by question clipped, wrong order or allowed review of old changes');
+  filter.value = 'question   156';
+  filter.dispatchEvent(new Event('input'));
+  const prompt = list.firstElementChild.querySelector('header button');
+  prompt.click();
+  check(pane.hidden && items.children[156].dataset.questionCurrent === 'true', 'wrong source question');
+  get('files-toggle').click();
+  check(document.activeElement === prompt, 'lost question button focus');
+  const jump = list.lastElementChild.lastElementChild;
+  check(list.children.length === 2 && jump.textContent === 'src/new.rs' && jump.clientWidth > 0 &&
+        list.firstElementChild.textContent.includes('Question 79'), 'full question search missed older changes');
+  jump.focus();
+  const offset = () => jump.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  const timelineTop = offset();
+  jump.click();
+  check(pane.hidden && bar.hidden && items.children[158].open &&
+        items.children[158].dataset.contextCurrent === 'true' && document.activeElement === items,
+        'historical change opened the latest revision');
+  entries.splice(159, 0, {...older, id:992, paths:Array.from({length:12}, (_, i)=> 'src/added'+i+'.rs')});
+  render();
+  items.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  // A short list may initially leave space after its last button. Restoring
+  // the same offset after a prepend then clamps at the new scroll limit.
+  const atLimit = list.scrollTop + list.clientHeight >= list.scrollHeight - 1 && offset() >= timelineTop;
+  check(!pane.hidden && document.activeElement === jump && (Math.abs(timelineTop - offset()) <= 1 || atLimit) &&
+        filter.value === 'question   156' && !input.value && calls.length === 1, 'lost timeline context');
+  const updates = new MutationObserver(()=>{});
+  updates.observe(list,{subtree:true,attributes:true,childList:true});
+  entries.push({id:993,kind:'assistant',text:'More context',paths:[]});
+  render();
+  check(!updates.takeRecords().length && document.activeElement === jump, 'unrelated stream rebuilt timeline');
+  updates.disconnect();
+  entries.pop();
+  entries.splice(159, 1);
+  render();
+  scope.value = 'all';
+  scope.dispatchEvent(new Event('change'));
+  check(filter.value === 'src/new.rs' && list.children.length === 1 && progress.textContent === '2 / 3 reviewed',
+        'historical navigation reset the path filter or review marks');
+  entries.splice(158, 1);
+  render();
   get('files-toggle').click();
   snapshot.running = snapshot.ready = false;
   const unsent = {kind:'status', id:165, item_type:'unconfirmedInput', status:'unconfirmed',

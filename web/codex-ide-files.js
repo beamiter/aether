@@ -1,4 +1,5 @@
 import {codexReferences} from './codex-reader.js';
+import {questionPreview} from './codex-ide-navigation.js';
 import {copyText, setLabel, syncElements} from './codex-ide-render.js';
 
 // This only identifies references for the UI. Opening a file still goes
@@ -104,6 +105,33 @@ function indexFiles(rows) {
     }
   }
   return files;
+}
+
+// Walking backwards keeps the last change to each path *within* a question.
+// A partial page can start halfway through a turn. Only emit a group when
+// we actually reach the confirmed question that owns it.
+function changesByQuestion(rows) {
+  const groups = [], changes = new Map(), seen = new Set();
+  let questions = 0;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!(row.id > 0) || seen.has(row.id)) continue;
+    seen.add(row.id);
+    if (row.kind === 'user') {
+      questions++;
+      if (changes.size) {
+        groups.push({key:row.key, number:questions, summary:questionPreview(row.text),
+          search:row.text.replace(/\s+/gu, ' ').toLowerCase(), files:[...changes.values()]});
+        changes.clear();
+      }
+    } else if (row.isActivity && row.itemType === 'fileChange') {
+      for (const {path, raw} of row.changeRefs) {
+        if (!changes.has(path)) changes.set(path, {path, raw, key:row.key});
+      }
+    }
+  }
+  for (const group of groups) group.number = questions + 1 - group.number;
+  return groups;
 }
 
 function sameRevision(a, b) {
@@ -221,6 +249,7 @@ export function installConversationFiles(document, get, actions) {
   const nextFile = get('files-next'), review = get('file-review');
   const currentPath = get('file-review-path'), reviewCount = get('file-review-count');
   const markCurrent = get('file-review-mark'), advance = get('file-review-next');
+  const markNext = get('file-review-mark-next');
   const annotateCurrent = get('file-review-note');
   let reviewing = null, lastPath = null;
   let copyId = 0;
@@ -238,11 +267,18 @@ export function installConversationFiles(document, get, actions) {
   let editing = null, composing = false;
   let inspecting = false, revision = 0, browseTop = 0;
   let rows = null, files = new Map(), shown = new Map(), limit = PAGE;
-  function guardedClick(button, action, inEditor = false) {
+  let timeline = new Map(), groups = null, returning = null;
+  let searchingQuestions = false, otherFilter = '';
+  const byQuestion = () => !inspecting && scope.value === 'questions';
+  function updateToggle() {
+    setLabel(toggle, returning ? '← Files' : files.size ? 'Files (' + files.size + ')' : 'Files');
+    toggle.title = returning ? 'Back to Changes by question (Esc)' : 'Project files mentioned in this conversation';
+  }
+  function guardedClick(button, action, mode = 'files') {
     const valid = actions.bindPress(button, () => revision);
     button.addEventListener('click', event => {
       if (valid(event) && !pane.hidden && !toggle.disabled && !get('panel').hidden &&
-          inEditor === !!editing) action();
+          mode === (editing ? 'editor' : byQuestion() ? 'questions' : 'files')) action();
     });
   }
   function reviewTotals() {
@@ -273,6 +309,9 @@ export function installConversationFiles(document, get, actions) {
     markCurrent.setAttribute('aria-label', markCurrent.title);
     markCurrent.setAttribute('aria-pressed', String(checked));
     markCurrent.disabled = reviewing.stale;
+    markNext.hidden = markNext.disabled = reviewing.stale || checked || total - done < 2;
+    markNext.title = 'Mark ' + path + ' reviewed and open the next unreviewed change';
+    markNext.setAttribute('aria-label', markNext.title);
     const note = notes.get(path);
     const label = note?.stale ? 'Check note' : note ? 'Edit note' : 'Add note';
     setLabel(annotateCurrent, label);
@@ -329,8 +368,15 @@ export function installConversationFiles(document, get, actions) {
     file.reviewed = !file.reviewed;
     updateReview();
   });
+  reviewClick(markNext, () => {
+    const file = files.get(reviewing.path);
+    if (reviewing.stale || !sameChange(reviewing.change, file?.change) || file.reviewed) return;
+    file.reviewed = true;
+    nextUnreviewed();
+  });
   reviewClick(get('file-review-end'), () => actions.toggle(true));
   function endReview() {
+    if (returning) { returning = null; updateToggle(); }
     // A deliberate jump elsewhere supersedes the editor's return address.
     if (editing?.review) editing.review.retired = true;
     if (!reviewing && review.hidden) return;
@@ -338,8 +384,9 @@ export function installConversationFiles(document, get, actions) {
     reviewing = null;
     review.hidden = true;
     currentPath.title = currentPath.textContent = reviewCount.textContent = '';
-    markCurrent.title = annotateCurrent.title = '';
+    markCurrent.title = markNext.title = annotateCurrent.title = '';
     markCurrent.setAttribute('aria-label', 'Mark reviewed');
+    markNext.setAttribute('aria-label', 'Mark reviewed and open next unreviewed change');
     annotateCurrent.setAttribute('aria-label', 'Add note');
   }
   guardedClick(copy, async () => {
@@ -423,14 +470,14 @@ export function installConversationFiles(document, get, actions) {
     const stale = !files.get(path)?.change || !!editing.review?.stale;
     notes.set(path, {text:input.value, stale, missing:{path, missing:true}});
     closeEditor();
-  }, true);
+  }, 'editor');
   guardedClick(remove, () => {
     if (!notes.delete(editing.path)) return;
     // A later plain mention no longer needs controls for a removed change.
     if (!files.get(editing.path)?.change) shown.delete(files.get(editing.path));
     closeEditor();
-  }, true);
-  guardedClick(get('files-note-cancel'), closeEditor, true);
+  }, 'editor');
+  guardedClick(get('files-note-cancel'), closeEditor, 'editor');
   guardedClick(followup, () => {
     const lines = [];
     for (const [path, note] of notes) {
@@ -632,17 +679,82 @@ export function installConversationFiles(document, get, actions) {
     }
     return {node, update, view, annotate};
   }
-  function render(reset = false) {
-    revision++;
-    if (reset) { limit = PAGE; list.scrollTop = 0; }
-    if (editing) { updateEditor(); return; }
-    const active = !reset && list.contains?.(document.activeElement) ? document.activeElement : null;
-    const row = active?.closest('li');
-    const index = row ? Array.from(list.children).indexOf(row) : -1;
-    const rowTop = row?.getBoundingClientRect().top;
-    const buttonTop = active?.getBoundingClientRect().top;
-    const offset = list.scrollTop;
-    const query = filter.value.trim().toLowerCase();
+  // Historical changes deliberately have no preview, selection, mark or note
+  // actions. Those controls always describe the current file or latest diff.
+  function changeRow(key, question, ref) {
+    const node = document.createElement('li'), heading = document.createElement('header');
+    const number = document.createElement('button'), count = document.createElement('span');
+    const summary = document.createElement('p'), jump = document.createElement('button');
+    node.className = 'codex-ide-question-change';
+    heading.append(number, count, summary);
+    jump.textContent = ref.path;
+    for (const target of [number, jump]) {
+      target.type = 'button';
+      target.setAttribute('aria-controls', 'codex-ide-entries');
+      guardedClick(target, () => {
+        if (timeline.get(key)?.node !== node || (target === number && heading.hidden)) return;
+        returning = {key, top:list.scrollTop, question:target === number ? question : null,
+          offset:target.getBoundingClientRect?.().top - list.getBoundingClientRect?.().top};
+        updateToggle();
+        if (target === number) actions.locateQuestion(question);
+        else actions.locate(ref, true);
+      }, 'questions');
+    }
+    node.append(heading, jump);
+    let displayed;
+    return {node, number, question, jump, update(group, first, matches) {
+      // A new tool entry can refresh the index without changing any visible
+      // groups. Keep the live buttons and their accessibility labels intact.
+      if (displayed?.number === group.number && displayed.count === group.files.length &&
+          displayed.matches === matches && displayed.first === first && displayed.summary === group.summary) return;
+      displayed = {number:group.number, count:group.files.length, matches, first, summary:group.summary};
+      heading.hidden = !first;
+      if (first) {
+        const total = group.files.length + (group.files.length === 1 ? ' file' : ' files');
+        setLabel(number, 'Question ' + group.number);
+        number.title = 'Go to question ' + group.number;
+        number.setAttribute('aria-label', number.title);
+        setLabel(count, (matches === group.files.length ? '' : matches + ' of ') + total);
+        setLabel(summary, group.summary);
+        summary.title = group.summary;
+      }
+      jump.title = 'Open recorded change for ' + ref.path + ' after question ' + group.number;
+      jump.setAttribute('aria-label', jump.title);
+    }};
+  }
+  function questionRows(query) {
+    shown.clear();
+    get('files-review-bar').hidden = get('files-draft').hidden = get('files-notes').hidden = true;
+    filter.placeholder = 'Questions or paths…';
+    filter.setAttribute('aria-label', 'Filter question text or changed paths');
+    groups ??= changesByQuestion(rows);
+    // Consecutive spaces are significant in file names.
+    const prompt = query.replace(/\s+/gu, ' ');
+    let questions = 0, paths = 0;
+    const next = new Map();
+    for (const group of groups) {
+      const matches = !query || group.search.includes(prompt) ? group.files :
+        group.files.filter(ref => ref.path.toLowerCase().includes(query));
+      if (!matches.length) continue;
+      questions++;
+      paths += matches.length;
+      for (const ref of matches) {
+        if (next.size >= limit) break;
+        const key = group.key + '\0' + ref.key + '\0' + ref.raw;
+        const item = timeline.get(key) ?? changeRow(key, group.key, ref);
+        item.update(group, ref === matches[0], matches.length);
+        next.set(key, item);
+      }
+    }
+    timeline = next;
+    more.hidden = next.size >= paths;
+    setLabel(status, questions ? questions + (questions === 1 ? ' question' : ' questions') +
+      ' · Newest first' : query ? 'No matching questions or paths.' :
+      'No file changes after a confirmed question in loaded messages.');
+    return Array.from(next.values(), item => item.node);
+  }
+  function fileRows(query) {
+    timeline.clear();
     const {total, done} = reviewTotals();
     nextFile.disabled = done === total;
     progress.hidden = copy.disabled = get('files-review-bar').hidden = !total;
@@ -679,22 +791,36 @@ export function installConversationFiles(document, get, actions) {
       !visible.length ? 'No matching paths.' :
       visible.length + ' of ' + files.size + ' · Latest mention first');
     shown = new Map(visible.slice(0, limit).map(file => [file, shown.get(file) ?? item(file)]));
-    get('files-filters').hidden = select.hidden = inspecting;
     select.disabled = inspecting || picks.size >= MAX_SELECTED || ![...shown.keys()].some(file => !file.missing && !picks.has(file.path));
     setLabel(selected, 'Selected ' + picks.size + ' / ' + MAX_SELECTED);
     selected.title = inspecting ? 'Return to all matching files' : 'Show selected locations in selection order';
     selected.setAttribute('aria-pressed', String(inspecting));
     selected.disabled = clear.disabled = get('files-draft').hidden = !picks.size;
-    syncElements(list, [...shown.values()].map(view => {
+    more.hidden = limit >= visible.length;
+    return [...shown.values()].map(view => {
       view.update();
       return view.node;
-    }));
-    more.hidden = limit >= visible.length;
+    });
+  }
+  function render(reset = false) {
+    revision++;
+    if (reset) { limit = PAGE; list.scrollTop = 0; }
+    if (editing) { updateEditor(); return; }
+    const active = !reset && list.contains?.(document.activeElement) ? document.activeElement : null;
+    const row = active?.closest('li');
+    const index = row ? Array.from(list.children).indexOf(row) : -1;
+    const rowTop = row?.getBoundingClientRect().top;
+    const buttonTop = active?.getBoundingClientRect().top;
+    const offset = list.scrollTop;
+    const query = filter.value.trim().toLowerCase();
+    get('files-filters').hidden = select.hidden = inspecting;
+    get('files-batch').hidden = byQuestion();
+    syncElements(list, byQuestion() ? questionRows(query) : fileRows(query));
     if (!row) { list.scrollTop = offset; return; }
     // A revised diff or a new mention invalidates old controls. Restore
     // focus to a neutral list item at the old position, never to another
     // action that a pending keystroke could trigger.
-    const retained = list.contains(active) && !active.disabled;
+    const retained = list.contains(active) && !active.disabled && !active.parentElement?.hidden;
     const anchor = retained ? active : list.children[Math.min(index, list.children.length - 1)];
     if (!anchor) { filter.focus({preventScroll:true}); return; }
     if (!retained) anchor.tabIndex = -1;
@@ -707,6 +833,7 @@ export function installConversationFiles(document, get, actions) {
     if (restoring && !ready) return;
     if (!restoring && !refsChanged && entries === rows) return;
     rows = entries;
+    groups = null;
     const next = indexFiles(entries);
     const old = files.values();
     let unchanged = next.size === files.size;
@@ -739,7 +866,12 @@ export function installConversationFiles(document, get, actions) {
         unchanged = false;
       }
     }
-    if (unchanged && !restoring) return;
+    if (unchanged && !restoring) {
+      // Question text, boundaries and older changes can move without
+      // changing the latest reference or path count.
+      if (byQuestion() && !pane.hidden) render();
+      return;
+    }
     // An evicted note stays accessible in With notes, but never silently
     // re-enters a draft if the old record later reappears in history.
     for (const [path, note] of notes) {
@@ -763,7 +895,7 @@ export function installConversationFiles(document, get, actions) {
       restoring = null;
     }
     files = next;
-    setLabel(toggle, files.size ? 'Files (' + files.size + ')' : 'Files');
+    updateToggle();
     if (reviewing) updateReview();
     if (inspecting && !picks.size) showSelected(false);
     else if (!pane.hidden) render();
@@ -773,11 +905,18 @@ export function installConversationFiles(document, get, actions) {
     pane.hidden = !visible;
     toggle.setAttribute('aria-expanded', String(visible));
     if (visible) {
-      const top = reviewing?.top;
-      if (reviewing) endReview();
+      const top = reviewing?.top ?? returning?.top, back = returning;
+      if (reviewing || returning) endReview();
       render();
       if (top !== undefined) list.scrollTop = top;
-      (editing ? input : inspecting ? selected : filter).focus({preventScroll:true});
+      // Streaming can insert a new first file while the question or diff
+      // is open. Restore its visual offset and only focus the original target.
+      const target = back?.question ? [...timeline.values()].find(row => row.question === back.question)?.number :
+        timeline.get(back?.key)?.jump;
+      if (target && Number.isFinite(back.offset)) {
+        list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top - back.offset;
+      }
+      (editing ? input : inspecting ? selected : target ?? filter).focus({preventScroll:true});
     }
   }
   function clearActive() {
@@ -790,7 +929,8 @@ export function installConversationFiles(document, get, actions) {
     picks.clear();
     inspecting = false;
     shown.clear();
-    filter.value = '';
+    filter.value = otherFilter = '';
+    searchingQuestions = false;
     scope.value = 'all';
     refresh([]);
     render(true);
@@ -813,7 +953,16 @@ export function installConversationFiles(document, get, actions) {
     restoring = incoming ?? null;
   }
   filter.addEventListener('input', () => render(true));
-  scope.addEventListener('change', () => render(true));
+  scope.addEventListener('change', () => {
+    // Returning to ordinary file scopes restores their exact path query.
+    // Search text about a prompt should never silently filter those files.
+    const questions = scope.value === 'questions';
+    if (searchingQuestions !== questions) {
+      [filter.value, otherFilter] = [otherFilter, filter.value];
+      searchingQuestions = questions;
+    }
+    render(true);
+  });
   more.addEventListener('click', () => { limit += PAGE; render(); });
   toggle.addEventListener('click', () => { if (!toggle.disabled) actions.toggle(pane.hidden); });
   get('files-close').addEventListener('click', () => actions.toggle(false));
@@ -827,7 +976,7 @@ export function installConversationFiles(document, get, actions) {
     },
     composingNote(target) { return composing && target === input; },
     escape() {
-      if (reviewing) { actions.toggle(true); return true; }
+      if (reviewing || returning) { actions.toggle(true); return true; }
       if (pane.hidden) return false;
       if (editing) closeEditor();
       else if (inspecting) { showSelected(false); selected.focus(); }

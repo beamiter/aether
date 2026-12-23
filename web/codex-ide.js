@@ -71,6 +71,12 @@ export function installCodexIde(document, invoke) {
     insert:file => drafts.appendMessage(file.path, false),
     bindPress:(button, revision) => bindPress(button, () => revision() + ':' + drafts.generation),
     append:text => drafts.appendMessage(text, false),
+    locateQuestion(key) {
+      const row = entryCache.get(key);
+      if (row?.kind !== 'user' || !(row.id > 0)) return;
+      files.show(false);
+      transcript.locate(row);
+    },
     locate(file, change = false) {
       const row = entryCache.get(file.key);
       if (!row?.refs.some(ref => ref.path === file.path)) return;
@@ -482,12 +488,14 @@ export function installCodexIde(document, invoke) {
     const query = filterQuery.trim().toLowerCase();
     // Only the first, complete token can select a status. A doubled @
     // escapes it. Search literal titles and IDs, never note or draft text.
-    const prefix = /^(@@?)(review|draft)(?:\s+|$)/u.exec(query);
+    const prefix = /^(@@?)(review|draft|work|both)(?:\s+|$)/u.exec(query);
     const mode = prefix?.[1] === '@' ? prefix[2] : null;
     const text = mode ? query.slice(prefix[0].length) : prefix ? query.slice(1) : query;
     const visibleThreads = query ? snapshot.threads.filter(t => {
       if (mode === 'review' && !files.hasReview(t.id)) return false;
       if (mode === 'draft' && !drafts.hasDraft(t.id)) return false;
+      if (mode === 'work' && !drafts.hasDraft(t.id) && !files.hasReview(t.id)) return false;
+      if (mode === 'both' && (!drafts.hasDraft(t.id) || !files.hasReview(t.id))) return false;
       return !text || (t.title || t.id).toLowerCase().includes(text) || t.id.toLowerCase().includes(text);
     }) : snapshot.threads;
     const nextSig = `${query}\u0001` + visibleThreads.map(t =>
@@ -621,6 +629,9 @@ export function installCodexIde(document, invoke) {
           cached.status = entry.status || '';
           refsChanged = true;
         }
+        // The Files timeline also searches confirmed prompts, including
+        // edits that did not add or remove any project references.
+        if (entry.kind === 'user' && entry.id > 0 && cached.text !== entry.text) refsChanged = true;
         if (cached.pathSig !== pathSig) {
           updateLinks(cached, refs, pathSig);
           refsChanged = true;
@@ -649,6 +660,13 @@ export function installCodexIde(document, invoke) {
         entryCache.set(key, built);
         nextNodes.push(built.node);
         structureChanged = true;
+      }
+      if (entry.kind === 'activity' && entry.item_type === 'fileChange') {
+        // Keep the timeline newest-first even when a single record repeats
+        // the same normalized path. The regular Files view keeps its order.
+        const paths = entry.paths ?? [];
+        entryCache.get(key).changeRefs = refs.length === paths.length ? [...refs].reverse() :
+          entryReferences(snapshot.root, {item_type:'fileChange', paths:paths.slice(0, 24).reverse()});
       }
     }
     if (!structureChanged && nextOrder.length === renderedOrder.length) {

@@ -97,9 +97,11 @@ function pickerTarget(surface,sample){
   if(!sample?.picker||sample.entry!==surface?.entry)return;
   const {frame}=surface.native, [popup]=frame.popups;
   const {row,column}=sample.picker;
-  const text=popup.runs?.filter(run=>run.row===row).map(run=>run.text).join('');
-  if(!text?.trim())return;
-  const label=text.replace(/^(\s*)›/u,'$1 ');
+  // Selection pads the line to the popup width. Keep the checkbox in the
+  // identity so a toggle cannot turn a pending click into a jump.
+  const text=popup.runs?.filter(run=>run.row===row).map(run=>run.text).join('').trimEnd();
+  if(!text)return;
+  const label=text.replace(/^(\s*(?:\[[x ]\] )?)›/u,'$1 ');
   return {selected:label!==text,key:JSON.stringify([frame.window,frame.buffer,frame.changedtick,
     frame.rows,frame.columns,popup.id,popup.view,row,column,label])};
 }

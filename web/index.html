@@ -513,7 +513,7 @@
   <p id="codex-ide-intro">Open a local project to start Codex app-server. Codex uses your local login, can edit workspace files and asks for approval when required.</p>
   <div id="codex-ide-thread-row" class="codex-ide-toolbar">
     <button type="button" id="codex-ide-choose">Choose and authorize workspace…</button>
-    <input type="search" id="codex-ide-thread-filter" placeholder="Filter conversations…" aria-label="Filter project conversations" title="Search titles or IDs. Start with @review or @draft to filter by status. Use @@review or @@draft for literal text." disabled>
+    <input type="search" id="codex-ide-thread-filter" placeholder="Filter conversations…" aria-label="Filter project conversations" title="Search titles or IDs. Use @draft for drafts, @review for reviews, @work for either marker or @both for both. Double the @ for literal text." disabled>
     <select id="codex-ide-threads" aria-label="Project conversations" disabled></select>
     <button type="button" id="codex-ide-refresh" disabled>Refresh</button>
     <button type="button" id="codex-ide-new" disabled>New conversation</button>
@@ -563,6 +563,7 @@
     <output id="codex-ide-file-review-count"></output>
     <div>
       <button type="button" id="codex-ide-file-review-mark" aria-pressed="false">Mark reviewed</button>
+      <button type="button" id="codex-ide-file-review-mark-next" aria-controls="codex-ide-entries" hidden disabled>Mark &amp; next</button>
       <button type="button" id="codex-ide-file-review-note" aria-controls="codex-ide-files-editor">Add note</button>
       <button type="button" id="codex-ide-file-review-next" aria-label="Next unreviewed" title="Next unreviewed path across all indexed changes" aria-controls="codex-ide-entries">Next<span> unreviewed</span></button>
       <button type="button" id="codex-ide-file-review-end" aria-label="Back to files" title="Return to conversation files (Esc)" aria-controls="codex-ide-files-pane">Back<span> to files</span></button>
@@ -590,11 +591,12 @@
           <option value="all">All files</option>
           <option value="changes">Changes</option>
           <option value="latest">Latest changes</option>
+          <option value="questions">Changes by question</option>
           <option value="unreviewed">Unreviewed</option>
           <option value="notes">With notes</option>
         </select>
       </div>
-      <div class="codex-ide-files-batch">
+      <div class="codex-ide-files-batch" id="codex-ide-files-batch">
         <button id="codex-ide-files-select" type="button" title="Select visible files in order, up to 32 total">Select visible</button>
         <button id="codex-ide-files-selected" type="button" aria-pressed="false" aria-controls="codex-ide-files-list" title="Show selected locations in selection order">Selected 0 / 32</button>
         <button id="codex-ide-files-clear" type="button" title="Clear all selected locations">Clear</button>

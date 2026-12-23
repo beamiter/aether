@@ -79,12 +79,13 @@ Use **Load earlier turns** to search more of the conversation.
 
 Use **Filter conversations** to match a title or conversation ID. Enter
 `@review` to see other conversations marked **Review ·** or `@draft` to
-find those marked **Draft ·**. You can add a space and search text after
+find those marked **Draft ·**. Use `@work` for either marker and `@both`
+for conversations with both. You can add a space and search text after
 one of these filters. For example, `@review orders` finds saved reviews
 with “orders” in the title or ID.
 
-Search ignores case. Use `@@review` or `@@draft` to search for the literal
-prefix. Longer words such as `@reviewed` already count as ordinary text.
+Search ignores case. Double the leading `@` to search for a literal prefix,
+as in `@@work`. Longer words such as `@reviewed` already count as ordinary text.
 The filter never searches the contents of notes or drafts. Your current
 conversation and draft stay open until you choose another conversation or
 select **New conversation**.
@@ -115,6 +116,28 @@ message** jumps to the selected mention, opening the activity if necessary.
 **Insert path** appends just the relative path to the current draft.
 It reads no file contents.
 
+### Trace a change back to its question
+
+In **Files**, choose **Changes by question** to see which files changed
+after each confirmed question, newest question first. The numbers match
+**Questions**. Each group lists the last recorded change to each path
+before the next confirmed question. A path can appear in several groups.
+Questions without recorded changes are omitted. Use **Load earlier turns**
+if the first changes have no question in the loaded history.
+
+Search by question text or project path. Matching any part of a question,
+including text beyond the summary, keeps all its changed files visible.
+Otherwise only matching paths appear. Search ignores case and treats runs
+of whitespace in the question and query as one space for prompt matches.
+Path matches preserve spaces inside file names. This view keeps a separate
+query from the other file views. Switching conversations clears both.
+
+Click a question number to read the full prompt or a path to open its
+recorded change in the conversation. Press Esc or choose **← Files** to
+return to the filtered list. These jumps read no files and keep drafts,
+notes, review marks and selections intact. Switch back to **Changes** to
+review or annotate the latest changes.
+
 ### Track changes as you review
 
 Choose **View change** to open the latest recorded change for that path in
@@ -133,6 +156,9 @@ the first unreviewed path. **Next unreviewed** continues in file-list
 order and wraps around, including changes outside your filter, selection
 and visible page. Moving between files leaves the review marks alone.
 Use **Mark reviewed** or **✓ Reviewed** on the review bar to update a mark.
+When another file remains, **Mark & next** marks the current file reviewed
+and opens the next unreviewed change. On the last file, **Mark reviewed**
+finishes the review and leaves the diff open.
 Click the relative path to reopen the current diff. If it changes, reopen
 it before marking it reviewed. **Back to files** or Escape restores the
 list with your filters, selected locations and review notes intact.
@@ -165,7 +191,7 @@ including it in a draft or copied checklist.
 
 Choose **With notes** to see notes in the order you saved them. In this
 view the filter searches both paths and note text, including notes on
-changes that are no longer loaded. Other views filter by path only.
+changes that are no longer loaded. Only **With notes** searches note text.
 
 **Draft from notes** appends the current notes and their relative paths, including
 those hidden by filters, to the message you are composing. Your selections
