@@ -2,10 +2,36 @@
 use std::collections::VecDeque;
 use tauri_terminal_frame_bridge::live::{KeyEvent, KeyPhase, NativeKeyState};
 
-// enqueueLogical in web/app.js reserves separate slots for 128 key presses
-// and 128 releases while the WebView waits for the first receipt.
-const SAMPLE_LIMIT: usize = 128 + 128;
+// Match the WebView's separate bounds for trusted presses and releases.
+const SAMPLE_LIMIT: usize = 2 * (1024 + 128);
 const MATCH_WINDOW_MS: u64 = 350;
+
+/// Only complete ordinary strokes, never control keys, Enter, IME or
+/// repeats. Validate the whole request before taking a sample or writing.
+pub(crate) fn valid_text_strokes(events: &[[KeyEvent; 2]]) -> bool {
+    (2..=32).contains(&events.len())
+        && events.iter().all(|[press, release]| {
+            press.phase == KeyPhase::Press
+                && release.phase == KeyPhase::Release
+                && press.text.as_deref() == Some(press.name.as_str())
+                && release.text.is_none()
+                && press.character().is_some()
+                && press.hardware_code().is_some()
+                && (press.code.starts_with("Key")
+                    || press.code.starts_with("Digit")
+                    || press.code == "Space")
+                && press.name == release.name
+                && press.code == release.code
+                && [press, release].into_iter().all(|event| {
+                    event.focus_generation == events[0][0].focus_generation
+                        && event.native_time.is_some()
+                        && !event.shift
+                        && !event.alt
+                        && !event.ctrl
+                        && !event.super_key
+                })
+        })
+}
 
 #[derive(Default)]
 pub(crate) struct Samples {
@@ -30,7 +56,7 @@ impl Samples {
         self.recent.push_back(sample);
     }
 
-    pub(crate) fn take(&mut self, event: &mut KeyEvent) -> Option<NativeKeyState> {
+    fn matching_index(&self, event: &KeyEvent) -> Option<usize> {
         let at_ms = event.native_time?;
         let hardware = event.hardware_code();
         // WebKitGTK exposes neither key nor code for F25–F35. Keep press
@@ -40,7 +66,7 @@ impl Samples {
         let unidentified = event.name == "Unidentified" && hardware.is_none();
         let down = event.phase != KeyPhase::Release;
         let character = event.character();
-        let best = self.recent.iter().position(|sample| {
+        self.recent.iter().position(|sample| {
             (if unidentified {
                 sample.function.is_some_and(|number| number >= 25) && sample.shift == event.shift
             } else if let Some(number) = sample.function {
@@ -51,13 +77,41 @@ impl Samples {
                 && sample.character == character
                 && (character.is_none() || sample.shift == event.shift)
                 && at_ms.abs_diff(sample.at_ms) <= MATCH_WINDOW_MS
-        })?;
+        })
+    }
+
+    pub(crate) fn take(&mut self, event: &mut KeyEvent) -> Option<NativeKeyState> {
+        let unidentified = event.name == "Unidentified" && event.hardware_code().is_none();
+        let best = self.matching_index(event)?;
         let sample = self.recent.remove(best)?;
         if unidentified {
             event.name = format!("F{}", sample.function?);
             event.code.clone_from(&event.name);
         }
         Some(sample.state)
+    }
+
+    /// A validated packet may include another command. Stop at the first
+    /// different key or unverified pair and leave its samples untouched.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn take_adds(&mut self, events: &[[KeyEvent; 2]]) -> usize {
+        let mut count = 0;
+        for [press, release] in events {
+            if press.name != "a" {
+                break;
+            }
+            let (Some(down), Some(up)) = (self.matching_index(press), self.matching_index(release))
+            else {
+                break;
+            };
+            if self.recent[down].state.base != Some('a') {
+                break;
+            }
+            self.recent.remove(down.max(up));
+            self.recent.remove(down.min(up));
+            count += 1;
+        }
+        count
     }
 }
 
@@ -147,13 +201,95 @@ mod tests {
     use super::*;
     use jterm_engine::input::KeyboardLocks;
 
+    fn stroke() -> [KeyEvent; 2] {
+        [KeyPhase::Press, KeyPhase::Release].map(|phase| KeyEvent {
+            phase,
+            name: "a".into(),
+            code: "KeyA".into(),
+            shift: false,
+            alt: false,
+            ctrl: false,
+            super_key: false,
+            caps_lock: false,
+            num_lock: false,
+            focus_generation: 1,
+            text: (phase == KeyPhase::Press).then(|| "a".into()),
+            native_time: Some(12),
+        })
+    }
+
+    #[test]
+    fn text_strokes_are_bounded_and_never_include_commands_or_partial_keys() {
+        for size in [0, 1, 2, 32, 33] {
+            let events: Vec<_> = (0..size).map(|_| stroke()).collect();
+            assert_eq!(valid_text_strokes(&events), (2..=32).contains(&size));
+        }
+        let invalid: [fn(&mut [KeyEvent; 2]); 9] = [
+            |pair| pair[1].phase = KeyPhase::Repeat,
+            |pair| pair[0].phase = KeyPhase::Repeat,
+            |pair| pair[0].ctrl = true,
+            |pair| pair[1].shift = true,
+            |pair| pair[0].native_time = None,
+            |pair| pair[1].code = "KeyB".into(),
+            |pair| pair[1].focus_generation += 1,
+            |pair| pair[0].text = None,
+            |pair| {
+                pair[0].text = Some("Enter".into());
+                for event in pair {
+                    event.code = "Enter".into();
+                    event.name = "Enter".into();
+                }
+            },
+        ];
+        for edit in invalid {
+            let mut pair = stroke();
+            edit(&mut pair);
+            assert!(!valid_text_strokes(&[stroke(), pair]));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_consecutive_native_add_pairs_can_retire_together() {
+        let mut samples = Samples::default();
+        for at_ms in [12, 14, 16] {
+            for down in [true, false] {
+                samples.remember(Sample {
+                    hardware: stroke()[0].hardware_code().unwrap(),
+                    function: None,
+                    down,
+                    character: Some('a'),
+                    shift: false,
+                    at_ms,
+                    state: NativeKeyState {
+                        base: down.then_some('a'),
+                        locks: KeyboardLocks::default(),
+                    },
+                });
+            }
+        }
+        let mut barrier = stroke();
+        barrier[0].name = "z".into();
+        assert_eq!(
+            samples.take_adds(&[stroke(), stroke(), barrier, stroke()]),
+            2
+        );
+        assert_eq!(samples.recent.len(), 2);
+        let mut stale = stroke();
+        stale[1].native_time = Some(367);
+        assert_eq!(samples.take_adds(&[stale, stroke()]), 0);
+        assert_eq!(samples.recent.len(), 2);
+        assert_eq!(samples.take_adds(&[stroke()]), 1);
+        assert!(samples.recent.is_empty());
+    }
+
     #[test]
     fn webview_burst_keeps_the_first_stroke_and_overflow_evicts_only_the_first_press() {
         for overflow in [false, true] {
             let mut samples = Samples::default();
             // A single '3' followed by '2's distinguishes the oldest pair
             // even when the entire burst fits in one timestamp window.
-            for index in 0..(256 + usize::from(overflow)) {
+            for index in 0..(SAMPLE_LIMIT + usize::from(overflow)) {
                 let (hardware, ch) = if index < 2 { (12, '3') } else { (11, '2') };
                 let down = index % 2 == 0;
                 samples.remember(Sample {
@@ -169,7 +305,7 @@ mod tests {
                     },
                 });
             }
-            assert_eq!(samples.recent.len(), 256);
+            assert_eq!(samples.recent.len(), SAMPLE_LIMIT);
             let mut event = KeyEvent {
                 phase: KeyPhase::Press,
                 name: "3".into(),

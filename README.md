@@ -1195,6 +1195,13 @@ Press `Ctrl+Shift+V` or `Shift+Insert` to paste text or attach a screenshot.
 Press `Shift+Enter` to start another line without submitting the draft.
 These shortcuts were verified with Codex CLI 0.179.0.
 
+Codex CLI can treat very fast typing as a paste and keep an immediate
+Return in the draft. Check that the draft is complete and still unsent
+before submitting. For a session with a fast keyboard or automated input,
+run `codex -c disable_paste_burst=true`. This turns off paste detection by
+timing for just that invocation. Keep the default when pasting multiple
+lines, since an unmarked newline could submit a partial message.
+
 In fullscreen Codex CLI, click an image link in a reply to preview it.
 In 0.172.0-alpha.2, press `Ctrl+X` then `t` for **Open in sidebar**, select
 a source file, Markdown file or image and press Enter. With a preview open,

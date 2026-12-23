@@ -879,6 +879,26 @@ impl LiveBridge {
         self.focused_alternate(true)
     }
 
+    /// A short packet of completed text strokes may share the current keyboard
+    /// mode. A hidden alternate-screen caret may belong to a file preview:
+    /// leave those keys on the individual native shortcut path.
+    pub fn can_group_text_strokes(&mut self) -> bool {
+        if !self.local_desktop
+            || !self.input_attached
+            || self.focus_state != Some((self.generation, true))
+        {
+            return false;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        if !session.terminal().alternate_screen_active() {
+            return !session.terminal().publication_held();
+        }
+        self.focused_link_frame()
+            .is_some_and(|(frame, _)| frame.cursor().visible)
+    }
+
     fn focused_alternate(&mut self, allow_cursor: bool) -> Option<(CellFrame, i32)> {
         if !self.local_desktop
             || self.focus_state != Some((self.generation, true))

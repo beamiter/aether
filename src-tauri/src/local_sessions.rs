@@ -1589,6 +1589,34 @@ impl LocalSessions {
         self.input_pty(owner, |owned, epoch| operation(&mut owned.bridge, epoch))
     }
 
+    /// A negative receipt is only possible before looking up native samples
+    /// or writing a byte. Any failure after admission must stop the queue.
+    pub(crate) fn text_strokes(
+        &mut self,
+        owner: &Attachment,
+        keyboard: &Mutex<crate::native_keyboard::Samples>,
+        events: &mut [[tauri_terminal_frame_bridge::live::KeyEvent; 2]],
+    ) -> Result<bool, String> {
+        if !self.notifications.window_active || self.check_folder_source(Some(owner)).is_err() {
+            return Ok(false);
+        }
+        self.input(owner, |bridge, epoch| {
+            if !bridge.can_group_text_strokes() {
+                return Ok(false);
+            }
+            let mut keyboard = keyboard.lock().map_err(|_| "keyboard unavailable")?;
+            for [press, release] in events {
+                let native = keyboard.take(press);
+                let tracks = bridge.key_event(epoch, press, native)?;
+                let native = keyboard.take(release);
+                if tracks {
+                    bridge.key_event(epoch, release, native)?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
     fn input_pty<R>(
         &mut self,
         owner: &Attachment,

@@ -1497,7 +1497,7 @@ localSelection.addEventListener('change',updateLocalSelection);
 
 function invokeAttached(command,{epoch:target,...args},attachment=owner) {
   if(!attachment||attachment.epoch!==target) return Promise.reject(new Error('terminal session changed'));
-  if(['write_shell','key_shell','key_event_shell','text_shell','paste_shell'].includes(command)){
+  if(['write_shell','key_shell','key_event_shell','text_strokes_shell','text_shell','paste_shell'].includes(command)){
     dismissStartupWelcome();
   }
   if(attachment.session===sshSession){
@@ -3543,6 +3543,7 @@ function enqueueFocus(attachment, focused) {
   if (!ownsInput(attachment, queue) || input.disabled || queue.locked || recovery ||
       advisory >= 2 || queue.pending >= 126) return false;
   queue.focusPending = advisory + 1;
+  queue.strokeTail=null;
   queue.chain = queue.chain.then(async () => {
     if (!ownsInput(attachment, queue) || attachment !== focusOwner() ||
         input.disabled || queue.locked || recovery) return;
@@ -3559,12 +3560,34 @@ function enqueueFocus(attachment, focused) {
 }
 function cancelCodexPause(){
   keyQueue.codexTyping=null;
+  keyQueue.strokeTail=null;
   keyQueue.codexFocus=(keyQueue.codexFocus??0)+1;
 }
-function codexTypingActive(attachment){
-  return attachment!==null&&attachment===localView()&&attachment===fullscreenCodexOwner&&
+function localTypingActive(attachment){
+  return attachment!==null&&attachment===localView()&&
     !remoteShellTabs.has(attachment.epoch)&&terminalCursorFocused()&&!input.disabled&&
     !pendingTerminalClose&&!ime.isComposing()&&pasteReviewPanel.hidden;
+}
+function codexTypingActive(attachment){
+  return attachment===fullscreenCodexOwner&&localTypingActive(attachment);
+}
+// Link only adjacent physical press/release pairs already waiting behind
+// a receipt. No debounce, text conversion, or speculative release.
+function queueStroke(queue,event){
+  const tail=queue.strokeTail;
+  queue.strokeTail=null;
+  if(!event||!/^(Key[A-Z]|Digit[0-9]|Space)$/.test(event.code))return;
+  if(event.phase==='release'){
+    if(tail&&!tail.up&&tail.down.code===event.code&&tail.down.name===event.name&&
+        tail.down.focus_generation===event.focus_generation){
+      tail.up=event;
+      return queue.strokeTail=tail;
+    }
+  }else if(event.text&&event.name===event.text){
+    const stroke={down:event};
+    if(tail?.up&&tail.down.focus_generation===event.focus_generation)tail.next=stroke;
+    return queue.strokeTail=stroke;
+  }
 }
 function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   if(epoch===null||input.disabled)return;
@@ -3580,36 +3603,46 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   if(!mouse&&!advisoryKey)inlineHistory.reset();
   if (mouse && (!canReportMouse(owner) || queue.pending >= (payload.report.kind === 'release' ? 128 : 126))) return;
   // A fast keyup can arrive before its press is acknowledged. Reserve
-  // release slots separately so 128 physical strokes still fit while the
-  // first prompt is starting. Both use the same ordered promise chain.
-  const release=command==='key_event_shell'&&payload.event.phase==='release';
+  // release slots separately. Only plain trusted physical typing on the
+  // local keyboard gets the larger bound. Control operations stay at 128.
+  const physical=command==='key_event_shell'?payload.event:null;
+  const release=physical?.phase==='release';
   if(!release&&(command==='key_event_shell'?payload.event.name==='Enter':command==='key_shell'&&payload.name==='Enter'))
     permit=pasteReview.submitPermit();
   if(readPaste)cancelCodexPause();
   const releases=queue.releases??0;
-  if((release?releases:queue.pending-releases)>=128){
+  const plain=physical&&(release||physical.phase==='press')&&Number.isSafeInteger(physical.native_time)&&
+    !physical.shift&&!physical.alt&&!physical.ctrl&&!physical.super_key&&!readPaste&&
+    (release||!permit)&&owner===localView()&&!remoteShellTabs.has(epoch)&&
+    (physical.name==='Enter'||(release?[...physical.name].length===1:physical.text===physical.name));
+  const typed=plain&&physical.name!=='Enter';
+  const typingBudget=release?'typingReleases':'typingPresses';
+  const typingPending=queue[typingBudget]??0;
+  const otherPending=(release?releases:queue.pending-releases)-typingPending;
+  if(typed?typingPending>=1024:otherPending>=128){
     pasteReview.reset();queue.locked=true;status.textContent='Keyboard queue full; input locked. Close/reopen before retrying.';
     input.disabled=send.disabled=true;return;
   }
+  if(typed)queue[typingBudget]=typingPending+1;
   if(release)queue.releases=releases+1;
   const current=epoch,attachment=owner;queue.pending++;
   const focus=queue.codexFocus;
+  const stroke=queueStroke(queue,plain?physical:null);
   // Ctrl, Alt and Shift can still be in flight when the shortcut arrives.
   // Keep their PTY ordering without treating them as unsent command text.
   if(advisoryKey)queue.advisoryKeys=(queue.advisoryKeys??0)+1;
   if(queue.pending===1)commandPalette.refreshAvailability();
   queue.chain=queue.chain.then(async()=>{
+    if(stroke&&queue.strokeTail===stroke)queue.strokeTail=null;
+    if(stroke?.sent){onReceipt?.(false);return;}
     const previous=queue.codexTyping;
     if(!release)queue.codexTyping=null;
     if(!ownsInput(attachment,queue)||queue.locked||mouse&&!canReportMouse(attachment)||permit&&!permit())return;
     try{
       // Serial WebView receipts can compress a real pause into Codex's
       // paste-burst window. Preserve only that pause, never synthesize Return.
-      const physical=command==='key_event_shell'?payload.event:null;
       let typing=null;
-      if(physical?.phase==='press'&&Number.isSafeInteger(physical.native_time)&&
-          !physical.shift&&!physical.alt&&!physical.ctrl&&!physical.super_key&&
-          !readPaste&&!permit&&focus===queue.codexFocus&&codexTypingActive(attachment)){
+      if(plain&&!release&&focus===queue.codexFocus&&codexTypingActive(attachment)){
         const sameFocus=previous&&previous.generation===physical.focus_generation;
         if(physical.text&&physical.text===physical.name){
           typing={at:physical.native_time,generation:physical.focus_generation,
@@ -3647,6 +3680,32 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
         if(localStream.flushActive)void Promise.resolve().then(localStream.flushActive);
       }
       if(!mouse&&!advisoryKey)queue.eof=null;
+      if(!release&&stroke?.next?.up&&focus===queue.codexFocus&&localTypingActive(attachment)){
+        const strokes=[];
+        for(let item=stroke;item?.up&&strokes.length<32;item=item.next)strokes.push(item);
+        const events=strokes.map(item=>[item.down,item.up]);
+        const accepted=await invokeAttached('text_strokes_shell',{epoch:current,events},attachment);
+        if(!Number.isInteger(accepted)||accepted<0||accepted>strokes.length)
+          throw Error('Missing keyboard receipt');
+        if(accepted){
+          strokes.length=accepted;
+          // The native encoder already emitted exactly the releases required
+          // by the current keyboard mode. Retire these existing FIFO slots.
+          for(const item of strokes)item.sent=true;
+          if(typing&&ownsInput(attachment,queue)&&focus===queue.codexFocus){
+            queue.codexTyping={...typing,at:strokes.at(-1).down.native_time,
+              count:typing.count+strokes.length-1,ack:localPaintTime()};
+          }
+          onReceipt?.(false);
+          return;
+        }
+        // A preview or unsettled frame declined the packet before any
+        // input. Keep those strokes on their original single-key path.
+        for(const item of strokes){
+          if(item.down.name!=='a'||item.next?.down.name!=='a')item.next=null;
+        }
+        if(!ownsInput(attachment,queue)||queue.locked)return;
+      }
       const result=await invokeAttached(command,{epoch:current,...payload},attachment);
       if(ownsInput(attachment,queue)){
         if(typing&&focus===queue.codexFocus)queue.codexTyping={...typing,ack:localPaintTime()};
@@ -3661,6 +3720,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
     catch(e){if(!mouse&&ownsInput(attachment,queue)){pasteReview.reset();queue.locked=true;input.disabled=send.disabled=true;renderTerminalStage();status.textContent=`Input not accepted: ${String(e?.message??e)}. Close/reopen before retrying.`;}}
   }).finally(()=>{
     queue.pending--;
+    if(typed)queue[typingBudget]--;
     if(release)queue.releases--;
     if(advisoryKey)queue.advisoryKeys--;
     if(ownsInput(attachment,queue))finishQueuedInput(queue);

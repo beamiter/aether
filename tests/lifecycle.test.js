@@ -2680,7 +2680,7 @@ test('logical key events are serialized and never ANSI encoded in JS',async()=>{
  for(const key of ['ArrowUp','a'])h.el('canvas').handlers.keydown({key,shiftKey:false,altKey:false,ctrlKey:false,preventDefault(){}});
  await tick();assert.deepEqual(seen.map(x=>x.event.name),['ArrowUp','a']);assert.equal(seen[0].epoch,1);
 });
-async function codexPauseFixture(t){
+async function codexPauseFixture(t,strokes=()=>0){
  t.mock.timers.enable({apis:['setTimeout']});
  t.mock.method(Date,'now',()=>Math.round(performance.timeOrigin)+30000);
  const seen=[];
@@ -2688,6 +2688,7 @@ async function codexPauseFixture(t){
  const h=harness(async(name,args)=>{
   if(name==='open_shell')return 1;
   if(name==='key_event_shell'){seen.push(args.event.phase+' '+args.event.name);return true;}
+  if(name==='text_strokes_shell')return strokes(args.events);
   if(name==='paste_shell')seen.push('paste');
   return null;
  },()=>({...channelHealth(1),fullscreen_codex:fullscreen}),undefined,undefined,{},undefined,
@@ -2718,6 +2719,90 @@ test('Codex preserves just the missing pause before one real Return in queue ord
  await f.burst();await f.advance(160);
  f.key('Enter',1820);await tick();
  assert.deepEqual(f.seen,['press Enter','release Enter']);
+});
+
+test('512 queued strokes keep their own release budget and leave room for editing and Return',async t=>{
+ const packets=[];
+ const f=await codexPauseFixture(t,events=>{
+  packets.push(events);
+  return events.length;
+ });
+ for(let i=0;i<512;i++)f.key(i%2?'b':'a',10+i);
+ f.key('Backspace',522,{code:'Backspace'});
+ f.key('ArrowLeft',523,{code:'ArrowLeft'});
+ f.key('c',524,{ctrlKey:true});
+ f.key('Enter',525);
+ await tick();
+ assert.equal(f.h.el('#input').disabled,false);
+ assert.equal(packets.length,16);
+ assert.ok(packets.every(p=>p.length===32));
+ assert.deepEqual(packets.flat(2).map(e=>e.phase+' '+e.name),
+  Array.from({length:256},()=>['press a','release a','press b','release b']).flat());
+ assert.deepEqual(f.seen,['press Backspace','release Backspace','press ArrowLeft','release ArrowLeft',
+                          'press c','release c','press Enter','release Enter']);
+});
+
+test('only complete consecutive strokes share an IPC and preserve the last physical pause',async t=>{
+ const f=await codexPauseFixture(t,events=>events.length);
+ await f.burst();
+ f.key('Enter',270);await tick();
+ await f.advance(159);assert.deepEqual(f.seen,[]);
+ await f.advance(1);assert.deepEqual(f.seen,['press Enter','release Enter']);
+ f.seen.length=0;
+ f.key('a',300);f.key('b',310,{repeat:true});f.key('c',320);await tick();
+ assert.deepEqual(f.seen,['press a','release a','repeat b','release b','press c','release c']);
+});
+
+test('a declined packet preserves individual preview keys and their native receipts',async t=>{
+ let calls=0;
+ const f=await codexPauseFixture(t,()=>{calls++;return 0;});
+ f.key('a',10);f.key('z',11);f.key('w',12);await tick();
+ assert.equal(calls,1);
+ assert.deepEqual(f.seen,['press a','release a','press z','release z','press w','release w']);
+});
+
+test('a verified preview receipt retires only its adjacent Add prefix',async t=>{
+ const consumed=[];
+ const f=await codexPauseFixture(t,events=>{
+  let count=0;
+  while(events[count]?.[0].name==='a')count++;
+  if(count<2)return 0;
+  consumed.push(count);
+  return count;
+ });
+ const keys='a'.repeat(30)+'z'+'a'.repeat(32)+'w';
+ for(let i=0;i<keys.length;i++)f.key(keys[i],10+i);
+ await tick();
+ assert.deepEqual(consumed,[30,32]);
+ assert.deepEqual(f.seen,['press z','release z','press w','release w']);
+});
+
+test('a non-BMP keyup uses the same typing budget as its paired press',async t=>{
+ let grouped=0;
+ const f=await codexPauseFixture(t,events=>{grouped+=events.length;return events.length;});
+ for(let i=0;i<129;i++)f.key('💡',10+i,{code:'KeyA'});
+ f.key('Enter',140);
+ await tick();
+ assert.equal(f.h.el('#input').disabled,false);
+ assert.equal(grouped,128);
+ assert.deepEqual(f.seen,['press 💡','release 💡','press Enter','release Enter']);
+});
+
+test('an uncertain packet receipt locks the queue without retrying text or Return',async t=>{
+ const f=await codexPauseFixture(t,()=>null);
+ f.key('a',10);f.key('b',11);f.key('Enter',12);await tick();
+ assert.equal(f.h.el('#input').disabled,true);
+ assert.deepEqual(f.seen,[]);
+});
+
+test('the physical keyboard budget is bounded independently of control events',async t=>{
+ const f=await codexPauseFixture(t,events=>events.length);
+ for(let i=0;i<1024;i++)f.key('a',10+i);
+ f.key('Enter',1050);
+ assert.equal(f.h.el('#input').disabled,false);
+ f.key('a',1100);
+ assert.match(f.h.el('#status').textContent,/Keyboard queue full/);
+ await tick();assert.deepEqual(f.seen,[]);
 });
 
 test('quick, modified, repeated and untrusted keys bypass the Codex pause',async t=>{

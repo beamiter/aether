@@ -65,7 +65,7 @@ fn screen(frame: &CellFrame) -> Option<String> {
 
 enum Receipt {
     Pass,
-    Handled,
+    Handled(usize),
     Feedback {
         host: shell::TerminalHost,
         session: String,
@@ -94,11 +94,26 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
     owner: &Attachment,
     gesture: Gesture,
 ) -> bool {
+    try_open_count(window, sessions, owner, gesture, None).await != 0
+}
+
+type AddStrokes = (
+    Arc<Mutex<crate::native_keyboard::Samples>>,
+    Vec<[KeyEvent; 2]>,
+);
+
+pub(crate) async fn try_open_count<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    sessions: &Arc<Mutex<LocalSessions>>,
+    owner: &Attachment,
+    gesture: Gesture,
+    strokes: Option<AddStrokes>,
+) -> usize {
     if crate::cli::launch_options().safe_mode {
-        return false;
+        return 0;
     }
     let Some(host) = shell::terminal_host() else {
-        return false;
+        return 0;
     };
     let sessions = sessions.clone();
     let owner = owner.clone();
@@ -142,6 +157,16 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                 if !preview.capture(|row, col| cell_style(&frame, row, col)) {
                     return Ok(None);
                 }
+                if let Some((keyboard, events)) = &strokes {
+                    if keyboard
+                        .lock()
+                        .map_err(|_| "keyboard unavailable")?
+                        .take_adds(&events[..1])
+                        != 1
+                    {
+                        return Ok(None);
+                    }
+                }
                 // Local collection actions and help leave the path view alone.
                 let feedback = owned.codex_collection.local(&preview);
                 if feedback.is_none() {
@@ -168,6 +193,7 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
         // the next key must not be interpreted on the temporary path page.
         let mut restoring = false;
         let mut staged = None;
+        let mut consumed = 1;
         while !preview.expired() {
             std::thread::sleep(Duration::from_millis(10));
             let result = with_active_window(&sessions, |local| {
@@ -200,7 +226,16 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                     };
                     Ok(Poll::Restore(match target {
                         Some(Target::Collect(excerpt)) => {
-                            Some(Target::Notice(owned.codex_collection.add(excerpt)))
+                            let notice = owned.codex_collection.add(excerpt);
+                            // Only after a successful capture and a verified
+                            // return to this same selection. Never cross z/u,
+                            // a missing native sample, or a packet boundary.
+                            if let Some((keyboard, events)) = &strokes {
+                                if let Ok(mut samples) = keyboard.lock() {
+                                    consumed += samples.take_adds(&events[1..]);
+                                }
+                            }
+                            Some(Target::Notice(notice))
                         }
                         other => other,
                     }))
@@ -240,19 +275,20 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
             }
             break;
         }
-        Receipt::Handled
+        Receipt::Handled(consumed)
     })
     .await;
     match receipt {
-        Ok(Receipt::Pass) | Err(_) => false,
-        Ok(Receipt::Handled) => true,
+        Ok(Receipt::Pass) => 0,
+        Ok(Receipt::Handled(count)) => count,
+        Err(_) => 1,
         Ok(Receipt::Feedback {
             host,
             session,
             feedback: Feedback::Notice(message),
         }) => {
             host.preview_notice(session, message);
-            true
+            1
         }
         Ok(Receipt::Feedback {
             host,
@@ -270,7 +306,7 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                     "Could not copy the Codex preview to the clipboard."
                 },
             );
-            true
+            1
         }
     }
 }

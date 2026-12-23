@@ -873,6 +873,45 @@ async fn key_event_shell<R: tauri::Runtime>(
     .await
 }
 #[tauri::command]
+async fn text_strokes_shell<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    mut events: Vec<[tauri_terminal_frame_bridge::live::KeyEvent; 2]>,
+    keyboard: tauri::State<'_, Arc<Mutex<native_keyboard::Samples>>>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<usize, String> {
+    require_terminal_window(&window)?;
+    if !native_keyboard::valid_text_strokes(&events) {
+        return Err("invalid text strokes".into());
+    }
+    let keyboard = keyboard.inner().clone();
+    let (sent, events, keyboard) = run_editor(
+        bridge.inner().clone(),
+        owner.clone(),
+        move |local, owner| {
+            let sent = local.text_strokes(&owner, &keyboard, &mut events)?;
+            Ok((sent, events, keyboard))
+        },
+    )
+    .await?;
+    if sent {
+        return Ok(events.len());
+    }
+    #[cfg(target_os = "linux")]
+    if events[0][0].name == "a" && events[1][0].name == "a" {
+        use local_sessions::codex_sidebar::{try_open_count, Gesture};
+        return Ok(try_open_count(
+            &window,
+            &bridge,
+            &owner,
+            Gesture::Key(codex_preview::Action::Add),
+            Some((keyboard, events)),
+        )
+        .await);
+    }
+    Ok(0)
+}
+#[tauri::command]
 async fn focus_shell<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
@@ -1429,6 +1468,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             set_shell_window_pixels,
             key_shell,
             key_event_shell,
+            text_strokes_shell,
             mouse_shell,
             cancel_codex_link,
             focus_shell,
