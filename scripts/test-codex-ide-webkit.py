@@ -399,6 +399,39 @@ EXERCISE = r"""
   entries.pop();
   entries.splice(159, 1);
   render();
+  filter.value = 'src/new.rs';
+  filter.dispatchEvent(new Event('input'));
+  const groupDraft = () => list.lastElementChild.querySelector('header button[aria-controls="codex-ide-input"]');
+  const retiredDraft = groupDraft();
+  retiredDraft.focus();
+  older.paths[1] = 'src/hidden.rs';
+  snapshot.approval = {token:3, kind:'command', text:'Pending approval'};
+  render();
+  retiredDraft.click();
+  check(!input.value && !retiredDraft.isConnected && document.activeElement === list.lastElementChild,
+        'a hidden path changed without retiring the group action');
+  const draftAll = groupDraft();
+  check(draftAll.textContent === 'Review all 2' && draftAll.clientWidth &&
+        list.lastElementChild.textContent.includes('1 of 2 files') &&
+        list.scrollWidth <= list.clientWidth + 1 && pane.scrollWidth <= pane.clientWidth + 1,
+        'whole question action clipped or missing filtered scope');
+  input.value = 'Keep writing';
+  input.dispatchEvent(new Event('input'));
+  draftAll.click();
+  const groupText = input.value;
+  check(groupText.startsWith('Keep writing\n\nQuestion 79 · 2 changed files\n\nReview') &&
+        groupText.endsWith('- \x60src/hidden.rs\x60\n- \x60src/new.rs\x60') &&
+        !groupText.includes('old change') && !groupText.includes('Question 156') &&
+        document.activeElement === input && input.selectionStart === groupText.length,
+        'draft lost its focus or did not include the full question group');
+  draftAll.click();
+  check(input.value === groupText && get('draft-warning').textContent.includes('already') &&
+        !get('approval').hidden && get('send').disabled && !pane.hidden && calls.length === 1,
+        'duplicate review, unexpected operation or approval change');
+  input.value = '';
+  input.dispatchEvent(new Event('input'));
+  snapshot.approval = null;
+  render();
   scope.value = 'all';
   scope.dispatchEvent(new Event('change'));
   check(filter.value === 'src/new.rs' && list.children.length === 1 && progress.textContent === '2 / 3 reviewed',

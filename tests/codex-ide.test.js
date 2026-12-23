@@ -2857,6 +2857,7 @@ function questionFiles(get) {
   search(query){filter.value=query;filter.handlers.input();},
   jump(index){return list.children[index].children[1];},
   heading(index){return list.children[index].children[0];},
+  draft(index){return this.heading(index).children[3];},
   paths(){return list.children.map(row=>row.children[1].textContent);},
  };
 }
@@ -2967,6 +2968,100 @@ test('Changes by question limits each record and pages all matches without trunc
  assert.equal(files.jump(20).textContent,'item23.rs');
  files.search('ITEM0.');assert.deepEqual(files.paths(),['item0.rs']);
  files.search('item24');assert.deepEqual(files.paths(),[]);
+});
+
+test('Review all drafts the whole indexed question across pages and path filters without changing review state',()=>{
+ const calls=[];
+ const {get,change,render,save}=noteHarness(name=>calls.push(name));
+ const names=Array.from({length:41},(_,i)=>'src/file'+i+'.rs');
+ const rows=[change(1,'before.rs'),message(2,'Private question with notes.md','user'),
+   change(3,'/work/project/src/file0.rs:9:4'),...names.map((name,i)=>change(10+i,name,'+ sensitive diff')),
+   {...change(55,'unused'),paths:['./icon [file].md','/private/a','../bad','x\nsend','src/.git/config',
+     '\x60name\x60\x60.txt\x60','/work/project/目录/a  b.js:12']},
+   message(56,'other','user'),change(57,'later.rs')];
+ render(1,rows);get('files-toggle').click();
+ fileAt(get).pick.click();fileAt(get).mark.click();save('private review note');
+ const progress=get('files-progress').textContent;
+ const input=get('input'),warning=get('draft-warning'),approval=get('approval-text').textContent;
+ input.value='Prior draft\n';input.setSelectionRange(1,4);
+ const files=questionFiles(get);
+ assert.equal(files.list.children.length,40);assert(!get('files-more').hidden);
+ const button=files.draft(1);
+ assert.equal(button.textContent,'Review all 44');
+ assert.match(button.title,/all 44 files from question 1.*filtered paths and other pages.*Nothing is sent/);
+ assert.equal(button.attributes['aria-label'],button.title);
+ assert.equal(button.attributes['aria-controls'],'codex-ide-input');
+ assert.equal(files.heading(2).children.length,3);
+ button.click();
+ const lines=input.value.split('\n');
+ assert.deepEqual(lines.slice(0,4),['Prior draft','','Question 1 · 44 changed files','']);
+ assert.match(lines[4],/^Review the following files without editing them\./);
+ assert.deepEqual(lines.slice(5),['','- \x60目录/a  b.js\x60','- \x60\x60\x60 \x60name\x60\x60.txt\x60 \x60\x60\x60',
+   '- \x60icon [file].md\x60',...names.reverse().map(name=>'- \x60'+name+'\x60')]);
+ assert(input.focused);assert.equal(input.selectionStart,input.value.length);
+ assert(!/Private|diff|before\.rs|later\.rs|private|work\/project/.test(input.value));
+ files.search('file0.rs');
+ assert.equal(files.list.children.length,1);assert.equal(files.heading(0).children[1].textContent,'1 of 44 files');
+ assert.equal(files.draft(0).textContent,'Review all 44');
+ const original=input.value;input.value='';input.handlers.input();files.draft(0).click();
+ assert.equal(input.value,original.slice('Prior draft\n\n'.length));
+ input.value=original+'\n\nmore work';input.handlers.input();input.setSelectionRange(2,4);
+ files.draft(0).click();
+ assert.equal(input.value,original+'\n\nmore work');assert.equal(input.selectionEnd,4);
+ assert.match(warning.textContent,/already in your draft/);
+ assert.equal(files.filter.value,'file0.rs');assert(!get('files-pane').hidden);
+ get('files-scope').value='all';get('files-scope').handlers.change();
+ assert.equal(get('files-progress').textContent,progress);assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ assert.match(get('files-list').textContent,/private review note/);
+ assert(!get('approval').hidden);assert.equal(get('approval-text').textContent,approval);
+ assert.deepEqual(calls,[]);
+});
+
+test('Review all rejects stale hidden paths, renumbered questions, changed drafts and retired controls',()=>{
+ const {get,change,render}=noteHarness();
+ const prompt=message(3,'finish','user'),visible=change(5,'visible.rs');
+ const rows=[prompt,change(4,'old.rs'),visible],updated=[prompt,change(4,'new.rs'),visible];
+ render(1,rows);get('files-toggle').click();
+ const files=questionFiles(get),input=get('input');
+ files.search('visible');
+ const retired=files.draft(0);render(2,updated);
+ assert.notEqual(files.draft(0),retired);retired.click();assert.equal(input.value,'');
+ const prior=files.draft(0),renumbered=[message(2,'Earlier','user'),...updated];
+ render(3,renumbered);prior.click();assert.equal(input.value,'');
+ const button=files.draft(0);
+ button.handlers.pointerdown();render(4,[...renumbered,message(6,'more')]);
+ assert.equal(button,files.draft(0));button.handlers.click({detail:1});assert.equal(input.value,'');
+ button.handlers.keydown({key:' '});input.value='keep';input.handlers.input();button.click();
+ assert.equal(input.value,'keep');
+ input.handlers.compositionstart();button.click();assert.equal(input.value,'keep');input.handlers.compositionend();
+ input.readOnly=true;button.click();assert.equal(input.value,'keep');input.readOnly=false;
+ get('files-close').click();button.click();assert.equal(input.value,'keep');get('files-toggle').click();
+ button.click();assert.match(input.value,/^keep\n\nQuestion 2 · 2 changed files/);
+ assert(input.value.endsWith('- \x60visible.rs\x60\n- \x60new.rs\x60'));
+ render(5,renumbered,{thread_id:'another'});get('files-toggle').click();questionFiles(get);
+ button.click();assert.equal(input.value,'');
+});
+
+test('Review all accepts exactly 64 KiB, refuses partial writes and suppresses only complete repeated blocks',()=>{
+ const {get,change,render}=noteHarness();
+ const prompt=message(1,'example','user');
+ render(1,[prompt,change(2,'目录/界.rs')]);get('files-toggle').click();
+ const files=questionFiles(get),button=files.draft(0),input=get('input'),warning=get('draft-warning');
+ button.click();
+ const block=input.value;
+ assert.match(block,/^Question 1 · 1 changed file\n\n/);
+ input.value=block+'\n- extra';input.handlers.input();button.click();
+ assert.equal(input.value,block+'\n- extra\n\n'+block);
+ const addition='\n\n'+block;
+ const fits='a'.repeat(65536-new TextEncoder().encode(addition).length);
+ input.value='x'+fits;input.handlers.input();input.setSelectionRange(12,32);button.click();
+ assert.equal(input.value,'x'+fits);assert.equal(input.selectionEnd,32);assert.match(warning.textContent,/64 KiB/);
+ input.value=fits;input.handlers.input();button.click();
+ assert.equal(input.value,fits+addition);assert.equal(warning.textContent,'');
+ button.click();assert.equal(input.value,fits+addition);assert.match(warning.textContent,/already/);
+ render(2,[prompt,...Array.from({length:21},(_,i)=>change(3+i,'界'.repeat(1100)+i+'.rs'))]);
+ input.value='short';input.handlers.input();files.draft(0).click();
+ assert.equal(input.value,'short');assert.match(warning.textContent,/64 KiB/);
 });
 
 test('Mark & next requires the exact open change, visits each remaining path and stops on the last unreviewed file',()=>{

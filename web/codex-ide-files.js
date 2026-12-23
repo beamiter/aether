@@ -212,16 +212,19 @@ function delimiter(text, minimum) {
   return '`'.repeat(length);
 }
 
+function inlinePath(path) {
+  const ticks = delimiter(path, 1);
+  const pad = path.startsWith('`') || path.endsWith('`') ? ' ' : '';
+  return ticks + pad + path + pad + ticks;
+}
+
 function reviewChecklist(files, notes) {
   const lines = [];
   let done = 0, included = 0;
   for (const file of files.values()) {
     if (!file.change) continue;
     if (file.reviewed) done++;
-    const ticks = delimiter(file.path, 1);
-    const pad = file.path.startsWith('`') || file.path.endsWith('`') ? ' ' : '';
-    const path = ticks + pad + file.path + pad + ticks;
-    let item = (file.reviewed ? '- [x] ' : '- [ ] ') + path;
+    let item = (file.reviewed ? '- [x] ' : '- [ ] ') + inlinePath(file.path);
     const note = notes.get(file.path);
     if (note && !note.stale) {
       const text = note.text.replace(/\r\n?/g, '\n');
@@ -240,6 +243,19 @@ function reviewChecklist(files, notes) {
 const PAGE = 40, MAX_SELECTED = 32, MAX_NOTES = 32, NOTE_LIMIT = 2000;
 const REVIEW = 'Review the following files without editing them. Check correctness, regressions and missing tests. ' +
   'Prioritize findings by severity and cite file:line evidence for each. If you find no issues, state what remains unverified.';
+
+function questionReview({number, files}) {
+  const title = 'Question ' + number + ' · ' + files.length + (files.length === 1 ? ' changed file' : ' changed files');
+  return title + '\n\n' + REVIEW + '\n\n' + files.map(ref => '- ' + inlinePath(ref.path)).join('\n');
+}
+
+// A filter can hide an updated path even when the header and count look
+// identical. Keep a live button only while its entire group still matches.
+function sameQuestionReview(a, b) {
+  return a && a.number === b.number && a.summary === b.summary && a.search === b.search &&
+    a.files.length === b.files.length &&
+    a.files.every((file, i) => file.key === b.files[i].key && file.raw === b.files[i].raw);
+}
 
 export function installConversationFiles(document, get, actions) {
   const pane = get('files-pane'), toggle = get('files-toggle'), filter = get('files-filter');
@@ -705,9 +721,10 @@ export function installConversationFiles(document, get, actions) {
     return {node, number, question, jump, update(group, first, matches) {
       // A new tool entry can refresh the index without changing any visible
       // groups. Keep the live buttons and their accessibility labels intact.
-      if (displayed?.number === group.number && displayed.count === group.files.length &&
-          displayed.matches === matches && displayed.first === first && displayed.summary === group.summary) return;
-      displayed = {number:group.number, count:group.files.length, matches, first, summary:group.summary};
+      if (displayed?.number === group.number && displayed.matches === matches &&
+          (first ? sameQuestionReview(displayed.group, group) : !displayed.group)) return;
+      if (displayed?.draft) heading.removeChild(displayed.draft);
+      displayed = {number:group.number, matches, group:first ? group : null};
       heading.hidden = !first;
       if (first) {
         const total = group.files.length + (group.files.length === 1 ? ' file' : ' files');
@@ -717,6 +734,19 @@ export function installConversationFiles(document, get, actions) {
         setLabel(count, (matches === group.files.length ? '' : matches + ' of ') + total);
         setLabel(summary, group.summary);
         summary.title = group.summary;
+        const draft = document.createElement('button');
+        draft.type = 'button';
+        draft.textContent = 'Review all ' + group.files.length;
+        draft.title = 'Add all ' + total + ' from question ' + group.number +
+          ' to a read-only review draft, including filtered paths and other pages. Nothing is sent.';
+        draft.setAttribute('aria-label', draft.title);
+        draft.setAttribute('aria-controls', 'codex-ide-input');
+        guardedClick(draft, () => {
+          if (timeline.get(key)?.node !== node || displayed.draft !== draft || heading.hidden) return;
+          actions.append(questionReview(group), {once:true});
+        }, 'questions');
+        displayed.draft = draft;
+        heading.append(draft);
       }
       jump.title = 'Open recorded change for ' + ref.path + ' after question ' + group.number;
       jump.setAttribute('aria-label', jump.title);

@@ -1177,6 +1177,8 @@ to return to your previous position. Use **Files** to filter the project
 paths mentioned in this conversation, preview a file or find its last
 mention. Choose **Files → Changes by question** to find the changes behind
 a prompt. Open a path to read its recorded change and press Esc to return.
+**Review all N** adds a read-only review request for the entire question’s
+indexed paths to your draft, including paths hidden by a filter.
 In **Changes**, use **Mark & next** to review files in sequence.
 **Reuse**, **Quote** and **Quote code** add a question, reply
 or single code block to your draft. You can start drafting during a reply

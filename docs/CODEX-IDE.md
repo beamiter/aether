@@ -132,6 +132,19 @@ of whitespace in the question and query as one space for prompt matches.
 Path matches preserve spaces inside file names. This view keeps a separate
 query from the other file views. Switching conversations clears both.
 
+Choose **Review all N** to append a read-only review request for the
+whole question to your draft. For example, if the filter shows **1 of 6
+files**, **Review all 6** includes all six indexed paths, even those on
+other pages. The request contains the question number, file count, review
+instructions and relative paths. It omits the question text, diffs and
+notes. The request asks Codex to avoid edits. It does not change your
+permission setting.
+
+This action keeps your existing text, attachments, selections, review
+marks and pending approvals. It reads no files and sends nothing. If the
+complete request is already in your draft or the combined draft would
+exceed 64 KiB, Aether shows a message and leaves the draft unchanged.
+
 Click a question number to read the full prompt or a path to open its
 recorded change in the conversation. Press Esc or choose **← Files** to
 return to the filtered list. These jumps read no files and keep drafts,
