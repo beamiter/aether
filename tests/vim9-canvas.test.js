@@ -40,7 +40,7 @@ test('native render data draws exact runs, clips the editor area and preserves c
   assert.deepEqual(calls.filter(call => call[0] === 'fillRect').at(-1), ['fillRect', 36, 24, 3, 24]);
 });
 
-function draw(scene, scale = 2) {
+function draw(scene, scale = 2, options) {
   const calls = [], stack = [];
   const context = new Proxy({
     save() { stack.push({...this}); },
@@ -54,7 +54,7 @@ function draw(scene, scale = 2) {
       name, args, fill: object.fillStyle, stroke: object.strokeStyle, shadow: object.shadowBlur,
     })),
   });
-  paintVim9({style: {}, getContext: () => context}, scene, metrics, scale);
+  paintVim9({style: {}, getContext: () => context}, scene, metrics, scale, options);
   assert.equal(stack.length, 0);
   return calls;
 }
@@ -337,4 +337,53 @@ test('owned aligned Vim base backgrounds omit only fills proven untouched by ear
   runs:Array.from({length:23},(_,row)=>({row,column:0,cells:80,text:'~'+' '.repeat(79)}))};
  const empty=model();paintVim9(empty.canvas,large,metrics,1,owned);
  assert.equal(empty.fills.length,1,'default 80x24 empty buffer removes 23 duplicate row fills');
+});
+
+test('fractional scrolling projects real edge rows, guides and the cursor through the same split clip', () => {
+  const edge = {window:7, row:0, column:3, cells:1, text:'W'};
+  const scene = {...frame, window:7, windows:[
+    {window:7,view:{row:0,column:0,rows:2,columns:10},
+      overscan:[{row:-1, runs:[{...edge,text:'B'}]}, {row:2, runs:[edge]}],
+      indent_guides:[{row:0, rows:3, column:2, color:0x123123}]},
+    {window:8,view:{row:3,column:0,rows:1,columns:10}},
+  ],runs:frame.runs.map(run=>({...run,window:7}))};
+  const calls = draw(scene,2,{motion:{offsets:new Map([[7,-.25]])}});
+  assert.deepEqual(calls.filter(c=>c.name==='translate').map(c=>c.args),[[0,-6],[0,0],[0,-6]]);
+  assert.deepEqual(calls.filter(c=>c.name==='fillText').map(c=>c.args[0]),['X','Y','你','W']);
+  assert.deepEqual(calls.find(c=>c.name==='fillText' && c.args[0]==='W').args,['W',36,60,12]);
+  assert.deepEqual(calls.find(c=>c.name==='fillRect' && c.fill==='#123123').args,[30,6,.5,48]);
+  assert.equal(calls.filter(c=>c.name==='rect'&&c.args[3]===48).length,3);
+});
+
+test('moving block clips the current source text instead of dragging the destination glyph', () => {
+  const scene={...frame, window:7, windows:[{window:7,view:frame.view}],
+    cursor:{...frame.cursor,column:3,width:1,appearance:{shape:'block',style:{reverse:true}}},
+    runs:[{window:7,row:1,column:0,cells:4,text:'ABCD'}]};
+  const calls=draw(scene,2,{motion:{cursor:{row:1,column:1.25}}});
+  assert.deepEqual(calls.filter(c=>c.name==='fillText').map(c=>c.args[0]),['A','B','C','D','B','C']);
+  assert.deepEqual(calls.filter(c=>c.name==='rect').at(-1).args,[15,24,12,24]);
+});
+
+test('scrolling completions keep candidate glyphs and Vim thumb geometry in a narrow, pixel-aligned rail', () => {
+  const view={row:0,column:1,rows:3,columns:7};
+  const runs=[0,1,2].flatMap(row=>[
+    {row,column:1,text:'       ',cells:7,style:{background:row===1?0x223366:0x112233}},
+    {row,column:2,text:'示',cells:2},
+  ]);
+  const rail=[0,1,2].map(row=>({row,column:7,cells:1,text:' ',style:{background:row===0?0x223344:0xfacade}}));
+  const scene={...frame,completion:{view,runs:[...runs,...rail],
+    default_style:{background:0x112233,foreground:0xbbddff}}};
+  const calls=draw(scene,1.25);
+  assert.deepEqual(calls.filter(c=>c.name==='fillText'&&c.args[0]==='示').length,3);
+  const bars=calls.filter(c=>c.name==='roundRect'&&c.args[2]<6);
+  assert.deepEqual(calls.find(c=>c.name==='roundRect'&&c.fill==='#223366').args,[13.5,24.75,69,22.5,4]);
+  assert.deepEqual(bars.map(c=>[c.fill,c.args[1],c.args[3]]),[['#223344',0,24],['#facade',24,48]]);
+  assert.ok(bars.every(c=>Number.isInteger(c.args[0]*1.25)&&c.args[2]<6));
+  const accent=c=>c.name==='fillRect'&&c.fill==='#bbddff'&&c.args[2]<4;
+  assert.equal(calls.filter(accent).length,1);
+  runs[3].column=1;
+  rail[2].text='!';
+  const custom=draw(scene,1.25);
+  assert.ok(!custom.some(c=>c.name==='roundRect'&&c.args[2]<6||accent(c)));
+  assert.ok(custom.some(c=>c.name==='fillText'&&c.args[0]==='!'));
 });

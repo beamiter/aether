@@ -18,6 +18,10 @@ pub(crate) struct Hit {
     generation: String,
     row: usize,
     column: usize,
+    /// Inverse of the presented split translation at the clicked pixel.
+    /// Always an integer count of display rows, never a buffer position.
+    #[serde(default, rename = "sourceRowOffset")]
+    source_row_offset: i32,
     motion: Motion,
 }
 
@@ -200,7 +204,8 @@ impl Hit {
         }
         let (gesture, phase) = match self.motion {
             Motion::Scroll { lines } => {
-                if lines == 0
+                if self.source_row_offset != 0
+                    || lines == 0
                     || lines.unsigned_abs() > 120
                     || !window.native_scroll
                     || !live.native_scroll
@@ -229,10 +234,34 @@ impl Hit {
         {
             return None;
         }
-        let target = frame.anchor_at_cell(self.row, self.column)?.position();
-        if target.window != window.window
-            || current.anchor_at_cell(self.row, self.column)?.position() != target
-        {
+        let resolve = |frame: &Vim9RenderFrame| {
+            if self.source_row_offset == 0 {
+                return Some(frame.anchor_at_cell(self.row, self.column)?.position());
+            }
+            if self.source_row_offset.unsigned_abs() > 8
+                || !window.native_scroll
+                || !live.native_scroll
+            {
+                return None;
+            }
+            // Use the same viewport resolver as the other hosts, in grid
+            // units. It rejects unsampled margins and display-only cells.
+            let view = jterm_core::vim9::Vim9Viewport::new(
+                frame,
+                window.window,
+                super::METRICS,
+                -(self.source_row_offset as f32) * super::METRICS.line_height,
+            )?;
+            Some(
+                view.anchor_at(
+                    (self.column as f32 + 0.5) * super::METRICS.cell_width,
+                    (self.row as f32 + 0.5) * super::METRICS.line_height,
+                )?
+                .position,
+            )
+        };
+        let target = resolve(frame)?;
+        if target.window != window.window || resolve(current)? != target {
             return None;
         }
         Some(Vim9Command::Pointer {
@@ -371,6 +400,7 @@ mod tests {
             generation: generation.to_string(),
             row: 0,
             column: 1,
+            source_row_offset: 0,
             motion,
         }
     }
@@ -520,6 +550,7 @@ mod tests {
             generation: "7".into(),
             row: 0,
             column: 1,
+            source_row_offset: 0,
             motion: Motion::Press { gesture: 3 },
         };
         for column in [1, 2] {
@@ -547,12 +578,46 @@ mod tests {
         assert!(hit.command(&painted, &current).is_none());
     }
     #[test]
+    fn shifted_pointer_requires_the_same_real_margin_in_both_frames() {
+        let (mut painted, mut current) = sample();
+        let mut input = hit(7, Motion::Press { gesture: 3 });
+        input.source_row_offset = -1;
+        assert!(input.command(&painted, &current).is_none());
+        let mut margin = jterm_core::vim9::Vim9RenderMarginRow {
+            row: -1,
+            line: 9,
+            byte_length: 4,
+            runs: current.runs.clone(),
+            ..Default::default()
+        };
+        margin.runs[0].line = 9;
+        current.windows[0].overscan.push(margin);
+        painted.frame = Some(Arc::new(current.clone()));
+        assert!(matches!(
+            input.command(&painted, &current),
+            Some(Vim9Command::Pointer {
+                line: 9,
+                byte_column: 1,
+                ..
+            })
+        ));
+        input.source_row_offset = -9;
+        assert!(input.command(&painted, &current).is_none());
+        input.source_row_offset = -1;
+        current.windows[0].overscan.clear();
+        assert!(input.command(&painted, &current).is_none());
+        input.motion = Motion::Scroll { lines: 1 };
+        assert!(input.command(&painted, &current).is_none());
+    }
+
+    #[test]
     fn wheel_only_moves_the_original_view_and_respects_the_shared_line_budget() {
         let (painted, mut current) = sample();
         let mut hit = Hit {
             generation: "7".into(),
             row: 1,
             column: 5,
+            source_row_offset: 0,
             motion: Motion::Scroll { lines: -4 },
         };
         assert!(matches!(

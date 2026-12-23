@@ -1,5 +1,11 @@
 # Shared core upgrades
 
+## 6907135 · 2026-12-23
+
+The session, bridge and desktop use `690713576ae164ad49042036053a6b44f9f10528`.
+Protocol 9 keeps scrolling and filtered completion lists in the native
+editor when Vim's visible page can be verified. Selection stays in Vim.
+
 ## a6673ff · 2026-12-23
 
 The session, bridge and desktop use `a6673ffb2cf8dfb97abeee0a983ab8816e7c54e7`.

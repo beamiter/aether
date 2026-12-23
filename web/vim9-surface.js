@@ -27,8 +27,15 @@ export function vimHit(surface,x,y,scroll=false){
   const win=frame.windows.find(({view})=>row>=view.row&&row<view.row+view.rows&&
       column>=view.column&&column<view.column+view.columns);
   if(!win||(scroll?!win.native_scroll:!win.native_pointer))return null;
-  return {entry,window:win.window,buffer:win.buffer,tick:win.changedtick,
-    hit:{generation:native.generation,row,column}};
+  const hit={generation:native.generation,row,column};
+  const shift=surface.offsets?.get(win.window);
+  if(!scroll&&shift){
+    // Resolve against the actual image, including the exposed strip at
+    // either split edge. Rust checks the row and resolves the source byte.
+    const rect=canvas.getBoundingClientRect();
+    hit.sourceRowOffset=Math.floor((y-rect.top)/rect.height*frame.rows-shift)-row;
+  }
+  return {entry,window:win.window,buffer:win.buffer,tick:win.changedtick,hit};
 }
 const sameSource=(a,b)=>a&&b&&a.entry===b.entry&&(a.picker||b.picker?
   a.picker&&b.picker&&a.picker.generation===b.picker.generation&&
@@ -49,7 +56,7 @@ function pickerTarget(surface,sample){
     frame.rows,frame.columns,popup.id,popup.view,row,column,label])};
 }
 
-export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,send,report}){
+export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,send,report,motion,polling}){
   let serial=0,press=null,move=null,moveFrame=null;
   let wheel=null,wheelFrame=null;
   let priorClick=null,repeatFrame=null;
@@ -59,7 +66,7 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     const receipt=send('surface',{hit:{...sample.hit,motion}},sample.entry);
     // Input is serialized. Its last accepted pointer write also covers all
     // earlier phases, including a drag queued before the button went up.
-    if(motion.kind!=='scroll'&&receipt)pointerWrite=receipt;
+    if(receipt)pointerWrite=receipt;
   }
   async function flushPointerWrites(entry){
     // A second click can arrive while the previous release is in flight.
@@ -84,6 +91,9 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     const start=locate(event,false);
     if(!start)return;
     const previous=priorClick;
+    // The hit was sampled before the snap. Keep the whole gesture tied
+    // to that source cell until Vim sends a new image.
+    motion?.stop();
     cancel();event.preventDefault();focus();
     if(start.tabClick){
       pointerWrite=send('tabClick',start.tabClick,start.entry);
@@ -100,7 +110,7 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
       return;
     }
     serial=serial%0x7fffffff+1;
-    press={start,last:start,pointer:event.pointerId,gesture:serial};
+    press={start,last:start,pointer:event.pointerId,gesture:serial,x:event.clientX,y:event.clientY};
     submit(start,{kind:'press',gesture:serial});
   });
   canvas.addEventListener('pointermove',event=>{
@@ -112,6 +122,8 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
       return;
     }
     if(!sameSource(press.start,sample))return;
+    if(press.start.hit.sourceRowOffset && event.clientX===press.x && event.clientY===press.y &&
+       press.last===press.start)return;
     move=sample;
     if(moveFrame!==null)return;
     moveFrame=requestAnimationFrame(()=>{
@@ -152,7 +164,10 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
       }
       return;
     }
-    const sample=sameSource(start,end)?end:last;
+    // A plain click can finish after the viewport settles under the
+    // stationary pointer. Do not turn it into a selection of the next row.
+    const still=start.hit.sourceRowOffset&&last===start&&event.clientX===press.x&&event.clientY===press.y;
+    const sample=!still&&sameSource(start,end)?end:last;
     cancel();
     if(getSurface()?.entry===start.entry)submit(sample,{kind:'release',gesture});
   });
@@ -165,9 +180,21 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   // bursts and wait for a new view before issuing another source-bound step.
   function drain(){
     wheelFrame=null;
-    if(!wheel||!Math.trunc(wheel.delta))return;
+    if(!wheel)return;
     const sample=locate(wheel,true);
     if(!sameSource(wheel.sample,sample)){wheel=null;return;}
+    if(wheel.precision){
+      motion?.precision(sample.window,wheel.precision);
+      wheel.precision=0;
+    }
+    if(!Math.trunc(wheel.delta))return;
+    // A poll can retire the painted generation in Rust before WebKit has
+    // received the replacement. Resample after the handoff, while keeping
+    // pixel feedback immediate and the original split/buffer checks intact.
+    if(polling?.()){
+      wheel.waiting=true;
+      return;
+    }
     if(sample.picker){
       const motion=wheel.delta>0?'wheel_down':'wheel_up';
       wheel=null;
@@ -186,6 +213,11 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     submit(sample,{kind:'scroll',lines});
     if(Math.trunc(wheel.delta))wheelFrame=requestAnimationFrame(drain);
   }
+  function afterPoll(){
+    if(!wheel?.waiting)return;
+    wheel.waiting=false;
+    if(wheelFrame===null)drain();
+  }
   canvas.addEventListener('wheel',event=>{
     if(press||event.defaultPrevented||event.ctrlKey||event.shiftKey||event.altKey||event.metaKey||
        !event.deltaY||Math.abs(event.deltaX)>Math.abs(event.deltaY))return;
@@ -197,6 +229,8 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     if(!sameSource(wheel?.sample,sample))wheel={sample,delta:0};
     wheel.clientX=event.clientX;wheel.clientY=event.clientY;
     const scale=event.deltaMode===1?1:event.deltaMode===2?getSurface().terminal.rows.length:1/CELL_HEIGHT;
+    if(!sample.picker&&event.deltaMode===0&&Math.abs(event.deltaY)<CELL_HEIGHT)
+      wheel.precision=(wheel.precision??0)+event.deltaY*scale;
     wheel.delta=Math.max(-360,Math.min(360,wheel.delta+event.deltaY*scale));
     if(wheelFrame===null)wheelFrame=requestAnimationFrame(drain);
   },{passive:false});
@@ -223,5 +257,5 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   }
   const observer=new ResizeObserver(fit);
   observer.observe(viewport);
-  return {fit,cancel,flushPointerWrites,reset(){cancel();pointerWrite=null;sizes.cancelPending();fitted=null;}};
+  return {fit,cancel,flushPointerWrites,afterPoll,get dragging(){return !!press;},reset(){cancel();pointerWrite=null;sizes.cancelPending();fitted=null;}};
 }

@@ -6,6 +6,7 @@ import {installPasteReview} from './paste.js';
 import {canPaintVim9, paintVim9} from './vim9-canvas.js';
 import {installProjectTools} from './vim9-project.js';
 import {installVimSurface} from './vim9-surface.js';
+import {vimMotion} from './vim9-motion.js';
 
 const POLL_MS = 96;
 const VIM9_PAINT_OPTIONS=Object.freeze({ownedOpaqueContext:true});
@@ -82,7 +83,7 @@ function installVim9(document, invoke) {
     getEpoch: inputEntry,
     commit: sendText,
     typed: keyboard.text,
-    onCompose: keyboard.clearText,
+    onCompose: () => { keyboard.clearText(); motion.stop(); },
     preedit: text => { preedit.textContent = text; preedit.hidden = !text; },
     afterEnd: callback => setTimeout(callback, 0),
     canCommit: () => document.activeElement === input,
@@ -92,12 +93,32 @@ function installVim9(document, invoke) {
     confirm: byId('vim9-paste-confirm'), cancel: byId('vim9-paste-cancel'),
     getEpoch: inputEntry, send: (text, entryId) => enqueue('paste', {text}, entryId), onError: error,
   });
+  function placeInput(row, column, metrics) {
+    for (const layer of [input, preedit]) {
+      layer.style.left = `${metrics.origin_x + column * CELL_WIDTH}px`;
+      layer.style.top = `${metrics.origin_y + row * CELL_HEIGHT}px`;
+    }
+  }
+  const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const motion = vimMotion(display => {
+    if (!paintedRender || guiCanvas.hidden) return;
+    const metrics = {...native.metrics,cell_width:CELL_WIDTH,line_height:CELL_HEIGHT};
+    paintVim9(guiCanvas,paintedRender,metrics,paintedScale,{...VIM9_PAINT_OPTIONS,font:paintedFont,motion:display});
+    const cursor = display.cursor ?? paintedRender.cursor;
+    if (cursor) {
+      const row = cursor.row + (display.offsets.get(paintedRender.window) ?? 0);
+      placeInput(row,cursor.column,metrics);
+    }
+  }, () => !reduced?.matches && !document.hidden && root.open && !ime.isComposing() && !surface.dragging);
+  reduced?.addEventListener('change',motion.stop);
+  globalThis.addEventListener?.('blur',motion.stop);
+  document.addEventListener('visibilitychange',motion.stop);
   const surface=installVimSurface({
-    viewport,canvas:terminalCanvas,getEntry:inputEntry,report:error,
+    motion,viewport,canvas:terminalCanvas,getEntry:inputEntry,report:error,polling:()=>!!polling,
     focus:()=>input.focus({preventScroll:true}),
     getSurface:()=>current?.connected&&inputEntry()&&!guiCanvas.hidden&&!fallback.checked&&
         paintedRender===native?.frame&&!ime.isComposing()&&byId('vim9-paste-review').hidden?
-      {native,terminal,canvas:guiCanvas,entry:inputEntry()}:null,
+      {native,terminal,canvas:guiCanvas,entry:inputEntry(),offsets:motion.offsets}:null,
     send:enqueue,
   });
 
@@ -151,11 +172,16 @@ function installVim9(document, invoke) {
       paintedTerminal=terminal;terminalScale=scale;terminalFont=TERMINAL_FONT;
     }
     guiCanvas.hidden = !showNative;
-    if (showNative && (paintedRender !== frame || paintedScale !== scale || paintedFont !== TERMINAL_FONT)) {
-      paintVim9(guiCanvas, frame, nativeMetrics, scale, {...VIM9_PAINT_OPTIONS,font:TERMINAL_FONT});
+    if (!showNative) {
+      motion.clear();
+      paintedRender = null;
+    } else if (paintedRender !== frame || paintedScale !== scale || paintedFont !== TERMINAL_FONT) {
+      const continuous = paintedScale === scale && paintedFont === TERMINAL_FONT;
       paintedRender = frame;
       paintedScale = scale;
       paintedFont = TERMINAL_FONT;
+      try { motion.update(frame,continuous); }
+      catch (reason) { motion.clear(); paintedRender = null; guiCanvas.hidden = true; throw reason; }
     }
     stack.dataset.source = showNative ? 'vim9' : current?.ptyLive ? 'terminal' : 'stale';
     const liveLabel = showNative ? 'Vim buffer' : current?.ptyLive ? 'Live terminal' :
@@ -171,20 +197,13 @@ function installVim9(document, invoke) {
         if(heading.title!==label)heading.title=label;
       }
     }
-    const cursor = showNative ? frame.cursor : terminal && {row: terminal.cursor_row, column: terminal.cursor_col};
-    if (cursor) {
-      const metrics = showNative ? nativeMetrics : {origin_x:0,origin_y:0,cell_width:CELL_WIDTH,line_height:CELL_HEIGHT};
-      for (const layer of [input, preedit]) {
-        layer.style.left = `${metrics.origin_x + cursor.column * metrics.cell_width}px`;
-        layer.style.top = `${metrics.origin_y + cursor.row * metrics.line_height}px`;
-      }
-    }
+    if (!showNative && terminal) placeInput(terminal.cursor_row,terminal.cursor_col,{origin_x:0,origin_y:0});
   }
 
   function apply(response) {
     if (response.kind === 'idle') {
       clearTimeout(timer);
-      surface.reset();polling=null;
+      surface.reset();motion.clear();polling=null;
       current = terminal = native = null;
       projectPicker = false;
       project.update(null);
@@ -251,7 +270,7 @@ function installVim9(document, invoke) {
     polling=entryId;
     try {
       // A poll acknowledges the displayed generation and retires the previous
-      // one. Don't let it overtake a queued drag or release for that frame.
+      // one. Don't let it overtake a queued mouse or wheel event for that frame.
       await surface.flushPointerWrites(entryId);
       if(current?.entryId!==entryId)return;
       const receipt = await command('poll', {entryId, terminalRevision: terminal?.revision ?? null, renderGeneration: native?.generation ?? null,
@@ -261,7 +280,12 @@ function installVim9(document, invoke) {
       if (current?.entryId !== entryId) return;
       error(String(reason));
       timer = setTimeout(() => void poll(entryId), POLL_MS);
-    } finally { if(polling===entryId)polling=null; }
+    } finally {
+      if(polling===entryId){
+        polling=null;
+        surface.afterPoll();
+      }
+    }
   }
 
   async function action(name, expected = null) {
