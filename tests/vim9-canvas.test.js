@@ -40,6 +40,81 @@ test('native render data draws exact runs, clips the editor area and preserves c
   assert.deepEqual(calls.filter(call => call[0] === 'fillRect').at(-1), ['fillRect', 36, 24, 3, 24]);
 });
 
+function draw(scene, scale = 2) {
+  const calls = [], stack = [];
+  const context = new Proxy({
+    save() { stack.push({...this}); },
+    restore() {
+      const state = stack.pop();
+      for (const key of Object.keys(this)) if (!(key in state)) delete this[key];
+      Object.assign(this, state);
+    },
+  }, {
+    get: (object, name) => object[name] ?? ((...args) => calls.push({
+      name, args, fill: object.fillStyle, stroke: object.strokeStyle, shadow: object.shadowBlur,
+    })),
+  });
+  paintVim9({style: {}, getContext: () => context}, scene, metrics, scale);
+  assert.equal(stack.length, 0);
+  return calls;
+}
+
+test('indent guides snap to device pixels and overscan stops at each split edge', () => {
+  const guide = {row: -2, rows: 5, column: 3, color: 0x123123, active: false};
+  const view = {row: 1, column: 1, columns: 7, rows: 2};
+  const scene = guides => ({...frame, window: 1, windows: [{view, window: 1, textoff: 2, indent_guides: guides}]});
+  for (const bad of [{row: -9}, {rows: 13}, {rows: 0}, {column: 2}, {column: 8},
+    {column: 3.1}, {color: 0x1000000}, {active: 1}]) {
+    assert.equal(canPaintVim9(scene([{...guide, ...bad}]), metrics, terminal), false);
+  }
+  assert.equal(canPaintVim9(scene(Array(257).fill(guide)), metrics, terminal), false);
+  const setup = scene([guide, {...guide, row: 1, column: 5, active: true}, {...guide, row: 2}]);
+  assert.ok(canPaintVim9(setup, metrics, terminal));
+  assert.equal(canPaintVim9({...setup, window: 2}, metrics, terminal), false, 'active guide in inactive split');
+  const guides = calls => calls.filter(call => call.name === 'fillRect' && call.fill === '#123123');
+  const calls = draw(setup);
+  assert.deepEqual(guides(calls).map(call => call.args), [[42, 24, .5, 48], [65.5, 48, 1.5, 24]]);
+  for (const {args: [x,, width]} of guides(draw(setup, 1.25))) {
+    assert.ok(Number.isInteger(x * 1.25) && Number.isInteger(width * 1.25));
+  }
+  assert.equal(calls.filter(call => call.name === 'fillRect').at(-1).fill, '#22fe88', 'cursor stays above guides');
+  assert.equal(guides(draw({...setup, supported: false})).length, 0);
+});
+
+test('block caret inverts the final cell style and redraws only its glyph or wide cluster', () => {
+  const appearance = {shape: 'block', style: {reverse: true}};
+  const scene = {...frame, cursor: {...frame.cursor, column: 2, width: 1, appearance}};
+  const ascii = draw(scene);
+  assert.deepEqual(ascii.filter(call => call.name === 'fillText').map(call => call.args[0]), ['X', 'Y', '你', 'Y']);
+  assert.equal(ascii.filter(call => call.name === 'fillRect').at(-1).fill, '#2054fe');
+  assert.equal(ascii.filter(call => call.name === 'fillText').at(-1).fill, '#102030');
+  const wide = draw({...scene, cursor: {...frame.cursor, appearance}, runs: [...frame.runs,
+    {...frame.runs[1], style: {foreground: 0xbbaa00, background: 0x789abc, reverse: true}}]});
+  const block = wide.filter(call => call.name === 'fillRect').at(-1);
+  const glyph = wide.filter(call => call.name === 'fillText').at(-1);
+  assert.deepEqual([block.fill, ...block.args], ['#789abc', 36, 24, 24, 24]);
+  assert.deepEqual([glyph.fill, ...glyph.args], ['#bbaa00', '你', 36, 36, 24]);
+  const legacy = draw({...frame, cursor: {...frame.cursor, appearance: null}});
+  assert.ok(legacy.some(call => call.name === 'strokeRect'));
+});
+
+test('only padded Vim cards round their corners and shadow effects stop before row ink', () => {
+  const overlay = {id: 1, zindex: 200, view: {row: 0, column: 1, rows: 3, columns: 7},
+    default_style: {foreground: 0xabcdef}, runs: [{row: 1, column: 2, cells: 1, text: 'P'}]};
+  for (const kind of ['picker', 'signature', 'hover', 'diagnostic', 'completion_documentation']) {
+    const calls = draw({...frame, popups: [{...overlay, kind}]});
+    assert.deepEqual(calls.find(call => call.name === 'roundRect').args, [12, 0, 84, 72, 6]);
+    assert.equal(calls.find(call => call.name === 'fill').shadow, 12);
+    assert.equal(calls.find(call => call.name === 'fillText' && call.args[0] === 'P').shadow, undefined);
+    assert.equal(calls.find(call => call.name === 'stroke').stroke, '#abcdef33');
+  }
+  const menu = draw({...frame, completion: overlay});
+  assert.ok(menu.some(call => call.name === 'fillRect' && call.shadow === 8));
+  assert.ok(!menu.some(call => call.name === 'roundRect'));
+  const plain = draw({...frame, popups: [overlay]});
+  assert.ok(!plain.some(call => call.name === 'roundRect' || call.name === 'stroke' || call.shadow));
+});
+
 test('Vim overlays clip to screen rectangles and stack by z-index then oldest popup', () => {
   const labels = [];
   const context = new Proxy({fillText: value => labels.push(value)}, {

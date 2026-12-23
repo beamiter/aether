@@ -1,6 +1,9 @@
 // This layer paints Vim-owned buffer runs over the live terminal surface.
 // Scrollbars, status rows and fallback painting belong to the PTY view.
 const MAX_BACKING_PIXELS = 16 * 1024 * 1024;
+// These providers reserve padding on every edge. Other popups can have
+// border glyphs in the very first/last cell and retain their square clips.
+const CARD_KINDS = new Set(['hover', 'signature', 'diagnostic', 'completion_documentation', 'picker']);
 const incompletePaints = new WeakSet();
 const rgb = (color, fallback) => Number.isInteger(color) && color >= 0 && color <= 0xffffff
   ? `#${color.toString(16).padStart(6, '0')}` : fallback;
@@ -9,21 +12,32 @@ const integerAtLeast = (value, minimum) => Number.isSafeInteger(value) && value 
 export function canPaintVim9(frame, metrics, terminal) {
   if (!frame?.supported || !metrics || !terminal || frame.rows !== terminal.rows.length ||
       frame.columns !== terminal.cols || !integerAtLeast(frame.revision, 1) ||
-      !Array.isArray(frame.popups) || frame.popups.length > 8 || !Array.isArray(frame.windows) ||
+      !Array.isArray(frame.popups) || frame.popups.length > 8 || !Array.isArray(frame.windows) || frame.windows.length > 16 ||
       !Array.isArray(frame.runs) || frame.runs.length > 32768 ||
       ![metrics.origin_x, metrics.origin_y, metrics.cell_width, metrics.line_height].every(Number.isFinite) ||
       metrics.origin_x < 0 || metrics.origin_y < 0 || metrics.cell_width <= 0 || metrics.cell_width > 64 ||
       metrics.line_height <= 0 || metrics.line_height > 64) return false;
-  const views = frame.windows.length ? frame.windows.map(window => window.view) : [frame.view];
   const validRect = rect => !!rect && integerAtLeast(rect.row, 0) && integerAtLeast(rect.column, 0) &&
     integerAtLeast(rect.rows, 1) && integerAtLeast(rect.columns, 1) &&
     rect.row + rect.rows <= frame.rows && rect.column + rect.columns <= frame.columns;
+  const validWindow = window => {
+    if (!validRect(window?.view)) return false;
+    const {view, indent_guides: guides, textoff = 0} = window;
+    return guides === undefined || (Array.isArray(guides) && guides.length <= 256 &&
+      integerAtLeast(textoff, 0) && textoff <= view.columns && guides.every(guide =>
+        integerAtLeast(guide?.row, -8) && integerAtLeast(guide.rows, 1) &&
+        guide.row + guide.rows <= view.rows + 8 &&
+        integerAtLeast(guide.column, view.column + textoff) && guide.column < view.column + view.columns &&
+        integerAtLeast(guide.color, 0) && guide.color <= 0xffffff &&
+        typeof guide.active === 'boolean' && (!guide.active || window.window === frame.window)));
+  };
   const validOverlay = overlay => validRect(overlay?.view) && Array.isArray(overlay.runs) &&
     overlay.runs.length <= 4096 && overlay.runs.every(run => typeof run?.text === 'string' &&
       integerAtLeast(run.row, overlay.view.row) && run.row < overlay.view.row + overlay.view.rows &&
       integerAtLeast(run.column, overlay.view.column) && integerAtLeast(run.cells, 1) &&
       run.column + run.cells <= overlay.view.column + overlay.view.columns);
-  return views.every(validRect) && (!frame.completion || validOverlay(frame.completion)) &&
+  return (frame.windows.length ? frame.windows.every(validWindow) : validRect(frame.view)) &&
+    (!frame.completion || validOverlay(frame.completion)) &&
     frame.popups.every(popup => validOverlay(popup) && integerAtLeast(popup.id, 1) &&
       integerAtLeast(popup.zindex, 1) && popup.zindex <= 32000);
 }
@@ -86,9 +100,10 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
     frame.runs.every(run=>Number.isInteger(run.row) && run.row >= 0 && run.row < frame.rows &&
       Number.isInteger(run.column) && run.column >= 0 && Number.isInteger(run.cells) && run.cells > 0 &&
       run.column+run.cells <= frame.columns);
-  function paintRun(run, inherit, text, altered) {
+  const cursor = frame.cursor;
+  function paintRun(run, inherit, text, altered, caret) {
     const style = run.style || {};
-    const palette = colors(style, inherit);
+    const palette = caret ?? colors(style, inherit);
     const startX = x(run.column), startY = y(run.row), runWidth = run.cells * cell;
     if (!text) {
       if (altered) {
@@ -103,7 +118,10 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
     context.fillStyle = palette.foreground;
     context.font = `${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${options?.font ?? `${line * .75}px monospace`}`;
     if (run.text.length === run.cells && /^[\x20-\x7e]+$/.test(run.text)) {
-      for (let index = 0; index < run.cells; index++) {
+      // Limit a block caret repaint to its own glyph even in a long ASCII run.
+      const start = caret ? cursor.column - run.column : 0;
+      const end = caret ? Math.min(run.cells, start + cursor.width) : run.cells;
+      for (let index = start; index < end; index++) {
         // Background and whole-run decorations are painted separately.
         if (run.text[index] !== ' ') {
           context.fillText(run.text[index], startX + index * cell, startY + line / 2, cell);
@@ -145,19 +163,50 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
     for (const run of runs) paintRun(run, inherit, true);
   }
   paintRuns(frame.runs, base, baseCoverage);
-  const cursor = frame.cursor;
+  // Margins travel with each split. Clip signed rows against their own
+  // viewport before drawing so an overscan row never enters a sibling.
+  function paintGuides({view, indent_guides: guides}) {
+    if (!guides?.length) return;
+    for (const guide of guides) {
+      const first = Math.max(0, guide.row), end = Math.min(view.rows, guide.row + guide.rows);
+      if (end <= first) continue;
+      const pixels = guide.active ? Math.max(1, Math.round(1.5 * scale)) : 1;
+      const thickness = Math.min(cell, pixels / scale);
+      const start = Math.round(x(guide.column + .5) * scale - pixels / 2) / scale;
+      context.fillStyle = rgb(guide.color, base.foreground);
+      context.fillRect(Math.max(x(guide.column), Math.min(start, x(guide.column + 1) - thickness)),
+        y(view.row + first), thickness, (end - first) * line);
+    }
+  }
+  if (frame.supported) frame.windows.forEach(paintGuides);
   if (cursor?.visible) {
     const startX = x(cursor.column), startY = y(cursor.row), cursorWidth = Math.max(1, cursor.width) * cell;
     const appearance = cursor.appearance;
-    const color = rgb(appearance?.style?.background, rgb(appearance?.style?.foreground, base.foreground));
+    // Vim sends row fills first and the final syntax/Visual style last.
+    // Preserve that order, including a blank cell at the end of a line.
+    const under = appearance && frame.runs.findLast(run =>
+      (!frame.windows.length || run.window === frame.window) && run.row === cursor.row &&
+      run.column <= cursor.column && cursor.column < run.column + run.cells);
+    const caret = colors(appearance?.style ?? {reverse: true}, colors(under?.style ?? {}, base));
     const fraction = Math.max(.01, Math.min(1, (appearance?.percentage ?? 100) / 100));
-    context.fillStyle = context.strokeStyle = color;
+    context.fillStyle = context.strokeStyle = caret.background;
     if (appearance?.shape === 'vertical') {
       context.fillRect(startX, startY, Math.max(1 / scale, cell * fraction), line);
     } else if (appearance?.shape === 'horizontal') {
       const thickness = Math.max(1 / scale, line * fraction);
       context.fillRect(startX, startY + line - thickness, cursorWidth, thickness);
+    } else if (appearance?.shape === 'block') {
+      context.fillRect(startX, startY, cursorWidth, line);
+      if (under) {
+        context.save();
+        context.beginPath();
+        context.rect(startX, startY, cursorWidth, line);
+        context.clip();
+        paintRun(under, base, true, null, caret);
+        context.restore();
+      }
     } else {
+      // Older producers have no cursor appearance.
       context.strokeRect(startX + .5, startY + .5, cursorWidth - 1, line - 1);
     }
   }
@@ -165,13 +214,38 @@ export function paintVim9(canvas, frame, metrics, dpr = globalThis.devicePixelRa
   function paintOverlay(overlay) {
     const view = overlay.view, palette = colors(overlay.default_style || {}, base);
     const rect = [x(view.column), y(view.row), view.columns * cell, view.rows * line];
+    const card = CARD_KINDS.has(overlay.kind);
+    const rounded = card && typeof context.roundRect === 'function';
+    const elevated = card || overlay === frame.completion;
+    function outline() {
+      context.beginPath();
+      if (rounded) context.roundRect(...rect, 6);
+      else context.rect(...rect);
+    }
     context.save();
-    context.beginPath();
-    context.rect(...rect);
-    context.clip();
     context.fillStyle = palette.background;
-    context.fillRect(...rect);
+    outline();
+    if (elevated) {
+      // Shadows use backing pixels in Canvas. Draw one silhouette before
+      // clipping the row fills, keeping Vim's exact hit rectangle intact.
+      context.save();
+      context.shadowColor = 'rgba(0,0,0,0.18)';
+      context.shadowOffsetY = (card ? 2 : 1) * scale;
+      context.shadowBlur = (card ? 6 : 4) * scale;
+      if (rounded) context.fill();
+      else context.fillRect(...rect);
+      context.restore();
+    }
+    context.clip();
+    if (!elevated) context.fillRect(...rect);
     paintRuns(overlay.runs, palette);
+    if (elevated) {
+      // The clip keeps only the inner pixel of the centered stroke.
+      outline();
+      context.lineWidth = 2 / scale;
+      context.strokeStyle = palette.foreground + '33';
+      context.stroke();
+    }
     context.restore();
   }
   const popups = [...frame.popups].sort((a, b) => a.zindex - b.zindex || b.id - a.id);
