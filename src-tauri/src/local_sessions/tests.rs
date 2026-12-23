@@ -438,6 +438,8 @@ fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() 
                 #[cfg(target_os = "linux")]
                 codex_collection: Default::default(),
                 #[cfg(target_os = "linux")]
+                captured_add: None,
+                #[cfg(target_os = "linux")]
                 sandbox_click: None,
                 vim_shell: false,
                 remote_shell: false,

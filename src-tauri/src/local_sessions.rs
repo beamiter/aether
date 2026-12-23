@@ -190,6 +190,8 @@ struct OwnedLocalPty {
     #[cfg(target_os = "linux")]
     codex_collection: crate::codex_preview::Collection,
     #[cfg(target_os = "linux")]
+    captured_add: Option<codex_sidebar::CapturedAdd>,
+    #[cfg(target_os = "linux")]
     sandbox_click: Option<codex_sidebar::SandboxClick>,
     vim_shell: bool,
     // The launcher runs locally, but its output and working directory do
@@ -625,6 +627,8 @@ impl LocalSessions {
             bridge,
             #[cfg(target_os = "linux")]
             codex_collection: Default::default(),
+            #[cfg(target_os = "linux")]
+            captured_add: None,
             #[cfg(target_os = "linux")]
             sandbox_click: None,
             vim_shell: shell_env
@@ -1586,7 +1590,13 @@ impl LocalSessions {
         owner: &Attachment,
         operation: impl FnOnce(&mut LiveBridge, u32) -> Result<R, String>,
     ) -> Result<R, String> {
-        self.input_pty(owner, |owned, epoch| operation(&mut owned.bridge, epoch))
+        self.input_pty(owner, |owned, epoch| {
+            #[cfg(target_os = "linux")]
+            {
+                owned.captured_add = None;
+            }
+            operation(&mut owned.bridge, epoch)
+        })
     }
 
     /// A negative receipt is only possible before looking up native samples
@@ -1600,9 +1610,16 @@ impl LocalSessions {
         if !self.notifications.window_active || self.check_folder_source(Some(owner)).is_err() {
             return Ok(false);
         }
-        self.input(owner, |bridge, epoch| {
+        self.input_pty(owner, |owned, epoch| {
+            let bridge = &mut owned.bridge;
             if !bridge.can_group_text_strokes() {
                 return Ok(false);
+            }
+            // A declined probe can still be a continuation of a preview.
+            // Only an admitted packet interrupts it.
+            #[cfg(target_os = "linux")]
+            {
+                owned.captured_add = None;
             }
             let mut keyboard = keyboard.lock().map_err(|_| "keyboard unavailable")?;
             for [press, release] in events {
@@ -1636,6 +1653,10 @@ impl LocalSessions {
 
     pub(crate) fn write_raw(&mut self, owner: Attachment, bytes: Vec<u8>) -> Result<usize, String> {
         let owned = self.registry.reader(&owner.session)?;
+        #[cfg(target_os = "linux")]
+        {
+            owned.captured_add = None;
+        }
         let result = owned.bridge.write_owned_raw(owner, bytes);
         self.wake_worker();
         result

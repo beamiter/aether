@@ -859,7 +859,17 @@ async fn key_event_shell<R: tauri::Runtime>(
         .and_then(|mut keyboard| keyboard.take(&mut event));
     #[cfg(target_os = "linux")]
     if let Some(key) = local_sessions::codex_sidebar::open_key(&event, native) {
-        if local_sessions::codex_sidebar::try_open(&window, &bridge, &owner, key).await {
+        if local_sessions::codex_sidebar::try_open_count(
+            &window,
+            &bridge,
+            &owner,
+            key,
+            None,
+            Some(&event),
+        )
+        .await
+            != 0
+        {
             // No physical press went to the PTY, so no Kitty release is due.
             return Ok(false);
         }
@@ -906,6 +916,7 @@ async fn text_strokes_shell<R: tauri::Runtime>(
             &owner,
             Gesture::Key(codex_preview::Action::Add),
             Some((keyboard, events)),
+            None,
         )
         .await);
     }

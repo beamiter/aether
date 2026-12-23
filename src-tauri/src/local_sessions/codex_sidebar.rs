@@ -94,7 +94,7 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
     owner: &Attachment,
     gesture: Gesture,
 ) -> bool {
-    try_open_count(window, sessions, owner, gesture, None).await != 0
+    try_open_count(window, sessions, owner, gesture, None, None).await != 0
 }
 
 type AddStrokes = (
@@ -102,13 +102,51 @@ type AddStrokes = (
     Vec<[KeyEvent; 2]>,
 );
 
+// A completed Add may end at a WebView packet boundary. Remember only
+// the identity of its restored frame on this PTY, never a path or payload.
+// Any other gesture takes the marker, including clear, undo and copy.
+pub(super) struct CapturedAdd {
+    epoch: u32,
+    focus: u32,
+    at: u64,
+    job: i32,
+    stamp: jterm_engine::frame::Stamp,
+    completed: std::time::Instant,
+}
+
+impl CapturedAdd {
+    fn matches(&self, epoch: u32, focus: u32, at: u64, stamp: jterm_engine::frame::Stamp) -> bool {
+        self.epoch == epoch
+            && self.focus == focus
+            && self.stamp == stamp
+            && at.checked_sub(self.at).is_some_and(|gap| gap <= 100)
+            && self.completed.elapsed() <= Duration::from_millis(350)
+    }
+}
+
+fn take_remaining_adds(strokes: Option<&AddStrokes>) -> usize {
+    strokes
+        .and_then(|(keyboard, events)| {
+            keyboard
+                .lock()
+                .ok()
+                .map(|mut samples| samples.take_adds(&events[1..]))
+        })
+        .unwrap_or(0)
+}
+
 pub(crate) async fn try_open_count<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     sessions: &Arc<Mutex<LocalSessions>>,
     owner: &Attachment,
     gesture: Gesture,
     strokes: Option<AddStrokes>,
+    single: Option<&KeyEvent>,
 ) -> usize {
+    let press = single.or_else(|| strokes.as_ref().map(|(_, events)| &events[0][0]));
+    let add = press
+        .filter(|event| event.name == "a")
+        .and_then(|event| Some((event.focus_generation, event.native_time?)));
     if crate::cli::launch_options().safe_mode {
         return 0;
     }
@@ -120,9 +158,11 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
     // The existing per-attachment input queue waits for this receipt. Leave
     // GTK, the PTY worker and the other tabs free between observations.
     let receipt = tauri::async_runtime::spawn_blocking(move || {
+        let mut reused = 0;
         let start = with_active_window(&sessions, |local| {
             local.check_folder_source(Some(&owner))?;
             local.input_pty(&owner, |owned, epoch| {
+                let previous = owned.captured_add.take();
                 let bridge = &mut owned.bridge;
                 let Some((frame, pid)) = bridge.focused_alternate_frame() else {
                     return Ok(None);
@@ -170,12 +210,24 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                 // Local collection actions and help leave the path view alone.
                 let feedback = owned.codex_collection.local(&preview);
                 if feedback.is_none() {
+                    if let (Some(previous), Some((focus, at))) = (previous, add) {
+                        if previous.matches(epoch, focus, at, frame.stamp())
+                            && crate::codex_preview::foreground_codex(pid) == Some(previous.job)
+                        {
+                            reused = 1 + take_remaining_adds(strokes.as_ref());
+                            owned.captured_add = Some(previous);
+                            return Ok(None);
+                        }
+                    }
                     bridge.text(epoch, "p")?;
                 }
-                Ok(Some((preview, feedback)))
+                Ok(Some((preview, feedback, frame)))
             })
         });
-        let Ok(Some((preview, feedback))) = start else {
+        if reused != 0 {
+            return Receipt::Handled(reused);
+        }
+        let Ok(Some((preview, feedback, initial))) = start else {
             return Receipt::Pass;
         };
         if let Some(feedback) = feedback {
@@ -230,9 +282,19 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                             // Only after a successful capture and a verified
                             // return to this same selection. Never cross z/u,
                             // a missing native sample, or a packet boundary.
-                            if let Some((keyboard, events)) = &strokes {
-                                if let Ok(mut samples) = keyboard.lock() {
-                                    consumed += samples.take_adds(&events[1..]);
+                            if initial.rows() == frame.rows() {
+                                consumed += take_remaining_adds(strokes.as_ref());
+                                if let (Some((focus, at)), Some(job)) =
+                                    (add, crate::codex_preview::foreground_codex(pid))
+                                {
+                                    owned.captured_add = Some(CapturedAdd {
+                                        epoch,
+                                        focus,
+                                        at,
+                                        job,
+                                        stamp: frame.stamp(),
+                                        completed: std::time::Instant::now(),
+                                    });
                                 }
                             }
                             Some(Target::Notice(notice))
@@ -308,6 +370,48 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
             );
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod burst_tests {
+    use super::CapturedAdd;
+    use jterm_engine::frame::{Screen, Stamp};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn adjacent_add_reuses_only_the_live_restored_frame_for_one_short_burst() {
+        let stamp = Stamp {
+            epoch: 2,
+            revision: 17,
+            layout: 1,
+            screen: Screen::Alternate,
+        };
+        let mut saved = CapturedAdd {
+            epoch: 4,
+            focus: 3,
+            at: 1000,
+            job: 7,
+            stamp,
+            completed: Instant::now(),
+        };
+        assert!(saved.matches(4, 3, 1000, stamp));
+        assert!(saved.matches(4, 3, 1100, stamp));
+        for (owner, focus, at) in [(5, 3, 1000), (4, 4, 1000), (4, 3, 999), (4, 3, 1101)] {
+            assert!(!saved.matches(owner, focus, at, stamp));
+        }
+        assert!(!saved.matches(
+            4,
+            3,
+            1001,
+            Stamp {
+                revision: 18,
+                ..stamp
+            }
+        ));
+        assert!(!saved.matches(4, 3, 1001, Stamp { layout: 2, ..stamp }));
+        saved.completed -= Duration::from_millis(351);
+        assert!(!saved.matches(4, 3, 1000, stamp));
     }
 }
 
@@ -497,6 +601,9 @@ impl LocalSessions {
     ) -> Result<(bool, Option<String>), String> {
         self.input_pty(owner, |owned, epoch| {
             let (kind, row, col, generation, layout) = report.local_link_gesture();
+            if kind != LinkGesture::Motion {
+                owned.captured_add = None;
+            }
             let point = (row, col, generation, layout);
             let pending = owned.sandbox_click.take();
             let current = if (kind == LinkGesture::Press

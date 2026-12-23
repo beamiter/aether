@@ -69,6 +69,11 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
   const retained = source => oldest === undefined || oldest !== null && channelCounter(source.row) >= oldest;
 
   function reset() {
+    // Every typed key returns to the live frame. Once there, leave the
+    // hidden canvas and overlay alone. A pending page can still own the
+    // reader before its first paint and must be retired even while hidden.
+    if (!reader && !motion && surfaceOverflow === undefined &&
+        canvas.hidden && canvas.style.display === 'none') return;
     stopMotion();
     if (reader?.painted) selection?.reset();
     reader = null;

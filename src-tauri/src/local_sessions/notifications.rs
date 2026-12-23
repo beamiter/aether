@@ -72,6 +72,12 @@ impl super::LocalSessions {
 
     pub(crate) fn notification_window_focus(&mut self, active: bool) {
         self.notifications.window_active = active;
+        #[cfg(target_os = "linux")]
+        if !active {
+            for owned in self.registry.sessions.values_mut() {
+                owned.captured_add = None;
+            }
+        }
     }
 
     pub(super) fn notify_completed_commands(&mut self) {

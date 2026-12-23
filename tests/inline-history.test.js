@@ -7,6 +7,36 @@ import {packedRow} from './fixtures/packed-channel.js';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const cell = text => ({text, width: 1, style: 0, foreground: '#ffffff', background: '#000000'});
 
+test('typing leaves idle history untouched and cancels a page before first paint', async () => {
+  const owner = {session:'typing',epoch:1,generation:1};
+  const frame = {...owner,layout:'1',cols:1,rows:[[cell('x')]]};
+  let writes = 0, resolvePage;
+  const tracked = target => new Proxy(target, {
+    set(object,key,value) { writes++; return Reflect.set(object,key,value); },
+  });
+  const canvas = tracked({hidden:true,style:tracked({}),addEventListener(){}});
+  const overlay = {style:tracked({})};
+  const reader = installInlineHistory({
+    canvas, overlay, viewport:{clientHeight:24,addEventListener(){}},
+    getOwner:()=>owner, getFrame:()=>frame,
+    fetchHistory:()=>new Promise(resolve=>{resolvePage=resolve;}),
+  });
+  assert.equal(canvas.style.display,'none');
+  reader.update(owner,true,'1');
+  const idle = writes;
+  for (let i=0; i<512; i++) reader.reset();
+  assert.equal(writes,idle);
+  assert.equal(reader.page({key:'PageUp'}),true);
+  assert.ok(reader.active() && canvas.hidden);
+  reader.reset();
+  assert.equal(reader.active(),false);
+  const retired = writes;
+  resolvePage(null);
+  await settle();
+  reader.reset();
+  assert.equal(writes,retired);
+});
+
 test('inline paging and wheel share a retained viewport and return to the live frame', async () => {
   const owner = {session: 'terminal', epoch: 1, generation: 1};
   const frame = {session: owner.session, epoch: 1, layout: '1', cols: 1, rows: ['x', 'y', 'z'].map(ch => [cell(ch)])};
