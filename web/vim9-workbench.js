@@ -12,6 +12,34 @@ const POLL_MS = 96;
 const VIM9_PAINT_OPTIONS=Object.freeze({ownedOpaqueContext:true});
 const utf8 = new TextEncoder();
 
+// Use layout pixels here, just like the canvas before its backing transform.
+// Keep WebKit's real typing field at the insertion point. Only the visible
+// preedit can slide to the left when it would cover a neighbouring split.
+export function vimInputLayers(input, preedit) {
+  let left = 0, right = 0, x = 0;
+  function align() {
+    if (!preedit.hidden) preedit.style.left = `${Math.max(left, Math.min(x, right - preedit.offsetWidth))}px`;
+  }
+  return {
+    place(cursor, view, metrics, shift = 0) {
+      left = metrics.origin_x + view.column * CELL_WIDTH;
+      right = left + view.columns * CELL_WIDTH;
+      x = Math.max(left, Math.min(right - CELL_WIDTH, metrics.origin_x + cursor.column * CELL_WIDTH));
+      const row = Math.max(view.row, Math.min(view.row + view.rows - 1, cursor.row + shift));
+      input.style.top = preedit.style.top = `${metrics.origin_y + row * CELL_HEIGHT}px`;
+      input.style.left = `${x}px`;
+      input.style.maxWidth = `${right - x}px`;
+      preedit.style.maxWidth = `${right - left}px`;
+      align();
+    },
+    show(text) {
+      preedit.textContent = text;
+      preedit.hidden = !text;
+      align();
+    },
+  };
+}
+
 // Feedback for native Codex shortcuts belongs to the originating attachment.
 // Keep it out of the status bar so long help text wraps without resizing the PTY.
 export function createPreviewNotice(node, getOwner) {
@@ -79,26 +107,30 @@ function installVim9(document, invoke) {
     send: (event,receipt,permit) => enqueue('keyEvent',{event},inputEntry(),receipt,permit),
     sendText,
   });
+  const layers = vimInputLayers(input, preedit);
   const ime = installIme(input, {
     getEpoch: inputEntry,
     commit: sendText,
     typed: keyboard.text,
     onCompose: () => { keyboard.clearText(); surface.cancel(); motion.stop(); },
-    preedit: text => { preedit.textContent = text; preedit.hidden = !text; },
-    afterEnd: callback => setTimeout(callback, 0),
-    canCommit: () => document.activeElement === input,
+    preedit: layers.show,
+    afterEnd: callback => requestAnimationFrame(callback),
+    // Queue a confirmed word before a following click can transfer focus.
+    // Only an ambiguous echo needs the extra WebKit paint turns.
+    deferEchoOnly: true,
+    canCommit: () => root.open && !document.hidden && document.activeElement === input,
+    compositionFocused: () => document.hasFocus(),
   });
+  // Wayland WebKit may echo unconfirmed pinyin just before focus moves.
+  // Revoke that echo before a click can target another window or command.
+  document.addEventListener('pointerdown', event => {
+    if (event.target !== input) ime.cancelPreedit();
+  }, true);
   const paste = installPasteReview({
     panel: byId('vim9-paste-review'), preview: byId('vim9-paste-preview'), escaped: byId('vim9-paste-escaped'),
     confirm: byId('vim9-paste-confirm'), cancel: byId('vim9-paste-cancel'),
     getEpoch: inputEntry, send: (text, entryId) => enqueue('paste', {text}, entryId), onError: error,
   });
-  function placeInput(row, column, metrics) {
-    for (const layer of [input, preedit]) {
-      layer.style.left = `${metrics.origin_x + column * CELL_WIDTH}px`;
-      layer.style.top = `${metrics.origin_y + row * CELL_HEIGHT}px`;
-    }
-  }
   const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   const motion = vimMotion(display => {
     if (!paintedRender || guiCanvas.hidden) return;
@@ -106,13 +138,11 @@ function installVim9(document, invoke) {
     paintVim9(guiCanvas,paintedRender,metrics,paintedScale,{...VIM9_PAINT_OPTIONS,font:paintedFont,motion:display});
     const cursor = display.cursor ?? paintedRender.cursor;
     if (cursor) {
-      const row = cursor.row + (display.offsets.get(paintedRender.window) ?? 0);
-      placeInput(row,cursor.column,metrics);
+      const view = paintedRender.windows.find(win => win.window === paintedRender.window)?.view ?? paintedRender.view;
+      layers.place(cursor,view,metrics,display.offsets.get(paintedRender.window));
     }
   }, () => !document.hidden && root.open && !ime.isComposing(), () => !reduced?.matches);
   reduced?.addEventListener('change', () => { surface.cancel(); motion.stop(); });
-  globalThis.addEventListener?.('blur',motion.stop);
-  document.addEventListener('visibilitychange',motion.stop);
   const surface=installVimSurface({
     motion,viewport,canvas:terminalCanvas,getEntry:inputEntry,report:error,polling:()=>!!polling,
     focus:()=>input.focus({preventScroll:true}),
@@ -178,6 +208,9 @@ function installVim9(document, invoke) {
       paintedRender = null;
     } else if (paintedRender !== frame || paintedScale !== scale || paintedFont !== TERMINAL_FONT) {
       const continuous = paintedScale === scale && paintedFont === TERMINAL_FONT;
+      if (!continuous) surface.cancel();
+      if (paintedRender && !ime.isSettled() &&
+          (paintedRender.window !== frame.window || paintedRender.buffer !== frame.buffer)) ime.reset();
       paintedRender = frame;
       paintedScale = scale;
       paintedFont = TERMINAL_FONT;
@@ -198,7 +231,8 @@ function installVim9(document, invoke) {
         if(heading.title!==label)heading.title=label;
       }
     }
-    if (!showNative && terminal) placeInput(terminal.cursor_row,terminal.cursor_col,{origin_x:0,origin_y:0});
+    if (!showNative && terminal) layers.place({row:terminal.cursor_row,column:terminal.cursor_col},
+      {row:0,column:0,rows:terminal.rows.length,columns:terminal.cols},{origin_x:0,origin_y:0});
   }
 
   function apply(response) {
@@ -339,10 +373,13 @@ function installVim9(document, invoke) {
     if(event.target===input && event.repeat && event.key===toolKey){
       event.preventDefault();event.stopPropagation();return;
     }
-    if(ime.isComposing()||!byId('vim9-paste-review').hidden||!root.open||
+    if(ime.isComposing()||event.isComposing||event.keyCode===229||event.key==='Process'||
+       event.key==='Dead'||event.getModifierState?.('AltGraph')||!byId('vim9-paste-review').hidden||!root.open||
        event.target!==input&&event.target.closest?.('input,textarea,select,[contenteditable]'))return;
     if (!['Alt','Control','Shift','Meta'].includes(event.key)) {
-      motion.interrupt();
+      const navigation = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        ['h','j','k','l','ArrowDown','ArrowUp','ArrowLeft','ArrowRight'].includes(event.key);
+      motion.interrupt(navigation);
       surface.cancel();
     }
     const shortcut=project.binding(event,current?.mode);
@@ -368,8 +405,15 @@ function installVim9(document, invoke) {
     if (keyboard.down(event,true)) event.preventDefault();
   });
   input.addEventListener('keyup',keyboard.up);
-  input.addEventListener('blur',keyboard.reset);
-  globalThis.addEventListener?.('blur',keyboard.reset);
+  function retireInput() {
+    keyboard.reset();
+    ime.reset();
+    surface.cancel();
+    motion.stop();
+  }
+  input.addEventListener('blur',retireInput);
+  globalThis.addEventListener?.('blur',retireInput);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)retireInput();});
   input.addEventListener('paste', event => {
     if (!inputEntry()) return;
     event.preventDefault();

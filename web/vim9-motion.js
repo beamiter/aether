@@ -9,19 +9,31 @@ function sameSplit(a, b) {
     ['row','column','rows','columns'].every(key => a.view[key] === b.view[key]);
 }
 
-// Locate the old first *display* row in the new viewport. A fold may span
-// thousands of lines, and two adjacent wrapped rows may have the same line.
-function displacement(old, next) {
-  const first = old.display_lines?.[0] ?? old.topline;
-  const part = old.wrap_parts?.[0] ?? 0, fold = old.fold_ends?.[0] ?? 0;
-  if (!first) return null;
-  for (let row = 0; row < Math.min(9, next.view.rows); row++) {
-    const line = next.display_lines?.length ? next.display_lines[row] : next.topline + row;
-    if (line === first && (next.wrap_parts?.[row] ?? 0) === part &&
-        (next.fold_ends?.[row] ?? 0) === fold) return -row;
+// A fold may span thousands of lines, and two adjacent wrapped display
+// rows may share a source line. Only relocate a row with all three fields.
+export function displayRow(win, row) {
+  if (row < 0 || row >= win.view.rows) return win.overscan?.find(edge => edge.row === row);
+  return {line: win.display_lines?.length ? win.display_lines[row] : win.topline + row,
+    part: win.wrap_parts?.[row], fold_end: win.fold_ends?.[row]};
+}
+
+export function visibleRow(win, anchor, limit = win.view.rows) {
+  if (!anchor?.line) return null;
+  for (let row = 0; row < Math.min(limit, win.view.rows); row++) {
+    const line = win.display_lines?.length ? win.display_lines[row] : win.topline + row;
+    if (line === anchor.line && (win.wrap_parts?.[row] ?? 0) === (anchor.part ?? 0) &&
+        (win.fold_ends?.[row] ?? 0) === (anchor.fold_end ?? 0)) return row;
   }
-  const edge = next.overscan?.find(edge => edge.row < 0 && edge.line === first &&
-    (edge.part ?? 0) === part && (edge.fold_end ?? 0) === fold);
+  return null;
+}
+
+function displacement(old, next) {
+  const first = displayRow(old, 0);
+  if (!first.line) return null;
+  const row = visibleRow(next, first, 9);
+  if (row !== null) return -row;
+  const edge = next.overscan?.find(edge => edge.row < 0 && edge.line === first.line &&
+    (edge.part ?? 0) === (first.part ?? 0) && (edge.fold_end ?? 0) === (first.fold_end ?? 0));
   return edge ? -edge.row : null;
 }
 
@@ -174,10 +186,16 @@ export function vimMotion(paint, allowed, animate = () => true) {
       draw();
     }
   }
-  // Keyboard edits supersede touchpad fractions, but a repeat key should
-  // still retarget the active discrete animation at the visible location.
-  function interrupt() {
-    if (held || [...scroll.values()].some(move => move.start === null)) stop();
+  // Only navigation may inherit a partial row. Convert the painted position
+  // into a short settling animation, not another scroll request. The next
+  // Vim frame retargets both the text and caret from that exact image.
+  function interrupt(navigation = false) {
+    if (held) { stop(); return; }
+    const active = scroll.get(frame?.window);
+    if (navigation && frame?.mode === 'n' && active?.start === null && animate()) {
+      active.start = performance.now();
+      draw();
+    } else if ([...scroll.values()].some(move => move.start === null)) stop();
   }
   return {update, precision, capture, release, interrupt, stop, clear, get offsets() { return display.offsets; }};
 }

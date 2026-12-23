@@ -1,6 +1,6 @@
 // Desktop composition ordering adapter. Preedit stays in the view.
 export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{},preedit=()=>{},afterEnd=callback=>callback(),
- canCommit=()=>true,compositionFocused=()=>true}){
+ canCommit=()=>true,compositionFocused=()=>true,deferEchoOnly=false}){
  let active=false,owner=null,duplicate=null,discard=false,pending=null;
  let armedOwner=null,retiredComposition=false,composeKey=null,plainKey=null;
  let unconfirmed='';
@@ -24,6 +24,9 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
  });
  element.addEventListener('compositionupdate',event=>{
    const text=event.data??'';
+   // An empty update can precede an echo on Wayland focus loss. Hide the
+   // composition while retaining the last unconfirmed spelling until end.
+   if(active&&!text){preedit('');return;}
    showPreedit(active&&owner!==null&&owner===getEpoch()&&text.length<=4096?text:'');
  });
  element.addEventListener('compositionend',event=>{
@@ -50,13 +53,15 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
    // the echo. A candidate selected without a key still commits on focus.
    const settle=()=>{if(pending===completed)flush();};
    if(echoed)afterEnd(()=>{if(pending===completed)afterEnd(settle);});
+   else if(deferEchoOnly)settle();
    else afterEnd(settle);
  });
  element.addEventListener('keydown',event=>{
    composeKey=plainKey=null;
    // A consumed shortcut is not fresh typing and cannot release late input.
    if(event.defaultPrevented)return;
-   if(active&&event.isTrusted&&event.keyCode===229)unconfirmed='';
+   if(active&&event.isTrusted&&(event.keyCode===229||
+       event.isComposing&&(event.key==='Enter'||event.key===' ')))unconfirmed='';
    if(!active&&!retiredComposition&&event.isTrusted&&event.keyCode===229&&event.key==='Unidentified'){
      const epoch=getEpoch();
      if(epoch!==null)composeKey={epoch};

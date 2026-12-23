@@ -381,3 +381,151 @@ test('a stalled touchpad stream catches up on real margins and drops only hidden
   assert.equal(motion.offsets.get(1),-.75);
   assert.equal(writes.length,2);
 });
+
+function acknowledged(top, scroll_ack, scroll_rows) {
+  const frame=image(top);
+  Object.assign(frame.windows[0],{scroll_ack,scroll_rows});
+  return frame;
+}
+
+test('WebKit pixel momentum follows CSS rows across delayed paints without synthesizing another tail', t=>{
+  const {events,point,view,time,update,motion,writes}=editor(t,acknowledged(10,4,0));
+  view.canvas.getBoundingClientRect=()=>({left:10.5,top:20.75,width:396,height:396});
+  const pixel=(deltaY,timeStamp)=>events.wheel({...point(30,45),deltaMode:0,deltaY,deltaX:0,timeStamp});
+  pixel(8.25,100);
+  time.step(180);
+  assert.equal(motion.offsets.get(1),-.25);
+  pixel(74.25,116); // A fast device sample dispatched after a slow draw.
+  time.step(16);
+  assert.equal(motion.offsets.get(1),-2);
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[2]);
+  update(acknowledged(12,5,2));
+  assert.equal(motion.offsets.get(1),-.5);
+  pixel(8.25,132);pixel(4.125,148);pixel(4.125,164);
+  time.step(16);
+  update(acknowledged(13,6,1));
+  time.step(500);
+  assert.equal(motion.offsets.size,0);
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[2,1]);
+  assert.equal(time.pending.size,0);
+});
+
+test('a partial acknowledgement at EOF clears queued momentum and preserves a reversal', t=>{
+  const {wheel,update,writes,motion}=editor(t,acknowledged(10,2,0));
+  wheel(12);wheel(72);
+  update(acknowledged(11,3,1));
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[2]);
+  assert.equal(motion.offsets.size,0);
+  wheel(12);wheel(72);wheel(-6);
+  update(acknowledged(12,4,1));
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[2,2]);
+  assert.equal(motion.offsets.get(1),.25);
+});
+
+test('an unrelated viewport change does not acknowledge the pending wheel request', t=>{
+  const {wheel,update,writes,motion}=editor(t,acknowledged(10,2,0));
+  wheel(24);wheel(24);
+  update(acknowledged(11,2,0));
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[1]);
+  assert.equal(motion.offsets.size,0);
+});
+
+test('keyboard navigation retargets the displayed fractional caret and never submits the remainder', t=>{
+  const {wheel,update,writes,motion,paints,time,surface}=editor(t,image(10,4));
+  const row=()=> (paints.at(-1).cursor?.row??4)+(motion.offsets.get(1)??0);
+  wheel(12);
+  assert.equal(row(),3.5);
+  motion.interrupt(true);
+  surface.cancel();
+  assert.equal(row(),3.5);
+  update(image(11,4));
+  assert.equal(row(),3.5);
+  time.step(32);
+  assert.equal(row(),3.9375);
+  time.step(32);
+  assert.equal(row(),4);
+  assert.equal(writes.length,0);
+  assert.equal(time.pending.size,0);
+});
+
+test('leaving a shifted split never drags backwards through an already exposed margin', t=>{
+  const {wheel,events,point,update,time,writes,surface}=editor(t);
+  wheel(42);
+  events.pointerdown(point(28,40));
+  events.lostpointercapture({pointerId:9});
+  assert.equal(surface.dragging,true);
+  events.pointermove(point(28,139.9));time.step(16);
+  assert.equal(writes.at(-1).sourceRowOffset,2);
+  events.pointermove(point(28,140.1));time.step(16);
+  assert.equal(writes.at(-1).sourceRowOffset,2);
+  time.step(64);update({...image(12),mode:'v'});
+  assert.equal(writes.at(-1).generation,'2','continue on the newly sampled rows');
+  events.pointercancel({pointerId:2});
+  assert.equal(surface.dragging,false);
+});
+
+test('a captured fraction cannot release through a changed split or a different buffer', t=>{
+  const {wheel,events,point,update,writes}=editor(t);
+  for(const change of [{leftcol:20},{textoff:4},{buffer:12},{view:{row:0,column:0,rows:4,columns:24}}]){
+    update(image());
+    wheel(-6);
+    events.pointerdown(point(28,21));
+    const next=image();
+    Object.assign(next.windows[0],change);
+    update(next);
+    events.pointerup(point(28,21));
+  }
+  assert.deepEqual(writes.map(hit=>hit.motion.kind),['press','press','press','press']);
+});
+
+test('switching between a touchpad and a wheel waits for the outstanding split acknowledgement', t=>{
+  const {wheel,events,point,time,update,writes,motion}=editor(t,acknowledged(10,1,0));
+  wheel(30);
+  events.wheel({...point(28,40),deltaX:0,deltaY:3,deltaMode:1});
+  time.step(16);
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[1]);
+  update(acknowledged(11,2,1));
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[1,3]);
+  time.step(100);
+  wheel(-6);
+  update(acknowledged(14,3,3));
+  assert.deepEqual(writes.map(hit=>hit.motion.lines),[1,3]);
+  assert.equal(motion.offsets.get(1),.25);
+});
+
+test('release after Vim reveals a captured edge keeps the last requested row, including wrap parts', t=>{
+  const frame=image();
+  frame.windows[0].overscan.find(edge=>edge.row===5).part=1;
+  const {events,writes,time,point,update}=editor(t,frame);
+  events.pointerdown(point(28,50));
+  events.pointermove(point(28,141));time.step(16);
+  assert.equal(writes.at(-1).sourceRowOffset,1);
+  const next=image(13);
+  next.mode='v';
+  Object.assign(next.windows[0],{display_lines:[13,14,15,15,16],wrap_parts:[0,0,0,1,0]});
+  update(next);
+  events.pointerup(point(28,141));
+  assert.deepEqual(writes.at(-1),{generation:'2',row:3,column:1,motion:{kind:'release',gesture:1}});
+  assert.deepEqual(writes.map(hit=>hit.motion.kind),['press','drag','release']);
+});
+
+test('a stationary click stays on the source row after an exposed fraction scrolls into view', t=>{
+  const {wheel,point,events,update,writes}=editor(t);
+  wheel(-6);
+  events.pointerdown(point(28,21));
+  assert.equal(writes[0].sourceRowOffset,-1);
+  update(image(8,1));
+  events.pointerup(point(28,21));
+  assert.deepEqual(writes.at(-1),{generation:'2',row:1,column:1,motion:{kind:'release',gesture:1}});
+});
+
+test('a changed release position wins even when its pointer move still awaits paint', t=>{
+  const {point,events,time,writes}=editor(t);
+  events.pointerdown(point(28,21));
+  events.pointermove(point(28,47));time.step(16);
+  events.pointermove(point(28,69));
+  events.pointerup(point(28,69));
+  assert.equal(writes.at(-1).row,2);
+  assert.equal(writes.at(-1).motion.kind,'release');
+  assert.equal(time.pending.size,0);
+});

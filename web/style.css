@@ -1236,7 +1236,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #vim9-input, #vim9-preedit {font: var(--terminal-font-size, 18px) / var(--terminal-cell-height, 24px) var(--terminal-font-family, monospace);}
 #vim9-input {width: calc(6 * var(--terminal-cell-width, 12px)); height: var(--terminal-cell-height, 24px); margin: 0; padding: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: transparent;}
 #vim9-input:focus-visible {box-shadow: none; outline: none;}
-#vim9-preedit {z-index: 1; white-space: pre; background: color-mix(in srgb, var(--accent-2) 28%, var(--panel)); color: var(--ui-text); text-decoration: underline;}
+#vim9-preedit {z-index: 1; width: max-content; white-space: pre; overflow: hidden; text-overflow: ellipsis; background: color-mix(in srgb, var(--accent-2) 28%, var(--panel)); color: var(--ui-text); text-decoration: underline;}
 #vim9-paste-review {padding: 12px; margin-top: 10px; border: 1px solid var(--warning-border); border-radius: var(--radius-md); background: var(--warning-soft);}
 #vim9-paste-review pre {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto;}
 

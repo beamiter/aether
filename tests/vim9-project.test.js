@@ -79,10 +79,11 @@ test('editor bindings preserve Vim commands, composition, AltGraph and plain fun
 test('Vim cells use the painted rectangle and reject overlays, stale geometry, gutters between splits and inactive modes',()=>{
   const canvas={getBoundingClientRect:()=>({left:10,top:15,width:160,height:80})};
   const window={view:{row:0,column:0,rows:4,columns:3},window:2,buffer:4,changedtick:9,
-    native_pointer:true,native_scroll:false};
+    native_pointer:true,native_scroll:false,topline:18,skipcol:0,leftcol:1,textoff:0};
   const frame={supported:true,windows:[window],popups:[],rows:4,columns:8};
   const view={entry:'V',canvas,terminal:{rows:Array(4),cols:8},native:{generation:'9',frame}};
-  assert.deepEqual(vimHit(view,45,20),{entry:'V',window:2,buffer:4,tick:9,hit:{generation:'9',row:0,column:1}});
+  assert.deepEqual(vimHit(view,45,20),{entry:'V',window:2,buffer:4,tick:9,hit:{generation:'9',row:0,column:1},
+    view:window.view,top:18,skip:0,leftcol:1,textoff:0});
   assert.equal(vimHit(view,45,20,true),null);
   assert.equal(vimHit(view,70,20),null);
   for(const change of [{completion:{}},{popups:[{}]},{columns:7},{supported:false}]){

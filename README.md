@@ -1642,11 +1642,19 @@ supported plugin popups in Vim's stacking order. Vim handles selection and
 dismissal. Unsupported frames switch to the live terminal.
 
 Trackpad pixels move the text and its indentation guides together in Normal
-and Insert modes. Lifting a finger leaves even a partial row in place.
+and Insert modes. WebKit's momentum events follow the displayed row height,
+including at fractional scale. When those events stop, even a partial row
+stays in place. Reversing direction or reaching the file boundary retires
+unused motion.
 Short Normal-mode keyboard scrolls and cursor moves settle in about 64 ms.
+The arrow keys and `hjkl` continue from the visible fractional position.
 At Vim's scroll margin the text can move while the caret stays on the same
 screen row. Typing, composition and large jumps use Vim's position immediately.
 Reduced motion disables easing and keeps direct pixel input.
+
+During Chinese input, the typing field follows the insertion point. Near
+the right edge, the underlined preedit shifts left within its split to
+keep the grid still. Losing focus clears unconfirmed text.
 
 Pressing on a moving line holds that image for selection. Dragging beyond
 the top or bottom of a split extends a characterwise Visual selection through
