@@ -35,7 +35,9 @@ pub use command_blocks::{
     RetainedBlock, MAX_FAILED_COMMAND_REVIEW_BYTES,
 };
 pub use keyboard::{KeyEvent, KeyPhase, NativeKeyState};
-pub use mouse::{AlternateScrollView, LinkGesture, MouseReport, MouseView, PrimaryPress};
+pub use mouse::{
+    AlternateScrollView, EditorMouse, LinkGesture, MouseReport, MouseView, PrimaryPress,
+};
 use raw_suffix::RawSuffix;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

@@ -37,6 +37,39 @@ pub(super) struct Paint {
 }
 
 impl Paint {
+    /// A picker action can confirm the selected row. Require the actual
+    /// presented revision and popup, even for consecutive identical labels.
+    pub(super) fn picker_hit(
+        &self,
+        generation: &str,
+        row: usize,
+        column: usize,
+        current: &Vim9RenderFrame,
+    ) -> bool {
+        let Some(update) = &self.latest else {
+            return false;
+        };
+        let Some(painted) = &update.frame else {
+            return false;
+        };
+        let [picker] = painted.popups.as_slice() else {
+            return false;
+        };
+        generation == update.generation.to_string()
+            && painted.revision == current.revision
+            && painted.columns == current.columns
+            && painted.rows == current.rows
+            && painted.window == current.window
+            && painted.buffer == current.buffer
+            && painted.changedtick == current.changedtick
+            && picker.kind == "picker"
+            && picker.view.contains(row, column)
+            && [painted.as_ref(), current]
+                .iter()
+                .all(|frame| frame.supported && frame.mode == "n" && frame.completion.is_none())
+            && painted.popups == current.popups
+    }
+
     pub(super) fn tabline_hit(
         &self,
         generation: &str,
@@ -265,6 +298,45 @@ mod tests {
             published_at: Instant::now(),
         };
         (update, frame)
+    }
+
+    #[test]
+    fn picker_input_is_confined_to_one_current_vim_popup() {
+        let (mut update, mut frame) = sample();
+        frame.popups.push(jterm_core::vim9::Vim9RenderPopup {
+            kind: "picker".into(),
+            id: 27,
+            view: Vim9RenderRect {
+                row: 1,
+                column: 2,
+                rows: 2,
+                columns: 5,
+            },
+            ..Default::default()
+        });
+        let mut paint = Paint::default();
+        update.frame = Some(Arc::new(frame.clone()));
+        paint.poll(None, Some(update));
+        assert!(paint.picker_hit("7", 1, 2, &frame));
+        assert!(!paint.picker_hit("6", 1, 2, &frame));
+        assert!(!paint.picker_hit("7", 1, 7, &frame));
+        assert!(!paint.picker_hit("7", 3, 2, &frame));
+        let changes: &[fn(&mut Vim9RenderFrame)] = &[
+            |f| f.revision += 1,
+            |f| f.changedtick += 1,
+            |f| f.mode = "i".into(),
+            |f| f.supported = false,
+            |f| f.completion = Some(Default::default()),
+            |f| f.popups[0].id += 1,
+            |f| f.popups[0].kind = "hover".into(),
+            |f| f.popups.push(Default::default()),
+            |f| f.popups.clear(),
+        ];
+        for change in changes {
+            let mut current = frame.clone();
+            change(&mut current);
+            assert!(!paint.picker_hit("7", 1, 2, &current));
+        }
     }
 
     #[test]

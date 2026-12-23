@@ -147,17 +147,28 @@ struct Pressed {
     button: Button,
 }
 
+/// Vim resolves the row and double-click timing. The WebView may only
+/// request a complete primary click or one wheel notch on the observed grid.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorMouse {
+    Click,
+    WheelUp,
+    WheelDown,
+}
+
 impl LiveBridge {
-    /// A cursor repaint changes the PTY revision even when the tabline is
+    /// A cursor repaint changes the PTY revision even when the clicked row is
     /// identical. Compare the observed row, including composed characters,
-    /// and enqueue both phases together before Vim can switch buffers.
-    pub fn editor_tab_click(
+    /// and enqueue both click phases before Vim can switch buffers.
+    pub fn editor_pointer(
         &mut self,
         owner: &crate::semantic::Attachment,
         observed: &[Option<super::ObserverFrame>],
         revision: Counter,
-        columns: usize,
-        column: usize,
+        (rows, columns): (usize, usize),
+        (row, column): (usize, usize),
+        motion: EditorMouse,
     ) -> Result<(), String> {
         self.flush_editor_input(owner)?;
         self.pump_unpublished()?;
@@ -169,22 +180,31 @@ impl LiveBridge {
         if terminal.publication_held()
             || !terminal.alternate_screen_active()
             || frame.cols() != columns
+            || frame.rows().len() != rows
+            || row >= rows
             || column >= columns
             || !observed.iter().flatten().any(|view| {
                 view.session == self.id
                     && view.frame.stamp().revision == revision.get()
                     && same_surface(view.frame.stamp(), frame.stamp())
-                    && view.frame.rows().first() == frame.rows().first()
-                    && view.frame.row_clusters(0).eq(frame.row_clusters(0))
+                    && view.frame.rows().get(row) == frame.rows().get(row)
+                    && view.frame.row_clusters(row).eq(frame.row_clusters(row))
             })
         {
             return Ok(());
         }
-        let Some(mut bytes) = terminal.encode_mouse(MouseInput::Press(0), column, 0, 0) else {
+        let input = match motion {
+            EditorMouse::Click => MouseInput::Press(0),
+            EditorMouse::WheelUp => MouseInput::WheelUp,
+            EditorMouse::WheelDown => MouseInput::WheelDown,
+        };
+        let Some(mut bytes) = terminal.encode_mouse(input, column, row, 0) else {
             return Ok(());
         };
-        if let Some(release) = terminal.encode_mouse(MouseInput::Release(0), column, 0, 0) {
-            bytes.extend(release);
+        if matches!(motion, EditorMouse::Click) {
+            if let Some(release) = terminal.encode_mouse(MouseInput::Release(0), column, row, 0) {
+                bytes.extend(release);
+            }
         }
         self.enqueue(owner.epoch, bytes)
     }

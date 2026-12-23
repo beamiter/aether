@@ -11,7 +11,11 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 use tauri::WebviewWindow;
-use tauri_terminal_frame_bridge::{live::LiveBridge, protocol_v4::Counter, semantic::Attachment};
+use tauri_terminal_frame_bridge::{
+    live::{EditorMouse, LiveBridge},
+    protocol_v4::Counter,
+    semantic::Attachment,
+};
 use uuid::Uuid;
 
 mod project;
@@ -91,7 +95,7 @@ struct Editor {
     render_enabled: bool,
     terminal: LiveBridge,
     // A poll may already be returning a replacement when a click arrives.
-    tab_frames: [Option<tauri_terminal_frame_bridge::live::ObserverFrame>; 2],
+    observed_frames: [Option<tauri_terminal_frame_bridge::live::ObserverFrame>; 2],
     attachment: Attachment,
     transport_error: Option<String>,
     project: project::Tools,
@@ -148,6 +152,14 @@ pub enum Request {
         generation: String,
         terminal_revision: Counter,
         column: usize,
+    },
+    PickerInput {
+        entry_id: Uuid,
+        generation: String,
+        terminal_revision: Counter,
+        row: usize,
+        column: usize,
+        motion: EditorMouse,
     },
     Resize {
         entry_id: Uuid,
@@ -543,20 +555,27 @@ impl Workbench {
                 editor.require_input(entry_id)?;
                 if let Some(frame) = editor.vim.render_snapshot() {
                     if editor.surface.tabline_hit(&generation, column, &frame) {
-                        editor.surface.cancel();
-                        let Editor {
-                            attachment,
-                            terminal,
-                            tab_frames,
-                            ..
-                        } = &mut *editor;
-                        terminal.editor_tab_click(
-                            attachment,
-                            tab_frames,
+                        editor.pointer(
+                            &frame,
                             terminal_revision,
-                            frame.columns,
-                            column,
+                            (0, column),
+                            EditorMouse::Click,
                         )?;
+                    }
+                }
+            }
+            Request::PickerInput {
+                entry_id,
+                generation,
+                terminal_revision,
+                row,
+                column,
+                motion,
+            } => {
+                editor.require_input(entry_id)?;
+                if let Some(frame) = editor.vim.render_snapshot() {
+                    if editor.surface.picker_hit(&generation, row, column, &frame) {
+                        editor.pointer(&frame, terminal_revision, (row, column), motion)?;
                     }
                 }
             }
@@ -716,7 +735,7 @@ impl Editor {
             surface: surface::Paint::default(),
             render_enabled: false,
             terminal,
-            tab_frames: [None, None],
+            observed_frames: [None, None],
             attachment,
             transport_error: None,
             project: project::Tools::default(),
@@ -740,6 +759,24 @@ impl Editor {
             return Err("The Vim PTY has exited or its input is unavailable.".into());
         }
         Ok(epoch)
+    }
+
+    fn pointer(
+        &mut self,
+        frame: &Vim9RenderFrame,
+        revision: Counter,
+        cell: (usize, usize),
+        motion: EditorMouse,
+    ) -> Result<(), String> {
+        self.surface.cancel();
+        self.terminal.editor_pointer(
+            &self.attachment,
+            &self.observed_frames,
+            revision,
+            (frame.rows, frame.columns),
+            cell,
+            motion,
+        )
     }
 
     fn command(&mut self, command: Vim9Command) -> Result<(), String> {
@@ -805,8 +842,8 @@ impl Editor {
             None,
         )?;
         let terminal = poll.frame.map(|(_, frame)| {
-            self.tab_frames[1] = self.tab_frames[0].take();
-            self.tab_frames[0] = observed;
+            self.observed_frames[1] = self.observed_frames[0].take();
+            self.observed_frames[0] = observed;
             frame.into_json()
         });
         let workbench_source = self.project.source(&editor);

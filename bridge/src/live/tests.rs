@@ -754,14 +754,14 @@ expect(b'.')
 }
 
 #[test]
-fn editor_tab_click_matches_the_observed_grid_and_sends_one_mouse_pair() {
+fn editor_tab_and_picker_reports_match_the_observed_row_and_use_the_negotiated_encoding() {
     let argv = [
         "/bin/sh",
         "-c",
         "stty raw -echo; printf '\\033[?1049h\\033[?1002;1006hA'; \
          dd bs=1 count=1 >/dev/null 2>&1; printf '\\033[HB'; \
          dd bs=1 count=1 >/dev/null 2>&1; printf '\\033[2;1HC'; \
-         od -An -v -w18 -tx1 -N18",
+         od -An -v -tx1 -N74 | tr -d ' \\n'",
     ]
     .map(std::ffi::OsString::from);
     let mut bridge = LiveBridge::local_desktop();
@@ -796,27 +796,51 @@ fn editor_tab_click_matches_the_observed_grid_and_sends_one_mouse_pair() {
     // The old top row must be rejected even if still in flight. An unrelated
     // repaint below the new tabline must leave the new target usable.
     bridge.text(epoch, "y").unwrap();
-    observe(&mut bridge, 1, "C");
-    bridge
-        .editor_tab_click(&owner, &observed, stale, 100, 0)
-        .unwrap();
-    bridge
-        .editor_tab_click(&owner, &observed, revision, 99, 1)
-        .unwrap();
-    bridge
-        .editor_tab_click(&owner, &observed, revision, 100, 2)
-        .unwrap();
+    let (third, live) = observe(&mut bridge, 1, "C");
+    // The picker row changed while the same tabline stayed usable.
+    for (stamp, size, cell, motion) in [
+        (stale, (6, 100), (0, 0), EditorMouse::Click),
+        (revision, (6, 99), (0, 1), EditorMouse::Click),
+        (revision, (6, 100), (1, 3), EditorMouse::WheelDown),
+        (revision, (6, 100), (0, 2), EditorMouse::Click),
+    ] {
+        bridge
+            .editor_pointer(&owner, &observed, stamp, size, cell, motion)
+            .unwrap();
+    }
+    let current = third.frame.unwrap().0;
+    let shown = [live];
+    for motion in [
+        EditorMouse::Click,
+        EditorMouse::Click,
+        EditorMouse::WheelUp,
+        EditorMouse::WheelDown,
+    ] {
+        bridge
+            .editor_pointer(&owner, &shown, current, (6, 100), (1, 3), motion)
+            .unwrap();
+    }
     while bridge.pump_unpublished().unwrap() {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(5));
     }
     let report = bridge.observe_frame(epoch, None).unwrap().unwrap();
-    assert!(report.rows.iter().any(|row| {
-        row.iter()
-            .map(|cell| cell.text.as_str())
-            .collect::<String>()
-            .contains("1b 5b 3c 30 3b 33 3b 31 4d 1b 5b 3c 30 3b 33 3b 31 6d")
-    }));
+    let output: String = report
+        .rows
+        .iter()
+        .flatten()
+        .map(|cell| cell.text.trim())
+        .collect();
+    let expected: String = concat!(
+        "\x1b[<0;3;1M\x1b[<0;3;1m",
+        "\x1b[<0;4;2M\x1b[<0;4;2m",
+        "\x1b[<0;4;2M\x1b[<0;4;2m",
+        "\x1b[<64;4;2M\x1b[<65;4;2M",
+    )
+    .bytes()
+    .map(|byte| format!("{byte:02x}"))
+    .collect();
+    assert!(output.contains(&expected), "{output}");
     bridge.close(epoch).unwrap();
 }
 

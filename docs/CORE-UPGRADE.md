@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## a6673ff · 2026-12-23
+
+The session, bridge and desktop use `a6673ffb2cf8dfb97abeee0a983ab8816e7c54e7`.
+Vim reports indentation guides separately for each split. The canvas
+clips them to their own window and paints the active scope without
+adding text or changing source hit targets.
+
 ## db5e125 · 2026-12-22
 
 The session, bridge and desktop use `db5e125187b37bb2528a692fed000a7510f39638`.

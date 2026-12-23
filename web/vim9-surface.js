@@ -4,11 +4,20 @@ import {resizeQueue,terminalCellAt,viewportDimensions} from './viewport.js';
 export function vimHit(surface,x,y,scroll=false){
   if(!surface)return null;
   const {native,terminal,canvas,entry}=surface, frame=native?.frame;
-  if(!entry||!frame?.supported||frame.completion||frame.popups?.length||!terminal||
+  if(!entry||!frame?.supported||frame.completion||!terminal||
      terminal.cols!==frame.columns||terminal.rows.length!==frame.rows)return null;
   const cell=terminalCellAt(terminal,canvas,x,y);
   if(!cell)return null;
   const {col:column,row}=cell;
+  // A single tagged Vim picker owns mouse input. Never pass a pointer
+  // through an overlay into the source, tabline or another split.
+  if(frame.popups?.length){
+    const [popup]=frame.popups;
+    if(frame.popups.length!==1||popup.kind!=='picker'||frame.mode!=='n'||!terminal.revision)return null;
+    const view=popup.view;
+    if(row<view.row||row>=view.row+view.rows||column<view.column||column>=view.column+view.columns)return null;
+    return {entry,picker:{generation:native.generation,terminalRevision:terminal.revision,row,column}};
+  }
   // The first row above all buffer views is painted by Vim's PTY. Let
   // Vim resolve the label under the pointer, including custom tablines.
   if(row===0&&!scroll&&frame.mode==='n'&&terminal.revision&&
@@ -21,11 +30,29 @@ export function vimHit(surface,x,y,scroll=false){
   return {entry,window:win.window,buffer:win.buffer,tick:win.changedtick,
     hit:{generation:native.generation,row,column}};
 }
-const sameSource=(a,b)=>a&&b&&a.entry===b.entry&&a.window===b.window&&a.buffer===b.buffer&&a.tick===b.tick;
+const sameSource=(a,b)=>a&&b&&a.entry===b.entry&&(a.picker||b.picker?
+  a.picker&&b.picker&&a.picker.generation===b.picker.generation&&
+    a.picker.row===b.picker.row&&a.picker.column===b.picker.column:
+  a.window===b.window&&a.buffer===b.buffer&&a.tick===b.tick);
+
+// A second click can beat the poll publishing the first click's selection.
+// Compare the rendered row (apart from the selection mark), never just its
+// coordinates. A new popup, query result, geometry or buffer retires the pair.
+function pickerTarget(surface,sample){
+  if(!sample?.picker||sample.entry!==surface?.entry)return;
+  const {frame}=surface.native, [popup]=frame.popups;
+  const {row,column}=sample.picker;
+  const text=popup.runs?.filter(run=>run.row===row).map(run=>run.text).join('');
+  if(!text?.trim())return;
+  const label=text.replace(/^(\s*)›/u,'$1 ');
+  return {selected:label!==text,key:JSON.stringify([frame.window,frame.buffer,frame.changedtick,
+    frame.rows,frame.columns,popup.id,popup.view,row,column,label])};
+}
 
 export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,send,report}){
   let serial=0,press=null,move=null,moveFrame=null;
   let wheel=null,wheelFrame=null;
+  let priorClick=null,repeatFrame=null;
   const locate=(event,scroll)=>vimHit(getSurface(),event.clientX,event.clientY,scroll);
   let pointerWrite=null;
   function submit(sample,motion){
@@ -46,8 +73,9 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   function cancel(){
     if(moveFrame!==null)cancelAnimationFrame(moveFrame);
     if(wheelFrame!==null)cancelAnimationFrame(wheelFrame);
+    if(repeatFrame!==null)cancelAnimationFrame(repeatFrame);
     const pointer=press?.pointer;
-    press=move=moveFrame=wheel=wheelFrame=null;
+    press=move=moveFrame=wheel=wheelFrame=priorClick=repeatFrame=null;
     if(pointer!==undefined&&canvas.hasPointerCapture?.(pointer))canvas.releasePointerCapture(pointer);
   }
   canvas.addEventListener('pointerdown',event=>{
@@ -55,12 +83,22 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
        event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
     const start=locate(event,false);
     if(!start)return;
+    const previous=priorClick;
     cancel();event.preventDefault();focus();
     if(start.tabClick){
       pointerWrite=send('tabClick',start.tabClick,start.entry);
       return;
     }
     try{canvas.setPointerCapture(event.pointerId);}catch{return;}
+    if(start.picker){
+      // Send the pair together on release. Vim identifies a double click
+      // from two pairs, subject to its own mousetime and popup filter.
+      const target=pickerTarget(getSurface(),start);
+      const repeat=target&&previous?.target?.key===target.key&&previous.start.entry===start.entry&&
+        performance.now()-previous.at<350?previous:null;
+      press={start,pointer:event.pointerId,target,repeat};
+      return;
+    }
     serial=serial%0x7fffffff+1;
     press={start,last:start,pointer:event.pointerId,gesture:serial};
     submit(start,{kind:'press',gesture:serial});
@@ -68,6 +106,11 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   canvas.addEventListener('pointermove',event=>{
     if(!press||event.pointerId!==press.pointer)return;
     const sample=locate(event,false);
+    if(press.start.picker){
+      if(!sameSource(press.start,sample)&&
+         !(press.repeat&&press.target.key===pickerTarget(getSurface(),sample)?.key))cancel();
+      return;
+    }
     if(!sameSource(press.start,sample))return;
     move=sample;
     if(moveFrame!==null)return;
@@ -81,7 +124,34 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   });
   canvas.addEventListener('pointerup',event=>{
     if(!press||event.pointerId!==press.pointer)return;
-    const {gesture,start,last}=press,end=locate(event,false);
+    const {gesture,start,last,target,repeat}=press,end=locate(event,false);
+    if(start.picker){
+      cancel();
+      if(event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
+      const at=performance.now();
+      if(repeat){
+        // The native selection and PTY row travel independently. Wait for
+        // both, without blocking the poll, and issue just one checked write.
+        const follow=()=>{
+          repeatFrame=null;
+          const fresh=locate(event,false);
+          if(fresh?.entry!==start.entry||target.key!==pickerTarget(getSurface(),fresh)?.key)return;
+          // An already selected row may cause no redraw at all.
+          const first=repeat.start.picker;
+          if(!repeat.target.selected&&(fresh.picker.generation===first.generation||
+              fresh.picker.terminalRevision===first.terminalRevision)&&performance.now()-at<240){
+            repeatFrame=requestAnimationFrame(follow);
+            return;
+          }
+          pointerWrite=send('pickerInput',{...fresh.picker,motion:'click'},start.entry);
+        };
+        follow();
+      }else if(sameSource(start,end)){
+        priorClick={start,target,at};
+        pointerWrite=send('pickerInput',{...end.picker,motion:'click'},start.entry);
+      }
+      return;
+    }
     const sample=sameSource(start,end)?end:last;
     cancel();
     if(getSurface()?.entry===start.entry)submit(sample,{kind:'release',gesture});
@@ -98,6 +168,12 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     if(!wheel||!Math.trunc(wheel.delta))return;
     const sample=locate(wheel,true);
     if(!sameSource(wheel.sample,sample)){wheel=null;return;}
+    if(sample.picker){
+      const motion=wheel.delta>0?'wheel_down':'wheel_up';
+      wheel=null;
+      pointerWrite=send('pickerInput',{...sample.picker,motion},sample.entry);
+      return;
+    }
     if(wheel.sent===sample.hit.generation){
       if(performance.now()-wheel.at>250)wheel=null;
       else wheelFrame=requestAnimationFrame(drain);
@@ -115,6 +191,8 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
        !event.deltaY||Math.abs(event.deltaX)>Math.abs(event.deltaY))return;
     const sample=locate(event,true);
     if(!sample)return;
+    if(repeatFrame!==null)cancel();
+    priorClick=null;
     event.preventDefault();
     if(!sameSource(wheel?.sample,sample))wheel={sample,delta:0};
     wheel.clientX=event.clientX;wheel.clientY=event.clientY;

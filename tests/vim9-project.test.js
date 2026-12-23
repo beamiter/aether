@@ -90,6 +90,93 @@ test('Vim cells use the painted rectangle and reject overlays, stale geometry, g
   }
 });
 
+test('only a complete click on the displayed Vim picker reaches its PTY and scrolling stays with its owner',t=>{
+  const events={},writes=[],frames=new Map();
+  let serial=0;
+  const canvas={getBoundingClientRect:()=>({left:10,top:15,width:160,height:80}),
+    setPointerCapture(){},addEventListener(type,handler){events[type]=handler;}};
+  const picker={kind:'picker',id:12,view:{row:1,column:1,rows:2,columns:6}};
+  const frame={supported:true,mode:'n',rows:4,columns:8,popups:[picker],windows:[
+    {view:{row:0,column:0,rows:4,columns:8},window:2,buffer:4,changedtick:9,native_pointer:true,native_scroll:true},
+  ]};
+  const view={entry:'V',canvas,terminal:{rows:Array(4),cols:8,revision:'21'},native:{generation:'9',frame}};
+  for(const [name,value] of Object.entries({
+    ResizeObserver:class{observe(){}},
+    requestAnimationFrame:fn=>{frames.set(++serial,fn);return serial;},
+    cancelAnimationFrame:id=>frames.delete(id),
+  })){
+    const old=globalThis[name];
+    globalThis[name]=value;
+    t.after(()=>{if(old)globalThis[name]=old;else delete globalThis[name];});
+  }
+  function drain(){for(const [id,fn] of [...frames]){frames.delete(id);fn();}}
+  installVimSurface({viewport:{},canvas,getEntry:()=>view.entry,getSurface:()=>view,
+    focus(){},send(...args){writes.push(args);}});
+  const press={button:0,pointerId:1,clientX:55,clientY:45,preventDefault(){}};
+  assert.equal(vimHit(view,55,20),null,'popup blocks the underlying source outside its bounds');
+  for(const change of [{popups:[picker,picker]},{popups:[{...picker,kind:'hover'}]},{completion:{}},{mode:'i'}]){
+    assert.equal(vimHit({...view,native:{...view.native,frame:{...frame,...change}}},55,45),null);
+  }
+  events.pointerdown(press);
+  events.pointermove({...press,clientY:65});
+  events.pointerup(press);
+  events.pointerdown(press);
+  events.pointercancel();
+  events.pointerup(press);
+  events.pointerdown(press);
+  view.native.generation='10';
+  events.pointerup(press);
+  assert.deepEqual(writes,[],'cancellation, dragging and replacement cannot close a popup');
+  for(let i=0;i<2;i++){
+    events.pointerdown(press);
+    events.pointerup(press);
+    events.lostpointercapture();
+  }
+  const wheel=deltaY=>events.wheel({...press,deltaMode:1,deltaY,deltaX:0});
+  wheel(.5);drain();wheel(.5);drain();
+  wheel(-3);drain();
+  wheel(1);
+  frame.popups=[];
+  drain();
+  assert.deepEqual(writes,['click','click','wheel_down','wheel_up'].map(motion=>
+    ['pickerInput',{generation:'10',terminalRevision:'21',row:1,column:2,motion},'V']));
+  wheel(3);drain();
+  assert.deepEqual(writes.at(-1),['surface',{hit:{generation:'10',row:1,column:2,motion:{kind:'scroll',lines:3}}},'V']);
+
+  // The press that selects a result can change both Vim and PTY revisions
+  // while WebKit is already dispatching the next button pair.
+  frame.popups=[picker];
+  picker.runs=[{row:1,text:'  项目'}];
+  const click=()=>{events.pointerdown(press);events.pointerup(press);};
+  writes.length=0;
+  click();click();
+  assert.equal(writes.length,1,'the second click waits for the selection repaint');
+  view.native.generation='11';
+  picker.runs=[{row:1,text:'›'},{row:1,text:' 项目'}];
+  drain();
+  assert.equal(writes.length,1,'the PTY row is still from the first click');
+  view.terminal.revision='22';
+  drain();drain();
+  assert.deepEqual(writes.map(([,data])=>[data.generation,data.terminalRevision]),[['10','21'],['11','22']]);
+  click();events.pointerdown(press);
+  view.native.generation='12';view.terminal.revision='23';
+  events.pointerup(press);
+  assert.equal(writes.at(-1)[1].generation,'12','redraw between the second press and release');
+  writes.length=0;
+  click();click();
+  assert.equal(writes.length,2,'an already selected result needs no repaint before its second click');
+  picker.runs=[{row:1,text:'  项目'}];
+  for(const changed of [{id:13},{runs:[{row:1,text:'› 新项'}]}]){
+    writes.length=0;
+    click();click();
+    frame.popups=[{...picker,...changed}];
+    view.native.generation=String(+view.native.generation+1);
+    drain();
+    assert.equal(writes.length,1,'a replacement picker or result cannot inherit a click');
+    frame.popups=[picker];
+  }
+});
+
 test('only the exposed Vim tab row dispatches a primary click against both displayed frames',t=>{
   const events={},writes=[];
   const canvas={getBoundingClientRect:()=>({left:10,top:15,width:160,height:80}),
