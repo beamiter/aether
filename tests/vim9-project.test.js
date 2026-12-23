@@ -176,6 +176,43 @@ test('only a complete click on the displayed Vim picker reaches its PTY and scro
     assert.equal(writes.length,1,'a replacement picker or result cannot inherit a click');
     frame.popups=[picker];
   }
+
+  // JVide text results have a three-cell checkbox before the selection
+  // mark. Vim also emits an opaque backing run and pads the selected row.
+  frame.columns=view.terminal.cols=40;
+  picker.view.columns=38;
+  function result(box,selected){
+    picker.runs=[{row:1,column:1,text:' '.repeat(38)},{row:1,column:3,text:box},
+      {row:1,column:6,text:selected?' › ':'   '},
+      {row:1,column:9,text:'示例.py:2:3'+(selected?' '.repeat(17):'')}];
+    view.native.generation=String(+view.native.generation+1);
+    view.terminal.revision=String(+view.terminal.revision+1);
+  }
+  writes.length=0;
+  result('[x]',false);
+  const checkbox={...press,clientX:28};
+  events.pointerdown(checkbox);events.pointerup(checkbox);
+  result('[ ]',true);
+  drain();
+  assert.deepEqual(writes.map(([action,data])=>[action,data.motion,data.column]),[['pickerInput','click',4]]);
+  for(const box of ['[x]','[ ]']){
+    writes.length=0;
+    result(box,false);
+    click();click();
+    assert.equal(writes.length,1);
+    result(box,true);
+    drain();
+    assert.deepEqual(writes.map(([,data])=>data.column),[11,11],'the path accepts a double click');
+    writes.length=0;
+    click();click();
+    assert.equal(writes.length,2,'a selected checkbox row needs no further repaint');
+  }
+  writes.length=0;
+  result('[x]',false);
+  click();click();
+  result('[ ]',true);
+  drain();
+  assert.equal(writes.length,1,'a checkbox change retires the pending second click');
 });
 
 test('only the exposed Vim tab row dispatches a primary click against both displayed frames',t=>{

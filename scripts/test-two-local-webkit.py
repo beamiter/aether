@@ -4835,6 +4835,14 @@ def request_window_close(window, env=os.environ):
 
 
 def exercise_ide_launch(driver, target):
+    def welcome_state():
+        return driver.execute("""
+            const welcome = document.getElementById('terminal-empty');
+            return [document.getElementById('terminal-panes').inert,
+                getComputedStyle(welcome).visibility,
+                getComputedStyle(welcome.querySelector('.aura-orb')).animationPlayState];
+        """)
+
     def ready():
         return driver.execute("""
             const get = id => document.getElementById(id);
@@ -4855,6 +4863,7 @@ def exercise_ide_launch(driver, target):
         """, [filename])
 
     wait_for(ready, "IDE launch did not open a single live editor")
+    assert welcome_state() == [True, "hidden", "paused"], "covered welcome animation is still active"
     if target.is_dir():
         wait_for(lambda: driver.execute("""
             return document.activeElement.id === 'vproject-query' &&
@@ -4896,6 +4905,9 @@ def exercise_ide_launch(driver, target):
     wait_for(lambda: driver.execute("return !document.querySelector('#vim9-release').disabled"),
              "IDE launch did not shut down cleanly")
     driver.click("#vim9-release")
+    driver.click("#center-back")
+    wait_for(lambda: welcome_state() == [False, "visible", "running"],
+             "returning to the terminal did not restore the welcome screen")
     driver.command("POST", "/refresh", {})
     wait_for(lambda: opened_page(driver) and driver.execute("""
         return !document.querySelector('#vim9-open').disabled && document.querySelector('#vim9-viewport').hidden;

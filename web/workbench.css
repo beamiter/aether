@@ -1515,9 +1515,11 @@ select:not([multiple]) {
 
 #codex-ide-panel{position:fixed;inset:var(--header-height,65px) 18px 18px var(--rail-width,64px);z-index:90;display:flex;flex-direction:column;gap:8px;padding:16px;background:var(--panel,var(--surface-1,#111d2a));border:1px solid var(--border,#344455);border-radius:12px;box-shadow:0 12px 45px #0009;overflow:hidden}
 #codex-ide-panel[hidden]{display:none}
-/* Avoid repainting the blurred welcome animation underneath a live editor
-   on every frame, especially when WebKit is software-rendered. */
+/* Center tools and the Codex editor cover the terminal without unmounting
+   it. Suspend its blurred welcome animation until the panes are exposed. */
+#terminal-panes[inert] .welcome-hero,
 #codex-ide-panel:not([hidden]) ~ #terminal-panes .welcome-hero{visibility:hidden}
+#terminal-panes[inert] .welcome-hero *,
 #codex-ide-panel:not([hidden]) ~ #terminal-panes .welcome-hero *{animation-play-state:paused}
 #codex-ide-panel > p{margin:0;font-size:12px;opacity:.85}
 .codex-ide-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
