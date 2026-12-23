@@ -15,6 +15,28 @@ function harness() {
 const a = {key:'a',code:'KeyA'};
 const b = {key:'b',code:'KeyB'};
 
+test('delayed trusted keys keep native event time in integer epoch milliseconds', t => {
+  const h = harness();
+  const at = Math.round(performance.timeOrigin + 12.25);
+  t.mock.method(Date, 'now', () => at + 5000);
+  h.keys.down({...a, isTrusted:true, timeStamp:12.25}, true);
+  h.keys.text('a', h.owner());
+  h.keys.up({...a, isTrusted:true, timeStamp:24.25});
+  assert.deepEqual(h.queued.map(item => item.event.native_time), [at, at + 12]);
+});
+
+test('untrusted keys have no native time and bad clocks use dispatch time', t => {
+  const h = harness();
+  const now = Math.round(performance.timeOrigin) + 5000;
+  t.mock.method(Date, 'now', () => now);
+  h.keys.down({...a, isTrusted:false, timeStamp:1}, false);
+  assert.equal(h.queued[0].event.native_time, null);
+  for (const timeStamp of [undefined, NaN, Infinity, -1, 0, '1', now]) {
+    h.keys.down({...b, isTrusted:true, timeStamp}, false);
+    assert.equal(h.queued.at(-1).event.native_time, now);
+  }
+});
+
 test('a release reserves its original queue order and waits for the press receipt',()=>{
   const h=harness();
   assert.equal(h.keys.down(a,true),false);

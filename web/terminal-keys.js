@@ -33,6 +33,21 @@ function printable(name) {
     && name.length === (code > 65535 ? 2 : 1);
 }
 
+function nativeKeyTime(event) {
+  if (event.isTrusted !== true) return null;
+  // A busy WebView can dispatch a key long after GTK saw it. Convert the
+  // event's creation time to the integer epoch milliseconds used by GDK
+  // samples. Keep the dispatch-time fallback for missing or invalid clocks.
+  const now = Date.now();
+  const origin = globalThis.performance?.timeOrigin;
+  const stamp = event.timeStamp;
+  if (Number.isFinite(origin) && origin > 0 && Number.isFinite(stamp) && stamp > 0) {
+    const at = Math.round(origin + stamp);
+    if (Number.isSafeInteger(at) && at <= now) return at;
+  }
+  return now;
+}
+
 export function installTerminalKeys({getOwner,send,sendText}) {
   let owner = null, focusGeneration = 0, pending = null;
   let pressedModifiers = 0;
@@ -63,7 +78,7 @@ export function installTerminalKeys({getOwner,send,sendText}) {
       caps_lock: event.getModifierState?.('CapsLock') === true,
       num_lock: event.getModifierState?.('NumLock') === true,
       focus_generation: focusGeneration,
-      native_time: event.isTrusted === true ? Date.now() : null,
+      native_time: nativeKeyTime(event),
     };
     const side = modifierKey(name) && Object.hasOwn(modifierSides,event.code)
       ? modifierSides[event.code] : null;
