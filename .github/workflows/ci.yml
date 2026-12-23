@@ -34,7 +34,8 @@ jobs:
         run: |
           bash scripts/install-native-ci-dependencies.sh \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
-            librsvg2-dev libxdo-dev libssl-dev ncurses-bin vim
+            librsvg2-dev libxdo-dev libssl-dev ncurses-bin vim \
+            xvfb xauth dbus-daemon python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
       - name: Install pinned official Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
       - name: Verify host bundle, shared core and local dependency paths
@@ -43,6 +44,9 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm test
+      - name: Codex IDE layout and keyboard navigation in WebKitGTK
+        timeout-minutes: 2
+        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/test-codex-ide-webkit.py
       - name: Install the pinned real jsh fixture for Rust PTY contracts
         run: |
           cargo install --locked --debug --git https://github.com/beamiter/jsh.git \

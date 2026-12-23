@@ -1849,7 +1849,7 @@ test('conversation filters combine parked status with a literal title or ID with
   {id:'b-102',title:'Review only'},
   {id:'c-103',title:'@review 字段'},
   {id:'d-104',title:'@reviewed'},
-  {id:'e-105',title:'@drafts and @review+'}
+  {id:'e-105',title:'@drafts and @review+ @work @both'}
  ];
  const dropdown=get('threads'),filter=get('thread-filter'),input=get('input');
  const visit=(revision,thread_id)=>render(revision,[change(7,'shared.rs')],{thread_id,threads,running:false,approval:null});
@@ -1865,6 +1865,15 @@ test('conversation filters combine parked status with a literal title or ID with
  assert.equal(dropdown.children[1].textContent,'Draft · Review · [API] @draft orders');
  assert.equal(dropdown.value,'');
  assert.deepEqual(search('@DRAFT'),['a-101','c-103']);
+ assert.deepEqual(search(' @WoRk '),['a-101','b-102','c-103']);
+ assert.deepEqual(search('@work　字段'),['c-103']);
+ assert.deepEqual(search('@both'),['a-101']);
+ assert.deepEqual(search('@BOTH orders'),['a-101']);
+ assert.deepEqual(search('@both B-102'),[]);
+ assert.deepEqual(search('@work private'),[]);
+ assert.deepEqual(search('@both secret'),[]);
+ assert.deepEqual(search('@@WORK'),['e-105']);
+ assert.deepEqual(search('@@both'),['e-105']);
  assert.deepEqual(search('@draft  10'),['a-101','c-103']);
  assert.deepEqual(search('@review\tB-102 '),['b-102']);
  assert.deepEqual(search('@review　[api]'),['a-101']);
@@ -2838,4 +2847,147 @@ test('modified or repeated Escape after a dialog keeps the active note and never
  assert(key(h,'Escape',note));assert(editor.hidden&&!get('file-review').hidden);
  assert(key(h,'Escape',get('file-review-note'),{repeat:true}));assert(!get('file-review').hidden);
  assert.deepEqual(calls,[]);
+});
+
+function questionFiles(get) {
+ const scope=get('files-scope'),filter=get('files-filter'),list=get('files-list');
+ scope.value='questions';scope.handlers.change();
+ return {
+  list,filter,
+  search(query){filter.value=query;filter.handlers.input();},
+  jump(index){return list.children[index].children[1];},
+  heading(index){return list.children[index].children[0];},
+  paths(){return list.children.map(row=>row.children[1].textContent);},
+ };
+}
+
+test('Changes by question opens exact historical records and source prompts while keeping current review and draft',()=>{
+ const h=noteHarness(),{get,change,render,items,save}=h;
+ const earlier={...change(74,'a.rs'),paths:['src/a.rs','src/b.rs','./src/a.rs','../bad']};
+ const rows=[change(82,'prefix.rs'),message(81,'First\n  question','user'),change(80,'src/a.rs'),earlier,
+   message(63,'No changes','user'),{...change(22,'group.rs'),item_type:'activityGroup'},
+   {...change(21,'wrong.rs'),kind:'assistant'},message(6,'Last','user'),change(5,'src/a.rs'),
+   message(0,'Pending','user'),change(3,'last.rs'),change(0,'pending.rs'),message(1,'src/a.rs:9')];
+ render(1,rows);get('files-toggle').click();
+ const draft=get('input'),review=get('file-review'),pane=get('files-pane');
+ draft.value='A draft';draft.setSelectionRange(1,4);
+ fileAt(get).mark.click();fileAt(get).pick.click();save('not part of the history');
+ const progress=get('files-progress').textContent;
+ const {list,paths,heading,jump,search}=questionFiles(get);
+ assert.deepEqual(paths(),['last.rs','src/a.rs','src/a.rs','src/b.rs']);
+ assert.equal(heading(0).children[0].textContent,'Question 3');
+ assert.equal(heading(2).children[0].textContent,'Question 1');
+ assert.equal(heading(2).children[1].textContent,'2 files');
+ assert.equal(heading(2).children[2].textContent,'First question');
+ assert(heading(1).hidden&&heading(3).hidden);
+ assert(get('files-review-bar').hidden&&get('files-batch').hidden&&get('files-notes').hidden);
+ assert(get('files-draft').hidden&&!list.textContent.includes('not part'));
+ search('src/a');assert.deepEqual(paths(),['src/a.rs','src/a.rs']);
+ assert.equal(heading(0).children[1].textContent,'1 of 2 files');
+ list.scrollTop=38;
+ const history=jump(1);history.click();
+ assert(pane.hidden&&review.hidden&&items.children[3].open&&!items.children[8].open&&!items.children[2].open);
+ assert.equal(items.children[3].dataset.contextCurrent,'true');
+ assert(key(h,'Escape',items));assert(!pane.hidden&&history.focused);assert.equal(list.scrollTop,38);
+ assert.equal(get('files-filter').value,'src/a');
+ const source=heading(1).children[0];source.click();
+ assert.equal(items.children[1].dataset.questionCurrent,'true');get('files-toggle').click();assert(source.focused);
+ search('');get('files-scope').value='all';get('files-scope').handlers.change();
+ assert.equal(get('files-progress').textContent,progress);assert.equal(fileAt(get).mark.attributes['aria-pressed'],'true');
+ assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ assert.equal(fileAt(get).preview.textContent,'src/a.rs:9');assert.match(list.textContent,/not part of the history/);
+ assert.equal(draft.value,'A draft');assert.equal(draft.selectionStart,1);assert.equal(draft.selectionEnd,4);
+ assert(!get('approval').hidden);
+});
+
+test('Changes by question searches full normalized prompts, refreshes boundaries and rejects retired controls',()=>{
+ const {get,change,render}=noteHarness();
+ const prompt=message(91,'\u202e修复 '+'界'.repeat(130)+'\nLOGIN\t  Flow','user');
+ const historical={...change(82,'src/Auth.rs'),paths:['src/Auth.rs','说明  Demo.md','/work/project/.git/config']};
+ const latest=[message(10,'Another','user'),change(8,'src/Auth.rs')];
+ render(1,[historical,...latest]);get('files-toggle').click();
+ const {paths,heading,jump,search,list}=questionFiles(get);
+ assert.deepEqual(paths(),['src/Auth.rs']);
+ search('  login   flow  ');assert.equal(list.children.length,0);
+ render(2,[prompt,historical,...latest]);
+ assert.deepEqual(paths(),['说明  Demo.md','src/Auth.rs']);
+ search('  说明  demo.md  ');assert.deepEqual(paths(),['说明  Demo.md']);
+ search('说明 demo.md');assert.deepEqual(paths(),[]);
+ search(' login   flow ');
+ const summary=heading(0).children[2].textContent;
+ assert(!/[\u202e\n\t]/u.test(summary)&&summary.endsWith('…'));
+ const old=jump(1);old.handlers.pointerdown();
+ render(3,[{...prompt,text:'Changed'},historical,...latest]);
+ old.handlers.click({detail:1});assert(!get('files-pane').hidden);assert.equal(list.children.length,0);
+ search('AUTH');assert.deepEqual(paths(),['src/Auth.rs','src/Auth.rs']);
+ const replacement=jump(1);replacement.handlers.keydown({key:' '});
+ render(4,[prompt,{...historical,details:'+ replaced'},...latest]);
+ replacement.click();assert(!get('files-pane').hidden);
+ const prior=jump(1);render(5,[historical,...latest]);
+ prior.click();assert(!get('files-pane').hidden);assert.deepEqual(paths(),['src/Auth.rs']);
+ jump(0).click();assert.equal(get('files-toggle').textContent,'← Files');
+ render(6,[...latest],{thread_id:'other'});
+ assert.equal(get('files-scope').value,'all');assert.equal(get('files-filter').value,'');
+ assert(!get('files-toggle').textContent.includes('←'));
+});
+
+test('timeline and file queries survive scope changes separately and reset together on thread or project switches',()=>{
+ const h=noteHarness(),{get,change,render}=h;
+ const rows=[message(1,'Old plan','user'),change(2,'old.rs'),message(3,'New plan','user'),change(4,'new.rs')];
+ const filter=get('files-filter'),scope=get('files-scope');
+ const choose=value=>{scope.value=value;scope.handlers.change();};
+ render(1,rows);get('files-toggle').click();
+ filter.value='  new.rs ';filter.handlers.input();
+ const timeline=questionFiles(get);
+ assert.equal(filter.value,'');assert.deepEqual(timeline.paths(),['new.rs','old.rs']);
+ timeline.search('Old   plan');assert.deepEqual(timeline.paths(),['old.rs']);
+ choose('changes');assert.equal(filter.value,'  new.rs ');assert.equal(fileAt(get).preview.textContent,'new.rs');
+ choose('latest');assert.equal(filter.value,'  new.rs ');
+ choose('questions');assert.equal(filter.value,'Old   plan');assert.deepEqual(timeline.paths(),['old.rs']);
+ assert(key(h,'Escape',filter));assert.equal(filter.value,'');
+ choose('all');assert.equal(filter.value,'  new.rs ');choose('questions');assert.equal(filter.value,'');
+ timeline.search('private query');
+ render(2,rows,{thread_id:'other'});get('files-toggle').click();
+ assert.equal(scope.value,'all');assert.equal(filter.value,'');choose('questions');assert.equal(filter.value,'');
+ timeline.search('next');choose('changes');assert.equal(filter.value,'');timeline.search('old.rs');
+ render(3,rows,{thread_id:'other',root:'/somewhere-else'});get('files-toggle').click();
+ assert.equal(filter.value,'');choose('questions');assert.equal(filter.value,'');
+});
+
+test('Changes by question limits each record and pages all matches without truncating search',()=>{
+ const {get,change,render}=noteHarness();
+ const paths=Array.from({length:25},(_,i)=>'item'+i+'.rs');
+ const rows=[message(72,' ','user'),{...change(71,'a.rs'),paths},message(70,'second','user'),
+   ...Array.from({length:20},(_,i)=>change(50-i,'src/x'+i+'.rs'))];
+ render(1,rows);get('files-toggle').click();
+ const files=questionFiles(get),more=get('files-more');
+ assert.equal(files.list.children.length,40);assert(!more.hidden);
+ assert.equal(files.heading(20).children[2].textContent,'Untitled question');
+ more.click();assert.equal(files.list.children.length,44);assert(more.hidden);
+ assert.equal(files.jump(20).textContent,'item23.rs');
+ files.search('ITEM0.');assert.deepEqual(files.paths(),['item0.rs']);
+ files.search('item24');assert.deepEqual(files.paths(),[]);
+});
+
+test('Mark & next requires the exact open change, visits each remaining path and stops on the last unreviewed file',()=>{
+ const {get,change,render,save}=noteHarness();
+ const shared={...change(3,'a.rs'),paths:['a.rs','b.rs']},other=change(1,'other.rs');
+ const rows=[other,shared];
+ render(1,rows);get('files-toggle').click();fileAt(get).pick.click();save('keep this');
+ const next=get('file-review-mark-next'),mark=get('file-review-mark'),advance=get('file-review-next');
+ const path=get('file-review-path'),count=get('file-review-count');
+ get('input').value='keep draft';get('files-next').click();
+ assert.equal(path.textContent,'a.rs');assert(!next.disabled&&!next.hidden);
+ next.handlers.pointerdown();advance.click();next.handlers.click({detail:1});
+ assert.equal(path.textContent,'b.rs');assert.equal(count.textContent,'0 / 3 reviewed');
+ next.handlers.keydown({key:' '});render(2,[other,{...shared,details:'+ revised'}]);next.click();
+ assert(next.disabled&&next.hidden&&mark.disabled);path.click();
+ next.click();assert.equal(path.textContent,'other.rs');assert.equal(count.textContent,'1 / 3 reviewed');
+ assert(!next.hidden);next.click();assert.equal(path.textContent,'a.rs');assert.equal(count.textContent,'2 / 3 reviewed');
+ assert(next.hidden&&next.disabled);next.click();assert.equal(count.textContent,'2 / 3 reviewed');
+ mark.click();assert.equal(count.textContent,'3 / 3 reviewed');assert(advance.disabled&&next.hidden);
+ mark.click();assert.equal(count.textContent,'2 / 3 reviewed');assert(!advance.disabled&&next.hidden);
+ get('file-review-end').click();assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ assert.match(get('files-list').textContent,/keep this/);assert.equal(get('input').value,'keep draft');
+ assert(!get('approval').hidden);
 });

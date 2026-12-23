@@ -1564,6 +1564,7 @@ select:not([multiple]) {
 #codex-ide-files-review-bar{flex-wrap:wrap}
 #codex-ide-files-next,#codex-ide-files-copy,#codex-ide-file-review button{font-size:11px;padding:4px 6px;white-space:nowrap}
 #codex-ide-files-next:enabled,#codex-ide-file-review-mark[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+#codex-ide-file-review-mark-next:enabled{background:var(--accent);color:var(--accent-ink)}
 #codex-ide-file-review:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;padding:5px;border-left:3px solid var(--accent);background:var(--surface-2,#172637)}
 #codex-ide-file-review > div{display:flex;flex-wrap:wrap;gap:5px}
 #codex-ide-file-review #codex-ide-file-review-path{flex:1;min-width:8em;text-overflow:ellipsis;overflow:hidden;font:12px/1.4 var(--mono-font,monospace);text-align:left;color:var(--accent)}
@@ -1571,6 +1572,7 @@ select:not([multiple]) {
 #codex-ide-file-review-count[data-warning=true],#codex-ide-file-review-note[data-warning=true]{color:var(--warning,#f9c974)}
 @media(max-width:600px){
   #codex-ide-file-review > div{flex-basis:100%;justify-content:space-between;gap:3px}
+  #codex-ide-file-review > div button{padding-inline:3px}
   #codex-ide-file-review button span{display:none}
 }
 #codex-ide-files-filter{min-width:0;flex:1;font-size:12px}
@@ -1578,6 +1580,15 @@ select:not([multiple]) {
 #codex-ide-files-status,#codex-ide-files-list span{font-size:11px;color:var(--muted);margin:0}
 #codex-ide-files-list{list-style:none;padding:0 4px 0 0;margin:0;overflow:auto;min-height:64px;flex:1}
 #codex-ide-files-list li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 6px;padding:9px 0;border-top:1px solid var(--border)}
+#codex-ide-files-list li.codex-ide-question-change{grid-template-columns:minmax(0,1fr);padding-block:2px;border:0}
+#codex-ide-files-list .codex-ide-question-change header{flex-wrap:wrap;border-top:1px solid var(--border);padding:8px 3px 0;font-size:12px}
+#codex-ide-files-list .codex-ide-question-change header span{margin:0;font-variant-numeric:tabular-nums}
+#codex-ide-files-list .codex-ide-question-change p{flex:1 0 100%;min-width:0;margin:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#codex-ide-files-list .codex-ide-question-change header button{font-size:12px;padding:0;background:none;border:0;font-weight:600;color:var(--accent)}
+#codex-ide-files-list .codex-ide-question-change header button::after{content:' →'}
+#codex-ide-files-list .codex-ide-question-change header button:hover{text-decoration:underline}
+#codex-ide-files-list .codex-ide-question-change > button{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;white-space:normal;overflow-wrap:anywhere;color:var(--accent);text-align:left;font:12px/1.5 var(--mono-font,monospace)}
+#codex-ide-files-list .codex-ide-question-change > button::after{content:'View change';color:var(--muted);font:11px/1.5 sans-serif}
 #codex-ide-files-list li:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #codex-ide-files-list span{margin-right:auto}
 #codex-ide-files-list span[data-change]{color:var(--accent)}

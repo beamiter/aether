@@ -31,7 +31,7 @@ export function readingTop(items, position, entryCache) {
   return items.scrollTop + rect.top - items.getBoundingClientRect().top - offset;
 }
 
-function questionPreview(text) {
+export function questionPreview(text) {
   let preview = '', length = 0;
   for (const char of text) {
     if (/\s/u.test(char)) {
