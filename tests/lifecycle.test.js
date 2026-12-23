@@ -107,7 +107,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  CELL_CONCEALED,CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
-  focus(selector){document.activeElement=el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
+  focus(selector){document.activeElement=selector==='body'?document.body:el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
   renderStage(){context.renderTerminalStage();},
   shellNotice(detail){for(const fn of pageEvents.get('aether-shell-editor')??[])fn({detail});},
   nativeRefresh(rate){context.setLocalRefreshRate(rate);},
@@ -398,6 +398,29 @@ test('local terminal focus follows the viewport, IME, window and document visibi
  h.focus('#input');await tick();
  assert.deepEqual(signals,[[1,true],[1,false],[1,true],[1,false],[1,true],[1,false]]);
  assert.equal(h.el('#input').disabled,false);
+});
+
+test('a failed tab close restores lost WebKit focus without stealing a new focus target',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ for(const destination of ['body','#history-find-query']){
+  let restores=0;
+  const h=harness(async name=>{
+   if(name==='open_shell')return raw.epoch;
+   if(name==='poll_shell')return raw;
+   if(name==='prepare_workspace_group_close'){
+    h.focus(destination);
+    throw Error('Close inspection changed.');
+   }
+   return null;
+  });
+  await h.click('#open');
+  h.el('#ime-input').focus=()=>{restores++;h.focus('#ime-input');};
+  h.focus('#terminal-close-tab');
+  await h.click('#workspace-group-close');
+  assert.match(h.el('#status').textContent,/Close inspection changed/);
+  assert.equal(h.el('#terminal-close-tab').disabled,false);
+  assert.equal(restores,destination==='body'?1:0);
+ }
 });
 
 test('terminal IME input and preedit follow enlarged cells without rewriting an unchanged position',async()=>{

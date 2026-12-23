@@ -135,6 +135,25 @@ fn vanished_during_scan(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
+// Inspecting every unrelated process's stat file can exhaust the close
+// deadline on busy hosts. Only a successful negative lookup can skip it.
+// Always inspect prospective members, including when getsid is unavailable.
+fn session_member(other: i32, session: i32) -> io::Result<Option<Stat>> {
+    // SAFETY: getsid takes only the numeric PID read from /proc.
+    let sid = unsafe { libc::getsid(other) };
+    if sid > 0 && sid != session {
+        return Ok(None);
+    }
+    match stat(other) {
+        Ok(value) if value.session == session && !matches!(value.state, 'Z' | 'X' | 'x') => {
+            Ok(Some(value))
+        }
+        Ok(_) => Ok(None),
+        Err(error) if vanished_during_scan(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn attached_processes(pid: i32) -> Result<bool, ()> {
     let until = Instant::now() + Duration::from_millis(100);
     let entries = match fs::read_dir("/proc") {
@@ -160,13 +179,8 @@ fn attached_processes(pid: i32) -> Result<bool, ()> {
         if other == pid {
             continue;
         }
-        match stat(other) {
-            Ok(value) if !matches!(value.state, 'Z' | 'X' | 'x') && value.session == pid => {
-                return Ok(true)
-            }
-            Ok(_) => {}
-            Err(error) if vanished_during_scan(&error) => {}
-            Err(_) => return Err(()),
+        if session_member(other, pid).map_err(|_| ())?.is_some() {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -197,14 +211,10 @@ impl LiveBridge {
             else {
                 continue;
             };
-            let before = match stat(other) {
-                Ok(value) => value,
-                Err(error) if vanished_during_scan(&error) => continue,
-                Err(error) => return Err(error.to_string()),
-            };
-            if before.session != pid || matches!(before.state, 'Z' | 'X' | 'x') {
+            let Some(before) = session_member(other, pid).map_err(|error| error.to_string())?
+            else {
                 continue;
-            }
+            };
             if identities.len() >= 256 {
                 return Err("Too many attached processes to prepare a close.".into());
             }
@@ -409,6 +419,16 @@ mod tests {
         assert!(!vanished_during_scan(&io::Error::other(
             "invalid process metadata"
         )));
+    }
+
+    #[test]
+    fn close_scan_keeps_live_session_members_and_skips_unrelated_processes() {
+        let pid = std::process::id() as i32;
+        let current = stat(pid).unwrap();
+        let member = session_member(pid, current.session).unwrap().unwrap();
+        assert_eq!(member.start, current.start);
+        assert_eq!(member.session, current.session);
+        assert!(session_member(pid, current.session + 1).unwrap().is_none());
     }
 
     #[test]

@@ -184,7 +184,9 @@ and flags stay with the group through restore. Use **Close tab** or **Close
 marked tabs** to close full groups. The command palette also offers **Close
 other tabs** and **Close tabs to the right**. Pinned tabs and panes are
 protected. One running-work review covers the selected groups, and Cancel
-keeps their panes, marks and drafts. Closing a mixed group requires a current
+keeps their panes, marks and drafts. If **Close tab** cannot verify the
+active shell's work, keyboard focus returns to that shell unless you have
+already focused another control. Closing a mixed group requires a current
 `aether-terminal-host` that can verify remote work immediately before close.
 
 Use **Hide title details** to mask a workspace tab's identifying labels in

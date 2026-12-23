@@ -2906,6 +2906,8 @@ async function closeWorkspaceGroups(mode){
   const selection=workspaceCloseSelection(mode);
   if(!selection)return;
   const active=selection.bindings.find(binding=>binding.owner===owner);
+  const fromCloseButton=document.activeElement===quickCloseTab||
+    document.activeElement===document.querySelector('#workspace-group-close');
   const here={owner,epoch,viewId:activeSshView,workspace:selection,review:{
     title:selection.groups.length===1?'Close this workspace tab?':'Close these workspace tabs?',
     confirm:selection.groups.length===1?'Close tab':'Close tabs',
@@ -2935,6 +2937,10 @@ async function closeWorkspaceGroups(mode){
     const closed=active&&result?.closed.some(target=>sameWorkspaceCloseTarget(target,workspaceCloseTarget(active)));
     if(paused&&!closed&&owner===here.owner&&!keyQueue.locked)[input.disabled,send.disabled,resize.disabled]=paused;
     pendingTerminalClose=null;renderLocalTabs();
+    // WebKit drops focus on the body when the clicked Close button is
+    // disabled. A rejected close leaves its original terminal in place.
+    if(active&&!closed&&fromCloseButton&&owner===here.owner&&!input.disabled&&
+       document.activeElement===document.body&&document.hasFocus?.()&&canNavigateTabs())focusTerminal();
   }
   if(result){
     await reconcileWorkspaceClose(selection,prepared,result);
