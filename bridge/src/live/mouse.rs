@@ -148,6 +148,47 @@ struct Pressed {
 }
 
 impl LiveBridge {
+    /// A cursor repaint changes the PTY revision even when the tabline is
+    /// identical. Compare the observed row, including composed characters,
+    /// and enqueue both phases together before Vim can switch buffers.
+    pub fn editor_tab_click(
+        &mut self,
+        owner: &crate::semantic::Attachment,
+        observed: &[Option<super::ObserverFrame>],
+        revision: Counter,
+        columns: usize,
+        column: usize,
+    ) -> Result<(), String> {
+        self.flush_editor_input(owner)?;
+        self.pump_unpublished()?;
+        if self.resize_held(Instant::now()) || self.mouse.pressed.is_some() {
+            return Ok(());
+        }
+        let terminal = self.session.as_ref().unwrap().terminal();
+        let frame = terminal.frame()?;
+        if terminal.publication_held()
+            || !terminal.alternate_screen_active()
+            || frame.cols() != columns
+            || column >= columns
+            || !observed.iter().flatten().any(|view| {
+                view.session == self.id
+                    && view.frame.stamp().revision == revision.get()
+                    && same_surface(view.frame.stamp(), frame.stamp())
+                    && view.frame.rows().first() == frame.rows().first()
+                    && view.frame.row_clusters(0).eq(frame.row_clusters(0))
+            })
+        {
+            return Ok(());
+        }
+        let Some(mut bytes) = terminal.encode_mouse(MouseInput::Press(0), column, 0, 0) else {
+            return Ok(());
+        };
+        if let Some(release) = terminal.encode_mouse(MouseInput::Release(0), column, 0, 0) {
+            bytes.extend(release);
+        }
+        self.enqueue(owner.epoch, bytes)
+    }
+
     /// Resolve a current press, counting it as a double click only after the
     /// PTY received a press on this cell and the button was released.
     pub fn native_press_cell(&mut self, press: PrimaryPress) -> Option<(usize, usize, bool)> {

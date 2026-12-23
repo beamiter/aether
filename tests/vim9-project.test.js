@@ -90,6 +90,31 @@ test('Vim cells use the painted rectangle and reject overlays, stale geometry, g
   }
 });
 
+test('only the exposed Vim tab row dispatches a primary click against both displayed frames',t=>{
+  const events={},writes=[];
+  const canvas={getBoundingClientRect:()=>({left:10,top:15,width:160,height:80}),
+    addEventListener(type,handler){events[type]=handler;}};
+  const frame={supported:true,mode:'n',windows:[{view:{row:1,column:0,rows:2,columns:8}}],
+    popups:[],rows:4,columns:8};
+  const view={entry:'V',canvas,terminal:{rows:Array(4),cols:8,revision:'21'},native:{generation:'9',frame}};
+  const observer=globalThis.ResizeObserver;
+  globalThis.ResizeObserver=class{observe(){}};
+  t.after(()=>{if(observer)globalThis.ResizeObserver=observer;else delete globalThis.ResizeObserver;});
+  installVimSurface({viewport:{},canvas,getEntry:()=>view.entry,getSurface:()=>view,
+    focus(){},send(...args){writes.push(args);}});
+  const press={button:0,pointerId:1,clientX:45,clientY:20,preventDefault(){}};
+  events.pointerdown(press);
+  events.pointerup(press);
+  for(const change of [{button:1},{ctrlKey:true},{pointerType:'touch'},{clientY:80}]){
+    events.pointerdown({...press,...change});
+  }
+  assert.deepEqual(writes,[['tabClick',{generation:'9',terminalRevision:'21',column:1},'V']]);
+  assert.equal(vimHit(view,45,20,true),null);
+  for(const change of [{mode:'i'},{popups:[{}]},{windows:[]},{completion:{}},{columns:7}]){
+    assert.equal(vimHit({...view,native:{...view.native,frame:{...frame,...change}}},45,20),null);
+  }
+});
+
 function fixture(){
   const nodes=new Map(),calls=[];
   let focused=null,lookup=null;

@@ -754,6 +754,73 @@ expect(b'.')
 }
 
 #[test]
+fn editor_tab_click_matches_the_observed_grid_and_sends_one_mouse_pair() {
+    let argv = [
+        "/bin/sh",
+        "-c",
+        "stty raw -echo; printf '\\033[?1049h\\033[?1002;1006hA'; \
+         dd bs=1 count=1 >/dev/null 2>&1; printf '\\033[HB'; \
+         dd bs=1 count=1 >/dev/null 2>&1; printf '\\033[2;1HC'; \
+         od -An -v -w18 -tx1 -N18",
+    ]
+    .map(std::ffi::OsString::from);
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge
+        .open_prepared_editor(6, 100, &argv, &std::env::temp_dir(), &[])
+        .unwrap();
+    let owner = bridge.attachment(epoch).unwrap();
+    let until = Instant::now() + Duration::from_secs(4);
+    let observe = |bridge: &mut LiveBridge, row: usize, marker: &str| loop {
+        assert!(Instant::now() < until);
+        bridge.pump_unpublished().unwrap();
+        if bridge.observe_frame(epoch, None).unwrap().unwrap().rows[row][0].text == marker {
+            break bridge
+                .observe_channel_with_base(
+                    epoch,
+                    None,
+                    SnapshotFormat::Channel,
+                    Default::default(),
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let (first, old) = observe(&mut bridge, 0, "A");
+    bridge.text(epoch, "x").unwrap();
+    let (second, view) = observe(&mut bridge, 0, "B");
+    let observed = [view, old];
+    let stale = first.frame.unwrap().0;
+    let revision = second.frame.unwrap().0;
+    // The old top row must be rejected even if still in flight. An unrelated
+    // repaint below the new tabline must leave the new target usable.
+    bridge.text(epoch, "y").unwrap();
+    observe(&mut bridge, 1, "C");
+    bridge
+        .editor_tab_click(&owner, &observed, stale, 100, 0)
+        .unwrap();
+    bridge
+        .editor_tab_click(&owner, &observed, revision, 99, 1)
+        .unwrap();
+    bridge
+        .editor_tab_click(&owner, &observed, revision, 100, 2)
+        .unwrap();
+    while bridge.pump_unpublished().unwrap() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let report = bridge.observe_frame(epoch, None).unwrap().unwrap();
+    assert!(report.rows.iter().any(|row| {
+        row.iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>()
+            .contains("1b 5b 3c 30 3b 33 3b 31 4d 1b 5b 3c 30 3b 33 3b 31 6d")
+    }));
+    bridge.close(epoch).unwrap();
+}
+
+#[test]
 fn local_mouse_uses_the_published_surface_and_delivers_real_pty_reports() {
     let mut bridge = LiveBridge::local_desktop();
     let epoch = bridge.open(6, 100).unwrap();

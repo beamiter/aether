@@ -37,6 +37,31 @@ pub(super) struct Paint {
 }
 
 impl Paint {
+    pub(super) fn tabline_hit(
+        &self,
+        generation: &str,
+        column: usize,
+        current: &Vim9RenderFrame,
+    ) -> bool {
+        let Some(update) = &self.latest else {
+            return false;
+        };
+        let Some(painted) = &update.frame else {
+            return false;
+        };
+        generation == update.generation.to_string()
+            && painted.revision == current.revision
+            && painted.columns == current.columns
+            && painted.rows == current.rows
+            && column < current.columns
+            && [painted.as_ref(), current].iter().all(|frame| {
+                frame.supported
+                    && frame.mode == "n"
+                    && !frame.has_overlays()
+                    && frame.paint_views().map(|view| view.row).min() == Some(1)
+            })
+    }
+
     pub(super) fn cancel(&mut self) {
         self.active = None;
         self.previous = None;
@@ -240,6 +265,33 @@ mod tests {
             published_at: Instant::now(),
         };
         (update, frame)
+    }
+
+    #[test]
+    fn tab_click_requires_the_same_exposed_top_row_and_generation() {
+        let (mut update, mut frame) = sample();
+        let mut paint = Paint::default();
+        paint.poll(None, Some(update.clone()));
+        assert!(!paint.tabline_hit("7", 0, &frame));
+        frame.windows[0].view.row = 1;
+        frame.view.row = 1;
+        update.frame = Some(Arc::new(frame.clone()));
+        paint.poll(None, Some(update));
+        assert!(paint.tabline_hit("7", 7, &frame));
+        assert!(!paint.tabline_hit("7", 8, &frame));
+        assert!(!paint.tabline_hit("6", 0, &frame));
+        let changes: &[fn(&mut Vim9RenderFrame)] = &[
+            |f| f.windows[0].view.row = 0,
+            |f| f.revision += 1,
+            |f| f.mode = "i".into(),
+            |f| f.supported = false,
+            |f| f.completion = Some(Default::default()),
+        ];
+        for change in changes {
+            let mut current = frame.clone();
+            change(&mut current);
+            assert!(!paint.tabline_hit("7", 0, &current));
+        }
     }
 
     fn hit(generation: u64, motion: Motion) -> Hit {

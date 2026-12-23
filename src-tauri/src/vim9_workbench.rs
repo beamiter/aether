@@ -90,6 +90,8 @@ struct Editor {
     surface: surface::Paint,
     render_enabled: bool,
     terminal: LiveBridge,
+    // A poll may already be returning a replacement when a click arrives.
+    tab_frames: [Option<tauri_terminal_frame_bridge::live::ObserverFrame>; 2],
     attachment: Attachment,
     transport_error: Option<String>,
     project: project::Tools,
@@ -140,6 +142,12 @@ pub enum Request {
     Surface {
         entry_id: Uuid,
         hit: surface::Hit,
+    },
+    TabClick {
+        entry_id: Uuid,
+        generation: String,
+        terminal_revision: Counter,
+        column: usize,
     },
     Resize {
         entry_id: Uuid,
@@ -526,6 +534,32 @@ impl Workbench {
                 }
                 editor.terminal.resize(epoch, rows, cols)?;
             }
+            Request::TabClick {
+                entry_id,
+                generation,
+                terminal_revision,
+                column,
+            } => {
+                editor.require_input(entry_id)?;
+                if let Some(frame) = editor.vim.render_snapshot() {
+                    if editor.surface.tabline_hit(&generation, column, &frame) {
+                        editor.surface.cancel();
+                        let Editor {
+                            attachment,
+                            terminal,
+                            tab_frames,
+                            ..
+                        } = &mut *editor;
+                        terminal.editor_tab_click(
+                            attachment,
+                            tab_frames,
+                            terminal_revision,
+                            frame.columns,
+                            column,
+                        )?;
+                    }
+                }
+            }
             Request::Surface { entry_id, hit } => {
                 editor.require_input(entry_id)?;
                 let current = editor.vim.render_snapshot();
@@ -682,6 +716,7 @@ impl Editor {
             surface: surface::Paint::default(),
             render_enabled: false,
             terminal,
+            tab_frames: [None, None],
             attachment,
             transport_error: None,
             project: project::Tools::default(),
@@ -761,14 +796,19 @@ impl Editor {
                 metrics: METRICS,
             })
         });
-        let terminal = self
-            .terminal
-            .observe_channel_frame(
-                epoch,
-                terminal_revision,
-                tauri_terminal_frame_bridge::SnapshotFormat::Channel,
-            )?
-            .map(|(_, frame)| frame);
+        let (poll, observed) = self.terminal.observe_channel_with_base(
+            epoch,
+            terminal_revision,
+            tauri_terminal_frame_bridge::SnapshotFormat::Channel,
+            Default::default(),
+            true,
+            None,
+        )?;
+        let terminal = poll.frame.map(|(_, frame)| {
+            self.tab_frames[1] = self.tab_frames[0].take();
+            self.tab_frames[0] = observed;
+            frame.into_json()
+        });
         let workbench_source = self.project.source(&editor);
         let activity = tools_revision
             .map(|seen| self.project.activity(self.vim.root(), &mut editor, seen))

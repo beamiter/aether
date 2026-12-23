@@ -1764,13 +1764,13 @@
     <button id="vproject-forward" type="button" aria-label="Next Vim position" title="Next Vim position (Alt+Right)" disabled>→</button>
     <button id="vim9-quit" type="button" disabled>Quit Vim</button>
     <button id="vim9-release" type="button" disabled>Close workbench</button>
-    <label><input id="vim9-fallback" type="checkbox" disabled> Show live terminal</label>
+    <label title="Show the live terminal instead of the native Vim view"><input id="vim9-fallback" type="checkbox" aria-label="Show live terminal" disabled> Live terminal</label>
   </div>
   <p id="vim9-status" role="status"></p>
   <p id="vim9-error" role="alert"></p>
   <div id="vim9-layout">
   <details id="vim9-project" hidden>
-    <summary><span class="vim9-project-label">Project tools</span><span class="vim9-picker-label">Quick open</span></summary>
+    <summary><span class="vim9-project-label"><span>Project </span>tools</span><span class="vim9-picker-label">Quick open</span></summary>
     <nav id="vproject-simple" aria-label="Vim workbench commands" hidden>
       <button id="vproject-palette" type="button" title="Browse Simple commands" aria-controls="vim9-project" disabled>Simple</button>
       <button id="vproject-tests" type="button" title="Browse test actions (>tests)" aria-controls="vim9-project" hidden>Tests</button>

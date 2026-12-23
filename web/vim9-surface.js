@@ -9,6 +9,12 @@ export function vimHit(surface,x,y,scroll=false){
   const cell=terminalCellAt(terminal,canvas,x,y);
   if(!cell)return null;
   const {col:column,row}=cell;
+  // The first row above all buffer views is painted by Vim's PTY. Let
+  // Vim resolve the label under the pointer, including custom tablines.
+  if(row===0&&!scroll&&frame.mode==='n'&&terminal.revision&&
+     frame.windows.some(({view})=>view.row===1)&&frame.windows.every(({view})=>view.row>0)){
+    return {entry,tabClick:{generation:native.generation,terminalRevision:terminal.revision,column}};
+  }
   const win=frame.windows.find(({view})=>row>=view.row&&row<view.row+view.rows&&
       column>=view.column&&column<view.column+view.columns);
   if(!win||(scroll?!win.native_scroll:!win.native_pointer))return null;
@@ -50,6 +56,10 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     const start=locate(event,false);
     if(!start)return;
     cancel();event.preventDefault();focus();
+    if(start.tabClick){
+      pointerWrite=send('tabClick',start.tabClick,start.entry);
+      return;
+    }
     try{canvas.setPointerCapture(event.pointerId);}catch{return;}
     serial=serial%0x7fffffff+1;
     press={start,last:start,pointer:event.pointerId,gesture:serial};

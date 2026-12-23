@@ -1351,6 +1351,8 @@ select:not([multiple]) {
 #terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] {
   position: relative;
   min-height: 0;
+  container: vim-editor / inline-size;
+  --project-toggle-width: 10rem;
 }
 #terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] #vim9-status {
   position: absolute;
@@ -1361,18 +1363,39 @@ select:not([multiple]) {
   clip-path: inset(50%);
 }
 #terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] #vim9-toolbar {
-  margin: 0 9rem 6px 0;
+  /* Reserve the same area while Quick Open is floating. Its appearance
+     must not rewrap the toolbar and resize the underlying Vim grid. */
+  margin: 0 calc(var(--project-toggle-width) + 8px) 6px 0;
   min-height: 2.35rem;
   flex-shrink: 0;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  flex-wrap: wrap;
 }
 #vim9-body[data-vim-live] #vim9-toolbar > * {flex-shrink: 0; white-space: nowrap;}
+#terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] #vim9-toolbar label {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  min-width: max-content;
+  align-items: center;
+  gap: 4px;
+  min-height: 2rem;
+  cursor: pointer;
+}
+@container vim-editor (width < 56rem) {
+  #vim9-body[data-vim-live] #vim9-toolbar button {padding-inline: 5px;}
+  #vim9-body[data-vim-live] #vim9-toolbar {gap: 4px;}
+}
+@container vim-editor (width < 50rem) {
+  #vim9-body[data-vim-live] :is(#vim9-toolbar, #vim9-project) {--project-toggle-width: 6.5rem;}
+  #vim9-body[data-vim-live] #vim9-toolbar button {padding-inline: 4px;}
+  #vim9-project:not([open]) .vim9-project-label > span {display: none;}
+  #vim9-project:not([open]) .vim9-project-label {text-transform: capitalize;}
+}
 #terminal-tools[data-center="vim9-workbench"] #vim9-body[data-vim-live] #vim9-project:not([open]) {
   position: absolute;
   inset: 0 0 auto auto;
   z-index: 1;
+  box-sizing: border-box;
+  max-width: var(--project-toggle-width);
   margin: 0;
   min-height: 0;
 }
