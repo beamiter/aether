@@ -440,7 +440,7 @@ afterEnd:callback=>{
   terminalPreedit.textContent=text;terminalPreedit.hidden=text==='';
   if(ime.isComposing())refreshImeGeometry();else retireImeGeometry();
   void Promise.resolve().then(refreshTerminalControls);
-},onCompose:terminalKeys.clearText,typed:terminalKeys.text,commit:sendTerminalText});
+},onCompose(){cancelCodexPause();terminalKeys.clearText();},typed:terminalKeys.text,commit:sendTerminalText});
 // Linux asks for a fresh, owner-bound read on its UI loop; there is no
 // frontend command accepting arbitrary native cursor coordinates.
 let imeGeometryRequest=0,imeGeometryPending=false,imeGeometryActiveOwner=null,imeGeometryFlight=false,imeGeometryAgain=false;
@@ -481,7 +481,7 @@ terminalChatSend.addEventListener('mousedown',event=>event.preventDefault());
 document.addEventListener?.('keydown',event=>{
   if(event.key==='Tab'&&!event.isComposing&&event.keyCode!==229)ime.cancelPreedit();
 },true);
-function resetTerminalKeys(){pasteReview.cancelReads();terminalKeys.reset();}
+function resetTerminalKeys(){cancelCodexPause();pasteReview.cancelReads();terminalKeys.reset();}
 globalThis.addEventListener?.('blur',()=>{ime.reset();resetTerminalKeys();paneIntent.cancel();});
 imeInput.addEventListener('blur',resetTerminalKeys);
 canvas.addEventListener('blur',resetTerminalKeys);
@@ -3557,6 +3557,15 @@ function enqueueFocus(attachment, focused) {
   });
   return true;
 }
+function cancelCodexPause(){
+  keyQueue.codexTyping=null;
+  keyQueue.codexFocus=(keyQueue.codexFocus??0)+1;
+}
+function codexTypingActive(attachment){
+  return attachment!==null&&attachment===localView()&&attachment===fullscreenCodexOwner&&
+    !remoteShellTabs.has(attachment.epoch)&&terminalCursorFocused()&&!input.disabled&&
+    !pendingTerminalClose&&!ime.isComposing()&&pasteReviewPanel.hidden;
+}
 function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   if(epoch===null||input.disabled)return;
   const queue=keyQueue;
@@ -3576,6 +3585,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   const release=command==='key_event_shell'&&payload.event.phase==='release';
   if(!release&&(command==='key_event_shell'?payload.event.name==='Enter':command==='key_shell'&&payload.name==='Enter'))
     permit=pasteReview.submitPermit();
+  if(readPaste)cancelCodexPause();
   const releases=queue.releases??0;
   if((release?releases:queue.pending-releases)>=128){
     pasteReview.reset();queue.locked=true;status.textContent='Keyboard queue full; input locked. Close/reopen before retrying.';
@@ -3583,13 +3593,40 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   }
   if(release)queue.releases=releases+1;
   const current=epoch,attachment=owner;queue.pending++;
+  const focus=queue.codexFocus;
   // Ctrl, Alt and Shift can still be in flight when the shortcut arrives.
   // Keep their PTY ordering without treating them as unsent command text.
   if(advisoryKey)queue.advisoryKeys=(queue.advisoryKeys??0)+1;
   if(queue.pending===1)commandPalette.refreshAvailability();
   queue.chain=queue.chain.then(async()=>{
+    const previous=queue.codexTyping;
+    if(!release)queue.codexTyping=null;
     if(!ownsInput(attachment,queue)||queue.locked||mouse&&!canReportMouse(attachment)||permit&&!permit())return;
     try{
+      // Serial WebView receipts can compress a real pause into Codex's
+      // paste-burst window. Preserve only that pause, never synthesize Return.
+      const physical=command==='key_event_shell'?payload.event:null;
+      let typing=null;
+      if(physical?.phase==='press'&&Number.isSafeInteger(physical.native_time)&&
+          !physical.shift&&!physical.alt&&!physical.ctrl&&!physical.super_key&&
+          !readPaste&&!permit&&focus===queue.codexFocus&&codexTypingActive(attachment)){
+        const sameFocus=previous&&previous.generation===physical.focus_generation;
+        if(physical.text&&physical.text===physical.name){
+          typing={at:physical.native_time,generation:physical.focus_generation,
+            count:sameFocus?previous.count+1:1};
+        }else if(physical.name==='Enter'&&physical.code==='Enter'&&sameFocus&&
+                 previous.count>=3&&physical.native_time-previous.at>=250){
+          const remaining=160-(localPaintTime()-previous.ack);
+          if(remaining>0){
+            await new Promise(resolve=>setTimeout(resolve,Math.ceil(remaining)));
+            if(!ownsInput(attachment,queue)||queue.locked||focus!==queue.codexFocus||
+                !codexTypingActive(attachment)){
+              onReceipt?.(false);
+              return;
+            }
+          }
+        }
+      }
       if(readPaste){
         const paste=await readPaste();
         if(!ownsInput(attachment,queue)||queue.locked||!paste){onReceipt?.(false);return;}
@@ -3612,6 +3649,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
       if(!mouse&&!advisoryKey)queue.eof=null;
       const result=await invokeAttached(command,{epoch:current,...payload},attachment);
       if(ownsInput(attachment,queue)){
+        if(typing&&focus===queue.codexFocus)queue.codexTyping={...typing,ack:localPaintTime()};
         const key=command==='key_event_shell'?payload.event:command==='key_shell'?payload:null;
         if(!advisoryKey&&key?.ctrl&&!key.shift&&!key.alt&&!key.super_key&&key.name.toLowerCase()==='d')
           queue.eof={owner:attachment,until:Date.now()+EOF_EXIT_WINDOW_MS};
@@ -3701,6 +3739,7 @@ canvas.addEventListener('keydown',keydown);imeInput.addEventListener('keydown',k
 canvas.addEventListener('keyup',keyup);imeInput.addEventListener('keyup',keyup);
 function paste(event){
   if(epoch===null||input.disabled)return;
+  cancelCodexPause();
   event.preventDefault();const text=event.clipboardData?.getData('text/plain')||'';
   if(!text&&clipboardHasImage(event.clipboardData)){
     pasteReview.reset();

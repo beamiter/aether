@@ -2680,6 +2680,83 @@ test('logical key events are serialized and never ANSI encoded in JS',async()=>{
  for(const key of ['ArrowUp','a'])h.el('canvas').handlers.keydown({key,shiftKey:false,altKey:false,ctrlKey:false,preventDefault(){}});
  await tick();assert.deepEqual(seen.map(x=>x.event.name),['ArrowUp','a']);assert.equal(seen[0].epoch,1);
 });
+async function codexPauseFixture(t){
+ t.mock.timers.enable({apis:['setTimeout']});
+ t.mock.method(Date,'now',()=>Math.round(performance.timeOrigin)+30000);
+ const seen=[];
+ let now=0,fullscreen=true;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='key_event_shell'){seen.push(args.event.phase+' '+args.event.name);return true;}
+  if(name==='paste_shell')seen.push('paste');
+  return null;
+ },()=>({...channelHealth(1),fullscreen_codex:fullscreen}),undefined,undefined,{},undefined,
+ {performance:{now:()=>now}});
+ await h.click('#open');h.focus('canvas');
+ const poll=[...h.timers.values()][0];
+ await poll();await tick();
+ const canvas=h.el('canvas');
+ const key=(key,timeStamp,extra={})=>{
+  const event={key,code:key==='Enter'?'Enter':'Key'+key.toUpperCase(),timeStamp,
+   isTrusted:true,currentTarget:canvas,preventDefault(){},...extra};
+  canvas.handlers.keydown(event);canvas.handlers.keyup(event);
+ };
+ const burst=async(extra={})=>{
+  key('a',10);key('b',15);key('c',20,extra);await tick();seen.length=0;
+ };
+ return {h,seen,key,burst,async advance(ms){now+=ms;t.mock.timers.tick(ms);await tick();},
+  async leaveCodex(){fullscreen=false;await poll();await tick();}};
+}
+
+test('Codex preserves just the missing pause before one real Return in queue order',async t=>{
+ const f=await codexPauseFixture(t);
+ await f.burst();await f.advance(60);
+ f.key('Enter',270);f.key('d',280);await tick();
+ await f.advance(99);assert.deepEqual(f.seen,[]);
+ await f.advance(1);
+ assert.deepEqual(f.seen,['press Enter','release Enter','press d','release d']);
+ await f.burst();await f.advance(160);
+ f.key('Enter',1820);await tick();
+ assert.deepEqual(f.seen,['press Enter','release Enter']);
+});
+
+test('quick, modified, repeated and untrusted keys bypass the Codex pause',async t=>{
+ const f=await codexPauseFixture(t);
+ for(const [stamp,text,enter] of [
+  [269,{},{}],[270,{repeat:true},{}],[270,{isTrusted:false},{}],
+  [270,{},{shiftKey:true}],[270,{},{repeat:true}],[270,{},{isTrusted:false}],
+ ]){
+  await f.burst(text);f.key('Enter',stamp,enter);await tick();
+  assert.equal(f.seen[0],enter.repeat?'repeat Enter':'press Enter');
+ }
+ await f.leaveCodex();await f.burst();f.key('Enter',270);await tick();
+ assert.equal(f.seen[0],'press Enter');
+});
+
+for(const cause of ['blur','paste review','Codex exit','session replacement']){
+ test('a deferred Codex Return is retired on '+cause,async t=>{
+  const f=await codexPauseFixture(t);
+  await f.burst();f.key('Enter',1820);await tick();
+  assert.deepEqual(f.seen,[]);
+  if(cause==='blur'){f.h.windowFocus(false);f.h.windowFocus(true);}
+  if(cause==='Codex exit')await f.leaveCodex();
+  if(cause==='session replacement'){
+   await f.h.click('#close');await f.h.click('#open');f.h.focus('canvas');
+   assert.equal(f.h.el('#input').disabled,false);
+  }
+  if(cause==='paste review'){
+   const canvas=f.h.el('canvas');
+   canvas.handlers.paste({currentTarget:canvas,preventDefault(){},clipboardData:{getData:()=>'a\nb'}});
+   assert.equal(f.h.el('#paste-review').hidden,false);
+  }
+  await f.advance(200);assert.deepEqual(f.seen,[]);
+  if(cause==='paste review'){
+   await f.h.click('#paste-confirm');await tick();
+   assert.deepEqual(f.seen,['paste']);
+  }
+ });
+}
+
 test('a pending first press leaves room for 128 keys and their ordered releases',async()=>{
  for(const tracks of [false,true]){
   const first=deferred(),seen=[];
