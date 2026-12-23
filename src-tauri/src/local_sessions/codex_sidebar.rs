@@ -248,7 +248,7 @@ mod tests {
     use jterm_engine::terminal::Terminal;
 
     #[test]
-    fn only_a_physical_plain_lowercase_press_is_an_open_request() {
+    fn only_a_physical_plain_press_is_a_preview_request() {
         let mut event = KeyEvent {
             name: "o".into(),
             code: "KeyO".into(),
@@ -291,6 +291,10 @@ mod tests {
             ('a', Some(Action::Add)),
             ('w', Some(Action::Bundle)),
             ('l', Some(Action::Links)),
+            ('0', Some(Action::Portable(None))),
+            ('1', Some(Action::Portable(Some(0)))),
+            ('8', Some(Action::Portable(Some(7)))),
+            ('9', None),
             ('i', Some(Action::Check)),
             ('n', Some(Action::Relocate)),
             ('g', Some(Action::Prune)),
@@ -313,6 +317,7 @@ mod tests {
         }
         for ch in [
             'v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h', 'a', 'w', 'l', 'i', 'n', 'g', 'u', 'z',
+            '0', '1', '8',
         ] {
             let native = Some(NativeKeyState {
                 base: Some(ch),

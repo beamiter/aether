@@ -1217,8 +1217,10 @@ text without opening the file. The file
 must exist under the local `/mnt/data` directory. Remote sessions and
 symlinks leading outside this directory cannot trigger this action.
 
-In a local fullscreen Codex session, click a file link to preview it. With
-the sidebar focused, these actions also work when the footer omits them.
+In a local fullscreen Codex session, click a file link and press `Ctrl+X`
+then `s` to focus the preview. The shortcuts below require both `c copy path`
+and `p show path` in the footer, as in Codex CLI 0.179.0. If a hint is
+clipped, press `Ctrl+X` then `z` to enlarge the pane.
 
 | Action | Result |
 | --- | --- |
@@ -1234,6 +1236,8 @@ the sidebar focused, these actions also work when the footer omits them.
 | `i` | Verify the collection and show the count or the first invalid position. |
 | `l` (lowercase L) | Copy only the Markdown links with paths and line ranges, one per line. |
 | `w` | Copy all links and code blocks in collection order. |
+| `0` | Copy merged Markdown with filenames and line numbers, omitting parent directories. |
+| `1`–`8` | Copy just that excerpt in collection order, omitting parent directories. Other stale excerpts do not block it. |
 | `n` | Relocate shifted excerpts in their original files without copying. |
 | `g` | Recheck and remove all changed or unreadable excerpts, keeping the others in order. |
 | `u` / `z` | Remove the last addition or clear all excerpts. |
@@ -1252,7 +1256,9 @@ Vim restores its usual position and `y` copies a file link without line numbers.
 
 `x` and `r` use the visible highlighted code. With no highlight, copying
 starts at the first visible line number. A narrow pane without numbers
-requires a highlight that matches just once in the file. Copying checks
+can use a unique highlight. At the top of a file, two or more nonblank
+screen rows can also identify an unhighlighted excerpt if they match
+the beginning of the file uniquely. Copying checks
 local UTF-8 files up to 1 MiB and allows up to 256 screen rows and 64 KiB
 of code. An incomplete final line, changed text or a symlink in place of
 the file leaves the clipboard unchanged.
@@ -1264,7 +1270,15 @@ before sharing. Each addition uses the same code as `x`. Different ranges
 of one file stay separate. Adding the same range again updates it in place.
 Keep up to eight excerpts and 64 KiB including links, fences and separators.
 
-Both `l` and `w` check every range before copying. If a range has changed
+**Remove overlap.** Collect lines 8–10 and 10–12, then press `0` to copy
+lines 8–12 once. Press `2` to copy the original second selection. The merged
+export groups files by first appearance and sorts ranges by line number.
+It joins overlapping and adjacent ranges and keeps gaps between blocks.
+File numbers distinguish matching filenames. After `g`, the remaining
+slots are numbered consecutively. The numeric shortcuts omit directory
+names from headings. Check the filenames and source text before sharing.
+
+`0`, `l` and `w` check every range before copying. If a range has changed
 or cannot be read, the clipboard stays untouched. Press `i` to check again
 after restoring a file, or use `a` on the refreshed range to update it.
 If an insertion shifted lines 42–45 to 43–46, press `n` before copying.
@@ -1280,7 +1294,7 @@ Quit with `:q` or save and quit with `:wq` to return to the same Codex session.
 Close all Vim splits with `:qa` after saving. Codex CLI 0.179.0 refreshes the
 preview on save. Actions that need the current path briefly open the path
 view. Checking, pruning and copying the collection leave the preview in
-place. Only `y`, `x`, `r`, `l` and `w` write to the clipboard. Nothing is
+place. Only `y`, `x`, `r`, `l`, `w` and `0`–`8` write to the clipboard. Nothing is
 pasted or sent automatically.
 Safe mode disables this integration.
 
