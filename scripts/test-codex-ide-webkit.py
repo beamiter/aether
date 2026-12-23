@@ -136,8 +136,18 @@ EXERCISE = r"""
   render();
   checkStableControls();
   check(visible(), 'new approval obscured search result');
-  check(panel.scrollWidth <= panel.clientWidth+1 && panel.scrollHeight <= panel.clientHeight+1,
-        'outer panel clipped');
+  const checkPanel = () => check(
+    panel.scrollWidth <= panel.clientWidth+1 && panel.scrollHeight <= panel.clientHeight+1,
+    'outer panel clipped: ' + panel.scrollWidth + '×' + panel.scrollHeight +
+    ' inside ' + panel.clientWidth + '×' + panel.clientHeight);
+  checkPanel();
+  if (window.innerHeight <= 540) {
+    // Wider system fonts used to push the shortcut hint onto its own row.
+    const hint = get('compose-hint');
+    hint.style.letterSpacing = '2px';
+    checkPanel();
+    hint.style.removeProperty('letter-spacing');
+  }
   items.scrollTop += 280;
   const top = items.scrollTop;
   tail.text += 'growing';

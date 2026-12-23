@@ -1575,6 +1575,11 @@ select:not([multiple]) {
   #codex-ide-file-review > div button{padding-inline:3px}
   #codex-ide-file-review button span{display:none}
 }
+@media(max-width:400px){
+  /* Keep all five review actions on one line with wider system fonts. */
+  #codex-ide-file-review:not([hidden]){padding-inline:2px}
+  #codex-ide-file-review > div button{padding-inline:2px}
+}
 #codex-ide-files-filter{min-width:0;flex:1;font-size:12px}
 #codex-ide-files-scope{font-size:12px}
 #codex-ide-files-status,#codex-ide-files-list span{font-size:11px;color:var(--muted);margin:0}
@@ -1701,10 +1706,21 @@ select:not([multiple]) {
   #codex-ide-files-list li{padding-block:6px}
   #codex-ide-files-list .codex-ide-file-actions button{padding-inline:3px}
 }
+@media (max-width:600px) {
+  #codex-ide-approval:not([hidden]){max-height:clamp(130px,24vh,160px)}
+}
 @media (max-height:540px) {
+  /* Leave room for an approval and search when system fonts run wide.
+     Let the hint wrap beside the actions instead of taking another row. */
+  #codex-ide-panel{padding-block:6px;gap:4px}
+  #codex-ide-compose-hint{flex:1 1 8rem;min-width:0;line-height:1.2;overflow-wrap:anywhere}
   .codex-ide-content{min-height:76px}
   #codex-ide-approval:not([hidden]){max-height:106px}
   #codex-ide-panel[data-working=true] #codex-ide-input{min-height:46px;height:52px}
+}
+@media (max-height:540px) and (min-width:601px) and (max-width:800px) {
+  #codex-ide-questions{width:16vw}
+  #codex-ide-status{flex-basis:4rem}
 }
 @media (max-width:720px) {
   #codex-ide-files-pane:not([hidden]),#codex-ide-preview:not([hidden]) {
@@ -1713,6 +1729,7 @@ select:not([multiple]) {
   }
 }
 @media (max-width:600px) {
+  #codex-ide-panel{padding-inline:6px;gap:4px}
   #codex-ide-progress-toggle{max-width:48%}
   #codex-ide-root{flex-basis:40%}
   #codex-ide-panel #codex-ide-meta{max-width:29%}
