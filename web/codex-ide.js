@@ -70,7 +70,7 @@ export function installCodexIde(document, invoke) {
     preview:file => showFile(file.raw, true),
     insert:file => drafts.appendMessage(file.path, false),
     bindPress:(button, revision) => bindPress(button, () => revision() + ':' + drafts.generation),
-    append:text => drafts.appendMessage(text, false),
+    append:(text, options) => drafts.appendMessage(text, false, options),
     locateQuestion(key) {
       const row = entryCache.get(key);
       if (row?.kind !== 'user' || !(row.id > 0)) return;
