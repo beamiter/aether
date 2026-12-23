@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 02830da · 2026-12-23
+
+The session, bridge and desktop use `02830da6752ae2a5fefcfbee17b9364929465af1`.
+Quick Open recognizes a double bang when JVide advertises the project
+text preview. The palette also opens it at the source cursor. Vim owns
+the results, unsaved buffer text, location export and multi-selection.
+
 ## 6cfa971 · 2026-12-23
 
 The session, bridge and desktop use `6cfa9717aef7e8b80051b2a864ad68dba94d595d`.
