@@ -1,5 +1,14 @@
 # Shared core upgrades
 
+## 6d6df4f · 2026-12-23
+
+The session, bridge and desktop use `6d6df4f5f53dd9bbe9a2910fd5ad71917f148de8`.
+The native palette accepts >callers and >callees, including the Chinese
+aliases >调用方 and >被调用方. The new JVide picker supports nested call
+hierarchies, multiple sites per symbol and declaration previews. Older
+editors continue to receive the existing SimpleCC action IDs.
+Vim receives drag-selection events in order even when they arrive in a single burst.
+
 ## 2a277cb · 2026-12-23
 
 The session, bridge and desktop use `2a277cb62727998e7701892cdea71cdc9ea30c8d`.
