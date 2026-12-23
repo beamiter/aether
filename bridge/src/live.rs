@@ -92,6 +92,16 @@ const MAX_HISTORY_OFFSET: usize = 1024;
 // Match the web canvas's intrinsic cell geometry. Device scaling is applied
 // only by its compositor and does not change the terminal's cell dimensions.
 const CELL_PIXELS: (u16, u16) = (12, 24);
+
+fn enable_graphics(session: &mut Session) {
+    session.enable_inline_graphics(CELL_PIXELS, crate::inline_png::decode);
+    session.enable_sixel(CELL_PIXELS);
+    session.enable_inline_media(CELL_PIXELS, |bytes, budget| {
+        jterm_media::decode_extended(bytes, budget)
+            .filter(|raster| raster.rgba().len() <= crate::protocol_v4::MAX_IMAGE_BYTES)
+    });
+}
+
 const RESIZE_QUIET: Duration = Duration::from_millis(120);
 const RESIZE_LIMIT: Duration = Duration::from_secs(1);
 // Bound the wait for startup scripts which themselves read the tty. Shell
@@ -164,6 +174,9 @@ pub struct LiveBridge {
     accepted: Option<RetainedCellFrame>,
     local_desktop: bool,
     inline_graphics: bool,
+    // Only acknowledged foreground placements can start audio. Keep even a
+    // silent decision until the placement disappears, so edits cannot replay it.
+    soundtracks: BTreeMap<u64, Option<jterm_media::AudioPlayback>>,
     unpublished_background: bool,
     hyperlink_policy: Option<jterm_engine::hyperlink::HyperlinkPolicy>,
     stable: Option<RetainedCellFrame>,
@@ -282,7 +295,7 @@ impl LiveBridge {
         }
         self.inline_graphics = true;
         if let Some(session) = &mut self.session {
-            session.enable_inline_graphics(CELL_PIXELS, crate::inline_png::decode);
+            enable_graphics(session);
         }
     }
 
@@ -599,6 +612,7 @@ impl LiveBridge {
         self.generation = generation;
         self.raw.retire_view();
         self.mouse.retire();
+        self.soundtracks.clear();
         self.input_attached = false;
         self.flight = None;
         self.accepted = None;
@@ -918,7 +932,13 @@ impl LiveBridge {
         if row >= frame.rows().len() || col >= frame.cols() {
             return Err("terminal image outside view".into());
         }
+        let admitted = crate::semantic_v4::admitted_posters(frame);
         crate::semantic_v4::row_images(frame, row)
+            .filter(|(_, image, _)| {
+                admitted
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&image.id().get()))
+            })
             .filter(|(left, image, _)| col >= *left && col < *left + usize::from(image.columns()))
             .last()
             .and_then(|(_, image, _)| image.shared_raster())
@@ -1479,9 +1499,51 @@ impl LiveBridge {
             return Err("wrong frame ACK".into());
         }
         self.accepted = self.flight.take();
+        if self.inline_graphics {
+            self.update_soundtracks();
+        }
         self.resumed_from = None;
         Ok(())
     }
+
+    /// Whether any foreground media player is still running. This never
+    /// waits for the player or starts playback from a passive observation.
+    pub fn is_playing_audio(&self) -> bool {
+        self.soundtracks
+            .values()
+            .flatten()
+            .any(|player| !player.is_finished())
+    }
+
+    fn update_soundtracks(&mut self) {
+        let mut prior = std::mem::take(&mut self.soundtracks);
+        let Some(frame) = self
+            .accepted
+            .as_ref()
+            .filter(|frame| frame.has_annotations())
+        else {
+            return;
+        };
+        let mut admitted = None;
+        for row in 0..frame.rows().len() {
+            for (_, image, _) in crate::semantic_v4::row_images(frame, row) {
+                let id = image.id().get();
+                if image.raster().is_some_and(|r| r.audio().is_some())
+                    && admitted
+                        .get_or_insert_with(|| crate::semantic_v4::admitted_posters(frame))
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&id))
+                {
+                    self.soundtracks.entry(id).or_insert_with(|| {
+                        prior
+                            .remove(&id)
+                            .unwrap_or_else(|| jterm_media::play_audio(&image.shared_raster()?))
+                    });
+                }
+            }
+        }
+    }
+
     fn enqueue(&mut self, epoch: u32, bytes: Vec<u8>) -> Result<(), String> {
         self.check(epoch)?;
         let touched = !bytes.is_empty();
@@ -1798,6 +1860,7 @@ impl LiveBridge {
         self.check(epoch)?;
         self.session.as_mut().unwrap().close()?;
         let cleanup_pending = self.session.as_ref().unwrap().cleanup_pending();
+        self.soundtracks.clear();
         self.session.take();
         self.id.clear();
         self.first_editor_deadline = None;

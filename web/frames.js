@@ -172,7 +172,55 @@ function rentIndices(length) {
   return view;
 }
 
-function paintImages(canvas, g, frame, damage, cw, ch) {
+// The frame owns immutable pixel resources. A resource keeps its playback
+// origin across deltas, scrolling and repaints, even after a cache eviction.
+const playbackOrigins = new WeakMap();
+
+export function sampleTimeline({ends,plays}, elapsed) {
+  const period = ends[ends.length - 1];
+  const pass = Math.floor(elapsed / period);
+  const last = ends.length - 1;
+  if (plays && pass >= plays) return {index:last, next:Infinity};
+  const offset = elapsed % period;
+  let lo = 0, hi = last;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offset < ends[mid]) hi = mid;
+    else lo = mid + 1;
+  }
+  return {index:lo, next:lo === last && pass + 1 === plays ? Infinity : ends[lo] - offset};
+}
+
+function sampleImages(images) {
+  let playback;
+  for (const id in images) {
+    const image = images[id];
+    if (!image.timeline) continue;
+    playback ??= {now:performance.now(),deadline:Infinity,indices:new Map()};
+    if (!playbackOrigins.has(image)) playbackOrigins.set(image,playback.now);
+    const {index,next} = sampleTimeline(image.timeline,playback.now - playbackOrigins.get(image));
+    playback.indices.set(image,index);
+    playback.deadline = Math.min(playback.deadline,playback.now + next);
+  }
+  return playback;
+}
+
+function rememberPaint(canvas, state, source, deviceScale, options, playback) {
+  painted.set(canvas,state);
+  if (!playback) return;
+  state.indices = playback.indices;
+  if (!Number.isFinite(playback.deadline)) return;
+  // One outstanding timer per canvas. Late paints sample the current frame
+  // directly and never ask the PTY for a new revision.
+  const delay = Math.max(8,Math.min(0x7fffffff,playback.deadline - performance.now()));
+  state.timer = setTimeout(() => {
+    if (painted.get(canvas) === state && canvas.isConnected !== false)
+      paint(canvas,source,deviceScale,undefined,options);
+  },delay);
+  state.timer.unref?.();
+}
+
+function paintImages(canvas, g, frame, damage, cw, ch, playback) {
   let safeComposition;
   for (let index=0; index<damage.length; index++) {
     const {y,first,last} = damage[index];
@@ -200,7 +248,7 @@ function paintImages(canvas, g, frame, damage, cw, ch) {
       const image = frame.images[id];
       const left = Math.max(first,column), right = Math.min(last,column+image.columns);
       if (left >= right) continue;
-      const source = rasterCanvas(canvas.ownerDocument,image);
+      const source = rasterCanvas(canvas.ownerDocument,image,playback?.indices.get(image));
       const x = column * cw, width = image.columns * cw;
       g.save();
       try {
@@ -216,6 +264,7 @@ function paintImages(canvas, g, frame, damage, cw, ch) {
 }
 
 export function clearPaint(canvas) {
+  clearTimeout(painted.get(canvas)?.timer);
   painted.delete(canvas);
   canvas.width = canvas.width;
 }
@@ -269,10 +318,22 @@ function paintCellInk(g, cell, x, y, baseFontReady = false, baseAlphaReady = fal
     if (!baseAlphaReady || (cell.style & 16)) g.globalAlpha = cell.style & 16 ? 0.5 : 1;
     if (cell.foreground !== foregroundReady) g.fillStyle = cssColor(cell.foreground);
     if (!space) {
-      if (!baseFontReady || (cell.style & 3)) {
-        g.font = `${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}${TERMINAL_FONT}`;
+      // Keep the cluster together and prioritize actual color fonts only
+      // for emoji presentation. VS15 explicitly requests the text font.
+      if ((cell.text.length > 1 || cell.text.charCodeAt(0) >= 0x2300) && !cell.text.includes('\ufe0e') &&
+          (/\p{Emoji_Presentation}|\ufe0f/u.test(cell.text) ||
+           (cell.width === 2 && cell.text.includes('\u200d') && /\p{Extended_Pictographic}/u.test(cell.text)))) {
+        const size = parseInt(TERMINAL_FONT,10);
+        g.font = `${size}px "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(cell.text,x+width/2,y+CELL_HEIGHT/2,width);
+      } else {
+        if (!baseFontReady || (cell.style & 3)) {
+          g.font = `${cell.style&2?'italic ':''}${cell.style&1?'bold ':''}${TERMINAL_FONT}`;
+        }
+        g.fillText(cell.text,x,y+CELL_TEXT_TOP);
       }
-      g.fillText(cell.text,x,y+CELL_TEXT_TOP);
     }
     if (cell.style & CELL_OVERLINE) g.fillRect(x,y+1,width,1);
     if (cell.style & 8) g.fillRect(x,y+CELL_HEIGHT/2,width,1);
@@ -703,11 +764,13 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     backingGeometry(frame.rows.length, frame.cols, deviceScale);
   const last = painted.get(canvas);
   const previous = last?.frame;
+  if (last?.timer !== undefined) clearTimeout(last.timer);
+  const playback = sampleImages(frame.images);
   const rowPixels = ch * scale;
   const cellPixels = cw * scale;
   // Fractional row edges can blend with the next row in Canvas2D. Only
   // clear individual rows when their boundaries align to backing pixels.
-  const full = !last || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
+  const full = !last || (playback && frame.selection) || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
     last.fontRevision !== fontRevision || last.scale !== scale || !Number.isInteger(rowPixels) ||
     canvas.width !== width || canvas.height !== height ||
     previous.session !== frame.session || previous.epoch !== frame.epoch ||
@@ -736,13 +799,17 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const damage = [];
   for (let y = 0; y < frame.rows.length; y++) {
     const before = previous?.rows[y], after = frame.rows[y];
-    const changed = full || before !== after || y === oldCursorRow || y === newCursorRow;
+    const advanced = playback && after.imageSlices?.some(({id}) => {
+      const image = frame.images[id];
+      return image.timeline && playback.indices.get(image) !== last?.indices?.get(image);
+    });
+    const changed = full || advanced || before !== after || y === oldCursorRow || y === newCursorRow;
     const inMove = canCopyRows && y >= move.to && y < move.to + move.count;
     if (inMove) {
       const from = move.from + y - move.to;
       // Private cursor-layer ownership pins fonts/context across this exact
       // base and never changes image sampling. Full-width RGB rows are opaque.
-      if (after === previous.rows[from] &&
+      if (!advanced && after === previous.rows[from] &&
           (!after.imageSlices?.length || (cursorLayer && last.cursorLayer && after.length === frame.cols &&
             options?.ownedOpaqueContext === true && (imageCopyReady ??= cellBoundedCursorContext(moveContext)) &&
             sameImagePaint(previous,frame,y,from))) &&
@@ -764,7 +831,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       }
       // The copy can cover this row with source images or an old cursor.
     } else if (!changed) continue;
-    if (canPaintCells && !inMove && before.length === frame.cols && after.length === frame.cols &&
+    if (!advanced && canPaintCells && !inMove && before.length === frame.cols && after.length === frame.cols &&
         sameImagePaint(previous,frame,y)) {
       appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow);
     } else {
@@ -772,7 +839,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     }
   }
   if (!damage.length && !copy) {
-    painted.set(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision,cursorInk,fontRevision});
+    rememberPaint(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision,cursorInk,fontRevision},sourceFrame,deviceScale,options,playback);
     return;
   }
   // Canvas mutations after this point can fail partway. A recovery must
@@ -894,7 +961,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       }
     }
   }
-  paintImages(canvas,g,frame,damage,cw,ch);
+  paintImages(canvas,g,frame,damage,cw,ch,playback);
   if (frame.selection) {
     g.fillStyle = '#78a8f46b';
     for (const {row,first,last} of frame.selection) g.fillRect(first*cw,row*ch,(last-first)*cw,ch);
@@ -912,7 +979,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     else g.strokeRect(x+.5,y+.5,width-1,ch-1);
     cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
   }
-  painted.set(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision,cursorInk,fontRevision});
+  rememberPaint(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision,cursorInk,fontRevision},sourceFrame,deviceScale,options,playback);
   } finally {
     if (materializedRows) {
       for (const {y} of damage) scratchRasterRows[y] = undefined;

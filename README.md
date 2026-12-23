@@ -9,11 +9,14 @@ ANSI parser. **This is not a daily-use terminal.**
 
 ## Shared core
 
-The three Cargo workspaces pin their shared crates to the same Git revision.
+This development checkout uses a sibling `../jterm_core` in all three Cargo
+workspaces. Run `python3 scripts/check-core-pin.py --local-candidate` to verify
+the manifests and locks. For release, pin every shared crate, including
+`jterm_media`, to the same published Git revision.
 `jterm_runtime` owns the local PTY, direct child and
 output drain. Its `jterm_engine::terminal::Terminal` owns parsing, screen
 state, input encoding, history and immutable frames. The session host supplies
-each frame stream's epoch. Run `python3 scripts/check-core-pin.py` to verify
+each frame stream's epoch. For release, run `python3 scripts/check-core-pin.py` to verify
 that every shared package in the manifests and lockfiles uses that Git commit.
 [Core upgrade verification](docs/CORE-UPGRADE.md)
 
@@ -281,9 +284,34 @@ use a full repaint.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
-the view acknowledges it. The live canvas displays bounded static Kitty RGB,
-RGBA, and PNG images sent directly by the local PTY. Images move with their
-rows and reconnect with the retained shell. **Recover output snapshot** can
+the view acknowledges it. The live canvas displays direct Kitty RGB, RGBA
+and PNG, SIXEL, and inline OSC 1337 files from the local PTY. Color emoji
+use the system color font (on Linux, install Noto Color Emoji) and retain the
+engine's grapheme boundaries and physical column advances.
+
+The v9 binary desktop Channel plays GIF, APNG, WebP and short video clips,
+including VP8 WebM and IVF. On Linux, H.264, AV1 and audio tracks require
+ffmpeg and ffprobe. The default tool directory is `/usr/bin`. Set
+`JTERM_MEDIA_FFMPEG_DIR` before launch for another trusted absolute directory.
+Audio-only files display a waveform. Set
+`JTERM_MEDIA_HWACCEL` to `auto`, `vaapi`, `cuda`, `qsv` or `off` before launch.
+If a device cannot decode a clip, the decoder retries in software.
+Audio is opt-in with `JTERM_MEDIA_AUDIO=1` and ffplay. The bridge starts
+playback on foreground acknowledgement. Detached tabs and passive previews
+cannot start audio.
+
+The Channel admits up to 32 images with 4 MiB of poster pixels per frame.
+Additional composited animation pixels share a 32 MiB limit, with at most
+256 frames per clip. Canvas times playback locally, skipping missed frames.
+History, JSON recovery and older protocol versions display the poster. Run
+`python3 scripts/test-media-canvas.py` with Chromium, Python Playwright and
+the FFmpeg tools installed for a PTY-to-Canvas pixel check and an SDL audio
+capture using the sibling core fixtures. For the complete Linux desktop app,
+build `src-tauri` and run
+`python3 ../jterm_core/scripts/native-media-smoke.py src-tauri/target/debug/tauri-terminal-lab --out /tmp/aether-evidence`.
+
+Images move with their rows and reconnect with the retained shell.
+**Recover output snapshot** can
 replace an invalid Channel frame or resume compatibility polling after a
 transport stall. SSH terminal sessions use polling over the existing relay.
 

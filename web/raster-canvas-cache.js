@@ -7,9 +7,28 @@ export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
   // Off by default. These counters describe this cache's policy charges and
   // explicit canvas resets, never browser GC, native memory, or GPU residency.
   let diagnostics = null;
-  const get = (document, resource) => {
+  function upload(canvas,resource,raw) {
+    const context = canvas.getContext('2d');
+    let pixels;
+    if (raw && typeof globalThis.ImageData === 'function') {
+      pixels = new ImageData(raw, resource.width, resource.height);
+    } else {
+      pixels = context.createImageData(resource.width, resource.height);
+      if (raw) pixels.data.set(raw);
+      else {
+        const rgba = globalThis.atob(resource.rgba);
+        for (let i = 0; i < rgba.length; i++) pixels.data[i] = rgba.charCodeAt(i);
+      }
+    }
+    context.putImageData(pixels, 0, 0);
+  }
+  const get = (document, resource, index = 0) => {
     const cached = entries.get(resource);
     if (cached) {
+      if (cached.index !== index) {
+        upload(cached.canvas,resource,channelRasterBytes(resource,index));
+        cached.index = index;
+      }
       if (diagnostics) diagnostics.hits++;
       entries.delete(resource);
       entries.set(resource, cached);
@@ -17,9 +36,9 @@ export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
     }
 
     if (diagnostics) diagnostics.misses++;
-    const raw = channelRasterBytes(resource);
+    const raw = channelRasterBytes(resource,index);
     // Count decoded pixels, retained source bytes, and entry overhead.
-    const bytes = resource.width * resource.height * 4 + (raw?.byteLength ?? resource.rgba.length * 2) + 256;
+    const bytes = resource.width * resource.height * 4 + (raw?.buffer.byteLength ?? resource.rgba.length * 2) + 256;
     const retain = bytes <= byteLimit && entryLimit > 0;
     if (retain) {
       while (retainedBytes + bytes > byteLimit || entries.size >= entryLimit) {
@@ -39,21 +58,9 @@ export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
     const canvas = document.createElement('canvas');
     canvas.width = resource.width;
     canvas.height = resource.height;
-    const context = canvas.getContext('2d');
-    let pixels;
-    if (raw && typeof globalThis.ImageData === 'function') {
-      pixels = new ImageData(raw, resource.width, resource.height);
-    } else {
-      pixels = context.createImageData(resource.width, resource.height);
-      if (raw) pixels.data.set(raw);
-      else {
-        const rgba = globalThis.atob(resource.rgba);
-        for (let i = 0; i < rgba.length; i++) pixels.data[i] = rgba.charCodeAt(i);
-      }
-    }
-    context.putImageData(pixels, 0, 0);
+    upload(canvas,resource,raw);
     if (retain) {
-      entries.set(resource, {canvas, bytes});
+      entries.set(resource, {canvas, bytes, index});
       retainedBytes += bytes;
       if (diagnostics) {
         diagnostics.admissions++;

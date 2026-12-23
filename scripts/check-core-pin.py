@@ -29,6 +29,8 @@ dependencies = [read(f"{crate}/Cargo.toml")["dependencies"]["jterm_engine"]
 runtime = read("session/Cargo.toml")["target"]['cfg(target_os = "linux")']["dependencies"]["jterm_runtime"]
 protocol = read("bridge/Cargo.toml")["dependencies"]["jterm_protocol"]
 projection = {"features": ["engine-projection"]}
+media = read("bridge/Cargo.toml")["dependencies"]["jterm_media"]
+codecs = {"features": ["ffmpeg"]}
 desktop = read("src-tauri/Cargo.toml")["dependencies"]
 remote_client = desktop["jterm_remote_client"]
 workspace_core = desktop.get("jterm_core")
@@ -40,6 +42,9 @@ if args.local_candidate:
     runtime_path = "../../jterm_core/crates/jterm_runtime"
     require(runtime == {"path": runtime_path, "features": ["linux-pty"]}, "unexpected local PTY runtime")
     require((ROOT / "session" / runtime_path / "src/pty_session.rs").is_file(), "missing sibling PTY runtime")
+    media_path = "../../jterm_core/crates/jterm_media"
+    require(media == {"path": media_path, **codecs}, "unexpected local media decoder")
+    require((ROOT / "bridge" / media_path / "src/lib.rs").is_file(), "missing sibling media decoder")
     protocol_path = "../../jterm_core/crates/jterm_protocol"
     require(protocol == {"path": protocol_path, **projection}, "unexpected local terminal protocol")
     require((ROOT / "bridge" / protocol_path / "src/terminal.rs").is_file(), "missing sibling terminal protocol")
@@ -58,6 +63,7 @@ else:
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "release requires a published core commit SHA")
     require(dependencies == [{"git": URL, "rev": revision}] * 2, "session and bridge core pins disagree")
     require(runtime == {"git": URL, "rev": revision, "features": ["linux-pty"]}, "PTY runtime pin disagrees")
+    require(media == {"git": URL, "rev": revision, **codecs}, "media decoder pin disagrees")
     require(protocol == {"git": URL, "rev": revision, **projection}, "terminal protocol pin disagrees")
     require(remote_client == {"git": URL, "rev": revision}, "JWM client pin disagrees")
     if workspace_core is not None:
@@ -69,7 +75,7 @@ for crate in ("session", "bridge", "src-tauri"):
     packages = read(f"{crate}/Cargo.lock")["package"]
     expected = ["jterm_engine", "jterm_runtime"]
     if crate != "session":
-        expected.append("jterm_protocol")
+        expected.extend(["jterm_protocol", "jterm_media"])
     if crate == "src-tauri":
         expected.append("jterm_remote_client")
         if workspace_core is not None:
