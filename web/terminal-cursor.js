@@ -62,7 +62,8 @@ export function installTerminalCursor({
   let lastFrame=null,lastScale=1,drawn=null,appearance=null,fontRevision=0,revision=0,options;
   let cachedGeometry=null,geometryDirty=true;
   let focused=Boolean(isFocused());
-  let idleTimer=null;
+  let idleTimer=null,inputUntil=0;
+  const now=()=>view?.performance?.now?.()??Date.now();
   let glyphCanvas=null,drawnGlyphKey='';
   const canCacheGeometry=Boolean(document && typeof ResizeObserver==='function' && typeof canvas.getRootNode==='function' && view?.addEventListener);
   const invalidateGeometry=()=>{geometryDirty=true;};
@@ -75,18 +76,32 @@ export function installTerminalCursor({
     view.addEventListener('scroll',invalidateGeometry,{passive:true,capture:true});
   }
   function stopBlink(){
+    inputUntil=0;
     if(idleTimer!==null){view?.clearTimeout?.(idleTimer);idleTimer=null;}
     if(layer?.dataset && 'idle' in layer.dataset)delete layer.dataset.idle;
   }
   function scheduleBlink(){
     stopBlink();
     if(!focused || !layer || layer.hidden || document?.hidden || typeof view?.setTimeout!=='function')return;
-    idleTimer=view.setTimeout(()=>{
+    idleTimer=view.setTimeout(function checkIdle(){
       idleTimer=null;
       if(focused && layer && !layer.hidden && !document?.hidden && layer.dataset){
+        const remaining=inputUntil-now();
+        if(remaining>0){
+          idleTimer=view.setTimeout(checkIdle,Math.ceil(remaining));
+          return;
+        }
         layer.dataset.idle='true';
       }
     },BLINK_IDLE_MS);
+  }
+  // A raw PTY may receive a long burst without echoing or moving the
+  // cursor. Keep it steady, extending one deadline without DOM writes or
+  // new timers on each key. The existing focus and hide paths cancel it.
+  function noteInput(){
+    if(!focused||!layer||layer.hidden||document?.hidden)return;
+    if(idleTimer===null)scheduleBlink();
+    inputUntil=now()+BLINK_IDLE_MS;
   }
   function hideGlyph(){
     if(glyphCanvas && !glyphCanvas.hidden)glyphCanvas.hidden=true;
@@ -246,5 +261,5 @@ export function installTerminalCursor({
   document?.fonts?.addEventListener?.('loadingdone',fontChanged);
   document?.fonts?.addEventListener?.('loadingerror',fontChanged);
   clear();
-  return {paint:render,clear,setFocused};
+  return {paint:render,clear,setFocused,noteInput};
 }

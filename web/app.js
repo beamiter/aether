@@ -3672,6 +3672,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
     pasteReview.reset();queue.locked=true;status.textContent='Keyboard queue full; input locked. Close/reopen before retrying.';
     input.disabled=send.disabled=true;return;
   }
+  if(!mouse&&!advisoryKey)terminalCursor.noteInput();
   if(typed)queue[typingBudget]=typingPending+1;
   if(release)queue.releases=releases+1;
   const current=epoch,attachment=owner;queue.pending++;

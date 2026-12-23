@@ -4,9 +4,9 @@ import {paint} from '../web/frames.js';
 import {acceptChannelFrame} from '../web/frames-v4.js';
 import {packedRow} from './fixtures/packed-channel.js';
 
-function fixture(){
+function fixture(defaultView){
  let work=0,left=10,scale=1,fail=false;const fontEvents=new Map(),canvasEvents=new Map(),parent={};
- const document={documentElement:{lang:'en',dir:'ltr'},fonts:{status:'loaded',addEventListener(name,fn){fontEvents.set(name,fn);}}};
+ const document={defaultView,documentElement:{lang:'en',dir:'ltr'},fonts:{status:'loaded',addEventListener(name,fn){fontEvents.set(name,fn);}}};
  const g={globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1,filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,direction:'ltr',textAlign:'start',
   setTransform(){work++;},clearRect(){work++;},fillRect(){work++;},strokeRect(){work++;},fillText(){work++;if(fail)throw Error('fixture paint error');},save(){},restore(){},beginPath(){},rect(){},clip(){}};
  const canvas={width:300,height:150,style:{},ownerDocument:document,parentElement:parent,offsetLeft:0,offsetTop:0,getContext:()=>g,addEventListener(name,fn){canvasEvents.set(name,fn);},
@@ -190,5 +190,44 @@ test('focused block cursor fills solid with inverted glyph, turns hollow on blur
  assert.equal(contrastCursorInk('#9ac6ff','#9ac6ff'),'#0b1017');
  assert.equal(contrastCursorInk('#101820','#101820'),'#f8fafc');
  cursor.clear();
+ assert.equal(timers.size,0);
+});
+
+test('typing without echo suspends cursor blink until idle with one timer and no per-key writes',()=>{
+ let now=0,next=0,writes=0;
+ const timers=new Map();
+ const view={
+  performance:{now:()=>now},
+  setTimeout(fn,delay){const id=++next;timers.set(id,{fn,at:now+delay});return id;},
+  clearTimeout(id){timers.delete(id);}
+ };
+ function fire(at){
+  assert.equal(timers.size,1);
+  const [id,task]=timers.entries().next().value;
+  assert.equal(task.at,at);
+  timers.delete(id);now=at;task.fn();
+ }
+ const h=fixture(view);
+ h.layer.dataset=new Proxy({},{
+  set(target,name,value){writes++;target[name]=value;return true;},
+  deleteProperty(target,name){writes++;return delete target[name];},
+ });
+ h.cursor.paint(frame());h.reset();
+ fire(550);
+ assert.equal(h.layer.dataset.idle,'true');
+ h.cursor.noteInput();
+ assert.equal(h.layer.dataset.idle,undefined);
+ writes=0;
+ for(let i=1;i<=513;i++){now=550+i;h.cursor.noteInput();}
+ assert.equal(writes,0);assert.equal(h.work(),0);assert.equal(next,2);
+ fire(1100);
+ assert.equal(writes,0);assert.equal(h.layer.dataset.idle,undefined);
+ fire(1613);
+ assert.equal(h.layer.dataset.idle,'true');assert.equal(writes,1);
+ h.cursor.noteInput();h.cursor.setFocused(false);h.cursor.noteInput();
+ assert.equal(timers.size,0);
+ h.cursor.setFocused(true);h.cursor.noteInput();
+ assert.equal(timers.size,1);
+ h.cursor.clear();h.cursor.noteInput();
  assert.equal(timers.size,0);
 });
