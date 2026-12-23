@@ -33,30 +33,48 @@ function printable(name) {
     && name.length === (code > 65535 ? 2 : 1);
 }
 
-function nativeKeyTime(event) {
-  if (event.isTrusted !== true) return null;
-  // A busy WebView can dispatch a key long after GTK saw it. Convert the
-  // event's creation time to the integer epoch milliseconds used by GDK
-  // samples. Keep the dispatch-time fallback for missing or invalid clocks.
-  const now = Date.now();
-  const origin = globalThis.performance?.timeOrigin;
-  const stamp = event.timeStamp;
-  if (Number.isFinite(origin) && origin > 0 && Number.isFinite(stamp) && stamp > 0) {
-    const at = Math.round(origin + stamp);
-    if (Number.isSafeInteger(at) && at <= now) return at;
-  }
-  return now;
-}
+// Keep inter-key intervals in the browser's monotonic domain. Symbols
+// survive the plain-key copy below but are never serialized in Tauri JSON.
+export const physicalStamp = Symbol('physicalStamp');
 
 export function installTerminalKeys({getOwner,send,sendText}) {
   let owner = null, focusGeneration = 0, pending = null;
   let pressedModifiers = 0;
   const held = new Map();
+  let clockAnchor = null;
+
+  function nativeKeyTime(event, key) {
+    const anchor = clockAnchor;
+    clockAnchor = null;
+    if (event.isTrusted !== true) return null;
+    const now = Date.now();
+    const origin = globalThis.performance?.timeOrigin;
+    const stamp = event.timeStamp;
+    if (!Number.isFinite(origin) || origin <= 0 || !Number.isFinite(stamp) || stamp <= 0) return now;
+    const at = Math.round(origin + stamp);
+    if (!Number.isSafeInteger(at) || at > now + 1000) return now;
+    key[physicalStamp] = stamp;
+
+    // A future creation time is impossible. Switching from dispatch time
+    // to the uncorrected epoch midway through a backlog can split a single
+    // burst across the GDK matching window. Preserve its original spacing
+    // using the first dispatch as an upper bound, never a sliding offset.
+    if (anchor && anchor.origin === origin && stamp >= anchor.last &&
+        stamp - anchor.first <= 64 && now >= anchor.wall && now - anchor.wall <= 2000) {
+      anchor.last = stamp;
+      clockAnchor = anchor;
+      return Math.min(now, anchor.wall + Math.round(stamp - anchor.first));
+    }
+    if (at <= now) return at;
+    clockAnchor = {origin, first:stamp, last:stamp, wall:now};
+    return now;
+  }
 
   const clearText = () => { pending = null; };
   const reset = () => {
     focusGeneration = (focusGeneration + 1) >>> 0;
     held.clear();
+    clockAnchor = null;
     pressedModifiers = 0;
     clearText();
     owner = null;
@@ -78,8 +96,8 @@ export function installTerminalKeys({getOwner,send,sendText}) {
       caps_lock: event.getModifierState?.('CapsLock') === true,
       num_lock: event.getModifierState?.('NumLock') === true,
       focus_generation: focusGeneration,
-      native_time: nativeKeyTime(event),
     };
+    keyEvent.native_time = nativeKeyTime(event, keyEvent);
     const side = modifierKey(name) && Object.hasOwn(modifierSides,event.code)
       ? modifierSides[event.code] : null;
     if (side) {

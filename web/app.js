@@ -28,7 +28,7 @@ import {installPaneGit} from './pane-git.js';
 import {installGitReview} from './git-review.js';
 import {installSidebarTabs,setTabLabel,distinguishTabs} from './sidebar-tabs.js';
 import {admittedRows,rowCell} from './channel-rows.js';
-import { installTerminalKeys, modifierKey, terminalKeyName } from './terminal-keys.js';
+import { installTerminalKeys, modifierKey, physicalStamp, terminalKeyName } from './terminal-keys.js';
 import {paneInputIntent} from './pane-input-intent.js';
 import {directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from './pane-geometry.js';
 import {makePassiveSurfaces} from './passive-surfaces.js';
@@ -3642,13 +3642,13 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
       // Serial WebView receipts can compress a real pause into Codex's
       // paste-burst window. Preserve only that pause, never synthesize Return.
       let typing=null;
-      if(plain&&!release&&focus===queue.codexFocus&&codexTypingActive(attachment)){
+      if(plain&&!release&&physical[physicalStamp]!==undefined&&focus===queue.codexFocus&&codexTypingActive(attachment)){
         const sameFocus=previous&&previous.generation===physical.focus_generation;
         if(physical.text&&physical.text===physical.name){
-          typing={at:physical.native_time,generation:physical.focus_generation,
+          typing={at:physical[physicalStamp],generation:physical.focus_generation,
             count:sameFocus?previous.count+1:1};
         }else if(physical.name==='Enter'&&physical.code==='Enter'&&sameFocus&&
-                 previous.count>=3&&physical.native_time-previous.at>=250){
+                 previous.count>=3&&physical[physicalStamp]-previous.at>=250){
           const remaining=160-(localPaintTime()-previous.ack);
           if(remaining>0){
             await new Promise(resolve=>setTimeout(resolve,Math.ceil(remaining)));
@@ -3693,7 +3693,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
           // by the current keyboard mode. Retire these existing FIFO slots.
           for(const item of strokes)item.sent=true;
           if(typing&&ownsInput(attachment,queue)&&focus===queue.codexFocus){
-            queue.codexTyping={...typing,at:strokes.at(-1).down.native_time,
+            queue.codexTyping={...typing,at:strokes.at(-1).down[physicalStamp],
               count:typing.count+strokes.length-1,ack:localPaintTime()};
           }
           onReceipt?.(false);

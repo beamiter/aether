@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installTerminalKeys} from '../web/terminal-keys.js';
+import {installTerminalKeys,physicalStamp} from '../web/terminal-keys.js';
 
 function harness() {
   const queued = [], raw = [];
@@ -34,6 +34,64 @@ test('untrusted keys have no native time and bad clocks use dispatch time', t =>
   for (const timeStamp of [undefined, NaN, Infinity, -1, 0, '1', now]) {
     h.keys.down({...b, isTrusted:true, timeStamp}, false);
     assert.equal(h.queued.at(-1).event.native_time, now);
+  }
+});
+
+test('a future WebKit clock cannot spread one queued physical burst across the native match window', t => {
+  const h=harness();
+  const start=Math.round(performance.timeOrigin)+1000;
+  let elapsed=0;
+  t.mock.method(Date,'now',()=>start+elapsed);
+  for(let index=0;index<64;index++){
+    elapsed=index*12;
+    const event={...a,isTrusted:true,timeStamp:1480+Math.floor(index/8)};
+    h.keys.down(event,false);
+    h.keys.up(event);
+  }
+  assert.equal(h.queued.length,128);
+  assert.deepEqual(h.queued.map(item=>item.event.native_time),
+    Array.from({length:128},(_,i)=>start+Math.floor(i/16)));
+  // The gap before a later, unrelated keystroke remains intact.
+  elapsed=1500;
+  h.keys.down({...b,isTrusted:true,timeStamp:2300},false);
+  assert.equal(h.queued.at(-1).event.native_time,start+1300);
+});
+
+test('a dispatch clock adjustment never crosses owners or outlives a short burst', t => {
+  const start=Math.round(performance.timeOrigin)+1000;
+  let elapsed;
+  t.mock.method(Date,'now',()=>start+elapsed);
+  for (const reason of ['owner','untrusted','stale','backwards']){
+    const h=harness();
+    elapsed=0;
+    h.keys.down({...a,isTrusted:true,timeStamp:1480},false);
+    if(reason==='owner')h.replaceOwner();
+    if(reason==='untrusted')h.keys.down({...a,isTrusted:false,timeStamp:1481},false);
+    elapsed=reason==='stale'?3000:600;
+    const stamp=reason==='backwards'?1475:1485;
+    h.keys.down({...b,isTrusted:true,timeStamp:stamp},false);
+    assert.equal(h.queued.at(-1).event.native_time,start+stamp-1000,reason);
+  }
+});
+
+test('clock correction is bounded by the first physical event and survives a text commit', t=>{
+  const start=Math.round(performance.timeOrigin)+1000;
+  let wall;
+  t.mock.method(Date,'now',()=>wall);
+  for(const [gap,elapsed,corrected] of [[64,2000,true],[65,2000,false],[64,2001,false],[19,900,false]]){
+    const h=harness();
+    wall=start;
+    h.keys.down({...a,isTrusted:true,timeStamp:1480.25},true);
+    h.keys.text('a',h.owner());
+    h.keys.up({...a,isTrusted:true,timeStamp:1500.25});
+    assert.equal(h.queued[0].event[physicalStamp],1480.25);
+    assert.equal(h.queued[1].event[physicalStamp],1500.25);
+    assert.equal(Object.getOwnPropertySymbols(JSON.parse(JSON.stringify(h.queued[0].event))).length,0);
+    wall+=elapsed;
+    h.keys.down({...b,isTrusted:true,timeStamp:1480.25+gap},true);
+    h.keys.text('b',h.owner());
+    assert.equal(h.queued.at(-1).event.native_time,
+      corrected?start+gap:Math.round(performance.timeOrigin+1480.25+gap));
   }
 });
 
