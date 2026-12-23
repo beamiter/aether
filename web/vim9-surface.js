@@ -1,5 +1,5 @@
-import {CELL_HEIGHT} from './frames.js';
 import {resizeQueue,terminalCellAt,viewportDimensions} from './viewport.js';
+import {displayRow,visibleRow} from './vim9-motion.js';
 
 export function vimHit(surface,x,y,scroll=false){
   if(!surface)return null;
@@ -45,14 +45,17 @@ export function vimHit(surface,x,y,scroll=false){
     const rect=canvas.getBoundingClientRect();
     hit.sourceRowOffset=Math.floor((y-rect.top)/rect.height*frame.rows-shift)-row;
   }
-  return {entry,window:win.window,buffer:win.buffer,tick:win.changedtick,hit};
+  return {entry,window:win.window,buffer:win.buffer,tick:win.changedtick,hit,
+    view:win.view,leftcol:win.leftcol,textoff:win.textoff,top:win.topline,skip:win.skipcol};
 }
 const sameSource=(a,b)=>a&&b&&a.entry===b.entry&&(a.completion||b.completion?
   a.completion&&b.completion&&a.completion.menu===b.completion.menu:
   a.picker||b.picker?
   a.picker&&b.picker&&a.picker.generation===b.picker.generation&&
     a.picker.row===b.picker.row&&a.picker.column===b.picker.column:
-  a.window===b.window&&a.buffer===b.buffer&&a.tick===b.tick);
+  a.window===b.window&&a.buffer===b.buffer&&a.tick===b.tick&&
+  a.leftcol===b.leftcol&&a.textoff===b.textoff&&
+  ['row','column','rows','columns'].every(key=>a.view?.[key]===b.view?.[key]));
 
 // Clamp captured coordinates to the originating split, never its neighbour.
 // Beyond a vertical edge, only ask for display rows supplied by Vim. Rust
@@ -64,7 +67,8 @@ function dragHit(surface,start,event){
   const rect=surface.canvas.getBoundingClientRect();
   if(!rect.width||!rect.height)return null;
   const {view}=win, w=rect.width/frame.columns, h=rect.height/frame.rows;
-  const clamp=(pixel,origin,cell,count)=>Math.max(origin,Math.min(origin+cell*count-.01,pixel));
+  // Stay just inside either edge despite rounding in the inverse CSS transform.
+  const clamp=(pixel,origin,cell,count)=>Math.max(origin+.01,Math.min(origin+cell*count-.01,pixel));
   const left=rect.left+view.column*w, top=rect.top+view.row*h;
   const sample=vimHit(surface,clamp(event.clientX,left,w,view.columns),
     clamp(event.clientY,top,h,view.rows));
@@ -72,7 +76,10 @@ function dragHit(surface,start,event){
   const row=(event.clientY-top)/h;
   if(row<0||row>=view.rows){
     const direction=row<0?-1:1;
-    const speed=Math.min(4,1+Math.floor((row<0?-row:row-view.rows)/2));
+    // A fast scroll can already expose more than one margin row. Crossing
+    // the border must never pull a selection back into an earlier row.
+    const exposed=direction*(sample.hit.sourceRowOffset??0);
+    const speed=Math.max(exposed,Math.min(4,1+Math.floor((row<0?-row:row-view.rows)/2)));
     for(let i=1;i<=speed;i++){
       const target=direction<0?-i:view.rows+i-1;
       if(!win.overscan?.some(margin=>margin.row===target))break;
@@ -80,8 +87,6 @@ function dragHit(surface,start,event){
       sample.edge=true;
     }
   }
-  sample.top=win.topline;
-  sample.skip=win.skipcol;
   return sample;
 }
 
@@ -106,6 +111,10 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   const locate=(event,scroll)=>vimHit(getSurface(),event.clientX,event.clientY,scroll);
   let pointerWrite=null;
   function submit(sample,motion){
+    if(motion.kind==='press'||motion.kind==='drag'){
+      const win=windowAt(sample);
+      if(win)sample.anchor=displayRow(win,sample.hit.row-win.view.row+(sample.hit.sourceRowOffset??0));
+    }
     const receipt=send('surface',{hit:{...sample.hit,motion}},sample.entry);
     // Input is serialized. Its last accepted pointer write also covers all
     // earlier phases, including a drag queued before the button went up.
@@ -171,10 +180,18 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     if(!press?.position||press.start.entry!==getEntry())return;
     const sample=dragHit(getSurface(),press.start,press.position);
     if(!sample){cancel();return;}
+    press.x=press.position.clientX;
+    press.y=press.position.clientY;
     const last=press.last;
     if(sample.hit.row===last.hit.row&&sample.hit.column===last.hit.column&&
        (sample.hit.sourceRowOffset??0)===(last.hit.sourceRowOffset??0)&&
-       !(sample.edge&&(sample.top!==last.top||sample.skip!==last.skip)))return;
+       sample.top===last.top&&sample.skip===last.skip){
+      // Entering or leaving an already exposed edge changes repetition
+      // even when no additional source byte was crossed.
+      if(sample.edge&&!last.edge)press.edgeAt=performance.now();
+      last.edge=sample.edge;
+      return;
+    }
     press.last=sample;
     press.edgeAt=performance.now();
     submit(sample,{kind:'drag',gesture:press.gesture});
@@ -189,7 +206,7 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
          !(press.repeat&&press.target.key===pickerTarget(getSurface(),sample)?.key))cancel();
       return;
     }
-    if(press.last===press.start&&event.clientX===press.x&&event.clientY===press.y)return;
+    if(moveFrame===null&&event.clientX===press.x&&event.clientY===press.y)return;
     press.position={clientX:event.clientX,clientY:event.clientY};
     if(moveFrame===null)moveFrame=requestAnimationFrame(drag);
   });
@@ -233,20 +250,32 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
       }
       return;
     }
-    // A plain click can finish after the viewport settles under the
-    // stationary pointer. Do not turn it into a selection of the next row.
-    const still=start.hit.sourceRowOffset&&last===start&&event.clientX===press.x&&event.clientY===press.y;
-    const sample=still?start:end;
+    // Vim can expose the last target before button-up. A stationary release
+    // must finish that row, never perform another edge step or undo the drag.
+    const still=event.clientX===press.x&&event.clientY===press.y;
     cancel();
-    if(sample&&getSurface()?.entry===start.entry)submit(sample,{kind:'release',gesture});
+    if(!end||getSurface()?.entry!==start.entry)return;
+    if(still){
+      if(last.top===end.top&&last.skip===end.skip){
+        end.hit={...last.hit,generation:end.hit.generation};
+      }else{
+        const win=windowAt(end);
+        if(!win)return;
+        const row=visibleRow(win,last.anchor);
+        if(row===null)return;
+        end.hit={generation:end.hit.generation,row:win.view.row+row,column:last.hit.column};
+      }
+    }
+    submit(end,{kind:'release',gesture});
   });
-  for(const name of ['pointercancel','lostpointercapture'])canvas.addEventListener(name,()=>{
-    if(press)cancel();
+  for(const name of ['pointercancel','lostpointercapture'])canvas.addEventListener(name,event=>{
+    if(press&&(event?.pointerId===undefined||event.pointerId===press.pointer))cancel();
   });
   globalThis.addEventListener?.('blur',cancel);
 
   // A repaint of syntax, selection or the caret is not confirmation of a
-  // scroll. Only the split's acknowledgement or a new viewport retires it.
+  // scroll. A viewport change without the split's acknowledgement is an
+  // external navigation. Only legacy frames can omit the counter.
   function windowAt(sample){
     return getSurface()?.native.frame.windows.find(win=>win.window===sample.window);
   }
@@ -255,9 +284,18 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     if(!sent)return false;
     const win=windowAt(sample);
     if(!win)return false;
-    if(win.topline!==sent.topline||win.skipcol!==sent.skipcol||win.scroll_ack!==sent.ack){
+    const moved=win.topline!==sent.topline||win.skipcol!==sent.skipcol;
+    if(moved&&sent.ack!==undefined&&win.scroll_ack===sent.ack){
+      wheel=null;
+      motion?.interrupt?.();
+      return true;
+    }
+    if(moved||win.scroll_ack!==sent.ack){
       wheel.sent=null;
-      if(win.scroll_rows===0&&win.scroll_ack!==sent.ack&&sent.lines*wheel.delta>=0)wheel.delta=0;
+      // Vim can accept only part of a burst at EOF. Discard the unsatisfied
+      // tail but preserve a reversal made while the request was in flight.
+      const rows=win.scroll_rows??(win.topline-sent.topline);
+      if(rows!==sent.lines&&sent.lines*wheel.delta>=0)wheel.delta=0;
       // Uncover precision distance that did not fit behind the old split
       // edge. Zero debt leaves the already painted fraction untouched.
       if(wheel.direct){
@@ -304,7 +342,8 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
       wheel.delta>0?edge.row>=win.view.rows:edge.row<0).length??0)):120;
     const lines=Math.max(-limit,Math.min(limit,Math.trunc(wheel.delta)));
     wheel.delta-=lines;
-    wheel.sent={at:performance.now(),lines,topline:win.topline,skipcol:win.skipcol,ack:win.scroll_ack};
+    wheel.sent={at:performance.now(),lines,topline:win.topline,skipcol:win.skipcol,ack:win.scroll_ack,
+      presented:wheel.direct};
     wheel.waiting=true;
     submit(sample,{kind:'scroll',lines});
   }
@@ -319,32 +358,41 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
   canvas.addEventListener('wheel',event=>{
     if(press||event.defaultPrevented||event.ctrlKey||event.shiftKey||event.altKey||event.metaKey||
        !event.deltaY||!Number.isFinite(event.deltaY)||Math.abs(event.deltaX)>Math.abs(event.deltaY))return;
-    const sample=locate(event,true);
+    const surface=getSurface();
+    const sample=vimHit(surface,event.clientX,event.clientY,true);
     if(!sample)return;
     if(repeatFrame!==null)cancel();
     priorClick=null;
     event.preventDefault();
     // WebKitGTK also reports large, isolated wheel notches in pixels.
     // Preserve accelerated samples once a precision gesture is underway.
-    const now=performance.now();
+    // WheelEvent and client coordinates are CSS pixels, independent of
+    // backing resolution. Use the same displayed grid as pointer inversion.
+    const rows=surface.terminal.rows.length;
+    const lineHeight=surface.canvas.getBoundingClientRect().height/rows;
+    const now=event.timeStamp??performance.now();
+    const same=sameSource(wheel?.sample,sample);
     const direct=!sample.picker&&!sample.completion&&event.deltaMode===0&&
-      (Math.abs(event.deltaY)<=2*CELL_HEIGHT||
-       (wheel?.direct&&sameSource(wheel.sample,sample)&&now-wheel.lastAt<100));
-    if(!sameSource(wheel?.sample,sample)||wheel.direct!==direct){
-      // A new precision gesture can resume a fractional position in the
-      // split it left behind. Do not transfer the fraction between splits.
-      wheel={sample,direct,pixels:0,delta:direct?-(motion?.offsets?.get(sample.window)??0):0};
+      (Math.abs(event.deltaY)<=2*lineHeight||
+       (same&&wheel.direct&&now>=wheel.lastAt&&now-wheel.lastAt<100));
+    if(!same||wheel.direct!==direct){
+      // Changing device must not issue a second command against the same
+      // unacknowledged top row. Only the new stream owns the presentation.
+      const sent=same&&wheel.sent;
+      if(sent)sent.presented=false;
+      if(same&&wheel.direct)motion?.interrupt?.(true);
+      wheel={sample,direct,sent,pixels:0,delta:direct?-(motion?.offsets?.get(sample.window)??0):0};
     }
     wheel.lastAt=now;
     wheel.clientX=event.clientX;wheel.clientY=event.clientY;
-    const scale=event.deltaMode===1?1:event.deltaMode===2?getSurface().terminal.rows.length:1/CELL_HEIGHT;
+    const scale=event.deltaMode===1?1:event.deltaMode===2?rows:1/lineHeight;
     let amount=event.deltaY*scale;
     if(sample.completion)amount=Math.sign(amount)*Math.min(1,Math.abs(amount));
     if(direct){
       // Reverse from what is actually visible, discarding only distance
       // beyond the available margins. Account for the pending commit once.
       const visible=wheel.pixels-(motion?.offsets?.get(sample.window)??0);
-      const debt=wheel.delta+(wheel.sent?.lines??0)-visible;
+      const debt=wheel.delta+(wheel.sent?.presented?wheel.sent.lines:0)-visible;
       if(debt*amount<0&&Math.abs(debt)>1e-6)wheel.delta-=debt;
       wheel.pixels+=amount;
     }

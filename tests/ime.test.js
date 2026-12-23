@@ -287,3 +287,29 @@ test('an anonymous commit cannot cross a lease, blur, mismatched input or untrus
   assert.deepEqual(h.sent,[],change);
  }
 });
+
+test('Vim queues a confirmed candidate or literal pinyin before focus changes and discards a late echo',()=>{
+ const events={},sent=[],frames=[];
+ const input={value:'',addEventListener(name,fn){events[name]=fn;}};
+ const ime=installIme(input,{getEpoch:()=>1,commit:text=>sent.push(text),
+   afterEnd:fn=>frames.push(fn),deferEchoOnly:true});
+ for(const [key,text] of [[null,'你'],[{key:'Enter',keyCode:13},'ni'],
+     [{key:'Unidentified',keyCode:229},'ni'],[null,'ni']]){
+   events.compositionstart();
+   events.compositionupdate({data:'ni'});
+   if(key)events.keydown({...key,isTrusted:true,isComposing:true});
+   events.compositionupdate({data:''});
+   events.compositionend({data:text});
+   if(frames.length)frames.shift()();
+   ime.cancelPreedit();
+   events.blur();
+   events.input({data:text,inputType:'insertText'});
+   while(frames.length)frames.shift()();
+ }
+ assert.deepEqual(sent,['你','ni','ni']);
+ events.compositionstart();
+ events.compositionupdate({data:'ni'});
+ events.compositionend({data:'ni'});
+ while(frames.length)frames.shift()();
+ assert.deepEqual(sent,['你','ni','ni','ni'],'a matching spelling with uninterrupted focus is still accepted');
+});

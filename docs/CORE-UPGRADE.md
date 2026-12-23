@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 6cfa971 · 2026-12-23
+
+The session, bridge and desktop use `6cfa9717aef7e8b80051b2a864ad68dba94d595d`.
+Vim9 keeps its existing wire protocol. The WebView follows the displayed
+grid for precision input, drag selection and Chinese preedit. It consumes
+WebKit scroll events directly without estimating finger lift.
+
 ## 62664f0 · 2026-12-23
 
 The session, bridge and desktop use `62664f02c9452357c1c73ebd96d6b259e5f2526f`.
