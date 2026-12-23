@@ -522,6 +522,23 @@ enum TerminalImageAction {
 }
 
 #[tauri::command]
+async fn sample_terminal_stream<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    image: local_sessions::Counter,
+    previous: Option<local_sessions::Counter>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<tauri::ipc::Response, String> {
+    require_terminal_window(&window)?;
+    let sample = run_attached(bridge.inner().clone(), owner, move |bridge, _| {
+        bridge.sample_stream(image.get(), previous.map_or(0, |v| v.get()))
+    })
+    .await?;
+    // Copy a changed frame into the IPC response after releasing the session lock.
+    Ok(tauri::ipc::Response::new(sample.into_bytes()))
+}
+
+#[tauri::command]
 async fn terminal_image_action<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
@@ -1404,6 +1421,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             ack_local_stream,
             open_terminal_hyperlink,
             terminal_image_action,
+            sample_terminal_stream,
             copy_terminal_text,
             shell_status,
             history_shell,

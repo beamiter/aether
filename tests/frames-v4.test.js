@@ -1600,3 +1600,51 @@ test('a retained clip reuses its surface, damages its row and cancels on clear',
   clearPaint(canvas);
   assert.equal(timers.size,0);
 });
+
+test('a streamed image requires a binary v9 poster and a stable unambiguous identity',()=>{
+  const version=SSH_DENSE_FRAME_VERSION;
+  const owner9={...owner,frameVersion:version};
+  const descriptor={id:imageId,width:1,height:1,columns:1,rows:2,stream:true};
+  const payload=(changes={},revision='1',v=version)=>{
+    const frame={...imageSnapshot,stamp:{...imageSnapshot.stamp,version:v,revision},images:[{...descriptor,...changes}]};
+    return decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame,
+      frame_bytes:Buffer.byteLength(JSON.stringify(frame)),image_bytes:4},new Uint8Array(4)));
+  };
+  const base=acceptChannelPayload(null,payload(),owner9);
+  assert.equal(base.images[imageId].stream,true);
+  assert.throws(()=>acceptChannelPayload(base,payload({stream:undefined},'2'),owner9),/identity/);
+  for(const changes of [{stream:false},{stream:1},{timeline:{durations_ms:[5,6],plays:1}}])
+    assert.throws(()=>acceptChannelPayload(null,payload(changes),owner9),/stream/);
+  assert.throws(()=>acceptChannelPayload(null,payload({},'1',5),{...owner,frameVersion:5}),/stream/);
+  assert.throws(()=>acceptImage(null,{...imageSnapshot,images:[{...image,stream:true}]}),/stream/);
+});
+
+test('opaque animation replaces retained pixels and transparent frames repaint the text underneath',t=>{
+  let now=0, next;
+  const clears=[], draws=[];
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(globalThis,'setTimeout',fn=>{next=fn;return fn;});
+  t.mock.method(globalThis,'clearTimeout',()=>{});
+  const version=SSH_DENSE_FRAME_VERSION;
+  const pixels=new Uint8Array([255,0,0,255,0,0,255,255,0,0,0,0]);
+  const frame={...imageSnapshot,stamp:{...stamp,version},
+    images:[{id:imageId,width:1,height:1,columns:1,rows:2,timeline:{durations_ms:[25,25,25],plays:1}}]};
+  const packet=decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame,
+    frame_bytes:Buffer.byteLength(JSON.stringify(frame)),image_bytes:pixels.length},pixels));
+  const base=acceptChannelPayload(null,packet,{...owner,frameVersion:version});
+  const context={setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){},fillText(){},
+    clearRect(...args){clears.push(args);},fillRect(){},drawImage(...args){draws.push(args);},
+    globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1};
+  const surface={createImageData:()=>({data:new Uint8ClampedArray(4)}),putImageData(){}};
+  const canvas={style:{},getContext:()=>context,ownerDocument:{createElement:()=>({getContext:()=>surface})}};
+  paint(canvas,base,1,undefined,{ownedOpaqueContext:true});
+  clears.length=draws.length=0;
+  now=27;
+  next();
+  assert.equal(clears.length,0);
+  assert.equal(draws.length,1);
+  now=57;
+  next();
+  assert.equal(clears.length,1);
+  clearPaint(canvas);
+});

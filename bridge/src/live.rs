@@ -25,8 +25,10 @@ mod keyboard;
 mod launch;
 mod mouse;
 mod raw_suffix;
+mod streams;
 pub use crate::protocol::{CloseStatus, HistorySnapshot, SessionStatus};
 pub(crate) use history::projected_history_page;
+pub use streams::StreamPacket;
 pub mod close_work;
 pub use close_work::{CloseOutcome, CloseWork};
 pub use command_blocks::{
@@ -177,6 +179,7 @@ pub struct LiveBridge {
     // Only acknowledged foreground placements can start audio. Keep even a
     // silent decision until the placement disappears, so edits cannot replay it.
     soundtracks: BTreeMap<u64, Option<jterm_media::AudioPlayback>>,
+    streams: BTreeMap<u64, streams::ActiveStream>,
     unpublished_background: bool,
     hyperlink_policy: Option<jterm_engine::hyperlink::HyperlinkPolicy>,
     stable: Option<RetainedCellFrame>,
@@ -615,6 +618,7 @@ impl LiveBridge {
         self.soundtracks.clear();
         self.input_attached = false;
         self.flight = None;
+        self.streams.clear();
         self.accepted = None;
         self.history_search = None;
         self.resumed_from = None;
@@ -679,6 +683,7 @@ impl LiveBridge {
         self.generation = generation;
         self.raw.retire_view();
         self.resumed_from = expected.map(|owner| owner.generation);
+        self.streams.clear();
         self.accepted = None;
         self.mouse.retire();
         self.history_search = None;
@@ -1517,6 +1522,7 @@ impl LiveBridge {
 
     fn update_soundtracks(&mut self) {
         let mut prior = std::mem::take(&mut self.soundtracks);
+        let mut streams = std::mem::take(&mut self.streams);
         let Some(frame) = self
             .accepted
             .as_ref()
@@ -1528,12 +1534,24 @@ impl LiveBridge {
         for row in 0..frame.rows().len() {
             for (_, image, _) in crate::semantic_v4::row_images(frame, row) {
                 let id = image.id().get();
-                if image.raster().is_some_and(|r| r.audio().is_some())
-                    && admitted
+                let Some(raster) = image.raster() else {
+                    continue;
+                };
+                if (!raster.is_stream() && raster.audio().is_none())
+                    || admitted
                         .get_or_insert_with(|| crate::semantic_v4::admitted_posters(frame))
                         .as_ref()
-                        .is_none_or(|ids| ids.contains(&id))
+                        .is_some_and(|ids| !ids.contains(&id))
                 {
+                    continue;
+                }
+                if raster.is_stream() {
+                    self.streams.entry(id).or_insert_with(|| {
+                        streams.remove(&id).unwrap_or_else(|| {
+                            streams::ActiveStream(image.shared_raster().expect("visible stream"))
+                        })
+                    });
+                } else {
                     self.soundtracks.entry(id).or_insert_with(|| {
                         prior
                             .remove(&id)
@@ -1869,6 +1887,7 @@ impl LiveBridge {
         self.resize_repaint = None;
         self.mouse = mouse::Mouse::default();
         self.flight = None;
+        self.streams.clear();
         self.accepted = None;
         self.resumed_from = None;
         self.history_search = None;

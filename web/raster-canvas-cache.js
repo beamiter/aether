@@ -22,11 +22,11 @@ export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
     }
     context.putImageData(pixels, 0, 0);
   }
-  const get = (document, resource, index = 0) => {
+  const get = (document, resource, index = 0, streamed) => {
     const cached = entries.get(resource);
     if (cached) {
       if (cached.index !== index) {
-        upload(cached.canvas,resource,channelRasterBytes(resource,index));
+        upload(cached.canvas,resource,streamed ?? channelRasterBytes(resource,index));
         cached.index = index;
       }
       if (diagnostics) diagnostics.hits++;
@@ -36,7 +36,7 @@ export function createRasterCanvasCache(byteLimit, entryLimit = 64) {
     }
 
     if (diagnostics) diagnostics.misses++;
-    const raw = channelRasterBytes(resource,index);
+    const raw = streamed ?? channelRasterBytes(resource,index);
     // Count decoded pixels, retained source bytes, and entry overhead.
     const bytes = resource.width * resource.height * 4 + (raw?.buffer.byteLength ?? resource.rgba.length * 2) + 256;
     const retain = bytes <= byteLimit && entryLimit > 0;

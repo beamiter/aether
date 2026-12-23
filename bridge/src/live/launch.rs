@@ -398,6 +398,7 @@ impl LiveBridge {
         self.close_touched = false;
         self.session = Some(session);
         self.flight = None;
+        self.streams.clear();
         self.accepted = None;
         self.history_search = None;
         self.submitted_chat_prompt = None;

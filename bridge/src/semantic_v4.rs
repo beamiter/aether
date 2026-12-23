@@ -1427,6 +1427,8 @@ struct RasterMetadata {
     rows: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeline: Option<Timeline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<bool>,
 }
 
 // Only the v9 binary desktop stream carries additional, fully composited
@@ -1546,6 +1548,7 @@ impl<'a> Projection<'a> {
                             height: raster.height(),
                             columns: image.columns(),
                             rows: image.rows(),
+                            stream: (self.timelines && raster.is_stream()).then_some(true),
                             timeline: (self.timelines && raster.frame_count() > 1).then(|| {
                                 Timeline {
                                     durations_ms: raster

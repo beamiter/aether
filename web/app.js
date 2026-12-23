@@ -52,12 +52,13 @@ import {createPreviewNotice,openVim9Snapshot,openVim9Launch} from './vim9-workbe
 import {installPasteReview} from './paste.js';
 import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from './viewport.js';
 import {installHistory} from './history.js';
+import {createInlineStreams} from './inline-streams.js';
 import {installInlineHistory} from './inline-history.js';
 import {installCommandBlocks} from './command-blocks.js';
 import {installTerminalChat,validateChatStatus} from './terminal-chat.js';
 import {installWorkflows} from './workflows.js';
 import {plainLocalTab,readLocalShellLayout,saveLocalShellLayout,readThreePaneLayout,saveThreePaneLayout,validPaneId,MAX_LOCAL_SHELLS,validLocalGeometry} from './local-layout.js';
-import {backingGeometry,acceptFull,acceptUpdate,CELL_HEIGHT,CELL_WIDTH,clearPaint,configureTerminalFont,paint,repaintTerminalSurface,setRasterCacheDiagnostics,rasterCacheDiagnostics} from './frames.js';
+import {backingGeometry,acceptFull,acceptUpdate,CELL_HEIGHT,CELL_WIDTH,clearPaint,configureTerminalFont,paint,repaintMedia,repaintTerminalSurface,setRasterCacheDiagnostics,rasterCacheDiagnostics} from './frames.js';
 // Explicit opt-in, including in automation. Bind the actual bundled app cache;
 // importing frames.js separately from the release bundle would create a shadow.
 globalThis.__aetherRasterCacheDiagnostics = Object.freeze({
@@ -1848,7 +1849,14 @@ function showShellStatus(info,mode){
   if(document.activeElement===imeInput||document.activeElement===canvas)terminalChat.followCursor();
 }
 const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
+const inlineStreams=createInlineStreams({
+  request:(owner,image,previous)=>invoke('sample_terminal_stream',{owner,image,previous}),
+  visible:image=>localStream?.owner===owner&&!document.hidden&&!terminalPanel.hidden&&
+    !inlineHistory.active()&&visibleLiveFrame()?.images?.[image.id]===image,
+  redraw:()=>repaintMedia(canvas),
+});
 function stopTransport(){
+  inlineStreams.clear();
   fullscreenCodexOwner=null;codexScroll.stop();
   codexReader.reset();
   sshPoller.reset();
@@ -1921,6 +1929,7 @@ async function receiveLocalStream(stream,event){
     recoverFrame=false;
     if(event.frame)stream.lastActivePaint=localPaintTime();
     stream.sequence=sequence;stream.lastSeen=Date.now();
+    const delivered=event.frame?stream.frame:null;
     const acknowledging=invoke('ack_local_stream',{owner:stream.owner,streamId:stream.channel.id,sequence:event.sequence,revision,
       ...(preview?{preview}:{})});
     stream.acknowledging=acknowledging;
@@ -1930,6 +1939,12 @@ async function receiveLocalStream(stream,event){
     showShellStatus(event.status,'channel');
     await acknowledging;
     if(stream.acknowledging===acknowledging)stream.acknowledging=null;
+    // A later terminal update can arrive before the preceding ACK resolves.
+    // Keep decoding through continuous text output and ignore stale responses.
+    if(delivered&&localStream===stream&&owner===stream.owner&&sequence>(stream.mediaSequence??0n)){
+      stream.mediaSequence=sequence;
+      inlineStreams.update(owner,delivered);
+    }
     if(localStream===stream&&event.status.drained&&stream.sequence===sequence){
       clearInterval(timer);
       if(event.status.exited)await closeAfterEof(stream.owner);

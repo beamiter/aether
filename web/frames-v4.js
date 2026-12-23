@@ -217,6 +217,9 @@ function validatedImages(entries, supportsImages, base, previous, pixels, versio
     const size = width * height * 4;
     const start = bytes;
     const timeline = validatedTimeline(entry.timeline, pixels && version === CHANNEL_DENSE_VERSION);
+    const stream = entry.stream;
+    if (stream !== undefined && (stream !== true || timeline || !pixels || version !== CHANNEL_DENSE_VERSION))
+      throw new Error('invalid Channel stream');
     bytes += size * (timeline?.ends.length ?? 1);
     posters += size;
     if (posters > maxImageBytes || bytes - posters > maxAnimationBytes)
@@ -237,8 +240,8 @@ function validatedImages(entries, supportsImages, base, previous, pixels, versio
     }
     const prior = previous?.images[id];
     if (prior && (prior.width !== width || prior.height !== height || prior.columns !== columns ||
-        prior.rows !== rows || !sameTimeline(prior.timeline,timeline) || !sameRaster(prior,rgba,raster))) throw new Error('changed Channel image identity');
-    const image = prior ?? Object.freeze({id,width,height,columns,rows,rgba,bytes:size,...(timeline && {timeline})});
+        prior.rows !== rows || prior.stream !== stream || !sameTimeline(prior.timeline,timeline) || !sameRaster(prior,rgba,raster))) throw new Error('changed Channel image identity');
+    const image = prior ?? Object.freeze({id,width,height,columns,rows,rgba,bytes:size,...(timeline && {timeline}),...(stream && {stream})});
     if (raster && !prior) {
       // Detach the retained image from the IPC envelope and the other pane's bytes.
       retainedRasters.set(image,new Uint8ClampedArray(raster));

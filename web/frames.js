@@ -1,7 +1,8 @@
 import {admittedRows,cellSpanForBase,rowCell} from './channel-rows.js';
 import {cssColor,sameCellColor} from './cell-colors.js';
+import {streamSample} from './inline-streams.js';
 import {createRasterCanvasCache} from './raster-canvas-cache.js';
-import {CELL_CONCEALED, CELL_OVERLINE, rowMoveForBase} from './frames-v4.js';
+import {CELL_CONCEALED, CELL_OVERLINE, channelRasterBytes, rowMoveForBase} from './frames-v4.js';
 import {createPalettePainter} from './palette-raster.js';
 import {canRasterizeInk, createTruecolorPainter} from './truecolor-raster.js';
 
@@ -195,8 +196,12 @@ function sampleImages(images) {
   let playback;
   for (const id in images) {
     const image = images[id];
-    if (!image.timeline) continue;
+    if (!image.timeline && !image.stream) continue;
     playback ??= {now:performance.now(),deadline:Infinity,indices:new Map()};
+    if (image.stream) {
+      playback.indices.set(image,streamSample(image)?.index ?? 0n);
+      continue;
+    }
     if (!playbackOrigins.has(image)) playbackOrigins.set(image,playback.now);
     const {index,next} = sampleTimeline(image.timeline,playback.now - playbackOrigins.get(image));
     playback.indices.set(image,index);
@@ -209,15 +214,35 @@ function rememberPaint(canvas, state, source, deviceScale, options, playback) {
   painted.set(canvas,state);
   if (!playback) return;
   state.indices = playback.indices;
-  if (!Number.isFinite(playback.deadline)) return;
-  // One outstanding timer per canvas. Late paints sample the current frame
-  // directly and never ask the PTY for a new revision.
-  const delay = Math.max(8,Math.min(0x7fffffff,playback.deadline - performance.now()));
-  state.timer = setTimeout(() => {
+  // Both timer and streaming callbacks can repaint the same admitted surface
+  // without remeasuring cursor geometry or reporting a window size change.
+  state.repaintMedia = () => {
     if (painted.get(canvas) === state && canvas.isConnected !== false)
       paint(canvas,source,deviceScale,undefined,options);
-  },delay);
+  };
+  if (!Number.isFinite(playback.deadline)) return;
+  const delay = Math.max(8,Math.min(0x7fffffff,playback.deadline - performance.now()));
+  state.timer = setTimeout(state.repaintMedia,delay);
   state.timer.unref?.();
+}
+
+// Replacing one opaque frame over a retained placement needs no background,
+// glyph or intermediate row reconstruction. Never apply this to transparent
+// GIF frames, overlaps, a cursor painted into the grid or fractional edges.
+const opaqueFrames = new WeakMap();
+function opaqueImageRow(frame,y,playback) {
+  const slices = frame.rows[y].imageSlices;
+  if (slices?.length !== 1 || (frame.cursor_visible && frame.cursor_row === y)) return false;
+  const image = frame.images[slices[0].id], index = playback.indices.get(image);
+  if (image.stream) return index > 0n; // Decoder produces opaque video frames.
+  if (!image.timeline) return false;
+  let opaque = opaqueFrames.get(image);
+  if (!opaque) opaqueFrames.set(image,opaque=[]);
+  if (opaque[index] !== undefined) return opaque[index];
+  const pixels = channelRasterBytes(image,index);
+  for (let i=3; i<pixels.length; i+=4)
+    if (pixels[i] !== 255) return opaque[index] = false;
+  return opaque[index] = true;
 }
 
 function paintImages(canvas, g, frame, damage, cw, ch, playback) {
@@ -248,7 +273,8 @@ function paintImages(canvas, g, frame, damage, cw, ch, playback) {
       const image = frame.images[id];
       const left = Math.max(first,column), right = Math.min(last,column+image.columns);
       if (left >= right) continue;
-      const source = rasterCanvas(canvas.ownerDocument,image,playback?.indices.get(image));
+      const sample = image.stream && streamSample(image);
+      const source = sample?.video ?? rasterCanvas(canvas.ownerDocument,image,playback?.indices.get(image),sample?.pixels);
       const x = column * cw, width = image.columns * cw;
       g.save();
       try {
@@ -267,6 +293,10 @@ export function clearPaint(canvas) {
   clearTimeout(painted.get(canvas)?.timer);
   painted.delete(canvas);
   canvas.width = canvas.width;
+}
+
+export function repaintMedia(canvas) {
+  painted.get(canvas)?.repaintMedia?.();
 }
 
 export function repaintTerminalSurface(canvas) {
@@ -801,7 +831,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     const before = previous?.rows[y], after = frame.rows[y];
     const advanced = playback && after.imageSlices?.some(({id}) => {
       const image = frame.images[id];
-      return image.timeline && playback.indices.get(image) !== last?.indices?.get(image);
+      return (image.timeline || image.stream) && playback.indices.get(image) !== last?.indices?.get(image);
     });
     const changed = full || advanced || before !== after || y === oldCursorRow || y === newCursorRow;
     const inMove = canCopyRows && y >= move.to && y < move.to + move.count;
@@ -845,6 +875,19 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Canvas mutations after this point can fail partway. A recovery must
   // perform a full repaint even if it has the same grid and row references.
   painted.delete(canvas);
+  if (playback && !full && !copy && mergeBackgrounds && !cursorMoved && !move &&
+      options?.ownedOpaqueContext === true && damage.every(({y,first,last}) =>
+        first === 0 && last === frame.cols && previous.rows[y] === frame.rows[y] &&
+        opaqueImageRow(frame,y,playback))) {
+    const g = canvas.getContext('2d');
+    if (cellBoundedCursorContext(g)) {
+      g.setTransform(scale,0,0,scale,0,0);
+      paintImages(canvas,g,frame,damage,cw,ch,playback);
+      rememberPaint(canvas, {frame,scale,cursorCellBounded:last.cursorCellBounded,cursorLayer,
+        cursorLayerRevision,cursorInk,fontRevision},sourceFrame,deviceScale,options,playback);
+      return;
+    }
+  }
   const admittedFrame = frame;
   const materializedRows = rows !== sourceFrame.rows && damage.length > 0;
   if (materializedRows) {

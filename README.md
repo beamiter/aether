@@ -310,6 +310,34 @@ capture using the sibling core fixtures. For the complete Linux desktop app,
 build `src-tauri` and run
 `python3 ../jterm_core/scripts/native-media-smoke.py src-tauri/target/debug/tauri-terminal-lab --out /tmp/aether-evidence`.
 
+For a longer video, run the following inside an active local desktop shell
+from this repository's root. The sender requires FFmpeg and Python 3.
+
+```sh
+python3 ../jterm_core/scripts/stream_media.py --width 32 /path/to/video.mp4
+python3 ../jterm_core/scripts/stream_media.py --av1 --width 32 /path/to/video.webm
+```
+
+The JTS sender transcodes to a paced H.264 or AV1 stream, with optional Opus
+audio. An acknowledged live placement pulls the latest frame on the shared
+decoder's playback clock. Each placement has at most one outstanding request.
+Unchanged samples cost only a 16-byte status reply. New frames cross native
+IPC as RGBA8, with an explicit copy into the response. WebViews that support
+WebCodecs can transfer the response buffer into a VideoFrame and draw it
+directly. Other engines reuse a single ImageData-backed canvas. This path
+does not guarantee GPU buffer sharing across the native/WebView boundary.
+Terminal switching revokes the stream's audio lease, and hidden surfaces stop
+requesting frames. A paused or slow terminal can overrun the bounded decoder
+queue. In that case restart the sender. History and passive panes have the
+stream placeholder only.
+
+For an isolated Canvas comparison, use
+`python3 scripts/bench-media-canvas.py --baseline /path/to/previous/web`.
+The Chromium check alternates both builds on identical compositor inputs,
+compares full-frame pixels and measures drawing plus synchronous readback.
+It also tests the WebCodecs transfer and the ImageData fallback. For a full
+PTY-to-window check with audio, add `--stream 34` to the native smoke command.
+
 Images move with their rows and reconnect with the retained shell.
 **Recover output snapshot** can
 replace an invalid Channel frame or resume compatibility polling after a
