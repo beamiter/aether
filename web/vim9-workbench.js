@@ -16,7 +16,7 @@ const utf8 = new TextEncoder();
 // Keep WebKit's real typing field at the insertion point. Only the visible
 // preedit can slide to the left when it would cover a neighbouring split.
 export function vimInputLayers(input, preedit) {
-  let left = 0, right = 0, x = 0;
+  let left = 0, right = 0, x = 0, y = 0, moved = false;
   function align() {
     if (!preedit.hidden) preedit.style.left = `${Math.max(left, Math.min(x, right - preedit.offsetWidth))}px`;
   }
@@ -24,13 +24,30 @@ export function vimInputLayers(input, preedit) {
     place(cursor, view, metrics, shift = 0) {
       left = metrics.origin_x + view.column * CELL_WIDTH;
       right = left + view.columns * CELL_WIDTH;
-      x = Math.max(left, Math.min(right - CELL_WIDTH, metrics.origin_x + cursor.column * CELL_WIDTH));
+      const nextX = Math.max(left, Math.min(right - CELL_WIDTH, metrics.origin_x + cursor.column * CELL_WIDTH));
       const row = Math.max(view.row, Math.min(view.row + view.rows - 1, cursor.row + shift));
-      input.style.top = preedit.style.top = `${metrics.origin_y + row * CELL_HEIGHT}px`;
+      const nextY = metrics.origin_y + row * CELL_HEIGHT;
+      moved ||= x !== nextX || y !== nextY;
+      x = nextX;
+      y = nextY;
+      input.style.top = preedit.style.top = `${y}px`;
       input.style.left = `${x}px`;
       input.style.maxWidth = `${right - x}px`;
       preedit.style.maxWidth = `${right - left}px`;
       align();
+    },
+    syncInsertCaret(ime) {
+      // WebKitGTK can keep the Wayland cursor rectangle from the last
+      // selection change when CSS moves an empty textarea. Recreate only
+      // this field's own collapsed caret, without changing focus or text.
+      if (!moved || !ime.isSettled() || !preedit.hidden || input.value ||
+          input.ownerDocument?.activeElement !== input) return;
+      const selection = input.ownerDocument.getSelection();
+      if (!selection?.isCollapsed || selection.rangeCount !== 1 ||
+          selection.anchorNode?.childNodes[selection.anchorOffset] !== input) return;
+      moved = false;
+      selection.removeAllRanges();
+      input.setSelectionRange(0, 0);
     },
     show(text) {
       preedit.textContent = text;
@@ -214,7 +231,10 @@ function installVim9(document, invoke) {
       paintedRender = frame;
       paintedScale = scale;
       paintedFont = TERMINAL_FONT;
-      try { motion.update(frame,continuous); }
+      try {
+        motion.update(frame,continuous);
+        if (frame.mode === 'i' && frame.cursor?.visible && !motion.offsets.size) layers.syncInsertCaret(ime);
+      }
       catch (reason) { motion.clear(); paintedRender = null; guiCanvas.hidden = true; throw reason; }
     }
     stack.dataset.source = showNative ? 'vim9' : current?.ptyLive ? 'terminal' : 'stale';
