@@ -56,7 +56,7 @@ impl Samples {
         self.recent.push_back(sample);
     }
 
-    fn matching_index(&self, event: &KeyEvent) -> Option<usize> {
+    fn matching_index(&self, event: &KeyEvent, start: usize) -> Option<usize> {
         let at_ms = event.native_time?;
         let hardware = event.hardware_code();
         // WebKitGTK exposes neither key nor code for F25–F35. Keep press
@@ -66,23 +66,28 @@ impl Samples {
         let unidentified = event.name == "Unidentified" && hardware.is_none();
         let down = event.phase != KeyPhase::Release;
         let character = event.character();
-        self.recent.iter().position(|sample| {
-            (if unidentified {
-                sample.function.is_some_and(|number| number >= 25) && sample.shift == event.shift
-            } else if let Some(number) = sample.function {
-                event.name.strip_prefix('F').and_then(|n| n.parse().ok()) == Some(number)
-            } else {
-                Some(sample.hardware) == hardware
-            }) && sample.down == down
-                && sample.character == character
-                && (character.is_none() || sample.shift == event.shift)
-                && at_ms.abs_diff(sample.at_ms) <= MATCH_WINDOW_MS
-        })
+        self.recent
+            .iter()
+            .skip(start)
+            .position(|sample| {
+                (if unidentified {
+                    sample.function.is_some_and(|number| number >= 25)
+                        && sample.shift == event.shift
+                } else if let Some(number) = sample.function {
+                    event.name.strip_prefix('F').and_then(|n| n.parse().ok()) == Some(number)
+                } else {
+                    Some(sample.hardware) == hardware
+                }) && sample.down == down
+                    && sample.character == character
+                    && (character.is_none() || sample.shift == event.shift)
+                    && at_ms.abs_diff(sample.at_ms) <= MATCH_WINDOW_MS
+            })
+            .map(|offset| start + offset)
     }
 
     pub(crate) fn take(&mut self, event: &mut KeyEvent) -> Option<NativeKeyState> {
         let unidentified = event.name == "Unidentified" && event.hardware_code().is_none();
-        let best = self.matching_index(event)?;
+        let best = self.matching_index(event, 0)?;
         let sample = self.recent.remove(best)?;
         if unidentified {
             event.name = format!("F{}", sample.function?);
@@ -100,15 +105,19 @@ impl Samples {
             if press.name != "a" {
                 break;
             }
-            let (Some(down), Some(up)) = (self.matching_index(press), self.matching_index(release))
-            else {
+            let Some(down) = self.matching_index(press, 0) else {
                 break;
             };
-            if self.recent[down].state.base != Some('a') {
+            // An orphaned release can share the same key and timestamp
+            // window. Retire only adjacent native press/release samples.
+            let up = down + 1;
+            if self.recent[down].state.base != Some('a')
+                || self.matching_index(release, up) != Some(up)
+            {
                 break;
             }
-            self.recent.remove(down.max(up));
-            self.recent.remove(down.min(up));
+            self.recent.remove(up);
+            self.recent.remove(down);
             count += 1;
         }
         count
@@ -246,6 +255,38 @@ mod tests {
             edit(&mut pair);
             assert!(!valid_text_strokes(&[stroke(), pair]));
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn preview_add_never_borrows_an_earlier_release_or_crosses_another_press() {
+        let mut samples = Samples::default();
+        let sample = |down, at_ms| Sample {
+            hardware: stroke()[0].hardware_code().unwrap(),
+            function: None,
+            down,
+            character: Some('a'),
+            shift: false,
+            at_ms,
+            state: NativeKeyState {
+                base: down.then_some('a'),
+                locks: KeyboardLocks::default(),
+            },
+        };
+        samples.remember(sample(false, 10));
+        samples.remember(sample(true, 11));
+        assert_eq!(samples.take_adds(&[stroke()]), 0);
+        assert_eq!(samples.recent.len(), 2);
+        samples.remember(sample(false, 12));
+        assert_eq!(samples.take_adds(&[stroke()]), 1);
+        assert_eq!(samples.recent.len(), 1);
+        assert_eq!(samples.recent[0].at_ms, 10);
+        samples.recent.clear();
+        samples.remember(sample(true, 13));
+        samples.remember(sample(true, 14));
+        samples.remember(sample(false, 15));
+        assert_eq!(samples.take_adds(&[stroke()]), 0);
+        assert_eq!(samples.recent.len(), 3);
     }
 
     #[test]
