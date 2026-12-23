@@ -26,3 +26,47 @@ test('Chinese preedit fits the split without moving WebKit’s insertion point o
   assert.equal(preedit.textContent,'');
   assert.equal(preedit.hidden,true);
 });
+
+test('refresh only the empty Vim caret after motion, preserving focus, preedit and unrelated selections', ()=>{
+  const calls=[];
+  const input={style:{},value:'',setSelectionRange:(...args)=>calls.push(args)};
+  const selection={isCollapsed:true,rangeCount:1,anchorNode:{childNodes:[{},input]},anchorOffset:1,
+    removeAllRanges:()=>calls.push('reset')};
+  const doc=input.ownerDocument={activeElement:input,getSelection:()=>selection};
+  const layers=vimInputLayers(input,{style:{},hidden:true,offsetWidth:18});
+  const grid={row:0,column:0,rows:10,columns:20}, metrics={origin_x:0,origin_y:0};
+  let settled=true;
+  const ime={isSettled:()=>settled}, sync=()=>layers.syncInsertCaret(ime);
+  const place=(column,offset=0)=>layers.place({row:3,column},grid,metrics,offset);
+  place(8,-14/24);
+  place(8);
+  assert.deepEqual(calls,[]);
+  sync();
+  place(8);
+  sync();
+  assert.deepEqual(calls,['reset',[0,0]]);
+  calls.length=0;
+  place(9);
+  settled=false;
+  sync();
+  settled=true;
+  layers.show('ni');
+  sync();
+  layers.show('');
+  input.value='你';
+  sync();
+  assert.equal(input.value,'你');
+  input.value='';
+  doc.activeElement={};
+  sync();
+  doc.activeElement=input;
+  selection.isCollapsed=false;
+  sync();
+  selection.isCollapsed=true;
+  selection.anchorOffset=0;
+  sync();
+  assert.deepEqual(calls,[]);
+  selection.anchorOffset=1;
+  sync();
+  assert.deepEqual(calls,['reset',[0,0]]);
+});
