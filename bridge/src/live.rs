@@ -870,13 +870,22 @@ impl LiveBridge {
     /// retained history frame. Observe queued PTY updates before trusting the
     /// cursor, screen and focus for the current attachment.
     pub fn focused_alternate_frame(&mut self) -> Option<(CellFrame, i32)> {
-        self.focused_alternate(false)
+        self.focused_alternate(false, |_| {})
+    }
+
+    /// A shortcut can wait for synchronized output on the same live child.
+    /// Never inspect the partial grid, a retained frame or a resize repaint.
+    pub fn focused_alternate_frame_with_sync(
+        &mut self,
+        on_sync: impl FnOnce(i32),
+    ) -> Option<(CellFrame, i32)> {
+        self.focused_alternate(false, on_sync)
     }
 
     /// Visible transcript links remain clickable while the composer caret is
     /// visible. Native file-sidebar shortcuts still require a hidden caret.
     pub fn focused_link_frame(&mut self) -> Option<(CellFrame, i32)> {
-        self.focused_alternate(true)
+        self.focused_alternate(true, |_| {})
     }
 
     /// A short packet of completed text strokes may share the current keyboard
@@ -899,7 +908,11 @@ impl LiveBridge {
             .is_some_and(|(frame, _)| frame.cursor().visible)
     }
 
-    fn focused_alternate(&mut self, allow_cursor: bool) -> Option<(CellFrame, i32)> {
+    fn focused_alternate(
+        &mut self,
+        allow_cursor: bool,
+        on_sync: impl FnOnce(i32),
+    ) -> Option<(CellFrame, i32)> {
         if !self.local_desktop
             || self.focus_state != Some((self.generation, true))
             || !self.session.as_ref()?.terminal().alternate_screen_active()
@@ -910,9 +923,14 @@ impl LiveBridge {
         let terminal = self.session.as_ref()?.terminal();
         if !self.input_attached
             || !terminal.alternate_screen_active()
-            || terminal.publication_held()
             || self.resize_held(Instant::now())
         {
+            return None;
+        }
+        if terminal.publication_held() {
+            if self.matches_live_child(|_| true) {
+                on_sync(self.close_pid?);
+            }
             return None;
         }
         let frame = terminal.frame().ok()?;

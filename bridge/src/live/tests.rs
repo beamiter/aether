@@ -1944,6 +1944,75 @@ fn native_sidebar_double_click_requires_a_delivered_press_on_the_same_cell() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn preview_key_waits_only_for_a_live_focused_synchronized_redraw() {
+    use std::{ffi::OsString, path::Path};
+
+    // The child does not finish its redraw until the test observes the hold.
+    let child = r#"
+import os, tty
+tty.setraw(0)
+os.write(1, b'\x1b[?1049h\x1b[?25lA')
+assert os.read(0, 1) == b'!'
+os.write(1, b'\x1b[?2026h\rB')
+assert os.read(0, 1) == b'+'
+os.write(1, b'\rC\x1b[?2026l')
+os.read(0, 1)
+"#;
+    let argv = ["/usr/bin/python3", "-c", child].map(OsString::from);
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge
+        .open_prepared_editor(4, 24, &argv, Path::new("/"), &[])
+        .unwrap();
+    bridge.focus(epoch, true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let wait = || {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let pid = loop {
+        bridge.pump_attached_io(epoch).unwrap();
+        if let Some((frame, pid)) = bridge.focused_alternate_frame() {
+            assert_eq!(frame.rows()[0].cells[0].character, 'A');
+            break pid;
+        }
+        wait();
+    };
+    bridge.text(epoch, "!").unwrap();
+    let mut held = None;
+    loop {
+        let result = bridge.focused_alternate_frame_with_sync(|child| held = Some(child));
+        if let Some(child) = held {
+            assert_eq!(child, pid);
+            assert!(
+                result.is_none(),
+                "a partial grid cannot authorize a shortcut"
+            );
+            break;
+        }
+        if let Some((frame, _)) = result {
+            assert_eq!(frame.rows()[0].cells[0].character, 'A');
+        }
+        wait();
+    }
+    bridge.focus(epoch, false).unwrap();
+    assert!(bridge
+        .focused_alternate_frame_with_sync(|_| panic!("lost focus must cancel the wait"))
+        .is_none());
+    bridge.focus(epoch, true).unwrap();
+    bridge.text(epoch, "+").unwrap();
+    loop {
+        if let Some((frame, child)) = bridge.focused_alternate_frame() {
+            assert_eq!(child, pid);
+            assert_eq!(frame.rows()[0].cells[0].character, 'C');
+            break;
+        }
+        wait();
+    }
+    bridge.close(epoch).unwrap();
+}
+
+#[test]
 fn transcript_link_frame_allows_composer_caret_but_requires_native_focus() {
     let mut bridge = LiveBridge::local_desktop();
     let epoch = bridge.open(6, 80).unwrap();

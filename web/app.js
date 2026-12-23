@@ -3543,7 +3543,7 @@ function enqueueFocus(attachment, focused) {
   if (!ownsInput(attachment, queue) || input.disabled || queue.locked || recovery ||
       advisory >= 2 || queue.pending >= 126) return false;
   queue.focusPending = advisory + 1;
-  queue.strokeTail=null;
+  endStrokeRun(queue);
   queue.chain = queue.chain.then(async () => {
     if (!ownsInput(attachment, queue) || attachment !== focusOwner() ||
         input.disabled || queue.locked || recovery) return;
@@ -3560,7 +3560,7 @@ function enqueueFocus(attachment, focused) {
 }
 function cancelCodexPause(){
   keyQueue.codexTyping=null;
-  keyQueue.strokeTail=null;
+  endStrokeRun(keyQueue);
   keyQueue.codexFocus=(keyQueue.codexFocus??0)+1;
 }
 function localTypingActive(attachment){
@@ -3571,8 +3571,57 @@ function localTypingActive(attachment){
 function codexTypingActive(attachment){
   return attachment===fullscreenCodexOwner&&localTypingActive(attachment);
 }
-// Link only adjacent physical press/release pairs already waiting behind
-// a receipt. No debounce, text conversion, or speculative release.
+function endStrokeRun(queue){
+  queue.flushStrokes?.();
+  queue.typingRun=null;
+  queue.strokeTail=null;
+}
+// WebKit can dispatch a physical burst over many event-loop turns. The
+// first three presses leave immediately. If the input is already late,
+// give the next physical pairs a single bounded window to share the IPC.
+// The deadline belongs to the oldest queued press and never slides.
+function noteStroke(queue,stroke,typed,release){
+  if(!stroke){
+    // A press may already be in flight when its release arrives. That
+    // release cannot form a pair but does not interrupt rapid typing.
+    if(!typed||!release)queue.typingRun=null;
+    queue.flushStrokes?.();
+    return;
+  }
+  if(release){
+    if(queue.pending>=32)queue.flushStrokes?.();
+    return;
+  }
+  const event=stroke.down,at=event[physicalStamp],previous=queue.typingRun;
+  const gap=at-previous?.at;
+  const count=gap>=0&&gap<=4&&previous.generation===event.focus_generation
+    ?previous.count+1:1;
+  queue.typingRun={at,count,generation:event.focus_generation};
+  if(count===1)queue.flushStrokes?.();
+  // A stroke received behind a full collection window already had its
+  // chance to join that packet. Do not park a short remainder again.
+  if(count<4||queue.pending>=32)return;
+  const lag=Date.now()-event.native_time;
+  if(lag>=32)stroke.deadline=localPaintTime()+(lag>150?32:16);
+}
+function collectStrokes(queue,stroke){
+  const wait=stroke.deadline-localPaintTime();
+  if(wait<=0||queue.pending>=32||!queue.strokeTail)return;
+  // No collection across an intervening command, a lost release or focus.
+  let last=stroke;
+  while(last.next)last=last.next;
+  if(last!==queue.strokeTail)return;
+  return new Promise(resolve=>{
+    const timer=setTimeout(finish,Math.ceil(wait));
+    function finish(){
+      clearTimeout(timer);
+      queue.flushStrokes=null;
+      resolve();
+    }
+    queue.flushStrokes=finish;
+  });
+}
+// Link only adjacent physical press/release pairs. Never synthesize a release.
 function queueStroke(queue,event){
   const tail=queue.strokeTail;
   queue.strokeTail=null;
@@ -3628,11 +3677,18 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   const current=epoch,attachment=owner;queue.pending++;
   const focus=queue.codexFocus;
   const stroke=queueStroke(queue,plain?physical:null);
+  noteStroke(queue,stroke,typed,release);
   // Ctrl, Alt and Shift can still be in flight when the shortcut arrives.
   // Keep their PTY ordering without treating them as unsent command text.
   if(advisoryKey)queue.advisoryKeys=(queue.advisoryKeys??0)+1;
   if(queue.pending===1)commandPalette.refreshAvailability();
   queue.chain=queue.chain.then(async()=>{
+    if(!release&&stroke?.deadline!==undefined&&!stroke.sent&&
+        ownsInput(attachment,queue)&&!queue.locked&&focus===queue.codexFocus&&
+        localTypingActive(attachment)&&state?.cursor_visible!==false){
+      const collecting=collectStrokes(queue,stroke);
+      if(collecting)await collecting;
+    }
     if(stroke&&queue.strokeTail===stroke)queue.strokeTail=null;
     if(stroke?.sent){onReceipt?.(false);return;}
     const previous=queue.codexTyping;

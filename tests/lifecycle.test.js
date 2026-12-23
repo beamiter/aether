@@ -2692,7 +2692,7 @@ async function codexPauseFixture(t,strokes=()=>0){
   if(name==='paste_shell')seen.push('paste');
   return null;
  },()=>({...channelHealth(1),fullscreen_codex:fullscreen}),undefined,undefined,{},undefined,
- {performance:{now:()=>now}});
+ {Date,performance:{now:()=>now}});
  await h.click('#open');h.focus('canvas');
  const poll=[...h.timers.values()][0];
  await poll();await tick();
@@ -2757,6 +2757,74 @@ test('512 queued strokes keep their own release budget and leave room for editin
   Array.from({length:256},()=>['press a','release a','press b','release b']).flat());
  assert.deepEqual(f.seen,['press Backspace','release Backspace','press ArrowLeft','release ArrowLeft',
                           'press c','release c','press Enter','release Enter']);
+});
+
+async function delayedStrokes(t){
+ const packets=[];
+ const f=await codexPauseFixture(t,events=>{
+  packets.push(events.map(pair=>pair[0].name).join(''));
+  return events.length;
+ });
+ for(const [i,key] of [...'abc'].entries()){f.key(key,100+i);await tick();}
+ assert.deepEqual(f.seen,['press a','release a','press b','release b','press c','release c']);
+ f.seen.length=0;
+ return {...f,packets};
+}
+
+for(const [lag,wait] of [[31,0],[32,16],[150,16],[151,32]]){
+ test('late keystrokes share one fixed window across WebKit turns, lag '+lag+' ms',async t=>{
+  const f=await delayedStrokes(t);
+  t.mock.method(Date,'now',()=>Math.round(performance.timeOrigin+103)+lag);
+  f.key('d',103);await tick();
+  if(!wait){
+   assert.deepEqual(f.seen,['press d','release d']);
+   return;
+  }
+  await f.advance(wait-1);
+  f.key('e',104);await tick();
+  assert.deepEqual(f.seen,[]);assert.deepEqual(f.packets,[]);
+  await f.advance(1);
+  assert.deepEqual(f.packets,['de']);assert.deepEqual(f.seen,[]);
+ });
+}
+
+test('a physical burst releases sixteen complete pairs without waiting for the timer',async t=>{
+ const f=await delayedStrokes(t);
+ for(let i=0;i<15;i++){f.key('d',103+i);await tick();}
+ assert.deepEqual(f.seen,[]);assert.deepEqual(f.packets,[]);
+ f.key('d',118);await tick();
+ assert.deepEqual(f.packets,['d'.repeat(16)]);
+ await f.advance(100);
+ assert.deepEqual(f.seen,[]);assert.equal(f.packets.length,1);
+});
+
+for(const [key,options,phase] of [
+ ['Enter',{},'press'],['ArrowUp',{code:'ArrowUp'},'press'],['x',{ctrlKey:true},'press'],
+ ['x',{repeat:true},'repeat'],['x',{isTrusted:false},'press'],
+]){
+ test('a waiting burst yields immediately to '+key+' '+JSON.stringify(options),async t=>{
+  const f=await delayedStrokes(t);
+  f.key('d',103);await tick();
+  f.key('e',104);await tick();
+  assert.deepEqual(f.seen,[]);assert.deepEqual(f.packets,[]);
+  f.key(key,105,options);await tick();
+  assert.deepEqual(f.packets,['de']);
+  assert.deepEqual(f.seen,[phase+' '+key,'release '+key]);
+  await f.advance(100);
+  assert.equal(f.packets.length,1);
+ });
+}
+
+test('a physical pause or blur ends collection without duplicating pending text',async t=>{
+ const f=await delayedStrokes(t);
+ f.key('d',103);await tick();
+ f.h.windowFocus(false);f.h.windowFocus(true);await tick();
+ assert.deepEqual(f.seen,['press d']);
+ f.seen.length=0;
+ for(const at of [110,115,120,125,130]){f.key('x',at);await tick();}
+ await f.advance(100);
+ assert.deepEqual(f.seen,Array.from({length:5},()=>['press x','release x']).flat());
+ assert.deepEqual(f.packets,[]);
 });
 
 test('only complete consecutive strokes share an IPC and preserve the last physical pause',async t=>{

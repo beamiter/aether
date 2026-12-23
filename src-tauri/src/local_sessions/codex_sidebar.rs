@@ -5,7 +5,7 @@ use crate::codex_preview::{open_system, Action, Feedback, Poll, Preview, Resume,
 use crate::vim9_workbench::shell;
 use jterm_engine::{frame::CellFrame, grid::Color};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri_terminal_frame_bridge::live::{
     KeyEvent, KeyPhase, LinkGesture, NativeKeyState, PrimaryPress,
 };
@@ -135,6 +135,71 @@ fn take_remaining_adds(strokes: Option<&AddStrokes>) -> usize {
         .unwrap_or(0)
 }
 
+// A short synchronized redraw can begin between an Add receipt and the next
+// physical key. Keep the receipt in the WebView FIFO until the current grid
+// is complete. No key, collection operation or path toggle has run yet.
+#[derive(Default)]
+struct SyncWait {
+    owner: Option<(i32, i32, Instant)>,
+}
+
+impl SyncWait {
+    // The hosted terminal's synchronized-output watchdog is 250 ms. Bound
+    // even a stream of back-to-back updates by the first observation.
+    const LIMIT: Duration = Duration::from_millis(275);
+
+    fn observe(&mut self, pid: i32, job: i32, now: Instant) -> bool {
+        let (child, foreground, first) = *self.owner.get_or_insert((pid, job, now));
+        child == pid && foreground == job && now.saturating_duration_since(first) < Self::LIMIT
+    }
+}
+
+fn with_shortcut_frame<T>(
+    sessions: &Mutex<LocalSessions>,
+    owner: &Attachment,
+    queueable: bool,
+    mut start: impl FnMut(&mut super::OwnedLocalPty, u32, CellFrame, i32) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    let mut sync = SyncWait::default();
+    loop {
+        let mut waiting = false;
+        let result = with_active_window(sessions, |local| {
+            local.check_folder_source(Some(owner))?;
+            local.input_pty(owner, |owned, epoch| {
+                let mut held = None;
+                let frame = owned
+                    .bridge
+                    .focused_alternate_frame_with_sync(|pid| held = Some(pid));
+                if queueable {
+                    if let Some(pid) = held {
+                        waiting = crate::codex_preview::foreground_codex(pid)
+                            .is_some_and(|job| sync.observe(pid, job, Instant::now()));
+                    }
+                }
+                let Some((frame, pid)) = frame else {
+                    if !waiting {
+                        owned.captured_add = None;
+                    }
+                    return Ok(None);
+                };
+                if sync.owner.is_some()
+                    && !crate::codex_preview::foreground_codex(pid)
+                        .is_some_and(|job| sync.observe(pid, job, Instant::now()))
+                {
+                    owned.captured_add = None;
+                    return Ok(None);
+                }
+                start(owned, epoch, frame, pid)
+            })
+        });
+        if !waiting || result.is_err() {
+            return result;
+        }
+        // Let the PTY worker and GTK focus notifications run between probes.
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 pub(crate) async fn try_open_count<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     sessions: &Arc<Mutex<LocalSessions>>,
@@ -159,14 +224,11 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
     // GTK, the PTY worker and the other tabs free between observations.
     let receipt = tauri::async_runtime::spawn_blocking(move || {
         let mut reused = 0;
-        let start = with_active_window(&sessions, |local| {
-            local.check_folder_source(Some(&owner))?;
-            local.input_pty(&owner, |owned, epoch| {
+        let queueable = matches!(gesture, Gesture::Key(action) if action.queueable());
+        let start =
+            with_shortcut_frame(&sessions, &owner, queueable, |owned, epoch, frame, pid| {
                 let previous = owned.captured_add.take();
                 let bridge = &mut owned.bridge;
-                let Some((frame, pid)) = bridge.focused_alternate_frame() else {
-                    return Ok(None);
-                };
                 let action = match gesture {
                     Gesture::Key(action) => action,
                     Gesture::Press(press) => {
@@ -222,8 +284,7 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                     bridge.text(epoch, "p")?;
                 }
                 Ok(Some((preview, feedback, frame)))
-            })
-        });
+            });
         if reused != 0 {
             return Receipt::Handled(reused);
         }
@@ -375,9 +436,21 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod burst_tests {
-    use super::CapturedAdd;
+    use super::{CapturedAdd, SyncWait};
     use jterm_engine::frame::{Screen, Stamp};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn sync_wait_never_crosses_a_child_or_foreground_change_or_slides_its_deadline() {
+        let mut wait = SyncWait::default();
+        let first = Instant::now();
+        assert!(wait.observe(7, 11, first));
+        assert!(wait.observe(7, 11, first + Duration::from_millis(45)));
+        assert!(!wait.observe(8, 11, first + Duration::from_millis(46)));
+        assert!(!wait.observe(7, 12, first + Duration::from_millis(46)));
+        assert!(wait.observe(7, 11, first + Duration::from_millis(250)));
+        assert!(!wait.observe(7, 11, first + SyncWait::LIMIT));
+    }
 
     #[test]
     fn adjacent_add_reuses_only_the_live_restored_frame_for_one_short_burst() {
