@@ -73,6 +73,21 @@ enum Receipt {
     },
 }
 
+// The WebView serializes focus_shell behind the current key receipt. A
+// native window blur reaches LocalSessions independently, so check it under
+// the same lock as the attachment and frame on every step of the request.
+fn with_active_window<T>(
+    sessions: &Mutex<LocalSessions>,
+    operation: impl FnOnce(&mut LocalSessions) -> Result<T, String>,
+) -> Result<T, String> {
+    LocalSessions::with_lock(sessions, |local| {
+        if !local.notifications.window_active {
+            return Err("Codex preview lost window focus".into());
+        }
+        operation(local)
+    })
+}
+
 pub(crate) async fn try_open<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     sessions: &Arc<Mutex<LocalSessions>>,
@@ -90,7 +105,7 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
     // The existing per-attachment input queue waits for this receipt. Leave
     // GTK, the PTY worker and the other tabs free between observations.
     let receipt = tauri::async_runtime::spawn_blocking(move || {
-        let start = LocalSessions::with_lock(&sessions, |local| {
+        let start = with_active_window(&sessions, |local| {
             local.check_folder_source(Some(&owner))?;
             local.input_pty(&owner, |owned, epoch| {
                 let bridge = &mut owned.bridge;
@@ -155,7 +170,7 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
         let mut staged = None;
         while !preview.expired() {
             std::thread::sleep(Duration::from_millis(10));
-            let result = LocalSessions::with_lock(&sessions, |local| {
+            let result = with_active_window(&sessions, |local| {
                 local.input_pty(&owner, |owned, epoch| {
                     let bridge = &mut owned.bridge;
                     let Some((frame, pid)) = bridge.focused_alternate_frame() else {
@@ -264,6 +279,19 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
 mod tests {
     use super::*;
     use jterm_engine::terminal::Terminal;
+
+    #[test]
+    fn native_blur_blocks_a_preview_step_before_the_queued_focus_report() {
+        let sessions = Mutex::new(LocalSessions::default());
+        assert!(with_active_window(&sessions, |_| Ok(())).is_ok());
+        sessions.lock().unwrap().notification_window_focus(false);
+        assert!(with_active_window::<()>(&sessions, |_| {
+            panic!("a blurred preview must not touch the PTY or clipboard")
+        })
+        .is_err());
+        sessions.lock().unwrap().notification_window_focus(true);
+        assert!(with_active_window(&sessions, |_| Ok(())).is_ok());
+    }
 
     #[test]
     fn only_a_physical_plain_press_is_a_preview_request() {
