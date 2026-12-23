@@ -4,11 +4,21 @@ import {resizeQueue,terminalCellAt,viewportDimensions} from './viewport.js';
 export function vimHit(surface,x,y,scroll=false){
   if(!surface)return null;
   const {native,terminal,canvas,entry}=surface, frame=native?.frame;
-  if(!entry||!frame?.supported||frame.completion||!terminal||
+  if(!entry||!frame?.supported||!terminal||
      terminal.cols!==frame.columns||terminal.rows.length!==frame.rows)return null;
   const cell=terminalCellAt(terminal,canvas,x,y);
   if(!cell)return null;
   const {col:column,row}=cell;
+  // An Insert completion owns the entire input plane. Expose only its
+  // actual candidate cells and never an obscured source row or tabline.
+  if(frame.completion){
+    const {view,menu_id:menu,first,scrollbar}=frame.completion;
+    const inside=r=>r&&row>=r.row&&row<r.row+r.rows&&column>=r.column&&column<r.column+r.columns;
+    if(!frame.mode?.startsWith('i')||!menu||!inside(view)||
+       (!scroll&&scrollbar&&column===view.column+view.columns-1)||
+       frame.popups?.some(p=>p.zindex>=100&&inside(p.view)))return null;
+    return {entry,completion:{menu,index:first+row-view.row},hit:{generation:native.generation,row,column}};
+  }
   // A single tagged Vim picker owns mouse input. Never pass a pointer
   // through an overlay into the source, tabline or another split.
   if(frame.popups?.length){
@@ -37,10 +47,43 @@ export function vimHit(surface,x,y,scroll=false){
   }
   return {entry,window:win.window,buffer:win.buffer,tick:win.changedtick,hit};
 }
-const sameSource=(a,b)=>a&&b&&a.entry===b.entry&&(a.picker||b.picker?
+const sameSource=(a,b)=>a&&b&&a.entry===b.entry&&(a.completion||b.completion?
+  a.completion&&b.completion&&a.completion.menu===b.completion.menu:
+  a.picker||b.picker?
   a.picker&&b.picker&&a.picker.generation===b.picker.generation&&
     a.picker.row===b.picker.row&&a.picker.column===b.picker.column:
   a.window===b.window&&a.buffer===b.buffer&&a.tick===b.tick);
+
+// Clamp captured coordinates to the originating split, never its neighbour.
+// Beyond a vertical edge, only ask for display rows supplied by Vim. Rust
+// resolves the actual source byte, including on a continuation or past EOF.
+function dragHit(surface,start,event){
+  const frame=surface?.native?.frame;
+  const win=frame?.windows.find(win=>win.window===start.window);
+  if(!win||!win.native_pointer||frame.completion||frame.popups?.length)return null;
+  const rect=surface.canvas.getBoundingClientRect();
+  if(!rect.width||!rect.height)return null;
+  const {view}=win, w=rect.width/frame.columns, h=rect.height/frame.rows;
+  const clamp=(pixel,origin,cell,count)=>Math.max(origin,Math.min(origin+cell*count-.01,pixel));
+  const left=rect.left+view.column*w, top=rect.top+view.row*h;
+  const sample=vimHit(surface,clamp(event.clientX,left,w,view.columns),
+    clamp(event.clientY,top,h,view.rows));
+  if(!sameSource(start,sample))return null;
+  const row=(event.clientY-top)/h;
+  if(row<0||row>=view.rows){
+    const direction=row<0?-1:1;
+    const speed=Math.min(4,1+Math.floor((row<0?-row:row-view.rows)/2));
+    for(let i=1;i<=speed;i++){
+      const target=direction<0?-i:view.rows+i-1;
+      if(!win.overscan?.some(margin=>margin.row===target))break;
+      sample.hit.sourceRowOffset=direction*i;
+      sample.edge=true;
+    }
+  }
+  sample.top=win.topline;
+  sample.skip=win.skipcol;
+  return sample;
+}
 
 // A second click can beat the poll publishing the first click's selection.
 // Compare the rendered row (apart from the selection mark), never just its
@@ -57,7 +100,7 @@ function pickerTarget(surface,sample){
 }
 
 export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,send,report,motion,polling}){
-  let serial=0,press=null,move=null,moveFrame=null;
+  let serial=0,press=null,moveFrame=null;
   let wheel=null,wheelFrame=null;
   let priorClick=null,repeatFrame=null;
   const locate=(event,scroll)=>vimHit(getSurface(),event.clientX,event.clientY,scroll);
@@ -82,7 +125,8 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     if(wheelFrame!==null)cancelAnimationFrame(wheelFrame);
     if(repeatFrame!==null)cancelAnimationFrame(repeatFrame);
     const pointer=press?.pointer;
-    press=move=moveFrame=wheel=wheelFrame=priorClick=repeatFrame=null;
+    press=moveFrame=wheel=wheelFrame=priorClick=repeatFrame=null;
+    motion?.release?.();
     if(pointer!==undefined&&canvas.hasPointerCapture?.(pointer))canvas.releasePointerCapture(pointer);
   }
   canvas.addEventListener('pointerdown',event=>{
@@ -91,15 +135,22 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     const start=locate(event,false);
     if(!start)return;
     const previous=priorClick;
-    // The hit was sampled before the snap. Keep the whole gesture tied
-    // to that source cell until Vim sends a new image.
-    motion?.stop();
     cancel();event.preventDefault();focus();
     if(start.tabClick){
       pointerWrite=send('tabClick',start.tabClick,start.entry);
       return;
     }
     try{canvas.setPointerCapture(event.pointerId);}catch{return;}
+    if(start.completion){
+      // Painting a documentation card can delay delivery of the next press.
+      // Use the device event interval and require a nearby second press.
+      const at=event.timeStamp??performance.now();
+      const repeat=previous&&sameSource(previous.start,start)&&
+        previous.start.completion.index===start.completion.index&&at>=previous.at&&at-previous.at<350&&
+        Math.hypot(event.clientX-previous.x,event.clientY-previous.y)<=6;
+      press={start,pointer:event.pointerId,repeat,at,x:event.clientX,y:event.clientY};
+      return;
+    }
     if(start.picker){
       // Send the pair together on release. Vim identifies a double click
       // from two pairs, subject to its own mousetime and popup filter.
@@ -109,34 +160,52 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
       press={start,pointer:event.pointerId,target,repeat};
       return;
     }
+    // Keep the exact fractional image under the mouse until release.
+    motion?.capture?.(start.window);
     serial=serial%0x7fffffff+1;
     press={start,last:start,pointer:event.pointerId,gesture:serial,x:event.clientX,y:event.clientY};
     submit(start,{kind:'press',gesture:serial});
   });
+  function drag(){
+    moveFrame=null;
+    if(!press?.position||press.start.entry!==getEntry())return;
+    const sample=dragHit(getSurface(),press.start,press.position);
+    if(!sample){cancel();return;}
+    const last=press.last;
+    if(sample.hit.row===last.hit.row&&sample.hit.column===last.hit.column&&
+       (sample.hit.sourceRowOffset??0)===(last.hit.sourceRowOffset??0)&&
+       !(sample.edge&&(sample.top!==last.top||sample.skip!==last.skip)))return;
+    press.last=sample;
+    press.edgeAt=performance.now();
+    submit(sample,{kind:'drag',gesture:press.gesture});
+  }
   canvas.addEventListener('pointermove',event=>{
     if(!press||event.pointerId!==press.pointer)return;
-    const sample=locate(event,false);
-    if(press.start.picker){
-      if(!sameSource(press.start,sample)&&
+    if(press.start.completion||press.start.picker){
+      const sample=locate(event,false);
+      if(press.start.completion){
+        if(!sameSource(press.start,sample)||press.start.completion.index!==sample.completion.index)cancel();
+      }else if(!sameSource(press.start,sample)&&
          !(press.repeat&&press.target.key===pickerTarget(getSurface(),sample)?.key))cancel();
       return;
     }
-    if(!sameSource(press.start,sample))return;
-    if(press.start.hit.sourceRowOffset && event.clientX===press.x && event.clientY===press.y &&
-       press.last===press.start)return;
-    move=sample;
-    if(moveFrame!==null)return;
-    moveFrame=requestAnimationFrame(()=>{
-      moveFrame=null;
-      if(!press||!move||move.entry!==getEntry())return;
-      if(move.hit.row===press.last.hit.row&&move.hit.column===press.last.hit.column)return;
-      press.last=move;
-      submit(move,{kind:'drag',gesture:press.gesture});
-    });
+    if(press.last===press.start&&event.clientX===press.x&&event.clientY===press.y)return;
+    press.position={clientX:event.clientX,clientY:event.clientY};
+    if(moveFrame===null)moveFrame=requestAnimationFrame(drag);
   });
   canvas.addEventListener('pointerup',event=>{
     if(!press||event.pointerId!==press.pointer)return;
-    const {gesture,start,last,target,repeat}=press,end=locate(event,false);
+    const {gesture,start,last,target,repeat}=press;
+    const end=start.picker||start.completion?locate(event,false):dragHit(getSurface(),start,event);
+    if(start.completion){
+      const {at,x,y}=press;
+      cancel();
+      if(!sameSource(start,end)||start.completion.index!==end.completion.index||
+         event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
+      if(!repeat)priorClick={start,at,x,y};
+      submit(end,{kind:'completion',action:repeat?'accept':'select'});
+      return;
+    }
     if(start.picker){
       cancel();
       if(event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
@@ -167,71 +236,121 @@ export function installVimSurface({viewport,canvas,getEntry,getSurface,focus,sen
     // A plain click can finish after the viewport settles under the
     // stationary pointer. Do not turn it into a selection of the next row.
     const still=start.hit.sourceRowOffset&&last===start&&event.clientX===press.x&&event.clientY===press.y;
-    const sample=!still&&sameSource(start,end)?end:last;
+    const sample=still?start:end;
     cancel();
-    if(getSurface()?.entry===start.entry)submit(sample,{kind:'release',gesture});
+    if(sample&&getSurface()?.entry===start.entry)submit(sample,{kind:'release',gesture});
   });
   for(const name of ['pointercancel','lostpointercapture'])canvas.addEventListener(name,()=>{
     if(press)cancel();
   });
   globalThis.addEventListener?.('blur',cancel);
 
-  // Keep fractional line input on its originating split. Coalesce wheel
-  // bursts and wait for a new view before issuing another source-bound step.
+  // A repaint of syntax, selection or the caret is not confirmation of a
+  // scroll. Only the split's acknowledgement or a new viewport retires it.
+  function windowAt(sample){
+    return getSurface()?.native.frame.windows.find(win=>win.window===sample.window);
+  }
+  function blocked(sample){
+    const sent=wheel.sent;
+    if(!sent)return false;
+    const win=windowAt(sample);
+    if(!win)return false;
+    if(win.topline!==sent.topline||win.skipcol!==sent.skipcol||win.scroll_ack!==sent.ack){
+      wheel.sent=null;
+      if(win.scroll_rows===0&&win.scroll_ack!==sent.ack&&sent.lines*wheel.delta>=0)wheel.delta=0;
+      // Uncover precision distance that did not fit behind the old split
+      // edge. Zero debt leaves the already painted fraction untouched.
+      if(wheel.direct){
+        const debt=wheel.delta+(motion?.offsets?.get(sample.window)??0);
+        if(Math.abs(debt)>1e-6)motion?.precision(sample.window,debt);
+      }
+      return false;
+    }
+    if(performance.now()-sent.at>800){wheel=null;motion?.interrupt?.();return true;}
+    wheel.waiting=true;
+    return true;
+  }
   function drain(){
     wheelFrame=null;
     if(!wheel)return;
     const sample=locate(wheel,true);
     if(!sameSource(wheel.sample,sample)){wheel=null;return;}
-    if(wheel.precision){
-      motion?.precision(sample.window,wheel.precision);
-      wheel.precision=0;
+    if(wheel.pixels){
+      motion?.precision(sample.window,wheel.pixels);
+      wheel.pixels=0;
     }
-    if(!Math.trunc(wheel.delta))return;
-    // A poll can retire the painted generation in Rust before WebKit has
-    // received the replacement. Resample after the handoff, while keeping
-    // pixel feedback immediate and the original split/buffer checks intact.
+    if(blocked(sample)||!Math.trunc(wheel.delta))return;
+    // Poll can retire a generation in Rust while WebKit is still drawing
+    // it. Keep pixel feedback immediate and send against the new view.
     if(polling?.()){
       wheel.waiting=true;
       return;
     }
     if(sample.picker){
-      const motion=wheel.delta>0?'wheel_down':'wheel_up';
+      const direction=wheel.delta>0?'wheel_down':'wheel_up';
       wheel=null;
-      pointerWrite=send('pickerInput',{...sample.picker,motion},sample.entry);
+      pointerWrite=send('pickerInput',{...sample.picker,motion:direction},sample.entry);
       return;
     }
-    if(wheel.sent===sample.hit.generation){
-      if(performance.now()-wheel.at>250)wheel=null;
-      else wheelFrame=requestAnimationFrame(drain);
+    if(sample.completion){
+      const step=Math.sign(wheel.delta);
+      wheel.delta-=step;
+      submit(sample,{kind:'completion',action:step>0?'next':'previous'});
+      if(Math.trunc(wheel.delta))wheel.waiting=true;
       return;
     }
-    const lines=Math.max(-120,Math.min(120,Math.trunc(wheel.delta)));
+    const win=windowAt(sample);
+    const limit=wheel.direct?Math.max(1,Math.min(8,win.overscan?.filter(edge=>
+      wheel.delta>0?edge.row>=win.view.rows:edge.row<0).length??0)):120;
+    const lines=Math.max(-limit,Math.min(limit,Math.trunc(wheel.delta)));
     wheel.delta-=lines;
-    wheel.sent=sample.hit.generation;
-    wheel.at=performance.now();
+    wheel.sent={at:performance.now(),lines,topline:win.topline,skipcol:win.skipcol,ack:win.scroll_ack};
+    wheel.waiting=true;
     submit(sample,{kind:'scroll',lines});
-    if(Math.trunc(wheel.delta))wheelFrame=requestAnimationFrame(drain);
   }
   function afterPoll(){
+    // Repeat only after a new first row arrives. A held pointer costs no
+    // timer at rest and cannot run past a source change or a real edge.
+    if(press?.last?.edge&&moveFrame===null&&performance.now()-press.edgeAt>=64)drag();
     if(!wheel?.waiting)return;
     wheel.waiting=false;
     if(wheelFrame===null)drain();
   }
   canvas.addEventListener('wheel',event=>{
     if(press||event.defaultPrevented||event.ctrlKey||event.shiftKey||event.altKey||event.metaKey||
-       !event.deltaY||Math.abs(event.deltaX)>Math.abs(event.deltaY))return;
+       !event.deltaY||!Number.isFinite(event.deltaY)||Math.abs(event.deltaX)>Math.abs(event.deltaY))return;
     const sample=locate(event,true);
     if(!sample)return;
     if(repeatFrame!==null)cancel();
     priorClick=null;
     event.preventDefault();
-    if(!sameSource(wheel?.sample,sample))wheel={sample,delta:0};
+    // WebKitGTK also reports large, isolated wheel notches in pixels.
+    // Preserve accelerated samples once a precision gesture is underway.
+    const now=performance.now();
+    const direct=!sample.picker&&!sample.completion&&event.deltaMode===0&&
+      (Math.abs(event.deltaY)<=2*CELL_HEIGHT||
+       (wheel?.direct&&sameSource(wheel.sample,sample)&&now-wheel.lastAt<100));
+    if(!sameSource(wheel?.sample,sample)||wheel.direct!==direct){
+      // A new precision gesture can resume a fractional position in the
+      // split it left behind. Do not transfer the fraction between splits.
+      wheel={sample,direct,pixels:0,delta:direct?-(motion?.offsets?.get(sample.window)??0):0};
+    }
+    wheel.lastAt=now;
     wheel.clientX=event.clientX;wheel.clientY=event.clientY;
     const scale=event.deltaMode===1?1:event.deltaMode===2?getSurface().terminal.rows.length:1/CELL_HEIGHT;
-    if(!sample.picker&&event.deltaMode===0&&Math.abs(event.deltaY)<CELL_HEIGHT)
-      wheel.precision=(wheel.precision??0)+event.deltaY*scale;
-    wheel.delta=Math.max(-360,Math.min(360,wheel.delta+event.deltaY*scale));
+    let amount=event.deltaY*scale;
+    if(sample.completion)amount=Math.sign(amount)*Math.min(1,Math.abs(amount));
+    if(direct){
+      // Reverse from what is actually visible, discarding only distance
+      // beyond the available margins. Account for the pending commit once.
+      const visible=wheel.pixels-(motion?.offsets?.get(sample.window)??0);
+      const debt=wheel.delta+(wheel.sent?.lines??0)-visible;
+      if(debt*amount<0&&Math.abs(debt)>1e-6)wheel.delta-=debt;
+      wheel.pixels+=amount;
+    }
+    const cap=sample.completion?8:120;
+    wheel.delta=Math.max(-cap,Math.min(cap,wheel.delta+amount));
+    if(Math.abs(Math.round(wheel.delta)-wheel.delta)<1e-9)wheel.delta=Math.round(wheel.delta);
     if(wheelFrame===null)wheelFrame=requestAnimationFrame(drain);
   },{passive:false});
 

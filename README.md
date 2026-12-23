@@ -1625,12 +1625,22 @@ be stopped while running. The Canvas paints Vim's completion menu and
 supported plugin popups in Vim's stacking order. Vim handles selection and
 dismissal. Unsupported frames switch to the live terminal.
 
-In Normal mode, the trackpad moves the visible text and its indentation guides
-together. Short keyboard scrolls and cursor moves settle in about 64 ms. A
-split can reveal only the extra rows supplied by Vim. Changing buffers, large
-jumps, typing and composition use the new position immediately. Aether honors
-the system’s reduced-motion setting. Completion menus keep Vim’s current page,
-with a narrow scroll indicator and a selection mark when the label has space.
+Trackpad pixels move the text and its indentation guides together in Normal
+and Insert modes. Lifting a finger leaves even a partial row in place.
+Short Normal-mode keyboard scrolls and cursor moves settle in about 64 ms.
+At Vim's scroll margin the text can move while the caret stays on the same
+screen row. Typing, composition and large jumps use Vim's position immediately.
+Reduced motion disables easing and keeps direct pixel input.
+
+Pressing on a moving line holds that image for selection. Dragging beyond
+the top or bottom of a split extends a characterwise Visual selection through
+the extra rows Vim supplies. Hold at the edge to keep going. The drag stays
+in the split where it started and stops at the file boundary.
+
+On an interactive completion menu, click a candidate to select it, scroll
+through the choices and double-click to accept. The scrollbar accepts wheel
+input. Clicking the documentation or the covered editor never selects the
+text underneath. Older display-only menus still use Vim's keyboard controls.
 
 With the Simple vimrc integration, a **Simple** bar shows cached Git and
 language-service status. Its shortcuts open Vim's own **Quick Open**,

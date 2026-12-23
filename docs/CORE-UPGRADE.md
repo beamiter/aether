@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## 62664f0 · 2026-12-23
+
+The session, bridge and desktop use `62664f02c9452357c1c73ebd96d6b259e5f2526f`.
+Protocol 9 supports list-bound completion selection and acceptance.
+Vim commits edge scrolling before each Visual drag frame. The shared
+viewport resolves drag endpoints within the captured split.
+
 ## 6907135 · 2026-12-23
 
 The session, bridge and desktop use `690713576ae164ad49042036053a6b44f9f10528`.

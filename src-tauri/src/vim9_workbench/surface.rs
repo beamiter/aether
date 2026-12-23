@@ -1,6 +1,8 @@
 //! Resolve a painted grid cell against the authenticated Vim buffer frame.
 //! The WebView never supplies a buffer path, byte offset or window ID.
-use jterm_core::vim9::{Vim9Command, Vim9PointerPhase, Vim9RenderFrame, Vim9RenderUpdate};
+use jterm_core::vim9::{
+    Vim9Command, Vim9CompletionAction, Vim9PointerPhase, Vim9RenderFrame, Vim9RenderUpdate,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -10,6 +12,7 @@ pub(crate) enum Motion {
     Drag { gesture: u32 },
     Release { gesture: u32 },
     Scroll { lines: i32 },
+    Completion { action: Vim9CompletionAction },
 }
 
 #[derive(Deserialize)]
@@ -105,17 +108,17 @@ impl Paint {
     }
 
     pub(super) fn poll(&mut self, seen: Option<&str>, next: Option<Vim9RenderUpdate>) {
-        // A press can repaint the cursor while WebKit is still dispatching
-        // the drag against the frame acknowledged by this poll. Retain just
-        // that frame until the next poll, even if more updates are available.
+        // WebKit may still be dispatching a pointer event against the image
+        // acknowledged by this poll. Retain only that image for one handoff.
         self.previous = None;
         if let Some(next) = next.filter(|update| update.generation > 0) {
             if next.frame.is_none() {
                 self.cancel();
             }
-            self.previous = self.latest.replace(next).filter(|old| {
-                self.active.is_some() && seen.is_some_and(|id| id == old.generation.to_string())
-            });
+            self.previous = self
+                .latest
+                .replace(next)
+                .filter(|old| seen.is_some_and(|id| id == old.generation.to_string()));
         }
     }
 
@@ -131,7 +134,10 @@ impl Paint {
             self.previous = None;
             command
         } else {
-            if !matches!(hit.motion, Motion::Drag { .. } | Motion::Release { .. }) {
+            if !matches!(hit.motion, Motion::Drag { .. } | Motion::Release { .. })
+                && !(active.is_none()
+                    && matches!(hit.motion, Motion::Press { .. } | Motion::Completion { .. }))
+            {
                 return None;
             }
             let previous = self.previous.as_ref()?;
@@ -178,11 +184,47 @@ impl Hit {
         if self.generation != painted.generation.to_string()
             || !frame.supported
             || !current.supported
-            || frame.has_overlays()
-            || current.has_overlays()
             || frame.rows != current.rows
             || frame.columns != current.columns
         {
+            return None;
+        }
+        if let Motion::Completion { action } = self.motion {
+            // Only the shared core can turn a candidate cell into a menu ID
+            // and filtered item index. A repaint can add documentation, but
+            // must never turn an old click into acceptance of another item.
+            if self.source_row_offset != 0
+                || frame.window != current.window
+                || frame.buffer != current.buffer
+                || frame.changedtick != current.changedtick
+            {
+                return None;
+            }
+            let resolve = |image: &Vim9RenderFrame| match image.completion_input(
+                self.row,
+                self.column,
+                action,
+            )? {
+                Vim9Command::CompletionInput { menu_id, index, .. } => Some((menu_id, index)),
+                _ => None,
+            };
+            let (painted_menu, painted_index) = resolve(frame)?;
+            let (menu_id, index) = resolve(current)?;
+            // A step is relative to Vim's selection, even if the previous
+            // step just paged this menu beneath the stationary pointer.
+            let step = matches!(
+                action,
+                Vim9CompletionAction::Previous | Vim9CompletionAction::Next
+            );
+            return (painted_menu == menu_id && (step || painted_index == index)).then_some(
+                Vim9Command::CompletionInput {
+                    menu_id,
+                    index,
+                    motion: action,
+                },
+            );
+        }
+        if frame.has_overlays() || current.has_overlays() {
             return None;
         }
         let window = frame
@@ -198,7 +240,21 @@ impl Hit {
             || live.view != window.view
             || live.leftcol != window.leftcol
             || live.textoff != window.textoff
-            || !live.same_first_row(window)
+        {
+            return None;
+        }
+        // The key ahead of a wheel event may already have scrolled Vim
+        // while WebKit is still showing the old first row. A relative
+        // wheel step follows that keyboard movement within the sampled
+        // range. Never rebase a pointer or replay an acknowledged wheel.
+        if !live.same_first_row(window)
+            && !(matches!(self.motion, Motion::Scroll { .. })
+                && frame.mode == current.mode
+                && frame.window == current.window
+                && live.scroll_ack == window.scroll_ack
+                && window
+                    .topline_shift(live)
+                    .is_some_and(|n| n.unsigned_abs() <= 8))
         {
             return None;
         }
@@ -216,15 +272,16 @@ impl Hit {
                     window: window.window,
                     buffer: window.buffer,
                     changedtick: window.changedtick,
-                    topline: window.topline,
+                    topline: live.topline,
                     leftcol: window.leftcol,
-                    skipcol: window.skipcol,
+                    skipcol: live.skipcol,
                     lines,
                 });
             }
             Motion::Press { gesture } => (gesture, Vim9PointerPhase::Press),
             Motion::Drag { gesture } => (gesture, Vim9PointerPhase::Drag),
             Motion::Release { gesture } => (gesture, Vim9PointerPhase::Release),
+            Motion::Completion { .. } => return None,
         };
         if gesture == 0
             || gesture > i32::MAX as u32
@@ -235,12 +292,12 @@ impl Hit {
             return None;
         }
         let resolve = |frame: &Vim9RenderFrame| {
-            if self.source_row_offset == 0 {
+            if self.source_row_offset == 0 && phase == Vim9PointerPhase::Press {
                 return Some(frame.anchor_at_cell(self.row, self.column)?.position());
             }
             if self.source_row_offset.unsigned_abs() > 8
-                || !window.native_scroll
-                || !live.native_scroll
+                || (phase == Vim9PointerPhase::Press
+                    && (!window.native_scroll || !live.native_scroll))
             {
                 return None;
             }
@@ -252,13 +309,16 @@ impl Hit {
                 super::METRICS,
                 -(self.source_row_offset as f32) * super::METRICS.line_height,
             )?;
-            Some(
-                view.anchor_at(
-                    (self.column as f32 + 0.5) * super::METRICS.cell_width,
-                    (self.row as f32 + 0.5) * super::METRICS.line_height,
-                )?
-                .position,
-            )
+            let x = (self.column as f32 + 0.5) * super::METRICS.cell_width;
+            let y = (self.row as f32 + 0.5) * super::METRICS.line_height;
+            // A captured drag can cross the gutter or EOF. Characterwise
+            // Visual mode keeps native_pointer but turns native_scroll off.
+            let anchor = if phase == Vim9PointerPhase::Press {
+                view.anchor_at(x, y)
+            } else {
+                view.drag_anchor_at(x, y)
+            };
+            Some(anchor?.position)
         };
         let target = resolve(frame)?;
         if target.window != window.window || resolve(current)? != target {
@@ -295,6 +355,7 @@ mod tests {
             buffer: 4,
             changedtick: 5,
             topline: 10,
+            botline: 13,
             native_pointer: true,
             native_scroll: true,
             ..Default::default()
@@ -611,6 +672,127 @@ mod tests {
     }
 
     #[test]
+    fn visual_drag_uses_the_captured_split_even_in_the_gutter_or_below_eof() {
+        let (mut update, mut frame) = sample();
+        frame.mode = "v".into();
+        frame.windows[0].native_scroll = false;
+        frame.windows[0].botline = 10;
+        frame.windows[0].line_lengths = vec![4];
+        update.frame = Some(Arc::new(frame.clone()));
+        let mut drag = hit(7, Motion::Drag { gesture: 3 });
+        drag.column = 0;
+        drag.row = 3;
+        assert!(matches!(
+            drag.command(&update, &frame),
+            Some(Vim9Command::Pointer {
+                line: 10,
+                byte_column: 1,
+                ..
+            })
+        ));
+        drag.column = 7;
+        assert!(matches!(
+            drag.command(&update, &frame),
+            Some(Vim9Command::Pointer {
+                line: 10,
+                byte_column: 4,
+                ..
+            })
+        ));
+        drag.source_row_offset = 1;
+        assert!(drag.command(&update, &frame).is_none());
+        let mut margin = frame.runs[0].clone();
+        margin.line = 9;
+        frame.windows[0]
+            .overscan
+            .push(jterm_core::vim9::Vim9RenderMarginRow {
+                row: -1,
+                line: 9,
+                byte_length: 4,
+                runs: vec![margin],
+                ..Default::default()
+            });
+        drag.source_row_offset = -1;
+        drag.column = 2;
+        drag.row = 0;
+        update.frame = Some(Arc::new(frame.clone()));
+        assert!(matches!(
+            drag.command(&update, &frame),
+            Some(Vim9Command::Pointer {
+                line: 9,
+                byte_column: 1,
+                ..
+            })
+        ));
+        drag.motion = Motion::Press { gesture: 4 };
+        assert!(drag.command(&update, &frame).is_none());
+    }
+
+    #[test]
+    fn candidate_hit_must_name_the_same_live_filtered_item_on_both_frames() {
+        use Vim9CompletionAction::*;
+        let (mut update, mut frame) = sample();
+        frame.mode = "ic".into();
+        frame.completion = Some(jterm_core::vim9::Vim9RenderCompletion {
+            menu_id: 81,
+            first: 17,
+            scrollbar: true,
+            view: frame.view.clone(),
+            ..Default::default()
+        });
+        update.frame = Some(Arc::new(frame.clone()));
+        let mut click = hit(7, Motion::Completion { action: Accept });
+        click.row = 2;
+        assert!(matches!(
+            click.command(&update, &frame),
+            Some(Vim9Command::CompletionInput {
+                menu_id: 81,
+                index: 19,
+                motion: Accept
+            })
+        ));
+        for change in [
+            (|f: &mut Vim9RenderFrame| f.completion.as_mut().unwrap().first += 1)
+                as fn(&mut Vim9RenderFrame),
+            |f| f.completion.as_mut().unwrap().menu_id += 1,
+            |f| f.changedtick += 1,
+            |f| f.completion = None,
+            |f| {
+                f.popups.push(jterm_core::vim9::Vim9RenderPopup {
+                    zindex: 100,
+                    view: f.view.clone(),
+                    ..Default::default()
+                })
+            },
+        ] {
+            let mut live = frame.clone();
+            change(&mut live);
+            assert!(click.command(&update, &live).is_none());
+        }
+        assert!(hit(7, Motion::Press { gesture: 1 })
+            .command(&update, &frame)
+            .is_none());
+        click.column = 7;
+        assert!(click.command(&update, &frame).is_none());
+        click.motion = Motion::Completion { action: Previous };
+        assert!(click.command(&update, &frame).is_some());
+        frame.completion.as_mut().unwrap().first += 1;
+        assert!(matches!(
+            click.command(&update, &frame),
+            Some(Vim9Command::CompletionInput {
+                menu_id: 81,
+                index: 20,
+                motion: Previous
+            })
+        ));
+        frame.completion.as_mut().unwrap().menu_id += 1;
+        assert!(click.command(&update, &frame).is_none());
+        frame.completion.as_mut().unwrap().menu_id -= 1;
+        click.source_row_offset = 1;
+        assert!(click.command(&update, &frame).is_none());
+    }
+
+    #[test]
     fn wheel_only_moves_the_original_view_and_respects_the_shared_line_budget() {
         let (painted, mut current) = sample();
         let mut hit = Hit {
@@ -633,6 +815,18 @@ mod tests {
         assert!(hit.command(&painted, &current).is_none());
         hit.motion = Motion::Scroll { lines: 1 };
         current.windows[0].topline += 1;
+        assert!(matches!(
+            hit.command(&painted, &current),
+            Some(Vim9Command::ScrollView {
+                topline: 11,
+                lines: 1,
+                ..
+            })
+        ));
+        current.windows[0].scroll_ack += 1;
+        assert!(hit.command(&painted, &current).is_none());
+        current.windows[0].scroll_ack = 0;
+        current.windows[0].topline = 30;
         assert!(hit.command(&painted, &current).is_none());
         current.windows[0].topline = 10;
         hit.generation = "6".into();

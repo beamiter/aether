@@ -83,7 +83,7 @@ function installVim9(document, invoke) {
     getEpoch: inputEntry,
     commit: sendText,
     typed: keyboard.text,
-    onCompose: () => { keyboard.clearText(); motion.stop(); },
+    onCompose: () => { keyboard.clearText(); surface.cancel(); motion.stop(); },
     preedit: text => { preedit.textContent = text; preedit.hidden = !text; },
     afterEnd: callback => setTimeout(callback, 0),
     canCommit: () => document.activeElement === input,
@@ -109,8 +109,8 @@ function installVim9(document, invoke) {
       const row = cursor.row + (display.offsets.get(paintedRender.window) ?? 0);
       placeInput(row,cursor.column,metrics);
     }
-  }, () => !reduced?.matches && !document.hidden && root.open && !ime.isComposing() && !surface.dragging);
-  reduced?.addEventListener('change',motion.stop);
+  }, () => !document.hidden && root.open && !ime.isComposing(), () => !reduced?.matches);
+  reduced?.addEventListener('change', () => { surface.cancel(); motion.stop(); });
   globalThis.addEventListener?.('blur',motion.stop);
   document.addEventListener('visibilitychange',motion.stop);
   const surface=installVimSurface({
@@ -173,6 +173,7 @@ function installVim9(document, invoke) {
     }
     guiCanvas.hidden = !showNative;
     if (!showNative) {
+      surface.cancel();
       motion.clear();
       paintedRender = null;
     } else if (paintedRender !== frame || paintedScale !== scale || paintedFont !== TERMINAL_FONT) {
@@ -340,6 +341,10 @@ function installVim9(document, invoke) {
     }
     if(ime.isComposing()||!byId('vim9-paste-review').hidden||!root.open||
        event.target!==input&&event.target.closest?.('input,textarea,select,[contenteditable]'))return;
+    if (!['Alt','Control','Shift','Meta'].includes(event.key)) {
+      motion.interrupt();
+      surface.cancel();
+    }
     const shortcut=project.binding(event,current?.mode);
     if(!shortcut||shortcut!=='open'&&(!current?.connected||!inputEntry())||shortcut==='open'&&open.disabled)return;
     event.preventDefault();event.stopPropagation();

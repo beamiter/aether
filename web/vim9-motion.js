@@ -25,69 +25,83 @@ function displacement(old, next) {
   return edge ? -edge.row : null;
 }
 
-function covered(win, shift) {
-  if (!win.native_scroll || !win.overscan || !Number.isFinite(shift) || Math.abs(shift) > 8) return false;
-  for (let i = 1; i <= Math.ceil(Math.abs(shift)); i++) {
+// Only use contiguous source rows that Vim actually sampled. A held
+// selection keeps its last image when Visual mode turns off wheel input.
+function bounded(win, shift, held) {
+  if ((!win.native_scroll && !(held && win.native_pointer)) || !win.overscan ||
+      !Number.isFinite(shift)) return 0;
+  const sign = Math.sign(shift), distance = Math.min(8, Math.abs(shift));
+  for (let i = 1; i <= Math.ceil(distance); i++) {
     const row = shift > 0 ? -i : win.view.rows + i - 1;
-    if (!win.overscan.some(edge => edge.row === row && Array.isArray(edge.runs))) return false;
+    if (!win.overscan.some(edge => edge.row === row && Array.isArray(edge.runs))) return sign * (i - 1);
   }
-  return true;
+  return sign * distance;
 }
 
-const eligible = frame => frame?.supported && frame.mode === 'n' && frame.windows.length &&
-  !frame.completion && !frame.popups.length;
+const eligible = (frame, held) => frame?.supported && frame.windows.length &&
+  !frame.completion && !frame.popups.length &&
+  (frame.mode === 'n' || frame.mode === 'i' || (held && frame.mode === 'v'));
 
 // Keep the last *painted* coordinates for retargeting and pointer inversion.
-// No active clock is needed once the final, cell-aligned image is shown.
-export function vimMotion(paint, allowed) {
-  let frame, request = null, display = stationary, caret = null;
+// Pixel offsets are positions. Only discrete steps need a running clock.
+export function vimMotion(paint, allowed, animate = () => true) {
+  let frame, request = null, display = stationary, caret = null, held = null;
   const scroll = new Map();
   function clear() {
     if (request !== null) cancelAnimationFrame(request);
-    request = frame = caret = null;
+    request = frame = caret = held = null;
     scroll.clear();
     display = stationary;
   }
   function stop() {
-    const moving = request !== null;
+    const moving = display.cursor || display.offsets.size;
+    const old = frame;
     clear();
+    if (eligible(old, null)) frame = old;
     if (moving) paint(stationary);
   }
-  function draw(force = true) {
+  function draw() {
     if (!allowed()) { stop(); return; }
     const now = performance.now(), offsets = new Map();
     const remaining = start => Math.max(0, Math.min(1, 1 - (now - start) / duration)) ** 3;
+    let ticking = false;
     for (const [id, {start, offset}] of scroll) {
-      const left = remaining(start);
-      if (!left) scroll.delete(id);
-      else offsets.set(id, offset * left);
+      const direct = start === null;
+      const left = direct ? 1 : animate() ? remaining(start) : 0;
+      if (!left || !offset) scroll.delete(id);
+      else {
+        offsets.set(id, offset * left);
+        if (!direct) ticking = true;
+      }
     }
     let cursor = null;
     if (caret) {
-      const left = remaining(caret.start);
+      const left = animate() ? remaining(caret.start) : 0;
       if (!left) caret = null;
-      else cursor = {row: frame.cursor.row + left * caret.dy, column: frame.cursor.column + left * caret.dx};
+      else {
+        // Paint and IME apply the split translation afterwards. Keep the
+        // caret still on screen if j/k scrolls the text at 'scrolloff'.
+        cursor = {row: frame.cursor.row + left * caret.dy - (offsets.get(frame.window) ?? 0),
+          column: frame.cursor.column + left * caret.dx};
+      }
     }
-    // A stationary sub-row position costs no repeated canvas paints.
-    if (force || cursor || display.cursor || offsets.size !== display.offsets.size ||
-        [...offsets].some(([id, value]) => display.offsets.get(id) !== value)) {
-      display = {offsets, cursor};
-      paint(display);
-    }
-    if (request === null && (scroll.size || caret)) {
-      request = requestAnimationFrame(() => {
-        if (!allowed()) { stop(); return; }
-        request = null;
-        draw(false);
-      });
+    display = {offsets, cursor};
+    paint(display);
+    if (request === null && (ticking || caret)) {
+      request = requestAnimationFrame(() => { request = null; draw(); });
+    } else if (request !== null && !ticking && !caret) {
+      cancelAnimationFrame(request);
+      request = null;
     }
   }
   function update(next, continuous) {
     const old = frame;
-    if (!continuous || !allowed() || !eligible(next) || !old || old.window !== next.window ||
+    if (!continuous || !allowed() || !eligible(next, held) || !old ||
+        (old.window !== next.window && held !== next.window) ||
+        (old.mode !== next.mode && !held) ||
         old.rows !== next.rows || old.columns !== next.columns || old.windows.length !== next.windows.length) {
       clear();
-      if (allowed() && eligible(next)) frame = next;
+      if (allowed() && eligible(next, null)) frame = next;
       paint(stationary);
       return;
     }
@@ -95,45 +109,75 @@ export function vimMotion(paint, allowed) {
     frame = next;
     const previous = new Map(old.windows.map(win => [win.window, win]));
     const shifts = new Map();
-    let moved = false;
+    let stepped = false, jump = false;
     for (const win of next.windows) {
-      const prior = previous.get(win.window);
+      const id = win.window, prior = previous.get(id);
       if (!sameSplit(prior, win)) { clear(); frame = next; paint(stationary); return; }
-      if (win.topline === prior.topline && win.skipcol === prior.skipcol) {
-        const pending = scroll.get(win.window);
-        if (pending && covered(win, pending.offset)) shifts.set(win.window, pending);
+      const pending = scroll.get(id);
+      const ack = win.scroll_ack !== prior.scroll_ack;
+      const moved = win.topline !== prior.topline || win.skipcol !== prior.skipcol;
+      if (!moved) {
+        if (pending && bounded(win, pending.offset, held === id) === pending.offset &&
+            !(ack && win.scroll_rows === 0)) shifts.set(id, pending);
         continue;
       }
-      moved = true;
+      // Vim advances the selection itself at a captured edge. Never offset
+      // the replacement image by the row that just left this split.
+      if (held) continue;
       const delta = displacement(prior, win);
-      if (!delta || !prior.native_scroll) continue;
-      const offset = delta + (display.offsets.get(win.window) ?? 0);
-      if (offset && covered(win, offset)) {
-        const start = Math.max(now, scroll.get(win.window)?.start ?? 0);
-        shifts.set(win.window, {start, offset});
+      const direct = pending?.start === null;
+      const offset = delta + (display.offsets.get(id) ?? 0);
+      const fits = delta && prior.native_scroll && bounded(win, offset, false) === offset;
+      if (id === next.window) {
+        stepped = !!fits && !ack && !direct;
+        jump = !stepped;
+      }
+      if (fits && offset && (direct || (animate() && next.mode === 'n'))) {
+        shifts.set(id, {start: direct ? null : now, offset});
       }
     }
     scroll.clear();
     for (const [id, move] of shifts) scroll.set(id, move);
     const from = old.cursor, to = next.cursor;
-    if (moved || scroll.size || !from?.visible || !to?.visible || from.width !== to.width ||
-        from.appearance?.shape !== to.appearance?.shape || !to.appearance) caret = null;
-    else if (from.column !== to.column || from.row !== to.row) {
+    if (held || jump || !animate() || next.mode !== 'n' ||
+        scroll.get(next.window)?.start === null || !from?.visible || !to?.visible ||
+        from.width !== to.width || from.appearance?.shape !== to.appearance?.shape || !to.appearance) caret = null;
+    else if (stepped || from.column !== to.column || from.row !== to.row) {
       const pos = display.cursor ?? from;
-      const dx = pos.column - to.column, dy = pos.row - to.row;
+      const dx = pos.column - to.column, dy = pos.row + (display.offsets.get(old.window) ?? 0) - to.row;
       caret = Math.abs(dx) <= 12 && Math.abs(dy) <= 4 ? {start: now, dx, dy} : null;
     }
     draw();
   }
   function precision(id, lines) {
     const win = frame?.windows.find(win => win.window === id);
-    const offset = (display.offsets.get(id) ?? 0) - lines;
-    if (!win || !allowed() || !covered(win, offset)) return;
-    // Pixel events already include OS momentum. Follow them directly, then
-    // settle any sub-row remainder once the burst and IPC have gone quiet.
-    scroll.set(id, {offset, start: performance.now() + 160});
+    if (!win || held || !allowed()) return;
+    const offset = bounded(win, (display.offsets.get(id) ?? 0) - lines, false);
+    if (offset === (display.offsets.get(id) ?? 0) && !scroll.has(id)) return;
+    scroll.set(id, {offset, start: null});
     caret = null;
     draw();
   }
-  return {update, precision, stop, clear, get offsets() { return display.offsets; }};
+  function capture(id) {
+    held = id;
+    const offset = display.offsets.get(id);
+    scroll.clear();
+    if (offset) scroll.set(id, {offset, start: null});
+    caret = null;
+    if (frame) draw();
+  }
+  function release() {
+    if (!held) return;
+    held = null;
+    if (display.offsets.size) {
+      for (const move of scroll.values()) move.start = performance.now();
+      draw();
+    }
+  }
+  // Keyboard edits supersede touchpad fractions, but a repeat key should
+  // still retarget the active discrete animation at the visible location.
+  function interrupt() {
+    if (held || [...scroll.values()].some(move => move.start === null)) stop();
+  }
+  return {update, precision, capture, release, interrupt, stop, clear, get offsets() { return display.offsets; }};
 }
