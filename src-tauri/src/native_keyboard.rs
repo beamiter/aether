@@ -2,7 +2,9 @@
 use std::collections::VecDeque;
 use tauri_terminal_frame_bridge::live::{KeyEvent, KeyPhase, NativeKeyState};
 
-const SAMPLE_LIMIT: usize = 64;
+// enqueueLogical in web/app.js reserves separate slots for 128 key presses
+// and 128 releases while the WebView waits for the first receipt.
+const SAMPLE_LIMIT: usize = 128 + 128;
 const MATCH_WINDOW_MS: u64 = 350;
 
 #[derive(Default)]
@@ -144,6 +146,51 @@ fn snapshot(event: &gtk::gdk::EventKey, keymap: &gtk::gdk::Keymap, down: bool) -
 mod tests {
     use super::*;
     use jterm_engine::input::KeyboardLocks;
+
+    #[test]
+    fn webview_burst_keeps_the_first_stroke_and_overflow_evicts_only_the_first_press() {
+        for overflow in [false, true] {
+            let mut samples = Samples::default();
+            // A single '3' followed by '2's distinguishes the oldest pair
+            // even when the entire burst fits in one timestamp window.
+            for index in 0..(256 + usize::from(overflow)) {
+                let (hardware, ch) = if index < 2 { (12, '3') } else { (11, '2') };
+                let down = index % 2 == 0;
+                samples.remember(Sample {
+                    hardware,
+                    function: None,
+                    down,
+                    character: Some(ch),
+                    shift: false,
+                    at_ms: 500 + index as u64,
+                    state: NativeKeyState {
+                        base: down.then_some(ch),
+                        locks: KeyboardLocks::default(),
+                    },
+                });
+            }
+            assert_eq!(samples.recent.len(), 256);
+            let mut event = KeyEvent {
+                phase: KeyPhase::Press,
+                name: "3".into(),
+                code: "Digit3".into(),
+                shift: false,
+                alt: false,
+                ctrl: false,
+                super_key: false,
+                caps_lock: false,
+                num_lock: false,
+                focus_generation: 0,
+                text: Some("3".into()),
+                native_time: Some(500),
+            };
+            assert_eq!(samples.take(&mut event).is_some(), !overflow);
+            event.phase = KeyPhase::Release;
+            event.text = None;
+            event.native_time = Some(501);
+            assert!(samples.take(&mut event).is_some());
+        }
+    }
 
     #[test]
     fn native_keyboard_samples_match_phase_code_character_modifiers_and_time_in_order() {

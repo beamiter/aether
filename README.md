@@ -1270,6 +1270,13 @@ before sharing. Each addition uses the same code as `x`. Different ranges
 of one file stay separate. Adding the same range again updates it in place.
 Keep up to eight excerpts and 64 KiB including links, fences and separators.
 
+**Quick sequences.** While the preview is focused, press `a` then `0` to
+collect and copy. Press `a`, `z`, `l` to collect, clear, then try copying
+links. The empty collection leaves the clipboard unchanged. Aether keeps
+input in attachment order while the file path appears and the original
+preview returns. Search and chat keep their text input. Changing the
+active session can cancel a pending request.
+
 **Remove overlap.** Collect lines 8–10 and 10–12, then press `0` to copy
 lines 8–12 once. Press `2` to copy the original second selection. The merged
 export groups files by first appearance and sorts ranges by line number.

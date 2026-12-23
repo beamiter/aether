@@ -1,7 +1,7 @@
 //! Resolve native Codex file actions entirely on the local PTY owner. Never
 //! accept a renderer-supplied path or read the desktop clipboard.
 use super::{Attachment, LocalSessions};
-use crate::codex_preview::{open_system, Action, Feedback, Poll, Preview, Target};
+use crate::codex_preview::{open_system, Action, Feedback, Poll, Preview, Resume, Target};
 use crate::vim9_workbench::shell;
 use jterm_engine::{frame::CellFrame, grid::Color};
 use std::sync::{Arc, Mutex};
@@ -148,7 +148,12 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
 
         // Once the first p is admitted, never replay the original key/click
         // into a different tab, into the composer, or after a late response.
-        for _ in 0..100 {
+        // The WebView's bounded per-attachment FIFO waits on this receipt.
+        // Keep that ordering fence until the reader has actually returned:
+        // the next key must not be interpreted on the temporary path page.
+        let mut restoring = false;
+        let mut staged = None;
+        while !preview.expired() {
             std::thread::sleep(Duration::from_millis(10));
             let result = LocalSessions::with_lock(&sessions, |local| {
                 local.input_pty(&owner, |owned, epoch| {
@@ -159,12 +164,25 @@ pub(crate) async fn try_open<R: tauri::Runtime>(
                     let Some(text) = screen(&frame) else {
                         return Ok(Poll::Cancel);
                     };
-                    let result = preview.poll(&text, pid);
-                    let Poll::Restore(target) = result else {
-                        return Ok(result);
+                    let target = if restoring {
+                        match preview.restored(&text, pid) {
+                            Resume::Waiting => return Ok(Poll::Waiting),
+                            Resume::Cancel => return Ok(Poll::Cancel),
+                            Resume::Ready => staged.take(),
+                        }
+                    } else {
+                        let result = preview.poll(&text, pid);
+                        let Poll::Restore(target) = result else {
+                            return Ok(result);
+                        };
+                        bridge.text(epoch, "p")?;
+                        if preview.queueable() {
+                            staged = target;
+                            restoring = true;
+                            return Ok(Poll::Waiting);
+                        }
+                        target
                     };
-                    // Admit the restore for the same live lease before adding.
-                    bridge.text(epoch, "p")?;
                     Ok(Poll::Restore(match target {
                         Some(Target::Collect(excerpt)) => {
                             Some(Target::Notice(owned.codex_collection.add(excerpt)))
