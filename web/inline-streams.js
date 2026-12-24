@@ -1,3 +1,4 @@
+import {fragmentPacket,streamVideo} from './stream-video.js';
 // The desktop Channel owns placements and small immutable posters. Only the
 // active acknowledged view can pull video. No callback can target a successor
 // attachment, even if the new terminal happens to allocate the same image ID.
@@ -30,14 +31,15 @@ function decode(buffer, image, previous) {
   return {wait, sample:{index,pixels}};
 }
 
-export function createInlineStreams({request,visible,redraw}) {
+export function createInlineStreams({request,visible,redraw,codecs=0}) {
   const active = new Map();
   let binding;
 
   function release(image,task) {
     active.delete(image);
     clearTimeout(task.timer);
-    samples.get(image)?.video?.close();
+    task.web?.close();
+    samples.get(image)?.video?.close?.();
     samples.delete(image);
   }
   function clear() {
@@ -47,17 +49,37 @@ export function createInlineStreams({request,visible,redraw}) {
   async function poll(image,task) {
     if (active.get(image) !== task) return;
     const schedule = delay => {
+      if (!Number.isFinite(delay)) return;
       task.timer = setTimeout(()=>poll(image,task),delay);
       task.timer.unref?.();
     };
-    if (!visible(image)) return schedule(125);
+    if (!visible(image)) {task.web?.pause();return schedule(125);}
     const previous = samples.get(image)?.index ?? 0n;
     const started = performance.now();
     try {
       // At most one unacknowledged request per admitted image. A delayed
       // WebView skips obsolete frames using the decoder's playback clock.
-      const buffer = await request(binding,image.id,previous ? String(previous) : null);
+      if (task.web) {
+        const delay = task.web.next();
+        if (delay) return schedule(delay);
+      }
+      const args = [binding,image.id,previous ? String(previous) : null];
+      if (codecs) args.push(codecs);
+      const buffer = await request(...args);
       if (active.get(image) !== task) return;
+      const part = fragmentPacket(buffer,codecs);
+      if (part) {
+        task.web ??= streamVideo(part, sample => {
+          if (active.get(image) !== task || !visible(image)) return;
+          samples.set(image,sample);
+          redraw();
+        }, () => {
+          if (active.get(image) === task) release(image,task);
+        });
+        task.web.accept(part);
+        return schedule(0);
+      }
+      if (task.web) throw new Error('unexpected change of decoder');
       if (!visible(image)) return schedule(125);
       const {wait,sample} = decode(buffer,image,previous);
       if (sample) {

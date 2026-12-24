@@ -527,11 +527,16 @@ async fn sample_terminal_stream<R: tauri::Runtime>(
     owner: Attachment,
     image: local_sessions::Counter,
     previous: Option<local_sessions::Counter>,
+    codecs: Option<u8>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<tauri::ipc::Response, String> {
     require_terminal_window(&window)?;
     let sample = run_attached(bridge.inner().clone(), owner, move |bridge, _| {
-        bridge.sample_stream(image.get(), previous.map_or(0, |v| v.get()))
+        bridge.pull_stream(
+            image.get(),
+            previous.map_or(0, |v| v.get()),
+            codecs.unwrap_or_default(),
+        )
     })
     .await?;
     // Copy a changed frame into the IPC response after releasing the session lock.

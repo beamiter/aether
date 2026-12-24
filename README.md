@@ -319,13 +319,28 @@ python3 ../jterm_core/scripts/stream_media.py --av1 --width 32 /path/to/video.we
 ```
 
 The JTS sender transcodes to a paced H.264 or AV1 stream, with optional Opus
-audio. An acknowledged live placement pulls the latest frame on the shared
-decoder's playback clock. Each placement has at most one outstanding request.
-Unchanged samples cost only a 16-byte status reply. New frames cross native
-IPC as RGBA8, with an explicit copy into the response. WebViews that support
-WebCodecs can transfer the response buffer into a VideoFrame and draw it
-directly. Other engines reuse a single ImageData-backed canvas. This path
-does not guarantee GPU buffer sharing across the native/WebView boundary.
+audio. Only the foreground, acknowledged view can consume a live stream. It
+negotiates playback once per placement with one IPC request in flight.
+
+- A WebView with MediaSource, a compatible fragmented MP4 codec and
+  requestVideoFrameCallback can receive compressed video. FFmpeg copies
+  the video track from Matroska into short MP4 fragments without decoding.
+  The WebView plays a muted, local blob and draws the video into the terminal
+  canvas at presentation time. This avoids per-frame RGBA IPC. Browser,
+  driver and codec support determine hardware acceleration and any copies
+  during canvas composition. A compressed path alone does not prove GPU
+  zero-copy. Up to four remuxers use two queued 32 KiB chunks each. The
+  WebView throttles input above two seconds of queued video and periodically
+  evicts old ranges. A stale owner times out after ten seconds.
+- Streams with sound enabled and an audio track always use the shared
+  FFmpeg and ffplay player to preserve the audio clock. Unsupported codecs
+  or WebViews and `JTERM_MEDIA_HWACCEL=off` use this same CPU video path.
+  Unchanged samples cost a 16-byte status reply. Changed frames cross IPC
+  as copied RGBA8. WebCodecs can transfer the response buffer into a
+  VideoFrame. Other engines reuse an ImageData-backed canvas.
+
+A compressed stream has one reader. If decoding fails after negotiation,
+restart the sender with the host's `JTERM_MEDIA_HWACCEL=off` setting.
 Terminal switching revokes the stream's audio lease, and hidden surfaces stop
 requesting frames. A paused or slow terminal can overrun the bounded decoder
 queue. In that case restart the sender. History and passive panes have the
@@ -347,7 +362,15 @@ transports the test packets in place of Tauri IPC. Late frames can be skipped.
 ```sh
 cargo build --locked --manifest-path bridge/Cargo.toml --example stream_frame
 python3 scripts/test-stream-canvas.py --seconds 34
+python3 scripts/test-stream-canvas.py --seconds 34 --compressed
+python3 scripts/test-stream-canvas.py --seconds 6 --compressed --av1
 ```
+
+The compressed checks require MediaSource playback in Chromium and reject
+raw RGBA replies. They report binary response bytes including status trailers
+before the Playwright test transport. The AV1 fixture uses 128×72 pixels,
+the H.264 fixture 96×54. These are functional checks, separate from the
+canvas readback benchmark and from the full Tauri audio test.
 
 Images move with their rows and reconnect with the retained shell.
 **Recover output snapshot** can

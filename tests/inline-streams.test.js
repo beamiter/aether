@@ -95,3 +95,85 @@ test('WebCodecs transfers the response backing, closing superseded and detached 
   player.clear();
   assert.deepEqual(closed,[red,blue]);
 });
+
+test('compressed packets require codec agreement and have a bounded size',async()=>{
+  const {fragmentPacket}=await import('../web/stream-video.js');
+  const part=(format,data,delay)=>{
+    const buffer=packet(format,data,delay);
+    new DataView(buffer).setUint32(buffer.byteLength-4,0x314d544a,true);
+    return buffer;
+  };
+  const h264=24n*256n+1n, av1=h264+1n;
+  assert.deepEqual(fragmentPacket(part(h264,red,0),1),
+    {codec:1,fps:24,data:new Uint8Array(red),eof:false});
+  assert.equal(fragmentPacket(part(av1,null,0xffffffff),2).eof,true);
+  assert.equal(fragmentPacket(part(av1,null,16000),3).eof,false);
+  assert.throws(()=>fragmentPacket(part(av1,red,0),1));
+  assert.throws(()=>fragmentPacket(part(1n,red,0),1));
+  assert.throws(()=>fragmentPacket(part(h264,new Uint8Array(32769),0),1));
+  assert.throws(()=>fragmentPacket(part(av1,red,0xffffffff),3));
+});
+
+test('native fallback is retained after a WebView advertises compressed video',async()=>{
+  const image=makeImage(), updates=[];
+  const player=createInlineStreams({
+    codecs:3,
+    request:async(o,id,previous,codecs)=>{
+      assert.equal(codecs,3);
+      return packet(1n,red);
+    },
+    visible:()=>true,
+    redraw:()=>updates.push([...streamSample(image).pixels]),
+  });
+  player.update(owner,frame(image));
+  await Promise.resolve();
+  assert.deepEqual(updates,[red]);
+  player.clear();
+});
+
+test('a compressed stream pauses when hidden, appends once, and detaches its blob',async t=>{
+  const {streamVideo}=await import('../web/stream-video.js');
+  let source,callback,played=0,paused=0,revoked=false,cancelled=false;
+  const appends=[], samples=[];
+  const buffer={buffered:{length:0},appendBuffer:bytes=>appends.push([...bytes])};
+  const video={
+    requestVideoFrameCallback(fn){callback=fn;return 17;},
+    cancelVideoFrameCallback(id){assert.equal(id,17);cancelled=true;},
+    play(){played++;return Promise.resolve();},
+    pause(){paused++;},
+    removeAttribute(name){delete this[name];},
+    load(){},
+  };
+  for (const key of ['MediaSource','document']) {
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    t.after(()=>{if (old) Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  globalThis.document={createElement:name=>{assert.equal(name,'video');return video;}};
+  globalThis.MediaSource=class {
+    constructor(){source=this;}
+    addSourceBuffer(type){assert.match(type,/avc1/);return buffer;}
+  };
+  t.mock.method(URL,'createObjectURL',()=> 'blob:local');
+  t.mock.method(URL,'revokeObjectURL',url=>{assert.equal(url,'blob:local');revoked=true;});
+  const format={codec:1,fps:24};
+  const player=streamVideo(format,s=>samples.push(s),()=>assert.fail('unexpected failure'));
+  player.accept({...format,data:new Uint8Array(red)});
+  assert.ok(player.next()>0);
+  source.onsourceopen();
+  assert.ok(player.next()>0);
+  assert.equal(video.muted,true);
+  assert.deepEqual(appends,[red]);
+  callback(0,{mediaTime:0.5});
+  assert.deepEqual(samples,[{index:13n,video}]);
+  player.pause();
+  assert.equal(paused,1);
+  assert.equal(player.next(),0);
+  assert.equal(played,2);
+  assert.throws(()=>player.accept({...format,codec:2,data:new Uint8Array(red)}));
+  player.close();
+  callback(0,{mediaTime:1});
+  assert.equal(samples.length,1);
+  assert.equal(video.src,undefined);
+  assert.ok(cancelled && revoked);
+  assert.equal(player.next(),Infinity);
+});

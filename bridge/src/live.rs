@@ -1548,7 +1548,9 @@ impl LiveBridge {
                 if raster.is_stream() {
                     self.streams.entry(id).or_insert_with(|| {
                         streams.remove(&id).unwrap_or_else(|| {
-                            streams::ActiveStream(image.shared_raster().expect("visible stream"))
+                            streams::ActiveStream::new(
+                                image.shared_raster().expect("visible stream"),
+                            )
                         })
                     });
                 } else {

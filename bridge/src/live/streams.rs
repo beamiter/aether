@@ -1,10 +1,23 @@
 //! Pull the newest visible frame independently of terminal revisions. Only
 //! ACKed foreground placements enter this table, and no URI crosses the IPC.
+mod web;
 use super::LiveBridge;
 use jterm_engine::terminal::InlineRaster;
+use std::sync::Mutex;
 use std::{sync::Arc, time::Instant};
 
-pub(super) struct ActiveStream(pub(super) Arc<InlineRaster>);
+enum Player {
+    Unclaimed,
+    Native,
+    Web(web::WebStream),
+}
+
+pub(super) struct ActiveStream(Arc<InlineRaster>, Mutex<Player>);
+impl ActiveStream {
+    pub(super) fn new(source: Arc<InlineRaster>) -> Self {
+        Self(source, Mutex::new(Player::Unclaimed))
+    }
+}
 
 impl Drop for ActiveStream {
     fn drop(&mut self) {
@@ -12,33 +25,75 @@ impl Drop for ActiveStream {
     }
 }
 
-pub struct StreamPacket {
-    pixels: Option<Arc<Vec<u8>>>,
-    index: u64,
-    delay_us: u32,
+pub enum StreamPacket {
+    Frame {
+        pixels: Option<Arc<Vec<u8>>>,
+        index: u64,
+        delay_us: u32,
+    },
+    Fragment {
+        data: Vec<u8>,
+        format: u64,
+        delay_us: u32,
+    },
 }
 
 impl StreamPacket {
-    /// RGBA8 followed by a little-endian index, delay and magic. When the
-    /// player is still on the requested index the reply is just 16 bytes.
+    /// The common 16-byte trailer is either [index, delay, JTV1] for CPU
+    /// pixels, or [codec | fps << 8, delay, JTM1] for fragmented MP4 bytes.
     pub fn into_bytes(self) -> Vec<u8> {
-        let mut data = Vec::with_capacity(16 + self.pixels.as_ref().map_or(0, |p| p.len()));
-        if let Some(pixels) = self.pixels {
-            data.extend_from_slice(&pixels);
-        }
-        data.extend_from_slice(&self.index.to_le_bytes());
-        data.extend_from_slice(&self.delay_us.to_le_bytes());
-        data.extend_from_slice(b"JTV1");
+        let (mut data, index, delay_us, magic) = match self {
+            Self::Frame {
+                pixels,
+                index,
+                delay_us,
+            } => {
+                let mut data = Vec::with_capacity(16 + pixels.as_ref().map_or(0, |p| p.len()));
+                if let Some(pixels) = pixels {
+                    data.extend_from_slice(&pixels);
+                }
+                (data, index, delay_us, b"JTV1")
+            }
+            Self::Fragment {
+                data,
+                format,
+                delay_us,
+            } => (data, format, delay_us, b"JTM1"),
+        };
+        data.extend_from_slice(&index.to_le_bytes());
+        data.extend_from_slice(&delay_us.to_le_bytes());
+        data.extend_from_slice(magic);
         data
     }
 }
 
 impl LiveBridge {
     pub fn sample_stream(&self, image: u64, previous: u64) -> Result<StreamPacket, String> {
+        self.pull_stream(image, previous, 0)
+    }
+
+    /// Codec mask is zero for the shared CPU player, 1 for AVC and 2 for AV1.
+    pub fn pull_stream(
+        &self,
+        image: u64,
+        previous: u64,
+        codecs: u8,
+    ) -> Result<StreamPacket, String> {
         let stream = self
             .streams
             .get(&image)
             .ok_or("stream is no longer visible")?;
+        let mut player = stream.1.lock().map_err(|_| "unavailable stream")?;
+        if matches!(*player, Player::Unclaimed) {
+            *player = if previous == 0 && codecs != 0 {
+                web::WebStream::open(&stream.0, codecs).map_or(Player::Native, Player::Web)
+            } else {
+                Player::Native
+            };
+        }
+        if let Player::Web(web) = &*player {
+            return Ok(web.pull());
+        }
         let sample = jterm_media::sample_stream(&stream.0, Instant::now(), true)
             .ok_or("stream is unavailable")?;
         let index = sample.index as u64;
@@ -48,7 +103,7 @@ impl LiveBridge {
         {
             return Err("invalid stream sample".into());
         }
-        Ok(StreamPacket {
+        Ok(StreamPacket::Frame {
             pixels: (previous != index).then_some(sample.rgba),
             index,
             // Refresh the audio lease during a long still frame.
@@ -98,7 +153,7 @@ mod tests {
 
     #[test]
     fn stream_payload_preserves_full_width_index_and_can_skip_pixels() {
-        let packet = |pixels| StreamPacket {
+        let packet = |pixels| StreamPacket::Frame {
             pixels,
             index: u64::MAX,
             delay_us: 250_000,

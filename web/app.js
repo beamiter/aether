@@ -53,6 +53,7 @@ import {installPasteReview} from './paste.js';
 import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from './viewport.js';
 import {installHistory} from './history.js';
 import {createInlineStreams} from './inline-streams.js';
+import {streamCodecs} from './stream-video.js';
 import {installInlineHistory} from './inline-history.js';
 import {installCommandBlocks} from './command-blocks.js';
 import {installTerminalChat,validateChatStatus} from './terminal-chat.js';
@@ -1850,7 +1851,8 @@ function showShellStatus(info,mode){
 }
 const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
 const inlineStreams=createInlineStreams({
-  request:(owner,image,previous)=>invoke('sample_terminal_stream',{owner,image,previous}),
+  codecs:streamCodecs(),
+  request:(owner,image,previous,codecs)=>invoke('sample_terminal_stream',{owner,image,previous,codecs}),
   visible:image=>localStream?.owner===owner&&!document.hidden&&!terminalPanel.hidden&&
     !inlineHistory.active()&&visibleLiveFrame()?.images?.[image.id]===image,
   redraw:()=>repaintMedia(canvas),

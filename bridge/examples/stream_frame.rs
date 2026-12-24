@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../jterm_core/scripts/stream_media.py");
     let mut bridge = LiveBridge::local_desktop();
     bridge.enable_inline_graphics(LiveFrameFormat::Dense);
-    let command = [
+    let mut command = vec![
         "/bin/sh".into(),
         "-c".into(),
         r#"python3 -B "$@"; IFS= read -r _"#.into(),
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         file,
         "--mute".into(),
         "--max-width".into(),
-        "96".into(),
+        "128".into(),
         "--fps".into(),
         "12".into(),
         "--width".into(),
@@ -40,6 +40,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "3".into(),
         "--stretch".into(),
     ];
+    if std::env::args().any(|arg| arg == "--av1") {
+        command.push("--av1".into());
+    }
     let epoch = bridge.open_prepared_editor(6, 20, &command, &std::env::current_dir()?, &[])?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -90,8 +93,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         match rx.recv_timeout(Duration::from_millis(10)) {
             Ok(previous) => {
-                let sample =
-                    bridge.sample_stream(stream.ok_or("not acknowledged")?, previous.parse()?)?;
+                let (previous, codecs) = previous.split_once(',').unwrap_or((&previous, "0"));
+                let sample = bridge.pull_stream(
+                    stream.ok_or("not acknowledged")?,
+                    previous.parse()?,
+                    codecs.parse()?,
+                )?;
                 send(&sample.into_bytes())?;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
