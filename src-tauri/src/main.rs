@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod browser_eva;
+#[cfg(target_os = "linux")]
+mod webkit_renderer;
 use local_sessions::{HistoryRequest, LocalSessions, LocalShellStatus, TabActivation};
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::Channel, webview::PageLoadEvent, Manager};
@@ -1584,8 +1586,18 @@ fn main() {
                 .state::<Arc<Mutex<native_ime::Requests>>>()
                 .inner()
                 .clone();
+            let software = webkit_renderer::prefer_software();
             window.with_webview(move |platform| {
-                use webkit2gtk::{InputMethodContextExt, WebViewExt};
+                use webkit2gtk::{
+                    HardwareAccelerationPolicy, InputMethodContextExt, SettingsExt, WebViewExt,
+                };
+                // Change only the terminal view, never the process environment.
+                if software {
+                    if let Some(settings) = WebViewExt::settings(&platform.inner()) {
+                        settings
+                            .set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+                    }
+                }
                 native_folder_picker::install(&platform.inner());
                 native_keyboard::install(&platform.inner(), keyboard);
                 native_ime::install(&platform.inner(), ime_requests);
