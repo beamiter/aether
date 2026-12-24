@@ -1313,6 +1313,8 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 }
 @media (prefers-reduced-motion: reduce) {
   #terminal-cursor[data-focused="true"][data-idle="true"] {animation: none;}
+  .welcome-hero :is(.aura-orb, .aura-ring, .symbol-spark),
+  .welcome-hero :is(.aura-orb, .terminal-symbol)::before {animation: none !important;}
 }
 #terminal-selection, #inline-history-selection {position: absolute; inset: 0; pointer-events: none;}
 #inline-history-selection {z-index: 2; overflow: hidden;}
@@ -1751,52 +1753,24 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #terminal-panes[data-maximized="true"] > section:not(#active-pane) {display: none;}
 #terminal-panes[data-maximized="true"] > #active-pane {grid-area: 1 / 1 / 2 / 2; order: 0;}
 
-/* ===================== Empty / Welcome Hero (Gemini Breathing Aura) ===================== */
-@keyframes aether-aura-breathe-1 {
-  0%, 100% {transform: translate(-50%, -50%) translate(-108px, -46px) scale(.92); opacity: .52;}
-  33% {transform: translate(-50%, -50%) translate(-58px, -78px) scale(1.16); opacity: .78;}
-  66% {transform: translate(-50%, -50%) translate(-132px, -10px) scale(1.04); opacity: .62;}
+/* ===================== Empty / Welcome Hero ===================== */
+/* Breathe by moving already-painted gradients around the card. Nothing
+   behind the text needs to be re-blurred as the lights move. */
+@keyframes aether-aura-breathe {
+  0%, 100% {transform: scale(.92); opacity: .58;}
+  50% {transform: scale(1.12); opacity: 1;}
 }
-@keyframes aether-aura-breathe-2 {
-  0%, 100% {transform: translate(-50%, -50%) translate(112px, -34px) scale(1.04); opacity: .48;}
-  40% {transform: translate(-50%, -50%) translate(68px, 42px) scale(1.22); opacity: .74;}
-  75% {transform: translate(-50%, -50%) translate(136px, -62px) scale(.9); opacity: .56;}
-}
-@keyframes aether-aura-breathe-3 {
-  0%, 100% {transform: translate(-50%, -50%) translate(18px, 76px) scale(.96); opacity: .42;}
-  50% {transform: translate(-50%, -50%) translate(-44px, 52px) scale(1.24); opacity: .7;}
-}
-@keyframes aether-aura-breathe-4 {
-  0%, 100% {transform: translate(-50%, -50%) translate(0, -18px) scale(.9); opacity: .46;}
-  50% {transform: translate(-50%, -50%) translate(0, -18px) scale(1.16); opacity: .82;}
-}
-@keyframes aether-aura-ring-spin {
-  from {transform: translate(-50%, -50%) rotate(0deg) scale(.97); opacity: .42;}
-  50% {transform: translate(-50%, -50%) rotate(180deg) scale(1.06); opacity: .72;}
-  to {transform: translate(-50%, -50%) rotate(360deg) scale(.97); opacity: .42;}
+@keyframes aether-aura-orbit {
+  0%, 100% {transform: rotate(-10deg) scale(.96); opacity: .62;}
+  50% {transform: rotate(7deg) scale(1.04); opacity: .95;}
 }
 @keyframes aether-spark-pulse {
-  0%, 100% {opacity: .62; transform: scale(.92) rotate(0deg);}
-  50% {opacity: 1; transform: scale(1.14) rotate(12deg);}
-}
-@keyframes aether-emblem-breathe {
-  0%, 100% {
-    box-shadow:
-      0 0 0 1px rgba(138, 180, 248, .35),
-      0 10px 30px rgba(66, 133, 244, .28),
-      0 0 46px rgba(155, 114, 203, .22),
-      inset 0 1px 0 rgba(255, 255, 255, .18);
-  }
-  50% {
-    box-shadow:
-      0 0 0 1px rgba(192, 132, 252, .52),
-      0 14px 40px rgba(56, 189, 248, .38),
-      0 0 68px rgba(217, 101, 112, .26),
-      inset 0 1px 0 rgba(255, 255, 255, .28);
-  }
+  0%, 100% {opacity: .48; transform: scale(.78);}
+  50% {opacity: 1; transform: scale(1.14);}
 }
 
 .welcome-hero {
+  --aura-cycle: 6.4s;
   position: relative;
   display: grid;
   align-content: center;
@@ -1824,63 +1798,99 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   display: none;
 }
 .welcome-aura {
+  /* Anchor to the card edges on large displays and the pane on small ones. */
+  --rx: min(27cqw, 288px);
+  --ry: min(22cqh, 146px);
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 0;
   overflow: hidden;
+  background: radial-gradient(ellipse at center, #202e58, #0d1428 58%, #090e19);
 }
-.welcome-aura .aura-orb {
+.aura-orb {
   position: absolute;
-  left: 50%;
-  top: 46%;
-  border-radius: 50%;
-  filter: blur(48px);
-  will-change: transform, opacity;
+  width: min(76cqw, 610px);
+  height: min(90cqh, 570px);
+  translate: -50% -50%;
+  background: radial-gradient(ellipse closest-side, rgb(var(--light) / .74),
+    rgb(var(--light) / .32) 42%, rgb(var(--light) / .08) 72%, transparent);
+  animation: aether-aura-breathe var(--aura-cycle) ease-in-out infinite;
 }
-.welcome-aura .aura-orb-1 {
-  width: 340px;
-  height: 280px;
-  background: radial-gradient(circle, rgba(66, 133, 244, .46) 0%, rgba(56, 189, 248, .22) 48%, transparent 74%);
-  animation: aether-aura-breathe-1 9.5s ease-in-out infinite;
+.aura-orb-1 {
+  --light: 35 190 241;
+  left: calc(50% - var(--rx));
+  top: calc(50% - var(--ry));
 }
-.welcome-aura .aura-orb-2 {
-  width: 320px;
-  height: 270px;
-  background: radial-gradient(circle, rgba(155, 114, 203, .44) 0%, rgba(168, 85, 247, .2) 50%, transparent 74%);
-  animation: aether-aura-breathe-2 11s ease-in-out infinite;
+.aura-orb-2 {
+  --light: 149 95 252;
+  left: calc(50% + var(--rx));
+  top: calc(50% - var(--ry));
+  animation-delay: -.7s;
 }
-.welcome-aura .aura-orb-3 {
-  width: 290px;
-  height: 230px;
-  background: radial-gradient(circle, rgba(217, 101, 112, .34) 0%, rgba(236, 72, 153, .14) 50%, transparent 74%);
-  animation: aether-aura-breathe-3 8.4s ease-in-out infinite;
+.aura-orb-3 {
+  --light: 62 97 247;
+  left: calc(50% - var(--rx));
+  top: calc(50% + var(--ry));
+  animation-delay: -.4s;
 }
-.welcome-aura .aura-orb-4 {
-  width: 240px;
-  height: 210px;
-  background: radial-gradient(circle, rgba(79, 172, 254, .34) 0%, rgba(99, 102, 241, .16) 54%, transparent 76%);
-  animation: aether-aura-breathe-4 6.6s ease-in-out infinite;
+.aura-orb-4 {
+  --light: 233 99 167;
+  left: calc(50% + var(--rx));
+  top: calc(50% + var(--ry));
+  animation-delay: -1s;
 }
+.aura-orb::before {
+  content: "";
+  position: absolute;
+  left: 32%;
+  top: 41%;
+  width: 12px;
+  height: 14px;
+  background: #e7f8ff;
+  clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
+  animation: aether-spark-pulse 3.2s ease-in-out infinite;
+  animation-play-state: inherit;
+}
+.aura-orb-2::before {left: 62%; top: 55%; animation-delay: -.9s;}
+.aura-orb-3::before {left: 37%; top: 53%; animation-delay: -1.7s;}
+.aura-orb-4::before {left: 67%; top: 47%; animation-delay: -2.6s;}
 .welcome-aura .aura-ring {
   position: absolute;
   left: 50%;
-  top: 46%;
-  width: 460px;
-  height: 460px;
+  top: 50%;
+  width: min(85cqw, 850px);
+  height: min(74cqh, 490px);
+  translate: -50% -50%;
+  animation: aether-aura-orbit 19.2s ease-in-out infinite;
+}
+.aura-ring::before, .aura-ring::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   border-radius: 50%;
-  background: conic-gradient(
-    from 0deg,
-    rgba(66, 133, 244, .22),
-    rgba(56, 189, 248, .18),
-    rgba(155, 114, 203, .24),
-    rgba(217, 101, 112, .20),
-    rgba(66, 133, 244, .22)
-  );
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px), transparent 100%);
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px), transparent 100%);
-  filter: blur(.6px);
-  animation: aether-aura-ring-spin 18s linear infinite;
+  background: conic-gradient(transparent, #ccbbff99, transparent 31%, #ffc6eb94,
+    transparent 52%, #9cc1ffa8, transparent 76%, #99faffb0, transparent);
+  -webkit-mask: radial-gradient(ellipse farthest-side, transparent calc(100% - 3px), #000b calc(100% - 1.5px), transparent);
+  mask: radial-gradient(ellipse farthest-side, transparent calc(100% - 3px), #000b calc(100% - 1.5px), transparent);
+}
+.aura-ring::after {transform: rotate(16deg) scale(.94, 1.08); opacity: .48;}
+.welcome-hero[data-theme="aura"]:not([data-session-closed="true"]) .welcome-card {
+  /* Keep the pastel title and controls legible even over light UI palettes. */
+  color-scheme: dark;
+  --fg: #e6edf7;
+  --panel: #162133;
+  --muted: #a4b5cd;
+  --accent: #85afff;
+  --border: #2b3c55;
+  --terminal-bg: #0b1321;
+  --surface-control: #2f394b;
+  --surface-control-hover: #404b5c;
+  --surface-1: #141e2f;
+  --surface-2: #222d3f;
+  color: var(--fg);
+  backdrop-filter: none;
+  border-color: #c5d9ff55;
 }
 .welcome-card {
   position: relative;
@@ -1917,7 +1927,16 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
     linear-gradient(145deg, color-mix(in srgb, var(--panel) 74%, #4285f4 26%), color-mix(in srgb, var(--panel) 88%, #1e1b4b 12%));
   color: #e8f0fe;
   font: 700 22px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  animation: aether-emblem-breathe 5.8s ease-in-out infinite;
+  box-shadow: inset 0 1px 0 #ffffff2e;
+}
+.welcome-hero[data-theme="aura"]:not([data-session-closed="true"]) .terminal-symbol::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: inherit;
+  box-shadow: 0 0 32px #4788ff8c, 0 4px 58px #af70fa6b;
+  animation: aether-aura-breathe var(--aura-cycle) ease-in-out infinite;
+  animation-play-state: inherit;
 }
 .terminal-symbol .symbol-glyph {
   background: linear-gradient(135deg, #93c5fd 0%, #c4b5fd 55%, #f9a8d4 100%);
@@ -1934,7 +1953,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   text-shadow: 0 0 10px rgba(168, 85, 247, .85);
   animation: aether-spark-pulse 3.6s ease-in-out infinite;
 }
-/* Keep the blurred backdrop still while the welcome screen is inert.
+/* Keep the animated backdrop still while the welcome screen is inert.
    Resume each effect from the same frame after the last modal closes. */
 body:has(dialog:modal) .welcome-hero :is(.aura-orb, .aura-ring, .terminal-symbol, .symbol-spark) {
   animation-play-state: paused;
@@ -1962,7 +1981,7 @@ body:has(dialog:modal) .welcome-hero :is(.aura-orb, .aura-ring, .terminal-symbol
   font-weight: 700;
   margin: 2px 0 8px;
   letter-spacing: -.025em;
-  background: linear-gradient(110deg, var(--fg) 15%, #a8c7fa 52%, #d8b4fe 82%, #f5b8c2 100%);
+  background: linear-gradient(110deg, var(--fg, var(--ui-text)) 15%, #a8c7fa 52%, #d8b4fe 82%, #f5b8c2 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -2033,7 +2052,7 @@ body:has(dialog:modal) .welcome-hero :is(.aura-orb, .aura-ring, .terminal-symbol
 }
 .welcome-startup-toggle:hover {
   border-color: rgba(138, 180, 248, .55);
-  color: var(--fg);
+  color: var(--fg, var(--ui-text));
   background: color-mix(in srgb, var(--surface-2) 85%, #4285f4 8%);
 }
 .welcome-startup-toggle input {
@@ -2066,7 +2085,7 @@ body:has(dialog:modal) .welcome-hero :is(.aura-orb, .aura-ring, .terminal-symbol
 #terminal-empty[data-session-closed="true"] h1 {
   font-size: 17px;
   background: none;
-  color: var(--fg);
+  color: var(--fg, var(--ui-text));
 }
 #terminal-empty[data-session-closed="true"] p {
   margin-bottom: 14px;
