@@ -338,6 +338,17 @@ compares full-frame pixels and measures drawing plus synchronous readback.
 It also tests the WebCodecs transfer and the ImageData fallback. For a full
 PTY-to-window check with audio, add `--stream 34` to the native smoke command.
 
+To exercise the v9 bridge and the direct Chromium VideoFrame path together,
+run the following from this directory. This muted test starts a local PTY,
+streams a 34-second H.264 fixture at 12 fps, checks all 33 color changes in
+Canvas and verifies that the last displayed frame is number 408. Playwright
+transports the test packets in place of Tauri IPC. Late frames can be skipped.
+
+```sh
+cargo build --locked --manifest-path bridge/Cargo.toml --example stream_frame
+python3 scripts/test-stream-canvas.py --seconds 34
+```
+
 Images move with their rows and reconnect with the retained shell.
 **Recover output snapshot** can
 replace an invalid Channel frame or resume compatibility polling after a
