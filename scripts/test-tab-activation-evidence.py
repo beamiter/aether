@@ -122,8 +122,22 @@ class TabCloseEvidence(unittest.TestCase):
             close_tab(self.driver, (4, "added"), (3, "original"))
 
     def test_fresh_refusal_allows_one_new_request_for_same_shell(self):
-        self.attempt(self.before, self.refused, self.refused, {"tabs": [["g1", "3", True]]})
-        self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
+        for status in (WORKBENCH["STALE_CLOSE"], WORKBENCH["WORK_CHANGED_CLOSE"]):
+            with self.subTest(status=status):
+                self.driver.reset_mock()
+                refused = dict(self.before, status=status)
+                self.attempt(self.before, refused, refused, {"tabs": [["g1", "3", True]]})
+                self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
+
+    def test_old_commit_refusal_or_partial_result_never_repeats_close(self):
+        refused = dict(self.before, status=WORKBENCH["WORK_CHANGED_CLOSE"])
+        partial = dict(self.before, status="Closed 0 workspace tabs. 1 panes could not close. " + refused["status"])
+        for initial, result in [(refused, refused), (self.before, partial)]:
+            with self.subTest(status=result["status"]):
+                self.driver.reset_mock()
+                with self.assertRaisesRegex(AssertionError, "tab close did not finish"):
+                    self.attempt(initial, result)
+                self.assertEqual(self.driver.click.call_args_list, [self.close])
 
     def test_second_request_cannot_retry_or_confirm_a_new_review(self):
         self.driver.execute.return_value = False

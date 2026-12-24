@@ -816,10 +816,14 @@ def exercise_pane_drag(driver, owned):
         pid = owned / name
         driver.type("#ime-input", f"echo $$ > {name}" + ENTER)
         wait_for(lambda: pid.exists() and pid.stat().st_size, "no PID from the active shell")
+        # The command card can paint before the last key receipt. Both pane
+        # capture and Close reject the gesture while that input is in flight.
         check(driver, """
+            !document.querySelector('#input').disabled &&
+            !document.querySelector('#terminal-close-tab').disabled &&
             document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
             document.querySelector('#command-block-list .command-block:last-child code')?.textContent === arguments[0]
-        """, "command did not complete", "echo $$ > " + name)
+        """, "pane did not settle after " + name, "echo $$ > " + name)
         return NATIVE["shell_identity"](pid)
 
     original = NATIVE["shell_identity"](owned / "pid-0")
@@ -843,11 +847,15 @@ def exercise_pane_drag(driver, owned):
           document.querySelector('#active-pane').getBoundingClientRect().left + 1
     """, "a left-edge drop did not retain both running panes in the requested order")
     assert identity("drag-destination") == original
-    drag(point("#focus-preview-pane-1"), down, point("#workspace-group-tabs", .8, 100), up)
+    drag(point("#focus-preview-pane-1"), down, point("#workspace-group-tabs", .8, 100))
+    check(driver, "document.querySelector('#workspace-group-tabs').dataset.paneDrop === 'true'",
+          "the sidebar did not accept the dragged pane")
+    drag(up)
     current(first)
     driver.click(last)
     current(last)
     assert identity("drag-after") == other
+    wait_for(lambda: shell_at_prompt(other), "the promoted shell did not regain the foreground")
     driver.click("#terminal-close-tab")
     check(driver, """
         document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
@@ -1368,6 +1376,28 @@ def exercise_theme_preview(driver, owned):
     print(json.dumps({"isolated_theme_preview": True, "live_shell_palette_apply_and_reset": True}), flush=True)
 
 
+def fitted_block_grid(driver):
+    # A restart or a presentation switch can paint a saved frame before
+    # the resize reaches the PTY. Match the default 12x24 cell viewport,
+    # requested dimensions and the renderer's frame before taking a reading.
+    return check(driver, """
+        (() => {
+            const get = id => document.getElementById(id);
+            const pane = get('active-pane');
+            const view = pane.querySelector('.viewport');
+            const style = getComputedStyle(view);
+            const width = view.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            const height = view.clientHeight + get('terminal-chat-transcript').offsetHeight;
+            const size = Math.floor(width / 12) + ' × ' + Math.floor(height / 24);
+            return pane.dataset.presentation === 'block' && pane.dataset.chatSurface === 'prompt' &&
+                get('fit-size').checked && !get('input').disabled &&
+                size === get('cols').value + ' × ' + get('rows').value &&
+                get('terminal-size').textContent === size &&
+                get('cursor-status').textContent.startsWith(size + ' cells') && size;
+        })()
+    """, "Block did not finish fitting the native grid")
+
+
 def exercise_local_companion(driver, binary):
     """Verify mutually exclusive surfaces without renting any PTY rows."""
     hidden = "document.querySelector('#organism-full').hidden && document.querySelector('#organism-compact').hidden"
@@ -1395,7 +1425,7 @@ def exercise_local_companion(driver, binary):
     driver.open(binary, automatic=True)
     check(driver, large + " && document.querySelector('#eva-open').hidden",
           "disabling Shared Eva did not activate the default local companion")
-    size = driver.execute("return document.querySelector('#terminal-size').textContent")
+    size = fitted_block_grid(driver)
     driver.click('#settings-open')
     check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "preferences unavailable")
     driver.click('#organism-settings summary')
@@ -1415,7 +1445,7 @@ def exercise_local_companion(driver, binary):
         return (pose.left >= card.right || pose.top >= card.bottom) &&
             document.elementFromPoint(pose.left + pose.width/2, pose.top + pose.height/2)?.id === 'organism-full';
     """), "the welcome card and the companion overlap or the pose is not clickable"
-    assert size == driver.execute("return document.querySelector('#terminal-size').textContent")
+    assert size == fitted_block_grid(driver), "changing companion motion resized the terminal"
     driver.click('#organism-full')
     check(driver, """
         document.querySelector('#organism-inspector').open &&
@@ -1453,7 +1483,7 @@ def exercise_local_companion(driver, binary):
             driver.click('#pane-menu > summary')
         check(driver, hidden if private else large, "companion did not follow tab privacy")
     assert not driver.execute("return document.querySelector('#command-block-list').childElementCount")
-    assert size == driver.execute("return document.querySelector('#terminal-size').textContent")
+    assert size == fitted_block_grid(driver), "changing companion visibility resized the terminal"
     print(json.dumps({"volatile_local_companion": True, "exclusive_body_and_glyph": True,
                       "privacy_retreat": True, "offline_stories": True, "same_grid": True}), flush=True)
 
@@ -2124,6 +2154,7 @@ def exercise_first_remote(driver, owned):
 
 
 STALE_CLOSE = "Close workspace tabs: Terminal activity changed during close inspection. Prepare again."
+WORK_CHANGED_CLOSE = "Close workspace tabs: Selected terminal work changed. No terminals closed; prepare again."
 
 
 def tab_close_state(driver):
@@ -2163,7 +2194,10 @@ def close_added_tab(driver, identity, original):
         if state["review"] or len(state["tabs"]) == 1:
             return state
         assert state["tabs"] == tabs, "tab selection changed during close"
-        if state["ready"] and state["status"] == STALE_CLOSE and before["status"] != STALE_CLOSE:
+        # The local batch can refuse at initial inspection or at commit,
+        # before any target is closed. Never infer this from a partial result.
+        if (state["ready"] and state["status"] in (STALE_CLOSE, WORK_CHANGED_CLOSE)
+                and state["status"] != before["status"]):
             return state
 
     driver.click("#terminal-close-tab")
@@ -2396,19 +2430,7 @@ def exercise_presentations(driver, owned):
     dark = ("rgb(17, 24, 32)", "rgb(217, 229, 239)", "rgb(205, 49, 49)")
     modes(18, "monospace", dark)
     # The dock can grow or shrink without resizing the application PTY.
-    # A presentation switch can briefly paint the saved 80x24 frame before
-    # automatic fitting completes. Measure the new viewport independently.
-    grid = check(driver, """
-        (() => {
-            const view = document.querySelector('#active-pane .viewport');
-            const history = document.querySelector('#terminal-chat-transcript');
-            const style = getComputedStyle(view);
-            const width = view.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-            const height = view.clientHeight + history.offsetHeight;
-            const size = Math.floor(width / 12) + ' × ' + Math.floor(height / 24);
-            return document.querySelector('#terminal-size').textContent === size && size;
-        })()
-    """, "Block did not finish fitting the native grid")
+    grid = fitted_block_grid(driver)
 
     def verify_input_height(content_height, expected_grid=None):
         check(driver, """
