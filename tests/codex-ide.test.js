@@ -2982,7 +2982,7 @@ test('Review all drafts the whole indexed question across pages and path filters
  render(1,rows);get('files-toggle').click();
  fileAt(get).pick.click();fileAt(get).mark.click();save('private review note');
  const progress=get('files-progress').textContent;
- const input=get('input'),warning=get('draft-warning'),approval=get('approval-text').textContent;
+ const input=get('input'),status=get('files-status'),approval=get('approval-text').textContent;
  input.value='Prior draft\n';input.setSelectionRange(1,4);
  const files=questionFiles(get);
  assert.equal(files.list.children.length,40);assert(!get('files-more').hidden);
@@ -3008,9 +3008,10 @@ test('Review all drafts the whole indexed question across pages and path filters
  input.value=original+'\n\nmore work';input.handlers.input();input.setSelectionRange(2,4);
  files.draft(0).click();
  assert.equal(input.value,original+'\n\nmore work');assert.equal(input.selectionEnd,4);
- assert.match(warning.textContent,/already in your draft/);
+ assert.match(status.textContent,/already in your draft/);assert.equal(get('draft-warning').textContent,'');
  assert.equal(files.filter.value,'file0.rs');assert(!get('files-pane').hidden);
  get('files-scope').value='all';get('files-scope').handlers.change();
+ assert.doesNotMatch(status.textContent,/already/);
  assert.equal(get('files-progress').textContent,progress);assert.equal(get('files-selected').textContent,'Selected 1 / 32');
  assert.match(get('files-list').textContent,/private review note/);
  assert(!get('approval').hidden);assert.equal(get('approval-text').textContent,approval);
@@ -3046,7 +3047,8 @@ test('Review all accepts exactly 64 KiB, refuses partial writes and suppresses o
  const {get,change,render}=noteHarness();
  const prompt=message(1,'example','user');
  render(1,[prompt,change(2,'目录/界.rs')]);get('files-toggle').click();
- const files=questionFiles(get),button=files.draft(0),input=get('input'),warning=get('draft-warning');
+ const files=questionFiles(get),button=files.draft(0),input=get('input'),status=get('files-status');
+ const summary=status.textContent;
  button.click();
  const block=input.value;
  assert.match(block,/^Question 1 · 1 changed file\n\n/);
@@ -3055,13 +3057,38 @@ test('Review all accepts exactly 64 KiB, refuses partial writes and suppresses o
  const addition='\n\n'+block;
  const fits='a'.repeat(65536-new TextEncoder().encode(addition).length);
  input.value='x'+fits;input.handlers.input();input.setSelectionRange(12,32);button.click();
- assert.equal(input.value,'x'+fits);assert.equal(input.selectionEnd,32);assert.match(warning.textContent,/64 KiB/);
+ assert.equal(input.value,'x'+fits);assert.equal(input.selectionEnd,32);assert.match(status.textContent,/64 KiB/);
  input.value=fits;input.handlers.input();button.click();
- assert.equal(input.value,fits+addition);assert.equal(warning.textContent,'');
- button.click();assert.equal(input.value,fits+addition);assert.match(warning.textContent,/already/);
+ assert.equal(input.value,fits+addition);assert.equal(status.textContent,summary);
+ button.click();assert.equal(input.value,fits+addition);assert.match(status.textContent,/already/);
  render(2,[prompt,...Array.from({length:21},(_,i)=>change(3+i,'界'.repeat(1100)+i+'.rs'))]);
  input.value='short';input.handlers.input();files.draft(0).click();
- assert.equal(input.value,'short');assert.match(warning.textContent,/64 KiB/);
+ assert.equal(input.value,'short');assert.match(status.textContent,/64 KiB/);
+});
+
+test('Review all rejections preserve composer warnings about unconfirmed instructions, sends and byte limits',async()=>{
+ const h=noteHarness(()=>{throw Error('offline');}),{get,change,render}=h;
+ const rows=[message(1,'example','user'),change(2,'src/a.rs')];
+ render(1,rows,{approval:null,steer_token:1});get('files-toggle').click();
+ const button=questionFiles(get).draft(0),input=get('input'),warning=get('draft-warning'),status=get('files-status');
+ button.click();
+ const block=input.value;
+ await get('steer').click();
+ const steerWarning=warning.textContent;
+ assert.match(steerWarning,/Instruction unconfirmed/);
+ button.click();
+ assert.equal(input.value,block);assert.match(status.textContent,/already/);assert.equal(warning.textContent,steerWarning);
+ input.value=block+'\n\n'+'界'.repeat(22000);input.handlers.input();
+ const byteWarning=warning.textContent;
+ assert.match(byteWarning,/64 KiB/);
+ button.click();assert.equal(warning.textContent,byteWarning);assert.match(status.textContent,/already/);
+ render(2,rows,{approval:null,running:false});
+ input.value='x'.repeat(65530);input.handlers.input();await submit(h);
+ const sendWarning=warning.textContent;
+ assert.match(sendWarning,/Unconfirmed/);
+ button.click();
+ assert.equal(input.value,'x'.repeat(65530));assert.match(status.textContent,/64 KiB/);
+ assert.equal(warning.textContent,sendWarning);
 });
 
 test('Mark & next requires the exact open change, visits each remaining path and stops on the last unreviewed file',()=>{

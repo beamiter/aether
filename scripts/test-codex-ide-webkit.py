@@ -425,7 +425,10 @@ EXERCISE = r"""
         document.activeElement === input && input.selectionStart === groupText.length,
         'draft lost its focus or did not include the full question group');
   draftAll.click();
-  check(input.value === groupText && get('draft-warning').textContent.includes('already') &&
+  const filesStatus = get('files-status');
+  check(input.value === groupText && filesStatus.getAttribute('role') === 'status' &&
+        filesStatus.textContent.includes('already') && !get('draft-warning').textContent &&
+        filesStatus.clientWidth && pane.scrollWidth <= pane.clientWidth + 1 &&
         !get('approval').hidden && get('send').disabled && !pane.hidden && calls.length === 1,
         'duplicate review, unexpected operation or approval change');
   input.value = '';

@@ -116,7 +116,7 @@ export function installCodexDrafts(document, get, showFile) {
     write(current.draft);
     current.draft = null;
   }
-  function appendMessage(text, quote, {once = false} = {}) {
+  function appendMessage(text, quote, {once = false, feedback = warning} = {}) {
     if (!ready || !current || input.disabled || input.readOnly || composing || !text.trim()) return;
     const body = text.replace(/\r\n?/g, '\n');
     const addition = quote ? '> ' + body.replaceAll('\n', '\n> ') + '\n\n' : body;
@@ -124,14 +124,14 @@ export function installCodexDrafts(document, get, showFile) {
     // A review can already be in the middle of a longer draft. Match only
     // complete paragraphs, never a shorter list at the start of another.
     if (once && ('\n\n' + before + '\n\n').includes('\n\n' + addition + '\n\n')) {
-      if (!current.unconfirmed) warning.textContent = 'This review is already in your draft.';
+      feedback.textContent = 'This review is already in your draft.';
       return;
     }
     const gap = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
     const next = before + gap + addition;
     // Match check_message in the native bridge. maxlength counts UTF-16 units.
     if (!fits(next)) {
-      warning.textContent = 'This would exceed 64 KiB. Your draft is unchanged.';
+      feedback.textContent = 'This would exceed 64 KiB. Your draft is unchanged.';
       return;
     }
     current.unconfirmed = false;

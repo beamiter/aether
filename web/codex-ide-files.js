@@ -743,7 +743,9 @@ export function installConversationFiles(document, get, actions) {
         draft.setAttribute('aria-controls', 'codex-ide-input');
         guardedClick(draft, () => {
           if (timeline.get(key)?.node !== node || displayed.draft !== draft || heading.hidden) return;
-          actions.append(questionReview(group), {once:true});
+          // Report a rejected review in the Files live region. The composer
+          // may still be warning about an unconfirmed send or instruction.
+          if (actions.append(questionReview(group), {once:true, feedback:status})) render();
         }, 'questions');
         displayed.draft = draft;
         heading.append(draft);
