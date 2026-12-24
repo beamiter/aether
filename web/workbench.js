@@ -18,6 +18,30 @@ export function interfaceSize(value) {
   return /^1[1-9]$/.test(value) ? Number(value) : 13;
 }
 
+export function installWelcomeThemes(document, {read, write}) {
+  const heroes = [...document.querySelectorAll('.welcome-hero')];
+  if (!heroes.length) return;
+  const template = document.getElementById('welcome-decoration');
+  for (const hero of heroes) hero.prepend(template.content.cloneNode(true));
+  const buttons = heroes.flatMap(hero => [...hero.querySelectorAll('.welcome-themes button')]);
+  const key = 'aether.welcome-theme';
+  function select(theme) {
+    for (const hero of heroes) hero.dataset.theme = theme;
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.theme === theme));
+  }
+  const saved = read(key);
+  select(buttons.some(button => button.dataset.theme === saved) ? saved : 'winter');
+  for (const button of buttons) {
+    // Keep the live PTY/IME focused on pointer activation. Keyboard users
+    // can still tab through the group and activate buttons normally.
+    button.addEventListener('mousedown', event => event.preventDefault());
+    button.addEventListener('click', () => {
+      select(button.dataset.theme);
+      write(key, button.dataset.theme);
+    });
+  }
+}
+
 export function installWorkbench(document, options) {
   const {invoke,read,write,requestFit,focusTerminal,showHistory,toolPanelFocus,launch,changeDefault,zoom,composing,onWelcomePreference} = options;
   const get = id => document.getElementById(id);
@@ -257,6 +281,7 @@ export function installWorkbench(document, options) {
   }
 
   const size = get('ui-font-size'), startup = get('startup-view');
+  installWelcomeThemes(document, options);
   const welcomePref = get('welcome-on-startup');
   const welcomeToggles = [welcomePref, get('welcome-default-toggle'), get('startup-welcome-default-toggle')].filter(Boolean);
   const info = get('workspace-preferences-status');

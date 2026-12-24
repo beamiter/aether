@@ -36,6 +36,12 @@ Chat independently for the shortcut and **+** button. **Follow startup** keeps
 the previous behavior. The default action falls back to Shell when jsh
 is unavailable. A new tab never submits a command from a previous session.
 
+On the welcome screen, use the top-right switcher to choose **Winter**
+(falling snow, the default), **Christmas** (a walking reindeer and tree
+lights), or **Aura** (the original glow). Aether remembers this choice
+independently of the terminal palette and startup view. The desktop's
+reduced-motion preference keeps the scene still.
+
 For a single tab, open the command palette (`Ctrl+Shift+P`) or the sidebar
 **New session** menu and choose **New Shell tab**, **New Block tab**,
 **New Unified tab** or **New Chat tab**. These actions leave the running

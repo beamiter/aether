@@ -1,0 +1,223 @@
+/* Keep the list measurable for the block lifecycle while the wallpaper
+   fills the empty history above the live prompt. */
+#terminal-chat-transcript #startup-welcome:not([hidden]) ~ #command-block-list:empty {
+  flex-grow: 0;
+}
+/* Decorations share the hero's clip. Only the selector accepts input. */
+.welcome-hero {
+  container: welcome / size;
+  padding: 0;
+}
+.welcome-hero:is([data-theme="winter"], [data-theme="christmas"]) .welcome-aura,
+.welcome-hero:not([data-theme="christmas"]) :is(.christmas-walk, .christmas-lights),
+.welcome-hero[data-theme="aura"] .welcome-landscape,
+#terminal-empty[data-session-closed="true"] :is(.welcome-landscape, .welcome-themes) {
+  display: none;
+}
+
+.welcome-themes {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid #b7ddff36;
+  border-radius: 24px;
+  background: #081327cf;
+  box-shadow: 0 3px 16px #06102224;
+}
+.welcome-themes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 20px;
+  font-size: 12px;
+  color: #c1d3e9;
+  background: transparent;
+}
+.welcome-themes button:hover:enabled {background: #badaff20; color: #fff;}
+.welcome-themes button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px #badaff61;
+  background: #38557e;
+  color: #fff;
+}
+.welcome-themes [data-theme="christmas"][aria-pressed="true"] {background: #245f55; color: #ffecbc;}
+.welcome-themes svg {width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.4; fill: none; stroke-linecap: round; stroke-linejoin: round;}
+
+.welcome-landscape {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  --ridge: #415c94;
+  --ridge-shade: #2b4071;
+  --timberline: #1c365b;
+  --forest: #10264c;
+  --snow-bank: #97b6e1;
+  --moon: #e5f6ff;
+  background:
+    radial-gradient(ellipse 70% 95% at 15% 82%, #54b4eb, transparent),
+    radial-gradient(ellipse 70% 90% at 90% 76%, #927bcd, transparent),
+    linear-gradient(#0e1936, #1e3761);
+}
+[data-theme="christmas"] .welcome-landscape {
+  --ridge: #25565f;
+  --ridge-shade: #163843;
+  --timberline: #103b40;
+  --forest: #072a2f;
+  --snow-bank: #7baeb3;
+  --moon: #ffe5ae;
+  background:
+    radial-gradient(ellipse 65% 90% at 14% 80%, #218f83, transparent),
+    radial-gradient(ellipse 63% 85% at 88% 88%, #ca8c61, transparent),
+    linear-gradient(#071a27, #103637);
+}
+.winter-moon {
+  position: absolute;
+  left: 14%;
+  top: 19%;
+  transform: translate(-50%, -50%);
+  width: clamp(24px, 8cqmin, 80px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  color: var(--moon);
+  background: currentColor;
+  box-shadow: 0 0 32px -6px, 0 0 100px 8px color-mix(in srgb, currentColor 48%, transparent);
+}
+.winter-hills {position: absolute; inset: 0; width: 100%; height: 100%;}
+.winter-firs {position: absolute; left: 0; bottom: 3%; height: 46cqmin; fill: var(--forest);}
+.winter-firs.right {left: auto; right: 0; transform: scaleX(-1);}
+[data-theme="christmas"] .winter-firs:not(.right) {fill: #08443e;}
+.christmas-lights {filter: drop-shadow(0 0 5px #ffb43a); animation: garland 2.6s ease-in-out infinite alternate;}
+@keyframes garland {from {opacity: .6;} to {opacity: 1;}}
+
+/* The repeat distance matches one row of the SVG pattern. Two compositor
+   layers can drift independently without a frame timer or per-flake nodes. */
+.welcome-landscape .snow {
+  position: absolute;
+  top: -240px;
+  left: -46px;
+  width: calc(100% + 92px);
+  height: calc(100% + 240px);
+  opacity: .86;
+  animation: snowfall 6.4s linear infinite;
+}
+.welcome-landscape .distant {
+  width: calc(150% + 92px);
+  height: calc(150% + 240px);
+  left: -115px;
+  top: -168px;
+  transform-origin: top left;
+  scale: .7;
+  opacity: .48;
+  animation-duration: 10s;
+  animation-delay: -4s;
+}
+@keyframes snowfall {
+  0% {transform: translate(0, 0);}
+  25% {transform: translate(13px, 60px);}
+  50% {transform: translate(5px, 120px);}
+  75% {transform: translate(-12px, 180px);}
+  100% {transform: translate(0, 240px);}
+}
+
+.christmas-walk {
+  position: absolute;
+  bottom: 1.5%;
+  width: clamp(48px, 16cqmin, 158px);
+  transform: translateX(20cqw);
+  animation: deer-cross 26s linear infinite -7s;
+}
+.christmas-walk svg {display: block; width: 100%;}
+.christmas-walk .hoof {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: deer-step .88s ease-in-out infinite;
+}
+.christmas-walk .step {animation-delay: -.44s;}
+.christmas-walk .deer {animation: deer-bob .44s ease-in-out infinite alternate;}
+.red-nose {filter: drop-shadow(0 0 5px #ff5656);}
+@keyframes deer-cross {from {transform: translateX(-100%);} to {transform: translateX(100cqw);}}
+@keyframes deer-step {
+  0%, 100% {transform: rotate(-21deg);}
+  25% {transform: rotate(0);}
+  50% {transform: rotate(21deg);}
+  75% {transform: translateY(-4px);}
+}
+@keyframes deer-bob {to {transform: translateY(-2px);}}
+
+.welcome-hero:is([data-theme="winter"], [data-theme="christmas"]):not([data-session-closed="true"]) .welcome-card {
+  background: linear-gradient(145deg, #142b47f5, #101c32f5);
+  border-color: #b7e2ff55;
+  --fg: #f5faff;
+  --muted: #b4c9dd;
+  --accent: #a4d6ff;
+  --panel: #192944;
+  --surface-control: #243a57;
+  color: var(--fg);
+}
+.welcome-hero[data-theme="christmas"]:not([data-session-closed="true"]) .welcome-card {
+  background: linear-gradient(145deg, #113439f7, #0e202bf5);
+  --accent: #ffdc96;
+  --surface-control: #23464c;
+  --panel: #123639;
+  border-color: #f8d99861;
+}
+.welcome-hero:not([data-theme="aura"], [data-session-closed="true"]) :is(.welcome-kicker, h1, .symbol-glyph, .symbol-spark, .welcome-spark-dot) {
+  background: none;
+  color: var(--accent);
+  text-shadow: none;
+}
+.welcome-hero:not([data-theme="aura"], [data-session-closed="true"]) h1 {color: var(--fg);}
+.welcome-hero:not([data-theme="aura"], [data-session-closed="true"]) .terminal-symbol {
+  animation: none;
+  background: var(--surface-control);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow: 0 0 38px color-mix(in srgb, var(--accent) 19%, transparent);
+}
+.welcome-hero[data-theme="christmas"]:not([data-session-closed="true"]) :is(.welcome-primary-btn, #open-integrated):enabled {
+  background: #276257;
+  border-color: #75c7a9;
+  box-shadow: 0 4px 20px #67dda424;
+}
+.welcome-hero[data-theme="christmas"]:not([data-session-closed="true"]) :is(.welcome-primary-btn, #open-integrated):hover:enabled {
+  background: #307568;
+}
+body:has(dialog:modal) .welcome-landscape * {animation-play-state: paused;}
+@media (prefers-reduced-motion: reduce) {
+  .welcome-landscape * {animation: none !important;}
+}
+@container welcome (width >= 620px) {
+  .welcome-hero .welcome-card {max-width: 556px;}
+  .empty-shortcuts {font-size: 11px; gap: 8px 12px;}
+}
+@container welcome (height < 605px) or (width < 620px) {
+  .welcome-themes {top: 8px; right: 8px;}
+  .welcome-card {box-sizing: border-box; max-width: calc(100cqw - 20px); padding: 14px 16px;}
+  .welcome-hero .terminal-symbol {width: 40px; height: 40px; border-radius: 12px; font-size: 16px; margin-bottom: 6px;}
+  .welcome-hero .symbol-spark {font-size: 8px; top: 3px; right: 4px;}
+  .welcome-hero p {margin-bottom: 12px;}
+  .empty-actions {gap: 6px;}
+  .empty-actions button {padding: 7px 9px;}
+  .empty-shortcuts {margin-top: 12px; padding-top: 10px;}
+  .welcome-startup-toggle {margin-top: 10px;}
+}
+@container welcome (height < 515px) or (width < 620px) {
+  .welcome-hero .empty-shortcuts {display: none;}
+}
+@container welcome (height < 465px) or (width < 515px) {
+  .welcome-hero :is(.terminal-symbol, .welcome-kicker) {display: none;}
+  .welcome-card {padding: 12px;}
+  .welcome-hero h1 {font-size: 19px;}
+  .welcome-hero p {font-size: 12px;}
+  .empty-actions button {font-size: 12px;}
+}
+@container welcome (width < 390px) or (height < 325px) {
+  .welcome-hero p {display: none;}
+  .welcome-themes button {padding: 6px 8px; gap: 4px;}
+  .welcome-startup-toggle {font-size: 11px;}
+}

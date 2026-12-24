@@ -1,3 +1,4 @@
+import {installWelcomeThemes} from '../web/workbench.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installGrip, installWorkbenchLayout, savedWidth, workbenchWidths} from '../web/workbench-layout.js';
@@ -576,4 +577,43 @@ test('chat has an independent width and gives the inspector priority without squ
   content.clientWidth=1380;layout.layout();
   assert.equal(content.style['--session-inset'],'460px');
   assert.equal(writes.length,1);
+});
+
+test('welcome backgrounds switch both heroes and restore independently of shell preferences', () => {
+  function open(saved) {
+    const heroes = ['terminal-empty', 'startup-welcome'].map(id => ({
+      id, dataset: {}, prepend(buttons) { this.buttons = buttons; },
+      querySelectorAll() { return this.buttons; },
+    }));
+    const template = {content: {cloneNode: () => ['aura', 'winter', 'christmas'].map(theme => ({
+      dataset: {theme},
+      setAttribute(name, value) { this[name] = value; },
+      addEventListener(event, cb) { this[event] = cb; },
+    }))}};
+    const writes = [];
+    installWelcomeThemes({querySelectorAll: () => heroes, getElementById: () => template}, {
+      read(key) { assert.equal(key, 'aether.welcome-theme'); return saved; },
+      write(key, value) { writes.push([key, value]); },
+    });
+    const check = theme => {
+      for (const hero of heroes) {
+        assert.equal(hero.dataset.theme, theme);
+        assert.deepEqual(hero.buttons.filter(b => b['aria-pressed'] === 'true').map(b => b.dataset.theme), [theme]);
+      }
+    };
+    return {check, heroes, writes};
+  }
+  for (const saved of [null, 'old-theme']) open(saved).check('winter');
+  const {check, heroes, writes} = open('aura');
+  check('aura');
+  assert.deepEqual(writes, []);
+  let keptFocus = false;
+  heroes[1].buttons[2].mousedown({preventDefault: () => { keptFocus = true; }});
+  assert.ok(keptFocus);
+  heroes[1].buttons[2].click();
+  check('christmas');
+  assert.deepEqual(writes, [['aether.welcome-theme', 'christmas']]);
+  open(writes[0][1]).check('christmas');
+  heroes[0].buttons[0].click();
+  check('aura');
 });

@@ -1,5 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aether</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="workbench.css">
+<link rel="stylesheet" href="welcome.css">
 <link rel="stylesheet" href="workspace-chat.css">
 <link rel="stylesheet" href="chat-dock.css">
 <link rel="stylesheet" href="workspace-queue.css">
@@ -44,6 +45,111 @@
   <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></symbol>
   <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
 </svg>
+<!-- Both welcome surfaces use the same decoration and theme controls. -->
+<svg class="ui-icon-library" aria-hidden="true">
+  <defs>
+    <g id="winter-pine">
+      <path d="M0 0 18 47 10 44 26 81 15 77 34 119 21 113 41 155H-41L-21 113-34 119-15 77-26 81-10 44-18 47Z"/>
+      <path fill="#c2ebff" opacity=".45" d="M0 0-8 34-17 45ZM-10 44-14 68-26 81ZM-15 77-22 108-34 119ZM-21 113-29 142-41 155Z"/>
+    </g>
+    <g id="winter-copse">
+      <use href="#winter-pine" transform="translate(30 50) scale(.7)"/>
+      <use href="#winter-pine" transform="translate(65 4)"/>
+      <use href="#winter-pine" transform="translate(99 30) scale(.85)"/>
+      <use href="#winter-pine" transform="translate(134 65) scale(.65)"/>
+    </g>
+    <path id="welcome-flake" d="M0-7V7M-6-3.5l12 7m0-7-12 7M-2-5l2 2 2-2M-2 5l2-2 2 2M-5-1l2.4-.5-.4-2.7M5 1l-2.4.5.4 2.7M5-1l-2.4-.5.4-2.7M-5 1l2.4.5-.4 2.7"/>
+    <pattern id="welcome-snow" patternTransform="skewY(-13)" width="310" height="240" patternUnits="userSpaceOnUse" fill="#edfbff">
+      <circle cx="18" cy="25" r="1.5"/><circle cx="186" cy="179" r="1.7"/><circle cx="126" cy="59" r="2"/>
+      <circle cx="39" cy="123" r="1.1"/><circle cx="93" cy="88" r="1"/><circle cx="267" cy="152" r="1.5"/>
+      <circle cx="178" cy="105" r="1.2"/><circle cx="213" cy="12" r="1.2"/><circle cx="287" cy="47" r="2.2"/>
+      <circle cx="98" cy="197" r="1.6"/><circle cx="304" cy="216" r="1.1"/><circle cx="46" cy="173" r="2"/>
+      <use href="#welcome-flake" transform="translate(236 76) skewY(13) rotate(15)" stroke="#def8ff" stroke-width="1.25" fill="none" stroke-linecap="round"/>
+    </pattern>
+  </defs>
+</svg>
+<template id="welcome-decoration">
+  <div class="welcome-landscape" aria-hidden="true">
+    <div class="winter-moon"></div>
+    <svg class="winter-hills" viewBox="0 0 1200 540" preserveAspectRatio="none">
+      <path fill="var(--ridge)" d="M0 197 150 312 325 172 560 368 794 257 900 316 1106 158 1200 246V540H0Z"/>
+      <path fill="var(--ridge-shade)" d="M0 197 150 312 94 492H0ZM325 172 560 368 344 489 259 462ZM1106 158 1200 246V465H1024Z"/>
+      <path fill="#d7ebff" opacity=".51" d="M0 197 61 244 26 230 16 233 0 225ZM325 172 391 227 345 202 322 220 309 204 264 221ZM1106 158 1165 213 1110 188 1094 211 1084 193 1033 214Z"/>
+      <g fill="var(--timberline)">
+        <path d="M0 339 349 439 690 464 1200 321V540H0Z"/>
+        <use href="#winter-copse" transform="translate(-15 262) scale(.88)"/>
+        <use href="#winter-copse" transform="translate(108 323) scale(.65)"/>
+        <use href="#winter-copse" transform="translate(200 357) scale(.58)"/>
+        <use href="#winter-copse" transform="translate(290 373) scale(.5)"/>
+        <use href="#winter-copse" transform="translate(825 340) scale(.72)"/>
+        <use href="#winter-copse" transform="translate(932 294) scale(.88)"/>
+        <use href="#winter-copse" transform="translate(1060 240)"/>
+      </g>
+      <path fill="var(--forest)" d="M0 412 Q230 430 450 495T1200 401V540H0Z"/>
+      <path fill="var(--snow-bank)" d="M0 460Q170 460 370 495T1200 455V540H0Z"/>
+      <path fill="#ebf7ff" opacity=".42" d="M0 539Q480 491 780 503T1200 491V540H0Z"/>
+    </svg>
+    <svg class="winter-firs" viewBox="0 0 260 300">
+      <use href="#winter-pine" transform="translate(208 190) scale(.6)"/>
+      <use href="#winter-pine" transform="translate(14 92) scale(1.16)"/>
+      <use href="#winter-pine" transform="translate(65 163) scale(.78)"/>
+      <use href="#winter-pine" transform="translate(128 57) scale(1.48)"/>
+      <g class="christmas-lights">
+        <path fill="#ffe095" d="m128 33 4 11 12 .5-9.5 7 3 11-9.5-6.5-9.5 6.5 3-11-9.5-7L124 44Z"/>
+        <path d="M110 113Q126 130 146 109M101 157Q137 181 156 148M86 211Q131 238 167 193M84 253Q119 274 172 240" fill="none" stroke="#e7a457" stroke-width="1.5"/>
+        <g fill="#ffda81">
+          <circle cx="112" cy="115" r="3.6"/><circle cx="144" cy="111" r="3.5"/>
+          <circle cx="116" cy="165" r="4"/><circle cx="145" cy="161" r="4"/>
+          <circle cx="87" cy="212" r="4.5"/><circle cx="129" cy="219" r="4.5"/><circle cx="163" cy="197" r="4"/>
+          <circle cx="100" cy="260" r="4.5"/><circle cx="146" cy="254" r="4.5"/>
+        </g>
+        <g fill="#ff6d66">
+          <circle cx="128" cy="120" r="4"/><circle cx="132" cy="167" r="4.5"/><circle cx="103" cy="159" r="4"/>
+          <circle cx="107" cy="219" r="4"/><circle cx="147" cy="211" r="4"/>
+          <circle cx="124" cy="261" r="5"/><circle cx="169" cy="242" r="5"/>
+        </g>
+      </g>
+    </svg>
+    <svg class="winter-firs right" viewBox="0 0 260 300">
+      <use href="#winter-pine" transform="translate(20 12) scale(1.62)"/>
+      <use href="#winter-pine" transform="translate(164 151) scale(.86)"/>
+      <use href="#winter-pine" transform="translate(94 94) scale(1.22)"/>
+    </svg>
+    <div class="christmas-walk">
+      <svg viewBox="0 0 104 92" fill="#bf713f" stroke-linejoin="round" stroke-linecap="round">
+        <ellipse cx="46" cy="84" rx="34" ry="3.5" fill="#193549" opacity=".24"/>
+        <g fill="none" stroke-width="6">
+          <path class="hoof" stroke="#744236" d="M31 57 28 71 30 81h2"/>
+          <path class="hoof step" stroke="#744236" d="M59 56 61 71 58 81h2"/>
+          <path class="hoof step" stroke="#995534" d="M31 57 28 71 30 81h2"/>
+          <path class="hoof" stroke="#995534" d="M59 56 61 71 58 81h2"/>
+        </g>
+        <g class="deer">
+          <path fill="#ffe5bc" d="M23 57Q11 53 12 42Q25 43 26 53Z"/>
+          <path d="M20 55C20 39 43 45 51 44Q58 43 62 32L77 39C69 66 58 69 42 67Q19 69 20 55"/>
+          <path fill="#ffe5bc" d="M40 64Q62 66 65 44L74 45Q65 73 40 64"/>
+          <g fill="#ffe5bc"><circle cx="29" cy="52" r="2"/><circle cx="36" cy="49" r="2"/><circle cx="43" cy="53" r="2"/></g>
+          <path fill="none" stroke="#ffdfad" stroke-width="3.5" d="M66 26Q54 19 54 7M57 18 47 12M62 22 61 12M75 25Q85 16 85 6M83 16 91 11M78 21 78 11"/>
+          <path d="M65 31Q51 35 50 23Q60 23 65 31"/>
+          <path fill="#e63747" d="M63 34Q53 42 44 34L41 42Q53 49 58 42L72 49 76 42Z"/>
+          <circle cx="69" cy="49" r="3.5" fill="#ffe093"/>
+          <circle cx="71" cy="31" r="13"/>
+          <path fill="#ffe5bc" d="M71 39Q71 30 91 33Q94 48 75 44Z"/>
+          <circle fill="#211726" cx="76" cy="28" r="2.4"/>
+          <circle fill="white" cx="76.5" cy="27" r=".9"/>
+          <circle class="red-nose" fill="#ff4251" cx="91" cy="34" r="5"/>
+        </g>
+      </svg>
+    </div>
+    <svg class="snow distant"><rect width="100%" height="100%" fill="url(#welcome-snow)"/></svg>
+    <svg class="snow near"><rect width="100%" height="100%" fill="url(#welcome-snow)"/></svg>
+  </div>
+  <div class="welcome-themes" role="group" aria-label="Welcome theme">
+    <button type="button" data-theme="aura"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3"/></svg>Aura</button>
+    <button type="button" data-theme="winter"><svg aria-hidden="true" viewBox="-8 -8 16 16"><use href="#welcome-flake"/></svg>Winter</button>
+    <button type="button" data-theme="christmas"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1 4 7h2l-4 5.5h12L10 7h2ZM8 13v2"/></svg>Christmas</button>
+  </div>
+</template>
 <header id="app-header">
   <div class="app-brand"><span aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg></span> Aether</div>
   <button id="command-palette-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><span>Search commands, files, sessions…</span><kbd>Ctrl+Shift+P</kbd></button>
