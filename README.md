@@ -28,7 +28,7 @@ Unicode text, resizing and returning from the alternate screen.
 ## Terminal session synchronization
 
 On a fresh launch, Aether opens a local PTY. When jsh is on the application's
-PATH and no explicit shell is saved, the initial view is **Block**. Otherwise
+PATH and no explicit shell is saved, the initial view is **Unified**. Otherwise
 Aether opens the configured shell. A saved layout takes precedence and is
 offered for explicit restoration. **Settings → On startup** controls launch behavior. Select **Welcome** for
 the session chooser. **New tab · Ctrl+Shift+T** chooses Shell, Block, Unified or

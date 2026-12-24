@@ -613,7 +613,7 @@ pub(crate) fn claim_startup_options<R: tauri::Runtime>(
     Ok(StartupOptions {
         ide: launch.ide.is_some(),
         terminal_only: launch.terminal_only,
-        default_view: if use_jsh { "block" } else { "terminal" },
+        default_view: if use_jsh { "unified" } else { "terminal" },
         jsh_available,
         startup_override,
         safe_mode: launch.safe_mode,

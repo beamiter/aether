@@ -5258,7 +5258,7 @@ const appearance=installAppearance(document,invoke,(preferences,backend,refreshR
   nativeWindowBackend=backend;
   setLocalRefreshRate(refreshRate);
   if(startupSettings?.jshAvailable){
-    startupSettings.defaultView=preferences.local_shell?'terminal':'block';
+    startupSettings.defaultView=preferences.local_shell?'terminal':'unified';
     changeDefault(startupSettings.preference);
   }
   const oldWidth=CELL_WIDTH,oldHeight=CELL_HEIGHT;

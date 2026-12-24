@@ -78,7 +78,7 @@ async function startup({saved='auto', layout=false, available=true, ...options}=
   let settings;
   await initializeStartup({
     invoke: async () => ({apply:true, start:false, noRestore:false, execute:false, mode:null,
-      defaultView:'block', jshAvailable:true, workspaceEnabled:true, ...options}),
+      defaultView:'unified', jshAvailable:true, workspaceEnabled:true, ...options}),
     configure: value => { settings = value; },
     preference: () => saved, hasLayout: () => layout, canOpen: () => available,
     noRestore: () => events.push('protect layout'),
@@ -89,6 +89,7 @@ async function startup({saved='auto', layout=false, available=true, ...options}=
 }
 
 const block = {shell:'jsh',presentation:'block'};
+const unified = {shell:'jsh',presentation:'unified'};
 const chat = {shell:'jsh',presentation:'chat'};
 const plain = {shell:'plain',presentation:'terminal'};
 
@@ -131,9 +132,14 @@ test('continuous history follows explicit CLI choice, preferences, restore and m
 });
 
 test('a fresh launch follows jsh detection, configured shell and user preferences',async () => {
-  assert.deepEqual((await startup()).events, [block]);
+  const fresh = await startup();
+  assert.deepEqual(fresh.events, [unified]);
+  assert.deepEqual(newTabConfiguration('inherit', 'auto', fresh.settings), unified);
+  assert.deepEqual(newTabConfiguration('block', 'auto', fresh.settings), block);
+  assert.deepEqual((await startup({saved:'block'})).events, [block]);
+  assert.deepEqual((await startup({jshAvailable:false})).events, [plain]);
   assert.deepEqual((await startup({defaultView:'terminal'})).events, [plain]);
-  assert.deepEqual((await startup({saved:'unknown'})).events, [block]);
+  assert.deepEqual((await startup({saved:'unknown'})).events, [unified]);
   assert.deepEqual((await startup({saved:'chat', defaultView:'terminal'})).events, [chat]);
   assert.deepEqual((await startup({saved:'welcome'})).events, []);
   assert.deepEqual((await startup({saved:'chat', startupOverride:'welcome'})).events, []);
@@ -152,7 +158,7 @@ test('missing jsh falls back for implicit profiles and preserves explicit mode r
 test('saved layouts and active connections win over implicit opens while skipped layouts stay protected',async () => {
   assert.deepEqual((await startup({layout:true})).events,[]);
   assert.deepEqual((await startup({available:false})).events,[]);
-  assert.deepEqual((await startup({layout:true,noRestore:true})).events,['protect layout',block]);
+  assert.deepEqual((await startup({layout:true,noRestore:true})).events,['protect layout',unified]);
   assert.deepEqual((await startup({layout:true,start:true,mode:'chat',startupOverride:'welcome'})).events,[chat]);
   assert.deepEqual((await startup({layout:true,start:true,noRestore:true,execute:true,saved:'chat'})).events,
     ['protect layout',plain]);
@@ -162,7 +168,7 @@ test('reload still configures the sidebar and future tabs without replaying star
   const result = await startup({apply:false,start:true,execute:true,noRestore:true,saved:'terminal'});
   assert.deepEqual(result.events,[]);
   assert.deepEqual(result.messages,[]);
-  assert.deepEqual(result.settings,{defaultView:'block',startupOverride:undefined,jshAvailable:true,
+  assert.deepEqual(result.settings,{defaultView:'unified',startupOverride:undefined,jshAvailable:true,
     workspace:true,safeMode:false,terminalOnly:false,preference:'terminal'});
 });
 

@@ -179,12 +179,12 @@ def exercise_shell(driver, owned):
     check(driver, """
         location.protocol === 'tauri:' && location.hostname === 'localhost' &&
         document.querySelector('#fit-size').checked && document.activeElement.id === 'ime-input' &&
-        document.querySelector('#active-pane').dataset.presentation === 'block' &&
-        document.querySelector('#terminal-block-mode').getAttribute('aria-pressed') === 'true'
-    """, "the default startup did not open a fitted jsh Block prompt")
+        document.querySelector('#active-pane').dataset.presentation === 'unified' &&
+        document.querySelector('#terminal-unified-mode').getAttribute('aria-pressed') === 'true'
+    """, "the default startup did not open a fitted jsh Unified prompt")
     readings = []
     identities = set()
-    for number, (button, mode) in enumerate([(None, "block"), (None, "block"),
+    for number, (button, mode) in enumerate([(None, "unified"), ("#terminal-block-mode", "block"), (None, "block"),
                                             ("#terminal-shell-mode", "terminal"),
                                             ("#terminal-chat-toggle", "chat"),
                                             ("#terminal-unified-mode", "unified"),
@@ -215,7 +215,7 @@ def exercise_shell(driver, owned):
                 Array.from(document.querySelectorAll('#terminal-chat-transcript [aria-label="Command output"]'))
                   .some(node => (node.value ?? node.textContent).trim() === arguments[0])
             """, f"finished output {marker} never reached its {mode} card", marker)
-    assert readings[0] == readings[1] == readings[-1], f"identical Block prompts changed the PTY grid {readings}"
+    assert readings[1] == readings[2] == readings[-1], f"identical Block prompts changed the PTY grid {readings}"
     assert len(identities) == 1, "presentation changes replaced the live shell"
     identity = identities.pop()
     assert identity[1] and NATIVE["birth"](identity[0]) == identity[1]
@@ -2685,6 +2685,8 @@ def run(binary, jsh, *, restart_only=False, presentation_only=False, codex_histo
         profiles = NATIVE["prepare_workspace"](owned, env, launch)
         prepare_remote_hosts(env, launch)
         if restart_only:
+            # This separate fixture verifies the explicitly chosen Block welcome and companion.
+            env["AETHER_STARTUP"] = "block"
             NATIVE["select_vim9"](launch, env)
         provider, agent_turns = cleanup.enter_context(workbench_provider(env))
         desktop_port = None
