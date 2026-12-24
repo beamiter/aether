@@ -209,6 +209,12 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     void load();
   });
   document.querySelector('#appearance-close').addEventListener('click', () => dialog.close());
+  companion('settings').addEventListener('toggle', event => {
+    // Reveal the controls below the disclosure without moving keyboard focus.
+    if (event.target.open && dialog.open) {
+      dialog.querySelector('.settings-links').scrollIntoView({block: 'nearest'});
+    }
+  });
   select.addEventListener('change',preview);
   refresh.addEventListener('click', load);
   document.querySelector('#appearance-form').addEventListener('submit', async event => {

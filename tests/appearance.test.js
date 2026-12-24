@@ -26,6 +26,23 @@ const defaultSettings = {selected: 'aether-default', themes: ['aether-default', 
 const theme = {ui: {window_bg: [1,2,3], text: [4,5,6], panel_bg: [7,8,9], border: [10,11,12], text_disabled: [13,14,15]}};
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('expanding companion preferences reveals the settings actions only in an open dialog', () => {
+  const {document} = setup(async () => defaultSettings);
+  const dialog = document.querySelector('#appearance');
+  const details = document.querySelector('#organism-settings');
+  const scrolls = [];
+  dialog.querySelector = selector => document.querySelector(selector);
+  document.querySelector('.settings-links').scrollIntoView = options => scrolls.push(options);
+  details.open = true;
+  details.handlers.toggle({target: details});
+  assert.deepEqual(scrolls, []);
+  dialog.showModal();
+  details.handlers.toggle({target: details});
+  details.open = false;
+  details.handlers.toggle({target: details});
+  assert.deepEqual(scrolls, [{block: 'nearest'}]);
+});
+
 test('appearance restores native selection, applies only successful changes and removes overrides for Aether Default', async () => {
   const calls = [];
   let fail = false;

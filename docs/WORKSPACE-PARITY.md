@@ -4,7 +4,7 @@
 
 ## 打开与恢复
 
-- 第一次打开时，若 PATH 中有 jsh 且没有指定本地 Shell，直接进入 Block。找不到 jsh 或已保存其他 Shell 路径时，进入普通 Shell。
+- 第一次打开时，若 PATH 中有 jsh 且没有指定本地 Shell，自动进入 Unified。找不到 jsh 或已保存其他 Shell 路径时，进入普通 Shell。
 - 上次有已保存的布局时，选择 **Restore shell tabs** 或对应的工作区恢复操作。Aether 不会自动重放旧命令或接管 SSH 输入。
 - 在 **Settings → On startup** 选择启动视图，也可以保留欢迎页。**New tab · Ctrl+Shift+T** 可独立指定 Shell、Block、Unified 或 Chat，同时适用于加号按钮。默认的 **Follow startup** 沿用启动偏好，选择欢迎页时新标签使用普通 Shell。普通标签使用已保存的自定义 Shell。Block、Unified 和 Chat 使用 jsh，找不到 jsh 时回退到普通 Shell。
 - 临时指定模式时，按 `Ctrl+Shift+P` 搜索 **New Shell tab**、**New Block tab**、**New Unified tab** 或 **New Chat tab**。五端都可用这四个动作新建本地标签，原会话和默认模式保持不变。Aether 侧栏的 **New session** 也有相同选项。安全模式或缺少 jsh 时，Aether 会禁用后三项并说明原因。顶部模式按钮仍切换当前终端的视图。

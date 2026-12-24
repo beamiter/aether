@@ -855,13 +855,7 @@ def exercise_pane_drag(driver, owned):
     driver.click(last)
     current(last)
     assert identity("drag-after") == other
-    wait_for(lambda: shell_at_prompt(other), "the promoted shell did not regain the foreground")
-    driver.click("#terminal-close-tab")
-    check(driver, """
-        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
-        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
-        document.activeElement.id === 'ime-input'
-    """, "closing the promoted tab did not return to the original shell")
+    close_added_tab(driver, other, original, original_mode="block", allow_review=False)
     print(json.dumps({"drag_reorder": True, "dwell_cancel_merge_park": True, "same_pty_after_drag": True}), flush=True)
 
 
@@ -1002,7 +996,8 @@ def exercise_shell_agent(driver, owned, turns):
     driver.type("#ime-input", ENTER)
     wait_for(lambda: receipt.is_file() and receipt.read_text() == "reviewed" and pid.is_file() and pid.stat().st_size,
              "the edited command and appended text did not run after Enter")
-    assert NATIVE["shell_identity"](pid) == NATIVE["shell_identity"](owned / "pid-0")
+    original = NATIVE["shell_identity"](pid)
+    assert original[1] and original == NATIVE["shell_identity"](owned / "pid-0")
     assert not (owned / "agent-rejected").exists() and not (owned / "agent-proposed").exists()
     check(driver, """
         document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
@@ -1094,11 +1089,19 @@ def exercise_shell_agent(driver, owned, turns):
     assert not driver.execute("return document.querySelector('#shell-agent-turns').childElementCount"), \
         "a new PTY inherited the original conversation"
     driver.click("#shell-agent-close")
-    driver.click("#terminal-close-tab")
+    closed()
+    # Identify the idle second shell only after checking its empty agent.
+    other_pid = owned / "agent-other-pid"
+    driver.type("#ime-input", "echo $$ > agent-other-pid" + ENTER)
+    wait_for(lambda: other_pid.exists() and other_pid.stat().st_size, "the second task shell did not report its PID")
+    other = NATIVE["shell_identity"](other_pid)
+    assert other[1] and other != original
     check(driver, """
-        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
-        document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
-    """, "the first pane did not return")
+        !document.querySelector('#terminal-close-tab').disabled && !document.querySelector('#input').disabled &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+        document.querySelector('#command-block-list .command-block:only-child code')?.textContent === 'echo $$ > agent-other-pid'
+    """, "the second task shell did not return to its prompt")
+    close_added_tab(driver, other, original, original_mode="block", allow_review=False)
     open_agent()
     check(driver, "document.querySelector('#shell-agent-turns').textContent.includes('First pane response')",
           "the previous conversation was lost on a tab switch")
@@ -1290,10 +1293,24 @@ def exercise_shortcuts(driver, env):
                       "remote_shortcut_review_and_cancel": True, "remote_stale_review_refused": True}), flush=True)
 
 
+def toggle_wallpaper(driver, enabled):
+    """Use the visible preference, keeping all three switches in sync."""
+    selector = "#workspace-preferences .keep-wallpaper"
+    check(driver, """document.querySelector(arguments[0]).checked !== arguments[1] &&
+          document.querySelector('#workspace-wallpaper').hidden === arguments[1]""",
+          "unexpected initial wallpaper setting", selector, enabled)
+    driver.click(selector)
+    check(driver, """
+        document.querySelector('#workspace-wallpaper').hidden === !arguments[0] &&
+        [...document.querySelectorAll('.keep-wallpaper')].every(box => box.checked === arguments[0]) &&
+        localStorage.getItem('aether.workspace-wallpaper') === (arguments[0] ? '1' : '0')
+    """, "wallpaper controls did not agree with the saved setting", enabled)
+
+
 def exercise_theme_preview(driver, owned):
     def background():
         return driver.execute("""
-            const canvas = document.querySelector('main canvas');
+            const canvas = document.querySelector('#active-pane .terminal-surface > canvas[tabindex]');
             return Array.from(canvas.getContext('2d').getImageData(canvas.width-4,2,1,1).data);
         """)
 
@@ -1301,6 +1318,9 @@ def exercise_theme_preview(driver, owned):
     check(driver, """!document.querySelector('#appearance-theme').disabled &&
         document.querySelector('#appearance-swatches').children.length === 16 &&
         !document.querySelector('#appearance-preview').hidden""", "native theme previews are missing")
+    wait_for(lambda: background() == [0, 0, 0, 0], "the default wallpaper did not show through the live grid")
+    toggle_wallpaper(driver, False)
+    wait_for(lambda: background() == [17, 24, 32, 255], "the live grid did not recover its opaque background")
     original = background()
     driver.click('#appearance-theme option[value="light"]')
     check(driver, """document.querySelector('#appearance-contrast').textContent.startsWith('Preview') &&
@@ -1372,6 +1392,8 @@ def exercise_theme_preview(driver, owned):
     check(driver, """getComputedStyle(document.documentElement).colorScheme === 'dark' &&
         !document.documentElement.style.getPropertyValue('--accent')""", "theme reset left overrides")
     wait_for(lambda: background() == original, "the live shell did not recover its original palette")
+    toggle_wallpaper(driver, True)
+    wait_for(lambda: background() == [0, 0, 0, 0], "the live grid did not restore transparency")
     driver.click("#appearance-close")
     print(json.dumps({"isolated_theme_preview": True, "live_shell_palette_apply_and_reset": True}), flush=True)
 
@@ -1429,10 +1451,13 @@ def exercise_local_companion(driver, binary):
     driver.click('#settings-open')
     check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "preferences unavailable")
     driver.click('#organism-settings summary')
-    assert driver.execute("""return document.querySelector('#organism-enabled').checked &&
+    check(driver, """document.querySelector('#organism-enabled').checked &&
         !document.querySelector('#organism-care').checked && !document.querySelector('#organism-options').disabled &&
+        document.querySelector('#terminal-preferences-apply').getBoundingClientRect().top >=
+          document.querySelector('#appearance').getBoundingClientRect().top &&
         document.querySelector('#terminal-preferences-apply').getBoundingClientRect().bottom <=
-          document.querySelector('#appearance').getBoundingClientRect().bottom""")
+          document.querySelector('#appearance').getBoundingClientRect().bottom""",
+          "opening companion preferences did not reveal the enabled options and Save settings")
     driver.click('#organism-motion option[value="static"]')
     driver.click('#terminal-preferences-apply')
     check(driver, "document.querySelector('#appearance-status').textContent.startsWith('Saved.')",
@@ -2179,7 +2204,7 @@ def shell_at_prompt(identity):
     return stat[0] == 'S' and int(stat[2]) == int(stat[3]) == int(stat[5]) == pid
 
 
-def close_added_tab(driver, identity, original):
+def close_added_tab(driver, identity, original, *, original_mode="terminal", allow_review=True):
     # Close the entire added tab. The pane-only Close action intentionally
     # leaves unrelated workspace tabs parked when the last split goes away.
     wait_for(lambda: shell_at_prompt(identity), "the added shell did not regain the foreground")
@@ -2203,6 +2228,7 @@ def close_added_tab(driver, identity, original):
     driver.click("#terminal-close-tab")
     state = wait_for(result, "tab close did not finish or request confirmation")
     if state["review"]:
+        assert allow_review, "an idle tab unexpectedly requested confirmation"
         assert state["tabs"] == tabs
         assert driver.execute("return document.activeElement.id === 'terminal-close-cancel'")
         driver.click("#terminal-close-confirm")
@@ -2216,10 +2242,12 @@ def close_added_tab(driver, identity, original):
         driver.click("#terminal-close-tab")
         print(json.dumps({"tab_close_prepared_again": True}), flush=True)
     check(driver, """
-        document.querySelector('#active-pane').dataset.presentation === 'terminal' &&
+        document.querySelector('#active-pane').dataset.presentation === arguments[0] &&
+        (arguments[0] === 'terminal' || document.querySelector('#active-pane').dataset.chatSurface === 'prompt') &&
         document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
         document.activeElement.id === 'ime-input' && !document.querySelector('#close').disabled
-    """, "the original plain shell did not resume")
+    """, "the original plain shell did not resume" if original_mode == "terminal"
+          else "the original Block prompt did not resume", original_mode)
     assert tab_close_state(driver)["tabs"] == [[*source, True]]
     assert NATIVE["birth"](original[0]) == original[1]
     wait_for(lambda: NATIVE["birth"](identity[0]) != identity[1], "the added shell survived close")
@@ -2384,6 +2412,11 @@ def exercise_chat_reload(driver, fixture):
 def exercise_presentations(driver, owned):
     """Check the same retained commands against live grid metrics and palette."""
     driver.command("POST", "/window/rect", {"width": 1440, "height": 900})
+    # Compare exact theme colors on the opaque surface. The default
+    # wallpaper deliberately makes the transcript background transparent.
+    driver.click("#settings-open")
+    toggle_wallpaper(driver, False)
+    driver.click("#appearance-close")
     sample = owned / "bin" / "build-sample"
     sample.write_text("#!/bin/sh\nprintf '\\033[31msrc/main.rs:42\\033[0m  编译完成  3 tests passed\\n'\n")
     sample.chmod(0o700)
@@ -2684,9 +2717,11 @@ def run(binary, jsh, *, restart_only=False, presentation_only=False, codex_histo
             env["GSETTINGS_SCHEMA_DIR"] = "/usr/share/glib-2.0/schemas"
         profiles = NATIVE["prepare_workspace"](owned, env, launch)
         prepare_remote_hosts(env, launch)
-        if restart_only:
-            # This separate fixture verifies the explicitly chosen Block welcome and companion.
+        if restart_only or presentation_only or codex_history:
+            # These fixtures start with the Block companion, output textarea
+            # or history canvas. The ordinary startup test exercises Unified.
             env["AETHER_STARTUP"] = "block"
+        if restart_only:
             NATIVE["select_vim9"](launch, env)
         provider, agent_turns = cleanup.enter_context(workbench_provider(env))
         desktop_port = None
