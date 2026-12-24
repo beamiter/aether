@@ -3489,7 +3489,7 @@ function revealLiveCursor(){
   const block=prompt&&activePane.dataset.presentation==='block' ? blockPromptGeometry(frame) : null;
   if(block&&block.height!==blockPromptHeight){
     blockPromptHeight=block.height;
-    viewport.style.setProperty('--block-prompt-height',`${block.height}px`);
+    panes.style.setProperty('--block-prompt-height',`${block.height}px`);
   }
   const target=cursorTarget(frame,selectionOverlay?.parentElement ?? canvas,viewport);
   if(prompt){
@@ -5285,7 +5285,7 @@ const appearance=installAppearance(document,invoke,(preferences,backend,refreshR
   blocks.restorePosition();
   document.dispatchEvent(new Event('aether-terminal-font'));
   requestFit();
-},message=>{status.textContent=message;},organism.configure);
+},message=>{status.textContent=message;},organism.configure,workbench.setWallpaperPalette);
 document.querySelector('#remote-tab').addEventListener('click',()=>{terminalTabPicker.close();eva.close(false);});
 document.querySelector('#settings-open').addEventListener('click',()=>{
   document.querySelector('#appearance-open').click();

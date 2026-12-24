@@ -1,4 +1,4 @@
-import {admittedRows,cellSpanForBase,rowCell} from './channel-rows.js';
+import {admittedRows,cellSpanForBase,channelRowView,rowCell} from './channel-rows.js';
 import {cssColor,sameCellColor} from './cell-colors.js';
 import {createRasterCanvasCache} from './raster-canvas-cache.js';
 import {CELL_CONCEALED, CELL_OVERLINE, rowMoveForBase} from './frames-v4.js';
@@ -135,6 +135,22 @@ export function acceptUpdate(previous, update, expected = {session:'frame-demo',
   return finishFrame(frame, previous.cols, rows, previous);
 }
 const painted = new WeakMap();
+const terminalPaper = new WeakMap();
+
+// The wire carries resolved RGB, in numeric or hex form. Leave only cells
+// matching the terminal's default background transparent on opted-in grids.
+// Theme changes repaint an idle or selection-frozen grid once, never per tick.
+export function setTerminalPaper(canvas, paper) {
+  if (terminalPaper.get(canvas) === paper) return;
+  if (paper === undefined) terminalPaper.delete(canvas);
+  else terminalPaper.set(canvas, paper);
+  const last = painted.get(canvas);
+  if (!last) return;
+  painted.delete(canvas);
+  const frame = {...last.frame, rows:channelRowView(last.frame.rows)};
+  paint(canvas, frame, last.scale, undefined, last);
+}
+
 const rasterCanvas = createRasterCanvasCache(32 * 1024 * 1024);
 // Explicit, primitive-only diagnostics for the actual shared app cache.
 // Enabling observation never changes cache admission, eviction, or retention.
@@ -398,17 +414,18 @@ function frequentGlyphPlan(frame,damage,geometry,damagedCells) {
   return {...geometry,tiles};
 }
 
-function matchingGlyphLayout(cache, canvas, g, scale,
+function matchingGlyphLayout(cache, canvas, g, scale, paper,
   language = canvas.closest?.('[lang]')?.lang ?? canvas.ownerDocument.documentElement?.lang ?? '',
   fontsReady = canvas.ownerDocument.fonts?.status !== 'loading') {
   const layout = cache?.layout;
   return fontsReady && layout?.scale === scale && layout.fontRevision === fontRevision &&
+    layout.paper === paper &&
     layout.language === language && layout.textBaseline === g.textBaseline &&
     layout.textAlign === g.textAlign && layout.direction === g.direction ? layout : undefined;
 }
 
-function warmGlyphPlan(canvas, g, frame, damage, scale) {
-  const layout = matchingGlyphLayout(glyphCanvases.get(canvas.ownerDocument), canvas, g, scale);
+function warmGlyphPlan(canvas, g, frame, damage, scale, paper) {
+  const layout = matchingGlyphLayout(glyphCanvases.get(canvas.ownerDocument), canvas, g, scale, paper);
   if (!layout) return null;
   const tiles = [], keys = new Map();
   let slots;
@@ -433,7 +450,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale) {
     columns:GLYPH_ATLAS_COLUMNS,atlasRows:Math.floor(GLYPH_ATLAS_COLUMNS*4/(scale*scale)),cacheOnly:true} : null;
 }
 
-function planGlyphAtlas(canvas, g, frame, damage, scale) {
+function planGlyphAtlas(canvas, g, frame, damage, scale, paper) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
       g.globalAlpha !== 1 || g.globalCompositeOperation !== 'source-over') return null;
@@ -442,7 +459,7 @@ function planGlyphAtlas(canvas, g, frame, damage, scale) {
   if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
     // At 2x, copying already-rasterized tiles avoids reshaping the row.
     return scale === 2 && damagedCells >= WARM_GLYPH_ATLAS_MIN_DAMAGE
-      ? warmGlyphPlan(canvas,g,frame,damage,scale) : null;
+      ? warmGlyphPlan(canvas,g,frame,damage,scale,paper) : null;
   }
 
   // Limit the raster to the size of a 16 by 16 atlas at 2x DPR.
@@ -496,7 +513,7 @@ function placeGlyphTiles(tiles, columns, layout) {
   return {positions,missing,used};
 }
 
-function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cacheOnly}) {
+function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cacheOnly},paper) {
   const document = canvas.ownerDocument;
   let cache = glyphCanvases.get(document);
   if (!cache) {
@@ -513,7 +530,7 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cac
   const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
   const {textBaseline,textAlign,direction} = g;
   const fontsReady = document.fonts?.status !== 'loading';
-  let layout = matchingGlyphLayout(cache,canvas,g,scale,language,fontsReady);
+  let layout = matchingGlyphLayout(cache,canvas,g,scale,paper,language,fontsReady);
   if (cacheOnly && !layout) return null;
   let placement = placeGlyphTiles(tiles,columns,layout);
   if (cacheOnly && (placement.missing.length || source.width !== columns*width ||
@@ -544,23 +561,29 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cac
   texture.textAlign = textAlign;
   texture.direction = direction;
   const byKey = layout?.byKey ?? new Map();
+  function tileBackground(color,x,y,span) {
+    if (paper !== undefined && sameCellColor(color,paper)) {
+      texture.clearRect(x,y,CELL_WIDTH*span,CELL_HEIGHT);
+    } else {
+      texture.fillStyle = cssColor(color);
+      texture.fillRect(x,y,CELL_WIDTH*span,CELL_HEIGHT);
+    }
+  }
   for (const slot of missing) {
     const {cell,trailing,key} = tiles[slot];
     const pos = positions[slot];
     const x = pos % columns * CELL_WIDTH;
     const y = Math.floor(pos / columns) * CELL_HEIGHT;
-    texture.fillStyle = cssColor(cell.background);
     if (trailing === undefined || trailing === cell.background) {
-      texture.fillRect(x,y,CELL_WIDTH*cell.width,CELL_HEIGHT);
+      tileBackground(cell.background,x,y,cell.width);
     } else {
-      texture.fillRect(x,y,CELL_WIDTH,CELL_HEIGHT);
-      texture.fillStyle = cssColor(trailing);
-      texture.fillRect(x+CELL_WIDTH,y,CELL_WIDTH,CELL_HEIGHT);
+      tileBackground(cell.background,x,y,1);
+      tileBackground(trailing,x+CELL_WIDTH,y,1);
     }
     paintCellInk(texture,cell,x,y);
     byKey.set(key,pos);
   }
-  if (fontsReady) cache.layout = {byKey,used,scale,language,textBaseline,textAlign,direction,fontRevision};
+  if (fontsReady) cache.layout = {byKey,used,scale,paper,language,textBaseline,textAlign,direction,fontRevision};
   return result;
 }
 
@@ -645,7 +668,7 @@ export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio 
 }
 
 // All-or-nothing proof keeps arbitrary damage shapes on the original pass.
-function paintBackgroundBand(g, frame, damage) {
+function paintBackgroundBand(g, frame, damage, paper, covered) {
   if (damage.length < 8) return false;
   const {y,first,last} = damage[0], tail = damage[damage.length-1];
   if (first < 0 || first >= last || last > frame.cols || tail.y !== y+damage.length-1 ||
@@ -664,12 +687,16 @@ function paintBackgroundBand(g, frame, damage) {
       if (row[column].background !== background) return false;
     }
   }
+  if (paper !== undefined && sameCellColor(background,paper)) {
+    if (covered) g.clearRect(first*CELL_WIDTH,y*CELL_HEIGHT,(last-first)*CELL_WIDTH,damage.length*CELL_HEIGHT);
+    return true;
+  }
   g.fillStyle = cssColor(background);
   g.fillRect(first*CELL_WIDTH,y*CELL_HEIGHT,(last-first)*CELL_WIDTH,damage.length*CELL_HEIGHT);
   return true;
 }
 
-function paintBackgrounds(g, frame, damage, merge) {
+function paintBackgrounds(g, frame, damage, merge, paper, covered) {
   const cw = CELL_WIDTH, ch = CELL_HEIGHT;
   let backgroundSet = false, previousBackground;
   for (const {y,first,last} of damage) {
@@ -679,6 +706,11 @@ function paintBackgrounds(g, frame, damage, merge) {
       const background = row[start].background;
       let end = start+1;
       if (merge) while (end<limit && row[end].background === background) end++;
+      if (paper !== undefined && sameCellColor(background,paper)) {
+        if (covered) g.clearRect(start*cw,y*ch,(end-start)*cw,ch);
+        start = end;
+        continue;
+      }
       // No other operation changes fillStyle during this background pass.
       if (!backgroundSet || background !== previousBackground) {
         g.fillStyle = cssColor(background);
@@ -693,6 +725,7 @@ function paintBackgrounds(g, frame, damage, merge) {
 
 export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows, options) {
   const sourceFrame = frame;
+  const paper = frame.screen === 'alternate' ? undefined : terminalPaper.get(canvas);
   const cursorLayer=options?.cursorLayer===true,cursorLayerRevision=options?.cursorLayerRevision??0;
   const cursorInk=options?.cursorInk;
   if(cursorLayer)frame={...frame,cursor_visible:false};
@@ -741,7 +774,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     if (inMove) {
       const from = move.from + y - move.to;
       // Private cursor-layer ownership pins fonts/context across this exact
-      // base and never changes image sampling. Full-width RGB rows are opaque.
+      // base and never changes image sampling.
       if (after === previous.rows[from] &&
           (!after.imageSlices?.length || (cursorLayer && last.cursorLayer && after.length === frame.cols &&
             options?.ownedOpaqueContext === true && (imageCopyReady ??= cellBoundedCursorContext(moveContext)) &&
@@ -806,28 +839,40 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const g = moveContext ?? canvas.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0);
   if (copy) {
-    // A single draw reads its source before writing the overlapping destination.
-    g.drawImage(canvas,0,move.from*rowPixels,width,move.count*rowPixels,
-      0,move.to*rowPixels,width,move.count*rowPixels);
+    // Transparent source rows must erase the old ink below them. Limit
+    // copy compositing to the destination so untouched rows are preserved.
+    if (paper !== undefined) {
+      g.save();
+      g.beginPath();
+      g.rect(0,move.to*rowPixels,width,move.count*rowPixels);
+      g.clip();
+      g.globalCompositeOperation = 'copy';
+    }
+    try {
+      g.drawImage(canvas,0,move.from*rowPixels,width,move.count*rowPixels,
+        0,move.to*rowPixels,width,move.count*rowPixels);
+    } finally {
+      if (paper !== undefined) g.restore();
+    }
   }
   // Main fallback ink can retain this font; atlas/mask setup writes only
   // its own offscreen contexts, and each styled glyph restores this state.
   g.font = TERMINAL_FONT; g.textBaseline = 'top';
-  // Integer backing pixels allow a pixel-for-pixel copy of an opaque tile.
-  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale) : null;
-  const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan));
-  const batched = plan && !plan.cacheOnly && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles);
+  // Integer backing pixels allow a pixel-for-pixel copy of a glyph tile.
+  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper) : null;
+  const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan,paper));
+  const batched = plan && !plan.cacheOnly && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles,paper);
   const canvasAtlas = plan && !batched && drawTiles(plan.tiles);
   const slots = batched || canvasAtlas ? plan.slots : null;
-  const rasterized = mergeBackgrounds && !slots && paintTruecolor.withCoverage(canvas,g,frame,damage,scale);
+  const rasterized = mergeBackgrounds && !slots && paintTruecolor.withCoverage(canvas,g,frame,damage,scale,paper);
   // Only our explicitly owned context guarantees no outside clip. Integer
-  // opaque backgrounds then replace every damaged pixel without a prior clear.
+  // background spans then replace or clear every damaged pixel in one pass.
   const covered = !rasterized && !batched && options?.ownedOpaqueContext === true && !full && !copy &&
     damage.length >= 8 && mergeBackgrounds && g.globalAlpha === 1 &&
     g.globalCompositeOperation === 'source-over' && (!g.filter || g.filter === 'none') &&
     !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY &&
     damage.every(({y,first,last}) => first >= 0 && last <= frame.cols && last <= frame.rows[y].length);
-  // Raster bands already overwrite opaque pixels. Shared Canvas callers keep
+  // Raster bands already replace every pixel. Shared Canvas callers keep
   // their arbitrary-clip-compatible clear even with neutral blend properties.
   if (!rasterized && !batched && !covered) {
     if (damage.length === frame.rows.length && damage.every(span => span.first === 0 && span.last === frame.cols)) {
@@ -842,8 +887,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const backgroundBands = !rasterized && !batched && options?.ownedOpaqueContext === true && mergeBackgrounds &&
     g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' &&
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
-  if (!rasterized && !batched && (!backgroundBands || !paintBackgroundBand(g,frame,damage)))
-    paintBackgrounds(g,frame,damage,mergeBackgrounds);
+  if (!rasterized && !batched && (!backgroundBands || !paintBackgroundBand(g,frame,damage,paper,covered)))
+    paintBackgrounds(g,frame,damage,mergeBackgrounds,paper,covered);
   if (!(rasterized && rasterized.completeInk)) {
     // Styled ink restores this actual outer alpha after each glyph. Atlas
     // textures keep their independent explicit alpha setup.

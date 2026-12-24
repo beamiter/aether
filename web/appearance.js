@@ -1,7 +1,7 @@
 import {applyTheme,renderThemePreview} from './theme.js';
 import {installThemeEditor} from './theme-editor.js';
 
-export function installAppearance(document, invoke, applyTerminalFont=()=>{}, report=()=>{}, configureCompanion=()=>{}) {
+export function installAppearance(document, invoke, applyTerminalFont=()=>{}, report=()=>{}, configureCompanion=()=>{}, setWallpaperPalette=()=>{}) {
   const dialog = document.querySelector('#appearance');
   const select = document.querySelector('#appearance-theme');
   const apply = document.querySelector('#appearance-apply');
@@ -155,6 +155,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
 
   function accept(settings) {
     applyTheme(document.documentElement.style,settings.theme);
+    setWallpaperPalette(settings.theme?.terminal?.background);
     selected = settings.selected;
     previews = new Map(settings.themes.map((name,i)=>[name,settings.previews?.[i]]));
     editable = settings.editable_colors?.length===19 ? settings.editable_colors : [];

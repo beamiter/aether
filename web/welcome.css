@@ -3,16 +3,80 @@
 #terminal-chat-transcript #startup-welcome:not([hidden]) ~ #command-block-list:empty {
   flex-grow: 0;
 }
-/* Decorations share the hero's clip. Only the selector accepts input. */
+/* Only the switcher and foreground controls accept input. */
 .welcome-hero {
   container: welcome / size;
   padding: 0;
 }
-.welcome-hero:is([data-theme="winter"], [data-theme="christmas"]) .welcome-aura,
-.welcome-hero:not([data-theme="christmas"]) :is(.christmas-walk, .christmas-lights),
-.welcome-hero[data-theme="aura"] .welcome-landscape,
+[data-theme]:not([data-theme="aura"]) > .welcome-aura,
+[data-theme]:not([data-theme="christmas"]) > .welcome-landscape :is(.christmas-walk, .christmas-lights),
+[data-theme="aura"] > .welcome-landscape,
 #terminal-empty[data-session-closed="true"] :is(.welcome-landscape, .welcome-themes) {
   display: none;
+}
+
+.welcome-options {display: flex; align-items: center; gap: 8px;}
+.welcome-options .welcome-startup-toggle {flex: none; font-size: 12px;}
+.workspace-wallpaper-pref {grid-column: 1 / -1;}
+@container welcome (width < 390px) {
+  .welcome-options .welcome-startup-toggle {padding: 5px 6px; font-size: 11px; gap: 4px;}
+}
+
+/* A single scene spans the live panes. It has no grid slot, event handlers
+   or scrolling parent. The PTY controls all ink and non-default paper. */
+#terminal-panes:has(> #workspace-wallpaper:not([hidden])) {
+  isolation: isolate;
+  background: var(--terminal-canvas-bg);
+}
+#workspace-wallpaper {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  container-type: size;
+  opacity: .21;
+}
+#workspace-wallpaper[data-theme="aura"] {opacity: .48;}
+#workspace-wallpaper[data-light="true"] {opacity: .16;}
+#workspace-wallpaper .winter-moon {opacity: .65;}
+#workspace-wallpaper .snow.near {animation-duration: 10s; opacity: .7;}
+#workspace-wallpaper .snow.distant {animation-duration: 15s; opacity: .32;}
+#workspace-wallpaper .christmas-walk {animation-duration: 38s;}
+/* Keep the deer above the prompt, including a growing multiline draft.
+   Split layouts share one full-size scene across active and passive grids. */
+#terminal-panes:has(> #active-pane[data-chat-surface="prompt"]):not(:has(> section:not(#active-pane, [hidden]))) #workspace-wallpaper {
+  bottom: calc(min(32%, var(--prompt-height, var(--terminal-cell-height, 24px) * 2)) + 64px);
+}
+#terminal-panes:has(> #active-pane[data-presentation="block"]) #workspace-wallpaper {
+  --prompt-height: var(--block-prompt-height, 96px);
+}
+#terminal-panes[inert] > #workspace-wallpaper,
+#codex-ide-panel:not([hidden]) ~ #terminal-panes > #workspace-wallpaper,
+#terminal-panes:has(> #active-pane > #terminal-empty:not([hidden])) > #workspace-wallpaper,
+#terminal-panes:has(> #active-pane[data-presentation="block"][data-chat-surface="prompt"] #startup-welcome:not([hidden])) > #workspace-wallpaper {
+  display: none;
+}
+#workspace-wallpaper:not([hidden]) ~ section,
+#workspace-wallpaper:not([hidden]) ~ section > .viewport,
+#workspace-wallpaper:not([hidden]) ~ #active-pane #terminal-chat-transcript #command-block-list {
+  background: transparent;
+}
+#workspace-wallpaper:not([hidden]) ~ #active-pane[data-chat-surface="prompt"] > .viewport {
+  background: var(--terminal-canvas-bg);
+}
+#workspace-wallpaper:not([hidden]) ~ #active-pane #terminal-chat-transcript .command-block {
+  --block-background: color-mix(in srgb, var(--terminal-canvas-bg) 35%, transparent);
+}
+#workspace-wallpaper:not([hidden]) ~ #active-pane #terminal-chat-transcript .command-block[data-outcome="failure"] {
+  --block-background: color-mix(in srgb, var(--failure) 7%, var(--terminal-canvas-bg) 35%);
+}
+#workspace-wallpaper:not([hidden]) ~ #active-pane[data-presentation="chat"] .command-block :is(textarea,.command-block-annotated-output) {
+  background: color-mix(in srgb, var(--terminal-canvas-bg) 45%, transparent);
+}
+@media (forced-colors: active) {
+  #workspace-wallpaper {display: none;}
 }
 
 .welcome-themes {

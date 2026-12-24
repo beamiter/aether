@@ -1313,8 +1313,8 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 }
 @media (prefers-reduced-motion: reduce) {
   #terminal-cursor[data-focused="true"][data-idle="true"] {animation: none;}
-  .welcome-hero :is(.aura-orb, .aura-ring, .symbol-spark),
-  .welcome-hero :is(.aura-orb, .terminal-symbol)::before {animation: none !important;}
+  :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .aura-ring, .symbol-spark),
+  :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .terminal-symbol)::before {animation: none !important;}
 }
 #terminal-selection, #inline-history-selection {position: absolute; inset: 0; pointer-events: none;}
 #inline-history-selection {z-index: 2; overflow: hidden;}
@@ -1769,8 +1769,8 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   50% {opacity: 1; transform: scale(1.14);}
 }
 
+.welcome-hero, #workspace-wallpaper {--aura-cycle: 6.4s;}
 .welcome-hero {
-  --aura-cycle: 6.4s;
   position: relative;
   display: grid;
   align-content: center;
@@ -1955,7 +1955,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 }
 /* Keep the animated backdrop still while the welcome screen is inert.
    Resume each effect from the same frame after the last modal closes. */
-body:has(dialog:modal) .welcome-hero :is(.aura-orb, .aura-ring, .terminal-symbol, .symbol-spark) {
+body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .aura-ring, .terminal-symbol, .symbol-spark) {
   animation-play-state: paused;
 }
 .welcome-kicker {

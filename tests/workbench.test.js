@@ -580,31 +580,44 @@ test('chat has an independent width and gives the inspector priority without squ
 });
 
 test('welcome backgrounds switch both heroes and restore independently of shell preferences', () => {
-  function open(saved) {
+  function open(saved, keep) {
     const heroes = ['terminal-empty', 'startup-welcome'].map(id => ({
-      id, dataset: {}, prepend(buttons) { this.buttons = buttons; },
+      id, dataset: {}, prepend(nodes) { if (nodes.length) this.buttons = nodes; },
       querySelectorAll() { return this.buttons; },
     }));
+    const wallpaper = {dataset:{}, prepend(nodes) { assert.deepEqual(nodes, []); }};
+    const toggles = [events(), events(), events()], settings = events();
     const template = {content: {cloneNode: () => ['aura', 'winter', 'christmas'].map(theme => ({
       dataset: {theme},
       setAttribute(name, value) { this[name] = value; },
       addEventListener(event, cb) { this[event] = cb; },
     }))}};
     const writes = [];
-    installWelcomeThemes({querySelectorAll: () => heroes, getElementById: () => template}, {
-      read(key) { assert.equal(key, 'aether.welcome-theme'); return saved; },
+    const fields = {'workspace-wallpaper': wallpaper, 'workspace-theme': settings,
+      'welcome-decoration': {content:{cloneNode:()=>[]}}, 'welcome-theme-picker': template};
+    installWelcomeThemes({querySelectorAll: selector => selector === '.welcome-hero' ? heroes :
+      selector === '.keep-wallpaper' ? toggles : [], getElementById: id => fields[id]}, {
+      read(key) {
+        if (key === 'aether.workspace-wallpaper') return keep;
+        assert.equal(key, 'aether.welcome-theme');
+        return saved;
+      },
       write(key, value) { writes.push([key, value]); },
     });
-    const check = theme => {
+    const check = (theme,enabled=true) => {
+      assert.equal(wallpaper.dataset.theme, theme);
+      assert.equal(settings.value, theme);
+      assert.equal(wallpaper.hidden, !enabled);
+      assert.ok(toggles.every(toggle => toggle.checked === enabled));
       for (const hero of heroes) {
         assert.equal(hero.dataset.theme, theme);
         assert.deepEqual(hero.buttons.filter(b => b['aria-pressed'] === 'true').map(b => b.dataset.theme), [theme]);
       }
     };
-    return {check, heroes, writes};
+    return {check, heroes, writes, toggles, settings};
   }
   for (const saved of [null, 'old-theme']) open(saved).check('winter');
-  const {check, heroes, writes} = open('aura');
+  const {check, heroes, writes, toggles, settings} = open('aura');
   check('aura');
   assert.deepEqual(writes, []);
   let keptFocus = false;
@@ -616,4 +629,17 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
   open(writes[0][1]).check('christmas');
   heroes[0].buttons[0].click();
   check('aura');
+  toggles[1].checked = false;
+  toggles[1].emit('change');
+  check('aura',false);
+  assert.deepEqual(writes.at(-1),['aether.workspace-wallpaper','0']);
+  settings.value = 'winter';
+  settings.emit('change');
+  check('winter',false);
+  assert.deepEqual(writes.at(-1),['aether.welcome-theme','winter']);
+  open('winter','0').check('winter',false);
+  toggles[2].checked = true;
+  toggles[2].emit('change');
+  check('winter');
+  assert.deepEqual(writes.at(-1),['aether.workspace-wallpaper','1']);
 });

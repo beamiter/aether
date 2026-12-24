@@ -4,9 +4,9 @@ import {contiguousRows,littleEndian,rasterBand,rgba} from './raster-bands.js';
 // At 2x each tile uses four times the storage. Keep the pixel budget fixed.
 const maxAtlasCells = 2048;
 
-// Store the exact opaque pixels drawn by Canvas, including its text hinting
+// Store the exact pixels drawn by Canvas, including its text hinting
 // and blending. Only pixels that differ from the cell background are needed.
-function captureStamps({source,texture,width,height,columns,positions}, tiles) {
+function captureStamps({source,texture,width,height,columns,positions}, tiles, paper) {
   let image;
   try {
     image = texture.getImageData(0,0,source.width,source.height);
@@ -20,15 +20,16 @@ function captureStamps({source,texture,width,height,columns,positions}, tiles) {
     const pos = positions[slot], span = cell.width;
     const left = pos % columns * width;
     const top = Math.floor(pos / columns) * height;
-    const color = rgbValue(cell.background), background = rgba(color>>>16,color>>8&255,color&255);
+    const color = rgbValue(cell.background), background = color === paper ? 0 : rgba(color>>>16,color>>8&255,color&255);
     const tail = trailing === undefined ? color : rgbValue(trailing);
-    const trailingColor = rgba(tail>>>16,tail>>8&255,tail&255);
+    const trailingColor = tail === paper ? 0 : rgba(tail>>>16,tail>>8&255,tail&255);
     const points=[], colors=[];
     for (let y=0; y<height; y++) for (let x=0; x<width*span; x++) {
       const pixel = pixels[(top+y)*source.width+left+x];
-      if (pixel === (x<width?background:trailingColor)) continue;
+      const base = x<width ? background : trailingColor;
+      if (pixel === base) continue;
       const alpha = littleEndian ? pixel>>>24 : pixel&255;
-      if (alpha !== 255) return null;
+      if (base !== 0 && alpha !== 255) return null;
       points.push((y<<8)|x);
       colors.push(pixel);
     }
@@ -39,7 +40,7 @@ function captureStamps({source,texture,width,height,columns,positions}, tiles) {
 
 export function createPalettePainter() {
   const documents = new WeakMap();
-  return (canvas, g, frame, damage, atlas, scale, drawTiles) => {
+  return (canvas, g, frame, damage, atlas, scale, drawTiles, paper) => {
     const document = canvas.ownerDocument;
     if (!document || scale > 2 || typeof g.putImageData !== 'function' || typeof g.createImageData !== 'function' ||
         g.globalAlpha !== 1 || g.globalCompositeOperation !== 'source-over' || g.direction !== 'ltr' ||
@@ -57,11 +58,11 @@ export function createPalettePainter() {
     }
     const language = canvas.closest?.('[lang]')?.lang ?? document.documentElement?.lang ?? '';
     const font = g.font;
-    if (cache.atlas?.scale !== scale || cache.atlas.language !== language ||
+    if (cache.atlas?.scale !== scale || cache.atlas.language !== language || cache.atlas.paper !== paper ||
         cache.atlas.font !== font || cache.atlas.width !== atlas.width || cache.atlas.height !== atlas.height) {
       // Use the Canvas atlas on the first paint of a font, cell size, and scale.
       // Start capturing pixels once this viewport needs another atlas paint.
-      cache.atlas = {scale,language,font,width:atlas.width,height:atlas.height,stamps:new Map(),cells:0};
+      cache.atlas = {scale,language,font,paper,width:atlas.width,height:atlas.height,stamps:new Map(),cells:0};
       return false;
     }
     const byKey = cache.atlas.stamps;
@@ -75,7 +76,7 @@ export function createPalettePainter() {
     }
     if (missing.length) {
       const texture = drawTiles(missing);
-      const captured = texture && captureStamps(texture,missing);
+      const captured = texture && captureStamps(texture,missing,paper);
       if (!captured) {
         cache.atlas.stamps = null;
         return false;
@@ -107,7 +108,7 @@ export function createPalettePainter() {
           let next = x+1;
           while (next<last && row[next].background===background) next++;
           const color = rgbValue(background);
-          pixels.fill(rgba(color>>>16,color>>8&255,color&255),line+x*cw,line+next*cw);
+          pixels.fill(color === paper ? 0 : rgba(color>>>16,color>>8&255,color&255),line+x*cw,line+next*cw);
           x = next;
         }
         for (let copy=1; copy<ch; copy*=2) {

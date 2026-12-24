@@ -176,7 +176,7 @@ function masksForPitch(atlas, width) {
 
 export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
   const documents = new WeakMap();
-  const withCoverage = (canvas, g, frame, damage, scale) => {
+  const withCoverage = (canvas, g, frame, damage, scale, paper) => {
     const document = canvas.ownerDocument;
     if (!document || scale > 2 || typeof g.putImageData !== 'function' || typeof g.createImageData !== 'function' || g.globalAlpha !== 1 ||
         g.globalCompositeOperation !== 'source-over' || g.direction !== 'ltr' || g.textAlign !== 'start' ||
@@ -211,7 +211,7 @@ export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
           let next = x+1;
           while (next<last && row[next].background===background) next++;
           const color = rgbValue(background);
-          pixels.fill(rgba(color>>>16,color>>8&255,color&255),line+x*cw,line+next*cw);
+          pixels.fill(color === paper ? 0 : rgba(color>>>16,color>>8&255,color&255),line+x*cw,line+next*cw);
           x = next;
         }
         for (let copy=1; copy<ch; copy*=2) {
@@ -224,12 +224,20 @@ export function createTruecolorPainter(cellWidth, cellHeight, textTop) {
           const foreground = rgbValue(cell.foreground);
           const points = masks[maskIndex(foreground,cell.text.charCodeAt(0))];
           const left = line+x*cw;
-          // Earlier glyphs stay in their own cells, so this pixel still
-          // holds the cell's opaque background in native byte order.
-          const fg = nativeRgb(foreground), bg = littleEndian ? pixels[left]&0xffffff : pixels[left]>>>8;
-          const fgRB=fg&redBlueLanes, bgRB=bg&redBlueLanes, fgGreen=fg&greenLane, bgGreen=bg&greenLane;
+          // Earlier glyphs stay in their cells. Over transparent paper
+          // preserve mask coverage and let the compositor blend the ink.
+          const fg = nativeRgb(foreground), background = pixels[left];
           const color = opaqueRgb(fg), partial = points[0];
           for (let p=1; p<partial; p++) pixels[left+points[p]] = color;
+          if (!background) {
+            for (let p=partial; p<points.length; p++) {
+              const point = points[p], alpha = point & 255;
+              pixels[left+(point>>>8)] = littleEndian ? fg | (alpha<<24) : (fg<<8) | alpha;
+            }
+            continue;
+          }
+          const bg = littleEndian ? background&0xffffff : background>>>8;
+          const fgRB=fg&redBlueLanes, bgRB=bg&redBlueLanes, fgGreen=fg&greenLane, bgGreen=bg&greenLane;
           for (let p=partial; p<points.length; p++) {
             const point = points[p];
             pixels[left+(point>>>8)] = blendRgbLanes(fgRB,bgRB,fgGreen,bgGreen,point&255);

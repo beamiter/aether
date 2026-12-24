@@ -69,6 +69,13 @@
   </defs>
 </svg>
 <template id="welcome-decoration">
+  <div class="welcome-aura" aria-hidden="true">
+    <span class="aura-orb aura-orb-1"></span>
+    <span class="aura-orb aura-orb-2"></span>
+    <span class="aura-orb aura-orb-3"></span>
+    <span class="aura-orb aura-orb-4"></span>
+    <span class="aura-ring"></span>
+  </div>
   <div class="welcome-landscape" aria-hidden="true">
     <div class="winter-moon"></div>
     <svg class="winter-hills" viewBox="0 0 1200 540" preserveAspectRatio="none">
@@ -144,6 +151,8 @@
     <svg class="snow distant"><rect width="100%" height="100%" fill="url(#welcome-snow)"/></svg>
     <svg class="snow near"><rect width="100%" height="100%" fill="url(#welcome-snow)"/></svg>
   </div>
+</template>
+<template id="welcome-theme-picker">
   <div class="welcome-themes" role="group" aria-label="Welcome theme">
     <button type="button" data-theme="aura"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3"/></svg>Aura</button>
     <button type="button" data-theme="winter"><svg aria-hidden="true" viewBox="-8 -8 16 16"><use href="#welcome-flake"/></svg>Winter</button>
@@ -229,11 +238,18 @@
           <option value="unified">Unified · jsh</option>
           <option value="chat">Chat · jsh</option>
         </select>
+        <label for="workspace-theme">Wallpaper</label>
+        <select id="workspace-theme">
+          <option value="aura">Aura</option>
+          <option value="winter">Winter</option>
+          <option value="christmas">Christmas</option>
+        </select>
         <label for="ui-font-size">Interface size (px)</label>
         <div><input id="ui-font-size" type="number" min="11" max="19" step="1" value="13">
           <button id="ui-zoom-reset" type="button">Reset</button></div>
         <label><input id="agent-enabled" type="checkbox" checked> Agent Workspace</label>
         <label><input id="welcome-on-startup" type="checkbox" checked> Show welcome page on startup</label>
+        <label class="workspace-wallpaper-pref"><input type="checkbox" class="keep-wallpaper" checked> Keep wallpaper in terminal sessions</label>
         <p id="workspace-preferences-status" role="status"></p>
       </div>
       <div id="window-opacity-controls"><label for="window-opacity">Window opacity</label>
@@ -784,6 +800,7 @@
   </dialog>
 </section>
 <div id="terminal-panes">
+  <div id="workspace-wallpaper" aria-hidden="true" hidden></div>
   <section id="active-pane" aria-label="Active terminal pane">
     <button id="active-pane-heading" class="pane-heading" type="button" hidden title="Drag this heading to a pane edge or the Terminals list">Active shell</button>
     <div id="terminal-chat-transcript"></div>
@@ -820,13 +837,6 @@
       <button id="terminal-chat-send" type="button" disabled>Send command</button>
     </div>
     <div id="terminal-empty" class="welcome-hero">
-      <div class="welcome-aura" aria-hidden="true">
-        <span class="aura-orb aura-orb-1"></span>
-        <span class="aura-orb aura-orb-2"></span>
-        <span class="aura-orb aura-orb-3"></span>
-        <span class="aura-orb aura-orb-4"></span>
-        <span class="aura-ring"></span>
-      </div>
       <div class="welcome-card">
         <span class="terminal-symbol" aria-hidden="true"><span class="symbol-glyph">&gt;_</span><span class="symbol-spark">✦</span></span>
         <span class="welcome-kicker" aria-hidden="true"><span class="welcome-spark-dot">✦</span> AETHER TERMINAL</span>
@@ -842,7 +852,10 @@
           <span><kbd>Ctrl+Shift+P</kbd> Command palette</span>
           <span><kbd>Ctrl+Shift+E</kbd> Split pane</span>
         </div>
-        <label class="welcome-startup-toggle"><input id="welcome-default-toggle" type="checkbox" checked><span>Show welcome page on startup</span></label>
+        <div class="welcome-options">
+          <label class="welcome-startup-toggle"><input id="welcome-default-toggle" type="checkbox" checked><span>Show on startup</span></label>
+          <label class="welcome-startup-toggle"><input type="checkbox" class="keep-wallpaper" checked><span>Keep background</span></label>
+        </div>
       </div>
     </div>
   </section>
@@ -1065,13 +1078,6 @@
     </details>
     <p id="command-block-no-bookmarks" hidden>No bookmarked commands in this session.</p>
     <div id="startup-welcome" class="welcome-hero welcome-hero-inline" hidden>
-      <div class="welcome-aura" aria-hidden="true">
-        <span class="aura-orb aura-orb-1"></span>
-        <span class="aura-orb aura-orb-2"></span>
-        <span class="aura-orb aura-orb-3"></span>
-        <span class="aura-orb aura-orb-4"></span>
-        <span class="aura-ring"></span>
-      </div>
       <div class="welcome-card">
         <span class="terminal-symbol" aria-hidden="true"><span class="symbol-glyph">&gt;_</span><span class="symbol-spark">✦</span></span>
         <span class="welcome-kicker" aria-hidden="true"><span class="welcome-spark-dot">✦</span> AETHER TERMINAL</span>
@@ -1087,7 +1093,10 @@
           <span><kbd>Ctrl+Shift+P</kbd> Command palette</span>
           <span><kbd>Ctrl+Shift+E</kbd> Split pane</span>
         </div>
-        <label class="welcome-startup-toggle"><input id="startup-welcome-default-toggle" type="checkbox" checked><span>Show welcome page on startup</span></label>
+        <div class="welcome-options">
+          <label class="welcome-startup-toggle"><input id="startup-welcome-default-toggle" type="checkbox" checked><span>Show on startup</span></label>
+          <label class="welcome-startup-toggle"><input type="checkbox" class="keep-wallpaper" checked><span>Keep background</span></label>
+        </div>
       </div>
     </div>
     <div id="block-empty" hidden><strong>Run a command to get started</strong>

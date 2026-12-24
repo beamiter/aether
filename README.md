@@ -39,9 +39,17 @@ is unavailable. A new tab never submits a command from a previous session.
 On the welcome screen, use the top-right switcher to choose **Winter**
 (falling snow, the default), **Christmas** (a walking reindeer and tree
 lights), or **Aura** (four soft lights that pulse around the card every
-6.4 seconds). Aether remembers this choice independently of the terminal
-palette and startup view. The desktop's reduced-motion preference keeps
-the scene still.
+6.4 seconds). By default, the same wallpaper stays behind **Block**, **Chat**,
+**Unified** and **Shell** with softer lighting and slower snowfall. Clear
+**Keep background** to limit it to the welcome screen. You can also switch
+scenes under **Settings → Wallpaper** and toggle **Keep wallpaper in terminal
+sessions** there, even if the welcome screen is disabled.
+
+Aether remembers both choices independently of the terminal palette and
+startup view. The desktop's reduced-motion preference keeps the scene still.
+The terminal grid shows the wallpaper only where the background matches the
+palette's default RGB, including explicit colors with that exact value.
+Alternate-screen applications retain an opaque grid.
 
 For a single tab, open the command palette (`Ctrl+Shift+P`) or the sidebar
 **New session** menu and choose **New Shell tab**, **New Block tab**,

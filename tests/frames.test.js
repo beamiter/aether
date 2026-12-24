@@ -1,6 +1,6 @@
 import {createTruecolorPainter} from '../web/truecolor-raster.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
-import {acceptFull,acceptUpdate,clearPaint,configureTerminalFont,paint} from '../web/frames.js';
+import {acceptFull,acceptUpdate,clearPaint,configureTerminalFont,paint,setTerminalPaper} from '../web/frames.js';
 import {cursorTarget} from '../web/viewport.js';
 const demo=()=>JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
 test('accept actual Rust engine fixture and isolate external mutation',()=>{const raw=demo(),f=acceptFull(null,raw);raw.rows[0][0].text='X';assert.notEqual(f.rows[0][0].text,'X');assert.equal(f.cols,64);});
@@ -168,6 +168,34 @@ function smallPaintFrame({cols=2,rows=2,cursor_visible=true,background='#112233'
  return acceptFull(null,{...demo(),cols,rows:Array.from({length:rows},()=>Array(cols).fill(cell)),
   cursor_row:0,cursor_col:0,cursor_visible});
 }
+test('wallpaper only removes default RGB paper and repaints a stationary grid on toggle',()=>{
+ const {canvas,g,draws}=observedCanvas();
+ const frame=smallPaintFrame({cursor_visible:false});
+ const row=frame.rows[0], colored={...row[1],background:0x804020};
+ const both={...frame,rows:[[{...row[0],background:0x112233},colored],row]};
+ const fills=()=>draws.filter(op=>op[0]==='fill').map(op=>op[2]);
+ paint(canvas,both,1);
+ assert.deepEqual(fills(),['#112233','#804020','#112233']);
+ setTerminalPaper(canvas,0x112233);
+ assert.deepEqual(fills(),['#804020']);
+ assert.equal(draws.filter(op=>op[0]==='text').length,4);
+ paint(canvas,{...both,screen:'alternate'},1);
+ assert.deepEqual(fills(),['#112233','#804020','#112233']);
+ paint(canvas,both,1);
+ assert.deepEqual(fills(),['#804020']);
+ setTerminalPaper(canvas,0x804020);
+ assert.deepEqual(fills(),['#112233','#112233']);
+ setTerminalPaper(canvas,undefined);
+ assert.deepEqual(fills(),['#112233','#804020','#112233']);
+ const operations=[];
+ g.drawImage=()=>operations.push(g.globalCompositeOperation);
+ setTerminalPaper(canvas,0x112233);
+ paint(canvas,both,1);
+ const moved={...both,rows:[row,row]};
+ paint(canvas,moved,1,{base:both,from:1,to:0,count:1});
+ assert.deepEqual(operations,['copy']);
+});
+
 test('same backing size avoids dimension writes but repaints colors and clears stale cursor and overlays',()=>{
  const {canvas,writes,css,draws}=observedCanvas();
  paint(canvas,smallPaintFrame(),1);
@@ -299,6 +327,9 @@ test('palette bands read existing tiles, append misses and regenerate after font
  const rgba=color=>[...color.slice(1).match(/../g).map(part=>parseInt(part,16)),255];
  const texture={
   globalAlpha:1,setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){this.globalAlpha=1;},
+  clearRect(x,y,w,h){
+   for(let dy=0;dy<h;dy++)pixels.fill(0,((y+dy)*width+x)*4,((y+dy)*width+x+w)*4);
+  },
   fillRect(x,y,w,h){
    const color=rgba(this.fillStyle);
    for(let dy=0;dy<h;dy++)for(let dx=0;dx<w;dx++)pixels.set(color,((y+dy)*width+x+dx)*4);
@@ -385,6 +416,12 @@ test('palette bands read existing tiles, append misses and regenerate after font
  assert.deepEqual(copied[2],[229,229,16,255,17,34,51,255]);
  assert.deepEqual(trailingPixels[2],trailingPixels[0]);
  assert.ok(Object.values(afterRasterReads).every(count=>count===0),JSON.stringify(afterRasterReads));
+ useCanvasAtlas();
+ setTerminalPaper(canvas,0x112233);
+ useBands();
+ paint(canvas,withPalette([first,second,newTile],6),1);
+ assert.deepEqual(copied.at(-1),[229,229,16,255,0,0,0,0]);
+ assert.deepEqual(trailingPixels.at(-1),trailingPixels[0]);
 });
 
 test('palette atlas finds recurring glyphs below a mostly unique prefix',()=>{
@@ -538,6 +575,8 @@ test('truecolor bands overwrite opaque backgrounds and blend partial glyph pixel
  afterLastBand=false;widthReadsAfterRaster=0;
  paint(canvas,observe(imageFrame),1,undefined,{ownedOpaqueContext:true});
  assert.equal(widthReadsAfterRaster,0);assert.equal(imageDraws.length,1,'complete text raster still composes inline images');
+ setTerminalPaper(canvas,0x234567);
+ assert.deepEqual(firstPixels,[...fg,255,...fg,67,0,0,0,0]);
 
 
 

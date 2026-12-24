@@ -1,6 +1,7 @@
 import {installWorkbenchLayout} from './workbench-layout.js';
 import {installWorkspaceNavigation} from './workspace-navigation.js';
 import {installChatDock} from './chat-dock.js';
+import {setTerminalPaper} from './frames.js';
 
 const tools = {
   'agent-workspace':'CLI sessions', 'workspace-api':'API conversations', 'workspace-native':'Native tasks',
@@ -21,25 +22,55 @@ export function interfaceSize(value) {
 export function installWelcomeThemes(document, {read, write}) {
   const heroes = [...document.querySelectorAll('.welcome-hero')];
   if (!heroes.length) return;
-  const template = document.getElementById('welcome-decoration');
-  for (const hero of heroes) hero.prepend(template.content.cloneNode(true));
+  const wallpaper = document.getElementById('workspace-wallpaper');
+  const scene = document.getElementById('welcome-decoration').content;
+  const picker = document.getElementById('welcome-theme-picker').content;
+  const surfaces = [...heroes, wallpaper];
+  for (const hero of heroes) hero.prepend(picker.cloneNode(true));
+  for (const surface of surfaces) surface.prepend(scene.cloneNode(true));
   const buttons = heroes.flatMap(hero => [...hero.querySelectorAll('.welcome-themes button')]);
-  const key = 'aether.welcome-theme';
-  function select(theme) {
-    for (const hero of heroes) hero.dataset.theme = theme;
+  const settings = document.getElementById('workspace-theme');
+  const toggles = document.querySelectorAll('.keep-wallpaper');
+  // Restrict transparency to the actual live grids. In-place history, cursor
+  // glyphs, previews of saved sessions and image canvases retain their own paper.
+  const grids = document.querySelectorAll('#terminal-panes > section > .viewport > canvas, #active-pane .terminal-surface > canvas[tabindex]');
+  const key = 'aether.welcome-theme', keepKey = 'aether.workspace-wallpaper';
+  let paper;
+  function select(theme, save = false) {
+    if (!buttons.some(button => button.dataset.theme === theme)) theme = 'winter';
+    for (const surface of surfaces) surface.dataset.theme = theme;
     for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.theme === theme));
+    settings.value = theme;
+    if (save) write(key, theme);
   }
-  const saved = read(key);
-  select(buttons.some(button => button.dataset.theme === saved) ? saved : 'winter');
+  function keep(enabled) {
+    wallpaper.hidden = !enabled;
+    for (const toggle of toggles) toggle.checked = enabled;
+    for (const grid of grids) setTerminalPaper(grid, enabled ? paper : undefined);
+  }
+  select(read(key));
+  wallpaper.hidden = read(keepKey) === '0';
+  setWallpaperPalette();
+  settings.addEventListener('change', () => select(settings.value, true));
+  for (const toggle of toggles) {
+    toggle.addEventListener('change', () => {
+      keep(toggle.checked);
+      write(keepKey, toggle.checked ? '1' : '0');
+    });
+  }
   for (const button of buttons) {
     // Keep the live PTY/IME focused on pointer activation. Keyboard users
     // can still tab through the group and activate buttons normally.
     button.addEventListener('mousedown', event => event.preventDefault());
-    button.addEventListener('click', () => {
-      select(button.dataset.theme);
-      write(key, button.dataset.theme);
-    });
+    button.addEventListener('click', () => select(button.dataset.theme, true));
   }
+  function setWallpaperPalette([r,g,b] = [17,24,32]) {
+    // Bright terminal palettes need less darkening behind colored text.
+    wallpaper.dataset.light = String(.213*r + .715*g + .072*b > 135);
+    paper = (r << 16) | (g << 8) | b;
+    keep(!wallpaper.hidden);
+  }
+  return setWallpaperPalette;
 }
 
 export function installWorkbench(document, options) {
@@ -281,7 +312,7 @@ export function installWorkbench(document, options) {
   }
 
   const size = get('ui-font-size'), startup = get('startup-view');
-  installWelcomeThemes(document, options);
+  const setWallpaperPalette = installWelcomeThemes(document, options);
   const welcomePref = get('welcome-on-startup');
   const welcomeToggles = [welcomePref, get('welcome-default-toggle'), get('startup-welcome-default-toggle')].filter(Boolean);
   const info = get('workspace-preferences-status');
@@ -382,7 +413,7 @@ export function installWorkbench(document, options) {
   return {start(allowed) {
       navigation.start(allowed);
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
-    }, showTool, closeCenter, toggleChat, layout:layout.layout,
+    }, showTool, closeCenter, toggleChat, setWallpaperPalette, layout:layout.layout,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
     toggleTabs,
     search:(query,options) => {exitRemote(); layout.show(true); navigation.find(query,options);},
