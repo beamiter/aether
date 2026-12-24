@@ -1,5 +1,5 @@
 //! Session creation and shell/command launching for `LiveBridge`.
-use super::{close_work, LiveBridge, RawSuffix, ViewportPixels, CELL_PIXELS, EDITOR_START_LIMIT};
+use super::{close_work, LiveBridge, RawSuffix, ViewportPixels, EDITOR_START_LIMIT};
 use crate::semantic;
 use jterm_headless_session_spike::Session;
 use std::{collections::BTreeMap, time::Instant};
@@ -377,7 +377,7 @@ impl LiveBridge {
             session.enable_history_preserving_resize();
         }
         if self.inline_graphics {
-            session.enable_inline_graphics(CELL_PIXELS, crate::inline_png::decode);
+            super::enable_graphics(&mut session);
         }
         if let Some(policy) = self.hyperlink_policy {
             session.enable_hyperlinks(policy);
@@ -398,6 +398,7 @@ impl LiveBridge {
         self.close_touched = false;
         self.session = Some(session);
         self.flight = None;
+        self.streams.clear();
         self.accepted = None;
         self.history_search = None;
         self.submitted_chat_prompt = None;

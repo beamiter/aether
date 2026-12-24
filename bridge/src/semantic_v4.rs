@@ -10,7 +10,7 @@ use jterm_engine::{
     grid::UnderlineColorRun,
     history_reflow::HistoryAnchor,
     retained_bytes::{RetainedBytes, RetainedBytesBudget},
-    terminal::{HistoryPage, InlineImage},
+    terminal::{HistoryPage, InlineImage, InlineRaster, MAX_MEDIA_PIXELS_BYTES},
     HyperlinkId, UnderlineStyle, WrapMargin,
 };
 use jterm_protocol::{
@@ -247,12 +247,24 @@ fn encode_update(
         ));
     }
     let json = encode_bounded_json(&metadata, frame_budget)?;
-    let bytes = rasters.iter().map(|image| image.rgba.len()).sum::<usize>();
+    let bytes = rasters
+        .iter()
+        .map(ProjectedRaster::binary_len)
+        .sum::<usize>();
+    if bytes > wire::MAX_IMAGE_BYTES + MAX_MEDIA_PIXELS_BYTES {
+        return Err("terminal frame exceeds animation byte limit".into());
+    }
     // Reserve space for the frame metadata and Channel envelope so delivery
     // can reuse this allocation when there is a single image-bearing frame.
     let mut rgba = Vec::with_capacity(bytes + json.len() + 1024);
     for image in rasters {
-        rgba.extend_from_slice(image.rgba);
+        if image.metadata.timeline.is_some() {
+            for (pixels, _) in image.raster.frames() {
+                rgba.extend_from_slice(pixels);
+            }
+        } else {
+            rgba.extend_from_slice(image.raster.rgba());
+        }
     }
     Ok((revision, EncodedChannelFrame { json, cells, rgba }))
 }
@@ -603,6 +615,7 @@ fn project_update<'a>(
     let row_moves = version == DENSE_FRAME_VERSION || wire::supports_row_moves(version);
     let mut projection = Projection {
         images_enabled: version == wire::IMAGE_VERSION || row_moves,
+        timelines: binary.rasters && version == DENSE_FRAME_VERSION,
         colors,
         extended_rendition: version == wire::RENDITION_VERSION || version == DENSE_FRAME_VERSION,
         ..Projection::default()
@@ -635,6 +648,11 @@ fn project_update<'a>(
         }
     }
     let cell_spans = dense && binary.cells && binary.cell_spans;
+    // Oversized combinations of independent graphics protocols can exhaust
+    // the poster budget. Rebuild their resource table as a snapshot instead
+    // of issuing deltas that reference images omitted in the previous frame.
+    let previous = previous
+        .filter(|base| admitted_posters(base).is_none() && admitted_posters(frame).is_none());
     let mut full_delta_base = None;
     if let Some((base, changed)) = previous
         .filter(|base| same_cell_colors(base.paint_colors(), colors))
@@ -839,7 +857,7 @@ fn full_delta_spans(
         .images
         .values()
         .filter(|image| retained.contains(&image.metadata.id.get()))
-        .map(|image| image.rgba.len())
+        .map(ProjectedRaster::binary_len)
         .sum::<usize>();
     if saved <= overhead {
         return None;
@@ -1407,14 +1425,35 @@ struct RasterMetadata {
     height: u32,
     columns: u16,
     rows: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<Timeline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<bool>,
+}
+
+// Only the v9 binary desktop stream carries additional, fully composited
+// frames. JSON snapshots, scrollback and older clients get a single poster.
+#[derive(serde::Serialize)]
+struct Timeline {
+    durations_ms: Vec<f64>,
+    plays: u32, // zero means infinite
 }
 
 struct ProjectedRaster<'a> {
     metadata: RasterMetadata,
-    rgba: &'a [u8],
+    raster: &'a InlineRaster,
 }
 
 impl ProjectedRaster<'_> {
+    fn binary_len(&self) -> usize {
+        let frames = self
+            .metadata
+            .timeline
+            .as_ref()
+            .map_or(1, |t| t.durations_ms.len());
+        self.raster.rgba().len() * frames
+    }
+
     fn base64(self) -> wire::ImageResource {
         let RasterMetadata {
             id,
@@ -1422,6 +1461,7 @@ impl ProjectedRaster<'_> {
             height,
             columns,
             rows,
+            ..
         } = self.metadata;
         wire::ImageResource {
             id,
@@ -1429,7 +1469,7 @@ impl ProjectedRaster<'_> {
             height,
             columns,
             rows,
-            rgba: STANDARD.encode(self.rgba),
+            rgba: STANDARD.encode(self.raster.rgba()),
         }
     }
 }
@@ -1442,6 +1482,7 @@ struct Projection<'a> {
     last_hyperlink: Option<u16>,
     hyperlinks: BTreeMap<u16, &'a str>,
     images_enabled: bool,
+    timelines: bool,
     extended_rendition: bool,
     image_bytes: usize,
     base_images: BTreeSet<u64>,
@@ -1488,41 +1529,47 @@ impl<'a> Projection<'a> {
         if !self.images_enabled {
             return Ok(Vec::new());
         }
-        images
-            .map(|(column, image, slice)| {
-                let key = image.id().get();
-                let id = counter(key)?;
-                if !self.base_images.contains(&key) && !self.images.contains_key(&key) {
-                    let raster = image.raster().ok_or("missing inline raster")?;
-                    self.image_bytes += raster.rgba().len();
-                    if self.images.len() >= wire::MAX_IMAGES
-                        || self.image_bytes > wire::MAX_IMAGE_BYTES
-                        || raster.width() > wire::MAX_IMAGE_DIMENSION
-                        || raster.height() > wire::MAX_IMAGE_DIMENSION
-                    {
-                        return Err("terminal frame exceeds image resource limit".into());
-                    }
-                    self.images.insert(
-                        key,
-                        ProjectedRaster {
-                            metadata: RasterMetadata {
-                                id,
-                                width: raster.width(),
-                                height: raster.height(),
-                                columns: image.columns(),
-                                rows: image.rows(),
-                            },
-                            rgba: raster.rgba(),
-                        },
-                    );
+        let mut slices = Vec::new();
+        for (column, image, slice) in images {
+            let key = image.id().get();
+            let id = counter(key)?;
+            if !self.base_images.contains(&key) && !self.images.contains_key(&key) {
+                let raster = image.raster().ok_or("missing inline raster")?;
+                if !fits_poster(self.images.len(), self.image_bytes, raster) {
+                    continue;
                 }
-                Ok(wire::ImageSlice {
-                    column: column as u16,
-                    id,
-                    slice,
-                })
-            })
-            .collect()
+                self.image_bytes += raster.rgba().len();
+                self.images.insert(
+                    key,
+                    ProjectedRaster {
+                        metadata: RasterMetadata {
+                            id,
+                            width: raster.width(),
+                            height: raster.height(),
+                            columns: image.columns(),
+                            rows: image.rows(),
+                            stream: (self.timelines && raster.is_stream()).then_some(true),
+                            timeline: (self.timelines && raster.frame_count() > 1).then(|| {
+                                Timeline {
+                                    durations_ms: raster
+                                        .frames()
+                                        .map(|(_, d)| d.as_secs_f64() * 1000.0)
+                                        .collect(),
+                                    plays: raster.plays().map_or(0, |n| n.get()),
+                                }
+                            }),
+                        },
+                        raster,
+                    },
+                );
+            }
+            slices.push(wire::ImageSlice {
+                column: column as u16,
+                id,
+                slice,
+            });
+        }
+        Ok(slices)
     }
     #[inline]
     fn paint_cell(
@@ -1689,6 +1736,39 @@ pub(crate) fn row_images(
     frame.inline_images(index).filter(|(column, image, _)| {
         image.raster().is_some() && column + usize::from(image.columns()) <= frame.cols()
     })
+}
+
+/// If graphics exceed the snapshot budget, return exactly the IDs that
+/// image_slices admits in paint order. Input and audio must see the same set.
+pub(crate) fn admitted_posters(frame: &CellFrame) -> Option<BTreeSet<u64>> {
+    if !frame.has_annotations() {
+        return None;
+    }
+    let mut accepted = BTreeSet::new();
+    let mut bytes = 0;
+    let mut clipped = false;
+    for row in 0..frame.rows().len() {
+        for (_, image, _) in row_images(frame, row) {
+            let id = image.id().get();
+            if accepted.contains(&id) {
+                continue;
+            }
+            let raster = image.raster()?;
+            if fits_poster(accepted.len(), bytes, raster) {
+                bytes += raster.rgba().len();
+                accepted.insert(id);
+            } else {
+                clipped = true;
+            }
+        }
+    }
+    clipped.then_some(accepted)
+}
+
+fn fits_poster(count: usize, bytes: usize, raster: &InlineRaster) -> bool {
+    count < wire::MAX_IMAGES
+        && bytes + raster.rgba().len() <= wire::MAX_IMAGE_BYTES
+        && raster.width().max(raster.height()) <= wire::MAX_IMAGE_DIMENSION
 }
 
 fn frame_image_ids(frame: &CellFrame) -> BTreeSet<u64> {
@@ -2752,6 +2832,97 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn dense_binary_sends_the_timeline_once_and_json_keeps_the_poster() {
+        use std::time::Duration;
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let mut terminal = jterm_engine::terminal::Terminal::new(5, 8).unwrap();
+        terminal.enable_inline_media((12, 24), |_, _| {
+            InlineRaster::from_frames(
+                1,
+                1,
+                vec![
+                    (vec![255, 0, 0, 255], Duration::from_millis(20)),
+                    (vec![0, 0, 255, 255], Duration::from_millis(30)),
+                ],
+                std::num::NonZeroU32::new(3),
+            )
+        });
+        terminal
+            .feed(b"\x1b]1337;File=inline=1;width=1:QQ==\x07")
+            .unwrap();
+        let displayed = terminal.frame().unwrap();
+        let binary = BinaryChannelParts {
+            rasters: true,
+            ..Default::default()
+        };
+        let (_, frame) = scratch
+            .encode_frame(None, &displayed, "test", DENSE_FRAME_VERSION, binary)
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_str(frame.as_json()).unwrap();
+        assert_eq!(
+            json["images"][0]["timeline"],
+            serde_json::json!({"durations_ms":[20.0,30.0],"plays":3})
+        );
+        assert_eq!(frame.into_image_bytes(), [255, 0, 0, 255, 0, 0, 255, 255]);
+        let (_, data) = scratch
+            .encode(None, &displayed, "test", DENSE_FRAME_VERSION)
+            .unwrap();
+        let poster: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert!(poster["images"][0].get("timeline").is_none());
+        assert_eq!(poster["images"][0]["rgba"], "/wAA/w==");
+        terminal.feed(b"\x1b[3;1HX").unwrap();
+        let changed = terminal.frame().unwrap();
+        let (_, delta) = scratch
+            .encode_frame(
+                Some(&displayed),
+                &changed,
+                "test",
+                DENSE_FRAME_VERSION,
+                binary,
+            )
+            .unwrap();
+        assert_eq!(delta.image_bytes(), 0);
+    }
+
+    #[test]
+    fn mixed_protocols_keep_poster_and_delta_references_within_the_budget() {
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let mut terminal = jterm_engine::terminal::Terminal::new(5, 8).unwrap();
+        terminal.enable_inline_media((12, 24), |_, _| {
+            InlineRaster::new(1024, 1024, vec![255; 4 * 1024 * 1024])
+        });
+        terminal.enable_inline_graphics((12, 24), |_, _, _| None);
+        terminal
+            .feed(b"\x1b]1337;File=inline=1;width=1;height=1:QQ==\x07")
+            .unwrap();
+        let first = terminal.frame().unwrap();
+        terminal
+            .feed(b"\x1b[3;2H\x1b_Ga=T,i=3,s=1,v=1,c=2,r=1,f=24,C=1;/wAA\x1b\\")
+            .unwrap();
+        let mixed = terminal.frame().unwrap();
+        let binary = BinaryChannelParts {
+            rasters: true,
+            ..Default::default()
+        };
+        let (_, clipped) = scratch
+            .encode_frame(Some(&first), &mixed, "test", DENSE_FRAME_VERSION, binary)
+            .unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(clipped.as_json()).unwrap();
+        assert_eq!(metadata["kind"], "snapshot");
+        assert_eq!(metadata["images"].as_array().unwrap().len(), 1);
+        assert_eq!(clipped.image_bytes(), wire::MAX_IMAGE_BYTES);
+        assert_eq!(admitted_posters(&mixed).unwrap().len(), 1);
+        terminal.feed(b"\x1b[1S").unwrap();
+        let scrolled = terminal.frame().unwrap();
+        let (_, visible) = scratch
+            .encode_frame(Some(&mixed), &scrolled, "test", DENSE_FRAME_VERSION, binary)
+            .unwrap();
+        assert_eq!(visible.into_image_bytes(), [255, 0, 0, 255]);
     }
 
     #[test]

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {acceptChannelFrame, acceptChannelPayload, acceptHistoryProjection, channelCounter, channelRasterBytes,
   decodeLocalChannelEvent, CHANNEL_FRAME_VERSION,
   CHANNEL_RENDITION_VERSION, CELL_CONCEALED, SSH_DENSE_FRAME_VERSION} from '../web/frames-v4.js';
-import {paint, clearPaint} from '../web/frames.js';
+import {paint, clearPaint, setTerminalPaper} from '../web/frames.js';
 import {DenseChannelRow,admittedRows} from '../web/channel-rows.js';
 import {binaryChannelEvent, packedRow} from './fixtures/packed-channel.js';
 
@@ -1521,4 +1521,133 @@ test('v9 hard copy ends validate nonwrapped blank suffixes on each update', () =
  for (const hard_copy_ends of [[[0,0]],[[1,1]],[[0,2]],[[0,1],[0,1]]]) {
   assert.throws(()=>accept(null,{...raw,hard_copy_ends}),/hard copy/);
  }
+});
+
+test('v9 binary animation validates timing, preserves retained bytes, and rejects ambiguous updates', () => {
+  const version = SSH_DENSE_FRAME_VERSION;
+  const owner9 = {...owner,frameVersion:version};
+  const timeline = {durations_ms:[25,75],plays:2};
+  const bytes = new Uint8Array([255,0,0,255,0,0,255,255]);
+  const payload = (timing, revision='1', pixels=bytes) => {
+    const frame = {...imageSnapshot,stamp:{...imageSnapshot.stamp,version,revision},
+      images:[{id:imageId,width:1,height:1,columns:1,rows:2,timeline:timing}]};
+    return decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame,
+      frame_bytes:Buffer.byteLength(JSON.stringify(frame)),image_bytes:pixels.length},pixels));
+  };
+  const base = acceptChannelPayload(null,payload(timeline),owner9);
+  const resource = base.images[imageId];
+  assert.deepEqual(resource.timeline.ends,[25,100]);
+  assert.ok(Object.isFrozen(resource.timeline.ends));
+  assert.deepEqual([...channelRasterBytes(resource)],[255,0,0,255]);
+  assert.deepEqual([...channelRasterBytes(resource,1)],[0,0,255,255]);
+  assert.throws(()=>channelRasterBytes(resource,2),/index/);
+  assert.throws(()=>acceptChannelPayload(base,payload({...timeline,plays:1},'2'),owner9),/identity/);
+  assert.throws(()=>acceptChannelPayload(base,payload(timeline,'2',new Uint8Array(8)),owner9),/identity/);
+  assert.throws(()=>acceptChannelPayload(null,payload(timeline,'1',bytes.slice(0,4)),owner9),/binary Channel image/);
+  for (const bad of [null,{}, {plays:-1,durations_ms:[25,75]}, {plays:0,durations_ms:[0,1]},
+      {plays:1,durations_ms:[1]}, {plays:1,durations_ms:Array(257).fill(1)}]) {
+    assert.throws(()=>acceptChannelPayload(null,payload(bad),owner9),/animation/);
+  }
+  assert.throws(()=>acceptImage(null,{...imageSnapshot,images:[{...image,timeline}]}),/animation/);
+});
+
+test('a late repaint skips missed animation frames and a finite animation holds its final image', async () => {
+  const {sampleTimeline} = await import('../web/frames.js');
+  const timeline = {ends:[25,100],plays:2};
+  assert.deepEqual(sampleTimeline(timeline,0),{index:0,next:25});
+  assert.deepEqual(sampleTimeline(timeline,25),{index:1,next:75});
+  assert.deepEqual(sampleTimeline(timeline,123),{index:0,next:2});
+  assert.deepEqual(sampleTimeline(timeline,125),{index:1,next:Infinity});
+  assert.deepEqual(sampleTimeline(timeline,1000),{index:1,next:Infinity});
+  assert.deepEqual(sampleTimeline({...timeline,plays:0},1000),{index:0,next:25});
+});
+
+test('a retained clip reuses its surface, damages its row and cancels on clear', t => {
+  let now = 0;
+  const timers = new Map(), uploads = [], clears = [];
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(globalThis,'setTimeout',(fn,delay)=>{timers.set(fn,delay);return fn;});
+  t.mock.method(globalThis,'clearTimeout',fn=>timers.delete(fn));
+  const version = SSH_DENSE_FRAME_VERSION;
+  const pixels = new Uint8Array([255,0,0,255,0,0,255,255]);
+  const frame = {...snapshot, stamp:{...stamp,version}, rows:[first,imageRow(second,0)],
+    images:[{id:imageId,width:1,height:1,columns:1,rows:1,timeline:{durations_ms:[25,75],plays:0}}]};
+  const packet = decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame,
+    frame_bytes:Buffer.byteLength(JSON.stringify(frame)),image_bytes:pixels.length},pixels));
+  const base = acceptChannelPayload(null,packet,{...owner,frameVersion:version});
+  const context = {setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){},fillText(){},
+    clearRect(...args){clears.push(args);},fillRect(){},drawImage(){}};
+  const surface = {createImageData:()=>({data:new Uint8ClampedArray(4)}),
+    putImageData(image){uploads.push([...image.data]);}};
+  let allocations=0;
+  const canvas = {style:{},getContext:()=>context,ownerDocument:{
+    createElement(){allocations++;return {getContext:()=>surface};},
+  }};
+  paint(canvas,base,1);
+  assert.deepEqual([...timers.values()],[25]);
+  now = 10;
+  paint(canvas,base,1);
+  assert.deepEqual([...timers.values()],[15]);
+  setTerminalPaper(canvas,0x112233);
+  setTerminalPaper(canvas,undefined);
+  assert.deepEqual([...timers.values()],[15], 'wallpaper toggles retain one animation deadline');
+  clears.length = 0;
+  now = 45;
+  const [advance] = timers.keys();
+  timers.delete(advance);
+  advance();
+  assert.deepEqual([...timers.values()],[55]);
+  assert.deepEqual(clears,[[0,24,24,24]]);
+  assert.equal(allocations,1);
+  assert.deepEqual(uploads,[[255,0,0,255],[0,0,255,255]]);
+  clearPaint(canvas);
+  assert.equal(timers.size,0);
+});
+
+test('a streamed image requires a binary v9 poster and a stable unambiguous identity',()=>{
+  const version=SSH_DENSE_FRAME_VERSION;
+  const owner9={...owner,frameVersion:version};
+  const descriptor={id:imageId,width:1,height:1,columns:1,rows:2,stream:true};
+  const payload=(changes={},revision='1',v=version)=>{
+    const frame={...imageSnapshot,stamp:{...imageSnapshot.stamp,version:v,revision},images:[{...descriptor,...changes}]};
+    return decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame,
+      frame_bytes:Buffer.byteLength(JSON.stringify(frame)),image_bytes:4},new Uint8Array(4)));
+  };
+  const base=acceptChannelPayload(null,payload(),owner9);
+  assert.equal(base.images[imageId].stream,true);
+  assert.throws(()=>acceptChannelPayload(base,payload({stream:undefined},'2'),owner9),/identity/);
+  for(const changes of [{stream:false},{stream:1},{timeline:{durations_ms:[5,6],plays:1}}])
+    assert.throws(()=>acceptChannelPayload(null,payload(changes),owner9),/stream/);
+  assert.throws(()=>acceptChannelPayload(null,payload({},'1',5),{...owner,frameVersion:5}),/stream/);
+  assert.throws(()=>acceptImage(null,{...imageSnapshot,images:[{...image,stream:true}]}),/stream/);
+});
+
+test('opaque animation replaces retained pixels and transparent frames repaint the text underneath',t=>{
+  let now=0, next;
+  const clears=[], draws=[];
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(globalThis,'setTimeout',fn=>{next=fn;return fn;});
+  t.mock.method(globalThis,'clearTimeout',()=>{});
+  const version=SSH_DENSE_FRAME_VERSION;
+  const pixels=new Uint8Array([255,0,0,255,0,0,255,255,0,0,0,0]);
+  const frame={...imageSnapshot,stamp:{...stamp,version},
+    images:[{id:imageId,width:1,height:1,columns:1,rows:2,timeline:{durations_ms:[25,25,25],plays:1}}]};
+  const packet=decodeLocalChannelEvent(binaryChannelEvent({kind:'update',frame,
+    frame_bytes:Buffer.byteLength(JSON.stringify(frame)),image_bytes:pixels.length},pixels));
+  const base=acceptChannelPayload(null,packet,{...owner,frameVersion:version});
+  const context={setTransform(){},save(){},beginPath(){},rect(){},clip(){},restore(){},fillText(){},
+    clearRect(...args){clears.push(args);},fillRect(){},drawImage(...args){draws.push(args);},
+    globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1};
+  const surface={createImageData:()=>({data:new Uint8ClampedArray(4)}),putImageData(){}};
+  const canvas={style:{},getContext:()=>context,ownerDocument:{createElement:()=>({getContext:()=>surface})}};
+  paint(canvas,base,1,undefined,{ownedOpaqueContext:true});
+  clears.length=draws.length=0;
+  now=27;
+  next();
+  assert.equal(clears.length,0);
+  assert.equal(draws.length,1);
+  now=57;
+  next();
+  assert.equal(clears.length,1);
+  clearPaint(canvas);
 });

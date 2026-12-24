@@ -1,5 +1,13 @@
 # Shared core upgrades
 
+## 99921f8 · 2026-12-24
+
+The session, bridge and desktop use `99921f853eb3413ff5f9c43ee6e07636b57326c1`.
+The bridge enables `jterm_media` for animated images and paced H.264 and
+AV1 streams. Foreground playback starts after the terminal acknowledges
+the placement. Compatible WebViews can play compressed, muted video.
+Streams with enabled audio use the shared FFmpeg and ffplay player.
+
 ## 6d6df4f · 2026-12-23
 
 The session, bridge and desktop use `6d6df4f5f53dd9bbe9a2910fd5ad71917f148de8`.

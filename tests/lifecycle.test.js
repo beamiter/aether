@@ -37,6 +37,9 @@ import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,v
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 import {installHistory} from '../web/history.js';
 import {installInlineHistory} from '../web/inline-history.js';
+import {createInlineStreams,streamSample} from '../web/inline-streams.js';
+import {streamCodecs} from '../web/stream-video.js';
+import {repaintMedia} from '../web/frames.js';
 import {installCommandBlocks} from '../web/command-blocks.js';
 import {installQuickSelect,quickSelectGrid} from '../web/quick-select.js';
 import {installSelectionReplace} from '../web/selection-replace.js';
@@ -54,7 +57,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   if(name==='set_shell_window_pixels')return animation.applyWindowPixels?.(args)??null;
   if(name==='ssh_terminal'&&args?.action?.operation==='recover_reload_layout')return animation.recoverReloadLayout?.()??null;
   const {owner,...parameters}=args??{};
-  const keepsOwner=['observe_local_pane','activate_local_tab','subscribe_local_shell','ack_local_stream','set_local_observer','set_local_observers','observe_local_shell','local_command_blocks','focus_shell'].includes(name);
+  const keepsOwner=['observe_local_pane','activate_local_tab','subscribe_local_shell','ack_local_stream','sample_terminal_stream','set_local_observer','set_local_observers','observe_local_shell','local_command_blocks','focus_shell'].includes(name);
   const legacy=owner&&!keepsOwner?{epoch:owner.epoch,...parameters}:args;
   if(name==='shell_status')return {drained:false,write_error:null,dropped_reply_bytes:'0',...await health(legacy)};
   if(name==='ssh_terminal'&&args?.action.operation==='close_attached'){
@@ -101,7 +104,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
  const context={noteWallpaperActivity,createArtifactHitTest,installCodexScroll,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
- installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
+ installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,streamCodecs,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
@@ -822,6 +825,39 @@ test('local binary cell and image delivery paints before ACK and a truncated pac
  assert.equal(events.length,2);
  assert.equal(h.el('#input').disabled,true);
  assert.match(h.el('#status').textContent,/binary Channel payload ranges/);
+});
+
+test('a stream starts pulling only after the local Channel acknowledges its visible resource',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const frame=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1},true));
+ frame.images=[{id:'4',width:1,height:1,columns:1,rows:1,stream:true}];
+ frame.rows[0].image_slices=[{id:'4',column:0,slice:0}];
+ const header={kind:'update',sequence:'1',owner,frame,frame_bytes:Buffer.byteLength(JSON.stringify(frame)),
+  image_bytes:4,status:channelHealth(1)};
+ const ack=deferred(),calls=[];
+ const sample=new Uint8Array([255,0,0,255,1,0,0,0,0,0,0,0,255,255,255,255,74,84,86,49]);
+ let receive,image;
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':receive=args.stream.onmessage;return null;
+   case 'ack_local_stream':return ack.promise;
+   case 'sample_terminal_stream':calls.push([args.owner.generation,args.image,args.previous]);return sample.buffer;
+   default:throw Error(name);
+  }
+ },undefined,undefined,(_canvas,frame)=>{image=frame.images?.['4'];},{},testChannel());
+ await h.click('#open');
+ const delivery=receive(binaryChannelEvent(header,new Uint8Array(4)));
+ await tick();
+ assert.equal(image.stream,true);
+ assert.deepEqual(calls,[]);
+ ack.resolve();
+ await delivery;
+ await tick();
+ assert.deepEqual(calls,[[1,'4',null]]);
+ assert.equal(streamSample(image).index,1n);
+ assert.equal(h.el('#input').disabled,false);
 });
 
 test('trusted clicks open or copy a painted image once, preserving links and rejecting stale gestures',async()=>{

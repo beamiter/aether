@@ -9,7 +9,9 @@ ANSI parser. **This is not a daily-use terminal.**
 
 ## Shared core
 
-The three Cargo workspaces pin their shared crates to the same Git revision.
+The three Cargo workspaces pin their shared crates, including `jterm_media`,
+to the same Git revision. A sibling checkout of `../jterm_core` supplies the
+optional sender scripts and media test fixtures shown below.
 `jterm_runtime` owns the local PTY, direct child and
 output drain. Its `jterm_engine::terminal::Terminal` owns parsing, screen
 state, input encoding, history and immutable frames. The session host supplies
@@ -303,9 +305,104 @@ use a full repaint.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
-the view acknowledges it. The live canvas displays bounded static Kitty RGB,
-RGBA, and PNG images sent directly by the local PTY. Images move with their
-rows and reconnect with the retained shell. **Recover output snapshot** can
+the view acknowledges it. The live canvas displays direct Kitty RGB, RGBA
+and PNG, SIXEL, and inline OSC 1337 files from the local PTY. Color emoji
+use the system color font (on Linux, install Noto Color Emoji) and retain the
+engine's grapheme boundaries and physical column advances.
+
+The v9 binary desktop Channel plays GIF, APNG, WebP and short video clips,
+including VP8 WebM and IVF. On Linux, H.264, AV1 and audio tracks require
+ffmpeg and ffprobe. The default tool directory is `/usr/bin`. Set
+`JTERM_MEDIA_FFMPEG_DIR` before launch for another trusted absolute directory.
+Audio-only files display a waveform. Set
+`JTERM_MEDIA_HWACCEL` to `auto`, `vaapi`, `cuda`, `qsv` or `off` before launch.
+If a device cannot decode a clip, the decoder retries in software.
+Audio is opt-in with `JTERM_MEDIA_AUDIO=1` and ffplay. The bridge starts
+playback on foreground acknowledgement. Detached tabs and passive previews
+cannot start audio.
+
+The Channel admits up to 32 images with 4 MiB of poster pixels per frame.
+Additional composited animation pixels share a 32 MiB limit, with at most
+256 frames per clip. Canvas times playback locally, skipping missed frames.
+History, JSON recovery and older protocol versions display the poster. Run
+`python3 scripts/test-media-canvas.py` with Chromium, Python Playwright and
+the FFmpeg tools installed for a PTY-to-Canvas pixel check and an SDL audio
+capture using the sibling core fixtures. For the complete Linux desktop app,
+build `src-tauri` and run
+`python3 ../jterm_core/scripts/native-media-smoke.py src-tauri/target/debug/tauri-terminal-lab --out /tmp/aether-evidence`.
+
+For a longer video, run the following inside an active local desktop shell
+from this repository's root. The sender requires FFmpeg and Python 3.
+
+```sh
+python3 ../jterm_core/scripts/stream_media.py --width 32 /path/to/video.mp4
+python3 ../jterm_core/scripts/stream_media.py --av1 --width 32 /path/to/video.webm
+```
+
+The JTS sender transcodes to a paced H.264 or AV1 stream, with optional Opus
+audio. Only the foreground, acknowledged view can consume a live stream. It
+negotiates playback once per placement with one IPC request in flight.
+
+- A WebView with MediaSource, a compatible fragmented MP4 codec and
+  requestVideoFrameCallback can receive compressed video. FFmpeg copies
+  the video track from Matroska into short MP4 fragments without decoding.
+  The WebView plays a muted, local blob and draws the video into the terminal
+  canvas at presentation time. This avoids per-frame RGBA IPC. Browser,
+  driver and codec support determine hardware acceleration and any copies
+  during canvas composition. A compressed path alone does not prove GPU
+  zero-copy. Up to four remuxers use two queued 32 KiB chunks each. The
+  WebView throttles input above two seconds of queued video and periodically
+  evicts old ranges. A stale owner times out after ten seconds.
+- Streams with sound enabled and an audio track always use the shared
+  FFmpeg and ffplay player to preserve the audio clock. Unsupported codecs
+  or WebViews and `JTERM_MEDIA_HWACCEL=off` use this same CPU video path.
+  Unchanged samples cost a 16-byte status reply. Changed frames cross IPC
+  as copied RGBA8. WebCodecs can transfer the response buffer into a
+  VideoFrame. Other engines reuse an ImageData-backed canvas.
+
+A compressed stream has one reader. If decoding fails after negotiation,
+restart the sender with the host's `JTERM_MEDIA_HWACCEL=off` setting.
+
+On Linux, Aether requests software compositing for the main WebKit view
+only on an unambiguous local X11 display with no visible GPU. This avoids
+compiling GPU shaders on the CPU during the first paint. Wayland, remote
+sessions, explicit renderer or driver options and inconclusive device
+checks retain WebKit's policy. The terminal does not inject renderer flags
+into child shells.
+
+Terminal switching revokes the stream's audio lease, and hidden surfaces stop
+requesting frames. A paused or slow terminal can overrun the bounded decoder
+queue. In that case restart the sender. History and passive panes have the
+stream placeholder only.
+
+For an isolated Canvas comparison, use
+`python3 scripts/bench-media-canvas.py --baseline /path/to/previous/web`.
+The Chromium check alternates both builds on identical compositor inputs,
+compares full-frame pixels and measures drawing plus synchronous readback.
+It also tests the WebCodecs transfer and the ImageData fallback. For a full
+PTY-to-window check with audio, add `--stream 34` to the native smoke command.
+
+To exercise the v9 bridge and the direct Chromium VideoFrame path together,
+run the following from this directory. This muted test starts a local PTY,
+streams a 34-second H.264 fixture at 12 fps, checks all 33 color changes in
+Canvas and verifies that the last displayed frame is number 408. Playwright
+transports the test packets in place of Tauri IPC. Late frames can be skipped.
+
+```sh
+cargo build --locked --manifest-path bridge/Cargo.toml --example stream_frame
+python3 scripts/test-stream-canvas.py --seconds 34
+python3 scripts/test-stream-canvas.py --seconds 34 --compressed
+python3 scripts/test-stream-canvas.py --seconds 6 --compressed --av1
+```
+
+The compressed checks require MediaSource playback in Chromium and reject
+raw RGBA replies. They report binary response bytes including status trailers
+before the Playwright test transport. The AV1 fixture uses 128×72 pixels,
+the H.264 fixture 96×54. These are functional checks, separate from the
+canvas readback benchmark and from the full Tauri audio test.
+
+Images move with their rows and reconnect with the retained shell.
+**Recover output snapshot** can
 replace an invalid Channel frame or resume compatibility polling after a
 transport stall. SSH terminal sessions use polling over the existing relay.
 

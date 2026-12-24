@@ -12,6 +12,10 @@ export const CELL_OVERLINE = 128;
 const textChannelVersion = 4;
 const maxImages = 32;
 const maxImageBytes = 4 * 1024 * 1024;
+// Additional decoded RGBA frames arrive only on the v9 binary desktop
+// stream. The independent poster budget still applies to every transport.
+const maxAnimationBytes = 32 * 1024 * 1024;
+const maxBinaryImageBytes = maxImageBytes + maxAnimationBytes;
 const maxImageDimension = 4096;
 const maxEncodedImageBytes = 4 * Math.ceil((maxImageBytes + 2 * maxImages) / 3);
 const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -63,13 +67,16 @@ export function decodeLocalChannelEvent(message) {
   const metadataBytes = view.getUint32(trailer,true);
   const binaryBytes = trailer - metadataBytes;
   if (metadataBytes === 0 || metadataBytes > 2*(maxEncodedBytes+maxEncodedImageBytes) ||
-      binaryBytes < 1 || binaryBytes > 2*(maxImageBytes+(withCells?maxDenseBytes:0)))
+      binaryBytes < 1 || binaryBytes > 2*(maxBinaryImageBytes+(withCells?maxDenseBytes:0)))
     throw new Error('binary Channel byte limit');
   const event = JSON.parse(binaryDecoder.decode(new Uint8Array(message,binaryBytes,metadataBytes)));
   const parts = [event,event?.preview].map(packet=>({
     packet,
     cells:packetPartBytes(packet,'cell_bytes',maxDenseBytes,denseCellStride),
-    rasters:packetPartBytes(packet,'image_bytes',maxImageBytes,4),
+    rasters:packetPartBytes(packet,'image_bytes',
+      packet?.frame?.stamp?.version === CHANNEL_DENSE_VERSION && Array.isArray(packet.frame.images) &&
+      packet.frame.images.length <= maxImages && packet.frame.images.some(i=>i?.timeline)
+        ? maxBinaryImageBytes : maxImageBytes,4),
   }));
   if (event?.kind !== 'update' || parts.reduce((total,part)=>total+part.cells+part.rasters,0) !== binaryBytes ||
       withCells !== parts.some(part=>part.cells !== 0))
@@ -84,8 +91,12 @@ export function decodeLocalChannelEvent(message) {
   return event;
 }
 
-export function channelRasterBytes(resource) {
-  return retainedRasters.get(resource);
+export function channelRasterBytes(resource, index = 0) {
+  const bytes = retainedRasters.get(resource);
+  if (!resource.timeline) return bytes;
+  if (!Number.isInteger(index) || index < 0 || index >= resource.timeline.ends.length)
+    throw new Error('invalid Channel animation index');
+  return bytes.subarray(index * resource.bytes, (index + 1) * resource.bytes);
 }
 
 export function rowMoveForBase(frame, revision) {
@@ -167,12 +178,33 @@ function sameRaster(prior, rgba, raster) {
   return true;
 }
 
-function validatedImages(entries, supportsImages, base, previous, pixels) {
+function validatedTimeline(value, binary) {
+  if (value === undefined) return undefined;
+  const {durations_ms: durations, plays} = value ?? {};
+  if (!binary || !Number.isInteger(plays) || plays < 0 || plays > 0xffffffff ||
+      !Array.isArray(durations) || durations.length < 2 || durations.length > 256)
+    throw new Error('invalid Channel animation');
+  let end = 0;
+  const ends = [];
+  for (const delay of durations) {
+    if (!Number.isFinite(delay) || delay <= 0 || end + delay <= end || end + delay > 2e13)
+      throw new Error('invalid Channel animation duration');
+    ends.push(end += delay);
+  }
+  return Object.freeze({ends:Object.freeze(ends),plays});
+}
+
+function sameTimeline(a,b) {
+  return a === b || (a && b && a.plays === b.plays && a.ends.length === b.ends.length &&
+    a.ends.every((end,i)=>end === b.ends[i]));
+}
+
+function validatedImages(entries, supportsImages, base, previous, pixels, version) {
   const images = new Map();
   if (entries === undefined && !pixels) return {images, encodedBytes: 0};
   if (!supportsImages || !Array.isArray(entries) || entries.length > maxImages)
     throw new Error('Channel image count or version');
-  let bytes = 0, encodedBytes = 0;
+  let bytes = 0, posters = 0, encodedBytes = 0;
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object') throw new Error('invalid Channel image');
     const {id, width, height, columns, rows, rgba} = entry;
@@ -184,8 +216,14 @@ function validatedImages(entries, supportsImages, base, previous, pixels) {
         !Number.isInteger(rows) || rows < 1 || rows > 128) throw new Error('invalid Channel image geometry or identity');
     const size = width * height * 4;
     const start = bytes;
-    bytes += size;
-    if (bytes > maxImageBytes) throw new Error('Channel image byte limit');
+    const timeline = validatedTimeline(entry.timeline, pixels && version === CHANNEL_DENSE_VERSION);
+    const stream = entry.stream;
+    if (stream !== undefined && (stream !== true || timeline || !pixels || version !== CHANNEL_DENSE_VERSION))
+      throw new Error('invalid Channel stream');
+    bytes += size * (timeline?.ends.length ?? 1);
+    posters += size;
+    if (posters > maxImageBytes || bytes - posters > maxAnimationBytes)
+      throw new Error('Channel image byte limit');
     let raster;
     if (pixels) {
       if (rgba !== undefined || bytes > pixels.length) throw new Error('invalid binary Channel image');
@@ -202,8 +240,8 @@ function validatedImages(entries, supportsImages, base, previous, pixels) {
     }
     const prior = previous?.images[id];
     if (prior && (prior.width !== width || prior.height !== height || prior.columns !== columns ||
-        prior.rows !== rows || !sameRaster(prior,rgba,raster))) throw new Error('changed Channel image identity');
-    const image = prior ?? Object.freeze({id,width,height,columns,rows,rgba,bytes:size});
+        prior.rows !== rows || prior.stream !== stream || !sameTimeline(prior.timeline,timeline) || !sameRaster(prior,rgba,raster))) throw new Error('changed Channel image identity');
+    const image = prior ?? Object.freeze({id,width,height,columns,rows,rgba,bytes:size,...(timeline && {timeline}),...(stream && {stream})});
     if (raster && !prior) {
       // Detach the retained image from the IPC envelope and the other pane's bytes.
       retainedRasters.set(image,new Uint8ClampedArray(raster));
@@ -232,7 +270,7 @@ function validateSlices(slices, cols, supportsImages) {
 function resolveImages(rows, cols, newImages, base, clipImages = false) {
   const images = Object.create(null);
   const referenced = new Set();
-  let bytes = 0, count = 0;
+  let bytes = 0, count = 0, animated = 0;
   for (const row of rows) {
     for (const {id,column,slice} of row.imageSlices ?? []) {
       const resource = newImages.get(id) ?? base?.images[id];
@@ -240,7 +278,8 @@ function resolveImages(rows, cols, newImages, base, clipImages = false) {
         throw new Error('unresolved or out-of-bounds Channel image slice');
       if (newImages.has(id)) referenced.add(id);
       if (images[id]) continue;
-      if (++count > maxImages || (bytes += resource.bytes) > maxImageBytes)
+      if (resource.timeline) animated += resource.bytes * (resource.timeline.ends.length - 1);
+      if (++count > maxImages || (bytes += resource.bytes) > maxImageBytes || animated > maxAnimationBytes)
         throw new Error('Channel retained image limit');
       images[id] = resource;
     }
@@ -627,7 +666,7 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
   const supportsImages = supportsChannelImages(stamp.version);
   const imageBase = update.kind === 'delta' ? previous : null;
   const {images: newImages, encodedBytes} = validatedImages(update.images,
-    supportsImages, imageBase, previous, incomingRasters.get(update));
+    supportsImages, imageBase, previous, incomingRasters.get(update), stamp.version);
   const cellData = incomingCells.get(update);
   if (wireBytes > maxEncodedBytes + encodedBytes - (cellData?.byteLength ?? 0)) throw new Error('Channel frame byte limit');
   const binary = cellData ? {data:cellData,offset:0} : undefined;
