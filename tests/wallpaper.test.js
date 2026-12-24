@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {daylightPalette, drawScene, scatter} from '../web/wallpaper-art.js';
+import {frameRate, renderScale, installWallpapers} from '../web/wallpaper.js';
+
+const themes = ['aura','winter','christmas','rain','aurora','sakura','ocean','meteors','daylight'];
+test('the picker and settings offer identical choices and names', () => {
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  const picker = html.split('<template id="welcome-theme-picker">')[1].split('</template>')[0];
+  const settings = html.split('<select id="workspace-theme">')[1].split('</select>')[0];
+  const labels = themes.map(name => [name, name[0].toUpperCase() + name.slice(1)]);
+  assert.deepEqual(Array.from(picker.matchAll(/data-theme="(\w+)".*?<\/svg>(\w+)<\/button>/g), ([,id,label]) => [id,label]), labels);
+  assert.deepEqual(Array.from(settings.matchAll(/value="(\w+)">(\w+)<\/option>/g), ([,id,label]) => [id,label]), labels);
+});
+
+test('the local sky cycles through dawn, daytime, sunset and night, including midnight', () => {
+  const keys = [6.5,12,18.5,0].map(hour => daylightPalette(hour).join('/'));
+  assert.equal(new Set(keys).size, 4);
+  assert.deepEqual(daylightPalette(24), daylightPalette(0));
+  assert.deepEqual(daylightPalette(23.9999), daylightPalette(0));
+  assert.notDeepEqual(daylightPalette(7), daylightPalette(6.5));
+  for (let m = 0; m < 1440; m++) assert.ok(daylightPalette(m/60).every(hex => /^#[0-9a-f]{6}$/.test(hex)));
+});
+
+test('particles disperse locally and recover when the pointer fades', () => {
+  const pointer = {x:13,y:17,strength:1};
+  assert.deepEqual(scatter(20,17,null,100), [20,17]);
+  assert.deepEqual(scatter(113,17,pointer,100), [113,17]);
+  assert.deepEqual(scatter(20,17,{...pointer,strength:0},100), [20,17]);
+  const [x,y] = scatter(20,17,pointer,100);
+  assert.ok(x>20 && Math.hypot(x-20,y-17)<100);
+  assert.ok(scatter(13,17,pointer,100).every(Number.isFinite));
+});
+
+test('typing, output and slow frames lower the cadence and the pixel budget is bounded', () => {
+  for (const work of [false,true]) {
+    const idle = frameRate(work,false,false);
+    assert.ok(idle > frameRate(work,true,false));
+    assert.ok(idle > frameRate(work,false,true));
+  }
+  assert.equal(renderScale(900,600,1),1);
+  assert.ok(renderScale(3840,2160,3)**2 * 3840 * 2160 <= 1500001);
+});
+
+test('each scene handles narrow welcome and large passive workspaces with balanced transforms', () => {
+  let saves = 0;
+  const operation = (...args) => {
+    for (const arg of args) if (typeof arg==='number') assert.ok(Number.isFinite(arg));
+  };
+  const gradient = () => ({addColorStop:operation});
+  const context = new Proxy({
+    save() { saves++; }, restore() { saves--; },
+    createLinearGradient:gradient, createRadialGradient:gradient,
+  }, {get:(object,key) => object[key] ?? operation});
+  for (const theme of themes) {
+    for (const [w,h,work] of [[290,310,false],[1920,1080,true]]) {
+      for (const hour of [0,12]) {
+        drawScene(context,theme,w,h,null,work,null,hour);
+        drawScene(context,theme,w,h,0,work,null,hour);
+        drawScene(context,theme,w,h,9134,work,{x:50,y:50,strength:.6},hour);
+        assert.equal(saves,0);
+      }
+    }
+  }
+});
+
+test('one clock serves SVG and canvas and drops its wakeups and hidden buffers', () => {
+  let observer, id = 0;
+  const tasks = new Map();
+  const schedule = callback => { tasks.set(++id,callback); return id; };
+  const cancel = id => tasks.delete(id);
+  const reduced = new EventTarget();
+  const win = Object.assign(new EventTarget(), {
+    devicePixelRatio:1, matchMedia:() => reduced,
+    requestAnimationFrame:schedule, cancelAnimationFrame:cancel,
+    setTimeout:schedule, clearTimeout:cancel,
+    ResizeObserver:class { constructor(cb) { observer = cb; } observe() {} },
+    MutationObserver:class { observe() {} },
+  });
+  const canvases = [];
+  const document = Object.assign(new EventTarget(), {
+    defaultView:win, hasFocus:() => true, querySelector:() => null,
+    documentElement:{toggleAttribute() {}},
+    createElement() {
+      const canvas = {style:{}, getContext:() => ({canvas, setTransform() {}})};
+      canvases.push(canvas);
+      return canvas;
+    },
+  });
+  const pulse = {animationName:'aether-aura-breathe', pause() { this.paused = true; }};
+  const host = {attachShadow:() => ({append() {}})};
+  const surface = {dataset:{theme:'aura'}, querySelector:() => host, getAnimations:() => [pulse]};
+  const refresh = installWallpapers(document, [surface]);
+  const resize = width => observer([{target:host, contentRect:{width, height:width}}]);
+  resize(720);
+  for (let i=0; i<10; i++) refresh();
+  assert.equal(tasks.size,1);
+  for (let i=0; i<4; i++) {
+    const [key,cb] = tasks.entries().next().value;
+    tasks.delete(key);
+    cb();
+    assert.equal(tasks.size,1);
+  }
+  assert.ok(pulse.paused && pulse.currentTime >= 0);
+  win.dispatchEvent(new Event('blur'));
+  assert.equal(tasks.size,0);
+  win.dispatchEvent(new Event('focus'));
+  assert.equal(tasks.size,1);
+  reduced.matches = true;
+  reduced.dispatchEvent(new Event('change'));
+  assert.equal(tasks.size,0);
+  reduced.matches = false;
+  reduced.dispatchEvent(new Event('change'));
+  assert.equal(tasks.size,1);
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(tasks.size,0);
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(tasks.size,1);
+  assert.ok(canvases.some(c => c.width === 720));
+  resize(0);
+  assert.equal(tasks.size,0);
+  assert.ok(canvases.every(c => c.width===0 && c.height===0));
+});

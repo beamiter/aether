@@ -1,6 +1,7 @@
 import {installWorkbenchLayout} from './workbench-layout.js';
 import {installWorkspaceNavigation} from './workspace-navigation.js';
 import {installChatDock} from './chat-dock.js';
+import {installWallpapers} from './wallpaper.js';
 import {setTerminalPaper} from './frames.js';
 
 const tools = {
@@ -28,6 +29,20 @@ export function installWelcomeThemes(document, {read, write}) {
   const surfaces = [...heroes, wallpaper];
   for (const hero of heroes) hero.prepend(picker.cloneNode(true));
   for (const surface of surfaces) surface.prepend(scene.cloneNode(true));
+  const refresh = installWallpapers(document, surfaces);
+  const pickers = document.querySelectorAll('details.welcome-themes');
+  for (const picker of pickers) {
+    const summary = picker.querySelector('summary');
+    summary.addEventListener('mousedown', event => event.preventDefault());
+    document.addEventListener('pointerdown', event => {
+      if (picker.open && !picker.contains(event.target)) picker.open = false;
+    }, {passive:true, capture:true});
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !picker.open) return;
+      picker.open = false;
+      if (picker.contains(document.activeElement)) summary.focus({preventScroll:true});
+    });
+  }
   const buttons = heroes.flatMap(hero => [...hero.querySelectorAll('.welcome-themes button')]);
   const settings = document.getElementById('workspace-theme');
   const toggles = document.querySelectorAll('.keep-wallpaper');
@@ -41,6 +56,14 @@ export function installWelcomeThemes(document, {read, write}) {
     for (const surface of surfaces) surface.dataset.theme = theme;
     for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.theme === theme));
     settings.value = theme;
+    for (const picker of pickers) {
+      const label = settings.selectedOptions[0].textContent;
+      picker.querySelector('.theme-label').textContent = label;
+      picker.querySelector('summary').setAttribute('aria-label', 'Wallpaper · ' + label);
+      if (picker.contains(document.activeElement)) picker.querySelector('summary').focus({preventScroll:true});
+      picker.open = false;
+    }
+    refresh();
     if (save) write(key, theme);
   }
   function keep(enabled) {

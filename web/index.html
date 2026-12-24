@@ -59,13 +59,6 @@
       <use href="#winter-pine" transform="translate(134 65) scale(.65)"/>
     </g>
     <path id="welcome-flake" d="M0-7V7M-6-3.5l12 7m0-7-12 7M-2-5l2 2 2-2M-2 5l2-2 2 2M-5-1l2.4-.5-.4-2.7M5 1l-2.4.5.4 2.7M5-1l-2.4-.5.4-2.7M-5 1l2.4.5-.4 2.7"/>
-    <pattern id="welcome-snow" patternTransform="skewY(-13)" width="310" height="240" patternUnits="userSpaceOnUse" fill="#edfbff">
-      <circle cx="18" cy="25" r="1.5"/><circle cx="186" cy="179" r="1.7"/><circle cx="126" cy="59" r="2"/>
-      <circle cx="39" cy="123" r="1.1"/><circle cx="93" cy="88" r="1"/><circle cx="267" cy="152" r="1.5"/>
-      <circle cx="178" cy="105" r="1.2"/><circle cx="213" cy="12" r="1.2"/><circle cx="287" cy="47" r="2.2"/>
-      <circle cx="98" cy="197" r="1.6"/><circle cx="304" cy="216" r="1.1"/><circle cx="46" cy="173" r="2"/>
-      <use href="#welcome-flake" transform="translate(236 76) skewY(13) rotate(15)" stroke="#def8ff" stroke-width="1.25" fill="none" stroke-linecap="round"/>
-    </pattern>
   </defs>
 </svg>
 <template id="welcome-decoration">
@@ -148,16 +141,24 @@
         </g>
       </svg>
     </div>
-    <svg class="snow distant"><rect width="100%" height="100%" fill="url(#welcome-snow)"/></svg>
-    <svg class="snow near"><rect width="100%" height="100%" fill="url(#welcome-snow)"/></svg>
   </div>
+  <div class="weather-art" aria-hidden="true"></div>
 </template>
 <template id="welcome-theme-picker">
-  <div class="welcome-themes" role="group" aria-label="Welcome theme">
-    <button type="button" data-theme="aura"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3"/></svg>Aura</button>
-    <button type="button" data-theme="winter"><svg aria-hidden="true" viewBox="-8 -8 16 16"><use href="#welcome-flake"/></svg>Winter</button>
-    <button type="button" data-theme="christmas"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1 4 7h2l-4 5.5h12L10 7h2ZM8 13v2"/></svg>Christmas</button>
-  </div>
+  <details class="welcome-themes">
+    <summary title="Wallpaper"><span class="theme-label">Winter</span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></summary>
+    <div class="theme-menu" role="group" aria-label="Wallpaper">
+      <button type="button" data-theme="aura"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3"/></svg>Aura</button>
+      <button type="button" data-theme="winter"><svg aria-hidden="true" viewBox="-8 -8 16 16"><use href="#welcome-flake"/></svg>Winter</button>
+      <button type="button" data-theme="christmas"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1 4 7h2l-4 5.5h12L10 7h2ZM8 13v2"/></svg>Christmas</button>
+      <button type="button" data-theme="rain"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M1 7a3 3 0 0 1 3-3 4.3 4.3 0 0 1 8 1 2.5 2.5 0 1 1 0 5H4a3 3 0 0 1-3-3ZM4 12l-1 2m5-2-1 3m5-3-1 2"/></svg>Rain</button>
+      <button type="button" data-theme="aurora"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M1 14q5-14 7-8t7-4M2 8q5-10 6-6M8 13q3 4 6-4"/></svg>Aurora</button>
+      <button type="button" data-theme="sakura"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 8C-2 9 0 1 6 5 4-1 12-1 10 5 16 1 18 9 11 9 16 14 9 17 8 11 7 17 0 14 5 9Z"/></svg>Sakura</button>
+      <button type="button" data-theme="ocean"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M11 8l4-3v6l-4-3Q6 15 1 8q5-7 10 0ZM5 8h.1M1 14q3-2 6 0t7 0"/></svg>Ocean</button>
+      <button type="button" data-theme="meteors"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M14 1 4 7a3 3 0 1 0 4 4ZM2 2v3M.5 3.5h3M13 11v4M11 13h4"/></svg>Meteors</button>
+      <button type="button" data-theme="daylight"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M1 12h14M3 15h10M4 10a4 4 0 0 1 8 0M8 1v2m-6 1 1.5 1.5M14 4l-1.5 1.5M1 9h1m12 0h1"/></svg>Daylight</button>
+    </div>
+  </details>
 </template>
 <header id="app-header">
   <div class="app-brand"><span aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg></span> Aether</div>
@@ -243,6 +244,12 @@
           <option value="aura">Aura</option>
           <option value="winter">Winter</option>
           <option value="christmas">Christmas</option>
+          <option value="rain">Rain</option>
+          <option value="aurora">Aurora</option>
+          <option value="sakura">Sakura</option>
+          <option value="ocean">Ocean</option>
+          <option value="meteors">Meteors</option>
+          <option value="daylight">Daylight</option>
         </select>
         <label for="ui-font-size">Interface size (px)</label>
         <div><input id="ui-font-size" type="number" min="11" max="19" step="1" value="13">

@@ -36,14 +36,21 @@ Chat independently for the shortcut and **+** button. **Follow startup** keeps
 the previous behavior. The default action falls back to Shell when jsh
 is unavailable. A new tab never submits a command from a previous session.
 
-On the welcome screen, use the top-right switcher to choose **Winter**
-(falling snow, the default), **Christmas** (a walking reindeer and tree
-lights), or **Aura** (four soft lights that pulse around the card every
-6.4 seconds). By default, the same wallpaper stays behind **Block**, **Chat**,
-**Unified** and **Shell** with softer lighting and slower snowfall. Clear
-**Keep background** to limit it to the welcome screen. You can also switch
-scenes under **Settings → Wallpaper** and toggle **Keep wallpaper in terminal
-sessions** there, even if the welcome screen is disabled.
+Use the top-right menu on the welcome screen to change the wallpaper.
+**Winter** opens by default. Move the pointer through the falling snow to
+scatter the flakes. **Christmas** adds lights and a walking reindeer.
+**Aura** follows the pointer with a soft glow. Try **Rain** for a city
+through wet glass, **Aurora** for northern lights, **Sakura** for falling
+blossoms, **Ocean** for a school of fish or **Meteors** for shooting stars.
+**Daylight** follows the computer's local clock through dawn, daytime,
+sunset and night, updating the sky every minute.
+
+By default, the same scene stays behind **Block**, **Chat**, **Unified** and
+**Shell** with softer lighting. Clear **Keep background** to limit the scene
+to the welcome screen. You can also switch scenes under **Settings →
+Wallpaper** and toggle **Keep wallpaper in terminal sessions** there, even
+if the welcome screen is disabled. Animation slows during typing and terminal
+output, and pauses when the window loses focus or a modal dialog opens.
 
 Aether remembers both choices independently of the terminal palette and
 startup view. The desktop's reduced-motion preference keeps the scene still.

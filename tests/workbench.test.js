@@ -587,7 +587,7 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
     }));
     const wallpaper = {dataset:{}, prepend(nodes) { assert.deepEqual(nodes, []); }};
     const toggles = [events(), events(), events()], settings = events();
-    const template = {content: {cloneNode: () => ['aura', 'winter', 'christmas'].map(theme => ({
+    const template = {content: {cloneNode: () => ['aura', 'winter', 'christmas', 'rain', 'aurora', 'sakura', 'ocean', 'meteors', 'daylight'].map(theme => ({
       dataset: {theme},
       setAttribute(name, value) { this[name] = value; },
       addEventListener(event, cb) { this[event] = cb; },
@@ -642,4 +642,11 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
   toggles[2].emit('change');
   check('winter');
   assert.deepEqual(writes.at(-1),['aether.workspace-wallpaper','1']);
+  for (const theme of ['rain','aurora','sakura','ocean','meteors','daylight']) {
+    settings.value = theme;
+    settings.emit('change');
+    check(theme);
+    assert.deepEqual(writes.at(-1),['aether.welcome-theme',theme]);
+    open(theme).check(theme);
+  }
 });

@@ -10,8 +10,10 @@
 }
 [data-theme]:not([data-theme="aura"]) > .welcome-aura,
 [data-theme]:not([data-theme="christmas"]) > .welcome-landscape :is(.christmas-walk, .christmas-lights),
-[data-theme="aura"] > .welcome-landscape,
-#terminal-empty[data-session-closed="true"] :is(.welcome-landscape, .welcome-themes) {
+[data-theme]:not([data-theme="winter"], [data-theme="christmas"]) > .welcome-landscape,
+#terminal-panes[inert] .weather-art,
+#codex-ide-panel:not([hidden]) ~ #terminal-panes .weather-art,
+#terminal-empty[data-session-closed="true"] :is(.welcome-landscape, .welcome-themes, .weather-art) {
   display: none;
 }
 
@@ -41,8 +43,6 @@
 #workspace-wallpaper[data-theme="aura"] {opacity: .48;}
 #workspace-wallpaper[data-light="true"] {opacity: .16;}
 #workspace-wallpaper .winter-moon {opacity: .65;}
-#workspace-wallpaper .snow.near {animation-duration: 10s; opacity: .7;}
-#workspace-wallpaper .snow.distant {animation-duration: 15s; opacity: .32;}
 #workspace-wallpaper .christmas-walk {animation-duration: 38s;}
 /* Keep the deer above the prompt, including a growing multiline draft.
    Split layouts share one full-size scene across active and passive grids. */
@@ -79,38 +79,93 @@
   #workspace-wallpaper {display: none;}
 }
 
+.weather-art {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+[data-wallpaper-paused] :is(.welcome-hero, #workspace-wallpaper) :is(.welcome-landscape *, .aura-orb, .aura-ring, .terminal-symbol, .symbol-spark),
+[data-wallpaper-paused] :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .terminal-symbol)::before {
+  animation-play-state: paused;
+}
+
+[data-theme="aura"] {--swatch: linear-gradient(125deg, #54bafb, #9262ef 52%, #f396be);}
+[data-theme="winter"] {--swatch: linear-gradient(160deg, #98e4f8, #5166bf 70%, #263879);}
+[data-theme="christmas"] {--swatch: linear-gradient(145deg, #16ac8f, #185353 56%, #fbb068);}
+[data-theme="rain"] {--swatch: linear-gradient(135deg, #1797c1, #2b316e 55%, #d16694);}
+[data-theme="aurora"] {--swatch: linear-gradient(135deg, #106280, #38cbad 32%, #263768 53%, #754fc8);}
+[data-theme="sakura"] {--swatch: linear-gradient(150deg, #fab4c9, #ba5c91 53%, #663961);}
+[data-theme="ocean"] {--swatch: linear-gradient(165deg, #52efe7, #116c92 52%, #0d3564);}
+[data-theme="meteors"] {--swatch: linear-gradient(145deg, #180f40, #674597 62%, #e79597);}
+[data-theme="daylight"] {--swatch: linear-gradient(160deg, #55a8ff, #f59872 66%, #7a4875);}
+
 .welcome-themes {
   position: absolute;
   top: 16px;
   right: 16px;
   z-index: 2;
+  font-size: 12px;
+  color: #edf7ff;
+}
+.welcome-themes summary, .theme-menu {
+  border: 1px solid #c0ddff4d;
+  background: #0b172be8;
+  box-shadow: 0 4px 24px #0610223d;
+}
+.welcome-themes summary {
   display: flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid #b7ddff36;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 12px;
   border-radius: 24px;
-  background: #081327cf;
-  box-shadow: 0 3px 16px #06102224;
+  list-style: none;
+  cursor: pointer;
+}
+.welcome-themes summary::-webkit-details-marker {display:none;}
+.welcome-themes summary::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 1px #fff4;
+}
+.welcome-themes summary:hover {border-color: #c0ddff96;}
+.welcome-themes summary:focus-visible {outline: 2px solid #ceeaff;}
+.welcome-themes[open] summary svg {transform: rotate(180deg);}
+.theme-menu {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  padding: 10px;
+  box-sizing: border-box;
+  width: min(305px, 100cqw - 20px);
+  max-height: calc(100cqh - 58px);
+  overflow: auto;
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  border-radius: 16px;
+  background: #0b172bf7;
 }
 .welcome-themes button {
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 7px 12px;
+  padding: 10px 0 7px;
   border: none;
-  border-radius: 20px;
+  border-radius: 9px;
   font-size: 12px;
-  color: #c1d3e9;
-  background: transparent;
-}
-.welcome-themes button:hover:enabled {background: #badaff20; color: #fff;}
-.welcome-themes button[aria-pressed="true"] {
-  box-shadow: inset 0 0 0 1px #badaff61;
-  background: #38557e;
   color: #fff;
+  background: linear-gradient(#0813271f, #081327a3), var(--swatch);
 }
-.welcome-themes [data-theme="christmas"][aria-pressed="true"] {background: #245f55; color: #ffecbc;}
+.welcome-themes button:hover:enabled {filter: brightness(1.25);}
+.welcome-themes button[aria-pressed="true"] {box-shadow: inset 0 0 0 2px #e6f6ff;}
 .welcome-themes svg {width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.4; fill: none; stroke-linecap: round; stroke-linejoin: round;}
+.welcome-themes button svg {width: 19px; height: 19px;}
 
 .welcome-landscape {
   position: absolute;
@@ -159,36 +214,6 @@
 .christmas-lights {filter: drop-shadow(0 0 5px #ffb43a); animation: garland 2.6s ease-in-out infinite alternate;}
 @keyframes garland {from {opacity: .6;} to {opacity: 1;}}
 
-/* The repeat distance matches one row of the SVG pattern. Two compositor
-   layers can drift independently without a frame timer or per-flake nodes. */
-.welcome-landscape .snow {
-  position: absolute;
-  top: -240px;
-  left: -46px;
-  width: calc(100% + 92px);
-  height: calc(100% + 240px);
-  opacity: .86;
-  animation: snowfall 6.4s linear infinite;
-}
-.welcome-landscape .distant {
-  width: calc(150% + 92px);
-  height: calc(150% + 240px);
-  left: -115px;
-  top: -168px;
-  transform-origin: top left;
-  scale: .7;
-  opacity: .48;
-  animation-duration: 10s;
-  animation-delay: -4s;
-}
-@keyframes snowfall {
-  0% {transform: translate(0, 0);}
-  25% {transform: translate(13px, 60px);}
-  50% {transform: translate(5px, 120px);}
-  75% {transform: translate(-12px, 180px);}
-  100% {transform: translate(0, 240px);}
-}
-
 .christmas-walk {
   position: absolute;
   bottom: 1.5%;
@@ -214,7 +239,7 @@
 }
 @keyframes deer-bob {to {transform: translateY(-2px);}}
 
-.welcome-hero:is([data-theme="winter"], [data-theme="christmas"]):not([data-session-closed="true"]) .welcome-card {
+.welcome-hero:not(:where([data-theme="aura"], [data-session-closed="true"])) .welcome-card {
   background: linear-gradient(145deg, #142b47f5, #101c32f5);
   border-color: #b7e2ff55;
   --fg: #f5faff;
@@ -223,6 +248,22 @@
   --panel: #192944;
   --surface-control: #243a57;
   color: var(--fg);
+}
+.welcome-hero[data-theme="sakura"] .welcome-card {
+  background: linear-gradient(145deg, #402443f5, #221c37f5);
+  --accent: #ffc0d9;
+  --surface-control: #5b3554;
+  --panel: #38223c;
+}
+.welcome-hero[data-theme="meteors"] .welcome-card, .welcome-hero[data-theme="rain"] .welcome-card {
+  background: linear-gradient(145deg, #312654f5, #121c36f5);
+  --accent: #cfc2ff;
+  --surface-control: #42386a;
+}
+.welcome-hero[data-theme="aurora"] .welcome-card, .welcome-hero[data-theme="ocean"] .welcome-card {
+  background: linear-gradient(145deg, #0f3344f5, #0d2033f5);
+  --accent: #97f4e6;
+  --surface-control: #194457;
 }
 .welcome-hero[data-theme="christmas"]:not([data-session-closed="true"]) .welcome-card {
   background: linear-gradient(145deg, #113439f7, #0e202bf5);

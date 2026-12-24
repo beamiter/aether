@@ -1,3 +1,4 @@
+import {noteWallpaperActivity} from './wallpaper.js';
 import {installCodexScroll} from './codex-scroll.js';
 import {createArtifactHitTest} from './codex-artifact-links.js';
 import {installCodexIde} from './codex-ide.js';
@@ -531,6 +532,7 @@ const codexScroll=installCodexScroll({canvas,
   getOwner:()=>owner,
 });
 function paintTerminalFrame(frame) {
+  noteWallpaperActivity();
   lastPaintScale = globalThis.devicePixelRatio || 1;
   codexScroll.paint(frame,()=>terminalCursor.paint(frame,lastPaintScale));
   reportPaintedWindowPixels(frame);
