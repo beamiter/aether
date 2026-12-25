@@ -365,10 +365,13 @@ restart the sender with the host's `JTERM_MEDIA_HWACCEL=off` setting.
 
 On Linux, Aether requests software compositing for the main WebKit view
 only on an unambiguous local X11 display with no visible GPU. This avoids
-compiling GPU shaders on the CPU during the first paint. Wayland, remote
-sessions, explicit renderer or driver options and inconclusive device
-checks retain WebKit's policy. The terminal does not inject renderer flags
-into child shells.
+compiling GPU shaders on the CPU during the first paint. On that path Aether
+also uses the shared native video decoder for silent playback. WebKit can
+advertise MediaSource support without delivering frames to the canvas.
+Audio still requires `JTERM_MEDIA_AUDIO=1`. Wayland, remote sessions, explicit
+renderer or driver options and inconclusive device checks retain WebKit's
+policy and normal codec negotiation. The terminal does not inject renderer
+flags into child shells.
 
 Terminal switching revokes the stream's audio lease, and hidden surfaces stop
 requesting frames. A paused or slow terminal can overrun the bounded decoder

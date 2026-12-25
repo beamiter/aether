@@ -7,6 +7,22 @@ pub(crate) fn prefer_software() -> bool {
     local_x11(std::env::vars_os()) && no_gpu(Path::new("/dev"), Path::new("/sys/class/drm"))
 }
 
+/// Reuse the main WebView's setup decision. A software WebKit view can
+/// advertise MSE support without delivering a video frame to the canvas.
+pub(crate) struct StreamPolicy {
+    pub(crate) software: bool,
+}
+
+impl StreamPolicy {
+    pub(crate) fn codecs(&self, advertised: u8) -> u8 {
+        if self.software {
+            0
+        } else {
+            advertised
+        }
+    }
+}
+
 fn local_x11<K: AsRef<OsStr>, V: AsRef<OsStr>>(vars: impl IntoIterator<Item = (K, V)>) -> bool {
     let mut display = false;
     for (key, value) in vars {
@@ -90,6 +106,14 @@ fn no_gpu(dev: &Path, drm: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_view_keeps_the_native_reader_even_when_mse_is_advertised() {
+        for mask in [0, 1, 2, 3, u8::MAX] {
+            assert_eq!(StreamPolicy { software: true }.codecs(mask), 0);
+            assert_eq!(StreamPolicy { software: false }.codecs(mask), mask);
+        }
+    }
 
     #[test]
     fn local_x11_requires_an_unambiguous_local_display() {

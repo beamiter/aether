@@ -533,12 +533,13 @@ async fn sample_terminal_stream<R: tauri::Runtime>(
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<tauri::ipc::Response, String> {
     require_terminal_window(&window)?;
+    let codecs = codecs.unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let codecs = window
+        .try_state::<webkit_renderer::StreamPolicy>()
+        .map_or(codecs, |policy| policy.codecs(codecs));
     let sample = run_attached(bridge.inner().clone(), owner, move |bridge, _| {
-        bridge.pull_stream(
-            image.get(),
-            previous.map_or(0, |v| v.get()),
-            codecs.unwrap_or_default(),
-        )
+        bridge.pull_stream(image.get(), previous.map_or(0, |v| v.get()), codecs)
     })
     .await?;
     // Copy a changed frame into the IPC response after releasing the session lock.
@@ -1638,6 +1639,7 @@ fn main() {
                 .inner()
                 .clone();
             let software = webkit_renderer::prefer_software();
+            app.manage(webkit_renderer::StreamPolicy { software });
             window.with_webview(move |platform| {
                 use webkit2gtk::{
                     HardwareAccelerationPolicy, InputMethodContextExt, SettingsExt, WebViewExt,
