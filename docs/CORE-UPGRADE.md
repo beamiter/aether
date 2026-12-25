@@ -1,5 +1,11 @@
 # Shared core upgrades
 
+## 34ab04c · 2026-12-25
+
+The session, bridge and desktop use `34ab04c08246ab92b148e731ab9aef6dd240371b`.
+The native player recycles an RGBA allocation only after all consumers
+release it. Repainting a held frame no longer wakes the waiting decoder.
+
 ## 99921f8 · 2026-12-24
 
 The session, bridge and desktop use `99921f853eb3413ff5f9c43ee6e07636b57326c1`.
