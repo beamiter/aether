@@ -106,14 +106,53 @@ test('a pixel-only resize retires captured and queued events from the prior scal
   ]);
 });
 
-test('release follows the current revision when the application repaints during a drag', () => {
+test('release keeps the press stamp but uses the live pointer and canvas bounds after repaint', () => {
+  for (const tracking of ['button', 'drag', 'any']) {
+    const h = harness(tracking);
+    h.event('pointerdown');
+    h.setFrame({revision:12});
+    h.setBounds({left:20, top:30, width:240, height:320});
+    h.event('pointerup', {clientX:113, clientY:167});
+    assert.deepEqual(h.sent.map(({kind, revision, row, col}) => [kind, revision, row, col]), [
+      ['press', '11', 2, 1], ['release', '11', 3, 2],
+    ]);
+  }
+});
+
+test('a queued release survives frame retirement without pinning motion, wheel or the next press', async () => {
   const h = harness();
   h.event('pointerdown');
   h.setFrame({revision:12});
+  h.event('pointermove', {buttons:1, clientX:81});
+  await Promise.resolve();
+  h.setFrame({revision:13});
   h.event('pointerup');
+  h.event('lostpointercapture');
+  // When IPC catches up, the bridge may have retired every intermediate
+  // frame. Only the original press stamp remains valid for this release.
+  h.setFrame({revision:14});
+  h.setFrame({revision:15});
+  h.event('wheel', {deltaY:1});
+  await Promise.resolve();
+  h.setFrame({revision:16});
+  h.event('pointerdown');
   assert.deepEqual(h.sent.map(({kind, revision}) => [kind, revision]), [
-    ['press', '11'], ['release', '12'],
+    ['press', '11'], ['motion', '12'], ['release', '11'], ['wheel_down', '15'], ['press', '16'],
   ]);
+});
+
+test('repainting a different mouse owner never inherits the prior release stamp', () => {
+  for (const change of [
+    {session:'another-pty'}, {screen:'alternate'}, {attachment:{}}, {layout:8},
+    {mouse:{tracking:'drag', generation:9}}, {mouse:{tracking:'button', generation:8}},
+  ]) {
+    const h = harness('drag', () => {}, true);
+    h.event('pointerdown');
+    h.setFrame({revision:12, ...change});
+    h.event('pointerup');
+    assert.equal(h.capture(), null);
+    assert.deepEqual(h.sent.map(report => report.kind), ['press']);
+  }
 });
 
 test('alternate-scroll route sends stamped wheel events and leaves pointer input local', async () => {

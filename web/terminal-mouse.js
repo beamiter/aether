@@ -165,7 +165,10 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
       : !current && canRelease(frame) ? frame : null;
     if (shouldRelease && releaseFrame) {
       const last = event && pointAt(canvas.getBoundingClientRect(), releaseFrame, event, true) || point;
-      void send(report(releaseFrame, 'release', last, button, event));
+      // A repaint can retire the visible revision while this report waits
+      // behind a drag in the IPC queue. The bridge retains the press stamp
+      // for its matching release. Use it with the latest pointer position.
+      void send(report(frame, 'release', last, button, event));
     }
   }
 

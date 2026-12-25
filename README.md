@@ -1345,6 +1345,11 @@ button cancels queued finger movement. In local terminal Vim, the input
 method follows the visible cursor on the alternate screen, including
 when composing after Chinese characters.
 
+When you drag across a terminal Vim split, Aether pairs the button
+release with the original press even if Vim repaints several times.
+The selection ends at the current pointer position, and you can click
+another pane immediately.
+
 In a local fullscreen Codex CLI session, left-click an image in a reply or
 its sidebar preview to open it in your default image viewer. Ctrl+click
 copies the image to the clipboard. Existing links keep their Ctrl+click
