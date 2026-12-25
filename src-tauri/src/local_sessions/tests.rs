@@ -1294,3 +1294,68 @@ fn unsuccessful_transitions_leave_reader_and_owned_entry_unchanged() {
     assert!(table.close::<()>("a", |_| panic!("wrong PTY")).is_err());
     assert_eq!(table.reader("b"), Ok(&mut 22));
 }
+
+#[test]
+fn initial_shell_grid_validates_bounds_and_preserves_legacy_default() {
+    use super::{InitialGrid, OpeningViewport, ViewportPixels};
+    let pixels = ViewportPixels {
+        width: 744,
+        height: 504,
+    };
+    let hint = |rows, cols| OpeningViewport {
+        pixels,
+        grid: Some(InitialGrid { rows, cols }),
+    };
+    assert_eq!(
+        OpeningViewport::legacy(pixels).grid_size().unwrap(),
+        (24, 80)
+    );
+    assert_eq!(hint(128, 256).grid_size().unwrap(), (128, 256));
+    for (rows, cols) in [(0, 1), (1, 0), (129, 1), (1, 257), (usize::MAX, 1)] {
+        assert!(hint(rows, cols).grid_size().is_err());
+    }
+    for (width, height) in [(0, 1), (1, 0), (4096, 4097), (u32::MAX, u32::MAX)] {
+        let mut value = hint(21, 62);
+        value.pixels = ViewportPixels { width, height };
+        assert!(value.grid_size().is_err());
+    }
+}
+
+#[test]
+fn initial_shell_grid_is_applied_before_the_first_snapshot_only() {
+    use super::{InitialGrid, OpeningViewport, ViewportPixels};
+    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let shared = Arc::downgrade(&local);
+    let mut sessions = local.lock().unwrap();
+    let viewport = Some(OpeningViewport {
+        pixels: ViewportPixels {
+            width: 744,
+            height: 504,
+        },
+        grid: Some(InitialGrid { rows: 21, cols: 62 }),
+    });
+    let format = SnapshotFormat::Compatibility.into();
+    assert!(sessions
+        .open_in_directory(true, format, None, viewport, None, shared.clone())
+        .is_err());
+    let owner = sessions
+        .open_in_directory(false, format, None, viewport, None, shared.clone())
+        .unwrap()
+        .owner;
+    let frame = sessions
+        .registry
+        .sessions
+        .get_mut(&owner.session)
+        .unwrap()
+        .bridge
+        .recover_frame(owner.epoch)
+        .unwrap();
+    assert_eq!((frame.rows.len(), frame.cols), (21, 62));
+    sessions
+        .acknowledge_frame(&owner, u64::from(frame.revision))
+        .unwrap();
+    sessions.close(&owner).unwrap();
+    assert!(sessions
+        .open_in_directory(false, format, None, viewport, None, shared)
+        .is_err());
+}

@@ -84,6 +84,7 @@ async fn acknowledge(
     .await
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn open_shell<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     integrated: Option<bool>,
@@ -91,11 +92,17 @@ async fn open_shell<R: tauri::Runtime>(
     pane_history_id: Option<String>,
     frame_version: Option<u8>,
     window_pixels: Option<ViewportPixels>,
+    initial_grid: Option<local_sessions::InitialGrid>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<local_sessions::OpenedShell, String> {
     require_terminal_window(&window)?;
     let format = LiveFrameFormat::negotiate(frame_version)?;
     let integrated = integrated.unwrap_or(false);
+    if initial_grid.is_some()
+        && (window_pixels.is_none() || working_directory.is_some() || pane_history_id.is_some())
+    {
+        return Err("Initial grid requires a plain launch with viewport pixels.".into());
+    }
     let directory = local_sessions::requested_directory(working_directory)?;
     let history = HistoryRequest::new(
         integrated,
@@ -104,16 +111,16 @@ async fn open_shell<R: tauri::Runtime>(
     )?;
     let shared = bridge.inner().clone();
     let weak = Arc::downgrade(&shared);
-    run_bridge(shared, move |bridge| match directory {
-        Some(directory) => bridge.open_in_directory(
+    run_bridge(shared, move |bridge| match (directory, initial_grid) {
+        (None, None) => bridge.open(integrated, format, history, window_pixels, weak),
+        (directory, grid) => bridge.open_in_directory(
             integrated,
             format,
             history,
-            window_pixels,
-            Some(directory),
+            window_pixels.map(|pixels| local_sessions::OpeningViewport { pixels, grid }),
+            directory,
             weak,
         ),
-        None => bridge.open(integrated, format, history, window_pixels, weak),
     })
     .await
 }

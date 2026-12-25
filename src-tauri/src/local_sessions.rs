@@ -266,6 +266,43 @@ pub(crate) struct OpenedShell {
     pane_history_id: Option<String>,
 }
 
+// The optional hint only affects the first plain WebView launch. Existing
+// clients send pixels alone and still start with the historical 80×24 grid.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InitialGrid {
+    rows: usize,
+    cols: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OpeningViewport {
+    pub pixels: ViewportPixels,
+    pub grid: Option<InitialGrid>,
+}
+
+impl OpeningViewport {
+    fn legacy(pixels: ViewportPixels) -> Self {
+        Self { pixels, grid: None }
+    }
+
+    fn grid_size(self) -> Result<(usize, usize), String> {
+        use tauri_terminal_frame_bridge::protocol_v4::{MAX_COLUMNS, MAX_ROWS};
+        let Some(InitialGrid { rows, cols }) = self.grid else {
+            return Ok((24, 80));
+        };
+        if !(1..=MAX_ROWS).contains(&rows)
+            || !(1..=MAX_COLUMNS).contains(&cols)
+            || self.pixels.width == 0
+            || self.pixels.height == 0
+            || u64::from(self.pixels.width) * u64::from(self.pixels.height) > 16_777_216
+        {
+            return Err("Invalid initial terminal geometry.".into());
+        }
+        Ok((rows, cols))
+    }
+}
+
 struct PendingTab {
     source: Option<Attachment>,
     requested_epoch: Option<u32>,
@@ -349,7 +386,14 @@ impl LocalSessions {
         window_pixels: Option<ViewportPixels>,
         shared: Weak<Mutex<Self>>,
     ) -> Result<OpenedShell, String> {
-        self.open_in_directory(integrated, format, history, window_pixels, None, shared)
+        self.open_in_directory(
+            integrated,
+            format,
+            history,
+            window_pixels.map(OpeningViewport::legacy),
+            None,
+            shared,
+        )
     }
 
     pub(crate) fn open_in_directory(
@@ -357,7 +401,7 @@ impl LocalSessions {
         integrated: bool,
         format: LiveFrameFormat,
         history: Option<HistoryRequest>,
-        window_pixels: Option<ViewportPixels>,
+        viewport: Option<OpeningViewport>,
         directory: Option<std::path::PathBuf>,
         shared: Weak<Mutex<Self>>,
     ) -> Result<OpenedShell, String> {
@@ -365,14 +409,7 @@ impl LocalSessions {
         if !self.registry.sessions.is_empty() {
             return Err("close the existing session first".into());
         }
-        let owner = self.open_fresh(
-            integrated,
-            format,
-            history,
-            window_pixels,
-            directory,
-            shared,
-        )?;
+        let owner = self.open_fresh(integrated, format, history, viewport, directory, shared)?;
         let pane_history_id = self
             .retained_bridge(owner.epoch)?
             .completed_pane_id()
@@ -394,7 +431,14 @@ impl LocalSessions {
             return Err("detach the single existing local shell before opening a second".into());
         }
         self.target_for_epoch(retained_epoch)?;
-        self.open_fresh(false, format, None, window_pixels, None, shared)
+        self.open_fresh(
+            false,
+            format,
+            None,
+            window_pixels.map(OpeningViewport::legacy),
+            None,
+            shared,
+        )
     }
 
     pub(crate) fn check_folder_source(&mut self, owner: Option<&Attachment>) -> Result<(), String> {
@@ -466,7 +510,7 @@ impl LocalSessions {
         integrated: bool,
         format: LiveFrameFormat,
         history: Option<HistoryRequest>,
-        window_pixels: Option<ViewportPixels>,
+        viewport: Option<OpeningViewport>,
         directory: Option<std::path::PathBuf>,
         shared: Weak<Mutex<Self>>,
     ) -> Result<Attachment, String> {
@@ -480,15 +524,7 @@ impl LocalSessions {
         let prev_epoch = self.last_epoch;
         let owner = self.registry.open(|| {
             let (owned, owner) = Self::spawn(
-                prev_epoch,
-                integrated,
-                format,
-                history,
-                window_pixels,
-                worker,
-                colors,
-                directory,
-                None,
+                prev_epoch, integrated, format, history, viewport, worker, colors, directory, None,
                 None,
             )?;
             Ok((owner.session.clone(), owned, owner))
@@ -505,7 +541,7 @@ impl LocalSessions {
         integrated: bool,
         format: LiveFrameFormat,
         history: Option<HistoryRequest>,
-        window_pixels: Option<ViewportPixels>,
+        viewport: Option<OpeningViewport>,
         worker: &LocalWorker,
         colors: Option<jterm_engine::colors::TerminalDefaultColors>,
         inherited_directory: Option<std::fs::File>,
@@ -513,6 +549,23 @@ impl LocalSessions {
         agent_cli: Option<AgentCli>,
     ) -> Result<(OwnedLocalPty, Attachment), String> {
         let launch = crate::cli::launch_options();
+        let (rows, cols) = match viewport {
+            Some(size) if size.grid.is_some() => {
+                if prev_epoch != 0
+                    || integrated
+                    || launch.safe_mode
+                    || launch.execute.is_some()
+                    || launch.ide.is_some()
+                    || remote_host.is_some()
+                    || agent_cli.is_some()
+                {
+                    return Err("Initial grid requires a fresh plain shell.".into());
+                }
+                size.grid_size()?
+            }
+            _ => (24, 80),
+        };
+        let window_pixels = viewport.map(|size| size.pixels);
         let inherited_directory = match inherited_directory {
             Some(directory) => Some(directory),
             None if prev_epoch == 0 && remote_host.is_none() => launch
@@ -613,8 +666,8 @@ impl LocalSessions {
             )?
         } else if let Some(shell) = local_shell {
             bridge.open_desktop_custom_shell_with_environment(
-                24,
-                80,
+                rows,
+                cols,
                 std::path::Path::new(shell),
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
@@ -623,8 +676,8 @@ impl LocalSessions {
             )?
         } else {
             bridge.open_desktop_shell_with_environment(
-                24,
-                80,
+                rows,
+                cols,
                 integrated,
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
@@ -854,7 +907,7 @@ impl LocalSessions {
                 integrated,
                 format,
                 history,
-                window_pixels,
+                window_pixels.map(OpeningViewport::legacy),
                 self.worker.as_ref().unwrap(),
                 colors,
                 inherited_directory,

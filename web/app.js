@@ -553,7 +553,7 @@ function windowPixels(rows, cols) {
   const {width, height} = backingGeometry(rows, cols);
   return {width, height};
 }
-// The local owner opens a 24 by 80 grid before any viewport fitting.
+// Shared fallback for unmapped panes, new tabs and clients without a fit hint.
 function initialWindowPixels() { return windowPixels(24, 80); }
 
 
@@ -2496,12 +2496,23 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     const options=channelSnapshots();
     const launch=configuration.paneId?{integrated,paneHistoryId:configuration.paneId}:{integrated};
     if(configuration.cwd!==undefined)launch.workingDirectory=configuration.cwd;
+    const firstPlain=startupTyping&&attempt===1&&!hasOpenedSession&&destination===null&&!retained&&!fromRestore&&
+      !integrated&&!owner&&!localTabEpochs.size&&!sshTabsById.size;
+    // The empty-state overlay leaves the viewport in layout. Start the first
+    // PTY at its fitted grid so an unchanged fit needs no resize repaint hold.
+    // Always measure again after opening: the toolbar, fonts or DPI may change.
+    let initialGrid;
+    if(firstPlain&&fitSize?.checked&&typeof Channel==='function'&&!configuration.paneId&&configuration.cwd===undefined){
+      try{initialGrid=viewportDimensions(fitViewport,globalThis.getComputedStyle?.(fitViewport));}
+      catch{/* A provisional layout is optional. Keep the normal post-open fit. */}
+    }
     const opening=destination!==null?invoke('ssh_terminal',{action:{operation:'open',destination}})
       :retained?invoke('open_second_local_shell',{epoch:retained,...options,windowPixels:initialWindowPixels()})
-      :invoke('open_shell',{...launch,...options,windowPixels:initialWindowPixels()});
+      :invoke('open_shell',{...launch,...options,...(initialGrid
+        ?{initialGrid,windowPixels:windowPixels(initialGrid.rows,initialGrid.cols)}
+        :{windowPixels:initialWindowPixels()})});
     // Start native work before asking WebKit for focus (which can force layout).
-    if(startupTyping&&attempt===1&&!hasOpenedSession&&destination===null&&!retained&&!fromRestore&&
-       !integrated&&!owner&&!localTabEpochs.size&&!sshTabsById.size){
+    if(firstPlain){
       finishTyping=beginStartupTyping(document,imeInput,()=>unclaimedFocus&&generation===attempt&&canNavigateTabs()&&
         ime.isSettled()&&pasteReviewPanel.hidden&&!commandPalette.isOpen()&&!panes.inert&&
         document.querySelector('#codex-ide-panel').hidden&&!document.querySelector('dialog[open]'));

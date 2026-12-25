@@ -6163,3 +6163,37 @@ test('a startup prefix is sent through the acknowledged first local owner only',
   if(!sent.length)assert.match(h.el('#status').textContent,/No early input was sent/);
  }
 });
+
+test('only a fitted first plain startup hints the PTY grid and still refits a changed viewport',async()=>{
+ for(const mode of ['fit','off','hidden','error','safe','execute','integrated','clamped']){
+  const opening=deferred(),opens=[],resizes=[];
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,
+    execute:mode==='execute',safeMode:mode==='safe',mode:mode==='integrated'?'block':'terminal'};
+   if(name==='open_shell'){opens.push(args);return opening.promise;}
+   if(name==='resize_shell')resizes.push([args.rows,args.cols]);
+   return null;
+  },undefined,undefined,undefined,{},testChannel(),{
+   initializeStartup,shellConfiguration,beginStartupTyping:()=>()=>null,
+   backingGeometry:(rows,cols)=>backingGeometry(rows,cols,1.75),
+   getComputedStyle(){if(mode==='error')throw Error('layout unavailable');return {paddingLeft:'4px'};},
+  });
+  const view=h.el('#active-pane .viewport');
+  h.el('#fit-size').checked=mode!=='off';
+  view.offsetWidth=view.clientWidth=0;
+  view.getBoundingClientRect=()=>mode==='clamped'?{width:50000,height:50000}:
+   {height:21*CELL_HEIGHT,width:mode==='hidden'?0:62*CELL_WIDTH+4};
+  await tick();
+  assert.equal(opens.length,1,mode);
+  const hint=opens[0].initialGrid;
+  const expected=mode==='fit'?[21,62]:mode==='clamped'?[128,256]:null;
+  assert.deepEqual(hint?[hint.rows,hint.cols]:null,expected,mode);
+  const [rows,cols]=expected??[24,80];
+  const pixels=backingGeometry(rows,cols,1.75);
+  assert.equal(opens[0].windowPixels.width,pixels.width,mode);
+  assert.equal(opens[0].windowPixels.height,pixels.height,mode);
+  view.getBoundingClientRect=()=>({height:20*CELL_HEIGHT,width:59*CELL_WIDTH+4});
+  opening.resolve(1);await tick();
+  if(mode==='fit'||mode==='hidden')assert.deepEqual(resizes,[[20,59]],mode);
+ }
+});
