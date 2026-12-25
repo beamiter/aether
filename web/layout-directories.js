@@ -43,5 +43,16 @@ export function installLayoutDirectories({invoke, getOwner, getTabs, onDirectori
   interval(() => {
     if (!globalThis.document?.hidden) request();
   }, 4000);
-  return {request, refresh};
+  // The status stream carries a counter only. Keep all text on the
+  // existing validated, owner-bound directory path, including on restore.
+  let titleOwner = null, lastRevision;
+  function titleChanged(owner, revision) {
+    if (!owner || owner !== getOwner() || !Number.isInteger(revision) ||
+        revision < 0 || revision > 0xffffffff) return;
+    if (owner === titleOwner && revision === lastRevision) return;
+    titleOwner = owner;
+    lastRevision = revision;
+    request();
+  }
+  return {request, refresh, titleChanged};
 }

@@ -1,5 +1,7 @@
 use super::*;
 
+mod jvide;
+
 #[test]
 fn editor_startup_wait_expires_and_does_not_apply_to_a_plain_shell() {
     let mut bridge = LiveBridge::local_desktop();
@@ -542,7 +544,8 @@ fn desktop_startup_command_preserves_exact_argv_cwd_and_environment() {
         OsString::from("/bin/sh"),
         OsString::from("-c"),
         OsString::from(
-            r#"printf '%s\n' "$PWD" "$HOME" "$1" "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" > "$2"
+            r#"test -z "$JTERM_JVIDE_TUI" || exit 9
+printf '%s\n' "$PWD" "$HOME" "$1" "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" > "$2"
 IFS= read -r release && [ "$release" = release ] || exit 8
 exit 7"#,
         ),
@@ -601,7 +604,8 @@ fn remote_launcher_uses_the_next_tab_epoch_without_local_shell_integration() {
     let argv = [
             "/bin/sh",
             "-c",
-            r#"printf '\033]7;file://localhost/remote\007\033]133;A\007$ \033]133;B\007\033]133;C;id=fake;command=remote\007\033]133;D;0;id=fake\007\n'
+            r#"test -z "$JTERM_JVIDE_TUI" || exit 9
+printf '\033]7;file://localhost/remote\007\033]133;A\007$ \033]133;B\007\033]133;C;id=fake;command=remote\007\033]133;D;0;id=fake\007\n'
 printf 'REMOTE:%s:%s:%s:%s\n' "$PWD" "$JSH_SESSION_ID" "$1" "$TERM_PROGRAM"
 IFS= read -r reply"#,
             "fixture",

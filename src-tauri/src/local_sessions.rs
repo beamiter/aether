@@ -620,6 +620,13 @@ impl LocalSessions {
                 preferences.vim_workbench && !launch.safe_mode,
                 launch.terminal_only,
             );
+            // A custom executable can be something other than a shell.
+            // Suppress desktop title hints in that case and in safe mode.
+            if launch.safe_mode
+                || !jterm_core::vim9::shell_argv_eligible(&[program.to_owned(), "-i".into()])
+            {
+                env.push(("JTERM_JVIDE_TUI".into(), String::new()));
+            }
             if inline_codex {
                 agent_cli::prepare_shell(&mut env);
             }

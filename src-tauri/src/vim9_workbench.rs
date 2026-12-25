@@ -699,6 +699,7 @@ impl Editor {
             .map(OsString::from)
             .collect::<Vec<_>>();
         let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        env.remove(std::ffi::OsStr::new("JTERM_JVIDE_TUI"));
         env.remove(std::ffi::OsStr::new("COLUMNS"));
         env.remove(std::ffi::OsStr::new("LINES"));
         env.insert("TERM".into(), "xterm-256color".into());

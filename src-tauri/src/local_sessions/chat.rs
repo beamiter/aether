@@ -10,6 +10,7 @@ pub(crate) struct LocalShellStatus {
     #[serde(flatten)]
     shell: SessionStatus,
     chat: TerminalChatStatus,
+    title_revision: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     mouse: Option<MouseView>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +69,7 @@ impl LocalShellStatus {
         };
         Ok(Self {
             shell,
+            title_revision: bridge.title_revision(epoch)?,
             mouse: bridge.mouse_view(epoch)?,
             alternate_scroll: bridge.alternate_scroll_view(epoch)?,
             history_oldest_row: bridge.history_oldest_row(epoch)?,

@@ -1579,6 +1579,22 @@ still uses your preferences and shortcuts. You can explicitly open a Vim9
 workbench or a jsh tab. A normal launch uses your saved startup and Vim choices
 again. Use `aether --terminal -- -project` for a directory beginning with `-`.
 
+Local desktop shells advertise JVide title support with
+`JTERM_JVIDE_TUI=title-v1`. In a plain shell, run `jvide --tui file`.
+The active title shows the local filename and a `[+]` for pending edits.
+The original shell title returns on exit. Manual tab names and hidden
+title details keep priority. Safe mode, remote sessions, the native IDE
+and explicit commands do not offer this integration. Title text is for
+display only. It never selects a directory or starts a process.
+
+To exercise the PTY, title parser and focus events together, put Vim 9.1+
+on PATH and run from the Aether checkout
+
+```sh
+JVIDE_ROOT="$(cd ../JVide && pwd)" cargo test --locked --manifest-path bridge/Cargo.toml \
+  --lib live::tests::jvide -- --include-ignored
+```
+
 `--no-restore` hides the saved-layout offer for this launch and preserves the previous layout on disk. An explicit command launch also enables this behavior.
 
 `--safe-mode` starts a fresh plain shell with default settings and private temporary configuration and WebKit storage. `--restore-config-backup` validates a `keybindings.toml.bak` alongside the effective config, restores it atomically, and preserves an existing config under a `.before-restore-…` name.

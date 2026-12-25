@@ -4,6 +4,10 @@ use crate::semantic;
 use jterm_headless_session_spike::Session;
 use std::{collections::BTreeMap, time::Instant};
 
+// Only desktop interactive shells with window updates can restore OSC 2
+// titles. Never trust the capability of the terminal that launched Aether.
+const JVIDE_TUI: &str = "JTERM_JVIDE_TUI";
+
 enum CommandDirectory<'a> {
     Startup(&'a std::path::Path),
     Local(std::os::fd::BorrowedFd<'a>),
@@ -117,11 +121,13 @@ impl LiveBridge {
         } else {
             "aether"
         };
-        let journal_bound = integrated && self.local_desktop;
+        let desktop = self.local_desktop;
+        let journal_bound = integrated && desktop;
         let epoch =
             self.open_session(close_work::Profile::interactive(integrated), |epoch, id| {
                 let mut environment =
                     vec![("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)];
+                environment.push((JVIDE_TUI, if desktop { "title-v1" } else { "" }));
                 environment.extend(
                     extra
                         .iter()
@@ -171,6 +177,8 @@ impl LiveBridge {
                 if journal_bound {
                     environment.push(("JSH_SESSION_ID", id));
                 }
+                // Headless and transport sessions have no desktop title owner.
+                environment.push((JVIDE_TUI, ""));
                 Session::spawn_family_with_environment(
                     rows,
                     cols,
@@ -293,6 +301,7 @@ impl LiveBridge {
             .into(),
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
+        environment.remove(std::ffi::OsStr::new(JVIDE_TUI));
         if matches!(directory, CommandDirectory::Remote) {
             // A remote tab has no local project or inherited journal identity.
             // The deploy launcher otherwise prepends unreviewed SSH options
@@ -395,6 +404,10 @@ impl LiveBridge {
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
         environment.insert("SHELL".into(), shell.as_os_str().to_owned());
+        environment.remove(std::ffi::OsStr::new(JVIDE_TUI));
+        if self.local_desktop {
+            environment.insert(JVIDE_TUI.into(), "title-v1".into());
+        }
         environment.extend(extra.iter().map(|(key, value)| (key.into(), value.into())));
         let environment: Vec<_> = environment.into_iter().collect();
         self.open_session(close_work::Profile::custom_interactive(shell), |_, _| {
@@ -439,6 +452,7 @@ impl LiveBridge {
         self.record_stable(session.terminal().frame()?);
         self.unpublished_background = false;
         self.epoch = epoch;
+        self.title_revision = 0;
         self.id = id;
         self.journal_session_id = None;
         self.generation = 1;

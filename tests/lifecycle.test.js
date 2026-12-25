@@ -897,6 +897,31 @@ test('unchanged shell status does not rewrite terminal Chat and workflow control
  assert.ok(writes.includes('aria-pressed'));
 });
 
+test('a local title restore reaches the directory service without a new frame',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let title=1,first=true;
+ const seen=[];
+ const h=harness(async name=>{
+  if(name==='open_shell')return 1;
+  if(name==='ack_shell')return null;
+  if(name==='poll_shell'){
+   if(!first)return null;
+   first=false;
+   return {...raw,epoch:1};
+  }
+  throw Error('unexpected IPC '+name);
+ },({epoch})=>({...channelHealth(epoch),title_revision:title}),undefined,undefined,{},undefined,{
+  installLayoutDirectories:()=>({request(){},titleChanged(owner,revision){seen.push([owner.epoch,revision]);}}),
+ });
+ await h.click('#open-integrated');
+ const poll=async()=>{await h.timers.values().next().value();await tick();};
+ await poll();
+ assert.deepEqual(seen.at(-1),[1,1]);
+ title=2;
+ await poll();
+ assert.deepEqual(seen.at(-1),[1,2]);
+});
+
 test('unchanged terminal geometry does not request another working-directory checkpoint',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  let revision=raw.revision,end=0,checkpoints=0;

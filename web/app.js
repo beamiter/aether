@@ -1848,6 +1848,8 @@ function showShellStatus(info,mode){
   }
   if(owner&&owner.session!==sshSession){
     terminalChat.showStatus(info,owner);
+    if(info.title_revision!==undefined&&!remoteShellTabs.has(epoch))
+      layoutDirectories?.titleChanged(owner,info.title_revision);
     // A completed cd should update the visible label at the next prompt.
     // Reuse the coalesced directory probe, never request it per frame.
     if(info.chat?.surface==='prompt'&&!remoteShellTabs.has(epoch)&&

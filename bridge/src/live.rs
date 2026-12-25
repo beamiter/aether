@@ -175,6 +175,7 @@ pub struct LiveBridge {
     flight: Option<RetainedCellFrame>,
     accepted: Option<RetainedCellFrame>,
     local_desktop: bool,
+    title_revision: u32,
     inline_graphics: bool,
     agy_history: bool,
     // Only acknowledged foreground placements can start audio. Keep even a
@@ -381,6 +382,13 @@ impl LiveBridge {
             .filter(|block| block.sequence > after)
             .cloned()
             .collect())
+    }
+
+    /// A change hint for coalescing desktop tab refreshes. The frame/status
+    /// channel never receives the title or treats it as a directory.
+    pub fn title_revision(&self, epoch: u32) -> Result<u32, String> {
+        self.check(epoch)?;
+        Ok(self.title_revision)
     }
 
     /// Display-only OSC 0/2 metadata. Never use this to resolve a path.
@@ -701,6 +709,11 @@ impl LiveBridge {
             self.input_attached = false;
         }
         let bytes = result?;
+        // The engine flags both OSC changes and title-stack restores. A
+        // title-only write need not change a cell or cause a new frame.
+        if self.local_desktop && session.take_window_updates().title.is_some() {
+            self.title_revision = self.title_revision.wrapping_add(1);
+        }
         if let Some(repaint) = &mut self.resize_repaint {
             let now = Instant::now();
             if bytes != 0 && repaint.held(now) {

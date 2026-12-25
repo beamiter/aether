@@ -34,3 +34,29 @@ test('directory probes debounce and malformed native metadata is refused',async(
  const pending=h.service.refresh();h.answer([{...rows[0],cwd:'relative'}]);await pending;
  assert.deepEqual(h.changes,[]);
 });
+
+test('title changes coalesce without probing on every frame and respect the active owner',async()=>{
+ const h=harness();
+ for(const invalid of ['2', -1, 0x100000000, undefined, {}, null])
+   h.service.titleChanged(owner,invalid);
+ h.service.titleChanged({...owner,generation:2},1);
+ assert.equal(h.scheduled.length,0);
+ h.service.titleChanged(owner,1);
+ h.service.titleChanged(owner,2);
+ h.service.titleChanged(owner,2);
+ assert.equal(h.scheduled.length,1);
+ h.scheduled.shift()();
+ assert.equal(h.calls.length,1);
+ h.service.titleChanged(owner,2);
+ assert.equal(h.scheduled.length,0);
+ h.answer(rows);
+ await new Promise(resolve=>setImmediate(resolve));
+ h.service.titleChanged(owner,3);
+ assert.equal(h.scheduled.length,1);
+ const next={...owner,generation:2};
+ h.owner(next);
+ h.scheduled.shift()();
+ h.service.titleChanged(next,3);
+ assert.equal(h.scheduled.length,1);
+ h.answer(rows);
+});
