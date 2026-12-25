@@ -99,9 +99,13 @@ export async function initializeStartup({invoke, canOpen, noRestore, open, openI
     }
     const saved = preference();
     const profile = startupProfile(saved, options);
+    // Only a claimed plain terminal launch should take priority over the
+    // automatic conversation scan. Keep all permissions and UI synchronous.
+    const deferRefresh = options.apply && options.start && options.mode === 'terminal' &&
+      !options.safeMode && !options.execute && options.workspaceEnabled !== false;
     configure({defaultView: options.defaultView, startupOverride: options.startupOverride,
       jshAvailable: options.jshAvailable, workspace: options.workspaceEnabled !== false, safeMode:options.safeMode === true,
-      terminalOnly:options.terminalOnly === true, preference:saved});
+      terminalOnly:options.terminalOnly === true, preference:saved}, {deferRefresh});
     // A WebView reload must still protect the previous layout without
     // opening a second shell for the same --terminal invocation.
     if (options.noRestore && (options.apply || options.ide || options.terminalOnly)) noRestore();

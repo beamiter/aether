@@ -148,3 +148,26 @@ test('one clock serves SVG and canvas and drops its wakeups and hidden buffers',
   assert.equal(tasks.size,0);
   assert.ok(canvases.every(c => c.width===0 && c.height===0));
 });
+
+test('hidden startup scenes allocate layers only on first paint, then reuse them', () => {
+  const {document,resize,refresh,canvases,tasks}=sceneClock('terminal-empty');
+  resize(0);
+  refresh();
+  assert.equal(canvases.length,0);
+  document.hidden=true;
+  resize(720);
+  assert.equal(canvases.length,0);
+  assert.equal(tasks.size,0);
+  document.hidden=false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(canvases.length,2);
+  const front=canvases[1];
+  assert.equal(front.width,720);
+  resize(0);
+  assert.equal(front.width,0);
+  assert.equal(tasks.size,0);
+  resize(320);
+  assert.equal(canvases.length,2);
+  assert.equal(front.width,320);
+  assert.equal(tasks.size,1);
+});

@@ -291,3 +291,16 @@ test('startup cannot take typing focus away from another control or dialog', () 
     assert.equal(finish(true),null);
   }
 });
+
+test('only a claimed interactive plain launch prioritizes the PTY over automatic discovery',async () => {
+  for(const [fields,deferred] of [[{},true],[{apply:false},false],[{start:false},false],
+      [{mode:'chat'},false],[{execute:true},false],[{workspaceEnabled:false},false],[{safeMode:true},false]]){
+    let navigation;
+    await initializeStartup({
+      invoke:async()=>({apply:true,start:true,mode:'terminal',noRestore:true,execute:false,...fields}),
+      configure:(_,options)=>{navigation=options;},canOpen:()=>true,noRestore(){},open:async()=>true,
+      report:()=>{},
+    });
+    assert.equal(navigation.deferRefresh,deferred,JSON.stringify(fields));
+  }
+});

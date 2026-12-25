@@ -341,13 +341,18 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     void drain();
   }
 
-  function setVisible(on, save = false) {
+  function setVisible(on, save = false, deferRefresh = false) {
     library.hidden = !on;
     toggle.setAttribute('aria-expanded',String(on));
     enabled.checked = on;
     if (save) write('aether.agent-workspace',on ? '1' : '0');
-    if (on) schedule({operation:'refresh'});
-    else {
+    if (on) {
+      // Discovery can spawn a session host. Give PTY startup the same
+      // head start as a background sync, keeping the pending action in
+      // the normal queue so search, refresh or hiding can supersede it.
+      if (deferRefresh) status.textContent = 'Loading conversations…';
+      schedule({operation:'refresh'},deferRefresh ? 180 : 0);
+    } else {
       win.clearTimeout(timer);
       cancelChoice();
       timer = operation = page = null;
@@ -389,6 +394,14 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   });
   get('conversation-close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => { if (!dialog.open) { selection = null; void drain(); } });
+  function flushDiscovery() {
+    if (timer !== null && operation?.operation === 'refresh') {
+      win.clearTimeout(timer);
+      timer = null;
+      void drain();
+    }
+  }
+  library.addEventListener('focusin',flushDiscovery);
   toggle.addEventListener('click', () => setVisible(library.hidden,true));
   enabled.addEventListener('change', () => setVisible(enabled.checked,true));
   refresh.addEventListener('click', () => setVisible(true));
@@ -469,10 +482,10 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   });
   enabled.disabled = toggle.disabled = refresh.disabled = true;
   return {
-    start(allowed) {
+    start(allowed, {deferRefresh = false} = {}) {
       ready = !!invoke && allowed;
       enabled.disabled = toggle.disabled = !ready;
-      setVisible(ready && read('aether.agent-workspace') !== '0');
+      setVisible(ready && read('aether.agent-workspace') !== '0',false,deferRefresh);
       if (!ready) toggle.title = 'Agent Workspace sidebar is off for this launch';
     },
     open, markActive,
@@ -484,6 +497,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       if (codexOnly) setCodexScope(true);
       if (library.hidden) setVisible(true,true);
       else if (supplied && !codexOnly) filter();
+      flushDiscovery();
       query.focus();
       query.select();
     },

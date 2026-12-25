@@ -122,7 +122,7 @@ function fixture() {
   return {document,get,flush};
 }
 
-function sidebar(allowed=true) {
+function sidebar(allowed=true,options) {
   const {document,get,flush} = fixture();
   const calls = [], opens = [], renamed = [];
   const library = get('workspace-library'), search = get('library-query');
@@ -151,7 +151,7 @@ function sidebar(allowed=true) {
       open(id,generation) { current = id; opens.push({kind,id,generation}); },
     });
   }
-  navigation.start(allowed);
+  navigation.start(allowed,options);
   function input(value,isComposing=false) {
     search.focus();
     search.value = value;
@@ -689,5 +689,29 @@ test('the fullscreen sidebar breakpoint leaves primary screens and docked tools 
     for (const docked of [{inspector:true},{chatOpen:true}]){
       assert.deepEqual(widths({...docked,alternate:true}),widths(docked));
     }
+  }
+});
+
+test('startup discovery stays visible and a direct action or timeout sends one refresh',async () => {
+  for (const action of ['timeout','focus','find','refresh','enter','hide','off']) {
+    const h=sidebar(action!=='off',{deferRefresh:true});
+    assert.equal(h.get('workspace-library').hidden,action==='off',action);
+    assert.equal(h.calls.length,0,action);
+    if(action==='focus')h.get('workspace-library').emit('focusin');
+    if(action==='find')h.navigation.find('focus');
+    if(action==='refresh')h.get('library-refresh').click();
+    if(action==='hide')h.get('toggle-agent').click();
+    if(action==='enter'){h.input('focus');h.key('Enter');}
+    const cancelled=action==='hide'||action==='off';
+    assert.equal(h.calls.length,cancelled||action==='timeout'?0:1,action);
+    h.flush();
+    assert.equal(h.calls.length,cancelled?0:1,action);
+    if(cancelled)continue;
+    assert.equal(h.calls[0].action.operation,'refresh');
+    if(action==='find'||action==='enter')assert.equal(h.calls[0].filters.query,'focus');
+    await h.calls[0].reply(page([row('focus')]));
+    if(action==='enter')assert.equal(h.opens[0].id,'jterm:api:focus');
+    h.flush();
+    assert.equal(h.calls.length,1,action);
   }
 });

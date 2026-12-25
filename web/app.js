@@ -5587,12 +5587,12 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
   },
   hasLayout:()=>!!(savedLayout||savedWorkspace||savedGroupLayout||retainedLayoutBlocked||protectSavedLayout||localTabEpochs.size),
   preference:()=>readPreference('aether.startup')??'auto',
-  configure:settings=>{
+  configure:(settings,navigationOptions)=>{
     startupSettings=settings;
     document.querySelector('#settings-ai').disabled=!invoke||settings.safeMode;
     remoteHosts.setSafeMode(settings.safeMode);
     changeDefault(settings.preference);
-    workbench.start(settings.workspace);
+    workbench.start(settings.workspace,navigationOptions);
     commandPalette.refreshAvailability();
   },
   report:message=>{status.textContent=message;},

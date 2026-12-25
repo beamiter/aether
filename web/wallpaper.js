@@ -18,34 +18,39 @@ export function renderScale(width, height, dpr) {
 
 function makeScene(document, surface) {
   const host = surface.querySelector('.weather-art');
-  // Keep decoration out of terminal canvas lookup, focus and copy paths.
-  const root = host.attachShadow({mode:'open'});
-  function layer() {
+  function layer(root) {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
     canvas.width = canvas.height = 0;
     root.append(canvas);
     return canvas.getContext('2d');
   }
-  const back = layer(), front = layer();
+  let layers;
   const work = surface.id === 'workspace-wallpaper';
   let width = 0, height = 0, lastMinute, lastHour, lastTheme, scale, lit = false;
   function resize(w,h) {
     width = w;
     height = h;
     lastTheme = null;
-    if (!w || !h) {
-      for (const c of [back, front]) c.canvas.width = c.canvas.height = 0;
+    if (layers && (!w || !h)) {
+      for (const c of layers) c.canvas.width = c.canvas.height = 0;
     }
   }
   function draw(time, pointer, dpr) {
+    // A plain launch can skip both welcome scenes. Only allocate layers
+    // when their host is measurable and its first sample is actually due.
+    if (!layers) {
+      const root = host.attachShadow({mode:'open'});
+      layers = [layer(root), layer(root)];
+    }
+    const [back, front] = layers;
     const theme = surface.dataset.theme;
     const factor = renderScale(width, height, dpr);
     const refresh = theme !== lastTheme || factor !== scale;
     if (refresh) {
       scale = factor;
       lastTheme = theme;
-      for (const c of [back, front]) {
+      for (const c of layers) {
         const native = c === back && ['winter','christmas','aura'].includes(theme);
         c.canvas.width = native ? 0 : Math.ceil(width * scale);
         c.canvas.height = native ? 0 : Math.ceil(height * scale);

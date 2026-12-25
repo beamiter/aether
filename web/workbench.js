@@ -435,8 +435,8 @@ export function installWorkbench(document, options) {
   // After a renderer reload, history can open before WebKit delivers the
   // first ResizeObserver callback. Seed the fixed panels' bounds now.
   position();
-  return {start(allowed) {
-      navigation.start(allowed);
+  return {start(allowed, navigationOptions) {
+      navigation.start(allowed, navigationOptions);
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
     }, showTool, closeCenter, toggleChat, setWallpaperPalette, layout:layout.layout,
     setAlternateScreen:layout.setAlternateScreen,
