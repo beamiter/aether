@@ -3042,6 +3042,46 @@ test('only complete consecutive strokes share an IPC and preserve the last physi
  assert.deepEqual(f.seen,['press a','release a','repeat b','release b','press c','release c']);
 });
 
+test('a 64-key burst keeps the real final release after a delayed packet receipt',async()=>{
+ const receipt=deferred(),trace=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='text_strokes_shell'){
+   trace.push(args.events.map(([down,up])=>down.name===up.name&&
+    down.phase==='press'&&up.phase==='release'?down.name:'?').join(''));
+   return trace.length===1?receipt.promise:args.events.length;
+  }
+  if(name==='key_event_shell'){
+   trace.push(args.event.phase+' '+args.event.name);
+   return true;
+  }
+  return null;
+ });
+ await h.click('#open');h.focus('canvas');
+ const canvas=h.el('canvas');
+ function down(key){
+  const code=/^[0-9]$/.test(key)?'Digit'+key:'Key'+key.toUpperCase();
+  const event={key,code,timeStamp:performance.now(),isTrusted:true,currentTarget:canvas,preventDefault(){}};
+  canvas.handlers.keydown(event);
+  return ()=>canvas.handlers.keyup({...event,timeStamp:performance.now()});
+ }
+ const packet='abcdefghijklmnopqrstuvwxyz012345';
+ for(const key of packet)down(key)();
+ await tick();
+ assert.deepEqual(trace,[packet]);
+ // Reuse the same physical codes while the first packet is in flight.
+ // Its receipt must not retire the final key, which is still held.
+ const tail=packet.slice(0,-1);
+ for(const key of tail)down(key)();
+ const release=down('5');
+ await tick();assert.deepEqual(trace,[packet]);
+ receipt.resolve(packet.length);await tick();
+ assert.deepEqual(trace,[packet,tail,'press 5']);
+ release();await tick();
+ assert.deepEqual(trace,[packet,tail,'press 5','release 5']);
+ assert.equal(h.el('#input').disabled,false);
+});
+
 test('a declined packet preserves individual preview keys and their native receipts',async t=>{
  let calls=0;
  const f=await codexPauseFixture(t,()=>{calls++;return 0;});
