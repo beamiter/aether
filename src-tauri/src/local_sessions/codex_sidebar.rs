@@ -20,12 +20,6 @@ pub(crate) fn open_key(event: &KeyEvent, native: Option<NativeKeyState>) -> Opti
     if event.phase != KeyPhase::Press || event.shift || event.alt || event.ctrl || event.super_key {
         return None;
     }
-    if event.name == "Enter" {
-        return (matches!(event.code.as_str(), "Enter" | "NumpadEnter")
-            && event.text.is_none()
-            && native.base.is_none())
-        .then_some(Gesture::Key(Action::Enter));
-    }
     let ch = event.character()?;
     if event.text.as_deref() != Some(event.name.as_str()) || native.base != Some(ch) {
         return None;
@@ -247,12 +241,11 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                 };
                 // Command Center also hides the cursor. Skip the full text
                 // projection unless a tab or the chooser's + is present.
-                let marker = if action == Action::Enter { '+' } else { '×' };
-                if !frame
-                    .rows()
-                    .first()
-                    .is_some_and(|row| row.cells.iter().any(|c| c.character == marker))
-                {
+                if !frame.rows().first().is_some_and(|row| {
+                    row.cells.iter().any(|c| {
+                        c.character == '×' || (action == Action::Edit && c.character == '+')
+                    })
+                }) {
                     return Ok(None);
                 }
                 let Some(mut preview) =

@@ -1370,12 +1370,12 @@ lines, since an unmarked newline could submit a partial message.
 
 In fullscreen Codex CLI, click an image link in a reply to preview it.
 In local fullscreen Codex CLI 0.180.0, press `Ctrl+X` then `t` for **Open in
-sidebar**. Select a source or text file under **Files** and press `Enter`
-at the `enter open` prompt. Once the preview opens, Aether opens the original
-file in Vim9 with your own `~/.vimrc` and plugins. Use `:wq` to save and quit
-or `:q` to close an unchanged file. You return to the same conversation and
-preview. Click a link in the conversation for a preview alone. Media and
-files without a verifiable path stay in the Codex preview.
+sidebar**. Select a file under **Files** and press `Enter` to preview it.
+To edit a source or text file, press `e` directly in the file list or in
+the focused preview. Aether opens the original file in Vim9 with your
+`~/.vimrc` and plugins only if it can verify the path. Use `:wq` to save
+and quit or `:q` to close an unchanged file. Both return you to the same
+conversation and preview.
 
 With a preview open, press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
 or restore the pane. Switch images with `←` / `→`. Press Esc in the preview
