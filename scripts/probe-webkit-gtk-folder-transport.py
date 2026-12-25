@@ -24,10 +24,9 @@ HTML = """<!doctype html>
 <style>
 body {margin:0}
 input, button {position:absolute;left:16px;width:250px;height:25px}
-#pick {top:16px} #snapshot {top:64px} #read {top:112px}
+#pick {top:16px} #read {top:112px}
 </style>
 <input id="pick" type="file" webkitdirectory multiple aria-label="Pick directory">
-<button id="snapshot">Inspect file list</button>
 <button id="read">Confirm source read</button>
 <script>
 const pick = document.querySelector('#pick');
@@ -35,10 +34,14 @@ const paths = () => Array.from(pick.files, f => f.webkitRelativePath).sort();
 function report(kind, value) {
     window.webkit.messageHandlers.audit.postMessage(JSON.stringify({kind, value}));
 }
+// Native dialog dismissal does not mean WebKit has processed the reply.
+// Inspect the FileList on cancellation and independently before each real
+// picker activation. Neither check reads bytes or needs a focus-sensitive
+// extra click after dismissing the native dialog.
+const snapshot = e => ({trusted: e.isTrusted && e.target === pick, files: paths()});
+pick.addEventListener('cancel', e => report('snapshot', snapshot(e)));
+pick.addEventListener('click', e => report('before-pick', snapshot(e)), true);
 pick.onchange = () => report('change', paths());
-document.querySelector('#snapshot').onclick = e => {
-    if (e.isTrusted) report('snapshot', paths());
-};
 document.querySelector('#read').onclick = async e => {
     if (!e.isTrusted) return;
     const file = Array.from(pick.files).find(f => f.webkitRelativePath === __AETHER_PROBE_SOURCE__);
@@ -214,12 +217,19 @@ def exercise(owned, *, confirm_fixture, literal_names=False):
         assert cancelled == "control-dialog-cancelled", "Dedicated GTK Cancel did not close the chooser"
         assert receipts("dialog") == ["shown"], "Expected one visible GTK dialog before Cancel"
         assert wait(lambda: receipts("chooser") == ["cancelled"], 4), "Native cancellation not observed"
-        click(77)
-        assert wait(lambda: receipts("snapshot") == [[]], 4), "Cancelled picker changed the file list"
+        snapshots = wait(lambda: receipts("snapshot"), 4)
+        assert snapshots, "WebKit did not report an input cancellation"
+        assert len(snapshots) == 1, "Duplicate WebKit input cancellation"
+        assert snapshots[0]["trusted"] is True, "Cancellation did not come from the native picker"
+        assert snapshots[0]["files"] == [], "Cancelled picker changed the file list"
         assert not receipts("change") and not receipts("read")
         click(29)
         readiness = "confirm-focused" if confirm_fixture else "preselect"
         assert wait(lambda: receipts(readiness) == [True], 4), f"GTK did not record {readiness}"
+        before_pick = [{"trusted": True, "files": []}] * 2
+        assert wait(lambda: len(receipts("before-pick")) >= 2, 4), "Missing pre-selection FileList snapshot"
+        assert receipts("before-pick") == before_pick, "Expected an empty FileList before both trusted picker clicks"
+        assert not receipts("change") and not receipts("read"), "Unexpected activity before confirming the folder"
         modal = wait(chooser["unique_dialog"], 7)
         assert modal, "No visible folder dialog after preparing the fixture"
         if confirm_fixture:
@@ -240,9 +250,12 @@ def exercise(owned, *, confirm_fixture, literal_names=False):
         assert not receipts("read"), "File bytes read without explicit confirmation"
         click(125)
         assert wait(lambda: receipts("read") == [SOURCE], 4), "Confirmed file bytes differ"
+        assert receipts("snapshot") == snapshots, "Unexpected additional WebKit input cancellation"
+        assert receipts("before-pick") == before_pick, "Unexpected additional picker activation"
+        assert receipts("change") == [expected], "File list changed after accepting the fixture"
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.ISOLATED_WEBKIT_FOLDER_TRANSPORT",
                           "confirm_fixture": confirm_fixture, "literal_names": literal_names,
-                          "cancel_kept_empty": True,
+                          "trusted_input_cancel": True, "cancel_kept_empty": True, "empty_before_reopen": True,
                           "exact_relative_paths": True,
                           "exact_confirmed_bytes": True}), flush=True)
     finally:
