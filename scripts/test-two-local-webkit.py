@@ -150,6 +150,11 @@ class Driver:
                 const parent = node.parentElement;
                 if (parent?.matches('details[data-panel]:not([open])') &&
                     node !== parent.querySelector(':scope > summary')) panels.unshift(parent.id);
+                // The search view keeps the disclosure open but hides the
+                // normal toolbar. Switch back using the same button a user
+                // would press before interacting with the bookmark filter.
+                if (parent?.matches('#terminal-chat-transcript #command-block-tools[open][data-search]') &&
+                    node.matches('.command-block-controls')) panels.unshift(parent.id);
                 node = parent;
             }}
             return panels;
