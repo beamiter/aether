@@ -56,14 +56,15 @@ def activate(item):
     return len(indexes) == 1 and action.do_action(indexes[0])
 
 
-def open_control(atspi, root, name, *, mouse=False, role=None):
-    root.clear_cache()
+def open_control(atspi, process, name, *, mouse=False, role=None):
+    def find(root):
+        return by_name(root, atspi, name, role=role, focusable=mouse)
+
     try:
-        item = native["wait_for"](lambda: by_name(root, atspi, name, role=role, focusable=mouse),
+        item = native["wait_for"](lambda: observe_application(atspi, process, find),
                                   "Named accessible control not available: " + name)
     except AssertionError:
-        if mouse:
-            root.clear_cache()
+        def report_picker(root):
             labels = ("Local file preview", "Select one file", "Select a local folder",
                       "Clear local access", "No local files authorized.")
             exposed = {label: {"named": 0, "visible": 0, "focusable_visible": 0} for label in labels}
@@ -79,6 +80,8 @@ def open_control(atspi, root, name, *, mouse=False, role=None):
                         counts["focusable_visible"] += 1
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_PICKER_ACCESSIBILITY",
                               "label_counts": exposed}), flush=True)
+        if mouse:
+            observe_application(atspi, process, report_picker)
         raise
     if not mouse:
         assert activate(item), "Named accessible activation failed: " + name
@@ -96,7 +99,6 @@ def open_control(atspi, root, name, *, mouse=False, role=None):
 
 
 def preview_controls(atspi, root):
-    root.clear_cache()
     checks = (("Preview file", atspi.Role.COMBO_BOX),
               ("Preview selected file", atspi.Role.PUSH_BUTTON))
     result = {}
@@ -112,13 +114,13 @@ def preview_controls(atspi, root):
     return result
 
 
-def require_preview_controls(atspi, root, expected, stage):
+def require_preview_controls(atspi, process, expected, stage):
     observed = None
 
     def matches():
         nonlocal observed
-        observed = preview_controls(atspi, root)
-        return all(state == expected for state in observed.values())
+        observed = observe_application(atspi, process, lambda root: preview_controls(atspi, root))
+        return observed is not None and all(state == expected for state in observed.values())
 
     try:
         native["wait_for"](matches, "Preview controls do not have the expected access state")
@@ -130,7 +132,6 @@ def require_preview_controls(atspi, root, expected, stage):
 def has_two_file_notice(atspi, root):
     # WebKit may expose a live region's text as an accessible Text
     # interface instead of using it as the node's accessible name.
-    root.clear_cache()
     expected = "2 local preview files available. Contents are a selected snapshot, not live disk or remote session data."
     for item in nodes(root):
         states = item.get_state_set()
@@ -150,7 +151,6 @@ def has_two_file_notice(atspi, root):
 def report_unclosed_folder_dialog(atspi, root, title):
     # Only inspect the already isolated Aether app and known GTK title on
     # failure. Do not print arbitrary native UI text, paths or dialog contents.
-    root.clear_cache()
     roles = (atspi.Role.DIALOG, atspi.Role.FILE_CHOOSER, atspi.Role.FRAME)
     dialogs = [child for item in range(min(root.get_child_count(), 32))
                if (child := root.get_child_at_index(item)) is not None
@@ -172,25 +172,33 @@ def report_unclosed_folder_dialog(atspi, root, title):
                       "fixture_visible": fixture, "actions_visible": labels}), flush=True)
 
 
-def ready_application(atspi, process, error_type):
-    # WebKit can retire its initial accessibility subtree while the GTK
-    # application stays alive. Start the next observation from the desktop
-    # and verify the same process. Never replay input on a stale control.
+def observe_application(atspi, process, read, error_type=None):
+    # WebKit can replace a subtree even after the toolbar is ready. Discard
+    # the entire partial scan: a later sibling could make a match ambiguous.
+    # Only reads belong here. Never replay an activation, key or mouse event.
+    if error_type is None:
+        from gi.repository import GLib
+        error_type = GLib.Error
     try:
         root = app_by_pid(atspi, process)
         if root is not None:
             root.clear_cache()
-            # The toolbar and the Workspace summary can both expose Tools.
-            # This is only a page-ready marker. The keyboard shortcut targets
-            # the unique, focused process window, never either Tools button.
-            tools = matching_controls(root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON)
-            if next(tools, None) is not None:
-                return root
+            return read(root)
     except error_type as error:
         if error.domain != "atspi_error" or "application no longer exists" not in error.message.lower():
             raise
-        assert process.poll() is None, "Aether exited during toolbar discovery"
+        assert process.poll() is None, "Application exited during accessibility inspection"
     return None
+
+
+def ready_application(atspi, process, error_type):
+    def ready(root):
+        # The toolbar and Workspace summary can both expose Tools. This is
+        # only a readiness marker, never the target of an action.
+        tools = matching_controls(root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON)
+        return root if next(tools, None) is not None else None
+
+    return observe_application(atspi, process, ready, error_type)
 
 
 def focused_palette(atspi, process):
@@ -209,20 +217,16 @@ def focused_palette(atspi, process):
     assert chooser["xdo"]("windowfocus", "--sync", window).returncode == 0
     # The process window can exist before the web content and keyboard
     # bindings are ready. First require a real page control and focus.
-    root = native["wait_for"](lambda: ready_application(atspi, process, GLib.Error),
-                              "Aether toolbar not exposed through accessibility")
+    native["wait_for"](lambda: ready_application(atspi, process, GLib.Error),
+                       "Aether toolbar not exposed through accessibility")
     assert chooser["focus_is"](window), "Aether does not own X11 focus"
     assert chooser["xdo"]("key", "--clearmodifiers", "ctrl+shift+p").returncode == 0
 
-    def query_focused():
-        root.clear_cache()
+    def query_focused(root):
         query = by_name(root, atspi, "Find a command or session")
         return query is not None and query.get_state_set().contains(atspi.StateType.FOCUSED)
 
-    try:
-        native["wait_for"](query_focused, "Command palette query did not acquire focus")
-    except AssertionError:
-        root.clear_cache()
+    def report_focus(root):
         # Read only fixed labels and state flags; don't print arbitrary names.
         print(json.dumps({
             "case": "AETHER.LOCAL_PREVIEW.NORMAL_PALETTE_FOCUS_FAILURE",
@@ -230,11 +234,16 @@ def focused_palette(atspi, process):
             "query_visible": by_name(root, atspi, "Find a command or session") is not None,
             "dialog_visible": by_name(root, atspi, "Commands", role=atspi.Role.DIALOG) is not None,
         }), flush=True)
+
+    try:
+        native["wait_for"](lambda: observe_application(atspi, process, query_focused),
+                           "Command palette query did not acquire focus")
+    except AssertionError:
+        observe_application(atspi, process, report_focus)
         raise
     assert chooser["focus_is"](window), "Aether lost X11 focus before typing"
     assert chooser["xdo"]("type", "--clearmodifiers", "--", "Local file preview").returncode == 0
-    open_control(atspi, root, "Local file preview", role=atspi.Role.PUSH_BUTTON)
-    return root
+    open_control(atspi, process, "Local file preview", role=atspi.Role.PUSH_BUTTON)
 
 
 def app_by_pid(atspi, process):
@@ -270,8 +279,7 @@ def verify_gtk_control(atspi, owned, env):
                                 "--gtk-control", str(receipt)], cwd=owned, env=env,
                                start_new_session=True)
     try:
-        root = native["wait_for"](lambda: app_by_pid(atspi, process), "GTK control unavailable")
-        open_control(atspi, root, CONTROL, role=atspi.Role.PUSH_BUTTON)
+        open_control(atspi, process, CONTROL, role=atspi.Role.PUSH_BUTTON)
         native["wait_for"](lambda: receipt.is_file() and receipt.read_text() == "activated\n",
                            "GTK action did not produce its independent receipt")
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.GTK_ACCESSIBILITY_CONTROL",
@@ -306,25 +314,28 @@ def exercise(binary, owned):
         process = subprocess.Popen([str(binary)], cwd=owned, env=env, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            root = focused_palette(Atspi, process)
+            focused_palette(Atspi, process)
             # Cancellation must leave the actual preview actions disabled.
-            require_preview_controls(Atspi, root, "disabled", "before-single-cancel")
-            open_control(Atspi, root, "Select one file", mouse=True)
+            require_preview_controls(Atspi, process, "disabled", "before-single-cancel")
+            open_control(Atspi, process, "Select one file", mouse=True)
             control = chooser["choose"](fixture, cancel_only=True)
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_SINGLE_DIALOG", "outcome": control}), flush=True)
             assert control == "control-dialog-cancelled", "Single file control did not open and cancel"
-            require_preview_controls(Atspi, root, "disabled", "after-single-cancel")
-            open_control(Atspi, root, "Select a local folder", mouse=True)
+            require_preview_controls(Atspi, process, "disabled", "after-single-cancel")
+            open_control(Atspi, process, "Select a local folder", mouse=True)
             folder = chooser["choose"](
-                fixture, observe_unclosed=lambda title: report_unclosed_folder_dialog(Atspi, root, title),
+                fixture, observe_unclosed=lambda title: observe_application(
+                    Atspi, process, lambda root: report_unclosed_folder_dialog(Atspi, root, title)),
             )
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_DIALOG", "outcome": folder}), flush=True)
             assert folder == "dialog-closed-check-filelist", "Directory selection did not close the chooser"
             # Only assert a distinct scope acknowledgment after the app
             # consumes the actual picker output; dialog closure alone is not admission.
-            require_preview_controls(Atspi, root, "enabled", "after-folder-selection")
-            native["wait_for"](lambda: has_two_file_notice(Atspi, root),
-                               "No two-file snapshot notice after GTK selection")
+            require_preview_controls(Atspi, process, "enabled", "after-folder-selection")
+            native["wait_for"](
+                lambda: observe_application(Atspi, process, lambda root: has_two_file_notice(Atspi, root)),
+                "No two-file snapshot notice after GTK selection",
+            )
             print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.NORMAL_FOLDER_SCOPE_NOTICE",
                               "two_file_scope_visible": True}), flush=True)
         finally:

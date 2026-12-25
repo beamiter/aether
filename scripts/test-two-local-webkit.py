@@ -5618,6 +5618,61 @@ def open_three_pane_fixture_shell(driver, number, backend, state):
             pass
 
 
+def activate_recovered_three_panes(driver):
+    # The initial three-pane exercise covers the pointer. After a reload the
+    # Wayland pointer can land on a different control as the toolbar reflows.
+    # Open the menu normally and target one Enter at the recovered toggle.
+    selector = "#split-three-local"
+    driver.element_path(selector)
+    wait_for(lambda: driver.execute("""
+        const toggle = document.querySelector('#split-three-local');
+        return !toggle.hidden && !toggle.disabled && toggle.getClientRects().length > 0 &&
+            toggle.getAttribute('aria-pressed') === 'false' &&
+            document.querySelector('#terminal-panes').dataset.triple !== 'true';
+    """), "recovered three-pane control did not become ready")
+    driver.execute("""
+        const toggle = document.querySelector('#split-three-local');
+        const receipt = window.aetherPartialRestore.activation = {enter:0, click:0, untrusted:0};
+        const abort = window.aetherPartialRestore.abort = new AbortController();
+        const record = event => {
+            if (event.type === 'keydown' && event.key !== 'Enter') return;
+            if (!event.isTrusted) receipt.untrusted++;
+            else if (event.type === 'keydown') receipt.enter++;
+            else receipt.click++;
+        };
+        for (const kind of ['keydown','click'])
+            toggle.addEventListener(kind, record, {capture:true, signal:abort.signal});
+    """)
+    driver.type(selector, "\ue007")
+    activation = driver.execute("""
+        window.aetherPartialRestore.abort.abort();
+        return window.aetherPartialRestore.activation;
+    """)
+    assert activation == {"enter": 1, "click": 1, "untrusted": 0}, (
+        "expected one trusted Enter and click on the recovered three-pane control", activation)
+
+    def observers_ready():
+        state = driver.execute("""
+            const save = document.querySelector('#save-recovered-layout');
+            return {
+                triple: document.querySelector('#terminal-panes').dataset.triple === 'true',
+                pressed: document.querySelector('#split-three-local').getAttribute('aria-pressed') === 'true',
+                refused: document.querySelector('#status').textContent.startsWith('Three panes unavailable:'),
+                unchanged: window.aetherPartialRestore.previous ===
+                    localStorage.getItem('aether.local-shell-layout.preview-v1'),
+                ready: !save.hidden && !save.disabled
+            };
+        """)
+        assert state["unchanged"], "recovered preview changed before explicit save"
+        assert not state["refused"], "recovered three-pane observer setup was refused"
+        # toggleTriple publishes the layout synchronously, then waits for
+        # set_local_observers before enabling the protected save.
+        assert state["triple"] and state["pressed"], "trusted activation did not retain three panes"
+        return state["ready"]
+
+    wait_for(observers_ready, "recovered three-pane save did not await observer readiness")
+
+
 def exercise_three_partial_restore(driver, owned, backend, binary, survivor, *, data_home):
     """A real archive lease refuses the fourth tab, with no test hooks in the app."""
     draft = owned / "partial-restore-must-not-run"
@@ -5687,12 +5742,7 @@ def exercise_three_partial_restore(driver, owned, backend, binary, survivor, *, 
         """)
         # Two successful tab opens after the first shell, then one refusal.
         assert receipt == {"attempts": 3, "unchanged": True}, receipt
-        driver.click("#split-three-local", trace_hit=True)
-        wait_for(lambda: driver.execute("""
-            const button = document.querySelector('#save-recovered-layout');
-            return !button.hidden && !button.disabled &&
-                document.querySelector('#terminal-panes').dataset.triple === 'true';
-        """), "recovered three-pane save did not await observer readiness")
+        activate_recovered_three_panes(driver)
         driver.click("#save-recovered-layout")
         wait_for(lambda: driver.execute("return document.querySelector('#save-recovered-layout').hidden;"),
                  "explicit recovered save did not complete")
@@ -5710,7 +5760,7 @@ def exercise_three_partial_restore(driver, owned, backend, binary, survivor, *, 
     finally:
         os.close(lock_fd)
     print(json.dumps({"case": "AETHER.THREE_PANES.PARTIAL_RESTORE", "backend": backend,
-                      "real_archive_refusal": True, "one_refused_open": True,
+                      "real_archive_refusal": True, "one_refused_open": True, "trusted_toggle_enter_and_click": True,
                       "saved_only_on_explicit_action": True, "legacy_fallback_unchanged": True,
                       "survivors_writable": True, "no_draft_replay": True}), flush=True)
 

@@ -159,6 +159,44 @@ class TabCloseEvidence(unittest.TestCase):
                 self.assertEqual(self.driver.click.call_args_list, [self.close])
 
 
+class RecoveredThreePaneEvidence(unittest.TestCase):
+    activation = {"enter": 1, "click": 1, "untrusted": 0}
+    settled = {"triple": True, "pressed": True, "refused": False, "unchanged": True, "ready": True}
+
+    def activate(self, *states, receipt=None):
+        driver = Mock()
+        # Menu revealed but still disabled, ready, listeners installed,
+        # gesture receipt, then observer acknowledgements.
+        driver.execute.side_effect = itertools.chain(
+            [False, True, None, self.activation if receipt is None else receipt],
+            states, itertools.repeat(states[-1]))
+        clock = Clock()
+        with patch.object(FIXTURE["time"], "monotonic", clock.monotonic), \
+                patch.object(FIXTURE["time"], "sleep", clock.sleep):
+            try:
+                FIXTURE["activate_recovered_three_panes"](driver)
+            finally:
+                driver.type.assert_called_once_with("#split-three-local", "\ue007")
+                driver.click.assert_not_called()
+        return driver
+
+    def test_late_control_and_observers_do_not_repeat_the_toggle(self):
+        driver = self.activate(dict(self.settled, ready=False), self.settled)
+        self.assertEqual(driver.execute.call_count, 6)
+
+    def test_save_ready_cannot_stand_in_for_trusted_target_activation(self):
+        for change in [dict(enter=0), dict(click=0), dict(click=2), dict(untrusted=1)]:
+            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, "trusted Enter and click"):
+                self.activate(self.settled, receipt={**self.activation, **change})
+
+    def test_handler_failure_and_missing_observers_are_not_retried(self):
+        for change, reason in [(dict(triple=False), "retain three panes"), (dict(pressed=False), "retain three panes"),
+                               (dict(refused=True), "refused"), (dict(unchanged=False), "before explicit save"),
+                               (dict(ready=False), "observer readiness")]:
+            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, reason):
+                self.activate({**self.settled, **change})
+
+
 class TabActivationEvidence(unittest.TestCase):
     def test_single_local_tab_uses_the_visible_workspace_button(self):
         driver = Driver("4", single_local=True)

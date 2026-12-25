@@ -16,13 +16,16 @@ shared=BASE['shared'];native=BASE['native'];wait=BASE['wait']
 
 def exercise(driver,owned,args):
     evidence={'case':'PRODUCT.COMMAND.BLOCK.SEARCH.NATIVE.001','backend':args.backend,'binary_sha256':args.sha256,'checks':[]}
-    selectors={'case':'#command-block-match-case','regex':'#command-block-regex','word':'#command-block-whole-word','scope':'#command-block-scope'}
+    selectors={'case':'#command-block-match-case','regex':'#command-block-regex','word':'#command-block-whole-word','scope':'#command-block-scope',
+               'failed':'#command-block-search-failed','bookmarked':'#command-block-search-bookmarked'}
+    expected_options=dict(case=False,regex=False,word=False,scope='all',failed=False,bookmarked=False)
     def state():
         return driver.execute('''
           const active=document.activeElement;
           const selected=active?.tagName==='TEXTAREA'?active.value.slice(active.selectionStart,active.selectionEnd):document.getSelection()?.toString()??'';
           return {writable:!document.querySelector('#input').disabled,draft:document.querySelector('#input').value,ready:!document.querySelector('#workflows').disabled,
           status:document.querySelector('#command-block-search-status').textContent,
+          submission:JSON.parse(document.documentElement.dataset.fixtureSearchSubmit||'null'),
           hits:Array.from(document.querySelectorAll('#command-block-matches li > button:first-child'),b=>b.textContent),
           previous:!document.querySelector('#command-block-match-previous').disabled,next:!document.querySelector('#command-block-match-next').disabled,
           selected,start:active?.selectionStart??null,end:active?.selectionEnd??null,
@@ -59,8 +62,10 @@ def exercise(driver,owned,args):
         wait(lambda:checkpoint() and checkpoint()['history']['next_sequence']>cursor,'completed command committed');ready()
     def toggle(name,enabled):
         selector=selectors[name]
-        current=driver.execute("const b=document.querySelector(arguments[0]);return b.type==='checkbox'?b.checked:b.getAttribute('aria-pressed')==='true'",[selector])
-        if current!=enabled:driver.click(selector)
+        def checked():return driver.execute("return document.querySelector(arguments[0]).checked",[selector])
+        if checked()!=enabled:driver.click(selector)
+        wait(lambda:checked()==enabled,'search option '+name)
+        expected_options[name]=enabled
     def scope(value):
         # Native select-element keys preserve the real input/change path.
         driver.type(selectors['scope'],'\ue011')
@@ -68,20 +73,42 @@ def exercise(driver,owned,args):
         for _ in range(options.index(value)):driver.type(selectors['scope'],'\ue015')
         driver.type(selectors['scope'],'\ue007')
         wait(lambda:driver.execute("return document.querySelector(arguments[0]).value",[selectors['scope']])==value,'scope choice')
+        expected_options['scope']=value
     def search(query,count=None,error=False):
-        driver.clear('#command-block-query');driver.type('#command-block-query',query);driver.click('#command-block-search button[type=submit]')
+        # WebDriver Clear can leave the previous hits visible. Use the app's
+        # clear-query action (not Reset), and submit while focus is in the field.
+        driver.type('#command-block-query-clear','\ue007')
+        driver.type('#command-block-query',query+'\ue007')
+        def completed():
+            row=state()
+            if not row['submission'] or not row['status'] or row['status'].endswith('…'):return None
+            return row
+        row=wait(completed,'completed search '+query)
+        receipt=row['submission']
+        assert receipt==dict(trusted=True,query=query,options=expected_options),receipt
+        evidence.setdefault('searches',[]).append(dict(**receipt,count=len(row['hits']),status=row['status']))
         if error:
-            wait(lambda:bool(state()['status']) and 'Searching' not in state()['status'] and not state()['hits'],'invalid regex rejected')
-            assert not state()['previous'] and not state()['next']
-            assert any(word in state()['status'].lower() for word in ['regex','regular expression','pattern']),state()
-            return state()
-        wait(lambda:len(state()['hits'])==count and 'Searching' not in state()['status'],'exact search count '+query)
+            assert not row['hits'] and not row['previous'] and not row['next']
+            assert any(word in row['status'].lower() for word in ['regex','regular expression','pattern']),row['status']
+            return row
+        assert len(row['hits'])==count and row['status'].startswith((f'{count} matches ' if count else 'No matches ')),evidence['searches'][-1]
         if count:
             driver.click('#command-block-matches li > button:first-child')
             wait(lambda:bool(state()['selected']),'precise selected result')
         return state()
     try:
         driver.execute("""
+          const selectors=arguments[0],root=document.documentElement;
+          const query=document.querySelector('#command-block-query');
+          query.addEventListener('input',()=>delete root.dataset.fixtureSearchSubmit);
+          query.form.addEventListener('submit',event=>{
+            const options={};
+            for(const [name,selector] of Object.entries(selectors)){
+              const control=document.querySelector(selector);
+              options[name]=name==='scope'?control.value:control.checked;
+            }
+            root.dataset.fixtureSearchSubmit=JSON.stringify({trusted:event.isTrusted,query:query.value,options});
+          },true);
           const original=window.fetch.bind(window);window.fetch=(url,options)=>{
             const result=original(url,options);
             if(!String(url).endsWith('/local_command_blocks'))return result;
@@ -90,7 +117,7 @@ def exercise(driver,owned,args):
               return response;
             },()=>response));
           };
-        """)
+        """,[selectors])
         driver.type('#open-integrated','\ue007');ready()
         pid=owned/'block-search.pid';tty=owned/'block-search.tty';cwd=owned/'block-search.cwd'
         send('printf "%s" "$$" > '+shlex.quote(str(pid))+'; tty > '+shlex.quote(str(tty))+'; pwd -P > '+shlex.quote(str(cwd)))
@@ -126,11 +153,11 @@ def exercise(driver,owned,args):
         bookmark='#command-block-list details[data-sequence='+json.dumps(sequence)+'] .command-block-bookmark'
         driver.click('#command-block-matches > li:first-child > button:nth-child(2)')
         wait(lambda:driver.execute("return document.querySelector(arguments[0]).closest('details').dataset.bookmarked==='true'",[bookmark]),'bookmark native receipt')
-        driver.click('#command-block-search-bookmarked');assert len(search('needle',3)['hits'])==3
+        toggle('bookmarked',True);assert len(search('needle',3)['hits'])==3
         scope('command');search('COMMAND_ONLY_SENTINEL',0)
-        driver.click('#command-block-search-bookmarked');driver.click('#command-block-search-failed')
+        toggle('bookmarked',False);toggle('failed',True)
         assert search('false',1)['selected']=='false';search('COMMAND_ONLY_SENTINEL',0)
-        driver.click('#command-block-search-failed')
+        toggle('failed',False)
         evidence['checks'].append('bookmarked_only_native_metadata_and_failed_command_filter')
         scope('output');toggle('case',True);search('needle',1)
         driver.type('#command-block-query','\ue00c')
