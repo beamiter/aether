@@ -16,15 +16,18 @@ pub(crate) enum Gesture {
 }
 
 pub(crate) fn open_key(event: &KeyEvent, native: Option<NativeKeyState>) -> Option<Gesture> {
+    let native = native?;
+    if event.phase != KeyPhase::Press || event.shift || event.alt || event.ctrl || event.super_key {
+        return None;
+    }
+    if event.name == "Enter" {
+        return (matches!(event.code.as_str(), "Enter" | "NumpadEnter")
+            && event.text.is_none()
+            && native.base.is_none())
+        .then_some(Gesture::Key(Action::Enter));
+    }
     let ch = event.character()?;
-    if event.phase != KeyPhase::Press
-        || event.text.as_deref() != Some(event.name.as_str())
-        || event.shift
-        || event.alt
-        || event.ctrl
-        || event.super_key
-        || native?.base != Some(ch)
-    {
+    if event.text.as_deref() != Some(event.name.as_str()) || native.base != Some(ch) {
         return None;
     }
     Action::key(ch).map(Gesture::Key)
@@ -243,11 +246,12 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                     }
                 };
                 // Command Center also hides the cursor. Skip the full text
-                // projection unless a closable tab could be present.
+                // projection unless a tab or the chooser's + is present.
+                let marker = if action == Action::Enter { '+' } else { '×' };
                 if !frame
                     .rows()
                     .first()
-                    .is_some_and(|row| row.cells.iter().any(|c| c.character == '×'))
+                    .is_some_and(|row| row.cells.iter().any(|c| c.character == marker))
                 {
                     return Ok(None);
                 }
@@ -281,14 +285,18 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                             return Ok(None);
                         }
                     }
-                    bridge.text(epoch, "p")?;
+                    if preview.initial_byte() == b'\r' {
+                        bridge.key(epoch, "Enter", false, false, false)?;
+                    } else {
+                        bridge.text(epoch, "p")?;
+                    }
                 }
                 Ok(Some((preview, feedback, frame)))
             });
         if reused != 0 {
             return Receipt::Handled(reused);
         }
-        let Ok(Some((preview, feedback, initial))) = start else {
+        let Ok(Some((mut preview, feedback, initial))) = start else {
             return Receipt::Pass;
         };
         if let Some(feedback) = feedback {
@@ -299,7 +307,7 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
             };
         }
 
-        // Once the first p is admitted, never replay the original key/click
+        // Once Enter or the first p is admitted, never replay the original key/click
         // into a different tab, into the composer, or after a late response.
         // The WebView's bounded per-attachment FIFO waits on this receipt.
         // Keep that ordering fence until the reader has actually returned:
@@ -325,9 +333,15 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                             Resume::Ready => staged.take(),
                         }
                     } else {
-                        let result = preview.poll(&text, pid);
-                        let Poll::Restore(target) = result else {
-                            return Ok(result);
+                        let target = match preview
+                            .poll(&text, pid, |row, col| cell_style(&frame, row, col))
+                        {
+                            Poll::ShowPath => {
+                                bridge.text(epoch, "p")?;
+                                return Ok(Poll::Waiting);
+                            }
+                            Poll::Restore(target) => target,
+                            other => return Ok(other),
                         };
                         bridge.text(epoch, "p")?;
                         if preview.queueable() {

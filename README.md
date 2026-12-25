@@ -1369,9 +1369,15 @@ timing for just that invocation. Keep the default when pasting multiple
 lines, since an unmarked newline could submit a partial message.
 
 In fullscreen Codex CLI, click an image link in a reply to preview it.
-In 0.172.0-alpha.2, press `Ctrl+X` then `t` for **Open in sidebar**, select
-a source file, Markdown file or image and press Enter. With a preview open,
-press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
+In local fullscreen Codex CLI 0.180.0, press `Ctrl+X` then `t` for **Open in
+sidebar**. Select a source or text file under **Files** and press `Enter`
+at the `enter open` prompt. Once the preview opens, Aether opens the original
+file in Vim9 with your own `~/.vimrc` and plugins. Use `:wq` to save and quit
+or `:q` to close an unchanged file. You return to the same conversation and
+preview. Click a link in the conversation for a preview alone. Media and
+files without a verifiable path stay in the Codex preview.
+
+With a preview open, press `Ctrl+X` then `s` to focus the sidebar, or `Ctrl+X` then `z` to zoom
 or restore the pane. Switch images with `←` / `→`. Press Esc in the preview
 to close it, or `Ctrl+X` then `c` to return to the main composer.
 
