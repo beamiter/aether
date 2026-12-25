@@ -142,7 +142,14 @@ mod tests {
         bridge.accepted = bridge.flight.take();
         bridge.update_soundtracks();
         let sample = bridge.sample_stream(image_id, 0).unwrap();
-        assert_eq!(sample.index, 0);
+        assert!(matches!(
+            sample,
+            StreamPacket::Frame {
+                index: 0,
+                pixels: None,
+                ..
+            }
+        ));
         assert_eq!(sample.into_bytes().len(), 16);
         assert!(bridge.sample_stream(image_id, 1).is_err());
         terminal.feed(b"\x1b[2J").unwrap();
