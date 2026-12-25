@@ -36,10 +36,12 @@ def exercise(driver,owned,args):
         wait(lambda:bool(state()['cards']),'native completed-card snapshot')
     def selected():return next((c['sequence'] for c in state()['cards'] if c['current']),None)
     def select(sequence):
-        driver.click('#command-block-list details[data-sequence='+json.dumps(sequence)+'] > summary')
-        wait(lambda:selected()==sequence,'selected exact completed card '+sequence)
         selector='#command-block-list details[data-sequence='+json.dumps(sequence)+']'
-        if not driver.execute("return document.querySelector(arguments[0]).open",[selector]):driver.click(selector+' > summary')
+        # WebDriver's center click on the whole summary can hit its Bookmark button.
+        command=selector+' > summary > code.command-block-command'
+        driver.click(command)
+        wait(lambda:selected()==sequence,'selected exact completed card '+sequence)
+        if not driver.execute("return document.querySelector(arguments[0]).open",[selector]):driver.click(command)
         wait(lambda:driver.execute("return document.querySelector(arguments[0]).open",[selector]),'selected card opened')
     def navigate(control,sequence):
         wait(lambda:not driver.execute("return document.querySelector(arguments[0]).disabled",['#command-block-'+control]),'navigation control enabled '+control)
