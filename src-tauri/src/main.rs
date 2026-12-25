@@ -202,6 +202,7 @@ async fn activate_local_tab<R: tauri::Runtime>(
     fresh_local: Option<bool>,
     integrated: Option<bool>,
     remote_host: Option<crate::remote_hosts::Selection>,
+    agent_cli: Option<local_sessions::AgentCli>,
     working_directory: Option<String>,
     folder_launch_token: Option<String>,
     pane_history_id: Option<String>,
@@ -210,6 +211,14 @@ async fn activate_local_tab<R: tauri::Runtime>(
 ) -> Result<Result<local_sessions::AttachedView, String>, String> {
     require_terminal_window(&window)?;
     let fresh_local = fresh_local.unwrap_or(false);
+    // Reject conflicts before consuming a Files grant or touching history.
+    if agent_cli.is_some()
+        && (folder_launch_token.is_some()
+            || working_directory.is_some()
+            || pane_history_id.is_some())
+    {
+        return Ok(Err("CLI tabs inherit the current local directory without a Files token or restored history.".into()));
+    }
     if fresh_local
         && (owner.is_some()
             || target_epoch.is_some()
@@ -224,12 +233,13 @@ async fn activate_local_tab<R: tauri::Runtime>(
     let integrated = integrated.unwrap_or(false);
     if remote_host.is_some()
         && (target_epoch.is_some()
+            || agent_cli.is_some()
             || integrated
             || working_directory.is_some()
             || folder_launch_token.is_some()
             || pane_history_id.is_some())
     {
-        return Ok(Err("Choose a remote host only for a new tab without local shell integration, a directory, a Files token, or restored history.".into()));
+        return Ok(Err("Choose a remote host only for a new tab without a local CLI, shell integration, a directory, a Files token, or restored history.".into()));
     }
     if folder_launch_token.is_some() && (working_directory.is_some() || target_epoch.is_some()) {
         return Ok(Err(
@@ -295,6 +305,7 @@ async fn activate_local_tab<R: tauri::Runtime>(
             preserve_input,
             integrated,
             remote_host,
+            agent_cli,
             format,
             history,
             window_pixels,

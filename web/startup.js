@@ -23,6 +23,61 @@ export function newTabConfiguration(preference, startup, options) {
   return shellConfiguration(profile);
 }
 
+// The PTY can exist for a frame or more before open_shell resolves. Limit
+// early typing to the selected terminal's actual typing field. A partial
+// command is unsafe: on any ambiguity, drop the entire prefix and leave
+// keyboard focus off the terminal until the user selects it again.
+export function beginStartupTyping(document, field, selected) {
+  const controller = new AbortController();
+  const options = {capture:true, signal:controller.signal};
+  let key = null, text = '', expiry;
+  const focused = () => document.activeElement === field && document.hasFocus() &&
+    !document.hidden && !field.value && selected();
+  function finish(accepted = false) {
+    if (controller.signal.aborted) return null;
+    const valid = accepted && !key && focused();
+    const prefix = valid ? text : null;
+    controller.abort();
+    clearTimeout(expiry);
+    key = null;
+    text = '';
+    if (!valid && document.activeElement === field) field.blur();
+    return prefix;
+  }
+  const cancel = () => finish();
+  if (document.activeElement !== document.body || !selected() || field.value) {
+    cancel();
+    return finish;
+  }
+  field.addEventListener('keydown', event => {
+    if (!focused() || key || !event.isTrusted || event.defaultPrevented || event.repeat ||
+        event.isComposing || event.keyCode === 229 || event.ctrlKey || event.altKey ||
+        event.metaKey || event.getModifierState?.('AltGraph') || !/^[ -~]$/.test(event.key) ||
+        text.length >= 64) return cancel();
+    key = event;
+    expiry ??= setTimeout(cancel, 2000);
+  }, options);
+  field.addEventListener('beforeinput', event => {
+    if (!key || !focused() || key.defaultPrevented || !event.isTrusted || event.defaultPrevented ||
+        !event.cancelable || event.isComposing || event.inputType !== 'insertText' ||
+        event.data !== key.key) return cancel();
+    event.preventDefault();
+    if (!event.defaultPrevented) return cancel();
+    text += event.data;
+    key = null;
+  }, options);
+  field.addEventListener('keyup', () => { if (key) cancel(); }, options);
+  for (const name of ['blur','paste','drop','compositionstart','input']) {
+    field.addEventListener(name, cancel, options);
+  }
+  document.addEventListener('visibilitychange', cancel, options);
+  document.addEventListener('pointerdown', cancel, options);
+  document.defaultView.addEventListener('blur', cancel, {signal:controller.signal});
+  field.focus({preventScroll:true});
+  if (document.activeElement !== field) cancel();
+  return finish;
+}
+
 // The native claim is single-use across reloads. A saved layout takes
 // precedence over the implicit shell unless the user skipped restoration.
 export async function initializeStartup({invoke, canOpen, noRestore, open, openIde, report,
@@ -61,7 +116,9 @@ export async function initializeStartup({invoke, canOpen, noRestore, open, openI
       return;
     }
     const configuration = shellConfiguration(options.start ? options.mode : profile);
-    const opened = await open(configuration);
+    const opened = await open(configuration, {
+      startupTyping: !options.execute && !options.safeMode && configuration.shell === 'plain',
+    });
     if (options.execute && opened === true) report('Local command started from the launch arguments.');
     if (!options.start && opened === true && options.jshAvailable === false &&
         integratedProfiles.includes(options.startupOverride ?? saved)) {

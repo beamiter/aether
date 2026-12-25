@@ -1,4 +1,4 @@
-//! Opt-in Codex TUI history for Aether's local desktop PTYs only.
+//! Explicit local agent tabs and opt-in Codex TUI history.
 use jterm_core::vendored_script::VendoredScript;
 use std::{
     borrow::Cow,
@@ -6,6 +6,66 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
+
+/// Only this fixed choice crosses IPC. Directory, program and arguments
+/// come from the active local PTY and the desktop process, never the page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentCli {
+    Codex,
+    Agy,
+    ResumeCodex,
+    ResumeAgy,
+}
+
+impl AgentCli {
+    pub(super) fn argv(self) -> Result<Vec<OsString>, String> {
+        let name = match self {
+            Self::Codex | Self::ResumeCodex => "codex",
+            Self::Agy | Self::ResumeAgy => "agy",
+        };
+        let executable = jterm_core::host::find_executable_in_path(name)
+            .map(PathBuf::into_os_string)
+            .ok_or_else(|| {
+                format!("Cannot find {name} on Aether’s PATH. Install it and restart Aether.")
+            })?;
+        // The provider chooses its own most recent session. Never accept a
+        // transcript path, prompt or command-line flag from the webview.
+        let mut argv = vec![executable];
+        match self {
+            Self::ResumeCodex => argv.extend(["resume".into(), "--last".into()]),
+            Self::ResumeAgy => argv.push("--continue".into()),
+            Self::Codex | Self::Agy => {}
+        }
+        Ok(argv)
+    }
+}
+
+// Check both the terminal child and its foreground job. A locally
+// opened shell can be running ssh, mosh or a container client.
+pub(super) fn local_foreground(child: i32) -> bool {
+    use jterm_core::{host, process};
+    let Some(foreground) = process::foreground_pgid_via_stat(child) else {
+        return false;
+    };
+    let mut pid = foreground;
+    for _ in 0..16 {
+        let Some(argv) = process::read_proc_cmdline(pid) else {
+            return false;
+        };
+        if process::command_uses_external_cwd(&argv) || host::is_host_wrapper_argv(&argv) {
+            return false;
+        }
+        if pid == child {
+            return process::foreground_pgid_via_stat(child) == Some(foreground);
+        }
+        let Some(parent) = process::read_ppid(pid).filter(|p| *p > 1) else {
+            return false;
+        };
+        pid = parent;
+    }
+    false
+}
 
 // Resolve the actual command after shell startup, preserving changes made by
 // the user's profile and removing only this shim from the provider's PATH.

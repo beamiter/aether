@@ -19,7 +19,7 @@ import {installTerminalClipboard} from './terminal-clipboard.js';
 import {installRemoteHosts} from './remote-hosts.js';
 import {installShellAgent} from './shell-agent.js';
 import {installSshFiles} from './ssh-files.js';
-import {initializeStartup,shellConfiguration,newTabConfiguration} from './startup.js';
+import {beginStartupTyping,initializeStartup,shellConfiguration,newTabConfiguration} from './startup.js';
 import {installCommandHistory} from './command-history.js';
 import {installPaneDrag} from './pane-drag.js';
 import {installCommandCorrection} from './command-correction.js';
@@ -54,7 +54,6 @@ import {installPasteReview} from './paste.js';
 import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from './viewport.js';
 import {installHistory} from './history.js';
 import {createInlineStreams} from './inline-streams.js';
-import {streamCodecs} from './stream-video.js';
 import {installInlineHistory} from './inline-history.js';
 import {installCommandBlocks} from './command-blocks.js';
 import {installTerminalChat,validateChatStatus} from './terminal-chat.js';
@@ -482,7 +481,10 @@ document.addEventListener?.('pointerdown',event=>{
   if(event.target!==imeInput&&event.target!==canvas)ime.cancelPreedit();
 },true);
 terminalChatSend.addEventListener('mousedown',event=>event.preventDefault());
+let typedBeforeLaunch=false;
 document.addEventListener?.('keydown',event=>{
+  // Do not focus halfway through a command that started on the welcome page.
+  if(generation===0)typedBeforeLaunch=true;
   if(event.key==='Tab'&&!event.isComposing&&event.keyCode!==229)ime.cancelPreedit();
 },true);
 function resetTerminalKeys(){cancelCodexPause();pasteReview.cancelReads();terminalKeys.reset();}
@@ -535,6 +537,7 @@ const codexScroll=installCodexScroll({canvas,
   getOwner:()=>owner,
 });
 function paintTerminalFrame(frame) {
+  workbench.setAlternateScreen(frame.screen==='alternate');
   noteWallpaperActivity();
   lastPaintScale = globalThis.devicePixelRatio || 1;
   codexScroll.paint(frame,()=>terminalCursor.paint(frame,lastPaintScale));
@@ -1752,6 +1755,8 @@ function validateShellStatus(info,expectedEpoch){
   const local = owner?.session !== sshSession;
   if(local){
     validateChatStatus(info.chat);
+    if(info.inline_agy_history!==undefined&&typeof info.inline_agy_history!=='boolean')
+      throw new Error('invalid local Antigravity history state');
     acceptLocalPane(info);
   }
   if(local||info.projected_history_version===1){
@@ -1835,7 +1840,11 @@ function showShellStatus(info,mode){
     }
     gitReview?.commandStatus(owner,info.chat);
     if(info.history_oldest_row!==undefined)history.updateRetained(owner,info.history_oldest_row);
-    inlineHistory.update(owner,typeof Channel==='function'&&info.inline_codex_history===true,info.history_oldest_row);
+    // Antigravity shares the primary-screen history canvas only. It never
+    // enables Codex-specific transcript parsing or fullscreen input behavior.
+    const agyHistory=info.inline_agy_history===true&&!remoteShellTabs.has(epoch)&&
+      !info.exited&&!info.mouse&&!info.alternate_scroll&&['running','passthrough'].includes(info.chat?.surface);
+    inlineHistory.update(owner,typeof Channel==='function'&&(info.inline_codex_history===true||agyHistory),info.history_oldest_row);
     codexReader.update(owner,typeof Channel==='function'&&info.inline_codex_history===true&&
       !remoteShellTabs.has(epoch)&&!document.querySelector('#active-pane')?.hidden);
   }
@@ -1854,7 +1863,6 @@ function showShellStatus(info,mode){
 }
 const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
 const inlineStreams=createInlineStreams({
-  codecs:streamCodecs(),
   request:(owner,image,previous,codecs)=>invoke('sample_terminal_stream',{owner,image,previous,codecs}),
   visible:image=>localStream?.owner===owner&&!document.hidden&&!terminalPanel.hidden&&
     !inlineHistory.active()&&visibleLiveFrame()?.images?.[image.id]===image,
@@ -2113,10 +2121,10 @@ async function poll(onAccepted){
   }
   finally{if(polling===ticket)polling=null;}
 }
-function setActiveControls(writable){
+function setActiveControls(writable,{scheduleFit=true}={}){
   input.disabled=send.disabled=resize.disabled=!writable||restoringLocalLayout;
   close.disabled=detach.disabled=restoringLocalLayout;
-  if (writable && fitSize?.checked) void Promise.resolve().then(requestFit);
+  if (writable && scheduleFit && fitSize?.checked) void Promise.resolve().then(requestFit);
 }
 function localTabInputPending(){
   return !!owner&&(keyQueue.pending>0||(!keyQueue.locked&&input.disabled));
@@ -2230,6 +2238,7 @@ async function attemptLocalTab(){
       const options=channelSnapshots();
       const launch=change.targetEpoch===null&&change.configuration.shell==='jsh'?{integrated:true}:{};
       if(change.folderLaunchToken)launch.folderLaunchToken=change.folderLaunchToken;
+      if(change.targetEpoch===null&&change.configuration.agentCli)launch.agentCli=change.configuration.agentCli;
       if(change.freshLocal)launch.freshLocal=true;
       if(change.targetEpoch===null&&change.configuration.remoteHost)launch.remoteHost=change.configuration.remoteHost;
       if(change.targetEpoch===null&&change.configuration.cwd!==undefined)launch.workingDirectory=change.configuration.cwd;
@@ -2469,19 +2478,29 @@ restoreLayout.addEventListener('click',()=>{
   return checkpoint?restoreWorkspace(checkpoint):restoreLocalSavedLayout();
 });
 
-async function openShell({destination=null,retained=null,fromRestore=false,configuration=plainLocalTab}={}){
+async function openShell({destination=null,retained=null,fromRestore=false,configuration=plainLocalTab,startupTyping=false}={}){
   if(pendingTerminalClose||epoch!==null||sshSession||switchingSshView||restoringLocalLayout&&!fromRestore)return;
+  const unclaimedFocus=document.activeElement===document.body&&!typedBeforeLaunch;
   const attempt=++generation;transport++;sshInputSuspended=false;
   filePreview.dismiss();pasteReview.reset();history.reset();setOpenDisabled(true);attach.disabled=button.disabled=true;
   status.textContent=destination!==null?`Opening SSH terminal on ${destination}…`:'Opening local shell…';
   const integrated=configuration.shell==='jsh';
+  let finishTyping;
   try{
     const options=channelSnapshots();
     const launch=configuration.paneId?{integrated,paneHistoryId:configuration.paneId}:{integrated};
     if(configuration.cwd!==undefined)launch.workingDirectory=configuration.cwd;
-    const result=destination!==null?await invoke('ssh_terminal',{action:{operation:'open',destination}})
-      :retained?await invoke('open_second_local_shell',{epoch:retained,...options,windowPixels:initialWindowPixels()})
-      :await invoke('open_shell',{...launch,...options,windowPixels:initialWindowPixels()});
+    const opening=destination!==null?invoke('ssh_terminal',{action:{operation:'open',destination}})
+      :retained?invoke('open_second_local_shell',{epoch:retained,...options,windowPixels:initialWindowPixels()})
+      :invoke('open_shell',{...launch,...options,windowPixels:initialWindowPixels()});
+    // Start native work before asking WebKit for focus (which can force layout).
+    if(startupTyping&&attempt===1&&!hasOpenedSession&&destination===null&&!retained&&!fromRestore&&
+       !integrated&&!owner&&!localTabEpochs.size&&!sshTabsById.size){
+      finishTyping=beginStartupTyping(document,imeInput,()=>unclaimedFocus&&generation===attempt&&canNavigateTabs()&&
+        ime.isSettled()&&pasteReviewPanel.hidden&&!commandPalette.isOpen()&&!panes.inert&&
+        document.querySelector('#codex-ide-panel').hidden&&!document.querySelector('dialog[open]'));
+    }
+    const result=await opening;
     if(generation!==attempt)return;
     const paneId=destination===null?acceptLocalPane(result):undefined;
     const opened=destination===null&&paneId!==undefined?acceptOwner({
@@ -2496,15 +2515,29 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     localTransport='channel';localInputSuspended=false;
     if(destination===null){detachedLocal=null;restoreLocalDraft(opened);rememberLocalTab(opened,configuration,paneId);}
     epoch=owner.epoch;showPaneGroup(activePaneKey());keyQueue={chain:Promise.resolve(),pending:0,locked:false};state=null;
-    setActiveControls(true);
+    const fitBeforeStream=!!finishTyping&&opened.epoch===1&&opened.generation===1&&typeof Channel==='function';
+    setActiveControls(true,{scheduleFit:!fitBeforeStream});
     if(destination===null)setLocalTools(true);
     recordLocalLayout();
     renderLocalTabs();
     status.textContent=retained?'Second local shell opened; the first remains retained.':destination!==null?`SSH shell connected to ${destination}.`:integrated?'jsh with command blocks':'Local shell';
     if(destination!==null&&typeof result?.save_warning==='string')status.textContent+=' '+result.save_warning;
-    if(!fromRestore)focusTerminal();
+    if(finishTyping){
+      const text=finishTyping(opened.epoch===1&&opened.generation===1&&inputOwner()===opened&&
+        localView()===opened&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey()));
+      if(text===null)status.textContent='Select the terminal to type. No early input was sent.';
+      else if(text)sendTerminalText(text,opened);
+    }else if(!fromRestore)focusTerminal();
+    // The plain startup pane is now visible with the saved font and layout.
+    // Give its resize a head start over the Channel snapshot, without waiting
+    // for the resize receipt or blocking transport on a failed measurement.
+    if(fitBeforeStream){
+      try{requestFit();}
+      catch(error){status.textContent='Initial terminal fit unavailable: '+String(error?.message??error);}
+    }
     await startTransport();
   }catch(e){if(generation===attempt){status.textContent=retained?'Second shell open unconfirmed: '+String(e?.message??e)+'. Show retained local shells before trying again.':String(e?.message??e);if(!fromRestore){setOpenDisabled(false);attach.disabled=button.disabled=false;}}}
+  finally{finishTyping?.();}
 }
 async function parkCurrentTerminalView(){
   if(!owner)return;
@@ -2786,6 +2819,7 @@ async function reconnect(selected=null,saved=null){
   finally{if(generation===attempt&&epoch===null){setOpenDisabled(sshSession!==null);attach.disabled=false;button.disabled=sshSession!==null;}}
 }
 function clearTerminalPaint(){
+  if(!changingTab)workbench.setAlternateScreen(false);
   terminalCursor.clear();
   if (liveSelection) liveSelection.reset();
   else clearPaint(canvas);
@@ -3617,6 +3651,9 @@ function noteStroke(queue,stroke,typed,release){
   const count=gap>=0&&gap<=4&&previous.generation===event.focus_generation
     ?previous.count+1:1;
   queue.typingRun={at,count,generation:event.focus_generation};
+  // Capture at admission. The queue can contain a later key or command by
+  // the time this press reaches the front and asks for its echo.
+  stroke.continuation=count>1;
   if(count===1)queue.flushStrokes?.();
   // A stroke received behind a full collection window already had its
   // chance to join that packet. Do not park a short remainder again.
@@ -3748,13 +3785,14 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
       }
       if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell')){
         localStream.inputPaintUntil=localPaintTime()+LOCAL_INPUT_PAINT_WINDOW_MS;
-        // Spend one paint opportunity on input echo. Sustained output resumes
-        // normal pacing after this envelope, retaining Channel backpressure.
-        localStream.inputPaintPending=true;
-        // A pending envelope owns the single Channel credit. Issue input
-        // first, then release that credit without waiting for another vsync.
-        // The old envelope cannot contain this input's echo.
-        if(localStream.flushActive)void Promise.resolve().then(localStream.flushActive);
+        // Accelerate the first echo, including an isolated keystroke. Further
+        // packets of the same physical burst use the normal Channel credit
+        // and frame budget. Forcing its pending frame out on every IPC would
+        // repeatedly paint an old cursor while later input is still queued.
+        if(!stroke?.continuation||focus!==queue.codexFocus){
+          localStream.inputPaintPending=true;
+          if(localStream.flushActive)void Promise.resolve().then(localStream.flushActive);
+        }
       }
       if(!mouse&&!advisoryKey)queue.eof=null;
       if(!release&&stroke?.next?.up&&focus===queue.codexFocus&&localTypingActive(attachment)){
@@ -4563,6 +4601,32 @@ function tabLaunchIssue(type){
   if(owner?newTab.disabled:open.disabled)return 'Finish switching sessions or close an unused tab first.';
   return null;
 }
+let paletteSourceEpoch;
+function agentTabIssue(){
+  if(!invoke||!startupSettings)return 'Waiting for native terminal settings.';
+  if(startupSettings.safeMode)return 'CLI tabs are unavailable in safe mode.';
+  if(terminalPanel.hidden||panes.inert||document.querySelector('#codex-ide-panel')?.hidden===false)
+    return 'Switch to Terminal first.';
+  if(commandPalette.isOpen()&&paletteSourceEpoch!==localView()?.epoch)
+    return 'The source terminal changed. Reopen the command palette.';
+  if(!localView()||sshSession!==null||remoteShellTabs.has(epoch)||privatePane(epoch)||keyQueue.locked||input.disabled)
+    return 'Select a writable, non-private local shell first.';
+  if(!canLaunchLocalTab())return 'Finish switching sessions or close an unused tab first.';
+  return null;
+}
+function openAgentTab(agentCli,title){
+  const source=localView();
+  return openTabFromAction(()=>{
+    const issue=agentTabIssue();
+    if(issue||!source||source!==localView()){
+      status.textContent=issue||'The source terminal changed. Select the command again.';
+      return;
+    }
+    workbench.hideOverlay();
+    // Like an explicit -e launch. Only presentation and title are persisted.
+    return launchLocalTab({...plainLocalTab,agentCli,title});
+  });
+}
 function launchTabMode(type){
   if(tabLaunchIssue(type))return;
   const configuration=type==='default'?defaultLocalTab:shellConfiguration(type);
@@ -5157,6 +5221,7 @@ const remoteHosts=installRemoteHosts(document,invoke,{
     document.querySelector('#files-root').focus();
   },
 });
+const codexIde=installCodexIde(document,invoke);
 const availableActions=actions.map(action=>({...action,
   enabled:()=>!terminalPanel.hidden&&(!action.enabled||action.enabled()),
   unavailableReason:()=>terminalPanel.hidden?'Switch to Terminal first.':action.unavailableReason?.(),
@@ -5188,6 +5253,23 @@ availableActions.push(
     enabled:()=>!document.querySelector('#toggle-agent').disabled,
     unavailableReason:()=> 'Agent Workspace is disabled for this launch.',
     run:()=>workbench.search(undefined,{codexOnly:true})},
+  {id:'codex_ide:show',label:'Show Codex IDE',
+    paletteDetail:'Choose a local project or return to the open conversation',
+    paletteIcon:document.querySelector('#codex-ide-open .ui-icon'),
+    shortcutTargets:[document.querySelector('#codex-ide-open')],
+    enabled:()=>!!invoke&&!!codexIde&&!document.querySelector('#codex-ide-open').disabled,
+    unavailableReason:()=> 'Codex IDE requires the native desktop app.',
+    run:()=>{if(terminalPanel.hidden)document.querySelector('#terminal-tab').click();codexIde?.show();}},
+  ...[['codex','Codex CLI'],['agy','agy CLI']].flatMap(([name,title])=>[
+    {id:'agent:launch:'+name,label:'Open '+title+' in new tab',requireTopMatch:true,
+      paletteDetail:'Start '+(name==='agy'?'Antigravity CLI':title)+' in the current local shell directory',
+      enabled:()=>!agentTabIssue(),unavailableReason:agentTabIssue,
+      run:()=>openAgentTab(name,title)},
+    {id:'agent:resume:'+name,label:'Resume '+title+' in new tab',requireTopMatch:true,
+      paletteDetail:'Continue the latest conversation with '+(name==='agy'?'agy --continue':'codex resume --last'),
+      enabled:()=>!agentTabIssue(),unavailableReason:agentTabIssue,
+      run:()=>openAgentTab('resume_'+name,title+' · Resume')},
+  ]),
   {id:'workspace:api_new',label:'New API conversation',enabled:()=>!document.querySelector('#workspace-api').hidden,run:workbench.newApi},
   {id:'workspace:task_new',label:'New native task',enabled:()=>!document.querySelector('#workspace-native').hidden,run:workbench.newTask},
 );
@@ -5219,6 +5301,8 @@ function scopedSearch(label,enabled,run,unavailable){
 }
 const commandPalette=installTerminalShell(document,{
   actions:availableActions,
+  // A closing pane can select a different project while the picker is open.
+  onOpen:()=>{paletteSourceEpoch=localView()?.epoch;},
   sources:{
     '#':paletteTabs,
     '=':query=>{
@@ -5453,8 +5537,8 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
     savedLayout=savedWorkspace=savedGroupLayout=null;
     renderSavedLayout();
   },
-  open:async configuration=>{
-    await openShell({configuration});
+  open:async (configuration,{startupTyping}={})=>{
+    await openShell({configuration,startupTyping});
     if(owner&&!startupWelcomeConsumed&&!startupSettings?.safeMode&&welcomeOnStartupEnabled()&&
         usesBlockPrompt(configuration?.presentation)&&sshSession===null&&localTabEpochs.size<=1){
       startupWelcomeSession=owner.session;
@@ -5475,7 +5559,7 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
     commandPalette.refreshAvailability();
   },
   report:message=>{status.textContent=message;},
-}));
+})).finally(()=>emptyTerminal.removeAttribute('data-startup-pending'));
 
 sidebarTabs=installSidebarTabs(document,()=>terminalTabPicker.open());
 const gitOwner=()=>invoke&&localView()&&!startupSettings?.safeMode&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey())?owner:null;
@@ -5705,5 +5789,3 @@ function requestMixedFit(){
     binding.size=size;void binding.resizeQueue.request(size.rows,size.cols);
   }
 }
-
-installCodexIde(document,invoke);

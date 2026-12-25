@@ -15,6 +15,7 @@ mod notifications;
 mod reload_writers;
 mod stream;
 mod worker;
+pub(crate) use agent_cli::AgentCli;
 pub(crate) use chat::LocalShellStatus;
 use directories::open_directory;
 pub(crate) use directories::{requested_directory, WorkingDirectory};
@@ -212,6 +213,7 @@ pub(crate) struct TabActivation {
     pub(crate) preserve_input: bool,
     pub(crate) integrated: bool,
     pub(crate) remote_host: Option<crate::remote_hosts::Selection>,
+    pub(crate) agent_cli: Option<AgentCli>,
     pub(crate) format: LiveFrameFormat,
     pub(crate) history: Option<HistoryRequest>,
     pub(crate) window_pixels: Option<ViewportPixels>,
@@ -269,6 +271,7 @@ struct PendingTab {
     requested_epoch: Option<u32>,
     integrated: bool,
     remote_host: Option<crate::remote_hosts::Selection>,
+    agent_cli: Option<AgentCli>,
     restored_pane: Option<String>,
     directory: Option<std::path::PathBuf>,
     initial_directory_grant: bool,
@@ -486,6 +489,7 @@ impl LocalSessions {
                 colors,
                 directory,
                 None,
+                None,
             )?;
             Ok((owner.session.clone(), owned, owner))
         })?;
@@ -506,6 +510,7 @@ impl LocalSessions {
         colors: Option<jterm_engine::colors::TerminalDefaultColors>,
         inherited_directory: Option<std::fs::File>,
         remote_host: Option<&crate::remote_hosts::Selection>,
+        agent_cli: Option<AgentCli>,
     ) -> Result<(OwnedLocalPty, Attachment), String> {
         let launch = crate::cli::launch_options();
         let inherited_directory = match inherited_directory {
@@ -546,10 +551,16 @@ impl LocalSessions {
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
         let local_shell = preferences.local_shell.as_deref().filter(|_| !integrated);
+        if !launch.safe_mode
+            && remote_host.is_none()
+            && std::env::var_os("JTERM_AGENT_SCROLLBACK").is_none_or(|value| value != "0")
+        {
+            bridge.enable_agy_history();
+        }
         let inline_codex = !launch.safe_mode
             && remote_host.is_none()
             && std::env::var_os("JTERM_AGENT_SCROLLBACK").is_some_and(|value| value == "1");
-        let shell_env = if remote_host.is_none() && execute.is_none() {
+        let shell_env = if remote_host.is_none() && execute.is_none() && agent_cli.is_none() {
             let program = local_shell.unwrap_or(if integrated { "jsh" } else { "/bin/sh" });
             let mut env = crate::vim9_workbench::shell::environment(
                 program,
@@ -569,6 +580,19 @@ impl LocalSessions {
                 24,
                 80,
                 &argv,
+                window_pixels,
+                crate::TERMINAL_PROGRAM_VERSION,
+            )?
+        } else if let Some(cli) = agent_cli {
+            let directory = inherited_directory
+                .as_ref()
+                .ok_or("Missing local project directory.")?;
+            let argv = cli.argv()?;
+            bridge.open_pinned_desktop_command(
+                24,
+                80,
+                &agent_cli::inline_argv(&argv, inline_codex),
+                directory.as_fd(),
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
             )?
@@ -695,12 +719,27 @@ impl LocalSessions {
             preserve_input,
             integrated,
             remote_host,
+            agent_cli,
             format,
             history,
             window_pixels,
             directory,
             initial_directory_grant,
         } = options;
+        if agent_cli.is_some()
+            && (crate::cli::launch_options().safe_mode
+                || owner.is_none()
+                || target_epoch.is_some()
+                || !preserve_input
+                || fresh_local
+                || remote_host.is_some()
+                || integrated
+                || directory.is_some()
+                || initial_directory_grant
+                || history.is_some())
+        {
+            return Err("Start the CLI in a new tab from a writable local terminal.".into());
+        }
         if remote_host.is_some()
             && (target_epoch.is_some()
                 || integrated
@@ -722,6 +761,7 @@ impl LocalSessions {
                 && pending.requested_epoch == target_epoch
                 && pending.integrated == integrated
                 && pending.remote_host == remote_host
+                && pending.agent_cli == agent_cli
                 && pending.restored_pane == restored_pane
                 && pending.directory == directory
                 && pending.initial_directory_grant == initial_directory_grant
@@ -743,6 +783,14 @@ impl LocalSessions {
         let preserve_input = if let Some(owner) = owner {
             let source = self.registry.reader(&owner.session)?;
             source.bridge.next_detached_generation(owner)?;
+            if agent_cli.is_some()
+                && (source.remote_shell
+                    || !source
+                        .bridge
+                        .matches_live_child(agent_cli::local_foreground))
+            {
+                return Err("Return to a verified local terminal before opening a CLI tab.".into());
+            }
             if source.remote_shell && (directory.is_some() || initial_directory_grant) {
                 return Err("A remote shell cannot authorize a local working directory.".into());
             }
@@ -811,6 +859,7 @@ impl LocalSessions {
                 colors,
                 inherited_directory,
                 remote_host.as_ref(),
+                agent_cli,
             )?;
             let Entry::Vacant(entry) = self.registry.sessions.entry(original.session) else {
                 return Err("terminal session ID collision".into());
@@ -839,6 +888,7 @@ impl LocalSessions {
             requested_epoch: target_epoch,
             integrated,
             remote_host,
+            agent_cli,
             restored_pane,
             directory,
             initial_directory_grant,

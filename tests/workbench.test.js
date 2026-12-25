@@ -650,3 +650,44 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
     open(theme).check(theme);
   }
 });
+
+test('an alternate screen can borrow a narrow sidebar without changing desktop preferences', () => {
+  const {document,get} = fixture();
+  const root=get('terminal-content'), sidebar=get('terminal-sidebar'), writes=[];
+  let fits=0;
+  root.clientWidth=775;
+  const layout=installWorkbenchLayout(document,{read:()=>'', write:(...args)=>writes.push(args),
+    requestFit(){fits++;},focusTerminal(){}});
+  const original=root.style['--sidebar-size'];
+  assert.equal(sidebar.hidden,false);
+  layout.setAlternateScreen(true);
+  assert.equal(sidebar.hidden,true);
+  assert.equal(root.style['--sidebar-size'],'0px');
+  layout.setAlternateScreen(true);
+  assert.equal(fits,1);
+  get('terminal-sidebar-toggle').click();
+  assert.equal(sidebar.hidden,false);
+  layout.dismissDrawer();
+  assert.equal(sidebar.hidden,true);
+  layout.setAlternateScreen(false);
+  assert.equal(sidebar.hidden,false);
+  assert.equal(root.style['--sidebar-size'],original);
+  sidebar.focus();
+  layout.setAlternateScreen(true);
+  assert.equal(sidebar.hidden,false);
+  root.clientWidth=1100;
+  layout.layout();
+  assert.equal(sidebar.hidden,false);
+  assert.deepEqual(writes,[]);
+});
+
+test('the fullscreen sidebar breakpoint leaves primary screens and docked tools unchanged',()=>{
+  for(const width of [699,700,775,959,960,1160]){
+    const widths=opts=>workbenchWidths(width,{collapsed:false,...opts});
+    assert.equal(widths({alternate:true}).drawer,width<960);
+    assert.equal(widths({alternate:false}).drawer,width<700);
+    for (const docked of [{inspector:true},{chatOpen:true}]){
+      assert.deepEqual(widths({...docked,alternate:true}),widths(docked));
+    }
+  }
+});

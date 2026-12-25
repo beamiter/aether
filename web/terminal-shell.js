@@ -36,7 +36,7 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
 }
 
 export function installTerminalShell(document, {actions, isComposing, keyboardScope, paletteScope = keyboardScope,
-    sources = {}, beforeRun = () => {}}) {
+    sources = {}, onOpen = () => {}, beforeRun = () => {}}) {
   const dialog = document.querySelector('#command-palette');
   const query = document.querySelector('#command-palette-query');
   const list = document.querySelector('#command-palette-results');
@@ -113,7 +113,11 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   function updateResults() {
     let nextDefault = null;
     for (const row of rows) {
-      if (updateAvailability(row)) nextDefault ??= row.button;
+      // A disabled search result must not turn Enter into a new CLI launch.
+      // A lower-ranked launch is still selectable by pointer or arrow keys.
+      if (updateAvailability(row) && (!row.action.requireTopMatch || row === rows[0])) {
+        nextDefault ??= row.button;
+      }
     }
     if (defaultButton === nextDefault) return;
     defaultButton?.removeAttribute('data-default-action');
@@ -168,6 +172,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       return;
     }
     query.value = '';
+    onOpen();
     render();
     dialog.showModal();
     query.focus();

@@ -83,6 +83,7 @@ export function installWallpapers(document, surfaces) {
   const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
   let active = [], animations = [], target, pointer;
   let timer, raf, last, due, slowUntil = 0, misses = 0, time = 0;
+  let typingUntil = 0;
   let focused = document.hasFocus();
   function updatePointer(dt) {
     const amount = 1 - Math.exp(-dt/115);
@@ -100,8 +101,20 @@ export function installWallpapers(document, surfaces) {
     for (const scene of active) scene.draw(time, pointer, win.devicePixelRatio);
     for (const animation of animations) animation.currentTime = time * 1000;
   }
+  function schedule(delay) {
+    timer = win.setTimeout(() => { raf = win.requestAnimationFrame(tick); }, delay);
+  }
   function tick() {
     const now = performance.now();
+    // A transparent terminal sees every workspace animation underneath it.
+    // Keep the last canvas and SVG sample during keyboard input. Extending
+    // the quiet period does not enqueue a wakeup for each key. PTY output
+    // alone still uses the adaptive cadence and cannot hold the scene.
+    if (now < typingUntil && active.every(scene => scene.work)) {
+      last = due = typingUntil;
+      schedule(Math.ceil(typingUntil - now));
+      return;
+    }
     const dt = Math.min(160, now - last);
     last = now;
     time += dt/1000;
@@ -116,7 +129,7 @@ export function installWallpapers(document, surfaces) {
     }
     const rate = frameRate(active[0].work, now < busyUntil, now < slowUntil);
     due = now + 1000/rate;
-    timer = win.setTimeout(() => { raf = win.requestAnimationFrame(tick); }, Math.max(0, due-end-6));
+    schedule(Math.max(0, due-end-6));
   }
   function refresh() {
     win.cancelAnimationFrame(raf);
@@ -161,7 +174,12 @@ export function installWallpapers(document, surfaces) {
   });
   dialogs.observe(document.body, {subtree:true, attributeFilter:['open']});
   const passive = {capture:true, passive:true};
-  for (const name of ['keydown','beforeinput','wheel']) document.addEventListener(name, noteWallpaperActivity, passive);
+  const typing = () => {
+    noteWallpaperActivity();
+    typingUntil = busyUntil;
+  };
+  for (const name of ['keydown','beforeinput']) document.addEventListener(name, typing, passive);
+  document.addEventListener('wheel', noteWallpaperActivity, passive);
   document.addEventListener('pointermove', event => {
     if (focused && !reduced.matches && active.length && event.pointerType !== 'touch') {
       target = {x:event.clientX, y:event.clientY};

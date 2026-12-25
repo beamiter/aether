@@ -73,7 +73,9 @@ export function installSidebarTabs(document, openPicker) {
       if(count.textContent!==String(total))count.textContent=String(total);
       if(selected!==current){
         selected=current;
-        reveal();
+        // The first tab is already at the start. Leave its initial layout
+        // to ResizeObserver instead of forcing it before terminal focus.
+        if(total>1)reveal();
       }
     },
   };

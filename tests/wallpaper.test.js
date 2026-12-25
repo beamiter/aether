@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {daylightPalette, drawScene, scatter} from '../web/wallpaper-art.js';
-import {frameRate, renderScale, installWallpapers} from '../web/wallpaper.js';
+import {frameRate, renderScale, installWallpapers, noteWallpaperActivity} from '../web/wallpaper.js';
 
 const themes = ['aura','winter','christmas','rain','aurora','sakura','ocean','meteors','daylight'];
 test('the picker and settings offer identical choices and names', () => {
@@ -65,7 +65,7 @@ test('each scene handles narrow welcome and large passive workspaces with balanc
   }
 });
 
-test('one clock serves SVG and canvas and drops its wakeups and hidden buffers', () => {
+function sceneClock(surfaceId) {
   let observer, id = 0;
   const tasks = new Map();
   const schedule = callback => { tasks.set(++id,callback); return id; };
@@ -90,18 +90,42 @@ test('one clock serves SVG and canvas and drops its wakeups and hidden buffers',
   });
   const pulse = {animationName:'aether-aura-breathe', pause() { this.paused = true; }};
   const host = {attachShadow:() => ({append() {}})};
-  const surface = {dataset:{theme:'aura'}, querySelector:() => host, getAnimations:() => [pulse]};
+  const surface = {id:surfaceId, dataset:{theme:'aura'}, querySelector:() => host, getAnimations:() => [pulse]};
   const refresh = installWallpapers(document, [surface]);
   const resize = width => observer([{target:host, contentRect:{width, height:width}}]);
-  resize(720);
-  for (let i=0; i<10; i++) refresh();
-  assert.equal(tasks.size,1);
-  for (let i=0; i<4; i++) {
+  function next() {
+    assert.equal(tasks.size,1);
     const [key,cb] = tasks.entries().next().value;
     tasks.delete(key);
     cb();
     assert.equal(tasks.size,1);
   }
+  return {tasks,document,win,reduced,resize,refresh,next,canvases,pulse};
+}
+
+test('workspace keyboard activity retains a static sample, output cannot delay resumption',t=>{
+  let now=1000;
+  t.mock.method(performance,'now',()=>now);
+  const {tasks,document,resize,next,pulse}=sceneClock('workspace-wallpaper');
+  resize(720);
+  document.dispatchEvent(new Event('keydown'));
+  now+=15;next();
+  assert.equal(pulse.currentTime,0);
+  now+=400;
+  for(let i=0;i<512;i++)document.dispatchEvent(new Event('beforeinput'));
+  assert.equal(tasks.size,1);
+  now+=300;next();next();
+  assert.equal(pulse.currentTime,0,'continued typing extended the same deadline');
+  now+=400;noteWallpaperActivity();next();next();
+  assert.ok(pulse.currentTime>0,'normal output does not renew the keyboard hold');
+});
+
+test('one clock serves SVG and canvas and drops its wakeups and hidden buffers', () => {
+  const {tasks,document,win,reduced,resize,refresh,next,canvases,pulse}=sceneClock();
+  resize(720);
+  for (let i=0; i<10; i++) refresh();
+  assert.equal(tasks.size,1);
+  for (let i=0; i<4; i++) next();
   assert.ok(pulse.paused && pulse.currentTime >= 0);
   win.dispatchEvent(new Event('blur'));
   assert.equal(tasks.size,0);

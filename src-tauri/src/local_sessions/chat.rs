@@ -17,6 +17,7 @@ pub(crate) struct LocalShellStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     history_oldest_row: Option<Counter>,
     inline_codex_history: bool,
+    inline_agy_history: bool,
     fullscreen_codex: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pane_history_id: Option<String>,
@@ -71,6 +72,8 @@ impl LocalShellStatus {
             alternate_scroll: bridge.alternate_scroll_view(epoch)?,
             history_oldest_row: bridge.history_oldest_row(epoch)?,
             inline_codex_history: bridge.inline_codex_history(epoch)?,
+            inline_agy_history: matches!(surface, "running" | "passthrough")
+                && bridge.inline_agy_history(epoch)?,
             fullscreen_codex: activity.alternate_screen && bridge.fullscreen_codex(epoch)?,
             pane_history_id: bridge.completed_pane_id().map(str::to_owned),
             chat: TerminalChatStatus {

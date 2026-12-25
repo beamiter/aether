@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {initializeStartup,newTabConfiguration} from '../web/startup.js';
+import {beginStartupTyping,initializeStartup,newTabConfiguration} from '../web/startup.js';
 
 test('explicit Vim9 launch preserves layouts and only inspects the editor on reload',async()=>{
   const events=[];
@@ -201,4 +201,93 @@ test('an explicit new tab profile is independent of startup and respects shell a
   assert.deepEqual(newTabConfiguration('inherit','chat',launch),plain);
   assert.deepEqual(newTabConfiguration(null,'chat',{defaultView:'block'}),chat);
   assert.deepEqual(newTabConfiguration('invalid','auto',{defaultView:'block'}),block);
+});
+
+test('early typing is confined to the claimed plain shell, excluding safe mode and -e', async () => {
+  for(const [options, enabled] of [[{},true],[{mode:'chat'},false],[{execute:true},false],[{safeMode:true},false]]) {
+    const observed = [];
+    await initializeStartup({
+      invoke:async()=>({apply:true,start:true,noRestore:true,execute:false,mode:'terminal',...options}),
+      canOpen:()=>true,noRestore(){},open:(_,flags)=>observed.push(flags.startupTyping),
+      report:message=>assert.fail(message),
+    });
+    assert.deepEqual(observed,[enabled]);
+  }
+});
+
+function pendingShell({otherFocus=false, selected=true}={}) {
+  function target() {
+    const listeners = new Map();
+    return {
+      addEventListener(name, callback, {signal}) { listeners.set(name,{callback,signal}); },
+      emit(name, extra={}) {
+        const entry = listeners.get(name);
+        const event = {isTrusted:true, cancelable:true, inputType:'insertText',
+          preventDefault(){this.defaultPrevented=true;}, ...extra};
+        if (entry && !entry.signal.aborted) entry.callback(event);
+        return event;
+      },
+    };
+  }
+  const doc = {...target(),defaultView:target(),hasFocus:()=>true,body:{}};
+  doc.activeElement = otherFocus ? {} : doc.body;
+  const field = {...target(),value:'',focus(){doc.activeElement=field;},blur(){doc.activeElement=doc.body;field.emit('blur');}};
+  const finish = beginStartupTyping(doc,field,()=>selected);
+  const type = text => {
+    for (const key of text) {
+      field.emit('keydown',{key});
+      assert.equal(field.emit('beforeinput',{data:key}).defaultPrevented,true);
+      field.emit('keyup',{key});
+    }
+  };
+  return {doc,field,finish,type,unselect(){selected=false;}};
+}
+
+test('a trusted startup prefix commits once in order when its receipt arrives before keyup', () => {
+  const {finish,field,doc,type} = pendingShell();
+  assert.equal(doc.activeElement,field);
+  type('python3 ');
+  field.emit('keydown',{key:'p'});
+  field.emit('beforeinput',{data:'p'});
+  assert.equal(finish(true),'python3 p');
+  field.emit('keyup',{key:'p'});
+  assert.equal(finish(true),null);
+  assert.equal(doc.activeElement,field);
+});
+
+test('uncertain startup input rejects the entire prefix and leaves no live suffix target', () => {
+  for (const interrupt of [
+    ({field})=>field.emit('keydown',{key:'Enter'}),
+    ({field})=>field.emit('keydown',{key:'c',ctrlKey:true}),
+    ({field})=>field.emit('keydown',{key:'a',isTrusted:false}),
+    ({field})=>field.emit('keydown',{key:'a',keyCode:229}),
+    ({field})=>field.emit('keydown',{key:'a',isComposing:true}),
+    ({field})=>field.emit('keydown',{key:'a'}),
+    ({field})=>{field.emit('keydown',{key:'a'});field.emit('beforeinput',{data:'b'});},
+    ({field})=>{field.emit('keydown',{key:'a'});field.emit('beforeinput',{data:'a',isTrusted:false});},
+    ({field})=>field.emit('input',{data:'a'}),
+    ({field})=>field.emit('paste'),
+    ({field})=>field.emit('compositionstart'),
+    ({field})=>field.blur(),
+    ({doc})=>doc.defaultView.emit('blur'),
+    ({doc})=>doc.emit('visibilitychange'),
+    ({doc})=>doc.emit('pointerdown'),
+    ({unselect})=>unselect(),
+    ({finish})=>finish(false),
+    ({type,field})=>{type('a'.repeat(63));field.emit('keydown',{key:'a'});},
+  ]) {
+    const pending = pendingShell();
+    pending.type('p');
+    interrupt(pending);
+    assert.equal(pending.finish(true),null,String(interrupt));
+    assert.equal(pending.doc.activeElement,pending.doc.body,String(interrupt));
+  }
+});
+
+test('startup cannot take typing focus away from another control or dialog', () => {
+  for (const options of [{otherFocus:true},{selected:false}]) {
+    const {doc,field,finish} = pendingShell(options);
+    assert.notEqual(doc.activeElement,field);
+    assert.equal(finish(true),null);
+  }
 });

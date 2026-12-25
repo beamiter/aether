@@ -8,13 +8,15 @@ export function savedWidth(value, side) {
   return typeof value === 'string' && /^\d{3}$/.test(value) && Number(value) >= min && Number(value) <= max ? Number(value) : null;
 }
 
-function useDrawer(width,inspector,chatOpen) {
-  return width < (inspector ? 920 : chatOpen ? 980 : 700);
+function useDrawer(width,inspector,chatOpen,alternate) {
+  // A fixed sidebar can leave a fullscreen CLI with fewer than 40 columns
+  // at tablet widths. Keep it available as a drawer during that screen only.
+  return width < (inspector ? 920 : chatOpen ? 980 : alternate ? 960 : 700);
 }
 
-export function workbenchWidths(width, {sidebar, session, collapsed, inspector, chat, chatOpen = false}) {
+export function workbenchWidths(width, {sidebar, session, collapsed, inspector, chat, chatOpen = false, alternate = false}) {
   const nav = !collapsed;
-  const drawer = useDrawer(width,inspector,chatOpen);
+  const drawer = useDrawer(width,inspector,chatOpen,alternate);
   const right = inspector ? 'session' : chatOpen ? 'chat' : null;
   const [min,max] = limits[right ?? 'session'];
   const floor = nav && !drawer ? 180 : 0;
@@ -103,7 +105,20 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
   for (const side of Object.keys(grips)) preferred[side] = savedWidth(read(`aether.${side}-width`), side);
   const inspecting = () => inspector.open && inspector.hasAttribute('data-docked');
   const chatting = () => dock.hasAttribute('data-docked') && !inspecting();
-  const narrow = () => useDrawer(root.clientWidth,inspecting(),chatting());
+  let alternate = false;
+  const narrow = () => useDrawer(root.clientWidth,inspecting(),chatting(),alternate);
+
+  function setAlternateScreen(active) {
+    if (active === alternate) return;
+    const previous = narrow();
+    alternate = active;
+    if (previous === narrow()) return;
+    // Do not hide the sidebar under an active search or resize operation.
+    transient = !sidebar.hidden && (sidebar.contains(document.activeElement) ||
+      document.activeElement === grips.sidebar || !!grips.sidebar.dataset.dragging);
+    layout();
+    requestFit();
+  }
 
   function layout() {
     if (!root.clientWidth) return;
@@ -111,7 +126,7 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
     const hidden = narrow() ? !transient : collapsed;
     const shown = inspecting();
     const chatOpen = chatting();
-    dimensions = workbenchWidths(root.clientWidth, {...preferred, collapsed:hidden, inspector:shown, chatOpen});
+    dimensions = workbenchWidths(root.clientWidth, {...preferred, collapsed:hidden, inspector:shown, chatOpen, alternate});
     const {navigation,detail,drawer,overlay} = dimensions;
     sidebar.hidden = grips.sidebar.hidden = hidden;
     toggle.setAttribute('aria-expanded', String(!hidden));
@@ -196,7 +211,7 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
   win.addEventListener('resize',layout);
   new win.ResizeObserver(layout).observe(root);
   layout();
-  return {show, layout, hideOverlay, endChatResize:handles.chat.end,
+  return {show, layout, hideOverlay, setAlternateScreen, endChatResize:handles.chat.end,
     chatOverlay:() => chatting() && !!dimensions?.overlay,
     dismissDrawer() { if (transient) show(false); }};
 }

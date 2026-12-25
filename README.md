@@ -38,6 +38,14 @@ Chat independently for the shortcut and **+** button. **Follow startup** keeps
 the previous behavior. The default action falls back to Shell when jsh
 is unavailable. A new tab never submits a command from a previous session.
 
+While the first plain local Shell is opening, the focused terminal can keep
+up to 64 directly typed printable ASCII characters for two seconds. It sends
+them once the original shell confirms its identity. Press Enter only after
+the shell opens. An early Enter, shortcut, paste, composition, focus change
+or timeout discards the whole prefix. Click the terminal and retype the
+command if prompted. This does not apply to safe mode, `-e`, restored sessions,
+SSH, private panes or additional tabs.
+
 Use the top-right menu on the welcome screen to change the wallpaper.
 **Winter** opens by default. Move the pointer through the falling snow to
 scatter the flakes. **Christmas** adds lights and a walking reindeer.
@@ -950,6 +958,23 @@ to focus sidebar search. This keeps your current project, search and activity fi
 Click **Codex** again to restore the previous type. Filtering never starts or resumes a session.
 To assign a custom shortcut, use `workspace:codex`.
 
+To start a new CLI from a writable local terminal, press `Ctrl+Shift+P` and
+choose **Open Codex CLI in new tab** or **Open agy CLI in new tab**. Both use
+the live local directory and the executable on Aether’s PATH. No prompt,
+selection or draft is sent. They are unavailable for remote or private tabs
+and in safe mode. The actions are `agent:launch:codex` and `agent:launch:agy`.
+Restoring a layout does not run either command again.
+
+To continue a conversation, search for `resume codex` or `resume agy`.
+**Resume Codex CLI in new tab** runs `codex resume --last`. **Resume agy CLI in new tab**
+runs `agy --continue`. The provider selects the latest eligible conversation from
+the current local directory and may request sign-in. Neither command sends a draft.
+You can bind `agent:resume:codex` and `agent:resume:agy` in keyboard shortcuts.
+
+In a narrow window an alternate-screen program can use the space normally
+occupied by the sidebar. The sidebar toggle still opens a temporary drawer.
+Returning to the main screen or widening the window restores your preference.
+
 The sidebar lists CLI conversations, API chats and native tasks from the
 shared local host. Filter by project, type, archive, pin, activity or a query
 such as `provider:codex`. Open the row menu to rename, pin, archive or restore
@@ -1292,6 +1317,10 @@ drag in either direction to extend by whole words. Soft wraps preserve the
 token. Use Shift to select locally while an application owns the mouse.
 Alt-drag keeps rectangular selection.
 
+Press `Ctrl+Shift+P`, search for `codex ide` and choose **Show Codex IDE** to
+select a local project or return to your draft. Bind `codex_ide:show` for
+direct access. Search for `codex cli` to browse CLI conversations instead.
+
 In [Codex IDE](docs/CODEX-IDE.md), open **Questions** to jump to a prompt
 or use Ctrl+F to search all messages, questions, replies or activities.
 Press Alt+Enter in the search field to keep reading at the match, or Esc
@@ -1352,9 +1381,12 @@ must exist under the local `/mnt/data` directory. Remote sessions and
 symlinks leading outside this directory cannot trigger this action.
 
 In a local fullscreen Codex session, click a file link and press `Ctrl+X`
-then `s` to focus the preview. The shortcuts below require both `c copy path`
-and `p show path` in the footer, as in Codex CLI 0.179.0. If a hint is
-clipped, press `Ctrl+X` then `z` to enlarge the pane.
+then `s` to focus the preview. Look for `c copy path` and `p show path` in
+the footer. Press `Ctrl+X` then `z` to enlarge the pane. At 20–24 columns,
+Codex CLI 0.179.0 shows just `esc close` and `c copy path …` on separate
+lines in the enlarged view. The shortcuts below still work there. Widen
+narrower windows first. Versions without a path view, including
+0.172.0-alpha.2, keep their native key handling.
 
 | Action | Result |
 | --- | --- |
@@ -1384,16 +1416,20 @@ fall back to the file when a command is absent. Git views need a tracked file.
 Vim starts at the highlighted line and temporarily marks the visible range
 until you enter Insert mode or leave the buffer. With no highlight it uses
 the first visible line after scrolling. If Codex marks a specific character,
-Vim goes to that column after checking the source. Narrow previews can
-resolve consecutive lines, including soft wraps. When the line is uncertain,
-Vim restores its usual position and `y` copies a file link without line numbers.
+Vim goes to that column after checking the source. In a narrow pane without
+line numbers, scroll until `↑` appears beside the first row. Even if that
+line occurs elsewhere, `e` and `y` use the following rows to locate it.
+A final wrap marked `↓` can help identify the first line. If the match is
+uncertain, Vim restores its usual position and `y` copies only the file link.
 
 `x` and `r` use the visible highlighted code. With no highlight, copying
 starts at the first visible line number. A narrow pane without numbers
-can use a unique highlight. At the top of a file, two or more nonblank
-screen rows can also identify an unhighlighted excerpt if they match
-the beginning of the file uniquely. Copying checks
-local UTF-8 files up to 1 MiB and allows up to 256 screen rows and 64 KiB
+can use a unique highlight. With neither cue, show at least two nonblank
+rows that uniquely match the source. At the top they must match the
+beginning of the file. After scrolling, look for ↑ beside the first row
+and start on a complete, nonblank line. If that row could be part of a
+wrapped line, widen the pane to show line numbers before using `x`, `r` or `a`.
+Copying checks local UTF-8 files up to 1 MiB and allows up to 256 screen rows and 64 KiB
 of code. An incomplete final line, changed text or a symlink in place of
 the file leaves the clipboard unchanged.
 
@@ -1454,6 +1490,18 @@ found on the interactive shell's PATH and for direct launches such as
 `--` remain prompt text. Leave the variable unset or set it to `0` to keep
 Codex's screen preference. Safe mode, SSH, managed Workspace sessions and
 the Codex IDE app-server use their existing launch settings.
+
+For a local [Antigravity CLI](https://antigravity.google/docs/cli/reference/)
+conversation, run `agy`. Use `agy --continue` (or `agy -c`) for the last
+conversation and `agy --resume <ID>` or `agy --conversation <ID>` for a
+specific one. When signed out, agy 1.6.4 opens its login picker. Move with
+the arrow keys or press Ctrl+C twice to exit.
+Once output reaches scrollback, use the wheel or
+Page Up and Page Down to read it. You can select and copy text in this view.
+Mouse reporting, the alternate screen and `agy agentview --needs-you` keep their native
+controls. Print mode (`-p`, `--print`, `--prompt`), `--hub`, management
+commands, SSH and safe mode skip this reader. Start Aether with
+`JTERM_AGENT_SCROLLBACK=0` to turn it off.
 
 Choose an absolute
 shell executable path to use it for new local terminals, or leave the path
@@ -1538,6 +1586,16 @@ cargo run --locked --manifest-path session/Cargo.toml --example real_vim -- /usr
 cargo build --locked --manifest-path src-tauri/Cargo.toml
 # On a desktop with normally installed WebKit subprocesses and a working display:
 npm run tauri -- dev
+```
+
+To exercise the real agy 1.6.4 login picker, install Bubblewrap on Linux
+with user namespaces enabled. The optional test starts the bridge and CLI
+with a temporary home and no external network. It checks the continue,
+resume and Agent View entry points, arrow keys, resizing and return to the
+primary screen. It stops before sign-in or loading saved conversations.
+
+```sh
+AGY_TEST_BIN="$(command -v agy)" cargo test --locked --manifest-path bridge/Cargo.toml --test agy_pty -- --ignored
 ```
 
 There are three independent Cargo manifests, not a root Cargo workspace.

@@ -1,5 +1,27 @@
 import {readingPosition, readingTop} from './codex-ide-navigation.js';
 
+// A selector must occupy the first word. Keep literal whitespace in ordinary
+// searches and let ##3 or ##last escape a literal issue or tag.
+function parseTurn(value) {
+  const prefix = value.match(/^\s*#(#?)(\d+|last)(?:\s+|$)/iu);
+  if (!prefix) return {turn:null, needle:value};
+  if (prefix[1]) return {turn:null, needle:value.trimStart().slice(1)};
+  const turn = prefix[2].toLowerCase() === 'last' ? 'last' : Number(prefix[2]);
+  return {turn, needle:value.slice(prefix[0].length).trimEnd()};
+}
+
+function turnRows(rows, turn) {
+  if (turn === null) return rows;
+  // Resuming a thread can assign fresh IDs to every entry. Use the same
+  // document order as Questions, excluding the provisional local echo.
+  const confirmed = rows.filter(row => row.id > 0);
+  const starts = [];
+  confirmed.forEach((row, i) => { if (row.kind === 'user') starts.push(i); });
+  const index = turn === 'last' ? starts.length - 1 : turn - 1;
+  if (!(index >= 0 && index < starts.length)) return [];
+  return confirmed.slice(starts[index], starts[index + 1]);
+}
+
 // Search displayed text, including syntax tokens and inline Markdown, without
 // rewriting message nodes or disturbing a selection, copy button or approval.
 function searchableBlocks(row) {
@@ -15,17 +37,23 @@ function searchableBlocks(row) {
 
 function scan(row, pattern) {
   const blocks = [];
-  let count = 0;
+  let count = 0, length = 0;
   for (const block of searchableBlocks(row)) {
     const text = block.textContent;
     const starts = [];
     pattern.lastIndex = 0;
     let match;
-    while ((match = pattern.exec(text))) starts.push(match.index);
+    while ((match = pattern.exec(text))) {
+      starts.push(match.index);
+      length = match[0].length;
+      if (!pattern.global) break;
+    }
     if (starts.length) blocks.push({block, starts});
     count += starts.length;
+    // A bare selector gives one short anchor per nonempty message.
+    if (!pattern.global && count) break;
   }
-  return {pattern, blocks, count};
+  return {pattern, blocks, count, length};
 }
 
 // One range for the selected occurrence, even across multiple syntax spans.
@@ -56,6 +84,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   const highlights = win?.CSS?.highlights;
   const name = 'codex-conversation-hit';
   let rows = [], term = '', pattern = null, total = 0, index = 0;
+  let turn = null, candidates = [];
   let selected = null, autoOpened = null, origin = null, composing = false;
   scope.value = 'all';
   go.disabled = true;
@@ -118,7 +147,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     updateControls();
     if (!total) { release(); return; }
     let ordinal = index;
-    for (const row of rows) {
+    for (const row of candidates) {
       if (!inScope(row)) continue;
       if (ordinal >= row.matches.count) { ordinal -= row.matches.count; continue; }
       // Reattaching nodes invalidates a live Range even if their text is unchanged.
@@ -134,7 +163,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
           autoOpened.open = true;
         }
         const start = starts[ordinal];
-        const range = matchRange(document, block, start, start + term.length);
+        const range = matchRange(document, block, start, start + row.matches.length);
         selected = {...hit, range, block};
         if (range && highlights && win.Highlight) highlights.set(name, new win.Highlight(range));
         if (reveal) revealHit(selected);
@@ -146,7 +175,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     rows = entries;
     if (!term) return;
     total = 0;
-    for (const row of rows) {
+    candidates = turnRows(rows, turn);
+    for (const row of candidates) {
       if (!inScope(row)) continue;
       if (row.matches?.pattern !== pattern) row.matches = scan(row, pattern);
       // Older turns can be prepended and the server can evict old messages.
@@ -161,6 +191,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     release();
     for (const row of rows) row.matches = null;
     scope.value = 'all';
+    turn = null; candidates = [];
     pattern = null; term = query.value = ''; total = index = 0;
     composing = false;
     updateControls();
@@ -207,7 +238,10 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (!term) origin = readingPosition(items, rows);
     release();
     term = query.value;
-    pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+    const parsed = parseTurn(term);
+    turn = parsed.turn;
+    pattern = parsed.needle ?
+      new RegExp(parsed.needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu') : /\S{1,24}/u;
     rescan();
   }
   function move(step) {

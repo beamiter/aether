@@ -68,6 +68,13 @@ counter tracks individual occurrences as replies arrive. Enter and
 Shift+Enter move forward and back, wrapping at either end. F3 and
 Shift+F3 also work.
 
+Enter `#3` to step through the third question, its replies and activities,
+one match per nonempty message. Enter `#3 src/main.rs` to search only that
+turn for a path. Use `#last` or `#last failed` to follow the most recent
+confirmed question. You can combine either selector with a search scope.
+The numbers follow the loaded questions and may change when older history
+loads. Use `##3` or `##last` to search for the literal text.
+
 Choose **Go to match** or press Alt+Enter in the search field to leave
 search and keep reading there. The selected activity stays open and new
 output waits until you resume following. Pending prompts cannot be jump
@@ -131,6 +138,14 @@ Otherwise only matching paths appear. Search ignores case and treats runs
 of whitespace in the question and query as one space for prompt matches.
 Path matches preserve spaces inside file names. This view keeps a separate
 query from the other file views. Switching conversations clears both.
+
+Enter `#3` to see only question 3. Enter `#3 src/` to filter that question
+by path, even when the prompt mentions `src/`. Numbers follow the loaded
+question list and may change when you load older history. Use `##3` to
+search for the literal text `#3`.
+
+When a filter hides some files, choose **Review N matches** to draft a read-only
+review of the matching paths in that question across all pages.
 
 Choose **Review all N** to append a read-only review request for the
 whole question to your draft. For example, if the filter shows **1 of 6

@@ -27,11 +27,21 @@ test('release frontend builds converge on one complete local module bundle', asy
     assert.equal(config.build.frontendDist, join(output, entries[0]));
     const html = await readFile(join(config.build.frontendDist, 'index.html'), 'utf8');
     assert.deepEqual(html.match(/<script\b[^>]*>/g), ['<script type="module" src="aether.js">']);
-    for (const style of ['style.css', 'workbench.css', 'workspace-chat.css', 'chat-dock.css', 'workspace-queue.css', 'recall.css', 'remote-hosts.css', 'shell-agent.css']) {
-      assert.ok(html.includes(`href="${style}"`));
+    assert.deepEqual(html.match(/<link rel="stylesheet"[^>]*>/g), ['<link rel="stylesheet" href="aether.css">']);
+    assert.ok(html.indexOf('href="aether.css"') < html.indexOf('src="aether.js"'));
+    assert.ok(html.indexOf('src="aether.js"') < html.indexOf('<svg'));
+    const original = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
+    const styles = [...original.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)];
+    assert.ok(styles.length > 1);
+    const sheet = [];
+    for (const [, style] of styles) {
       const source = new URL(`../web/${style}`, import.meta.url);
       assert.deepEqual(await readFile(join(config.build.frontendDist, style)), await readFile(source));
+      sheet.push(await readFile(source, 'utf8'));
     }
+    assert.equal(await readFile(join(config.build.frontendDist, 'aether.css'), 'utf8'), sheet.join('\n'));
+    const markup = text => text.replace(/<script type="module" src="[^"]+"><\/script>|<link rel="stylesheet" href="[^"]+">/g, '').trim().replace(/\n+/g, '\n');
+    assert.equal(markup(html), markup(original));
     assert.ok((await readFile(join(config.build.frontendDist, 'aether.js'))).length > 0);
 
     const override = { build: { frontendDist: '../web' } };

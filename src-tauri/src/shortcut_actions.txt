@@ -1,3 +1,7 @@
+agent:launch:agy open_agy_cli
+agent:launch:codex open_codex_cli
+agent:resume:agy resume_agy_cli
+agent:resume:codex resume_codex_cli
 agent:toggle open_agent
 ai:settings ai_settings
 block:ask ask_ai_about_selected_block
@@ -36,6 +40,7 @@ block:toggle-bookmark
 block:toggle_collapse toggle_block_collapsed
 block:top
 block:undo_clear undo_clear_blocks
+codex_ide:show open_codex_ide
 connect_remote_1
 connect_remote_2
 connect_remote_3

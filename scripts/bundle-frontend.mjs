@@ -15,6 +15,13 @@ if (config.build?.frontendDist !== undefined || config.build?.['frontend-dist'] 
 }
 
 const html = await readFile(join(web, 'index.html'), 'utf8');
+const styleTag = /<link rel="stylesheet" href="([a-z0-9-]+[.]css)">/g;
+const styles = [...html.matchAll(styleTag)];
+if (!styles.length || html.match(/<link\b[^>]*rel="stylesheet"/gi)?.length !== styles.length) {
+  throw new Error('expected only local stylesheets in web/index.html');
+}
+const firstStyle = styles[0].index;
+const afterStyles = styles.at(-1).index + styles.at(-1)[0].length;
 const moduleTag = /<script type="module" src="([a-z0-9-]+[.]js)"><\/script>/g;
 const modules = [...html.matchAll(moduleTag)];
 if (!modules.length || html.match(/<script\b/gi)?.length !== modules.length) {
@@ -22,6 +29,9 @@ if (!modules.length || html.match(/<script\b/gi)?.length !== modules.length) {
 }
 const start = modules[0].index;
 const end = modules.at(-1).index + modules.at(-1)[0].length;
+if (afterStyles > start || html.slice(firstStyle, afterStyles).replace(styleTag, '').trim()) {
+  throw new Error('expected consecutive stylesheets before the module scripts');
+}
 if (html.slice(start, end).replace(moduleTag, '').trim()) {
   throw new Error('expected the module script tags to form one consecutive group');
 }
@@ -34,6 +44,8 @@ const { outputFiles } = await build({
   },
   bundle: true,
   format: 'esm',
+  minifyWhitespace: true,
+  charset: 'utf8',
   outfile: 'aether.js',
   write: false,
 });
@@ -45,11 +57,24 @@ for (const name of (await readdir(web, { recursive: true, withFileTypes: true })
   .sort()) {
   assets.set(name, await readFile(join(web, name)));
 }
-const bundledHtml = html.slice(0, start) + '<script type="module" src="aether.js"></script>' + html.slice(end);
+// Put both requests in the head. WebKit can fetch the module while parsing
+// the workbench markup. Module execution still waits for the full document.
+const bundledHtml = html.slice(0, firstStyle) +
+  '<link rel="stylesheet" href="aether.css">\n<script type="module" src="aether.js"></script>' +
+  html.slice(afterStyles, start) + html.slice(end);
 assets.set('index.html', Buffer.from(bundledHtml));
-if (assets.has('aether.js') || outputFiles.length !== 1) {
+if (assets.has('aether.js') || assets.has('aether.css') || outputFiles.length !== 1) {
   throw new Error('frontend bundle would overwrite an asset or unexpectedly has multiple outputs');
 }
+// Preserve the original cascade and relative URLs without rewriting CSS.
+const css = styles.map(([, name]) => {
+  const source = assets.get(name).toString('utf8');
+  if (/@(?:charset|namespace|import)\b/i.test(source)) {
+    throw new Error('cannot concatenate stylesheet with a file-scoped directive: ' + name);
+  }
+  return source;
+}).join('\n');
+assets.set('aether.css', Buffer.from(css));
 assets.set('aether.js', outputFiles[0].contents);
 
 const hash = createHash('sha256');

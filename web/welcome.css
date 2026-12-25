@@ -8,6 +8,19 @@
   container: welcome / size;
   padding: 0;
 }
+/* Keep the initial controls usable while native launch/restore is pending.
+   A terminal launch replaces this card before it needs its own scene. */
+#terminal-empty[data-startup-pending] > :is(.welcome-landscape, .welcome-aura, .weather-art) {
+  display: none;
+}
+#terminal-empty[data-startup-pending] .welcome-card {
+  backdrop-filter: none;
+  box-shadow: none;
+}
+#terminal-empty[data-startup-pending] :is(.terminal-symbol, .symbol-spark),
+#terminal-empty[data-startup-pending] .terminal-symbol::before {
+  animation: none;
+}
 [data-theme]:not([data-theme="aura"]) > .welcome-aura,
 [data-theme]:not([data-theme="christmas"]) > .welcome-landscape :is(.christmas-walk, .christmas-lights),
 [data-theme]:not([data-theme="winter"], [data-theme="christmas"]) > .welcome-landscape,

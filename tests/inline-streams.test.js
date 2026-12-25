@@ -17,6 +17,43 @@ const frame = image => ({images:{[image.id]:image}});
 const owner = Object.freeze({session:'s',epoch:1,generation:1});
 const red = [255,0,0,255], blue = [0,0,255,255];
 
+test('startup and posters skip media discovery until the first visible video', async t => {
+  for (const key of ['MediaSource','HTMLVideoElement']) {
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    t.after(()=>{if(old) Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  globalThis.HTMLVideoElement=class {
+    requestVideoFrameCallback(){}
+    cancelVideoFrameCallback(){}
+  };
+  let resume;
+  t.mock.method(globalThis,'setTimeout',fn=>{resume=fn;return fn;});
+  for(const supported of [false,true]){
+    const probes=[],requests=[];
+    globalThis.MediaSource={isTypeSupported(type){probes.push(type);return supported;}};
+    let visible=false;
+    const player=createInlineStreams({
+      visible:()=>visible,redraw:()=>{},
+      request:async(...args)=>{requests.push(args);return packet(1n,red);},
+    });
+    const image=makeImage();
+    player.update(owner,{images:{}});
+    player.update(owner,frame({...image,stream:false}));
+    player.update(owner,frame(image));
+    assert.deepEqual(probes,[]);
+    assert.deepEqual(requests,[]);
+    visible=true;
+    await resume();
+    player.clear();
+    player.update(owner,frame(makeImage()));
+    await Promise.resolve();
+    assert.equal(probes.length,2,'one probe per codec even when neither codec works');
+    const expected=supported?[owner,image.id,null,3]:[owner,image.id,null];
+    assert.deepEqual(requests,[expected,expected]);
+    player.clear();
+  }
+});
+
 test('only the latest frame is pulled, unchanged samples are header-only, and EOF holds the last frame', async t => {
   const image = makeImage(), updates = [], calls = [], timers = [];
   t.mock.method(globalThis,'setTimeout',fn=>timers.push(fn));

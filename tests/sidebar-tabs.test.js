@@ -21,6 +21,24 @@ test('one-line labels keep paths searchable until the tab becomes private',()=>{
   assert.equal(button.textContent,'Private tab 1');
 });
 
+test('the first shell leaves sidebar measurement to the resize observer',()=>{
+  let resize, reads=0;
+  const controls={};
+  const get=id=>controls[id]??={addEventListener(){},querySelector(){return this;}};
+  const viewport=get('workspace-group-tabs');
+  Object.defineProperty(viewport,'clientHeight',{get(){reads++;return 0;}});
+  const sidebar=installSidebarTabs({getElementById:get,defaultView:{
+    ResizeObserver:class{constructor(fn){resize=fn;}observe(){}},
+  }},()=>{});
+  const first={id:'one',available:true,current:true};
+  sidebar.update({},[first],true);
+  assert.equal(reads,0);
+  resize();
+  assert.equal(reads,1);
+  sidebar.update({},[first,{id:'two',available:true}],true);
+  assert.equal(reads,2);
+});
+
 test('arrow navigation stays in the sidebar and skips disabled or filtered tabs',()=>{
   const controls={};
   const get=id=>controls[id]??={listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},querySelector(){return this;}};

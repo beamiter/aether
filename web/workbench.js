@@ -125,12 +125,14 @@ export function installWorkbench(document, options) {
   function position() {
     if (terminal.hidden) return;
     const rect = workspace.getBoundingClientRect();
+    // Read both measurements before invalidating inherited panel styles.
+    const toolbarHeight = toolbar.offsetHeight;
     const top = rect.top;
     for (const [name,n] of Object.entries({left:rect.left, top, width:rect.width, height:rect.bottom-top})) {
       panel.style.setProperty('--center-'+name,n+'px');
       content.style.setProperty('--center-'+name,n+'px');
     }
-    content.style.setProperty('--toolbar-height',toolbar.offsetHeight+'px');
+    content.style.setProperty('--toolbar-height',toolbarHeight+'px');
   }
 
   function display(id) {
@@ -437,6 +439,7 @@ export function installWorkbench(document, options) {
       navigation.start(allowed);
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
     }, showTool, closeCenter, toggleChat, setWallpaperPalette, layout:layout.layout,
+    setAlternateScreen:layout.setAlternateScreen,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
     toggleTabs,
     search:(query,options) => {exitRemote(); layout.show(true); navigation.find(query,options);},

@@ -1016,6 +1016,7 @@ mod tests {
                     TabActivation {
                         initial_directory_grant: false,
                         remote_host: None,
+                        agent_cli: None,
                         directory: None,
                         preserve_input: true,
                         integrated: false,

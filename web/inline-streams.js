@@ -1,4 +1,4 @@
-import {fragmentPacket,streamVideo} from './stream-video.js';
+import {fragmentPacket,streamCodecs,streamVideo} from './stream-video.js';
 // The desktop Channel owns placements and small immutable posters. Only the
 // active acknowledged view can pull video. No callback can target a successor
 // attachment, even if the new terminal happens to allocate the same image ID.
@@ -31,7 +31,7 @@ function decode(buffer, image, previous) {
   return {wait, sample:{index,pixels}};
 }
 
-export function createInlineStreams({request,visible,redraw,codecs=0}) {
+export function createInlineStreams({request,visible,redraw,codecs}) {
   const active = new Map();
   let binding;
 
@@ -63,6 +63,9 @@ export function createInlineStreams({request,visible,redraw,codecs=0}) {
         const delay = task.web.next();
         if (delay) return schedule(delay);
       }
+      // WebKit can synchronously scan GStreamer plugins on the first probe.
+      // Defer it until a visible stream needs a decoder and cache even zero.
+      codecs ??= streamCodecs();
       const args = [binding,image.id,previous ? String(previous) : null];
       if (codecs) args.push(codecs);
       const buffer = await request(...args);

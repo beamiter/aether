@@ -246,6 +246,15 @@ function panelHarness(options={}){
  const pointer=(phase,extra={})=>el('canvas').handlers[phase]({button:0,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,clientX:30,clientY:10,...extra});
  return {el,api,click,pointer,documentEvent:(name,event)=>documentHandlers[name](event),activeElement:()=>doc.activeElement,setEpoch:e=>epoch=e,setFrame:f=>current=f};
 }
+test('starting a shell does not scroll a hidden image preview',()=>{
+ const h=panelHarness(), viewport=h.el('#preview-raster-viewport');
+ viewport.hidden=true;
+ for(const axis of ['scrollTop','scrollLeft']){
+  Object.defineProperty(viewport,axis,{set(){assert.fail('unexpected hidden viewport scroll');}});
+ }
+ h.api.dismiss();
+ assert.equal(h.el('#file-preview').hidden,true);
+});
 test('a verified editor request carries the original raw byte digest and the selected local origin',async()=>{
  const opened=[];let isLocal=true;
  const h=panelHarness({openInVim:(...args)=>{opened.push(args);return true;},isLocalTerminal:()=>isLocal});

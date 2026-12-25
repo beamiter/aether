@@ -183,6 +183,7 @@ fn remote_tab_rejects_mixed_launch_authority_before_resolving_a_host() {
     let owner = invoke(&window, "open_shell", json!({}));
     for (field, value) in [
         ("integrated", json!(true)),
+        ("agentCli", json!("agy")),
         ("workingDirectory", json!("/")),
         ("folderLaunchToken", json!("invalid")),
         ("paneHistoryId", json!("a".repeat(32))),
@@ -279,6 +280,7 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
                 super::TabActivation {
                     initial_directory_grant: false,
                     remote_host: None,
+                    agent_cli: None,
                     directory: None,
                     preserve_input: true,
                     integrated: false,

@@ -678,7 +678,7 @@
         <option value="activity">Activities</option>
         <option value="changes">Changes</option>
       </select>
-      <input type="search" id="codex-ide-find" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Find in conversation…" aria-label="Find in loaded messages and tool output" aria-controls="codex-ide-entries" aria-keyshortcuts="Control+f Meta+f" disabled>
+      <input type="search" id="codex-ide-find" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Find text, #3 or #last path…" aria-label="Find in loaded messages and tool output" title="Use #3 or #last to search one question and its replies. Add a space and text to narrow results." aria-controls="codex-ide-entries" aria-keyshortcuts="Control+f Meta+f" disabled>
       <div class="codex-ide-find-actions">
         <span id="codex-ide-find-status" role="status"></span>
         <button type="button" id="codex-ide-find-prev" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>↑</button>
@@ -844,7 +844,7 @@
       </div>
       <button id="terminal-chat-send" type="button" disabled>Send command</button>
     </div>
-    <div id="terminal-empty" class="welcome-hero">
+    <div id="terminal-empty" class="welcome-hero" data-startup-pending>
       <div class="welcome-card">
         <span class="terminal-symbol" aria-hidden="true"><span class="symbol-glyph">&gt;_</span><span class="symbol-spark">✦</span></span>
         <span class="welcome-kicker" aria-hidden="true"><span class="welcome-spark-dot">✦</span> AETHER TERMINAL</span>

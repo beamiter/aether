@@ -251,10 +251,14 @@ function questionReview({number, files}) {
 
 // A filter can hide an updated path even when the header and count look
 // identical. Keep a live button only while its entire group still matches.
+function sameQuestionFiles(a, b) {
+  return a === b || (a.length === b.length &&
+    a.every((file, i) => file.key === b[i].key && file.raw === b[i].raw));
+}
+
 function sameQuestionReview(a, b) {
   return a && a.number === b.number && a.summary === b.summary && a.search === b.search &&
-    a.files.length === b.files.length &&
-    a.files.every((file, i) => file.key === b.files[i].key && file.raw === b.files[i].raw);
+    sameQuestionFiles(a.files, b.files);
 }
 
 export function installConversationFiles(document, get, actions) {
@@ -721,34 +725,44 @@ export function installConversationFiles(document, get, actions) {
     return {node, number, question, jump, update(group, first, matches) {
       // A new tool entry can refresh the index without changing any visible
       // groups. Keep the live buttons and their accessibility labels intact.
-      if (displayed?.number === group.number && displayed.matches === matches &&
-          (first ? sameQuestionReview(displayed.group, group) : !displayed.group)) return;
-      if (displayed?.draft) heading.removeChild(displayed.draft);
-      displayed = {number:group.number, matches, group:first ? group : null};
+      if (displayed?.number === group.number && (first ?
+          sameQuestionReview(displayed.group, group) && sameQuestionFiles(displayed.matches, matches) :
+          !displayed.group)) return;
+      for (const button of displayed?.buttons ?? []) heading.removeChild(button);
+      displayed = {number:group.number, matches:first ? matches : null, group:first ? group : null, buttons:[]};
       heading.hidden = !first;
       if (first) {
         const total = group.files.length + (group.files.length === 1 ? ' file' : ' files');
         setLabel(number, 'Question ' + group.number);
         number.title = 'Go to question ' + group.number;
         number.setAttribute('aria-label', number.title);
-        setLabel(count, (matches === group.files.length ? '' : matches + ' of ') + total);
+        setLabel(count, (matches.length === group.files.length ? '' : matches.length + ' of ') + total);
         setLabel(summary, group.summary);
         summary.title = group.summary;
-        const draft = document.createElement('button');
-        draft.type = 'button';
-        draft.textContent = 'Review all ' + group.files.length;
-        draft.title = 'Add all ' + total + ' from question ' + group.number +
-          ' to a read-only review draft, including filtered paths and other pages. Nothing is sent.';
-        draft.setAttribute('aria-label', draft.title);
-        draft.setAttribute('aria-controls', 'codex-ide-input');
-        guardedClick(draft, () => {
-          if (timeline.get(key)?.node !== node || displayed.draft !== draft || heading.hidden) return;
-          // Report a rejected review in the Files live region. The composer
-          // may still be warning about an unconfirmed send or instruction.
-          if (actions.append(questionReview(group), {once:true, feedback:status})) render();
-        }, 'questions');
-        displayed.draft = draft;
-        heading.append(draft);
+        function addReview(files, label, title) {
+          const draft = document.createElement('button');
+          draft.type = 'button';
+          draft.textContent = label;
+          draft.title = title;
+          draft.setAttribute('aria-label', title);
+          draft.setAttribute('aria-controls', 'codex-ide-input');
+          guardedClick(draft, () => {
+            if (timeline.get(key)?.node !== node || !displayed.buttons.includes(draft) || heading.hidden) return;
+            // Keep any composer warnings visible when a review is rejected.
+            const body = questionReview({number:group.number, files});
+            if (actions.append(body, {once:true, feedback:status})) render();
+          }, 'questions');
+          displayed.buttons.push(draft);
+          heading.append(draft);
+        }
+        addReview(group.files, 'Review all ' + group.files.length,
+          'Add all ' + total + ' from question ' + group.number +
+          ' to a read-only review draft, including filtered paths and other pages. Nothing is sent.');
+        if (matches.length < group.files.length) {
+          addReview(matches, 'Review ' + matches.length + (matches.length === 1 ? ' match' : ' matches'),
+            'Add only matching files from question ' + group.number +
+            ' to a read-only review draft, across all pages. Nothing is sent.');
+        }
       }
       jump.title = 'Open recorded change for ' + ref.path + ' after question ' + group.number;
       jump.setAttribute('aria-label', jump.title);
@@ -757,16 +771,20 @@ export function installConversationFiles(document, get, actions) {
   function questionRows(query) {
     shown.clear();
     get('files-review-bar').hidden = get('files-draft').hidden = get('files-notes').hidden = true;
-    filter.placeholder = 'Questions or paths…';
-    filter.setAttribute('aria-label', 'Filter question text or changed paths');
+    filter.placeholder = 'Question, path or #3 src/…';
+    filter.setAttribute('aria-label', 'Filter questions or paths. Use #3 to select question 3, then optionally type a path.');
     groups ??= changesByQuestion(rows);
-    // Consecutive spaces are significant in file names.
-    const prompt = query.replace(/\s+/gu, ' ');
+    // After a question number, match only paths, even if the question
+    // itself names that file. A second # escapes a literal issue number.
+    const prefix = query.match(/^#(\d+)(?:\s+|$)/u);
+    const term = prefix ? query.slice(prefix[0].length) : query.replace(/^#(?=#\d+(?:\s|$))/u, '');
+    const prompt = term.replace(/\s+/gu, ' ');
     let questions = 0, paths = 0;
     const next = new Map();
     for (const group of groups) {
-      const matches = !query || group.search.includes(prompt) ? group.files :
-        group.files.filter(ref => ref.path.toLowerCase().includes(query));
+      if (prefix && group.number !== Number(prefix[1])) continue;
+      const matches = !term || (!prefix && group.search.includes(prompt)) ? group.files :
+        group.files.filter(ref => ref.path.toLowerCase().includes(term));
       if (!matches.length) continue;
       questions++;
       paths += matches.length;
@@ -774,7 +792,7 @@ export function installConversationFiles(document, get, actions) {
         if (next.size >= limit) break;
         const key = group.key + '\0' + ref.key + '\0' + ref.raw;
         const item = timeline.get(key) ?? changeRow(key, group.key, ref);
-        item.update(group, ref === matches[0], matches.length);
+        item.update(group, ref === matches[0], matches);
         next.set(key, item);
       }
     }

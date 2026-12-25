@@ -4,6 +4,12 @@ use crate::semantic;
 use jterm_headless_session_spike::Session;
 use std::{collections::BTreeMap, time::Instant};
 
+enum CommandDirectory<'a> {
+    Startup(&'a std::path::Path),
+    Local(std::os::fd::BorrowedFd<'a>),
+    Remote,
+}
+
 impl LiveBridge {
     pub fn open(&mut self, rows: usize, cols: usize) -> Result<u32, String> {
         self.open_with_window_pixels(rows, cols, false, None)
@@ -211,7 +217,14 @@ impl LiveBridge {
         if self.epoch != 0 {
             return Err("A startup command requires a fresh terminal owner.".into());
         }
-        self.open_explicit_command(rows, cols, argv, Some(cwd), pixels, version)
+        self.open_explicit_command(
+            rows,
+            cols,
+            argv,
+            CommandDirectory::Startup(cwd),
+            pixels,
+            version,
+        )
     }
 
     /// Start a native-resolved remote launcher in a new local desktop tab.
@@ -227,7 +240,31 @@ impl LiveBridge {
         if !self.local_desktop {
             return Err("Remote launch requires a local desktop terminal.".into());
         }
-        self.open_explicit_command(rows, cols, argv, None, pixels, version)
+        self.open_explicit_command(rows, cols, argv, CommandDirectory::Remote, pixels, version)
+    }
+
+    /// A new local tab inherits the exact open directory of its source.
+    /// Keep the explicit-command close policy, even for an interactive CLI.
+    pub fn open_pinned_desktop_command(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        argv: &[std::ffi::OsString],
+        directory: std::os::fd::BorrowedFd<'_>,
+        pixels: Option<ViewportPixels>,
+        version: &str,
+    ) -> Result<u32, String> {
+        if !self.local_desktop {
+            return Err("A local tab requires a desktop terminal.".into());
+        }
+        self.open_explicit_command(
+            rows,
+            cols,
+            argv,
+            CommandDirectory::Local(directory),
+            pixels,
+            version,
+        )
     }
 
     fn open_explicit_command(
@@ -235,7 +272,7 @@ impl LiveBridge {
         rows: usize,
         cols: usize,
         argv: &[std::ffi::OsString],
-        startup_directory: Option<&std::path::Path>,
+        directory: CommandDirectory<'_>,
         pixels: Option<ViewportPixels>,
         version: &str,
     ) -> Result<u32, String> {
@@ -256,7 +293,7 @@ impl LiveBridge {
             .into(),
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
-        let cwd = startup_directory.unwrap_or_else(|| {
+        if matches!(directory, CommandDirectory::Remote) {
             // A remote tab has no local project or inherited journal identity.
             // The deploy launcher otherwise prepends unreviewed SSH options
             // from the parent process to those validated by the host editor.
@@ -264,11 +301,28 @@ impl LiveBridge {
             environment.remove(std::ffi::OsStr::new("JSH_SESSION_ID"));
             environment.remove(std::ffi::OsStr::new("OLDPWD"));
             environment.insert("PWD".into(), "/".into());
-            std::path::Path::new("/")
-        });
+        } else if matches!(directory, CommandDirectory::Local(_)) {
+            // The inherited descriptor can differ from the desktop's startup PWD.
+            environment.remove(std::ffi::OsStr::new("PWD"));
+            environment.remove(std::ffi::OsStr::new("OLDPWD"));
+        }
         let environment: Vec<_> = environment.into_iter().collect();
         self.open_session(close_work::Profile::Explicit, |_, _| {
-            let mut session = Session::spawn_command(rows, cols, argv, Some(cwd), &environment)?;
+            let mut session = match directory {
+                CommandDirectory::Local(fd) => {
+                    Session::spawn_pinned_command(rows, cols, argv, fd, &environment)
+                }
+                CommandDirectory::Startup(path) => {
+                    Session::spawn_command(rows, cols, argv, Some(path), &environment)
+                }
+                CommandDirectory::Remote => Session::spawn_command(
+                    rows,
+                    cols,
+                    argv,
+                    Some(std::path::Path::new("/")),
+                    &environment,
+                ),
+            }?;
             if let Some(pixels) = pixels {
                 session.set_window_pixels(rows, cols, pixels.native())?;
             }

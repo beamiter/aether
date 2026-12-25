@@ -40,6 +40,27 @@ function harness(invoke,defaultView) {
  const api=installCodexIde(document,invoke);
  return {get,api,document};
 }
+test('show command reveals the chooser and preserves an active draft on repeated activation',async()=>{
+ const calls=[];
+ const {api,get}=harness(async name=>{calls.push(name);return view();});
+ api.show();
+ assert.equal(get('panel').hidden,false);
+ assert.equal(get('choose').focused,true);
+ assert.deepEqual(calls,[]);
+ await get('choose').click();
+ get('input').value='Do not send';
+ get('input').handlers.input();
+ api.show();
+ assert.equal(get('panel').hidden,false);
+ get('open').click();
+ assert.equal(get('panel').hidden,true);
+ api.show();
+ assert.equal(get('panel').hidden,false);
+ assert.equal(get('input').value,'Do not send');
+ assert.equal(get('input').focused,true);
+ assert.deepEqual(calls,['codex_ide_open']);
+});
+
 function view(extra={}) {
  return {lease:1,snapshot:{revision:1,root:'/work/project',ready:true,running:false,status:'Ready',threads:[],
   entries:[],approval:null,...extra}};
@@ -632,6 +653,46 @@ test('find scopes count literal occurrences, keep the current hit and exclude un
  api.render(view({thread_id:'b',revision:2,entries}));
  assert.equal(status(),'');assert.equal(get('find-scope').value,'all');
  assert(get('find-go').disabled);assert.equal(get('questions').value,'');
+});
+
+test('find limits literal matches to a numbered or latest confirmed question across scopes',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[message(60,'src/a.rs'),message(19,'first #3','user'),message(20,'src/a.rs'),
+  message(2,'second #last','user'),message(3,'src/a.rs src/a.rs'),
+  {...message(4,'Patch','activity'),item_type:'fileChange',details:'--- src/a.rs\n+字'},
+  message(0,'src/a.rs','user')];
+ api.render(view({thread_id:'a',entries}));
+ const status=()=>get('find-status').textContent;
+ get('input').value='keep draft';
+ find(h,'#2');assert.equal(status(),'1 / 3');assert.equal(items.children[3].dataset.findCurrent,'true');
+ find(h,' #002\t SRC/A.RS ');assert.equal(status(),'1 / 3');
+ scope(h,'assistant');assert.equal(status(),'1 / 2');
+ scope(h,'changes');assert.equal(status(),'1 / 1');assert(items.children[5].open);
+ find(h,'#1 src/a.rs');assert.equal(status(),'No matches');assert(!items.children[5].open);
+ scope(h,'all');assert.equal(status(),'1 / 1');assert.equal(items.children[2].dataset.findCurrent,'true');
+ for(const query of ['#0','#3','#999999999999999999999','#last src/axrs']) {
+  find(h,query);assert.equal(status(),'No matches');
+ }
+ for(const query of ['##3','##last','#LAST 字']) {
+  find(h,query);assert.equal(status(),'1 / 1');
+ }
+ assert.equal(get('input').value,'keep draft');
+});
+
+test('a prepended turn or new prompt cannot retarget a pending numbered search jump',()=>{
+ const h=transcriptHarness(),{api,get,items}=h,go=get('find-go');
+ const entries=[message(6,'one','user'),message(7,'reply'),message(12,'two','user'),message(13,'reply')];
+ const render=revision=>api.render(view({thread_id:'a',revision,entries:entries.slice()}));
+ render(1);find(h,'#2 reply');go.handlers.pointerdown({});
+ entries.unshift(message(18,'earlier','user'));render(2);go.handlers.click({detail:1});
+ assert.equal(get('find').value,'#2 reply');assert.equal(items.children[2].dataset.findCurrent,'true');
+ find(h,'#last');scope(h,'assistant');go.handlers.pointerdown({});
+ entries.push(message(14,'next','user'),message(15,''));render(3);
+ assert.equal(get('find-status').textContent,'No matches');
+ entries[6]=message(15,'new reply');render(4);go.handlers.click({detail:1});
+ assert.equal(get('find').value,'#last');assert.equal(items.children[6].dataset.findCurrent,'true');
+ assert(key(h,'Enter',get('find'),{altKey:true}));
+ assert.equal(items.children[6].dataset.contextCurrent,'true');
 });
 
 test('Changes finds only recorded patches, tracks revisions and opens the matched diff',()=>{
@@ -2858,6 +2919,7 @@ function questionFiles(get) {
   jump(index){return list.children[index].children[1];},
   heading(index){return list.children[index].children[0];},
   draft(index){return this.heading(index).children[3];},
+  matching(index){return this.heading(index).children[4];},
   paths(){return list.children.map(row=>row.children[1].textContent);},
  };
 }
@@ -2968,6 +3030,73 @@ test('Changes by question limits each record and pages all matches without trunc
  assert.equal(files.jump(20).textContent,'item23.rs');
  files.search('ITEM0.');assert.deepEqual(files.paths(),['item0.rs']);
  files.search('item24');assert.deepEqual(files.paths(),[]);
+});
+
+test('A numbered question narrows the search to paths, even when the prompt names a file',()=>{
+ const {get,change,render}=noteHarness();
+ render(1,[message(90,'Issue #3 and #3rd','user'),change(91,'old.rs'),
+   message(92,'No changes','user'),message(1,'Check src/a.rs','user'),
+   change(2,'src/a.rs'),change(3,'使用  说明.md')]);
+ get('files-toggle').click();
+ const files=questionFiles(get);
+ files.search('#3');assert.deepEqual(files.paths(),['使用  说明.md','src/a.rs']);
+ assert.equal(files.matching(0),undefined);
+ files.search(' #03\t SRC/A.RS ');assert.deepEqual(files.paths(),['src/a.rs']);
+ assert.equal(files.matching(0).textContent,'Review 1 match');
+ files.search('#3 使用  说明');assert.deepEqual(files.paths(),['使用  说明.md']);
+ for(const query of ['##3','#3rd']){
+  files.search(query);assert.deepEqual(files.paths(),['old.rs']);
+ }
+ for(const query of ['#3 使用 说明','#3 check','#0','#2','#33','#9999999999999999999999']){
+  files.search(query);assert.deepEqual(files.paths(),[]);
+ }
+});
+
+test('Review matches spans pages and excludes other files, prompts, notes and diffs',()=>{
+ const calls=[];
+ const {get,change,render,save}=noteHarness(name=>calls.push(name));
+ const names=Array.from({length:42},(_,i)=>'src/file'+i+'.rs');
+ render(1,[message(1,'Private prompt about src/','user'),change(2,'private.md'),
+   ...names.map((name,i)=>change(3+i,name,'+ private diff')),
+   message(50,'other question','user'),change(51,'src/later.rs')]);
+ get('files-toggle').click();fileAt(get).pick.click();fileAt(get).mark.click();save('private note');
+ const input=get('input'),progress=get('files-progress').textContent;
+ input.value='Keep my draft';input.handlers.input();
+ const files=questionFiles(get);
+ files.search('#1 SRC/');
+ assert.equal(files.list.children.length,40);assert(!get('files-more').hidden);
+ const button=files.matching(0);
+ assert.equal(button.textContent,'Review 42 matches');
+ assert.equal(button.attributes['aria-label'],button.title);
+ assert.equal(button.attributes['aria-controls'],'codex-ide-input');
+ button.click();
+ const draft=input.value;
+ assert.match(draft,/^Keep my draft\n\nQuestion 1 · 42 changed files\n\nReview the following files without editing them/);
+ assert.deepEqual(draft.split('\n').slice(6),names.reverse().map(name=>'- `'+name+'`'));
+ assert(!/private|later|#1/i.test(draft));
+ button.click();assert.equal(input.value,draft);assert.match(get('files-status').textContent,/already/);
+ input.value='界'.repeat(21845);input.handlers.input();button.click();
+ assert.equal(input.value,'界'.repeat(21845));assert.match(get('files-status').textContent,/64 KiB/);
+ get('files-scope').value='all';get('files-scope').handlers.change();
+ assert.equal(get('files-progress').textContent,progress);assert.equal(get('files-selected').textContent,'Selected 1 / 32');
+ assert(!get('approval').hidden);assert.deepEqual(calls,[]);
+});
+
+test('Review matches retires a stale button when only the second matching path changes',()=>{
+ const {get,change,render}=noteHarness();
+ const rows=[message(1,'files','user'),change(2,'ab.rs'),change(3,'ac.rs'),change(4,'bc.rs')];
+ render(1,rows);get('files-toggle').click();
+ const files=questionFiles(get),input=get('input');
+ files.search('b');assert.deepEqual(files.paths(),['bc.rs','ab.rs']);
+ const retired=files.matching(0);
+ files.search('c');assert.deepEqual(files.paths(),['bc.rs','ac.rs']);
+ assert.notEqual(files.matching(0),retired);retired.click();assert.equal(input.value,'');
+ const prior=files.matching(0);
+ render(2,[message(7,'earlier','user'),...rows]);
+ prior.click();assert.equal(input.value,'');
+ files.matching(0).click();
+ assert.match(input.value,/^Question 2 · 2 changed files/);
+ assert(input.value.endsWith('- `bc.rs`\n- `ac.rs`'));
 });
 
 test('Review all drafts the whole indexed question across pages and path filters without changing review state',()=>{

@@ -120,7 +120,15 @@ EXERCISE = r"""
         'file jump missed the selected question');
   get('find-toggle').click();
   const query = get('find');
-  query.value = 'needle';
+  query.value = '#3';
+  query.dispatchEvent(new Event('input'));
+  check(get('find-status').textContent === '1 / 2' &&
+        items.children[4].dataset.findCurrent === 'true', 'wrong numbered question');
+  query.value = '#3 long reply body';
+  query.dispatchEvent(new Event('input'));
+  check(get('find-status').textContent === '1 / 190' &&
+        items.children[5].dataset.findCurrent === 'true', 'numbered reply not scoped');
+  query.value = '#last needle';
   query.dispatchEvent(new Event('input'));
   const tool = items.querySelector('[data-find-current] pre');
   const range = document.createRange(), start = tool.textContent.indexOf('needle');
@@ -431,6 +439,19 @@ EXERCISE = r"""
         filesStatus.clientWidth && pane.scrollWidth <= pane.clientWidth + 1 &&
         !get('approval').hidden && get('send').disabled && !pane.hidden && calls.length === 1,
         'duplicate review, unexpected operation or approval change');
+  input.value = '';
+  input.dispatchEvent(new Event('input'));
+  filter.value = '#79 src/new.rs';
+  filter.dispatchEvent(new Event('input'));
+  const matches = list.querySelector('header button:last-child');
+  check(list.children.length === 1 && matches.textContent === 'Review 1 match' && matches.clientWidth &&
+        list.scrollWidth <= list.clientWidth + 1 && pane.scrollWidth <= pane.clientWidth + 1,
+        'numbered question or filtered review action clipped');
+  matches.click();
+  check(input.value.startsWith('Question 79 · 1 changed file\n\nReview') &&
+        input.value.endsWith('- \x60src/new.rs\x60') && !input.value.includes('hidden.rs') &&
+        !get('approval').hidden && document.activeElement === input && calls.length === 1,
+        'filtered review added a hidden file or disturbed the pending approval');
   input.value = '';
   input.dispatchEvent(new Event('input'));
   snapshot.approval = null;

@@ -215,7 +215,9 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  function sizeRaster(original){
   rasterZoom = original ? '100' : 'fit';
   syncRasterDisplay();
-  rasterViewport.scrollLeft = rasterViewport.scrollTop = 0;
+  // Dismissing a preview also runs before open_shell. Setting scroll offsets
+  // forces WebKit to lay out the entire workbench even on an unused viewport.
+  if(!rasterViewport.hidden) rasterViewport.scrollLeft = rasterViewport.scrollTop = 0;
  }
 
  rasterOriginal.addEventListener('change',()=>{

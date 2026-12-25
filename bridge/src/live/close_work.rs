@@ -1,6 +1,8 @@
 //! Bounded kernel evidence for close confirmation. Terminal text cannot mark
 //! an explicit command or an exec-replaced shell as idle.
 use super::*;
+mod agy;
+mod agy_cli;
 #[cfg(target_os = "linux")]
 mod running;
 use std::{

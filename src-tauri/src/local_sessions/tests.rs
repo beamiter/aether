@@ -11,11 +11,201 @@ fn fresh_options() -> super::TabActivation {
         preserve_input: false,
         integrated: false,
         remote_host: None,
+        agent_cli: None,
         format: SnapshotFormat::Compatibility.into(),
         history: None,
         window_pixels: None,
         directory: None,
         initial_directory_grant: false,
+    }
+}
+
+#[test]
+fn agent_cli_requires_an_explicit_choice_and_clean_local_tab_request() {
+    use super::AgentCli;
+    for value in ["codex exec", "--help", "/opt/bin/agy", "sh", ""] {
+        assert!(serde_json::from_value::<AgentCli>(value.into()).is_err());
+    }
+    for (name, cli) in [
+        ("codex", AgentCli::Codex),
+        ("agy", AgentCli::Agy),
+        ("resume_codex", AgentCli::ResumeCodex),
+        ("resume_agy", AgentCli::ResumeAgy),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<AgentCli>(name.into()).unwrap(),
+            cli
+        );
+    }
+
+    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let shared = Arc::downgrade(&local);
+    let mut sessions = local.lock().unwrap();
+    let request = || super::TabActivation {
+        preserve_input: true,
+        agent_cli: Some(AgentCli::Agy),
+        ..fresh_options()
+    };
+    assert!(sessions
+        .activate_tab(None, None, request(), shared.clone())
+        .is_err());
+    let owner = sessions
+        .open(
+            false,
+            SnapshotFormat::Compatibility.into(),
+            None,
+            None,
+            shared.clone(),
+        )
+        .unwrap()
+        .owner;
+    for options in [
+        super::TabActivation {
+            preserve_input: false,
+            ..request()
+        },
+        super::TabActivation {
+            directory: Some("/".into()),
+            ..request()
+        },
+        super::TabActivation {
+            integrated: true,
+            ..request()
+        },
+        super::TabActivation {
+            initial_directory_grant: true,
+            ..request()
+        },
+    ] {
+        assert!(sessions
+            .activate_tab(Some(&owner), None, options, shared.clone())
+            .is_err());
+    }
+    assert!(sessions
+        .activate_tab(Some(&owner), Some(owner.epoch), request(), shared)
+        .is_err());
+    assert_eq!(sessions.list_epochs(), vec![owner.epoch]);
+    sessions.close(&owner).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn agent_cli_uses_the_live_directory_and_replays_only_the_same_launch() {
+    use super::AgentCli;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    // Keep the mocked desktop PATH and the one-shot launch setting local to
+    // a child test process. No installed agent or user account is needed.
+    const CHILD: &str = "AETHER_CLI_TAB_TEST";
+    let Some(home) = std::env::var_os(CHILD) else {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        for name in ["codex", "agy"] {
+            let path = home.join(name);
+            fs::write(&path, "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PWD\" \"$#\" \"$*\" >> \"${0##*/}.log\"\nexec /bin/cat\n").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "local_sessions::tests::agent_cli_uses_the_live_directory_and_replays_only_the_same_launch", "--nocapture"])
+            .env(CHILD, home)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .env("PATH", home)
+            .env("JTERM_AGENT_SCROLLBACK", "1")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    assert_eq!(std::env::var_os("PATH"), Some(home.clone()));
+    let home = std::path::PathBuf::from(home);
+    let project = home.join("project 目录");
+    fs::create_dir(&project).unwrap();
+    for (provider, name, flags) in [
+        (AgentCli::Codex, "codex", "1|--no-alt-screen"),
+        (AgentCli::Agy, "agy", "0|"),
+        (
+            AgentCli::ResumeCodex,
+            "codex",
+            "3|--no-alt-screen resume --last",
+        ),
+        (AgentCli::ResumeAgy, "agy", "1|--continue"),
+    ] {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let shared = Arc::downgrade(&local);
+        let mut sessions = local.lock().unwrap();
+        let owner = sessions
+            .open_in_directory(
+                false,
+                SnapshotFormat::Compatibility.into(),
+                None,
+                None,
+                Some(project.clone()),
+                shared.clone(),
+            )
+            .unwrap()
+            .owner;
+        let request = |cli| super::TabActivation {
+            preserve_input: true,
+            agent_cli: Some(cli),
+            ..fresh_options()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sessions
+            .registry
+            .reader(&owner.session)
+            .unwrap()
+            .bridge
+            .matches_live_child(super::agent_cli::local_foreground)
+        {
+            assert!(Instant::now() < deadline, "waiting for the local shell");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // A missing binary should leave the original attachment writable
+        // and permit a retry without consuming an epoch or a tab slot.
+        let executable = home.join(name);
+        let hidden = home.join("unavailable");
+        fs::rename(&executable, &hidden).unwrap();
+        let error = sessions
+            .activate_tab(Some(&owner), None, request(provider), shared.clone())
+            .err()
+            .expect("missing executable must fail");
+        assert!(error.contains(&format!("Cannot find {name}")));
+        assert_eq!(sessions.list_epochs(), vec![owner.epoch]);
+        sessions
+            .registry
+            .reader(&owner.session)
+            .unwrap()
+            .bridge
+            .validate_input(&owner)
+            .unwrap();
+        fs::rename(hidden, executable).unwrap();
+        let view = sessions
+            .activate_tab(Some(&owner), None, request(provider), shared.clone())
+            .unwrap();
+        let replay = sessions
+            .activate_tab(Some(&owner), None, request(provider), shared.clone())
+            .unwrap();
+        assert_eq!(view.view.owner, replay.view.owner);
+        let other = match provider {
+            AgentCli::Agy => AgentCli::ResumeAgy,
+            AgentCli::ResumeAgy => AgentCli::Agy,
+            AgentCli::Codex => AgentCli::ResumeCodex,
+            AgentCli::ResumeCodex => AgentCli::Codex,
+        };
+        assert!(sessions
+            .activate_tab(Some(&owner), None, request(other), shared)
+            .is_err());
+        assert_eq!(sessions.list_epochs().len(), 2);
+        let output = project.join(format!("{name}.log"));
+        while !output.exists() || output.metadata().unwrap().len() == 0 {
+            assert!(Instant::now() < deadline, "missing {name} output");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            fs::read_to_string(&output).unwrap(),
+            format!("{}|{flags}\n", project.display())
+        );
+        fs::remove_file(output).unwrap();
+        sessions.close(&view.view.owner).unwrap();
     }
 }
 
@@ -143,6 +333,16 @@ fn remote_shell_keeps_its_identity_and_never_grants_local_access() {
         )
         .unwrap_err()
         .contains("Remote"));
+    let options = super::TabActivation {
+        preserve_input: true,
+        agent_cli: Some(super::AgentCli::Codex),
+        ..fresh_options()
+    };
+    assert!(sessions
+        .activate_tab(Some(&remote), None, options, shared.clone())
+        .err()
+        .unwrap()
+        .contains("verified local"));
     let effects = clipboard_probe(&mut sessions, &remote);
     assert!(effects.write.is_none() && effects.query.is_none());
     assert!(sessions.check_folder_source(Some(&remote)).is_err());
@@ -938,6 +1138,7 @@ fn theme_defaults_apply_to_retained_and_future_local_ptys() {
             super::TabActivation {
                 initial_directory_grant: false,
                 remote_host: None,
+                agent_cli: None,
                 directory: None,
                 preserve_input: false,
                 integrated: false,

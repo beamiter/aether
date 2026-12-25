@@ -4,7 +4,7 @@ import {createArtifactHitTest} from '../web/codex-artifact-links.js';
 import {installCodexIde} from '../web/codex-ide.js';
 import {installCodexReader} from '../web/codex-reader.js';
 import {createPreviewNotice} from '../web/vim9-workbench.js';
-import {initializeStartup,newTabConfiguration,shellConfiguration} from '../web/startup.js';
+import {beginStartupTyping,initializeStartup,newTabConfiguration,shellConfiguration} from '../web/startup.js';
 import {installRemoteHosts} from '../web/remote-hosts.js';
 import {installShellAgent} from '../web/shell-agent.js';
 import {installWorkbench} from '../web/workbench.js';
@@ -38,7 +38,6 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {installHistory} from '../web/history.js';
 import {installInlineHistory} from '../web/inline-history.js';
 import {createInlineStreams,streamSample} from '../web/inline-streams.js';
-import {streamCodecs} from '../web/stream-video.js';
 import {repaintMedia} from '../web/frames.js';
 import {installCommandBlocks} from '../web/command-blocks.js';
 import {installQuickSelect,quickSelectGrid} from '../web/quick-select.js';
@@ -103,8 +102,8 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
- const context={noteWallpaperActivity,createArtifactHitTest,installCodexScroll,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
- installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,streamCodecs,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
+ const context={noteWallpaperActivity,createArtifactHitTest,installCodexScroll,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
@@ -128,20 +127,28 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
 
 const channelHealth=epoch=>({epoch,exited:false,drained:false,write_error:null,dropped_reply_bytes:'0',unsupported:'0'});
 
-async function modePalette(settings={}) {
+async function modePalette(settings={},requests=[],launchError=()=>null) {
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const launches=[], preferences=new Map([['aether.new-tab-view','unified'],['aether.startup','chat']]);
  let palette;
  const h=harness(async(name,args)=>{
   if(name==='claim_startup_options')return {apply:false,start:false,execute:false,noRestore:false,
    mode:null,defaultView:'block',jshAvailable:true,...settings};
+  if(name==='recover_shell'){
+   const owner={epoch:args.epoch,generation:2,session:String(args.epoch).repeat(32)};
+   const frame={...raw,session:owner.session,epoch:owner.epoch};
+   return {owner,frame:args.frameVersion?channelSnapshot(frame):frame,input_allowed:true};
+  }
   if(name!=='open_shell'&&name!=='activate_local_tab')return null;
+  requests.push(args);
+  const error=launchError(args);
+  if(error)return {Err:error};
   launches.push([args.owner?.epoch??null,args.integrated===true]);
   const epoch=launches.length,owner={epoch,generation:1,session:String(epoch).repeat(32)};
   return name==='open_shell'?owner:
    {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch}),input_allowed:true}};
  },undefined,undefined,undefined,{},testChannel(),{
-  initializeStartup,shellConfiguration,
+  initializeStartup,shellConfiguration,Event,
   localStorage:{getItem:key=>preferences.get(key),setItem:(key,value)=>preferences.set(key,value)},
   installShortcutSettings(_document,_invoke,shell){palette=shell;}
  });
@@ -156,6 +163,125 @@ async function modePalette(settings={}) {
  }
  return {h,palette,find,launches,preferences};
 }
+
+test('local CLI launches use fixed new-tab choices, not a command sent to the active shell',async()=>{
+ const requests=[];
+ const {h,palette,find,preferences}=await modePalette({},requests);
+ const codex='Open Codex CLI in new tab',agy='Open agy CLI in new tab';
+ assert.equal(find(codex).getAttribute('aria-disabled'),'true');
+ find('New Shell tab').click();await tick();
+ for(const [name,label] of [['codex',codex],['agy',agy],['resume_codex','Resume Codex CLI in new tab'],['resume_agy','Resume agy CLI in new tab']]){
+  const id=name.startsWith('resume_')?'agent:resume:'+name.slice(7):'agent:launch:'+name;
+  const action=palette.shortcuts().find(item=>item.id===id);
+  assert.deepEqual(action.keys,[]);
+  const count=requests.length;
+  const button=find(label);
+  assert.equal(button.getAttribute('aria-disabled'),null);
+  assert.equal(requests.length,count);
+  button.click();await tick();
+  assert.equal(requests.length,count+1);
+  const request=requests.at(-1);
+  assert.equal(request.agentCli,name);
+  assert.equal(request.targetEpoch,null);
+  assert.equal(request.owner.epoch,count);
+  assert.equal(request.preserveInput,true);
+  for(const key of ['workingDirectory','remoteHost','integrated','paneHistoryId','argv','prompt'])
+   assert.equal(key in request,false,key);
+ }
+ await h.click('#new-local-tab');
+ assert.equal(requests.at(-1).agentCli,undefined);
+ assert.equal(preferences.get('aether.new-tab-view'),'unified');
+});
+
+test('a missing CLI leaves the original shell writable with its draft intact',async()=>{
+ const requests=[],error='Cannot find agy on Aether’s PATH. Install it and restart Aether.';
+ const {h,find,launches}=await modePalette({},requests,args=>args?.agentCli==='agy'?error:null);
+ find('New Shell tab').click();await tick();
+ const draft=h.el('#input');
+ draft.value='preserve this text';
+ find('Open agy CLI in new tab').click();await tick();
+ assert.equal(h.el('#status').textContent,error);
+ assert.equal(draft.value,'preserve this text');
+ assert.equal(draft.disabled,false);
+ assert.equal(launches.length,1);
+ find('Open Codex CLI in new tab').click();await tick();
+ assert.equal(requests.at(-1).owner.epoch,1);
+ assert.equal(launches.length,2);
+});
+
+test('Codex searches keep the CLI browser and IDE separate from new processes',async()=>{
+ const {h,find,launches}=await modePalette();
+ find('New Shell tab').click();await tick();
+ h.click('#command-palette-open');
+ const query=h.el('#command-palette-query'),dialog=h.el('#command-palette');
+ const search=value=>{
+  query.value=value;query.handlers.input();
+  return h.el('#command-palette-results').options.map(row=>row.children[0]);
+ };
+ const label=row=>row.children[0].textContent;
+ assert.equal(label(search('codex')[0]),'Show Codex CLI conversations');
+ assert.equal(label(search('codex ide')[0]),'Show Codex IDE');
+ h.el('#toggle-agent').disabled=true;
+ const results=search('codex cli');
+ assert.equal(label(results[0]),'Show Codex CLI conversations');
+ assert.equal(results[0].getAttribute('aria-disabled'),'true');
+ assert.equal(label(results[1]),'Open Codex CLI in new tab');
+ assert.equal(results[1].getAttribute('aria-disabled'),null);
+ dialog.handlers.keydown({key:'Enter',target:query,preventDefault(){}});
+ await tick();
+ assert.equal(dialog.open,true);
+ assert.equal(launches.length,1);
+ assert.equal(label(search('open codex')[0]),'Open Codex CLI in new tab');
+ assert.equal(label(search('agy')[0]),'Open agy CLI in new tab');
+ assert.equal(label(search('resume codex')[0]),'Resume Codex CLI in new tab');
+ assert.equal(label(search('resume agy')[0]),'Resume agy CLI in new tab');
+ assert.equal(launches.length,1);
+});
+
+test('CLI launch stays bound to the terminal that opened the command palette',async()=>{
+ const {h,find,launches}=await modePalette();
+ find('New Shell tab').click();await tick();
+ const label='Open Codex CLI in new tab';
+ const stale=find(label);
+ await h.click('#new-local-tab');
+ assert.equal(launches.length,2);
+ stale.click();await tick();
+ assert.equal(launches.length,2);
+ assert.equal(find(label).getAttribute('aria-disabled'),'true');
+ h.el('#command-palette').close();
+ find(label).click();await tick();
+ assert.equal(launches.length,3);
+});
+
+test('a CLI tab cannot launch behind an IDE draft or center tool',async()=>{
+ const {h,find,launches}=await modePalette();
+ find('New Shell tab').click();await tick();
+ const ide=h.el('#codex-ide-panel'),panes=h.el('#terminal-panes');
+ const label='Open agy CLI in new tab';
+ const stale=find(label);
+ ide.hidden=false;
+ stale.click();await tick();
+ assert.equal(launches.length,1);
+ assert.equal(find(label).getAttribute('aria-disabled'),'true');
+ ide.hidden=true;
+ panes.inert=true;
+ assert.equal(find(label).getAttribute('aria-disabled'),'true');
+ panes.inert=false;
+ find(label).click();await tick();
+ assert.equal(launches.length,2);
+});
+
+test('CLI launch commands remain disabled in safe mode and private tabs',async()=>{
+ for(const safeMode of [true,false]){
+  const {h,find,launches}=await modePalette({safeMode});
+  find('New Shell tab').click();await tick();
+  if(!safeMode)await h.click('#workspace-group-private-title');
+  const button=find('Open agy CLI in new tab');
+  assert.equal(button.getAttribute('aria-disabled'),'true');
+  button.click();await tick();
+  assert.equal(launches.length,1);
+ }
+});
 
 test('new_tab_mode_palette_contract',async()=>{
  const {h,palette,find,launches,preferences}=await modePalette();
@@ -1236,6 +1362,47 @@ test('recent local input spends one prompt paint then restores Channel pacing',a
  retiredDraw();retiredDeadline();await tick();
  assert.deepEqual(paints,['1','2','3','4']);
  assert.deepEqual(receipts,paints);
+});
+
+test('a physical burst gets one prompt echo across IPC receipts, then respects the Channel budget',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const animations=new Map(),receipts=[],keys=[];
+ let receive,now=0,id=0;
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':receive=args.stream.onmessage;return null;
+   case 'ack_local_stream':receipts.push(args.revision);return null;
+   case 'key_event_shell':keys.push(args.event.name);return false;
+   default:throw Error('unexpected local IPC '+name);
+  }
+ },undefined,undefined,()=>{},{},testChannel(),{
+  performance:{now:()=>now},
+  requestAnimationFrame(draw){animations.set(++id,draw);return id;},
+  cancelAnimationFrame(id){animations.delete(id);},
+  setTimeout(){return ++id;},clearTimeout(){},
+ });
+ const deliver=sequence=>receive({owner,kind:'update',sequence:String(sequence),
+  frame:channelSnapshot({...raw,session:owner.session,revision:String(sequence)}),status:channelHealth(1)});
+ const press=async(key,timeStamp)=>{
+  const canvas=h.el('canvas');
+  const event={key,code:'Key'+key.toUpperCase(),timeStamp,isTrusted:true,currentTarget:canvas,preventDefault(){}};
+  canvas.handlers.keydown(event);canvas.handlers.keyup(event);await tick();
+ };
+ await h.click('#open');h.focus('canvas');await deliver(1);
+ now=1;await press('a',100);await deliver(2);
+ assert.deepEqual(receipts,['1','2'],'first echo is immediate');
+ now=2;await press('b',101);await deliver(3);
+ now=3;await press('c',102);
+ assert.deepEqual(keys,['a','b','c'],'ordered input continues with output pending');
+ assert.deepEqual(receipts,['1','2'],'later packets do not consume another immediate paint');
+ assert.equal(animations.size,1);
+ now=9;await press('d',108);
+ assert.deepEqual(receipts,['1','2','3'],'a fresh physical run flushes the pending frame');
+ assert.equal(animations.size,0);
+ await deliver(4);
+ assert.deepEqual(receipts,['1','2','3','4'],'new run receives its own prompt echo');
 });
 
 test('input arriving behind a pending output retains one echo opportunity',async()=>{
@@ -5584,6 +5751,31 @@ test('sidebar preference persists across reloads, toggles via command palette, a
  assert.equal(dialog.open,false,'clicking on the dialog backdrop closes it');
 });
 
+test('the empty welcome scene waits for the startup decision and returns after a skipped or failed launch',async()=>{
+ const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
+ assert.match(html,/<div id="terminal-empty"[^>]* data-startup-pending>/);
+ for(const outcome of ['skip','reject','open']){
+  const claim=deferred(),calls=[];
+  const h=harness(async name=>{
+   if(name==='claim_startup_options')return claim.promise;
+   if(name==='open_shell'){calls.push(name);return 1;}
+   return null;
+  },undefined,undefined,undefined,{},testChannel(),{initializeStartup,shellConfiguration});
+  const empty=h.el('#terminal-empty');
+  empty.setAttribute('data-startup-pending','');
+  await tick();
+  assert.equal(empty.getAttribute('data-startup-pending'),'');
+  assert.equal(empty.hidden,false);
+  assert.deepEqual(calls,[]);
+  if(outcome==='reject')claim.reject(Error('startup unavailable'));
+  else claim.resolve({apply:outcome==='open',start:true,noRestore:true,execute:false,mode:'terminal'});
+  await tick();
+  assert.equal(empty.getAttribute('data-startup-pending'),null);
+  assert.equal(empty.hidden,outcome==='open');
+  assert.deepEqual(calls,outcome==='open'?['open_shell']:[]);
+ }
+});
+
 test('startup welcome shows only on app launch, syncs its default toggle, and stays hidden on new tabs or when disabled',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  async function launch(initialPrefs=[]){
@@ -5808,4 +6000,103 @@ test('Unified mode shares auto-sizing block prompt geometry, spare-viewport clic
  const viewport=h.el('#active-pane .viewport');
  viewport.handlers.click({target:viewport,defaultPrevented:false,ctrlKey:false});
  assert.equal(imeFocuses,1,'clicking spare rows below Unified prompt focuses native terminal input');
+});
+
+test('local Antigravity uses live history only and yields paging to fullscreen views',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let receive;
+ const calls=[],codex=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell')receive=args.stream.onmessage;
+  if(name==='history_shell')calls.push('history');
+  if(name==='key_event_shell')calls.push(args.event.name);
+  return null;
+ },undefined,undefined,undefined,{},testChannel(),{
+  installCodexReader(...options){
+   const reader=installCodexReader(...options);
+   return {...reader,update(owner,active){codex.push(active);reader.update(owner,active);}};
+  },
+ });
+ await h.click('#open');
+ const page=async(sequence,surface,enabled)=>{
+  const payload=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision:sequence}));
+  payload.stamp.screen=surface==='fullscreen'?'alternate':'primary';
+  const status={...channelHealth(1),inline_agy_history:enabled,
+   chat:{surface,prompt:null,newest_completed:null}};
+  await receive({owner,kind:'update',sequence:String(sequence),frame:JSON.stringify(payload),status});
+  h.el('canvas').handlers.keydown({key:'PageUp',preventDefault(){}});
+  await tick();
+ };
+ await page(1,'running',true);
+ await page(2,'fullscreen',false);
+ await page(3,'passthrough',true);
+ await page(4,'passthrough',false);
+ assert.deepEqual(calls,['history','PageUp','history','PageUp']);
+ assert.deepEqual(codex,[false,false,false,false]);
+});
+
+test('the first plain startup submits one fitted grid before its Channel without waiting for resize',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ for(const mode of ['fit','off','unmeasurable','error','rejected']){
+  const requests=[],sent=[],frames=[],resize=deferred();
+  let receive;
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+   if(name==='open_shell')return owner;
+   if(name==='text_shell')sent.push([args.epoch,args.text]);
+   if(name==='resize_shell'){
+    requests.push([name,args.epoch,args.rows,args.cols]);
+    return resize.promise;
+   }
+   if(name==='subscribe_local_shell'){
+    requests.push([name,args.owner.epoch]);
+    receive=args.stream.onmessage;
+   }
+   if(name==='ack_local_stream')frames.push('ack');
+   return null;
+  },undefined,undefined,()=>frames.push('paint'),{},testChannel(),{initializeStartup,shellConfiguration,
+   getComputedStyle(){if(mode==='error')throw Error('no layout');return {};},
+   beginStartupTyping:()=>accepted=>accepted?'py':null});
+  const viewport=h.el('#active-pane .viewport');
+  viewport.offsetWidth=viewport.clientWidth=0;
+  viewport.getBoundingClientRect=()=>({height:21*CELL_HEIGHT,width:mode==='unmeasurable'?0:62*CELL_WIDTH});
+  if(mode==='off')h.el('#fit-size').checked=false;
+  await tick();
+  const expected=['fit','rejected'].includes(mode)?[['resize_shell',1,21,62]]:[];
+  expected.push(['subscribe_local_shell',1]);
+  assert.deepEqual(requests,expected,mode);
+  assert.deepEqual(sent,[[1,'py']],'typing is independent of initial resize');
+  await receive({owner,kind:'update',sequence:'1',
+   frame:channelSnapshot({...raw,session:owner.session,revision:'1'}),status:channelHealth(1)});
+  assert.deepEqual(frames,['paint','ack'],'first paint and receipt do not wait for resize');
+  if(mode==='rejected')resize.reject(Error('no resize receipt'));
+  else resize.resolve();
+  await tick();
+  assert.deepEqual(requests,expected,mode);
+  assert.deepEqual(sent,[[1,'py']],'failed or late resize never replays the prefix');
+ }
+});
+
+test('a startup prefix is sent through the acknowledged first local owner only',async()=>{
+ for(const [epoch,generation] of [[1,1],[2,1],[1,2]]){
+  const opening=deferred(),sent=[];
+  let armed=false;
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+   if(name==='open_shell')return opening.promise;
+   if(name==='text_shell')sent.push([args.epoch,args.text]);
+   return null;
+  },undefined,undefined,undefined,{},testChannel(),{initializeStartup,shellConfiguration,
+   beginStartupTyping(){armed=true;return accepted=>accepted?'py':null;}});
+  await tick();
+  assert.equal(armed,true);
+  assert.deepEqual(sent,[]);
+  opening.resolve({session:'a'.repeat(32),epoch,generation});
+  await tick();
+  assert.deepEqual(sent,epoch===1&&generation===1?[[1,'py']]:[]);
+  if(!sent.length)assert.match(h.el('#status').textContent,/No early input was sent/);
+ }
 });

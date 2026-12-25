@@ -176,6 +176,7 @@ pub struct LiveBridge {
     accepted: Option<RetainedCellFrame>,
     local_desktop: bool,
     inline_graphics: bool,
+    agy_history: bool,
     // Only acknowledged foreground placements can start audio. Keep even a
     // silent decision until the placement disappears, so edits cannot replay it.
     soundtracks: BTreeMap<u64, Option<jterm_media::AudioPlayback>>,

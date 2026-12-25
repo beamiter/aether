@@ -732,18 +732,21 @@ export function installCodexIde(document, invoke) {
     controls();
     open.focus();
   }
-  open.addEventListener('click', () => {
-    if (!panel.hidden && lease !== null) {
-      hidePanel();
-      return;
+  function show() {
+    if (discard.open || review.open) return;
+    if (panel.hidden) {
+      panel.hidden = false;
+      transcript.show();
     }
-    panel.hidden = false;
-    transcript.show();
     controls();
     if (lease === null) choose.focus();
     else if (input.disabled) items.focus();
     else input.focus();
     schedule();
+  }
+  open.addEventListener('click', () => {
+    if (!panel.hidden && lease !== null) hidePanel();
+    else show();
   });
   hide?.addEventListener('click', hidePanel);
   // GTK can restart auto-repeat with repeat=false after a modifier changes.
@@ -1026,5 +1029,5 @@ export function installCodexIde(document, invoke) {
     });
   }
   controls();
-  return {render};
+  return {render, show};
 }
