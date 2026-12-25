@@ -44,6 +44,9 @@ const { outputFiles } = await build({
   },
   bundle: true,
   format: 'esm',
+  // Shorten local bindings in the startup module. Preserve public property
+  // names, including the native IPC payloads and diagnostic entry points.
+  minifyIdentifiers: true,
   minifyWhitespace: true,
   charset: 'utf8',
   outfile: 'aether.js',

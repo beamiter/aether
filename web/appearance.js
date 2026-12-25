@@ -27,11 +27,13 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   let previews = new Map();
   let editable = [];
   let pending = false;
-  let queued = 0, tail = Promise.resolve();
+  let queued = 0, tail = null;
 
   function serialize(operation) {
     queued++;setPending(true);
-    const result=tail.then(operation);
+    // Dispatch the first read in this turn. The await in load() still defers
+    // all UI updates, and subsequent operations chain behind the receipt.
+    const result=tail===null?operation():tail.then(operation);
     tail=result.catch(()=>{});
     return result.finally(()=>{queued--;setPending(queued>0);});
   }

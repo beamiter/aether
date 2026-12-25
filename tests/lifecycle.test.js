@@ -5791,6 +5791,29 @@ test('sidebar preference persists across reloads, toggles via command palette, a
  assert.equal(dialog.open,false,'clicking on the dialog backdrop closes it');
 });
 
+test('early appearance dispatch keeps SSH recovery ahead of the one-shot startup claim',async()=>{
+ const appearance=deferred(),reload=deferred(),steps=[];
+ harness(async name=>{
+  if(name==='claim_startup_options'){
+   steps.push('claim');
+   return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+  }
+  if(name==='open_shell'){steps.push('open');return 1;}
+  return null;
+ },undefined,undefined,undefined,{},testChannel(),{
+  initializeStartup,shellConfiguration,
+  installAppearance(){steps.push('appearance');return {ready:appearance.promise};},
+  installWorkbench(...args){steps.push('workbench');return installWorkbench(...args);},
+  recoverReloadLayout(){steps.push('recover');return reload.promise;},
+ });
+ await tick();
+ assert.deepEqual(steps,['appearance','workbench']);
+ appearance.resolve(true);await tick();
+ assert.deepEqual(steps,['appearance','workbench','recover']);
+ reload.resolve(null);await tick();
+ assert.deepEqual(steps,['appearance','workbench','recover','claim','open']);
+});
+
 test('the empty welcome scene waits for the startup decision and returns after a skipped or failed launch',async()=>{
  const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
  assert.match(html,/<div id="terminal-empty"[^>]* data-startup-pending>/);

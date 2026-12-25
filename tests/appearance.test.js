@@ -211,6 +211,20 @@ test('rapid zoom and reset intents serialize native operations and preserve thei
  assert.equal(h.control('apply').disabled,false);
 });
 
+test('startup sends one immediate read and applies even a synchronous receipt after installation',async()=>{
+ const steps=[];
+ const h=setup(command=>{
+  steps.push(command);
+  return {...defaultSettings,preferences:preferences()};
+ },()=>steps.push('font'));
+ assert.deepEqual(steps,['read_appearance']);
+ assert.equal(h.control('apply').disabled,true);
+ steps.push('installed');
+ assert.equal(await h.appearance.ready,true);
+ assert.deepEqual(steps,['read_appearance','installed','font']);
+ assert.equal(h.control('apply').disabled,false);
+});
+
 test('zoom queues behind initial appearance load and a previously accepted preferences form save',async()=>{
  let stored=preferences();const gate=deferred(),writes=[];let first=true;
  const h=setup(async(command,args)=>{

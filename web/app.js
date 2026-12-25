@@ -71,6 +71,13 @@ import {CELL_CONCEALED,acceptChannelFrame,acceptChannelPayload,acceptChannelUpda
 const canvas=document.querySelector('canvas'),statusNode=document.querySelector('#status'),button=document.querySelector('#demo');
 const status={get textContent(){return statusNode.textContent;},
   set textContent(value){statusNode.textContent=privateChromeStatus(value);}};
+// Start the read-only native query while the rest of the workbench installs.
+// Its callbacks run after this module, and the startup chain below still waits
+// for the saved font and palette before SSH recovery or a local launch.
+const invoke=globalThis.__TAURI__?.core?.invoke;
+const appearance=installAppearance(document,invoke,applyTerminalAppearance,
+  message=>{status.textContent=message;},settings=>organism.configure(settings),
+  background=>workbench.setWallpaperPalette?.(background));
 const open=document.querySelector('#open'),attach=document.querySelector('#attach'),detach=document.querySelector('#detach'),close=document.querySelector('#close'),input=document.querySelector('#input'),send=document.querySelector('#send');
 const openIntegrated=document.querySelector('#open-integrated');
 const sshForm=document.querySelector('#ssh-terminal-form'),sshHost=document.querySelector('#ssh-terminal-host'),openSsh=document.querySelector('#open-ssh');
@@ -496,7 +503,6 @@ canvas.addEventListener('click',event=>{
   if(!event.defaultPrevented&&!event.ctrlKey)focusTerminalSurface(!!owner&&!keyQueue.locked);
 });
 const resize=document.querySelector('#resize');
-const invoke=globalThis.__TAURI__?.core?.invoke;
 const Channel=globalThis.__TAURI__?.core?.Channel;
 function windowPixelOwner() {
   return sshSession === null && !changingTab && !recovery && !keyQueue.locked ? owner : null;
@@ -5359,7 +5365,7 @@ terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,onSel
   return !!owner&&owner.session===tab.target?.session&&owner.epoch===tab.target?.epoch;
 }});
 findTabButton.addEventListener('click',()=>{if(!findTabButton.disabled)terminalTabPicker.open();});
-const appearance=installAppearance(document,invoke,(preferences,backend,refreshRate)=>{
+function applyTerminalAppearance(preferences,backend,refreshRate){
   nativeWindowBackend=backend;
   setLocalRefreshRate(refreshRate);
   if(startupSettings?.jshAvailable){
@@ -5390,7 +5396,7 @@ const appearance=installAppearance(document,invoke,(preferences,backend,refreshR
   blocks.restorePosition();
   document.dispatchEvent(new Event('aether-terminal-font'));
   requestFit();
-},message=>{status.textContent=message;},organism.configure,workbench.setWallpaperPalette);
+}
 document.querySelector('#remote-tab').addEventListener('click',()=>{terminalTabPicker.close();eva.close(false);});
 document.querySelector('#settings-open').addEventListener('click',()=>{
   document.querySelector('#appearance-open').click();
