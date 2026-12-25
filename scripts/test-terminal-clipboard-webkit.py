@@ -47,6 +47,20 @@ def confirm_native_focus(title, focused_title, request_focus):
         return False
 
 
+def settle_competing_window(focus, native_focused_title, driver, wait):
+    # The second GTK window is mapped asynchronously. If it steals focus
+    # halfway through the settings dialog, the next click may only focus
+    # the window. Observe the new window first, then re-establish both
+    # native and document focus before changing either permission.
+    focus("OSC52 Other")
+    wait(lambda: native_focused_title() == "OSC52 Other",
+         "competing clipboard window did not acquire native focus")
+    focus("Aether")
+    wait(lambda: native_focused_title() == "Aether"
+         and driver.execute("return document.hasFocus() && !document.hidden;"),
+         "clipboard settings require native and WebKit focus")
+
+
 def enter_fixture_command(driver, state, text):
     # Tiling the other GTK window can change the drawer layout after Sway
     # and WebKit agree on focus. Never replay Send or append to a partial draft.
@@ -708,6 +722,7 @@ int main(int argc, char **argv) {
                 env["SWAYSOCK"] = next(
                     Path(env["XDG_RUNTIME_DIR"]).glob("sway-ipc.*.sock")
                 ).as_posix()
+            settle_competing_window(focus, native_focused_title, driver, wait)
             permissions(False, True)
             set_clipboard(read_text)
             payload, read_blur = emit(b"", operation="waitquery")

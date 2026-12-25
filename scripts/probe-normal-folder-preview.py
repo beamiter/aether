@@ -168,7 +168,26 @@ def report_unclosed_folder_dialog(atspi, root, title):
                       "fixture_visible": fixture, "actions_visible": labels}), flush=True)
 
 
-def focused_palette(atspi, root, pid):
+def ready_application(atspi, process, error_type):
+    # WebKit can retire its initial accessibility subtree while the GTK
+    # application stays alive. Start the next observation from the desktop
+    # and verify the same process. Never replay input on a stale control.
+    try:
+        root = app_by_pid(atspi, process)
+        if root is not None:
+            root.clear_cache()
+            if by_name(root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON) is not None:
+                return root
+    except error_type as error:
+        if error.domain != "atspi_error" or "application no longer exists" not in error.message.lower():
+            raise
+        assert process.poll() is None, "Aether exited during toolbar discovery"
+    return None
+
+
+def focused_palette(atspi, process):
+    from gi.repository import GLib
+    pid = process.pid
     # The preview is under Workspace tools, not Session controls.
     # Use its public command to scroll the exact panel into view.
     def window_for_process():
@@ -182,8 +201,8 @@ def focused_palette(atspi, root, pid):
     assert chooser["xdo"]("windowfocus", "--sync", window).returncode == 0
     # The process window can exist before the web content and keyboard
     # bindings are ready. First require a real page control and focus.
-    native["wait_for"](lambda: by_name(root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON),
-                       "Aether toolbar not exposed through accessibility")
+    root = native["wait_for"](lambda: ready_application(atspi, process, GLib.Error),
+                              "Aether toolbar not exposed through accessibility")
     assert chooser["focus_is"](window), "Aether does not own X11 focus"
     assert chooser["xdo"]("key", "--clearmodifiers", "ctrl+shift+p").returncode == 0
 
@@ -207,6 +226,7 @@ def focused_palette(atspi, root, pid):
     assert chooser["focus_is"](window), "Aether lost X11 focus before typing"
     assert chooser["xdo"]("type", "--clearmodifiers", "--", "Local file preview").returncode == 0
     open_control(atspi, root, "Local file preview", role=atspi.Role.PUSH_BUTTON)
+    return root
 
 
 def app_by_pid(atspi, process):
@@ -278,9 +298,7 @@ def exercise(binary, owned):
         process = subprocess.Popen([str(binary)], cwd=owned, env=env, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            root = native["wait_for"](lambda: app_by_pid(Atspi, process),
-                                      "Aether accessibility tree unavailable")
-            focused_palette(Atspi, root, process.pid)
+            root = focused_palette(Atspi, process)
             # Cancellation must leave the actual preview actions disabled.
             require_preview_controls(Atspi, root, "disabled", "before-single-cancel")
             open_control(Atspi, root, "Select one file", mouse=True)

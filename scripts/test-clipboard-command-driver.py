@@ -4,11 +4,53 @@
 from pathlib import Path
 import runpy
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 fixture = runpy.run_path(str(Path(__file__).with_name("test-terminal-clipboard-webkit.py")))
 enter = fixture["enter_fixture_command"]
 ProtocolError = fixture["F"]["ProtocolError"]
+folder = runpy.run_path(str(Path(__file__).with_name("probe-normal-folder-preview.py")))
+
+
+class WindowReadinessTests(unittest.TestCase):
+    def test_competing_window_has_mapped_before_settings_can_run(self):
+        focus, title, driver = Mock(), Mock(), Mock()
+        title.side_effect = ["Aether", "OSC52 Other", "OSC52 Other", "Aether", "Aether"]
+        driver.execute.side_effect = [False, True]
+
+        def poll(check, message):
+            self.assertTrue(any(check() for _ in range(3)), message)
+
+        fixture["settle_competing_window"](focus, title, driver, poll)
+        self.assertEqual(focus.call_args_list, [call("OSC52 Other"), call("Aether")])
+        self.assertEqual(driver.execute.call_count, 2)
+        driver.click.assert_not_called()
+
+    def test_discarded_accessibility_tree_is_reacquired_by_pid(self):
+        class Stale(Exception):
+            domain = "atspi_error"
+            message = "The application no longer exists"
+
+        atspi, process, old, new = Mock(), Mock(), Mock(), Mock()
+        process.poll.return_value = None
+        desktop = atspi.get_desktop.return_value
+        desktop.get_child_count.return_value = 1
+        desktop.get_child_at_index.side_effect = [old, new, old, old]
+        old.get_process_id.return_value = new.get_process_id.return_value = process.pid
+        old.get_name.side_effect = Stale()
+        new.get_name.return_value = "Tools"
+        new.get_role.return_value = atspi.Role.PUSH_BUTTON
+        new.get_child_count.return_value = 0
+        ready = folder["ready_application"]
+        self.assertIsNone(ready(atspi, process, Stale))
+        self.assertIs(ready(atspi, process, Stale), new)
+        process.poll.side_effect = [None, 1]
+        with self.assertRaisesRegex(AssertionError, "exited"):
+            ready(atspi, process, Stale)
+        process.poll.side_effect = None
+        old.get_name.side_effect = RuntimeError("unrelated")
+        with self.assertRaisesRegex(RuntimeError, "unrelated"):
+            ready(atspi, process, Stale)
 
 
 class CommandEntryTests(unittest.TestCase):
