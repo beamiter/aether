@@ -5778,3 +5778,34 @@ test('local Codex artifact hints follow visible ranges and clear after repaint, 
  h.pointer('pointermove',{clientX:6*12+1,clientY:2});
  assert.equal(canvas.style.cursor,'');
 });
+
+test('Unified mode shares auto-sizing block prompt geometry, spare-viewport click focus and startup welcome',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const stored=new Map();
+ const storage={getItem:k=>stored.get(k)??null,setItem:(k,v)=>stored.set(k,String(v)),removeItem:k=>stored.delete(k)};
+ let receive;
+ const owner={epoch:1,generation:1,session:'9'.repeat(32)};
+ const h=harness(async(name,args)=>{
+  if(name==='claim_startup_options')return {apply:true,start:false,noRestore:false,execute:false,mode:null,defaultView:'unified',jshAvailable:true,workspaceEnabled:false};
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell'){receive=args.stream.onmessage;return null;}
+  if(name==='ack_local_stream')return null;
+  if(name==='local_command_blocks')return {owner:args.owner,enabled:true,blocks:[],bookmarked:[]};
+  return null;
+ },({epoch})=>({...channelHealth(epoch),chat:{surface:'prompt',prompt:'1',newest_completed:null}}),undefined,undefined,{},testChannel(),{initializeStartup,shellConfiguration,localStorage:storage});
+ for(let i=0;i<8;i++)await tick();
+ assert.equal(h.el('#active-pane').dataset.presentation,'unified');
+ assert.equal(h.el('#startup-welcome').hidden,false,'fresh Unified launch shows startup welcome');
+
+ await receive({owner,kind:'update',sequence:'1',frame:channelSnapshot({...raw,session:owner.session,epoch:1,revision:'1'}),
+  status:{...channelHealth(1),chat:{surface:'prompt',prompt:'1',newest_completed:null}}});
+ for(let i=0;i<4;i++)await tick();
+ assert.equal(h.el('#active-pane').dataset.chatSurface,'prompt');
+ assert.equal(h.el('#terminal-panes').style['--block-prompt-height'],'96px','Unified prompt computes --block-prompt-height via blockPromptGeometry');
+
+ let imeFocuses=0;
+ h.el('#ime-input').focus=()=>{imeFocuses++;};
+ const viewport=h.el('#active-pane .viewport');
+ viewport.handlers.click({target:viewport,defaultPrevented:false,ctrlKey:false});
+ assert.equal(imeFocuses,1,'clicking spare rows below Unified prompt focuses native terminal input');
+});

@@ -15,10 +15,36 @@ export function installCommandTimeline(document,{choose,review,goLive}){
         event.clientX<r.left-4||event.clientX>r.right+4)return -1;
     return Math.max(0,Math.min(rows.length-1,Math.floor((event.clientX-r.left)/r.width*rows.length)));
   }
+  function positionTip(index){
+    if(!tip.style)return;
+    const top=(rail.offsetTop??0)+(rail.offsetHeight??0);
+    if(top>0)tip.style.top=(top+4)+'px';
+    else tip.style.removeProperty?.('top');
+    const railRect=rail.getBoundingClientRect?.();
+    const panelRect=tip.offsetParent?.getBoundingClientRect?.()??rail.parentElement?.getBoundingClientRect?.();
+    if(!railRect||railRect.width<=0||!rows.length){
+      tip.style.removeProperty?.('left');
+      return;
+    }
+    const ratio=(index+0.5)/rows.length;
+    const containerWidth=panelRect?.width||railRect.width;
+    const anchorX=(railRect.left-(panelRect?.left??0))+ratio*railRect.width;
+    const tipWidth=tip.offsetWidth||0;
+    if(tipWidth>0&&containerWidth>0){
+      const margin=10;
+      const clamped=Math.max(margin,Math.min(containerWidth-tipWidth-margin,anchorX-tipWidth/2));
+      tip.style.left=Math.round(clamped)+'px';
+    }else{
+      const margin=10;
+      const clamped=Math.max(margin,Math.min(Math.max(margin,containerWidth-margin),anchorX));
+      tip.style.left=Math.round(clamped)+'px';
+    }
+  }
   function hint(index){
     if(index>=0){
       tip.textContent=(press&&press.start!==index?(1+Math.abs(press.start-index))+' selected · ':'')+describe(rows[index]);
       tip.hidden=false;
+      positionTip(index);
     }else{
       tip.hidden=true;tip.textContent='';
     }
@@ -26,6 +52,8 @@ export function installCommandTimeline(document,{choose,review,goLive}){
       const active=press&&index>=0&&i>=Math.min(press.start,index)&&i<=Math.max(press.start,index);
       if(active)marks[i].dataset.preview='true';
       else delete marks[i].dataset.preview;
+      if(index===i)marks[i].dataset.hover='true';
+      else delete marks[i].dataset.hover;
     }
   }
   function cancel(){

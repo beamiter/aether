@@ -120,12 +120,13 @@ function welcomeOnStartupEnabled(){
   if(savedStartup==='welcome')return true;
   return readPreference('aether.welcome-on-startup')!=='0';
 }
+const usesBlockPrompt=(presentation=activePane.dataset.presentation)=>presentation==='block'||presentation==='unified';
 function syncStartupWelcome(){
   if(!startupWelcome)return;
   if(startupWelcome.dataset?.consumed==='true')startupWelcomeConsumed=true;
   const visible=!startupWelcomeConsumed&&!!startupWelcomeSession&&owner?.session===startupWelcomeSession&&
     sshSession===null&&!changingTab&&localTabEpochs.size<=1&&
-    activePane.dataset.presentation==='block'&&activePane.dataset.chatSurface!=='running'&&
+    usesBlockPrompt()&&activePane.dataset.chatSurface!=='running'&&
     !document.querySelector('#command-block-list')?.children?.length;
   startupWelcome.hidden=!visible;
   if(blockEmptyHint&&visible)blockEmptyHint.hidden=true;
@@ -3175,11 +3176,11 @@ colsInput.value ||= '100';rowsInput.value ||= '24';
 const sizes=resizeQueue({getEpoch:()=>changingTab||recovery?null:owner,invoke:(command,{epoch:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),onDone:async()=>{await poll();await history.refreshProjection();},onError:e=>{status.textContent=String(e?.message??e);}});
 const fitSize = document.querySelector('#fit-size');
 const fitViewport = document.querySelector('#active-pane .viewport');
-// At the bottom of the PTY, the spare rows below a Block prompt are outside
+// At the bottom of the PTY, the spare rows below a Block or Unified prompt are outside
 // the canvas. Clicking them should still focus the same native input owner.
 fitViewport.addEventListener('click',event=>{
   if(event.target===fitViewport&&!event.defaultPrevented&&!event.ctrlKey&&
-      activePane.dataset.presentation==='block'&&activePane.dataset.chatSurface==='prompt'){
+      usesBlockPrompt()&&activePane.dataset.chatSurface==='prompt'){
     focusTerminalSurface(!!owner&&!keyQueue.locked&&!input.disabled);
   }
 });
@@ -3266,7 +3267,7 @@ if (fitSize && fitViewport) {
   if(invoke&&typeof ResizeObserver==='function'){
     const observer=new ResizeObserver(entries=>{
       gridChanged();requestFit();
-      if(activePane.dataset.presentation==='block'&&entries.some(entry=>entry.target===fitViewport)){
+      if(usesBlockPrompt()&&entries.some(entry=>entry.target===fitViewport)){
         terminalChat.followCursor();
       }
     });
@@ -3505,7 +3506,7 @@ function revealLiveCursor(){
   if(!frame)return;
   const viewport=document.querySelector('#active-pane .viewport');
   const prompt=activePane.dataset.chatSurface==='prompt';
-  const block=prompt&&activePane.dataset.presentation==='block' ? blockPromptGeometry(frame) : null;
+  const block=prompt&&usesBlockPrompt() ? blockPromptGeometry(frame) : null;
   if(block&&block.height!==blockPromptHeight){
     blockPromptHeight=block.height;
     panes.style.setProperty('--block-prompt-height',`${block.height}px`);
@@ -4945,7 +4946,8 @@ const completedCommandShortcuts=[
   ['select-all','Select all retained command blocks',[['ctrl+a','Ctrl+A'],['ctrl+shift+a','Ctrl+Shift+A']]],
   ['toggle-bookmark','Toggle selected command bookmark',[['ctrl+shift+b','Ctrl+Shift+B']]],
 ].map(([mode,label,shortcuts])=>({id:`block:${mode}`,label,shortcuts,commandBlockNavigation:mode,
-  shortcutTargets:mode==='toggle-bookmark'?[]:[document.querySelector(`#command-block-${mode}`)],
+  shortcutTargets:mode==='toggle-bookmark'?[]:[document.querySelector(`#command-block-${mode}`),
+    ...(mode==='previous'?[document.querySelector('#block-older')]:mode==='next'?[document.querySelector('#block-newer')]:[])],
   enabled:()=>canBrowseCompletedCommands()&&(!['top','bottom','toggle-bookmark'].includes(mode)||blocks.hasCurrentCommandBlock()),
   shortcutEnabled:()=>!['running','fullscreen'].includes(terminalChat.currentSurface()),
   unavailableReason:()=> 'Requires a local jsh command-block view with a matching record.',
@@ -5025,7 +5027,7 @@ const actions=[
     enabled:()=>!!replacementSource(),shortcutEnabled:()=>!!replacementSource(),
     unavailableReason:()=> 'Select text in the terminal, command output or history first.',run:selectionReplace.open},
   {id:'block:search',label:'Find in completed commands',shortcuts:[['ctrl+shift+g','Ctrl+Shift+G'],['ctrl+alt+f','Ctrl+Alt+F']],
-    shortcutTargets:[document.querySelector('#command-block-toggle')],
+    shortcutTargets:[document.querySelector('#command-block-toggle'),document.querySelector('#block-find')],
     enabled:canBrowseCompletedCommands,
     shortcutEnabled:()=>!['running','fullscreen'].includes(terminalChat.currentSurface()),
     unavailableReason:()=> 'Requires a visible local jsh command-block view.',run:()=>blocks.toggleSearch()},
@@ -5299,7 +5301,7 @@ const appearance=installAppearance(document,invoke,(preferences,backend,refreshR
   for(const surface of [peerCanvas,historyCanvas,...passivePanes.map(pane=>pane.canvas)])repaintTerminalSurface(surface);
   if(readingPosition?.some(Boolean))scrollViewport(readingPosition,metrics.width,metrics.height);
   if(frame)describeCursor(frame);
-  if(frame&&activePane.dataset.presentation==='block')terminalChat.followCursor();
+  if(frame&&usesBlockPrompt())terminalChat.followCursor();
   history.refreshGeometry(oldHeight,oldWidth);
   blocks.restorePosition();
   document.dispatchEvent(new Event('aether-terminal-font'));
@@ -5454,7 +5456,7 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
   open:async configuration=>{
     await openShell({configuration});
     if(owner&&!startupWelcomeConsumed&&!startupSettings?.safeMode&&welcomeOnStartupEnabled()&&
-        configuration?.presentation==='block'&&sshSession===null&&localTabEpochs.size<=1){
+        usesBlockPrompt(configuration?.presentation)&&sshSession===null&&localTabEpochs.size<=1){
       startupWelcomeSession=owner.session;
       syncStartupWelcome();
     }else{

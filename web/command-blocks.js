@@ -992,6 +992,19 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     return node;
   }
 
+  function svgIcon(id){
+    if(!document.createElementNS)return null;
+    const ns='http://www.w3.org/2000/svg';
+    const svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('class','ui-icon');
+    svg.setAttribute('aria-hidden','true');
+    svg.setAttribute('viewBox','0 0 24 24');
+    const use=document.createElementNS(ns,'use');
+    use.setAttribute('href','#'+id);
+    svg.append(use);
+    return svg;
+  }
+
   function reviewControls(){
     const usable=choices.size>=2;
     reviewForm.hidden=!usable;
@@ -1408,8 +1421,61 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(elapsed)outcome.dataset.duration=elapsed;
     outcome.title=outcomeLabel+(elapsed?' · Observed running time ≈ '+elapsed:'');
     outcome.setAttribute('aria-label',outcome.title);
-    summary.append(outcome,command);
+    const rowActions=element('span',undefined,'command-block-row-actions');
+    const fold=element('button',undefined,'command-block-fold');
+    fold.type='button';
+    const foldSvg=svgIcon('icon-chevron');
+    if(foldSvg)fold.append(foldSvg);
+    const syncFold=()=>{
+      fold.setAttribute('aria-expanded',String(card.open));
+      fold.setAttribute('aria-label',card.open?'Collapse command output':'Expand command output');
+      fold.title=card.open?'Collapse output (Ctrl+Alt+Z)':'Expand output (Ctrl+Alt+Z)';
+    };
+    syncFold();
+    fold.addEventListener('click',event=>{
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      if(!canBrowseBlocks())return;
+      rememberCommandBlock(block);
+      card.open=!card.open;
+      syncFold();
+      if(!card.open)lines?.sync();
+      regions.visibilityChanged();
+      showLiveState();
+    });
+    const pin=element('button',undefined,'command-block-bookmark');
+    pin.type='button';
+    pin.setAttribute('aria-label','Bookmark command');
+    const starSvg=svgIcon('icon-star');
+    if(starSvg)pin.append(starSvg);
+    pin.append(element('span','Bookmark','command-block-bookmark-label'));
+    pin.addEventListener('click',event=>{
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      void changeBookmark(card,pin,attachment);
+    });
+    const inspect=element('button','Actions','command-block-inspect');
+    inspect.type='button';
+    inspect.setAttribute('aria-expanded','false');
+    inspect.title='Show command actions and metadata';
+    function inspectCard(open){
+      if(!canBrowseBlocks()||!rememberCommandBlock(block))return;
+      card.open=true;
+      syncFold();
+      if(open)card.dataset.inspecting='true';
+      else delete card.dataset.inspecting;
+      inspect.setAttribute('aria-expanded',String(open));
+      if(open)actions.scrollIntoView?.({block:'nearest'});
+    }
+    inspect.addEventListener('click',event=>{
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      inspectCard(card.dataset.inspecting!=='true');
+    });
+    rowActions.append(fold,pin,inspect);
+    summary.append(outcome,command,rowActions);
     summary.addEventListener('click',event=>{
+      if(event?.target?.closest?.('.command-block-row-actions'))return;
       const row=visibleNavigationRows().find(item=>sameRecord(item,block));
       if(!row)return;
       if(event?.shiftKey&&selectNavigationRange(row)){event.preventDefault();return;}
@@ -1425,6 +1491,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       rememberCommandBlock(row);
     });
     summary.addEventListener('keydown',event=>{
+      if(event?.target?.closest?.('.command-block-row-actions'))return;
       if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
       if(event.ctrlKey){
         if(event.shiftKey)return;
@@ -1452,26 +1519,21 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       if(!sameRecord(currentCommandBlock(),block)&&!rememberCommandBlock(block))return;
       if(runNavigation(action,{extend:event.shiftKey}))event.preventDefault();
     });
-    card.append(summary);
-    const inspection=element('div',undefined,'command-block-inspection');
-    const inspect=element('button','Actions','command-block-inspect');
-    inspect.type='button';
-    inspect.setAttribute('aria-expanded','false');
-    function inspectCard(open){
-      if(!canBrowseBlocks()||!rememberCommandBlock(block))return;
-      card.open=true;
-      inspect.setAttribute('aria-expanded',String(open));
-      if(open)actions.scrollIntoView?.({block:'nearest'});
-    }
-    inspect.addEventListener('click',()=>inspectCard(inspect.getAttribute('aria-expanded')!=='true'));
     summary.addEventListener('contextmenu',event=>{
       if(!chat||!canBrowseBlocks())return;
       event.preventDefault();
       inspectCard(true);
       actions.querySelector('button')?.focus({preventScroll:true});
     });
+    card.addEventListener('toggle',()=>{
+      syncFold();
+      if(!card.open)lines?.sync();
+      regions.visibilityChanged();
+    });
+    const inspection=element('div',undefined,'command-block-inspection');
+    const metaGroup=element('div',undefined,'command-block-meta-group');
     const provenance=element('p',`${restored?'Restored · ':''}PTY-reported OSC 133 · ${block.execution_id}`,'command-block-meta');
-    inspection.append(provenance);
+    metaGroup.append(provenance);
     if(block.output_source){
       const source=block.output_source;
       const start=source.start_size.join('×');
@@ -1479,9 +1541,11 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       const metadata=element('p',`PTY bytes [${source.byte_start}, ${source.byte_end}) · marker events ${source.start_event}–${source.end_event} · grid ${grid}`,
         'command-block-meta command-block-output-source');
       if(source.stream_id)metadata.title=`PTY stream ${source.stream_id}\nExecution ${source.execution_id}`;
-      inspection.append(metadata);
+      metaGroup.append(metadata);
     }
-    if(block.cwd)inspection.append(element('p',block.cwd,'command-block-meta'));
+    if(block.cwd)metaGroup.append(element('p',block.cwd,'command-block-meta'));
+    inspection.append(actions,metaGroup);
+    card.append(summary,inspection);
     const gitReview=reviewGit&&!restored&&block.exit===0&&
       ['git diff','git diff .','git diff --'].includes(block.command.trim())&&
       (block.output.kind!=='text'||!block.output.text.trim());
@@ -1548,10 +1612,6 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         filterButton.addEventListener('click',()=>showOutputFilter(block));
         actions.append(filterButton);
       }
-      card.addEventListener('toggle',()=>{
-        if(!card.open)lines?.sync();
-        regions.visibilityChanged();
-      });
       const copy=element('button',block.output.truncated?'Copy retained output':'Copy output','command-block-copy');
       copy.type='button';
       copy.addEventListener('click',async()=>{
@@ -1664,12 +1724,6 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       });
       actions.append(button);
     }
-    const pin=element('button','Bookmark','command-block-bookmark');
-    pin.type='button';
-    pin.setAttribute('aria-label','Bookmark command');
-    pin.addEventListener('click',()=>void changeBookmark(card,pin,attachment));
-    inspection.append(actions);
-    card.append(inspection,inspect,pin);
     return card;
   }
 
@@ -1833,6 +1887,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   older.addEventListener('click',()=>navigateCommandBlocks('previous'));
   newer.addEventListener('click',()=>navigateCommandBlocks('next'));
   findButton.addEventListener('click',toggleSearch);
+  document.querySelector('#block-search-close')?.addEventListener('click',()=>{
+    if(commandSearchOpen)closeSearch();
+    else{search.suspend();tools.open=false;returnToTerminal();}
+  });
   quickCopy.addEventListener('click',()=>copyCommands());
   removeSelected.addEventListener('click',()=>askClear(true));
   list.addEventListener('keydown',event=>{

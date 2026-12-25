@@ -464,7 +464,23 @@ dialog .buttons {
   --block-edge: var(--failure);
   --block-background: color-mix(in srgb, var(--panel), var(--failure) 9%);
 }
-.command-block-inspect {display: none;}
+.command-block-inspect, .command-block-fold {display: none;}
+.command-block-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: 8px;
+  vertical-align: middle;
+  user-select: none;
+}
+.command-block-bookmark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.command-block-bookmark .ui-icon {width: 14px; height: 14px; flex: none;}
+.command-block-bookmark[aria-pressed="true"] .ui-icon {fill: currentColor;}
 #command-block-tools > summary {cursor: pointer; font-weight: 600; color: var(--muted);}
 #command-block-tools > summary:hover {color: inherit;}
 #command-block-status:empty {display: none;}
@@ -543,8 +559,19 @@ dialog .buttons {
   background: var(--terminal-canvas-bg);
   color: var(--terminal-fg);
   --accent: var(--terminal-accent, #85afff);
+  --accent-2: var(--terminal-accent, #6eb5ff);
   --success: var(--terminal-success, #3cd0a8);
   --failure: var(--terminal-failure, #f47882);
+  --muted: color-mix(in srgb, var(--terminal-fg) 68%, var(--terminal-canvas-bg));
+  --border: color-mix(in srgb, var(--terminal-fg) 22%, var(--terminal-canvas-bg));
+  --border-subtle: color-mix(in srgb, var(--terminal-fg) 14%, transparent);
+  --border-strong: color-mix(in srgb, var(--terminal-fg) 34%, var(--terminal-canvas-bg));
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent-mid: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 52%, var(--border));
+  --surface-control: color-mix(in srgb, var(--terminal-fg) 10%, var(--terminal-canvas-bg));
+  --surface-control-hover: color-mix(in srgb, var(--terminal-fg) 17%, var(--terminal-canvas-bg));
+  --surface-ghost-hover: color-mix(in srgb, var(--terminal-fg) 7%, transparent);
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
@@ -553,7 +580,6 @@ dialog .buttons {
 #terminal-chat-transcript .command-block > summary {
   display: grid;
   gap: 5px;
-  padding-inline-end: 6.5rem;
 }
 #terminal-chat-transcript .command-block > summary::-webkit-details-marker {display: none;}
 #terminal-chat-transcript .command-block-command {
@@ -571,20 +597,58 @@ dialog .buttons {
 #terminal-chat-transcript [data-copy-region]::selection,
 #terminal-chat-transcript [data-copy-region] ::selection,
 #block-lines-result::selection {background: var(--terminal-selection);}
+#terminal-chat-transcript .command-block-row-actions {
+  margin-inline-start: 0;
+  gap: 3px;
+  align-self: start;
+  min-height: var(--terminal-cell-height, 24px);
+}
+#terminal-chat-transcript .command-block-bookmark-label {display: none;}
+#terminal-chat-transcript .command-block-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+#terminal-chat-transcript .command-block-fold .ui-icon {
+  width: 13px;
+  height: 13px;
+  transition: transform var(--t-fast);
+}
+#terminal-chat-transcript .command-block:not([open]) .command-block-fold .ui-icon {
+  transform: rotate(-90deg);
+}
+#terminal-chat-transcript .command-block-fold:hover:enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
 #terminal-chat-transcript .command-block-inspect {
-  display: block;
-  position: absolute;
-  inset: 8px 10px auto auto;
-  padding: 3px 8px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  height: 22px;
+  box-sizing: border-box;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--surface-control) 75%, transparent);
   border-color: var(--border-subtle);
   color: var(--muted);
   font-weight: 550;
   font-size: 11px;
+  white-space: nowrap;
 }
-#terminal-chat-transcript .command-block-inspect:hover:enabled {color: inherit; border-color: var(--border-strong);}
-#terminal-chat-transcript .command-block-inspection:has(+ .command-block-inspect[aria-expanded="false"]) {display: none;}
+#terminal-chat-transcript .command-block-inspect:hover:enabled,
+#terminal-chat-transcript .command-block-inspect[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+#terminal-chat-transcript .command-block:not([data-inspecting="true"]) > .command-block-inspection {display: none;}
 #terminal-chat-transcript .command-block-empty-output {display: none;}
 #terminal-chat-transcript .command-block :is(textarea, .command-block-annotated-output) {
   box-sizing: border-box;
@@ -1792,7 +1856,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   box-sizing: border-box;
   background: radial-gradient(ellipse 80% 72% at 50% 48%, rgba(66, 133, 244, .08), transparent 72%);
 }
-#active-pane:not([data-presentation="block"]) #startup-welcome,
+#active-pane:not([data-presentation="block"], [data-presentation="unified"]) #startup-welcome,
 #active-pane[data-chat-surface="running"] #startup-welcome,
 #active-pane[data-chat-surface="fullscreen"] #startup-welcome {
   display: none;

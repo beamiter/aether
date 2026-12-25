@@ -892,3 +892,119 @@ test('reading context measures logarithmically at boundaries and only its curren
   cards.get(rows[3001]).hidden=true;
   assert.equal(readingCommandAtViewport(rows,get,200*3001+100,current),null,'filtered cards cannot become context');
 });
+
+test('Unified command block places inline row actions in summary and renders actions-first inspection above output',async()=>{
+  const {get,document}=commandBlockDom();
+  document.createElementNS=(_ns,tag)=>({
+    tagName:tag.toUpperCase(),children:[],attributes:{},
+    setAttribute(name,value){this.attributes[name]=value;},
+    append(...items){this.children.push(...items);},
+    querySelector(){return null;},
+  });
+  let returned=0;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:[{...block,exit:1,output:{kind:'text',text:'line 1\nline 2\n'}}]}),
+    copyText:async()=>{},returnToTerminal(){returned++;},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'4','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const card=get('#command-block-list').children[0];
+  const [summary,inspection,output]=card.children;
+  assert.equal(summary.tagName,'SUMMARY');
+  assert.equal(inspection.className,'command-block-inspection','inspection renders directly beneath summary, above output');
+  assert.equal(output.tagName,'PRE');
+  assert.equal(inspection.children[0].className,'command-block-actions','action buttons render first inside inspection');
+  assert.equal(inspection.children[1].className,'command-block-meta-group','secondary OSC 133 metadata follows actions');
+
+  const rowActions=summary.querySelector('.command-block-row-actions');
+  assert.ok(rowActions,'row actions cluster lives inline inside summary');
+  const fold=rowActions.querySelector('.command-block-fold');
+  const pin=rowActions.querySelector('.command-block-bookmark');
+  const inspect=rowActions.querySelector('.command-block-inspect');
+  assert.ok(fold&&pin&&inspect);
+  assert.equal(pin.children[0].tagName,'SVG','bookmark uses crisp inline SVG icon');
+  assert.equal(pin.attributes['aria-label'],'Bookmark command');
+  assert.equal(fold.attributes['aria-expanded'],'true');
+
+  assert.equal(card.dataset.inspecting,undefined);
+  inspect.click();
+  assert.equal(card.dataset.inspecting,'true');
+  assert.equal(inspect.attributes['aria-expanded'],'true');
+  inspect.click();
+  assert.equal(card.dataset.inspecting,undefined);
+  assert.equal(inspect.attributes['aria-expanded'],'false');
+
+  fold.click();
+  assert.equal(card.open,false);
+  assert.equal(fold.attributes['aria-expanded'],'false');
+  fold.click();
+  assert.equal(card.open,true);
+  assert.equal(fold.attributes['aria-expanded'],'true');
+
+  // Inline search close button closes search and returns focus to terminal.
+  blocks.openFromCommand('search');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(get('#command-block-tools').dataset.search,'true');
+  get('#block-search-close').click();
+  assert.equal(get('#command-block-tools').dataset.search,undefined);
+  assert.equal(get('#command-block-tools').open,false);
+  assert.equal(returned,1);
+});
+
+test('timeline tracks hovered tick state and positions its tooltip dynamically below the rail',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
+    exit:sequence===5?1:0,command:'cmd '+sequence}));
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:rows}),returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const rail=get('#block-timeline'),tip=get('#block-timeline-tip');
+  tip.style={removeProperty(k){delete this[k];}};
+  tip.offsetWidth=160;
+  tip.offsetParent={getBoundingClientRect:()=>({left:0,top:0,width:420,height:300})};
+  rail.offsetTop=64;rail.offsetHeight=18;
+  rail.getBoundingClientRect=()=>({top:64,bottom:82,left:12,right:412,width:400});
+
+  rail.events.pointermove({clientX:260,clientY:72,pointerId:1});
+  assert.equal(tip.hidden,false);
+  assert.equal(tip.style.top,'86px','tooltip tracks wrapped block bar directly below timeline rail');
+  assert.equal(tip.style.left,'182px','tooltip centers near hovered tick inside panel bounds');
+  assert.deepEqual(rail.children.map(span=>span.dataset.hover??null),[null,null,'true',null]);
+
+  rail.events.pointerleave();
+  assert.equal(tip.hidden,true);
+  assert.deepEqual(rail.children.map(span=>span.dataset.hover??null),[null,null,null,null]);
+});
+
+test('Unified CSS and HTML preserve contrast tokens, prompt card border sync, inline actions and search controls',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const read=rel=>readFileSync(new URL(rel,import.meta.url),'utf8');
+  const workbench=read('../web/workbench.css');
+  const style=read('../web/style.css');
+  const welcome=read('../web/welcome.css');
+  const html=read('../web/index.html');
+
+  assert.match(workbench,/\[data-presentation="block"\],\[data-presentation="unified"\][\s\S]*--block-prompt-height/);
+  assert.match(workbench,/\.viewport:focus-within\s*~\s*#terminal-chat-dock/);
+  assert.doesNotMatch(workbench,/\.viewport:focus-within\s*\+\s*#terminal-chat-dock/);
+  assert.match(welcome,/\[data-presentation="block"\],\[data-presentation="unified"\][\s\S]*--prompt-height:\s*var\(--block-prompt-height/);
+  assert.match(workbench,/#active-pane\[data-presentation="unified"\]\s+\.command-block\s*\{[^}]*background:\s*var\(--block-background,\s*transparent\)/);
+  assert.match(style,/#terminal-chat-transcript\s+#command-block-list\s*\{[^}]*--border-subtle:[^}]*--accent-soft:/s);
+  assert.match(workbench,/#block-bar\s+#block-reading-context\s*\{[^}]*color:\s*var\(--ui-text/s);
+  assert.doesNotMatch(workbench,/right:\s*74px|padding-inline-end:\s*92px|content:\s*'Expand'/);
+  assert.match(workbench,/#block-bar\s+#block-remove:hover:enabled\s*\{[^}]*--danger-soft/);
+  assert.match(workbench,/#block-bar\s+:is\(#block-live,#block-review,#block-compare,#block-undo\):hover:enabled\s*\{[^}]*--accent-mid/);
+  assert.match(workbench,/#block-timeline\s*>\s*\[data-hover=true\]/);
+  assert.match(html,/id="icon-star"/);
+  assert.match(html,/id="block-search-close"/);
+  for(const pattern of [
+    /id="block-find"[^>]*Ctrl\+Shift\+G/,
+    /id="block-workspace"[^>]*Ctrl\+Shift\+Alt\+F/,
+    /id="block-older"[^>]*Ctrl\+Shift\+\[/,
+    /id="block-newer"[^>]*Ctrl\+Shift\+\]/,
+  ])assert.match(html,pattern);
+});
+
+

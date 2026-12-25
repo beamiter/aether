@@ -49,13 +49,13 @@
 #terminal-panes:has(> #active-pane[data-chat-surface="prompt"]):not(:has(> section:not(#active-pane, [hidden]))) #workspace-wallpaper {
   bottom: calc(min(32%, var(--prompt-height, var(--terminal-cell-height, 24px) * 2)) + 64px);
 }
-#terminal-panes:has(> #active-pane[data-presentation="block"]) #workspace-wallpaper {
+#terminal-panes:has(> #active-pane:is([data-presentation="block"],[data-presentation="unified"])) #workspace-wallpaper {
   --prompt-height: var(--block-prompt-height, 96px);
 }
 #terminal-panes[inert] > #workspace-wallpaper,
 #codex-ide-panel:not([hidden]) ~ #terminal-panes > #workspace-wallpaper,
 #terminal-panes:has(> #active-pane > #terminal-empty:not([hidden])) > #workspace-wallpaper,
-#terminal-panes:has(> #active-pane[data-presentation="block"][data-chat-surface="prompt"] #startup-welcome:not([hidden])) > #workspace-wallpaper {
+#terminal-panes:has(> #active-pane:is([data-presentation="block"],[data-presentation="unified"])[data-chat-surface="prompt"] #startup-welcome:not([hidden])) > #workspace-wallpaper {
   display: none;
 }
 #workspace-wallpaper:not([hidden]) ~ section,

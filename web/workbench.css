@@ -389,6 +389,10 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   background: var(--accent-soft);
 }
 #block-bar #block-live {padding-inline: 8px; white-space: nowrap;}
+#block-bar :is(#block-live,#block-review,#block-compare,#block-undo):hover:enabled {
+  background: var(--accent-mid);
+  color: var(--accent);
+}
 #block-filter {
   min-width: 0;
   padding: 3px 23px 3px 6px;
@@ -414,10 +418,11 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #block-timeline > span {
   flex: 1;
   pointer-events: none;
-  height: 3px;
+  height: 4px;
   background: var(--muted);
   border-radius: 2px;
   opacity: .48;
+  transition: height var(--t-fast), opacity var(--t-fast), box-shadow var(--t-fast);
 }
 #block-timeline > [data-outcome=ok] {background: var(--success);}
 #block-timeline > [data-slow=true] {background: var(--warning); height: 6px; opacity: .9;}
@@ -426,22 +431,30 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #block-timeline > :is([data-preview=true],[data-included=true],[data-current=true]) {
   opacity: 1; height: 10px; outline: 1px solid var(--accent);
 }
+#block-timeline > [data-hover=true] {
+  opacity: 1;
+  height: 11px;
+  box-shadow: 0 0 0 1px var(--accent);
+}
 #block-timeline > [data-current=true] {outline: 2px solid currentColor;}
 #block-timeline-tip {
   position: absolute;
-  margin: 55px 10px 0;
+  top: 55px;
+  left: 10px;
+  margin: 0;
   padding: 5px 9px;
   z-index: 4;
   background: var(--panel);
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
   pointer-events: none;
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - 20px);
   box-sizing: border-box;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
-  font-size: .92rem;
+  font-size: .9rem;
   font-variant-numeric: tabular-nums;
 }
 #command-block-no-bookmarks {padding-inline: 1rem; color: var(--muted);}
@@ -546,8 +559,17 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   border-color: transparent;
   background: transparent;
 }
-#active-pane[data-presentation="chat"] .command-block > summary {padding-inline: 5rem 0; justify-items: end;}
+#active-pane[data-presentation="chat"] .command-block > summary {
+  grid-template-columns: auto minmax(0,1fr);
+  align-items: center;
+  column-gap: 10px;
+}
+#active-pane[data-presentation="chat"] .command-block-row-actions {grid-column: 1; grid-row: 1; align-self: center;}
+#active-pane[data-presentation="chat"] .command-block-outcome {grid-column: 2; grid-row: 1; justify-self: end;}
 #active-pane[data-presentation="chat"] .command-block-command {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: end;
   border-radius: 12px 12px 2px 12px;
   padding: 8px 12px;
   background: var(--accent-mid);
@@ -555,7 +577,6 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   max-width: 100%;
   box-sizing: border-box;
 }
-#active-pane[data-presentation="chat"] .command-block-inspect {left: 0; right: auto;}
 #active-pane[data-presentation="chat"] .command-block :is(textarea,.command-block-annotated-output) {
   background: var(--terminal-canvas-bg);
   border-radius: 2px 12px 12px;
@@ -566,33 +587,39 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   flex: 0 0 auto;
   height: calc(var(--terminal-cell-height,24px) * 2);
   max-height: 32%;
-  margin: 0 9px;
+  margin: 0 10px;
   padding: 0 4px;
   overflow-y: hidden;
-  border: 1px solid var(--border);
+  border: 0;
   border-block: 10px solid var(--terminal-canvas-bg);
   box-shadow: 0 0 0 1px var(--border);
   border-radius: 10px 10px 0 0;
 }
 /* The toolbar is outside the real input clip. Retain space after the last
    grid row so a low prompt cannot pull previous command output into it. */
-#terminal-panes #active-pane[data-presentation="block"][data-chat-surface="prompt"] > .viewport {
+#terminal-panes #active-pane:is([data-presentation="block"],[data-presentation="unified"])[data-chat-surface="prompt"] > .viewport {
   height: var(--block-prompt-height, 96px);
   max-height: max(var(--terminal-cell-height, 24px), 32%);
 }
-#active-pane[data-presentation="block"][data-chat-surface="prompt"] > .viewport::after {
+#active-pane:is([data-presentation="block"],[data-presentation="unified"])[data-chat-surface="prompt"] > .viewport::after {
   content: "";
   display: block;
   height: 100%;
 }
 #active-pane[data-chat-surface="prompt"] #terminal-chat-dock {
+  position: relative;
+  z-index: 1;
   margin: 0 9px 10px;
   border: 1px solid var(--border);
+  border-top-color: var(--border-subtle);
   border-radius: 0 0 10px 10px;
   background: var(--panel);
 }
 #terminal-panes #active-pane[data-chat-surface="prompt"] > .viewport:focus-within {box-shadow: 0 0 0 1px var(--accent-border);}
-#active-pane[data-chat-surface="prompt"] .viewport:focus-within + #terminal-chat-dock {border-color: var(--accent-border);}
+#active-pane[data-chat-surface="prompt"] > .viewport:focus-within ~ #terminal-chat-dock {
+  border-color: var(--accent-border);
+  border-top-color: var(--border-subtle);
+}
 /* The shell briefly reports passthrough between OSC 133 markers. Keep its
    dock the same height as the prompt to avoid resizing a starting command. */
 #active-pane:is([data-chat-surface="prompt"],[data-chat-surface="passthrough"],[data-chat-surface="running"]) #terminal-chat-dock {
@@ -1025,9 +1052,13 @@ select:not([multiple]) {
   .terminal-actions > button, .toolbar-menu > summary {padding-inline: 3px;}
 }
 #active-pane[data-presentation="block"] .command-block > summary {
-  grid-template-columns: max-content minmax(0,1fr);
-  align-items: baseline;
+  grid-template-columns: max-content minmax(0,1fr) auto;
+  align-items: start;
   column-gap: 9px;
+}
+#active-pane[data-presentation="block"] .command-block-outcome {
+  align-self: start;
+  line-height: var(--terminal-cell-height, 24px);
 }
 #terminal-chat-transcript .command-block-command {
   background: transparent;
@@ -1066,25 +1097,40 @@ select:not([multiple]) {
 }
 #active-pane[data-presentation="unified"] .command-block {
   margin: 0;
-  padding: 9px 10px 7px;
+  padding: 8px 10px 7px 11px;
   border: 0;
   border-radius: 0;
-  border-inline-start: 2px solid transparent;
-  background: transparent;
+  border-inline-start: 3px solid transparent;
+  background: var(--block-background, transparent);
+  box-shadow: none;
   color: inherit;
+  transition: background var(--t-fast), border-color var(--t-fast), box-shadow var(--t-fast);
 }
 #active-pane[data-presentation="unified"] .command-block + .command-block {border-top: 1px solid var(--border-subtle);}
-#active-pane[data-presentation="unified"] .command-block[data-outcome="failure"] {border-inline-start-color: var(--failure);}
-#active-pane[data-presentation="unified"] .command-block:is([data-current="true"],[data-included="true"]) {
-  border-inline-start-color: var(--accent);
-  background: var(--accent-soft);
+#active-pane[data-presentation="unified"] .command-block:hover {
+  background: color-mix(in srgb, var(--terminal-fg) 4.5%, var(--block-background, transparent));
+}
+#active-pane[data-presentation="unified"] .command-block[data-bookmarked="true"] {
+  border-inline-start-color: color-mix(in srgb, var(--accent) 45%, transparent);
   box-shadow: none;
 }
+#active-pane[data-presentation="unified"] .command-block[data-outcome="failure"] {
+  border-inline-start-color: var(--failure);
+}
+#active-pane[data-presentation="unified"] .command-block[data-outcome="failure"] .command-block-outcome {
+  color: var(--failure);
+  background: color-mix(in srgb, var(--failure) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--failure) 36%, transparent);
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.45;
+  align-self: center;
+}
 #active-pane[data-presentation="unified"] .command-block > summary {
-  grid-template-columns: minmax(0,1fr) max-content;
-  align-items: baseline;
-  column-gap: 12px;
-  min-height: 21px;
+  grid-template-columns: minmax(0,1fr) auto auto;
+  align-items: start;
+  column-gap: 10px;
+  min-height: var(--terminal-cell-height, 24px);
   user-select: text;
 }
 #active-pane[data-presentation="unified"] .command-block-command {
@@ -1094,8 +1140,14 @@ select:not([multiple]) {
 #active-pane[data-presentation="unified"] .command-block-outcome {
   grid-column: 2;
   grid-row: 1;
+  align-self: start;
+  line-height: var(--terminal-cell-height, 24px);
   white-space: nowrap;
   user-select: none;
+}
+#active-pane[data-presentation="unified"] .command-block-row-actions {
+  grid-column: 3;
+  grid-row: 1;
 }
 #active-pane[data-presentation="unified"] .command-block:not([open]) .command-block-command::before {content: "▸ ";}
 #active-pane[data-presentation="unified"] .command-block[data-outcome="failure"] .command-block-command::before {color: var(--failure);}
@@ -1107,11 +1159,46 @@ select:not([multiple]) {
 }
 @container pane (width < 490px) {
   #active-pane[data-presentation="unified"] .command-block > summary,
-  #active-pane[data-presentation="block"] .command-block > summary {grid-template-columns: minmax(0,1fr);}
-  #active-pane[data-presentation="unified"] .command-block-outcome {grid-column: 1; grid-row: 1;}
-  #active-pane[data-presentation="unified"] .command-block-command {grid-row: 2;}
+  #active-pane[data-presentation="block"] .command-block > summary {
+    grid-template-columns: minmax(0,1fr) auto;
+    row-gap: 4px;
+  }
+  #active-pane[data-presentation="unified"] .command-block-outcome,
+  #active-pane[data-presentation="block"] .command-block-outcome {grid-column: 1; grid-row: 1; justify-self: start;}
+  #active-pane[data-presentation="unified"] .command-block-row-actions,
+  #active-pane[data-presentation="block"] .command-block-row-actions {grid-column: 2; grid-row: 1;}
+  #active-pane[data-presentation="unified"] .command-block-command,
+  #active-pane[data-presentation="block"] .command-block-command {grid-column: 1 / -1; grid-row: 2;}
 }
-#terminal-chat-transcript .command-block-inspect {border-radius: 5px;}
+#terminal-chat-transcript .command-block-inspection {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--terminal-fg) 4%, var(--terminal-canvas-bg));
+}
+#terminal-chat-transcript .command-block-actions {
+  margin-top: 0;
+  gap: 5px;
+}
+#terminal-chat-transcript .command-block-actions button {
+  padding: 3px 9px;
+  font-size: .86rem;
+  border-radius: var(--radius-sm);
+}
+#terminal-chat-transcript .command-block-meta-group {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  display: grid;
+  gap: 2px;
+}
+#terminal-chat-transcript .command-block-meta {
+  margin: 0;
+  font-size: .82rem;
+  line-height: 1.4;
+  opacity: .84;
+}
 
 /* Search leaves the matching command in view. The ellipsis opens the complete
    comparison, selection and export controls in the same panel. */
@@ -1149,22 +1236,34 @@ select:not([multiple]) {
 #command-block-tools[data-comparison] #command-review :is(pre,p) {margin: 6px 0;}
 #command-block-tools[data-comparison] #command-review pre {max-height: min(22rem,25vh);}
 #command-block-tools[data-comparison] #command-review button {padding: 4px 8px;}
+#command-block-tools:not([data-search]) #block-search-close {display: none;}
+#block-search-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+#block-search-close:hover:enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 #terminal-chat-transcript #command-block-tools[data-search] {
   max-height: min(60%, 40vh);
   padding-block: 9px;
 }
-#terminal-chat-transcript #command-block-tools[data-search] > :is(summary,#command-block-navigation,#command-review-form,#command-record-export,#command-review,#command-review-status,#command-block-status),
-#terminal-chat-transcript #command-block-tools[data-search] > .command-block-controls > :not(#command-block-bookmarked),
+#terminal-chat-transcript #command-block-tools[data-search] > :is(summary,.command-block-controls,#command-block-navigation,#command-review-form,#command-record-export,#command-review,#command-review-status,#command-block-status),
 #terminal-chat-transcript #command-block-search > label > span {display: none;}
-#terminal-chat-transcript #command-block-tools[data-search] > .command-block-controls {float: right; margin: 0 0 4px 8px;}
-#terminal-chat-transcript #command-block-search {gap: 5px;}
+#terminal-chat-transcript #command-block-search {gap: 5px; align-items: center;}
 #terminal-chat-transcript #command-block-search > label {flex: 1 1 12rem;}
 #terminal-chat-transcript .command-block-search-options {flex: 0 1 auto;}
 #terminal-chat-transcript #command-block-search-status {margin-block: 6px;}
 #terminal-chat-transcript #command-block-tools[data-search] #command-block-matches {max-height: 7rem;}
 #block-bar :is(#block-review,#block-compare,#block-undo) {background: var(--accent-soft); color: var(--accent); padding-inline: 8px;}
 #block-clear-preview {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28vh; overflow-y: auto; margin: 8px 0;}
-#block-bar #block-remove:hover {color: var(--failure);}
+#block-bar #block-remove:hover:enabled {color: var(--failure); background: var(--danger-soft);}
 #block-lines-form {
   display: block;
   margin: 5px 0 0;
@@ -1190,36 +1289,58 @@ select:not([multiple]) {
 }
 #active-pane[data-presentation="unified"] #block-lines-result {max-height: none; overflow: visible;}
 .command-block:is([data-outcome="suspended"],[data-outcome="interrupted"]) .command-block-outcome {color: var(--muted);}
-#terminal-chat-transcript .command-block > summary {padding-inline-end: 92px;}
-#active-pane[data-presentation="chat"] .command-block > summary {padding-inline: 92px 0;}
 #terminal-chat-transcript .command-block-bookmark {
-  position: absolute;
-  top: 8px;
-  right: 74px;
   padding: 0;
-  width: 23px;
+  width: 22px;
   height: 22px;
-  font-size: 0;
   color: var(--muted);
   border-color: transparent;
   background: transparent;
 }
-#terminal-chat-transcript .command-block-bookmark::before {content: '☆'; font: 16px/1 sans-serif;}
-#terminal-chat-transcript .command-block-bookmark[aria-pressed=true]::before {content: '★'; color: var(--accent);}
-#terminal-chat-transcript .command-block-bookmark:hover {background: var(--accent-soft); color: var(--accent);}
-#active-pane[data-presentation="chat"] .command-block-bookmark {left: 64px; right: auto;}
+#terminal-chat-transcript .command-block-bookmark[aria-pressed="true"] {
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+#terminal-chat-transcript .command-block-bookmark:hover:enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
+#terminal-chat-transcript .command-block-row-actions > button {
+  opacity: .34;
+  transition: opacity var(--t-fast), background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+#terminal-chat-transcript .command-block:is(:hover,:focus-within,[data-current="true"]) .command-block-row-actions > button,
+#terminal-chat-transcript .command-block-bookmark[aria-pressed="true"],
+#terminal-chat-transcript .command-block-inspect[aria-expanded="true"],
+#terminal-chat-transcript .command-block:not([open]) .command-block-fold {
+  opacity: 1;
+}
+#terminal-chat-transcript .command-block:not([open]) .command-block-fold {color: var(--accent);}
 #terminal-chat-transcript .command-block[data-included=true] {
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
-#terminal-chat-transcript .command-block summary {cursor: pointer;}
-#terminal-chat-transcript .command-block:not([open]) > summary {padding-inline: 0;}
-#terminal-chat-transcript .command-block:not([open]) > summary::after {content: 'Expand'; font-size: .85rem; color: var(--muted);}
-@container pane (width < 400px) {
-  #terminal-chat-transcript .command-block[open] {padding-top: 37px;}
-  #terminal-chat-transcript .command-block[open] > summary {padding-inline: 0 !important;}
-  #terminal-chat-transcript #command-block-tools[data-search] > .command-block-controls {float: none;}
+#active-pane[data-presentation="unified"] #command-block-list .command-block[data-included="true"] {
+  border-inline-start-color: color-mix(in srgb, var(--accent) 55%, var(--terminal-fg) 22%);
+  background: color-mix(in srgb, var(--accent) 8%, var(--block-background, transparent));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 22%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) 22%, transparent);
 }
+#active-pane[data-presentation="unified"] #command-block-list .command-block[data-current="true"] {
+  border-inline-start-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--block-background, transparent));
+  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--accent) 28%, transparent);
+}
+#active-pane[data-presentation="unified"] #command-block-list .command-block[data-current="true"][data-included="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--block-background, transparent));
+}
+#active-pane[data-presentation="unified"] #command-block-list .command-block[data-outcome="failure"]:is([data-current="true"],[data-included="true"]) {
+  box-shadow: inset 2px 0 0 var(--failure);
+  background: color-mix(in srgb, var(--accent) 11%, color-mix(in srgb, var(--failure) 8%, var(--block-background, transparent)));
+}
+#terminal-chat-transcript .command-block summary {cursor: pointer;}
 
 #command-palette {width: 46rem; max-width: calc(100vw - 32px);}
 #palette-scopes {display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0;}
@@ -1487,11 +1608,28 @@ select:not([multiple]) {
   display: block;
   flex: 1 1 0;
   min-width: 0;
+  padding: 3px 7px;
+  border-radius: var(--radius-sm);
   text-align: start;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--terminal-fg);
+  color: var(--ui-text, inherit);
+  font-family: var(--terminal-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: .88rem;
+  font-weight: 500;
+}
+#block-bar #block-reading-context::before {
+  content: "⌃";
+  display: inline-block;
+  margin-inline-end: 5px;
+  color: var(--accent);
+  font-family: system-ui, sans-serif;
+  font-weight: 700;
+}
+#block-bar #block-reading-context:hover:enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 #block-reading-context:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px;}
 

@@ -44,6 +44,7 @@
   <symbol id="icon-notebook" viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 8h4m-4 4h4m-4 4h4m4-8h5m-5 4h3"/></symbol>
   <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></symbol>
   <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="icon-star" viewBox="0 0 24 24"><path d="m12 3.5 2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17.3 6.62 20.15l1.03-6L3.3 9.9l6-.9Z"/></symbol>
 </svg>
 <!-- Both welcome surfaces use the same decoration and theme controls. -->
 <svg class="ui-icon-library" aria-hidden="true">
@@ -972,10 +973,10 @@
       <button id="block-remove" type="button" hidden title="Remove selected commands… (Delete)" aria-label="Remove selected commands" aria-keyshortcuts="Delete"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
       <button id="block-undo" type="button" title="Undo the last removal or clear" hidden>Undo</button>
       <button type="button" id="block-live" title="Return to live terminal" aria-label="Return to live terminal" hidden>Return to live</button>
-      <button type="button" id="block-find" aria-label="Find in commands" title="Find in commands" ><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg></button>
-      <button type="button" id="block-workspace" aria-label="Search commands across panes" aria-haspopup="dialog" aria-controls="workspace-block-search" title="Search commands across panes"><svg class="ui-icon" aria-hidden="true"><use href="#icon-blocks"></use></svg></button>
-      <button type="button" id="block-older" aria-label="Previous command" title="Previous command" ><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
-      <button type="button" id="block-newer" aria-label="Next command" title="Next command" ><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+      <button type="button" id="block-find" aria-label="Find in commands" title="Find in commands (Ctrl+Shift+G)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg></button>
+      <button type="button" id="block-workspace" aria-label="Search commands across panes" aria-haspopup="dialog" aria-controls="workspace-block-search" title="Search commands across panes (Ctrl+Shift+Alt+F)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-blocks"></use></svg></button>
+      <button type="button" id="block-older" aria-label="Previous command" title="Previous command (Ctrl+Shift+[)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+      <button type="button" id="block-newer" aria-label="Next command" title="Next command (Ctrl+Shift+])"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
       <button type="button" id="block-options" aria-label="Command block tools" title="Command block tools" aria-expanded="false" aria-controls="command-block-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more"></use></svg></button>
     </div>
     <div id="block-timeline" hidden role="slider" aria-label="Command timeline" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1"
@@ -1025,6 +1026,7 @@
         <button id="command-block-preview" type="button" aria-haspopup="dialog" aria-controls="block-preview" aria-keyshortcuts="Control+P" disabled title="Preview matches without changing the selection (Ctrl+P)">Preview</button>
         <button id="command-block-query-clear" type="button">Clear search</button>
         <button id="command-block-search-reset" type="button" aria-keyshortcuts="Control+Shift+U">Reset search</button>
+        <button id="block-search-close" type="button" aria-label="Close command search" title="Close command search (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
         <div class="command-block-search-options" role="group" aria-label="Match options">
           <label title="Match case (Ctrl+I)"><input id="command-block-match-case" type="checkbox" aria-keyshortcuts="Control+I"> Match case</label>
           <label title="Regular expression (Ctrl+R)"><input id="command-block-regex" type="checkbox" aria-keyshortcuts="Control+R"> Regex</label>
