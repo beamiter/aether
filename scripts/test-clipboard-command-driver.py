@@ -13,6 +13,27 @@ folder = runpy.run_path(str(Path(__file__).with_name("probe-normal-folder-previe
 
 
 class WindowReadinessTests(unittest.TestCase):
+    def test_duplicate_tools_markers_do_not_authorize_a_control_action(self):
+        atspi, process, root = Mock(), Mock(), Mock()
+        process.poll.return_value = None
+        desktop = atspi.get_desktop.return_value
+        desktop.get_child_count.return_value = 1
+        desktop.get_child_at_index.return_value = root
+        root.get_process_id.return_value = process.pid
+        controls = [Mock(), Mock()]
+        root.get_child_count.return_value = len(controls)
+        root.get_child_at_index.side_effect = controls.__getitem__
+        for item in controls:
+            item.get_name.return_value = "Tools"
+            item.get_role.return_value = atspi.Role.PUSH_BUTTON
+            item.get_child_count.return_value = 0
+            item.get_state_set.return_value.contains.return_value = True
+        self.assertIs(folder["ready_application"](atspi, process, RuntimeError), root)
+        with self.assertRaisesRegex(AssertionError, "Ambiguous"):
+            folder["by_name"](root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON)
+        for item in controls:
+            item.get_action_iface.assert_not_called()
+
     def test_competing_window_has_mapped_before_settings_can_run(self):
         focus, title, driver = Mock(), Mock(), Mock()
         title.side_effect = ["Aether", "OSC52 Other", "OSC52 Other", "Aether", "Aether"]

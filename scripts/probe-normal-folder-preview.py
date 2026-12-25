@@ -29,14 +29,18 @@ def nodes(root):
                 queue.append(child)
 
 
-def by_name(root, atspi, name, *, role=None, focusable=False):
-    matches = [
+def matching_controls(root, atspi, name, *, role=None, focusable=False):
+    return (
         item for item in nodes(root)
         if item.get_name() == name and (role is None or item.get_role() == role)
         and item.get_state_set().contains(atspi.StateType.SHOWING)
         and item.get_state_set().contains(atspi.StateType.VISIBLE)
         and (not focusable or item.get_state_set().contains(atspi.StateType.FOCUSABLE))
-    ]
+    )
+
+
+def by_name(root, atspi, name, *, role=None, focusable=False):
+    matches = list(matching_controls(root, atspi, name, role=role, focusable=focusable))
     if len(matches) > 1:
         raise AssertionError("Ambiguous accessible control; no input sent")
     return matches[0] if matches else None
@@ -176,7 +180,11 @@ def ready_application(atspi, process, error_type):
         root = app_by_pid(atspi, process)
         if root is not None:
             root.clear_cache()
-            if by_name(root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON) is not None:
+            # The toolbar and the Workspace summary can both expose Tools.
+            # This is only a page-ready marker. The keyboard shortcut targets
+            # the unique, focused process window, never either Tools button.
+            tools = matching_controls(root, atspi, "Tools", role=atspi.Role.PUSH_BUTTON)
+            if next(tools, None) is not None:
                 return root
     except error_type as error:
         if error.domain != "atspi_error" or "application no longer exists" not in error.message.lower():
