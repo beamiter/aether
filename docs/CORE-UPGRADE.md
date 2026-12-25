@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## f7b3eb6 · 2026-12-25
+
+The session, bridge and desktop use `f7b3eb60321d3fd0f27f973977cd6ddcc0af9b77` for budgeted stream buffering and overrun diagnostics.
+
 ## d93fd46 · 2026-12-25
 
 The session, bridge and desktop use `d93fd4661290e51357520f91fd56450dfdd2d7ca` for event-driven stream playback.
