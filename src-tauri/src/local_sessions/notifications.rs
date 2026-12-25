@@ -42,6 +42,8 @@ pub(super) struct Notifications {
     enabled: bool,
     threshold_ms: u64,
     pub(super) window_active: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) window_blurs: u64,
 }
 
 impl Default for Notifications {
@@ -51,6 +53,8 @@ impl Default for Notifications {
             enabled: true,
             threshold_ms: 10_000,
             window_active: true,
+            #[cfg(target_os = "linux")]
+            window_blurs: 0,
         }
     }
 }
@@ -74,8 +78,10 @@ impl super::LocalSessions {
         self.notifications.window_active = active;
         #[cfg(target_os = "linux")]
         if !active {
+            self.notifications.window_blurs = self.notifications.window_blurs.wrapping_add(1);
             for owned in self.registry.sessions.values_mut() {
                 owned.captured_add = None;
+                owned.sandbox_click = None;
             }
         }
     }

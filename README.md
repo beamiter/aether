@@ -489,6 +489,10 @@ its pane and revision before selecting text.
 from visible terminal text and eligible recent output. Filter with the
 keyboard and press Enter to copy, Alt+1 through Alt+9 to choose a visible
 item, or Ctrl+Enter to copy the filtered list. It sends nothing to the shell.
+Use space-separated keywords in any order. For example, `type:path src .rs`
+matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
+`address`, `hash` and `uuid`. Line anchors such as `lib.rs#L7-L9` and visible
+`sandbox:/mnt/data/…` paths are copied as displayed.
 [Shell integration contract](SHELL-INTEGRATION-CONTRACT.md)
 
 **Ask about command** opens a fresh API conversation with a preview. Review the
@@ -1420,9 +1424,10 @@ narrower windows first. Versions without a path view, including
 | `w` | Copy all links and code blocks in collection order. |
 | `0` | Copy merged Markdown with filenames and line numbers, omitting parent directories. |
 | `1`–`8` | Copy just that excerpt in collection order, omitting parent directories. Other stale excerpts do not block it. |
+| `9` | Merge adjacent or overlapping excerpts in place to free slots. Leave the clipboard unchanged. |
 | `n` | Relocate shifted excerpts in their original files without copying. |
 | `g` | Recheck and remove all changed or unreadable excerpts, keeping the others in order. |
-| `u` / `z` | Remove the last addition or clear all excerpts. |
+| `u` / `z` | Remove the current last excerpt or clear all excerpts. This does not undo a merge. |
 | `v` | Open the file with the searchable `:VimrcActions` palette. |
 | `t` / `s` | Reveal the file in SimpleTree or search project files with SimpleFinderFiles. |
 | `b` / `d` | Show SimpleGit blame or compare the current file with HEAD. |
@@ -1440,7 +1445,8 @@ uncertain, Vim restores its usual position and `y` copies only the file link.
 
 `x` and `r` use the visible highlighted code. With no highlight, copying
 starts at the first visible line number. A narrow pane without numbers
-can use a unique highlight. With neither cue, show at least two nonblank
+can use the surrounding lines to identify a repeated highlight. Only the
+highlighted lines are copied. With neither cue, show at least two nonblank
 rows that uniquely match the source. At the top they must match the
 beginning of the file. After scrolling, look for ↑ beside the first row
 and start on a complete, nonblank line. If that row could be part of a
@@ -1461,7 +1467,8 @@ collect and copy. Press `a`, `z`, `l` to collect, clear, then try copying
 links. The empty collection leaves the clipboard unchanged. Aether keeps
 input in attachment order while the file path appears and the original
 preview returns. Search and chat keep their text input. Changing the
-active session can cancel a pending request.
+active session can cancel a pending request. An editor or desktop viewer
+opens only after the original focused reader returns from the path view.
 
 **Remove overlap.** Collect lines 8–10 and 10–12, then press `0` to copy
 lines 8–12 once. Press `2` to copy the original second selection. The merged
@@ -1470,6 +1477,12 @@ It joins overlapping and adjacent ranges and keeps gaps between blocks.
 File numbers distinguish matching filenames. After `g`, the remaining
 slots are numbered consecutively. The numeric shortcuts omit directory
 names from headings. Check the filenames and source text before sharing.
+
+**Free up slots.** Press `9` to combine lines 8–10 and 10–12 into a single
+slot for lines 8–12. Each group keeps its earliest position. Remaining
+slots are renumbered. Gaps stay separate. If a source is stale or the
+result exceeds 256 lines per group or 64 KiB total, all slots stay intact.
+After merging, `u` drops the last slot. To keep separate slots, use `0`.
 
 `0`, `l` and `w` check every range before copying. If a range has changed
 or cannot be read, the clipboard stays untouched. Press `i` to check again

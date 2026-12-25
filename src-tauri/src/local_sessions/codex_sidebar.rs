@@ -73,12 +73,15 @@ enum Receipt {
 // The WebView serializes focus_shell behind the current key receipt. A
 // native window blur reaches LocalSessions independently, so check it under
 // the same lock as the attachment and frame on every step of the request.
+// A blur and refocus can both happen between two worker probes.
 fn with_active_window<T>(
     sessions: &Mutex<LocalSessions>,
+    blurs: &mut Option<u64>,
     operation: impl FnOnce(&mut LocalSessions) -> Result<T, String>,
 ) -> Result<T, String> {
     LocalSessions::with_lock(sessions, |local| {
-        if !local.notifications.window_active {
+        let current = local.notifications.window_blurs;
+        if !local.notifications.window_active || *blurs.get_or_insert(current) != current {
             return Err("Codex preview lost window focus".into());
         }
         operation(local)
@@ -153,6 +156,7 @@ impl SyncWait {
 
 fn with_shortcut_frame<T>(
     sessions: &Mutex<LocalSessions>,
+    blurs: &mut Option<u64>,
     owner: &Attachment,
     queueable: bool,
     mut start: impl FnMut(&mut super::OwnedLocalPty, u32, CellFrame, i32) -> Result<Option<T>, String>,
@@ -160,7 +164,7 @@ fn with_shortcut_frame<T>(
     let mut sync = SyncWait::default();
     loop {
         let mut waiting = false;
-        let result = with_active_window(sessions, |local| {
+        let result = with_active_window(sessions, blurs, |local| {
             local.check_folder_source(Some(owner))?;
             local.input_pty(owner, |owned, epoch| {
                 let mut held = None;
@@ -221,9 +225,14 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
     // GTK, the PTY worker and the other tabs free between observations.
     let receipt = tauri::async_runtime::spawn_blocking(move || {
         let mut reused = 0;
+        let mut blurs = None;
         let queueable = matches!(gesture, Gesture::Key(action) if action.queueable());
-        let start =
-            with_shortcut_frame(&sessions, &owner, queueable, |owned, epoch, frame, pid| {
+        let start = with_shortcut_frame(
+            &sessions,
+            &mut blurs,
+            &owner,
+            queueable,
+            |owned, epoch, frame, pid| {
                 let previous = owned.captured_add.take();
                 let bridge = &mut owned.bridge;
                 let action = match gesture {
@@ -285,7 +294,8 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                     }
                 }
                 Ok(Some((preview, feedback, frame)))
-            });
+            },
+        );
         if reused != 0 {
             return Receipt::Handled(reused);
         }
@@ -310,7 +320,7 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
         let mut consumed = 1;
         while !preview.expired() {
             std::thread::sleep(Duration::from_millis(10));
-            let result = with_active_window(&sessions, |local| {
+            let result = with_active_window(&sessions, &mut blurs, |local| {
                 local.input_pty(&owner, |owned, epoch| {
                     let bridge = &mut owned.bridge;
                     let Some((frame, pid)) = bridge.focused_alternate_frame() else {
@@ -337,12 +347,11 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                             other => return Ok(other),
                         };
                         bridge.text(epoch, "p")?;
-                        if preview.queueable() {
-                            staged = target;
-                            restoring = true;
-                            return Ok(Poll::Waiting);
-                        }
-                        target
+                        // An editor or viewer can steal focus too. Keep its
+                        // launch behind the same confirmed return as copy.
+                        staged = target;
+                        restoring = true;
+                        return Ok(Poll::Waiting);
                     };
                     Ok(Poll::Restore(match target {
                         Some(Target::Collect(excerpt)) => {
@@ -503,14 +512,19 @@ mod tests {
     #[test]
     fn native_blur_blocks_a_preview_step_before_the_queued_focus_report() {
         let sessions = Mutex::new(LocalSessions::default());
-        assert!(with_active_window(&sessions, |_| Ok(())).is_ok());
+        let mut blurs = None;
+        assert!(with_active_window(&sessions, &mut blurs, |_| Ok(())).is_ok());
         sessions.lock().unwrap().notification_window_focus(false);
-        assert!(with_active_window::<()>(&sessions, |_| {
+        assert!(with_active_window::<()>(&sessions, &mut blurs, |_| {
             panic!("a blurred preview must not touch the PTY or clipboard")
         })
         .is_err());
         sessions.lock().unwrap().notification_window_focus(true);
-        assert!(with_active_window(&sessions, |_| Ok(())).is_ok());
+        assert!(with_active_window::<()>(&sessions, &mut blurs, |_| {
+            panic!("refocusing must not revive the original request")
+        })
+        .is_err());
+        assert!(with_active_window(&sessions, &mut None, |_| Ok(())).is_ok());
     }
 
     #[test]
@@ -560,7 +574,8 @@ mod tests {
             ('0', Some(Action::Portable(None))),
             ('1', Some(Action::Portable(Some(0)))),
             ('8', Some(Action::Portable(Some(7)))),
-            ('9', None),
+            ('9', Some(Action::Merge)),
+            ('m', None),
             ('i', Some(Action::Check)),
             ('n', Some(Action::Relocate)),
             ('g', Some(Action::Prune)),
@@ -583,7 +598,7 @@ mod tests {
         }
         for ch in [
             'v', 't', 's', 'b', 'd', 'y', 'x', 'r', 'h', 'a', 'w', 'l', 'i', 'n', 'g', 'u', 'z',
-            '0', '1', '8',
+            '0', '1', '8', '9',
         ] {
             let native = Some(NativeKeyState {
                 base: Some(ch),
@@ -679,6 +694,9 @@ impl LocalSessions {
         owner: &Attachment,
         report: tauri_terminal_frame_bridge::live::MouseReport,
     ) -> Result<(bool, Option<String>), String> {
+        // A delayed WebView focus report can still describe the old reader
+        // after a native blur. Keep forwarding the mouse report to the PTY.
+        let active = self.notifications.window_active;
         self.input_pty(owner, |owned, epoch| {
             let (kind, row, col, generation, layout) = report.local_link_gesture();
             if kind != LinkGesture::Motion {
@@ -688,6 +706,7 @@ impl LocalSessions {
             let pending = owned.sandbox_click.take();
             let current = if (kind == LinkGesture::Press
                 || (kind == LinkGesture::Release && pending.is_some()))
+                && active
                 && !owned.remote_shell
                 && !crate::cli::launch_options().safe_mode
             {
@@ -720,7 +739,7 @@ impl LocalSessions {
                     {
                         open = Some(uri);
                     }
-                    (LinkGesture::Motion, _, Some(prior)) if prior.point == point => {
+                    (LinkGesture::Motion, _, Some(prior)) if active && prior.point == point => {
                         owned.sandbox_click = Some(prior)
                     }
                     _ => {}

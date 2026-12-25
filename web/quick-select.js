@@ -102,8 +102,9 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   function filter(){
     if(!snapshot)return;
     const needle=query.value.trim().toLowerCase();
-    const tokens=needle?needle.split(/\s+/):[];
-    rows=items.filter(item=>(!type.value||item.kind===type.value)&&tokens.every(token=>item.search.includes(token)));
+    const tokens=needle?[...new Set(needle.split(/\s+/))]:[];
+    rows=items.filter(item=>(!type.value||item.kind===type.value)&&tokens.every(token=>
+      token.startsWith('type:')?item.kind.toLowerCase()===token.slice(5):item.search.includes(token)));
     index=-1;
     const id=generation;
     list.replaceChildren(...rows.map((item,i)=>{

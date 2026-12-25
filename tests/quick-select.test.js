@@ -94,3 +94,19 @@ test('closing and changing the owner retire all pending reads, while Alt shortcu
   assert.equal(h.get().open,false);
   assert.equal(h.get('-items').children.length,0);
 });
+
+test('exact type terms combine with keywords and the dropdown without refreshing',async()=>{
+  const h=harness();
+  h.picker.open();
+  h.reads[0](results);await tick();
+  h.filter('  :42   TyPe:Path  .RS ');
+  assert.equal(h.get('-detail').textContent,'./a.rs:42');
+  h.get('-type').value='URL';h.get('-type').events.change();
+  assert.equal(h.get('-items').children.length,0);
+  h.filter('type:url type:path');
+  assert.equal(h.get('-items').children.length,0);
+  h.filter('  ?b  type:URL');
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,['https://example.test/a?b']);
+  assert.equal(h.reads.length,1);
+});

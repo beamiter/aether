@@ -16,6 +16,7 @@ use jterm_remote_client as jwm_remote_session;
 mod agent_workspace;
 mod ai_settings;
 mod appearance;
+mod artifact_uri;
 mod cli;
 #[cfg(target_os = "linux")]
 mod codex_ide;
