@@ -6192,6 +6192,67 @@ test('the first plain startup submits one fitted grid before its Channel without
  }
 });
 
+test('first shell keeps new typing and Enter behind the startup text receipt',async()=>{
+ for(const accepted of [true,false]){
+  const opening=deferred(),receipt=deferred(),sent=[];
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+   if(name==='open_shell')return opening.promise;
+   if(name==='text_shell'){sent.push(args.text);return receipt.promise;}
+   if(name==='text_strokes_shell'){
+    for(const [down] of args.events)sent.push(down.text);
+    return args.events.length;
+   }
+   if(name==='key_event_shell'){
+    const {name:key,phase,text}=args.event;
+    sent.push(key==='Enter'?phase+' Enter':text);
+    return key==='Enter';
+   }
+   return null;
+  },undefined,undefined,undefined,{},testChannel(),{initializeStartup,shellConfiguration,
+   installIme(field,options){
+    // The harness normally retains only one listener. Run startup capture
+    // before the live IME/key listeners and respect its AbortSignal.
+    field.addEventListener=(type,fn,{capture,signal}={})=>{
+     const previous=field.handlers[type];
+     field.handlers[type]=event=>{
+      if(!capture)previous?.(event);
+      if(!signal?.aborted)fn(event);
+      if(capture)previous?.(event);
+     };
+    };
+    return installIme(field,options);
+   }});
+  const field=h.el('#ime-input'),doc=h.el('#terminal-content').ownerDocument;
+  doc.querySelector=selector=>selector==='dialog[open]'?null:h.el(selector);
+  h.el('#paste-review').hidden=h.el('#codex-ide-panel').hidden=true;
+  h.focus('body');
+  field.focus=()=>h.focus('#ime-input');
+  field.blur=()=>h.focus('body');
+  const type=key=>{
+   const code=key==='Enter'?'Enter':key===' '?'Space':key==='.'?'Period':key==='3'?'Digit3':'Key'+key.toUpperCase();
+   const event={isTrusted:true,currentTarget:field,key,code,preventDefault(){this.defaultPrevented=true;}};
+   field.handlers.keydown({...event});
+   if(key!=='Enter')field.handlers.beforeinput({...event,inputType:'insertText',cancelable:true,data:key});
+   field.handlers.keyup({...event});
+  };
+  await tick();
+  assert.equal(doc.activeElement,field);
+  const prefix='python3 p',suffix='.py abcde';
+  for(const key of prefix)type(key);
+  await tick();assert.deepEqual(sent,[]);
+  opening.resolve(1);
+  await tick();assert.deepEqual(sent,[prefix]);
+  for(const key of suffix)type(key);
+  type('Enter');
+  await tick();assert.deepEqual(sent,[prefix],'no overtaking while the first text write is in flight');
+  if(accepted)receipt.resolve();else receipt.reject(Error('uncertain startup write'));
+  await tick();
+  assert.deepEqual(sent,accepted?[prefix,...suffix,'press Enter','release Enter']:[prefix]);
+  if(!accepted)assert.equal(h.el('#input').disabled,true);
+ }
+});
+
 test('a startup prefix is sent through the acknowledged first local owner only',async()=>{
  for(const [epoch,generation] of [[1,1],[2,1],[1,2]]){
   const opening=deferred(),sent=[];
