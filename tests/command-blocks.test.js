@@ -1007,4 +1007,31 @@ test('Unified CSS and HTML preserve contrast tokens, prompt card border sync, in
   ])assert.match(html,pattern);
 });
 
+test('Unified row quick-copy and quick-rerun actions work in one click without opening Actions drawer',async()=>{
+  const {get,document}=commandBlockDom();
+  const copied=[],reran=[];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,
+    read:async()=>snapshot,
+    returnToTerminal(){},
+    copyText:async text=>{copied.push(text);},
+    reviewRerun:async(_owner,target)=>{reran.push(target);},
+    canRerun:()=>true,
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const card=get('#command-block-list').children[0];
+  const rowActions=card.children[0].children.find(child=>child.className==='command-block-row-actions');
+  const quickCopy=rowActions.children.find(child=>child.className==='command-block-quick-copy');
+  const quickRerun=rowActions.children.find(child=>child.className==='command-block-quick-rerun');
+  assert.ok(quickCopy&&quickRerun,'Unified header exposes quick-copy and quick-rerun buttons');
 
+  await quickCopy.events.click({preventDefault(){},stopPropagation(){}});
+  assert.deepEqual(copied,[block.command]);
+  assert.equal(quickCopy.dataset.copied,'true');
+  assert.equal(card.dataset.inspecting,undefined,'quick-copy does not toggle inspection drawer');
+
+  quickRerun.events.click({preventDefault(){},stopPropagation(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(reran,[{sequence:block.sequence,revision:block.revision}]);
+});

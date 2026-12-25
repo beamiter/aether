@@ -2364,7 +2364,7 @@ const jshLocalTab={shell:'jsh',presentation:'terminal'};
 newJshTab.addEventListener('click',()=>{if(!newJshTab.disabled)return launchLocalTab(jshLocalTab);});
 newIntegrated.addEventListener('click',()=>{
   if(newIntegrated.disabled)return;
-  const configuration={shell:'jsh',presentation:'block'};
+  const configuration={shell:'jsh',presentation:'unified'};
   return owner?launchLocalTab(configuration):openShell({configuration});
 });
 retryTab.addEventListener('click',attemptLocalTab);

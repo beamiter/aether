@@ -1472,6 +1472,47 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       event?.stopPropagation?.();
       inspectCard(card.dataset.inspecting!=='true');
     });
+    if(copyText){
+      const quickCopy=element('button',undefined,'command-block-quick-copy');
+      quickCopy.type='button';
+      quickCopy.setAttribute('aria-label','Copy command');
+      quickCopy.title='Copy command';
+      const copySvg=svgIcon('icon-clipboard');
+      if(copySvg)quickCopy.append(copySvg);
+      quickCopy.addEventListener('click',async event=>{
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        if(!canBrowseBlocks()||getOwner()!==attachment||searchCard(block)!==card||card.hidden)return;
+        try{
+          await copyText(block.command);
+          if(getOwner()===attachment&&!panel.hidden){
+            quickCopy.dataset.copied='true';
+            setTimeout(()=>{if(quickCopy.isConnected)delete quickCopy.dataset.copied;},1200);
+            feedback('Command copied.');
+          }
+        }catch{
+          if(getOwner()===attachment&&!panel.hidden)feedback('Could not copy the command.');
+        }
+      });
+      rowActions.append(quickCopy);
+    }
+    if(reviewRerun&&!restored){
+      const quickRerun=element('button',undefined,'command-block-quick-rerun');
+      quickRerun.type='button';
+      quickRerun.setAttribute('aria-label','Run command again');
+      quickRerun.title='Run again… (Ctrl+Enter)';
+      const rerunSvg=svgIcon('icon-refresh');
+      if(rerunSvg)quickRerun.append(rerunSvg);
+      quickRerun.addEventListener('click',event=>{
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        if(!canBrowseBlocks()||getOwner()!==attachment||searchCard(block)!==card||card.hidden)return;
+        rememberCommandBlock(block);
+        if(sameRecord(rerunTarget(),block))void reviewSelectedRerun(block);
+        else feedback('Select one live command at an idle local jsh prompt.');
+      });
+      rowActions.append(quickRerun);
+    }
     rowActions.append(fold,pin,inspect);
     summary.append(outcome,command,rowActions);
     summary.addEventListener('click',event=>{
