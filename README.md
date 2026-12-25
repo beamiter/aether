@@ -1339,6 +1339,11 @@ memory. Only an explicit send submits a message.
 For fullscreen Codex CLI and other applications using mouse reporting,
 Aether sends one wheel event per recognized WebKitGTK mouse notch. Touchpad
 gestures keep accumulating fractional rows using the terminal cell height.
+On Wayland, Aether converts WebKitGTK finger deltas back to logical pixels.
+Reversing direction, typing, starting composition or pressing the mouse
+button cancels queued finger movement. In local terminal Vim, the input
+method follows the visible cursor on the alternate screen, including
+when composing after Chinese characters.
 
 In a local fullscreen Codex CLI session, left-click an image in a reply or
 its sidebar preview to open it in your default image viewer. Ctrl+click

@@ -8,7 +8,7 @@ import {installWorkspaceBlockSearch} from './workspace-block-search.js';
 import {installQuickSelect,quickSelectGrid} from './quick-select.js';
 import {installSelectionReplace} from './selection-replace.js';
 import {installOrganism} from './organism.js';
-import {imeCaretGeometry} from './ime-geometry.js';
+import {followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret} from './ime-geometry.js';
 import {acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget} from './terminal-close-review.js';
 import {mixedPaneKeys,mixedTree,passiveMixedFrames} from './mixed-pane-layout.js';
 import {readMixedWorkspaceLayout,saveMixedWorkspaceLayout} from './mixed-workspace-layout.js';
@@ -325,7 +325,7 @@ function paintLiveFrame(frame) {
 const visibleLiveFrame = () => liveSelection?.visibleFrame() ?? state;
 const imeInput=document.querySelector('#ime-input');
 const terminalPreedit=document.querySelector('#terminal-preedit');
-let imeLeft,imeTop;
+let imeLeft,imeTop,imeCaretOwner,imeCaretLayout;
 const historyCanvas=document.createElement('canvas');
 historyCanvas.id='inline-history-canvas';
 historyCanvas.setAttribute('aria-label','Codex terminal history');
@@ -369,6 +369,7 @@ function matchesMouseCanvas(mouse) {
 const terminalMouse = typeof canvas.setPointerCapture === 'function'
   ? installTerminalMouse({
     canvas,
+    getWindowBackend:()=>nativeWindowBackend,
     getFrame(pendingWheel = false) {
       if (input.disabled || changingTab || recovery || inlineHistory.active() || !canReportMouse(owner)) return null;
       const frame = visibleLiveFrame();
@@ -454,15 +455,24 @@ afterEnd:callback=>{
 // Linux asks for a fresh, owner-bound read on its UI loop; there is no
 // frontend command accepting arbitrary native cursor coordinates.
 let imeGeometryRequest=0,imeGeometryPending=false,imeGeometryActiveOwner=null,imeGeometryFlight=false,imeGeometryAgain=false;
-globalThis.__aetherTerminalImeGeometry=()=>imeCaretGeometry({document,element:imeInput,
-  owner:inputOwner(),layout:visibleLiveFrame()?.layout,composing:ime.isComposing()&&ime.compositionOwner()===inputOwner(),request:imeGeometryRequest});
+function imeGeometryOwner(){
+  const attachment=inputOwner();
+  if(!attachment||document.hidden||document.activeElement!==imeInput)return null;
+  if(ime.isComposing())return ime.compositionOwner()===attachment?attachment:null;
+  return attachment===localView()&&!liveSelection?.snapshot()&&followsTerminalCaret(attachment,visibleLiveFrame())?attachment:null;
+}
+globalThis.__aetherTerminalImeGeometry=()=>{
+  const frame=visibleLiveFrame();
+  return imeCaretGeometry({document,element:imeInput,owner:imeGeometryOwner(),frame,
+    layout:frame?.layout,composing:ime.isComposing(),request:imeGeometryRequest});
+};
 function refreshImeGeometry(){
-  if(!invoke || !ime.isComposing() || ime.compositionOwner()!==inputOwner() || document.hidden || document.activeElement!==imeInput || !inputOwner())return;
+  if(!invoke||!imeGeometryOwner())return;
   if(imeGeometryFlight){imeGeometryAgain=true;return;}
   if(imeGeometryPending)return;
   imeGeometryPending=true;
-  const flush=()=>{imeGeometryPending=false;const attachment=inputOwner();
-    if(!attachment || !ime.isComposing() || ime.compositionOwner()!==attachment || document.hidden || document.activeElement!==imeInput)return;
+  const flush=()=>{imeGeometryPending=false;const attachment=imeGeometryOwner();
+    if(!attachment)return;
     if(imeGeometryRequest===0xffffffff)return;
     if(imeGeometryFlight){imeGeometryAgain=true;return;}
     imeGeometryActiveOwner=attachment;imeGeometryFlight=true;
@@ -479,6 +489,7 @@ function retireImeGeometry(){
   // selection, native composition or the next focused editable's IM state.
   void invoke('refresh_terminal_ime_geometry',{owner:attachment,request:++imeGeometryRequest,retire:true}).catch(()=>{});
 }
+imeInput.addEventListener('focus',refreshImeGeometry);
 globalThis.addEventListener?.('resize',refreshImeGeometry);
 document.addEventListener?.('scroll',refreshImeGeometry,true);
 // WebKit can emit compositionend with the uncommitted preedit while the
@@ -3361,6 +3372,7 @@ function describeCursor(frame=visibleLiveFrame()){
   if(!frame)return;
   // The input and preedit share the painted grid's positioning origin.
   const left=frame.cursor_col*CELL_WIDTH,top=frame.cursor_row*CELL_HEIGHT;
+  const moved=left!==imeLeft||top!==imeTop;
   if(left!==imeLeft){
     imeInput.style.left=terminalPreedit.style.left=`${left}px`;
     imeLeft=left;
@@ -3369,7 +3381,15 @@ function describeCursor(frame=visibleLiveFrame()){
     imeInput.style.top=terminalPreedit.style.top=`${top}px`;
     imeTop=top;
   }
-  refreshImeGeometry();
+  // Vim can move its hidden cursor while repainting, then reveal it in a
+  // separate frame at that same cell. Refresh when it becomes eligible too.
+  const attachment=imeGeometryOwner();
+  if(attachment&&(moved||attachment!==imeCaretOwner||frame.layout!==imeCaretLayout||ime.isComposing())){
+    if(!ime.isComposing())syncEmptyImeCaret(imeInput,terminalPreedit,ime);
+    refreshImeGeometry();
+  }
+  imeCaretOwner=attachment;
+  imeCaretLayout=frame.layout;
   rememberLocalGeometry(state);
   const size=`${frame.cols} × ${frame.rows.length}`;
   if(terminalSize.textContent!==size)terminalSize.textContent=size;

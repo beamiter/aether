@@ -33,7 +33,7 @@ function sameMotion(left, right) {
   return samePosition && left.button === right.button && left.alt === right.alt && left.ctrl === right.ctrl;
 }
 
-export function installTerminalMouse({canvas, getFrame, send, focus, canRelease = () => false}) {
+export function installTerminalMouse({canvas, getFrame, send, focus, canRelease = () => false, getWindowBackend = () => null}) {
   let drag = null;
   let suppressClick = false;
   let fastFlight = null;
@@ -134,13 +134,21 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
     dispatchFast(frame, payload);
   }
 
-  function enqueueWheels(frame, geometry, payload, count) {
+  // Keep accepted IPC and discrete wheel reports ordered. Only unsubmitted
+  // finger motion can be superseded by a new gesture or direct input.
+  function stopFinger() {
+    if (wheelFraction?.finger) resetWheelFraction();
+    if (pendingWheels.length) pendingWheels = pendingWheels.filter(next => !next.finger);
+    if (!pendingWheels.length) endWheelWait();
+  }
+
+  function enqueueWheels(frame, geometry, payload, count, finger) {
     pendingWheels = pendingWheels.filter(next => sameOwner(next.frame, frame) && sameGeometry(next.geometry, geometry));
     const outstanding = pendingWheels.length + Number(fastFlight && wheelKind(fastFlight.payload));
     const admitted = Math.min(count, 64 - outstanding);
     if (!admitted) return;
     pendingMotion = null; // As before, a wheel takes priority over unaccepted motion.
-    const next = {frame, geometry, payload};
+    const next = {frame, geometry, payload, finger};
     for (let index = 0; index < admitted; index++) pendingWheels.push(next);
     drainFast();
   }
@@ -166,6 +174,7 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
   }
 
   canvas.addEventListener('pointerdown', event => {
+    stopFinger();
     if (localOverride(event)) resetWheelFraction();
     if (!drag) suppressClick = false;
     if (event.defaultPrevented || event.pointerType !== 'mouse' || !event.isPrimary || localOverride(event)) return;
@@ -219,10 +228,12 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
     }, {capture: true});
   }
   canvas.addEventListener('pointerleave', resetWheelFraction);
-  globalThis.addEventListener?.('blur', () => { resetWheelFraction(); clearDrag(); });
+  globalThis.addEventListener?.('blur', () => { stopFinger(); resetWheelFraction(); clearDrag(); });
+  globalThis.addEventListener?.('compositionstart', stopFinger, {capture:true});
   for (const type of ['keydown', 'keyup']) {
     globalThis.addEventListener?.(type, event => {
       if (['Alt', 'AltGraph', 'Control', 'Shift', 'Meta'].includes(event.key)) resetWheelFraction();
+      else if (type === 'keydown') stopFinger();
     }, {capture: true});
   }
 
@@ -243,11 +254,6 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
     event.preventDefault();
     const alt = Boolean(event.altKey), ctrl = Boolean(event.ctrlKey);
     const direction = Math.sign(event.deltaY);
-    if (!wheelFraction || !sameOwner(wheelFraction.frame, frame) ||
-        !sameGeometry(wheelFraction.geometry, geometry) || wheelFraction.alt !== alt ||
-        wheelFraction.ctrl !== ctrl || wheelFraction.direction !== direction) {
-      wheelFraction = {frame, geometry, alt, ctrl, direction, rows: 0};
-    }
     // WebKitGTK exposes an X11 wheel notch as a pixel distance (usually
     // 78 px) plus a legacy 120-unit notch. Preserve genuine pixel gestures,
     // including Wayland finger motion whose legacy axis is -3 * deltaY.
@@ -255,14 +261,27 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
     const discrete = mode === 0 && event.isTrusted === true &&
       Math.abs(legacy) === 120 && Math.sign(legacy) === -direction &&
       Math.abs(legacy + 3 * event.deltaY) > 0.5;
-    let rows = discrete ? direction : mode === 0 ? event.deltaY / (geometry[3] / frame.rows.length)
+    // As in inline history, WebKitGTK scales Wayland finger travel by
+    // four before dispatch. Convert it back before accumulating partial
+    // rows. A ten-pixel swipe also has a legacy magnitude of 120.
+    const finger = mode === 0 && event.isTrusted === true && getWindowBackend() === 'wayland' &&
+      Number.isFinite(legacy) && Math.abs(legacy + 3 * event.deltaY) <= 0.5;
+    if (finger && pendingWheels.some(next => next.finger &&
+        next.payload.kind !== (direction < 0 ? 'wheel_up' : 'wheel_down'))) stopFinger();
+    if (!wheelFraction || !sameOwner(wheelFraction.frame, frame) ||
+        !sameGeometry(wheelFraction.geometry, geometry) || wheelFraction.alt !== alt ||
+        wheelFraction.ctrl !== ctrl || wheelFraction.direction !== direction || wheelFraction.finger !== finger) {
+      wheelFraction = {frame, geometry, alt, ctrl, direction, finger, rows: 0};
+    }
+    const pixels = finger ? event.deltaY / 4 : event.deltaY;
+    let rows = discrete ? direction : mode === 0 ? pixels / (geometry[3] / frame.rows.length)
       : mode === 1 ? event.deltaY : event.deltaY * frame.rows.length;
     if (!Number.isFinite(rows)) rows = direction * 64;
     wheelFraction.rows += Math.max(-64, Math.min(64, rows));
     const whole = Math.trunc(wheelFraction.rows);
     wheelFraction.rows -= whole;
     if (whole) enqueueWheels(frame, geometry,
-      report(frame, whole < 0 ? 'wheel_up' : 'wheel_down', point, null, event), Math.abs(whole));
+      report(frame, whole < 0 ? 'wheel_up' : 'wheel_down', point, null, event), Math.abs(whole), finger);
   }, {passive: false});
 
   for (const type of ['click', 'auxclick', 'contextmenu']) {

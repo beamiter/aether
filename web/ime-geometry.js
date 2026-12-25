@@ -1,6 +1,29 @@
+// WebKit can keep reporting an empty textarea's old insertion point when
+// CSS moves it. Follow the live terminal caret before composition starts,
+// while excluding stale frames, selections, and the inactive shell.
+export function followsTerminalCaret(owner,frame) {
+  return !!owner && frame?.screen==='alternate' && frame.cursor_visible===true &&
+    frame.session===owner.session && frame.epoch===owner.epoch && frame.layout!=null;
+}
+
+// WebKitGTK can reuse the last selection's Wayland rectangle when CSS
+// moves an empty textarea. Recreate only this input's own collapsed caret.
+// Never interfere with a pending commit, preedit or unrelated selection.
+export function syncEmptyImeCaret(input,preedit,ime) {
+  if (!ime.isSettled() || !preedit.hidden || input.value ||
+      input.ownerDocument?.activeElement !== input) return false;
+  const selection=input.ownerDocument.getSelection();
+  if (!selection?.isCollapsed || selection.rangeCount !== 1 ||
+      selection.anchorNode?.childNodes[selection.anchorOffset] !== input) return false;
+  selection.removeAllRanges();
+  input.setSelectionRange(0,0);
+  return true;
+}
+
 // Read-only geometry: never changes the composing input, selection or focus.
-export function imeCaretGeometry({document,element,owner,layout,composing,request,window=globalThis}) {
-  if (!owner || !composing || document.hidden || document.activeElement!==element || !element.isConnected) return null;
+export function imeCaretGeometry({document,element,owner,layout,composing,frame,request,window=globalThis}) {
+  if (!owner || document.hidden || document.activeElement!==element || !element.isConnected) return null;
+  if (!composing && (!followsTerminalCaret(owner,frame) || String(frame.layout)!==String(layout))) return null;
   const box=element.getBoundingClientRect(),style=window.getComputedStyle(element);
   if (box.width<=0 || box.height<=0 || style.visibility==='hidden' || style.display==='none') return null;
   // A textarea's CSS box is not its line caret (font ascent/leading differ).

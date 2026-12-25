@@ -2,6 +2,7 @@ import { installTerminalKeys } from './terminal-keys.js';
 import {acceptChannelFrame, channelCounter} from './frames-v4.js';
 import {CELL_WIDTH,CELL_HEIGHT,TERMINAL_FONT,clearPaint,paint} from './frames.js';
 import {installIme} from './ime.js';
+import {syncEmptyImeCaret} from './ime-geometry.js';
 import {installPasteReview} from './paste.js';
 import {canPaintVim9, paintVim9} from './vim9-canvas.js';
 import {installProjectTools} from './vim9-project.js';
@@ -37,17 +38,7 @@ export function vimInputLayers(input, preedit) {
       align();
     },
     syncInsertCaret(ime) {
-      // WebKitGTK can keep the Wayland cursor rectangle from the last
-      // selection change when CSS moves an empty textarea. Recreate only
-      // this field's own collapsed caret, without changing focus or text.
-      if (!moved || !ime.isSettled() || !preedit.hidden || input.value ||
-          input.ownerDocument?.activeElement !== input) return;
-      const selection = input.ownerDocument.getSelection();
-      if (!selection?.isCollapsed || selection.rangeCount !== 1 ||
-          selection.anchorNode?.childNodes[selection.anchorOffset] !== input) return;
-      moved = false;
-      selection.removeAllRanges();
-      input.setSelectionRange(0, 0);
+      if (moved && syncEmptyImeCaret(input, preedit, ime)) moved = false;
     },
     show(text) {
       preedit.textContent = text;

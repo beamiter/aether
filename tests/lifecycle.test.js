@@ -19,6 +19,7 @@ import {createTerminalPaneGroups,validPaneGroupMetadata} from '../web/terminal-p
 import {installTerminalCursor} from '../web/terminal-cursor.js';
 import {admittedRows,rowCell,DenseChannelRow} from '../web/channel-rows.js';
 import {paneInputIntent} from '../web/pane-input-intent.js';
+import {followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret} from '../web/ime-geometry.js';
 import {installTerminalKeys,modifierKey,physicalStamp,terminalKeyName} from '../web/terminal-keys.js';
 import {directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from '../web/pane-geometry.js';
 import {makePassiveSurfaces} from '../web/passive-surfaces.js';
@@ -108,6 +109,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  CELL_CONCEALED,CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
+ Object.assign(context,{followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret});
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=selector==='body'?document.body:el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
@@ -581,6 +583,53 @@ test('terminal IME input and preedit follow enlarged cells without rewriting an 
  await h.timers.values().next().value();
  assert.deepEqual(positions(),[['264px','258px'],['264px','258px']]);
  assert.deepEqual(writes,[['top','258px'],['top','258px']]);
+});
+
+test('terminal IME refreshes a moved alternate caret without polling idle or unfocused cells',async()=>{
+ const snapshot=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const requests=[];
+ let frame=snapshot,revision=frame.revision;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return snapshot.epoch;
+  if(name==='poll_shell')return frame;
+  if(name==='refresh_terminal_ime_geometry'&&!args.retire)requests.push(args.request);
+  return null;
+ });
+ await h.click('#open');
+ h.focus('#ime-input');
+ const field=h.el('#ime-input'),caret=[];
+ const selection={isCollapsed:true,rangeCount:1,anchorNode:{childNodes:[field]},anchorOffset:0,
+  removeAllRanges:()=>caret.push('reset')};
+ field.ownerDocument={activeElement:field,getSelection:()=>selection};
+ field.setSelectionRange=(...args)=>caret.push(args);
+ h.el('#terminal-preedit').hidden=true;
+ const poll=async(cursor_col,screen='alternate',cursor_visible=true)=>{
+  frame={...snapshot,screen,cursor_col,cursor_visible,revision:++revision};
+  await h.timers.values().next().value();
+  await tick();
+ };
+ await poll(12);
+ assert.equal(requests.length,1);
+ assert.deepEqual(caret,['reset',[0,0]]);
+ await poll(12);
+ assert.equal(requests.length,1);
+ selection.isCollapsed=false;
+ await poll(14);
+ assert.equal(requests.length,2);
+ assert.deepEqual(caret,['reset',[0,0]]);
+ selection.isCollapsed=true;
+ await poll(15,'alternate',false);
+ assert.equal(requests.length,2);
+ await poll(15);
+ assert.equal(requests.length,3);
+ await poll(15);
+ assert.equal(requests.length,3);
+ h.focus('#input');
+ await poll(16);
+ h.focus('#ime-input');
+ await poll(18,'primary');
+ assert.equal(requests.length,3);
+ assert.deepEqual(caret,['reset',[0,0],'reset',[0,0]]);
 });
 
 test('font repaint anchors both axes of the fixed grid without scrolling a fitted grid',async()=>{

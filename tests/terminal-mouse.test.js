@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installTerminalMouse} from '../web/terminal-mouse.js';
 
-function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) {
+function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false, backend = null) {
   const listeners = new Map(), sent = [], globals = new Map();
   let bounds = {left:10, top:20, width:120, height:160};
   let rectReads = 0;
@@ -21,6 +21,7 @@ function harness(tracking = 'drag', dispatch = () => {}, retainRelease = false) 
   const previousAdd = globalThis.addEventListener;
   globalThis.addEventListener = (kind, fn) => globals.set(kind, fn);
   const input = installTerminalMouse({
+    getWindowBackend: () => backend,
     canvas, getFrame:(pending = false) => available && (!waiting || pending) && frame.epoch === epoch ? frame : null,
     canRelease: painted => releaseAllowed && painted.attachment === attachment && frame.epoch === epoch,
     send(report) {sent.push(report); return dispatch(report);},
@@ -434,4 +435,45 @@ test('a repaint during in-flight input preserves subsequent notches without rese
   h.setWaiting(false);
   await settleWheel();
   assert.deepEqual(h.sent.map(x => x.revision), ['11','14']);
+});
+
+test('Wayland application scrolling accumulates logical finger travel and preserves discrete notches', async () => {
+  const h = harness('drag', undefined, false, 'wayland');
+  const wheel = async (deltaY, wheelDeltaY, isTrusted = true) => {
+    h.event('wheel', {deltaMode:0, deltaY, wheelDeltaY, isTrusted});
+    await settleWheel();
+  };
+  await wheel(-40, 120);
+  assert.equal(h.sent.length, 0);
+  await wheel(-40, 120);
+  assert.deepEqual(h.sent.map(event => event.kind), ['wheel_up']);
+  for (let i = 0; i < 6; i++) await wheel(80, -240);
+  assert.equal(h.sent.length, 7);
+  await wheel(78, -120);
+  assert.equal(h.sent.length, 8);
+  await wheel(-40, 120, false);
+  assert.equal(h.sent.length, 10);
+});
+
+test('direct input and reversal retire only unsent Wayland finger reports', async () => {
+  for (const next of ['keydown', 'blur', 'compositionstart', 'pointerdown', 'reverse']) {
+    let release;
+    const accepted = new Promise(resolve => { release = resolve; });
+    const h = harness('drag', () => accepted, false, 'wayland');
+    const finger = deltaY => h.event('wheel', {isTrusted:true, deltaMode:0, deltaY, wheelDeltaY:-3 * deltaY});
+    finger(-200); // One accepted report, one queued and half a row.
+    h.event('wheel', {deltaMode:1, deltaY:1});
+    finger(-120);
+    if (next === 'reverse') finger(80);
+    else if (next === 'pointerdown') h.event('pointerdown');
+    else h.global(next, {key:'j'});
+    release();
+    await settleWheel();
+    const wheels = h.sent.map(x => x.kind).filter(kind => kind.startsWith('wheel_'));
+    assert.deepEqual(wheels, next === 'reverse' ? ['wheel_up','wheel_down','wheel_down']
+                                             : ['wheel_up','wheel_down'], next);
+    finger(-40);
+    await settleWheel();
+    assert.equal(h.sent.filter(x => x.kind.startsWith('wheel_')).length, wheels.length);
+  }
 });

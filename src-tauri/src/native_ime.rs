@@ -1,4 +1,4 @@
-//! Refresh WebKit's native IM area after composing terminal geometry moves.
+//! Follow the focused terminal caret before and during IM composition.
 use crate::local_sessions::LocalSessions;
 use std::sync::{Arc, Mutex};
 use tauri_terminal_frame_bridge::semantic::Attachment;
@@ -182,8 +182,8 @@ pub(crate) async fn refresh_terminal_ime_geometry<R: tauri::Runtime>(
                 let Some(expected_context) = view.input_method_context() else {
                     return;
                 };
-                // This only reads a focused composing input. No request accepts
-                // arbitrary frontend-provided native coordinates or text.
+                // Only read a focused input during composition or on a live
+                // alternate screen. The command takes no coordinates or text.
                 view.evaluate_javascript(
                     "JSON.stringify(globalThis.__aetherTerminalImeGeometry?.() ?? null)",
                     None,
