@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## d93fd46 · 2026-12-25
+
+The session, bridge and desktop use `d93fd4661290e51357520f91fd56450dfdd2d7ca` for event-driven stream playback.
+
 ## 34ab04c · 2026-12-25
 
 The session, bridge and desktop use `34ab04c08246ab92b148e731ab9aef6dd240371b`.
