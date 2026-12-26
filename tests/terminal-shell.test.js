@@ -124,6 +124,22 @@ test('overrides rebind and unbind actions, update help and respect IME ownership
   assert.equal(ui.dialog.open, false);
 });
 
+test('shortcut lists are snapshots and Chinese results follow the active bindings', () => {
+  const ui = palette([{id:'session:new', label:'New local tab', run() {},
+    shortcuts:[['ctrl+shift+t', 'Ctrl+Shift+T']]}]);
+  ui.search('新建标签页');
+  const row = ui.buttons[0];
+  const exposed = ui.shell.shortcuts().find(item => item.id === 'session:new');
+  exposed.keys[0] = 'Stale';
+  assert.deepEqual(ui.shell.shortcuts()[0].keys, ['Ctrl+Shift+T']);
+  ui.shell.setShortcuts([{key:'ctrl+shift+t', display:'Ctrl+Shift+T', action:null},
+    {key:'f8', display:'F8', action:'session:new'}]);
+  assert.equal(ui.buttons[0], row);
+  assert.equal(row.children.at(-1).textContent, 'F8');
+  ui.shell.setShortcuts([]);
+  assert.equal(row.children.at(-1).textContent, 'Ctrl+Shift+T');
+});
+
 test('an open palette matches current shortcuts when overrides move between actions', () => {
   const calls = [];
   const ui = palette([
@@ -350,6 +366,58 @@ test('palette searches the sidebar hint and restores it after temporary unavaila
   enabled = true;
   ui.shell.refreshAvailability();
   assert.equal(hint.textContent, action.paletteDetail);
+});
+
+test('Chinese terminal phrases select the matching action without running on input', () => {
+  const aliases = [
+    ['快速提取', 'edit:quick_select'],
+    ['查找文本', 'search:open'],
+    ['跨块 搜索', 'block:search'],
+    ['命令历史', 'history:open'],
+    ['新建标签页', 'session:new'],
+    ['上一个标签页', 'session:prev'],
+    ['下一个标签', 'session:next'],
+    ['最近标签', 'session:recent'],
+    ['左右分屏', 'terminal:split_vertical'],
+    ['上下　分屏', 'terminal:split_horizontal'],
+    ['缩放窗格', 'pane:zoom'],
+    ['放大字体', 'font:zoom_in'],
+    ['减小字号', 'font:zoom_out'],
+    ['重置字号', 'font:zoom_reset'],
+    ['打开设置', 'ui:settings'],
+  ];
+  for (const [query, expected] of [...aliases, ['> 快速选择', 'edit:quick_select']]) {
+    const calls = [];
+    const ui = palette(aliases.map(([, id]) => ({id, label:id, run:() => calls.push(id)})));
+    ui.search(query);
+    assert.deepEqual(calls, []);
+    ui.enter();
+    assert.deepEqual(calls, [expected], query);
+  }
+});
+
+test('Chinese commands respect source prefixes, disabled actions and complete phrases', () => {
+  const calls = [];
+  const ui = palette([
+    {id:'terminal:split_vertical', label:'Split left and right', enabled:()=>false, run:()=>calls.push('split')},
+    {id:'session:new', label:'New local tab', run:()=>calls.push('new')},
+  ], {sources:{'#':()=>[{label:'左右分屏', run:()=>calls.push('tab')}], '@':()=>[]}});
+  ui.search('左右分屏');
+  assert.equal(ui.buttons.length, 2);
+  ui.enter();
+  assert.deepEqual(calls, []);
+  assert.equal(ui.dialog.open, true);
+  for(const text of ['>分屏','左右分屏 1','>左\n右分屏','左右\u200b分屏','关闭标签页','@左右分屏','?左右分屏']){
+    ui.search(text);
+    assert.equal(ui.buttons.length, 0, text);
+  }
+  // In the mixed palette a tab can still match the two search words.
+  ui.search('左\n右分屏');
+  assert.equal(ui.buttons.length, 1);
+  assert.equal(ui.buttons[0].children[0].textContent, '左右分屏');
+  ui.search('#左右分屏');
+  ui.enter();
+  assert.deepEqual(calls, ['tab']);
 });
 
 test('complete agent phrases target the browser, IDE, new tab or resume without reusing the wrong tab', () => {

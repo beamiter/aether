@@ -1,6 +1,31 @@
 import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
 
+// Use the same action objects and availability checks as keyboard shortcuts.
+// Only complete phrases can promote a command above a matching tab title.
+const terminalAliases = new Map([
+  ['edit:quick_select', '快速选择', '快速提取', '提取路径', '复制路径'],
+  ['search:open', '查找文本', '查找终端', '搜索终端', '终端查找', '终端搜索'],
+  ['block:search', '跨块搜索', '跨块查找', '搜索命令块', '查找命令块'],
+  ['history:open', '命令历史', '历史命令', '搜索命令历史', '查找历史命令'],
+  ['session:new', '新建标签', '新建标签页', '新标签页'],
+  ['session:prev', '上一个标签', '上一个标签页', '上一标签页'],
+  ['session:next', '下一个标签', '下一个标签页', '下一标签页'],
+  ['session:recent', '最近标签', '最近标签页', '切回标签页'],
+  ['terminal:split_vertical', '左右分屏', '左右拆分', '左右分栏'],
+  ['terminal:split_horizontal', '上下分屏', '上下拆分', '上下分栏'],
+  ['pane:zoom', '缩放窗格', '缩放分屏', '最大化窗格'],
+  ['font:zoom_in', '放大字体', '增大字号', '字体放大'],
+  ['font:zoom_out', '缩小字体', '减小字号', '字体缩小'],
+  ['font:zoom_reset', '重置字体', '重置字号', '恢复字号'],
+  ['ui:settings', '设置', '打开设置', '终端设置'],
+].flatMap(([id, ...names]) => names.map(name => [name, id])));
+
+function preferredAction(value) {
+  const term = value.replace(/[ 　]/g, '').replace(/^>/, '');
+  return terminalAliases.get(term) ?? preferredAgentAction(value);
+}
+
 // Resolve complete phrases to existing actions. The query never becomes
 // a command line and the normal availability checks still own activation.
 function preferredAgentAction(value) {
@@ -49,7 +74,7 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
   if (!term) return rows;
   const lowerTerm = term.toLowerCase();
   const words = lowerTerm.split(/\s+/);
-  const preferred = preferredAgentAction(value);
+  const preferred = preferredAction(value);
   const first = preferred && actions.find(action => action.id === preferred);
   const strict = rows.filter(action => {
     if (first && action === first) return true;
@@ -77,7 +102,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     shortcuts: [['ctrl+shift+p', 'Ctrl+Shift+P']], run: toggle};
   const bindable = [...actions, paletteAction];
   let rows = [], defaultButton = null;
-  let {bindings} = shortcutBindings(bindable);
+  let bindings;
+  const shortcutLabels = new Map();
   const heldKeys = new Map();
   const hasPhysicalCode = event => event.code && event.code !== 'Unidentified';
   const physicalKey = event => hasPhysicalCode(event) ? event.code : event.key?.toLowerCase();
@@ -87,7 +113,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }
 
   function keysFor(action) {
-    return [...bindings.values()].filter(binding => binding.action === action).map(binding => binding.display);
+    return shortcutLabels.get(action) ?? [];
   }
 
   function updateHint(action, label, target) {
@@ -108,6 +134,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   function setShortcuts(overrides) {
     const next = shortcutBindings(bindable, overrides);
     bindings = next.bindings;
+    // Group once per binding change, not once per row and sort comparison.
+    shortcutLabels.clear();
+    for (const {action, display} of bindings.values()) {
+      const keys = shortcutLabels.get(action);
+      if (keys) keys.push(display);
+      else shortcutLabels.set(action, [display]);
+    }
     for (const action of actions) {
       for (const target of action.shortcutTargets ?? []) updateHint(action, null, target);
     }
@@ -150,7 +183,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     let nextDefault = null;
     // Don't substitute another destination when an exact action is disabled.
     // Lower-ranked results remain selectable by pointer or arrow keys.
-    const preferred = preferredAgentAction(query.value);
+    const preferred = preferredAction(query.value);
     const exact = preferred && rows[0]?.action.id === preferred;
     for (const row of rows) {
       if (updateAvailability(row) && (row === rows[0] || (!exact && !row.action.requireTopMatch))) {
@@ -332,5 +365,5 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   return {refreshAvailability, isOpen: () => dialog.open, setShortcuts,
     matchesShortcut: (id, event) => bindings.get(keyboardChord(event))?.action.id === id,
     shortcuts: () => bindable.filter(action => action.id)
-      .map(action => ({id: action.id, label: action.label, keys: keysFor(action)}))};
+      .map(action => ({id: action.id, label: action.label, keys: [...keysFor(action)]}))};
 }

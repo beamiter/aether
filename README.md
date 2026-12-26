@@ -489,6 +489,12 @@ and `F3` or `Shift+F3` to step between exact occurrences. Workspace search
 returns one match per record, up to 200 hits. Choosing a match rechecks
 its pane and revision before selecting text.
 
+Open the command palette with `Ctrl+Shift+P` and type `查找文本` (Find),
+`跨块搜索` (cross-block search), `命令历史` (command history) or `快速提取`
+(Quick Select). Press `Enter` to run the highlighted command. Use `左右分屏`
+for side-by-side panes and `上下分屏` for stacked panes. Complete phrases
+also match with spaces, including full-width spaces as in `左右　分屏`.
+
 Press `Ctrl+Shift+Space` to open **Quick Select**. You can also press
 `Ctrl+Shift+P`, search for `Quick Select` and press `Enter`. The picker lists
 up to 128 distinct values from visible terminal text and eligible recent output. Filter with the

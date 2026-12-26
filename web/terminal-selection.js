@@ -1,5 +1,5 @@
 import {CELL_HEIGHT, CELL_WIDTH} from './frames.js';
-import {admittedRows,rowCell} from './channel-rows.js';
+import {admittedRows,cellSpanForBase,rowCell} from './channel-rows.js';
 import {CELL_CONCEALED} from './frames-v4.js';
 import {terminalWordSpan,wordClickTracker} from './terminal-word.js';
 
@@ -128,16 +128,25 @@ export function visibleGridText(frame,canvas,viewport,join=true){
   return {text:text.replace(/\n+$/,''),top,bottom,left,right};
 }
 
-function sameSelectionSource(previous,next,range,previousWraps,nextWraps) {
+function sameSelectionSource(previous,next,range,previousWraps,nextWraps,copyRowText) {
   if (!Object.isFrozen(previous) || !Object.isFrozen(next)) return false;
-  const {top,bottom} = rectangleRange(next.cols,range.anchor,range.active);
+  const {top,bottom,left,right} = rectangleRange(next.cols,range.anchor,range.active);
+  const first = Math.min(range.anchor,range.active), last = Math.max(range.anchor,range.active);
   const before = admittedRows(previous.rows), after = admittedRows(next.rows);
   for (let row=top;row<=bottom;row++) {
-    const cells = before[row];
-    if (cells !== after[row] || !Object.isFrozen(cells)) return false;
+    const cells = before[row], updated = after[row];
+    if (!Object.isFrozen(cells)) return false;
+    if (cells !== updated) {
+      // Only exact-base patches preserve every other column. Admission
+      // forbids splitting a wide pair at either edge of the patch.
+      const span = !copyRowText && cellSpanForBase(updated,cells);
+      if (!span || !Object.isFrozen(updated)) return false;
+      if (range.rectangle ? span.first < right && span.last > left :
+          row*next.cols + span.first <= last && row*next.cols + span.last > first) return false;
+    }
     if (range.rectangle || row===bottom) continue;
     const oldJoined = joinsNextRow(previous,row,cells,previousWraps);
-    const newJoined = joinsNextRow(next,row,cells,nextWraps);
+    const newJoined = joinsNextRow(next,row,updated,nextWraps);
     if (oldJoined!==newJoined || copyEnd(previous,row,oldJoined)!==copyEnd(next,row,newJoined)) return false;
   }
   return true;
@@ -230,7 +239,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
         if (!latest || !sameSurface(visible,latest)) selection.range = null;
         else {
           const wraps = joinWrappedRows(latest);
-          if (sameSelectionSource(visible,latest,selection.range,selection.wraps,wraps)) {
+          if (sameSelectionSource(visible,latest,selection.range,selection.wraps,wraps,copyRowText)) {
             if (renderedSelection?.frame === visible) renderedSelection.frame = latest;
           } else if (selectedText(latest,selection.range,wraps,copyRowText)!==selection.text) selection.range = null;
           selection.wraps = wraps;

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {acceptFull, acceptUpdate} from '../web/frames.js';
 import {installTerminalSelection,visibleGridText} from '../web/terminal-selection.js';
-import {acceptChannelFrame} from '../web/frames-v4.js';
+import {acceptChannelFrame,acceptChannelPayload,decodeLocalChannelEvent} from '../web/frames-v4.js';
 import {admittedRows,DenseChannelRow} from '../web/channel-rows.js';
-import {packedRow} from './fixtures/packed-channel.js';
+import {binaryChannelEvent,packedRow} from './fixtures/packed-channel.js';
 
 const point = (row, col, extra = {}) => ({
   isPrimary: true,
@@ -325,6 +325,46 @@ test('live output outside an admitted rectangular selection keeps every overlay 
  assert.equal(h.overlay.rectangles,rectangles);
  assert.equal(h.selection.snapshot().text,text);
  assert.equal(h.frames.length,41);
+});
+
+test('dense edits outside selected columns retain a reverse selection only against the exact source',()=>{
+ const cols=10,owner={session:'partial-row-selection',epoch:1};
+ const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',revision:'1',layout:'1',
+  screen:'primary',cursor_row:2,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+ const bytes=widths=>Buffer.from(widths.flatMap(width=>[255,255,255,17,34,51,0,width,1]));
+ const row={wrapped:false,columns:cols,text:'A界 BCD語 EF',cell_bytes:bytes([1,2,0,1,1,1,2,0,1,1]).toString('base64')};
+ const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols,rows:[row,row,row]}),owner);
+ const edit=(previous,index,column,text,widths=[1],wrapped=false)=>{
+  const data=bytes(widths);
+  const frame={kind:'delta',stamp:{...stamp,revision:String(Number(previous.revision)+1)},base_revision:previous.revision,
+   rows:[{index,row:{wrapped,columns:cols,cell_bytes:null,cell_span:[column,widths.length],text}}]};
+  return acceptChannelPayload(previous,decodeLocalChannelEvent(binaryChannelEvent({
+   kind:'update',frame,frame_bytes:Buffer.byteLength(JSON.stringify(frame)),cell_bytes:data.length,
+  },data)),owner);
+ };
+ for(const rectangle of [false,true])for(const change of ['wide','skipped','wrap']){
+  if(rectangle&&change==='wrap')continue;
+  const h=harness({left:0,top:0,width:100,height:60});
+  h.selection.present(base);
+  h.event('pointerdown',point(2,6,{altKey:rectangle}));
+  h.event('pointerup',point(0,2,{altKey:rectangle}));
+  const snapshot=h.selection.snapshot(),work=h.work();
+  assert.equal(snapshot.text,rectangle?'界BCD語\n界BCD語\n界BCD語':'界BCD語EF\nA界BCD語EF\nA界BCD語');
+  const top=edit(base,0,0,'Z'),bottom=edit(top,2,8,'Y');
+  let reads=0;
+  const original=DenseChannelRow.prototype.cell;
+  DenseChannelRow.prototype.cell=function(col){reads++;return original.call(this,col);};
+  try{h.selection.present(top);h.selection.present(bottom);}
+  finally{DenseChannelRow.prototype.cell=original;}
+  assert.ok(reads<=6,'outside edits should only require selection edge reads, got '+reads);
+  assert.deepEqual(h.work(),work,'unaffected rectangle bands stay in the DOM');
+  assert.deepEqual(h.selection.snapshot(),snapshot);
+  if(change==='wide')h.selection.present(edit(bottom,1,1,'好 ',[2,0]));
+  if(change==='skipped')h.selection.present(edit(edit(bottom,2,4,'X'),2,9,'Z'));
+  if(change==='wrap')h.selection.present(edit(bottom,0,0,'X',[1],true));
+  assert.deepEqual(h.overlay.rectangles,[],change);
+  assert.deepEqual(h.selection.snapshot(),snapshot,'the original copy remains available');
+ }
 });
 
 for(const wrapped of [true,false])test(`a metadata-only ${wrapped?'soft':'hard'} copy boundary change revalidates the selected text`,()=>{
