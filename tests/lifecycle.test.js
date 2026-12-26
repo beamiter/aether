@@ -936,13 +936,30 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  await h.click('#open');
  const poll=async()=>{await h.timers.values().next().value();await tick();};
  const label=h.el('#terminal-location'),doc=h.el('#terminal-panel').ownerDocument;
+ // Reflect nested text on the harness output element just as the DOM does.
+ let rendered;
+ label.replaceChildren=row=>{
+  rendered=row;
+  const [prefix,tail]=row.children;
+  label.textContent=prefix.textContent+tail.children[0].textContent;
+ };
  const report=title=>directories.onDirectories([{...directories.getTabs()[0],title,cwd:'/work'}]);
  await poll();
  report('JVide · 结算.py');
  assert.equal(doc.title,'Aether');
  screen='alternate';await poll();
  assert.equal(doc.title,'Aether · JVide · 结算.py');
+ assert.equal(rendered.className,'editor-location');
+ assert.equal(rendered.children[1].children[0].textContent,'结算.py');
  assert.equal(label.title,'JVide · 结算.py\nLocal · /work');
+ const longName='结算'.repeat(18)+'-عربي.tsx';
+ report('JVide [+] · '+longName);
+ assert.equal(rendered.children[0].textContent,'JVide [+] · ');
+ assert.equal(rendered.children[1].children[0].textContent,longName);
+ assert.equal(label.title,'JVide [+] · '+longName+'\nLocal · /work');
+ const same=rendered;
+ await poll();
+ assert.equal(rendered,same);
  report('JVide [+] · 结算.py');
  assert.equal(label.textContent,'JVide [+] · 结算.py');
  assert.equal(doc.title,'Aether · JVide [+] · 结算.py');

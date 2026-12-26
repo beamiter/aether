@@ -668,6 +668,24 @@ function localEditorTitle(){
   return title&&/^JVide(?: (?:\[\+\] )?· (?!\.)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})?$/u.test(title)?title:'';
 }
 let alternateScreen=false;
+function renderLocationLabel(text,editor){
+  if(terminalLocation.textContent===text)return;
+  const separator=editor.indexOf(' · ');
+  if(separator<0){
+    terminalLocation.textContent=text;
+    return;
+  }
+  // The prefix stays readable while the browser elides the leading
+  // part of a long basename. Keep the logical text intact for readers.
+  const row=document.createElement('span'),prefix=document.createElement('span');
+  const tail=document.createElement('span'),file=document.createElement('bdi');
+  row.className='editor-location';
+  prefix.textContent=editor.slice(0,separator+3);
+  file.textContent=editor.slice(separator+3);
+  tail.append(file);
+  row.append(prefix);row.append(tail);
+  terminalLocation.replaceChildren(row);
+}
 function renderTerminalLocation(){
   gitReview?.sync();
   const key=activePaneKey();
@@ -682,7 +700,7 @@ function renderTerminalLocation(){
   const tooltip=editor&&shell?editor+'\n'+shell:text;
   if(terminalLocation.title!==tooltip)terminalLocation.title=tooltip;
   terminalLocation.hidden=!text;
-  if(terminalLocation.textContent!==text)terminalLocation.textContent=text;
+  renderLocationLabel(text,editor);
 }
 const previewNotice=createPreviewNotice(document.querySelector('#codex-preview-notice'),
   ()=>sshSession===null&&!changingTab&&!recovery&&owner!==exitedOwner?owner:null);

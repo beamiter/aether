@@ -1645,6 +1645,16 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   font: 500 .9rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: var(--muted);
 }
+#terminal-location .editor-location {display: flex; white-space: pre; color: var(--ui-text);}
+#terminal-location .editor-location > :first-child {flex: none; color: var(--accent);}
+/* Apply ellipsis on the left. The nested bdi preserves the filename's own direction. */
+#terminal-location .editor-location > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+}
 .private-tab-title .pane-directory {display: none;}
 .terminal-actions button[aria-pressed="true"] {
   background: var(--accent-soft);

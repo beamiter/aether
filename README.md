@@ -1588,8 +1588,10 @@ Local desktop shells advertise JVide title support with
 The active tab shows the local filename and a `[+]` for pending edits.
 While JVide owns the alternate screen, the terminal toolbar and the
 desktop window switcher also show that label, for example
-`Aether · JVide [+] · cart.py`. Hover over the toolbar label to see
-the shell directory. Switching tabs or leaving the editor clears the
+`Aether · JVide [+] · cart.py`. The toolbar shortens long filenames from
+the left to keep the edit marker and filename ending visible. Hover over
+the label to see the full public title and shell directory. Very narrow
+toolbars hide the label. Switching tabs or leaving the editor clears the
 window label. A manual tab or group name and **Hide title details**
 take priority. An explicit `--title` keeps the native window title fixed.
 Safe mode, remote sessions, the native IDE and explicit commands do not
