@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {detectLanguage, extractOutline, formatByteSize, isMarkdownPath, tokenizeSource} from '../web/file-preview-syntax.js';
+import {detectLanguage, extractOutline, formatByteSize, isMarkdownPath, renderHighlightedSource, tokenizeSource} from '../web/file-preview-syntax.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 import {sourceDocument} from '../web/file-preview-source.js';
 import {createFilePreview} from '../web/file-preview.js';
@@ -17,6 +17,43 @@ test('detectLanguage identifies common code, config, and special filenames', () 
   assert.equal(detectLanguage('notes.txt').label, 'Plain Text');
   assert.equal(isMarkdownPath('README.md:12:3'), true);
   assert.equal(isMarkdownPath('docs/guide.mdx'), true);
+});
+
+test('dense source uses bounded DOM calls and keeps hits across batch boundaries', () => {
+  const text = ('1;'.repeat(30) + '1\n').repeat(300), parts = [];
+  const fragment = {append(...batch) {
+    assert.ok(batch.length <= 16384);
+    parts.push(...batch);
+  }};
+  const document = {createElement: () => ({}), createDocumentFragment: () => fragment};
+  let swaps = 0;
+  const container = {replaceChildren(node) { swaps++; assert.equal(node, fragment); }};
+  const activate = renderHighlightedSource(document, container, text, detectLanguage('sample.ts'),
+    [{start: 16383, end: 16385}]);
+  activate(0);
+  assert.equal(swaps, 1);
+  assert.equal(parts.map(part => part.textContent ?? part).join(''), text);
+  assert.deepEqual(parts.filter(part => part.className === 'preview-hit preview-hit-active')
+    .map(part => part.textContent), [';', '1']);
+});
+
+test('dense single lines use plain text without losing surrounding syntax or search offsets', () => {
+  const lang = detectLanguage('sample.ts'), dense = '1;'.repeat(65536);
+  assert.deepEqual(tokenizeSource(dense, lang), [{kind: null, text: dense}]);
+  const prefix = 'const x = 1; /* comment\nend */', suffix = '\nconst y = 2;';
+  const text = prefix + dense + suffix, tokens = tokenizeSource(text, lang);
+  assert.equal(tokens.map(token => token.text).join(''), text);
+  assert.deepEqual(tokens.filter(token => token.kind === 'keyword').map(token => token.text), ['const', 'const']);
+  assert.ok(tokens.some(token => token.kind === 'comment' && token.text === '/* comment\nend */'));
+  const start = prefix.length + dense.length - 4;
+  const container = {replaceChildren(...nodes) { this.nodes = nodes; }};
+  const activate = renderHighlightedSource({createElement: () => ({})}, container, text, lang,
+    [{start, end: start + 2}], -1, tokens);
+  activate(0);
+  assert.ok(container.nodes.length < 32);
+  const active = container.nodes.findIndex(node => node.className === 'preview-hit preview-hit-active');
+  assert.equal(container.nodes[active].textContent, '1;');
+  assert.equal(container.nodes.slice(0, active).map(node => node.textContent ?? node).join(''), text.slice(0, start));
 });
 
 test('tokenizeSource preserves exact source text verbatim across languages', () => {

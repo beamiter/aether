@@ -369,6 +369,26 @@ test('extension groups inspect filenames, intersect type filters and copy origin
   assert.equal(h.reads.length,1);
 });
 
+test('compiler positions affect neither filename filters nor the original copy payload',async()=>{
+  const h=harness();
+  const values=['Program.cs(8,3)','index.ts(5,6)','主程序.cs(23)','src\\Lib.cs(3,1)',
+    'C:/src/Main.cpp(42)','C:/项目 甲/源.cpp(12,7)','\\\\server\\share\\readme.txt',
+    './x.cs(0)','./x.cs(2,3,4)','./x.cs(backup)','https://host/x.cs(7)','./src/值.cs(4294967295,9)',
+    './x.cs(4294967296)','./x.cs(+1)','./x.cs(1,0)','./x.cs(,1)','sandbox:/mnt/data/x.cs(3)'];
+  const items=values.map(value=>({kind:value.startsWith('https:')?'URL':'Path',value,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  for(const [query,indices] of [
+    ['name:main.cpp',[4]],['文件名：源.cpp',[5]],['后缀：cpp，ts',[1,4,5]],
+    ['name:x.cs(*)',[7,8,9,10,12,13,14,15,16]],['ext:cs',[0,2,3,11]],
+  ]){
+    h.filter(query);
+    assert.equal(h.get('-items').children.length,indices.length,query);
+    assert.equal(h.get('-detail').textContent,values[indices[0]],query);
+  }
+  h.key('Enter',{shiftKey:true});await tick();
+  assert.deepEqual(h.writes,[JSON.stringify([values[0],values[2],values[3],values[11]])]);
+});
+
 test('filename masks are anchored, intersect other filters and preserve copy destinations',async()=>{
   const h=harness();
   const items=[

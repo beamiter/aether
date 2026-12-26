@@ -189,8 +189,31 @@ function scanRustRawString(text, i) {
   return end === -1 ? text.length : end + close.length;
 }
 
-// Tokenize source into [{kind, text}] preserving every character verbatim.
+// WebKit can stall wrapping a single line with tens of thousands of spans.
+// Collapse dense runs after lexing, keeping multiline tokens and the syntax
+// of surrounding lines intact. Search overlays use the original UTF-16 offsets.
+const MAX_INLINE_TOKENS = 4096;
 export function tokenizeSource(text, lang) {
+  const tokens = sourceTokens(text, lang);
+  if (tokens.length <= MAX_INLINE_TOKENS) return tokens;
+  const bounded = [];
+  let offset = 0;
+  for (let i = 0; i < tokens.length;) {
+    const start = i, from = offset;
+    while (i < tokens.length && !tokens[i].text.includes('\n')) offset += tokens[i++].text.length;
+    if (i - start > MAX_INLINE_TOKENS) bounded.push({kind: null, text: text.slice(from, offset)});
+    else for (let j = start; j < i; j++) bounded.push(tokens[j]);
+    if (i < tokens.length) {
+      const multiline = tokens[i++];
+      bounded.push(multiline);
+      offset += multiline.text.length;
+    }
+  }
+  return bounded;
+}
+
+// Tokenize source into [{kind, text}] preserving every character verbatim.
+function sourceTokens(text, lang) {
   if (!text || !lang || lang.id === 'plain') {
     return [{ kind: null, text }];
   }
@@ -626,6 +649,7 @@ export function renderHighlightedSource(document, container, text, lang, hits = 
   const tokens = precomputedTokens || tokenizeSource(text, lang);
   // Build flat DOM nodes with hit overlays when search hits exist.
   const nodes = [];
+  const fragments = [];
   let offset = 0;
   let hitIndex = 0;
   for (const token of tokens) {
@@ -677,9 +701,25 @@ export function renderHighlightedSource(document, container, text, lang, hits = 
       const mark = document.createElement('span');
       mark.className = hi === activeMatch ? 'preview-hit preview-hit-active' : 'preview-hit';
       mark.textContent = text.slice(cursor, matchEnd);
+      // A single match can cross several syntax tokens.
+      (fragments[hi] ??= []).push(mark);
       nodes.push(mark);
       cursor = matchEnd;
     }
   }
-  container.replaceChildren(...nodes);
+  // Even a 128 KiB file can have 131072 tokens. Bound argument counts
+  // while still swapping the entire highlighted layer in a single update.
+  const batch = 16384;
+  if (nodes.length <= batch) container.replaceChildren(...nodes);
+  else {
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < nodes.length; i += batch) fragment.append(...nodes.slice(i, i + batch));
+    container.replaceChildren(fragment);
+  }
+  return next => {
+    if (next === activeMatch) return;
+    for (const mark of fragments[activeMatch] ?? []) mark.className = 'preview-hit';
+    for (const mark of fragments[next] ?? []) mark.className = 'preview-hit preview-hit-active';
+    activeMatch = next;
+  };
 }

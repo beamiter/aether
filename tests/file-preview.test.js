@@ -701,6 +701,47 @@ test('confirmed terminal source opens at its referenced line and Find advances f
 });
 
 
+test('source navigation reuses syntax nodes and activates every fragment of a multi-token hit',async()=>{
+ const {el,api}=panelHarness(),body=el('#preview-source'),query=el('#preview-source-query');
+ const underlay=el('#preview-source-highlight'),single=el('#preview-single');
+ body.classList={add(){},remove(){}};
+ async function show(name,text){
+  single.files=[{name,size:bytes(text).byteLength,arrayBuffer:async()=>bytes(text)}];
+  single.handlers.change();
+  el('#preview-files').value=name;
+  await el('#preview-show').handlers.click();
+ }
+ const active=()=>underlay.children.filter(node=>node.className==='preview-hit preview-hit-active');
+ await show('App.tsx','const item = 1;\nconst item = 2;');
+ query.focus();
+ query.value='const item';query.handlers.input();
+ const nodes=underlay.children,hits=nodes.filter(node=>node.className==='preview-hit');
+ assert.deepEqual(hits.map(node=>node.textContent),['const',' item','const',' item']);
+ const f3=shiftKey=>el('#file-preview').handlers.keydown({key:'F3',shiftKey,preventDefault(){},stopPropagation(){}});
+ f3(false);
+ assert.equal(underlay.children,nodes);
+ assert.deepEqual(active(),hits.slice(0,2));
+ f3(true);
+ assert.equal(underlay.children,nodes);
+ assert.deepEqual(active(),hits.slice(2));
+ assert.equal(body.children[0],'const item = 1;\n');
+ el('#preview-goto-line').value='1';el('#preview-goto-btn').handlers.click();
+ assert.deepEqual(active(),[]);
+ assert.equal(underlay.children,nodes);
+ query.value='item';query.handlers.input();
+ assert.notEqual(underlay.children,nodes);
+ el('#preview-source-next').handlers.click();
+ assert.deepEqual(active().map(node=>node.textContent),['item']);
+ assert.ok(hits.every(node=>node.className==='preview-hit'));
+ await show('file.txt','new text');
+ assert.deepEqual(underlay.children,[]);
+ query.value='new';query.handlers.input();
+ el('#preview-source-prev').handlers.click();
+ assert.deepEqual(active().map(node=>node.textContent),['new']);
+ api.dismiss();
+ assert.deepEqual(underlay.children,[]);
+});
+
 test('source Find rounds fractional clipping outward and scrolls only the sidebar',async()=>{
  const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),query=h.el('#preview-source-query');
  Object.assign(panel,{clientTop:1,clientHeight:720,scrollTop:2023});
@@ -722,6 +763,41 @@ test('source Find rounds fractional clipping outward and scrolls only the sideba
  body.markBounds={top:721,bottom:1521,height:800};
  query.handlers.keydown(key);
  assert.equal(panel.scrollTop,2743);
+});
+
+test('very long lines use horizontal scrolling only for that snapshot and preserve wrap preferences',async()=>{
+ const {el}=panelHarness(),code=el('#preview-code-frame'),wrap=el('#preview-wrap-toggle');
+ const single=el('#preview-single'),query=el('#preview-source-query'),body=el('#preview-source');
+ wrap.setAttribute=(key,value)=>{wrap[key]=value;};
+ code.classList={toggle(key,value){code[key]=value;}};
+ Object.assign(code,{clientWidth:200,clientLeft:0,scrollLeft:0});
+ async function show(text){
+  single.files=[{name:'sample.ts',size:bytes(text).byteLength,arrayBuffer:async()=>bytes(text)}];
+  single.handlers.change();
+  el('#preview-files').value='sample.ts';
+  await el('#preview-show').handlers.click();
+ }
+ const normal='a'.repeat(32768)+'\n'+'b'.repeat(32768);
+ await show('prefix\n'+'1;'.repeat(65536)+'target\nend');
+ assert.equal(wrap.disabled,true);
+ assert.equal(code['wrap-on'],false);
+ assert.equal(wrap['aria-pressed'],'false');
+ wrap.handlers.click();
+ assert.equal(code['wrap-on'],false);
+ body.markBounds={left:1000,right:1040};
+ query.value='target';query.handlers.input();
+ el('#preview-source-next').handlers.click();
+ assert.equal(code.scrollLeft,840);
+ assert.equal(body.children[1].textContent,'target');
+ await show(normal);
+ assert.equal(wrap.disabled,false);
+ assert.equal(code['wrap-on'],true);
+ wrap.handlers.click();
+ await show('a'.repeat(32769));
+ assert.equal(wrap.disabled,true);
+ await show(normal);
+ assert.equal(wrap.disabled,false);
+ assert.equal(code['wrap-on'],false);
 });
 
 test('unwrapped source Find reveals columns in the inner code frame in both directions',async()=>{
@@ -839,6 +915,8 @@ test('Markdown preview is explicit and inert, and returning preserves the source
  const h=panelHarness(),panel=h.el('#file-preview'),body=h.el('#preview-source'),query=h.el('#preview-source-query');
  const toggle=h.el('#preview-markdown-toggle'),reading=h.el('#preview-markdown');
  toggle.setAttribute=(name,value)=>{toggle[name]=value;};
+ body.classList={add(){},remove(){}};
+ const underlay=h.el('#preview-source-highlight');
  const source='# 中文\n\n- [Link](https://example.invalid)\n\n~~~html\n<img src="https://example.invalid/a">\n~~~\n';
  h.el('#preview-single').files=[{name:'Notes.MD',size:bytes(source).byteLength,arrayBuffer:async()=>bytes(source)}];
  h.el('#preview-single').handlers.change();
@@ -852,6 +930,7 @@ test('Markdown preview is explicit and inert, and returning preserves the source
  panel.scrollTop=73;
  toggle.handlers.click();
  assert.equal(toggle['aria-pressed'],'true');
+ assert.deepEqual(underlay.children,[]);
  assert.equal(body.hidden,true);
  assert.equal(h.el('#preview-source-tools').hidden,true);
  assert.equal(panel.scrollTop,0);
@@ -861,10 +940,38 @@ test('Markdown preview is explicit and inert, and returning preserves the source
  assert.equal(body.hidden,false);
  assert.equal(panel.scrollTop,73);
  assert.equal(query.value,'中文');
+ assert.equal(underlay.children.find(node=>node.className==='preview-hit preview-hit-active').textContent,'中文');
  assert.equal(body.children[1].textContent,'中文');
  assert.deepEqual(reading.children,[]);
  h.api.dismiss();
  assert.equal(toggle.hidden,true);
+});
+
+test('F3 and Shift+F3 from Markdown reading reveal the next source match',async()=>{
+ const {el}=panelHarness(),panel=el('#file-preview'),query=el('#preview-source-query');
+ const body=el('#preview-source'),toggle=el('#preview-markdown-toggle');
+ body.classList={add(){},remove(){}};
+ toggle.setAttribute=(name,value)=>{toggle[name]=value;};
+ const text='# word\n\nword\n';
+ el('#preview-single').files=[{name:'Notes.md',size:bytes(text).byteLength,arrayBuffer:async()=>bytes(text)}];
+ el('#preview-single').handlers.change();
+ el('#preview-files').value='Notes.md';
+ await el('#preview-show').handlers.click();
+ query.value='word';query.handlers.input();
+ el('#preview-source-next').handlers.click();
+ for(const [shiftKey,line] of [[false,3],[true,1]]){
+  toggle.handlers.click();
+  const event={key:'F3',shiftKey,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};
+  panel.handlers.keydown({...event,isComposing:true});
+  assert.equal(body.hidden,true);
+  panel.handlers.keydown(event);
+  assert.ok(event.defaultPrevented);
+  assert.equal(el('#preview-markdown').hidden,true);
+  assert.equal(body.hidden,false);
+  assert.equal(el('#preview-goto-line').value,String(line));
+  assert.equal(body.children[1].textContent,'word');
+  assert.equal(el('#preview-source-highlight').children.find(node=>node.className==='preview-hit preview-hit-active').textContent,'word');
+ }
 });
 
 test('Ctrl+F switches Markdown reading to source and selects the existing Find query',async()=>{

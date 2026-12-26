@@ -10,6 +10,17 @@ const FONT_STORAGE_KEY = 'aether.previewFontSize';
 const DEFAULT_FONT_SIZE = 12.5;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 20;
+const MAX_WRAPPED_LINE = 32768;
+
+// Even plain text can stall WebKit when it reflows a very long marked line.
+function needsHorizontalScroll(text) {
+ for(let start=0; start+MAX_WRAPPED_LINE<text.length;){
+  const end=text.indexOf('\n',start);
+  if(end<0||end-start>MAX_WRAPPED_LINE)return true;
+  start=end+1;
+ }
+ return false;
+}
 
 function readStoredWidth() {
  try {
@@ -63,6 +74,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  let escapeFocus=null;
  let historyStack=[],historyIndex=-1,navigatingHistory=false;
  let currentItem=null,currentLang=detectLanguage(''),selectedLine=null,wrapEnabled=true,rasterZoom='fit';
+ let preferWrap=true;
  let cachedTokens=null,cachedOutline=[],outlineOpen=false,activeGutterBtn=null,gutterButtons=null;
  let previewFontSize=readStoredFontSize();
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
@@ -277,7 +289,11 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const markdownView = document.querySelector('#preview-markdown');
  let markdown = false, formatted = false, sourceScroll = 0;
 
+ // Rebuild on document, display mode or query changes. Navigation only
+ // changes which fragments of the existing underlay are active.
+ let activateHighlight = null;
  function updateSyntaxUnderlay(){
+  activateHighlight = null;
   if(!highlightEl || !body.classList) return;
   if(!source || formatted){
    highlightEl.replaceChildren();
@@ -290,7 +306,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    body.classList.remove('syntax-underlay');
    return;
   }
-  renderHighlightedSource(document, highlightEl, source.text, currentLang, hits, activeMatch, cachedTokens);
+  activateHighlight = renderHighlightedSource(document, highlightEl, source.text, currentLang, hits, activeMatch, cachedTokens);
   body.classList.add('syntax-underlay');
  }
 
@@ -408,10 +424,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    copyLineBtn.hidden = !hasSource;
    copyLineBtn.disabled = !hasSource || selectedLine === null || source.line(selectedLine) === null;
   }
-  if(wrapToggle){
-   wrapToggle.hidden = !hasSource || formatted;
-   wrapToggle.setAttribute?.('aria-pressed', String(wrapEnabled));
-  }
+  if(wrapToggle) wrapToggle.hidden = !hasSource || formatted;
  }
 
  function flashCopied(btn, originalText){
@@ -447,10 +460,20 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   }
  });
 
- wrapToggle?.addEventListener?.('click',()=>{
-  wrapEnabled = !wrapEnabled;
+ function updateWrap(){
+  const longLine=!!source&&needsHorizontalScroll(source.text);
+  wrapEnabled = preferWrap && !longLine;
   codeFrame?.classList?.toggle('wrap-on', wrapEnabled);
-  wrapToggle.setAttribute?.('aria-pressed', String(wrapEnabled));
+  if(wrapToggle){
+   wrapToggle.disabled=longLine;
+   wrapToggle.title=longLine?'Wrapping is disabled for very long lines. Scroll horizontally to read them.':'';
+   wrapToggle.setAttribute?.('aria-pressed', String(wrapEnabled));
+  }
+ }
+ wrapToggle?.addEventListener?.('click',()=>{
+  if(wrapToggle.disabled)return;
+  preferWrap = !preferWrap;
+  updateWrap();
   updateGutter();
  });
 
@@ -537,6 +560,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    addBadge(currentLang.label, true);
    if(admitted?.bytes?.byteLength !== undefined) addBadge(formatByteSize(admitted.bytes.byteLength));
    addBadge(`${source.lineCount} ${source.lineCount === 1 ? 'line' : 'lines'}`);
+   if(wrapToggle?.disabled) addBadge('Long lines · wrap off');
   }
   metaEl.replaceChildren(...badges);
  }
@@ -571,7 +595,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if (mark.dataset) mark.dataset.kind = kind;
   mark.textContent = source.text.slice(start, end);
   body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
-  updateSyntaxUnderlay();
+  activateHighlight?.(activeMatch);
   const scroller = activeScroller();
   const bounds = mark.getBoundingClientRect?.();
   if (!bounds) return;
@@ -723,6 +747,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const loading = !!item && !item.bitmap && !admitted;
   panel.setAttribute?.('aria-busy', String(loading));
   source = admitted ? sourceDocument(item.text) : null;
+  updateWrap();
   currentLang = detectLanguage(item?.path || '');
   cachedTokens = source && currentLang.id !== 'plain' ? tokenizeSource(source.text, currentLang) : null;
   cachedOutline = source ? extractOutline(source.text, currentLang) : [];
@@ -873,6 +898,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(panel.hidden||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
   if(event.key==='F3'&&!event.ctrlKey&&source&&hits.length){
    event.preventDefault();event.stopPropagation();
+   if(formatted)setMarkdownFormat(false);
    revealMatch(event.shiftKey);
    return;
   }

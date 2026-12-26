@@ -42,6 +42,16 @@ function filename(item){
     const start=Number(range[1]),end=Number(range[2]??range[1]);
     if(start>0&&start<=end&&end<=0xffffffff)return leaf.slice(0,range.index);
   }
+  // Match the native compiler-location parser. Preserve the complete
+  // original path for copying, including its position and spelling.
+  const location=/\(([0-9]+)(?:,([0-9]+))?\)$/.exec(leaf);
+  if(location){
+    const name=leaf.slice(0,location.index),dot=name.lastIndexOf('.');
+    const extension=name.slice(dot+1);
+    const valid=pos=>Number(pos)>0&&Number(pos)<=0xffffffff;
+    if(dot>0&&!/[:#?=]/.test(name)&&/[a-z]/.test(extension)&&/^[a-z0-9_+-]+$/.test(extension)
+      &&valid(location[1])&&valid(location[2]??'1'))return name;
+  }
   return leaf.replace(/:[0-9]+(?::[0-9]+)?$/,'');
 }
 

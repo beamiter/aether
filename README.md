@@ -524,6 +524,14 @@ and URL queries and fragments. Copying keeps the original text intact.
 You can also use `扩展名` for `ext`. Empty list entries and wildcards such
 as `*.rs` disable copying until corrected.
 
+For compiler output such as `Program.cs(8,3): error`, filter by
+`name:program.cs` or `ext:cs` to copy `Program.cs(8,3)` with its coordinates.
+A bare filename needs a colon after the position to distinguish it from
+an ordinary function call. Drive paths such as `C:/src/Main.cpp(42)` and
+UNC paths such as `\\server\share\Main.cpp` also work. At the start of a
+diagnostic line, `C:\My Project\Main.cpp(42): error` can contain spaces.
+Elsewhere, quote the entire path when it contains spaces.
+
 Press `Shift+Enter` or choose **Copy JSON** to copy all filtered values
 as a JSON array of strings in display order. Even a single match keeps
 its brackets, for example `["./src/main.rs:7:2"]`. Empty results and
@@ -2117,6 +2125,14 @@ terminal. Safe mode, remote launches and explicit `--execute` commands
 are excluded. The option starts off.
 
 ## Experimental local source preview
+
+Use `F3` and `Shift+F3` to move between search results in a source preview.
+In Markdown reading mode these keys return to the source to show the match.
+If any line exceeds 32,768 UTF-16 code units, **Long lines · wrap off**
+indicates that the preview scrolls horizontally. Opening a regular file
+restores your Wrap preference. Very dense runs of more than 4,096 syntax
+tokens on one line use plain text. The original text and search hits remain
+available.
 
 Choose a trusted local directory in the page to authorize a browser `File` snapshot
 (up to 2048 files total, checked before iterating the FileList). For larger projects,
