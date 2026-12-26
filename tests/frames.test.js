@@ -745,6 +745,72 @@ test('horizontal cell damage requires aligned backing pixels',()=>{
  }
 });
 
+test('retained selection opacity is only reapplied on rows whose old pixels were cleared',()=>{
+ const {canvas,g}=observedCanvas();
+ const base=smallPaintFrame({cols:3,rows:4,cursor_visible:false});
+ const selection=[{row:0,first:0,last:2},{row:1,first:1,last:3}];
+ const overlays=[];
+ g.fillRect=function(...area){if(this.fillStyle==='#78a8f46b')overlays.push(area);};
+ g.clearRect=()=>{};
+ paint(canvas,{...base,selection},1.5);
+ assert.deepEqual(overlays.splice(0),[[0,0,24,24],[12,24,24,24]]);
+ const rows=base.rows.slice();
+ rows[1]=rows[1].map(c=>({...c,text:'Y'}));
+ paint(canvas,{...base,selection,rows},1.5);
+ assert.deepEqual(overlays,[[12,24,24,24]]);
+});
+
+test('fractional row damage clears aligned bands once, including short bottom bands',()=>{
+ const owned={ownedOpaqueContext:true};
+ const makeSurface=()=>{
+  const clears=[],texts=[],cursors=[];
+  const g={globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1,
+   setTransform(){},save(){},restore(){},beginPath(){},rect(){},clip(){},fillRect(){},
+   clearRect(...area){clears.push(area);},fillText(text){texts.push(text);},strokeRect(...area){cursors.push(area);}};
+  return {canvas:{style:{},getContext:()=>g},g,clears,texts,cursors,
+    reset(){clears.length=texts.length=cursors.length=0;}};
+ };
+ try {
+  configureTerminalFont(null,{font_family:'monospace',font_size:14});
+  const initial=smallPaintFrame({cols:4,rows:14});
+  const edit=index=>({index,cells:initial.rows[index].map(c=>({...c,text:'Y'}))});
+  const next=deltaFrom(initial,{cursor_row:3,rows:[edit(1),edit(12)]});
+  const {canvas,clears,texts,cursors,reset}=makeSurface();
+  paint(canvas,initial,1.25,undefined,owned);
+  reset();
+  paint(canvas,next,1.25,undefined,owned);
+  assert.deepEqual(clears,[[0,0,50,95],[0,285,50,47]]);
+  assert.equal(texts.join(''),'XXXXYYYYXXXXXXXXYYYYXXXX');
+  assert.deepEqual(cursors,[[.5,57.5,9,18]]);
+  reset();
+  paint(canvas,deltaFrom(next,{pending_wrap:true}),1.25,undefined,owned);
+  assert.deepEqual([clears,texts,cursors],[[],[],[]]);
+
+  for(const [scale,rowsPerBand] of [[1.125,8],[1.25,4],[1.5,2],[1.75,4]]){
+   paint(canvas,initial,scale,undefined,owned);
+   reset();
+   paint(canvas,deltaFrom(initial,{rows:[edit(5)]}),scale,undefined,owned);
+   const height=rowsPerBand*19*scale;
+   assert.deepEqual(clears,[[0,Math.floor(5/rowsPerBand)*height,40*scale,height]]);
+   assert.equal(texts.length,4*rowsPerBand);
+  }
+
+  for(const [label,options,scale,change] of [
+   ['shared context',undefined,1.25,()=>{}],
+   ['unproven pitch',owned,1.2,()=>{}],
+   ['shadow',owned,1.25,g=>{g.shadowBlur=1;}],
+   ['blend',owned,1.25,g=>{g.globalCompositeOperation='copy';}],
+  ]){
+   const fallback=makeSurface();
+   paint(fallback.canvas,initial,scale,undefined,options);
+   fallback.reset();
+   change(fallback.g);
+   paint(fallback.canvas,next,scale,undefined,options);
+   assert.deepEqual(fallback.clears,[[0,0,fallback.canvas.width,fallback.canvas.height]],label);
+  }
+ } finally { configureTerminalFont(null,{font_family:'monospace',font_size:18}); }
+});
+
 test('reset, fractional row edges and interrupted deltas fall back to a full repaint',()=>{
  const {canvas,g,writes}=observedCanvas();
  const initial=smallPaintFrame({cols:2,rows:4});

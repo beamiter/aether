@@ -129,3 +129,43 @@ test('type lists keep snapshot order and reject incomplete or unknown types befo
   assert.deepEqual(h.writes,[results.items.map(item=>item.value).join('\n')]);
   assert.equal(h.reads.length,1);
 });
+
+test('Chinese type lists, exclusions and the dropdown intersect without retargeting a copy',async()=>{
+  const h=harness();
+  h.picker.open();
+  const uuid='550e8400-e29b-41d4-a716-446655440000';
+  h.reads[0]({...results,items:[...results.items,
+    {kind:'Address',value:'127.0.0.1',sequence:null},
+    {kind:'Hash',value:'deadbeef',sequence:null},
+    {kind:'UUID',value:uuid,sequence:null}]});
+  await tick();
+  h.filter('类型：路径，网址、URL -type:Url');
+  const first=h.get('-items').children[0];
+  assert.equal(h.get('-items').children.length,2);
+  h.key('ArrowDown');
+  h.filter('type:path');
+  assert.equal(h.get('-items').children[0],first);
+  assert.equal(h.get('-detail').textContent,'./中 文');
+  h.filter('-类型:路径,链接 -type：哈希');
+  first.click();
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.get('-items').children.length,2);
+  h.get('-type').value='Address';h.get('-type').events.change();
+  assert.equal(h.get('-detail').textContent,'127.0.0.1');
+  h.filter('-type:address');
+  assert.equal(h.get('-all').disabled,true);
+  assert.doesNotMatch(h.get('-status').textContent,/Invalid/);
+  h.get('-type').value='';h.get('-type').events.change();
+  for(const invalid of ['-type:','-类型：地址，','type:url -type:path,typo','类型：、路径']){
+    h.filter(invalid);
+    assert.match(h.get('-status').textContent,/Invalid/);
+    assert.equal(h.get('-all').disabled,true);
+    h.key('Enter',{ctrlKey:true});
+    assert.deepEqual(h.writes,[]);
+  }
+  h.filter('type:地址、标识符 -类型：地址');
+  assert.doesNotMatch(h.get('-status').textContent,/Invalid/);
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[uuid]);
+  assert.equal(h.reads.length,1);
+});

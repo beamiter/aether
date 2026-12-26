@@ -248,7 +248,7 @@ const mixedFrames=passiveMixedFrames({
   clear:canvas=>{clearPaint(canvas);delete canvas.dataset.geometry;},
 });
 let mixedFrameTimer=null,mixedBindings=[];
-let mixedPassiveScale=globalThis.devicePixelRatio||1;
+let passiveScale=globalThis.devicePixelRatio||1;
 
 function allocateLayoutToken(){
   if(layoutSerial===0xffffffff)throw new Error('Terminal layout tokens exhausted');
@@ -3428,14 +3428,17 @@ if (fitSize && fitViewport) {
     observer.observe(fittedTranscript);
   }
 }
+function refreshPassiveSurfaces() {
+  repaintTerminalSurface(peerCanvas);
+  repaintTerminalSurface(historyCanvas);
+  for (const pane of passivePanes) repaintTerminalSurface(pane.canvas);
+  passiveScale = globalThis.devicePixelRatio || 1;
+}
 function refreshTerminalScale() {
   const scale = globalThis.devicePixelRatio || 1;
   const frame = visibleLiveFrame();
   if (frame && lastPaintScale !== scale) paintTerminalFrame(frame);
-  if (mixedPassiveScale !== scale) {
-    mixedPassiveScale = scale;
-    for (const binding of mixedBindings) repaintTerminalSurface(binding.canvas);
-  }
+  if (passiveScale !== scale) refreshPassiveSurfaces();
 }
 function watchTerminalScale() {
   const match = globalThis.matchMedia?.(`(resolution: ${globalThis.devicePixelRatio || 1}dppx)`);
@@ -5515,7 +5518,7 @@ function applyTerminalAppearance(preferences,backend,refreshRate){
     liveSelection?.refreshGeometry();
     inlineHistory.refreshGeometry();
   }
-  for(const surface of [peerCanvas,historyCanvas,...passivePanes.map(pane=>pane.canvas)])repaintTerminalSurface(surface);
+  refreshPassiveSurfaces();
   if(readingPosition?.some(Boolean))scrollViewport(readingPosition,metrics.width,metrics.height);
   if(frame)describeCursor(frame);
   if(frame&&usesBlockPrompt())terminalChat.followCursor();

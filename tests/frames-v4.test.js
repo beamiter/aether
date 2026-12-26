@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {acceptChannelFrame, acceptChannelPayload, acceptHistoryProjection, channelCounter, channelRasterBytes,
   decodeLocalChannelEvent, CHANNEL_FRAME_VERSION,
   CHANNEL_RENDITION_VERSION, CELL_CONCEALED, SSH_DENSE_FRAME_VERSION} from '../web/frames-v4.js';
-import {paint, clearPaint, setTerminalPaper} from '../web/frames.js';
+import {paint, clearPaint, configureTerminalFont, repaintTerminalSurface, setTerminalPaper} from '../web/frames.js';
 import {DenseChannelRow,admittedRows} from '../web/channel-rows.js';
 import {binaryChannelEvent, packedRow} from './fixtures/packed-channel.js';
 
@@ -697,6 +697,36 @@ test('dense sparse paints copy damaged cells only and match full-array wide/care
   check({...disjoint,revision:String(BigInt(disjoint.revision)+1n)},1);
 });
 
+
+test('scale, font and wallpaper repaints preserve the dense source and cursor layer', t => {
+  const bytes=Buffer.from([1,2,3,4,5,6,0,2,1, 1,2,3,4,5,6,0,0,1]);
+  const row={wrapped:false,columns:2,cell_bytes:bytes.toString('base64'),text:'界 '};
+  const frame=accept(null,{kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,
+    cursor_row:0,cursor_visible:true,cursor_shape:'block'},cols:2,rows:[row]});
+  const glyphs=[],fills=[];
+  const context={setTransform(){},save(){},restore(){},beginPath(){},rect(){},clip(){},clearRect(){},
+    fillRect(){fills.push(this.fillStyle);},fillText(text){glyphs.push(text);}};
+  const canvas={style:{},getContext:()=>context};
+  t.mock.method(DenseChannelRow.prototype,'arrayView',()=>assert.fail('no public row copy needed'));
+  paint(canvas,frame,2,undefined,{cursorLayer:true});
+  assert.equal(canvas.width,48);
+  repaintTerminalSurface(canvas);
+  assert.equal(canvas.width,24);
+  try {
+    configureTerminalFont(null,{font_family:'monospace',font_size:14});
+    repaintTerminalSurface(canvas);
+    assert.equal(canvas.width,20);
+    assert.deepEqual(fills,Array(3).fill('#040506'));
+    setTerminalPaper(canvas,0x040506);
+    assert.equal(fills.length,3);
+    assert.deepEqual(glyphs,Array(4).fill('界'));
+    clearPaint(canvas);
+    repaintTerminalSurface(canvas);
+    assert.equal(glyphs.length,4);
+  } finally {
+    configureTerminalFont(null,{font_family:'monospace',font_size:18});
+  }
+});
 
 test('dense adjacent plain spaces reuse frozen cells without crossing paint or glyph boundaries', () => {
   const columns=14;

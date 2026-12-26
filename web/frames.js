@@ -1,4 +1,4 @@
-import {admittedRows,cellSpanForBase,channelRowView,rowCell} from './channel-rows.js';
+import {admittedRows,cellSpanForBase,rowCell} from './channel-rows.js';
 import {cssColor,sameCellColor} from './cell-colors.js';
 import {streamSample} from './inline-streams.js';
 import {createRasterCanvasCache} from './raster-canvas-cache.js';
@@ -149,11 +149,7 @@ export function setTerminalPaper(canvas, paper) {
   if (!last) return;
   clearTimeout(last.timer);
   painted.delete(canvas);
-  const frame = {...last.frame, rows:channelRowView(last.frame.rows)};
-  // Media callbacks retain their paint options. Do not chain prior timers
-  // and snapshots when the wallpaper changes during playback.
-  const {cursorLayer,cursorLayerRevision,cursorInk} = last;
-  paint(canvas, frame, last.scale, undefined, {cursorLayer,cursorLayerRevision,cursorInk});
+  paint(canvas,last.source,last.deviceScale,undefined,last);
 }
 
 const rasterCanvas = createRasterCanvasCache(32 * 1024 * 1024);
@@ -230,7 +226,7 @@ function sampleImages(images) {
   return playback;
 }
 
-function rememberPaint(canvas, state, source, deviceScale, options, playback) {
+function rememberPaint(canvas, state, playback) {
   painted.set(canvas,state);
   if (!playback) return;
   state.indices = playback.indices;
@@ -238,7 +234,7 @@ function rememberPaint(canvas, state, source, deviceScale, options, playback) {
   // without remeasuring cursor geometry or reporting a window size change.
   state.repaintMedia = () => {
     if (painted.get(canvas) === state && canvas.isConnected !== false)
-      paint(canvas,source,deviceScale,undefined,options);
+      paint(canvas,state.source,state.deviceScale,undefined,state);
   };
   if (!Number.isFinite(playback.deadline)) return;
   const delay = Math.max(8,Math.min(0x7fffffff,playback.deadline - performance.now()));
@@ -321,7 +317,7 @@ export function repaintMedia(canvas) {
 
 export function repaintTerminalSurface(canvas) {
   const last = painted.get(canvas);
-  if (last) paint(canvas, last.frame);
+  if (last) paint(canvas,last.source,undefined,undefined,last);
 }
 
 function underlineKind(cell) {
@@ -748,6 +744,16 @@ function cellBoundedCursorContext(g) {
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
 }
 
+// At a 19px row height and 125% scale, four rows cover exactly 95 pixels.
+// Restrict this to exact binary fractions and bounded ink on the owned grid.
+// Images and selections retain their existing full-surface composition.
+function fractionalBandRows(canvas, frame, options, scale, rowPixels) {
+  if (options?.ownedOpaqueContext !== true || !Number.isInteger(scale*8) || frame.selection ||
+      (frame.images && Object.keys(frame.images).length) || !cellBoundedCursorContext(canvas.getContext('2d'))) return 0;
+  if (Number.isInteger(rowPixels*2)) return 2;
+  return Number.isInteger(rowPixels*4) ? 4 : 8;
+}
+
 export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio || 1) {
   if (!Number.isFinite(scale) || scale <= 0 || scale > 4) scale = 1;
   const cssWidth = cols * CELL_WIDTH, cssHeight = rows * CELL_HEIGHT;
@@ -835,10 +841,10 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const playback = sampleImages(frame.images);
   const rowPixels = ch * scale;
   const cellPixels = cw * scale;
-  // Fractional row edges can blend with the next row in Canvas2D. Only
-  // clear individual rows when their boundaries align to backing pixels.
+  const fractionalRows = !Number.isInteger(rowPixels);
+  const bandRows = fractionalRows ? fractionalBandRows(canvas,frame,options,scale,rowPixels) : 0;
   const full = !last || (playback && frame.selection) || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
-    last.fontRevision !== fontRevision || last.scale !== scale || !Number.isInteger(rowPixels) ||
+    last.fontRevision !== fontRevision || last.scale !== scale || (fractionalRows && (!bandRows || bandRows !== last.bandRows)) ||
     canvas.width !== width || canvas.height !== height ||
     previous.session !== frame.session || previous.epoch !== frame.epoch ||
     previous.layout !== frame.layout || previous.screen !== frame.screen || previous.cols !== frame.cols ||
@@ -871,6 +877,13 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       return (image.timeline || image.stream) && playback.indices.get(image) !== last?.indices?.get(image);
     });
     const changed = full || advanced || before !== after || y === oldCursorRow || y === newCursorRow;
+    if (!full && bandRows) {
+      if (!changed) continue;
+      const start = y - y % bandRows, end = Math.min(start + bandRows,frame.rows.length);
+      for (let row=start; row<end; row++) damage.push({y:row,first:0,last:frame.cols});
+      y = end-1;
+      continue;
+    }
     const inMove = canCopyRows && y >= move.to && y < move.to + move.count;
     if (inMove) {
       const from = move.from + y - move.to;
@@ -905,8 +918,13 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       damage.push({y, first: 0, last: frame.cols});
     }
   }
+  // Keep the original public frame for replay. The private comparison frame
+  // can contain dense backing rows without array indexing and a hidden cursor.
+  // Copy only primitive options so repeated replays never retain older states.
+  const state = {frame,source:sourceFrame,scale,deviceScale,bandRows,fontRevision,cursorLayer,cursorLayerRevision,cursorInk,
+    ownedOpaqueContext:options?.ownedOpaqueContext === true,cursorCellBounded:last?.cursorCellBounded === true};
   if (!damage.length && !copy) {
-    rememberPaint(canvas, {frame, scale, cursorCellBounded:last?.cursorCellBounded === true,cursorLayer,cursorLayerRevision,cursorInk,fontRevision},sourceFrame,deviceScale,options,playback);
+    rememberPaint(canvas,state,playback);
     return;
   }
   // Canvas mutations after this point can fail partway. A recovery must
@@ -920,12 +938,10 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     if (cellBoundedCursorContext(g)) {
       g.setTransform(scale,0,0,scale,0,0);
       paintImages(canvas,g,frame,damage,cw,ch,playback);
-      rememberPaint(canvas, {frame,scale,cursorCellBounded:last.cursorCellBounded,cursorLayer,
-        cursorLayerRevision,cursorInk,fontRevision},sourceFrame,deviceScale,options,playback);
+      rememberPaint(canvas,state,playback);
       return;
     }
   }
-  const admittedFrame = frame;
   const materializedRows = rows !== sourceFrame.rows && damage.length > 0;
   if (materializedRows) {
     // Drawing helpers read only damaged spans, including complete wide pairs.
@@ -991,6 +1007,12 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   if (!rasterized && !batched && !covered) {
     if (damage.length === frame.rows.length && damage.every(span => span.first === 0 && span.last === frame.cols)) {
       g.clearRect(0, 0, width, height);
+    } else if (bandRows) {
+      // Clearing rows separately would leave partially erased edge pixels.
+      for (let i=0; i<damage.length; i+=bandRows) {
+        const top = damage[i].y*rowPixels;
+        g.clearRect(0,top,width,Math.min(bandRows*rowPixels,height-top));
+      }
     } else for (const {y,first,last} of damage) {
       const left = first * cellPixels, right = last === frame.cols ? width : last * cellPixels;
       g.clearRect(left, y * rowPixels, right - left, rowPixels);
@@ -1055,8 +1077,13 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   }
   paintImages(canvas,g,frame,damage,cw,ch,playback);
   if (frame.selection) {
+    // Selection disables partial-cell damage. The other rows still contain
+    // their translucent overlay, which would darken if composited twice.
+    const cleared = full ? null : new Set(damage.map(span=>span.y));
     g.fillStyle = '#78a8f46b';
-    for (const {row,first,last} of frame.selection) g.fillRect(first*cw,row*ch,(last-first)*cw,ch);
+    for (const {row,first,last} of frame.selection) {
+      if (full || cleared.has(row)) g.fillRect(first*cw,row*ch,(last-first)*cw,ch);
+    }
   }
   let cursorCellBounded = frame.cursor_visible && last?.cursorCellBounded === true;
   if(frame.cursor_visible && damage.some(({y,first,last}) =>
@@ -1071,7 +1098,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     else g.strokeRect(x+.5,y+.5,width-1,ch-1);
     cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
   }
-  rememberPaint(canvas, {frame:admittedFrame, scale, cursorCellBounded,cursorLayer,cursorLayerRevision,cursorInk,fontRevision},sourceFrame,deviceScale,options,playback);
+  state.cursorCellBounded = cursorCellBounded;
+  rememberPaint(canvas,state,playback);
   } finally {
     if (materializedRows) {
       for (const {y} of damage) scratchRasterRows[y] = undefined;

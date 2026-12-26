@@ -308,8 +308,12 @@ output snapshot** can reconnect to the current shell.
 Rust reuses the preceding immutable capture when the revision is unchanged
 and shares the cell storage of unchanged rows across stable layouts. Canvas
 updates changed rows and the rows affected by cursor movement when row edges
-align to backing pixels. Snapshots, geometry changes, and fractional row edges
-use a full repaint.
+align to backing pixels. On the active text grid, fractional edges can align
+in groups of two, four or eight rows. With a 19 px row at 125% scale, a
+single-line edit repaints the four rows sharing a 95-pixel band. Fractional
+layouts with images, painted selections or no such alignment keep the full
+repaint. Moving the window between display scales also refreshes idle split
+panes and inline scrollback.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
@@ -494,9 +498,11 @@ Use space-separated keywords in any order. For example, `type:path src .rs`
 matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
 `address`, `hash` and `uuid`. Line anchors such as `lib.rs#L7-L9` and visible
 `sandbox:/mnt/data/…` paths are copied as displayed.
-Use `type:path,url src` to find both paths and URLs containing `src`. Keep
-comma-separated types in one word. Separate `type:` terms must all match.
-An empty or unknown type leaves nothing to copy.
+Use `type:path,url src` or `类型：路径，网址 src` to find paths and URLs containing
+`src`. Prefix a type list with `-` to exclude it, e.g. `-type:address,hash`.
+Chinese labels are `路径`, `网址` (or `链接`), `地址`, `哈希` and `标识符` (UUID).
+Use `,`, `，` or `、` without spaces inside a list. Separate terms must all
+match. An empty or unknown type displays `Invalid type` and disables copying.
 Adjacent Markdown links appear as separate entries. For example, when the
 terminal displays `[source](./src/file name.rs#L1-L2)`, type `type:path file`,
 select the entry and press `Enter` to copy `./src/file name.rs#L1-L2`.

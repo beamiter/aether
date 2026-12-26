@@ -5,6 +5,31 @@ import {wrappedCopyEnd} from './terminal-selection.js';
 const bytes=new TextEncoder();
 const budget=128*1024;
 const kinds=['Path','URL','Address','Hash','UUID'];
+const typeNames=new Map([
+  ...kinds.map(kind=>[kind.toLowerCase(),kind]),
+  ['路径','Path'],['网址','URL'],['链接','URL'],['地址','Address'],['哈希','Hash'],['标识符','UUID'],
+]);
+
+// Apply exclusions to the dropdown's current scope. Validate every label
+// before removing anything so a partial exclusion cannot widen a bulk copy.
+function matchingItems(items,query,selectedType){
+  let allowed=selectedType?[selectedType]:kinds;
+  const words=new Set();
+  for(const token of query.toLowerCase().split(/\s+/)){
+    if(!token)continue;
+    const term=/^(-?)(?:type|类型)[:：](.*)$/u.exec(token);
+    if(!term){words.add(token);continue;}
+    const group=new Set();
+    for(const label of term[2].split(/[,，、]/u)){
+      const kind=typeNames.get(label);
+      if(!kind)return null;
+      group.add(kind);
+    }
+    allowed=allowed.filter(kind=>group.has(kind)!==Boolean(term[1]));
+  }
+  const tokens=[...words];
+  return items.filter(item=>allowed.includes(item.kind)&&tokens.every(word=>item.search.includes(word)));
+}
 
 // Only whole logical lines are candidates. A suffix of a clipped path, a
 // concealed span or a partial URL at the bottom of the grid is not a match.
@@ -101,22 +126,22 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   }
   function filter(){
     if(!snapshot)return;
-    const needle=query.value.trim().toLowerCase();
-    // Parse once per query. A malformed list must not broaden a bulk copy.
-    let allowed=type.value?[type.value]:kinds;
-    const words=new Set();
-    for(const token of needle.split(/\s+/)){
-      if(!token.startsWith('type:')){
-        if(token)words.add(token);
-        continue;
-      }
-      const group=new Set(token.slice(5).split(','));
-      allowed=allowed.filter(kind=>group.has(kind.toLowerCase()));
-      if([...group].some(label=>!kinds.some(kind=>kind.toLowerCase()===label)))allowed=[];
-      if(!allowed.length)break;
+    const matches=matchingItems(items,query.value,type.value);
+    const next=matches??[];
+    // A different spelling can leave the frozen results unchanged. Keep
+    // existing nodes only when every slot still refers to the same item.
+    if(next.length!==rows.length||next.some((item,i)=>item!==rows[i])){
+      rows=next;
+      renderRows();
     }
-    const tokens=[...words];
-    rows=items.filter(item=>allowed.includes(item.kind)&&tokens.every(word=>item.search.includes(word)));
+    status.textContent=(!matches?'Invalid type · Use path, url, address, hash or uuid':
+      rows.length?rows.length+' of '+items.length:'No matches')+
+      (snapshot.scanned?' · Grid + '+snapshot.scanned+' recent outputs':' · Current grid')+
+      (snapshot.limited?' · Limited snapshot':'');
+    all.disabled=!rows.length||copying;
+    choose(0);
+  }
+  function renderRows(){
     index=-1;
     const id=generation;
     list.replaceChildren(...rows.map((item,i)=>{
@@ -131,11 +156,6 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       });
       return row;
     }));
-    status.textContent=(rows.length?rows.length+' of '+items.length:'No matches')+
-      (snapshot.scanned?' · Grid + '+snapshot.scanned+' recent outputs':' · Current grid')+
-      (snapshot.limited?' · Limited snapshot':'');
-    all.disabled=!rows.length||copying;
-    choose(0);
   }
   async function load(){
     reset();

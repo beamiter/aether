@@ -116,6 +116,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   renderStage(){context.renderTerminalStage();},
   shellNotice(detail){for(const fn of pageEvents.get('aether-shell-editor')??[])fn({detail});},
   nativeRefresh(rate){context.setLocalRefreshRate(rate);},
+  displayScale(scale){context.devicePixelRatio=scale;fire(windowEvents,'resize');},
   nativeRefreshEvent(rate){for(const fn of windowEvents.get("aether-display-refresh")??[])fn({detail:rate});},
   visibility(hidden){document.hidden=hidden;fire(pageEvents,'visibilitychange');},
   pointer(name,extra={}){
@@ -126,6 +127,22 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   },
   windowFocus(focused){fire(windowEvents,focused?'focus':'blur');}};
 }
+
+test('a display scale change refreshes every passive terminal and inline history exactly once',()=>{
+ const repaints=[];
+ const app=harness(async()=>{},undefined,undefined,undefined,{},undefined,{
+  repaintTerminalSurface:canvas=>repaints.push(canvas),
+ });
+ app.displayScale(1);
+ assert.equal(repaints.length,0);
+ app.displayScale(1.25);
+ app.displayScale(1.25);
+ assert.equal(repaints.length,9);
+ assert.equal(new Set(repaints).size,9);
+ assert.ok(repaints.includes(app.el('#peer-canvas')));
+ assert.ok(repaints.some(canvas=>canvas.id==='inline-history-canvas'));
+ for(let index=1;index<=7;index++)assert.ok(repaints.includes(app.el('#preview-canvas-'+index)));
+});
 
 const channelHealth=epoch=>({epoch,exited:false,drained:false,write_error:null,dropped_reply_bytes:'0',unsupported:'0'});
 

@@ -406,6 +406,20 @@ mod tests {
     }
 
     #[test]
+    fn markdown_label_limit_never_splits_later_paths_on_a_long_line() {
+        for target in ["./intro.md", "sandbox:/mnt/data/intro.md"] {
+            let link = format!("[说明]({target})");
+            // The old label window ended inside 中, making "./src" copyable.
+            let padding = " ".repeat(crate::artifact_uri::MAX_URI - link.len() - "./src".len());
+            let line = format!("{link}{padding}./src中文.rs ./last");
+            let mut picker = Picker::new(false);
+            picker.scan(&line, None);
+            assert_eq!(values(&picker), [target, "./src中文.rs", "./last"]);
+            assert!(!picker.limited);
+        }
+    }
+
+    #[test]
     fn inline_links_are_separate_even_inside_prose_and_invalid_targets_are_atomic() {
         let sample = "查看[报告](sandbox:/mnt/data/report v2.pdf \"下载报告\")或其他 [源码](./src/file name.rs#L1-L2)[索引](docs/info.md#L2) [link](sandbox:/mnt/data/bad%xx /tmp/real) ./safe sandbox:/mnt/data/a.pdf【sandbox:/mnt/data/b.pdf】 sandbox:/mnt/data/O'Brien.pdf [nested](./x(1)/a b.rs) [site](https://example.test/a_(b))";
         let expected = [
