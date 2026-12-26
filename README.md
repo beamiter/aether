@@ -503,6 +503,13 @@ Use `type:path,url src` or `类型：路径，网址 src` to find paths and URLs
 Chinese labels are `路径`, `网址` (or `链接`), `地址`, `哈希` and `标识符` (UUID).
 Use `,`, `，` or `、` without spaces inside a list. Separate terms must all
 match. An empty or unknown type displays `Invalid type` and disables copying.
+
+A displayed path such as `“./monthly report.pdf”` stays in one piece. Use
+`type:path "monthly report"` to match that sequence, including the space.
+Quoted phrases search only the value you would copy, ignoring case. Use
+double quotes, `“”`, `「」` or `『』` and separate terms with spaces. Empty or
+unfinished phrases display `Invalid phrase` and disable copying.
+
 Adjacent Markdown links appear as separate entries. For example, when the
 terminal displays `[source](./src/file name.rs#L1-L2)`, type `type:path file`,
 select the entry and press `Enter` to copy `./src/file name.rs#L1-L2`.
@@ -1329,8 +1336,9 @@ selection and ANSI palette. Changing the theme recolors retained ANSI indices
 while explicit RGB output keeps its original colors.
 
 Double-click a path such as `src/main.rs:42`, a URL or a command option to
-select the complete token. On the live grid, keep the second press down and
-drag in either direction to extend by whole words. Soft wraps preserve the
+select the complete token. In `⚙️配置.toml`, double-click the filename to select
+`配置.toml` or the icon to select just `⚙️`. On the live grid, hold the second
+press and drag in either direction to extend by whole words. Soft wraps preserve the
 token. Use Shift to select locally while an application owns the mouse.
 Alt-drag keeps rectangular selection.
 

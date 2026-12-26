@@ -448,3 +448,20 @@ test('wide continuations select complete words and double clicks respect mouse o
   assert.equal(h.selection.snapshot().text,'A界B');
   assert.equal(h.overlay.rectangles[0].style.width,'48px');
 });
+
+test('an icon adjoining a wrapped CJK path remains outside the word on ordinary and dense rows',()=>{
+  const wide=text=>[{text,width:2},{text:' ',width:0}];
+  for(const dense of [false,true])for(const icon of ['⚙️','ℹ️']){
+    const h=harness();
+    const rows=[[...wide(icon),...wide('配')],[...wide('置'),...cells('.r')],cells('s   ')];
+    h.selection.present(frame(1,{row_wrapped:[true,true,false],
+      rows:dense?rows.map((row,i)=>new DenseChannelRow(row,{wrapped:i<2})):rows}),1);
+    h.event('pointerdown',point(1,1,{detail:2}));
+    h.event('pointerup',point(1,1));
+    assert.equal(h.selection.snapshot().text,'配置.rs');
+    assert.deepEqual(h.selection.evidenceRange(),{revision:'1',anchor:2,active:8});
+    h.event('pointerdown',point(0,1,{detail:2}));
+    h.event('pointerup',point(0,1));
+    assert.equal(h.selection.snapshot().text,icon);
+  }
+});

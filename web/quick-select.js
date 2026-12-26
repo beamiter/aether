@@ -9,26 +9,46 @@ const typeNames=new Map([
   ...kinds.map(kind=>[kind.toLowerCase(),kind]),
   ['路径','Path'],['网址','URL'],['链接','URL'],['地址','Address'],['哈希','Hash'],['标识符','UUID'],
 ]);
+const phraseEnds=new Map([['"','"'],['“','”'],['「','」'],['『','』']]);
 
 // Apply exclusions to the dropdown's current scope. Validate every label
 // before removing anything so a partial exclusion cannot widen a bulk copy.
 function matchingItems(items,query,selectedType){
   let allowed=selectedType?[selectedType]:kinds;
-  const words=new Set();
-  for(const token of query.toLowerCase().split(/\s+/)){
-    if(!token)continue;
+  const words=new Set(),phrases=new Set();
+  const text=query.toLowerCase();
+  // Use the same Unicode whitespace boundaries as the native pickers.
+  // Skip an entire quoted term, including any type-like text inside it.
+  const terms=/\P{White_Space}+/gu;
+  let match;
+  while((match=terms.exec(text))){
+    const token=match[0],close=phraseEnds.get(token[0]);
+    if(close){
+      const start=match.index+1,end=text.indexOf(close,start);
+      const phrase=end<0?'':text.slice(start,end);
+      if(!/\P{White_Space}/u.test(phrase)||
+          (end+1<text.length&&!/\p{White_Space}/u.test(text[end+1]))){
+        return {matches:[],error:'Invalid phrase · Use paired quotes, e.g. “年度 报告”'};
+      }
+      phrases.add(phrase);
+      terms.lastIndex=end+1;
+      continue;
+    }
     const term=/^(-?)(?:type|类型)[:：](.*)$/u.exec(token);
     if(!term){words.add(token);continue;}
     const group=new Set();
     for(const label of term[2].split(/[,，、]/u)){
       const kind=typeNames.get(label);
-      if(!kind)return null;
+      if(!kind)return {matches:[],error:'Invalid type · Use path, url, address, hash or uuid'};
       group.add(kind);
     }
     allowed=allowed.filter(kind=>group.has(kind)!==Boolean(term[1]));
   }
-  const tokens=[...words];
-  return items.filter(item=>allowed.includes(item.kind)&&tokens.every(word=>item.search.includes(word)));
+  const tokens=[...words],literal=[...phrases];
+  const matches=items.filter(item=>allowed.includes(item.kind)&&
+    tokens.every(word=>item.search.includes(word))&&
+    literal.every(phrase=>item.search.includes(phrase,item.kind.length+1)));
+  return {matches};
 }
 
 // Only whole logical lines are candidates. A suffix of a clipped path, a
@@ -126,16 +146,14 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   }
   function filter(){
     if(!snapshot)return;
-    const matches=matchingItems(items,query.value,type.value);
-    const next=matches??[];
+    const {matches:next,error}=matchingItems(items,query.value,type.value);
     // A different spelling can leave the frozen results unchanged. Keep
     // existing nodes only when every slot still refers to the same item.
     if(next.length!==rows.length||next.some((item,i)=>item!==rows[i])){
       rows=next;
       renderRows();
     }
-    status.textContent=(!matches?'Invalid type · Use path, url, address, hash or uuid':
-      rows.length?rows.length+' of '+items.length:'No matches')+
+    status.textContent=(error??(rows.length?rows.length+' of '+items.length:'No matches'))+
       (snapshot.scanned?' · Grid + '+snapshot.scanned+' recent outputs':' · Current grid')+
       (snapshot.limited?' · Limited snapshot':'');
     all.disabled=!rows.length||copying;

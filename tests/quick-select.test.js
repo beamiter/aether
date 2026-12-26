@@ -169,3 +169,37 @@ test('Chinese type lists, exclusions and the dropdown intersect without retarget
   assert.deepEqual(h.writes,[uuid]);
   assert.equal(h.reads.length,1);
 });
+
+test('phrases match contiguous value text and an unfinished filter blocks every copy route',async()=>{
+  const h=harness();
+  h.picker.open();
+  const values=['./SRC/年度 报告 1.pdf','./src/报告 年度.pdf','./src/年度  报告.pdf','./type:path','./plain'];
+  h.reads[0]({...results,items:values.map(value=>({kind:'Path',value,sequence:null}))});
+  await tick();
+  h.filter('报告 年度');
+  assert.equal(h.get('-items').children.length,3);
+  h.filter('"src/年度" 「年度  报告」 -type:url');
+  assert.equal(h.get('-detail').textContent,values[2]);
+  h.filter('"type:path"');
+  assert.equal(h.get('-detail').textContent,values[3]);
+  h.filter('「path ./plain」');
+  assert.equal(h.get('-items').children.length,0);
+  h.filter('『plain』');
+  const stale=h.get('-items').children[0];
+  for(const query of ['"','""','类型：路径 “年度','「报告”','『  』','“src”pdf']){
+    h.filter(query);
+    assert.match(h.get('-status').textContent,/Invalid phrase/);
+    assert.equal(h.get('-all').disabled,true);
+    assert.equal(h.get('-detail').textContent,'');
+    h.key('Enter');h.key('1',{altKey:true});h.key('Enter',{ctrlKey:true});
+    stale.click();
+    assert.deepEqual(h.writes,[]);
+  }
+  h.filter('类型：路径 “年度 报告” src');
+  h.get('-type').value='URL';h.get('-type').events.change();
+  assert.equal(h.get('-all').disabled,true);
+  h.get('-type').value='Path';h.get('-type').events.change();
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[values[0]]);
+  assert.equal(h.reads.length,1);
+});

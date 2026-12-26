@@ -204,7 +204,7 @@ fn next_token(
         return Some((uri, Some("Path"), after));
     }
     if let Some((left, right, body)) = wrapped_body(text, prev) {
-        let (target, after) = wrapped_target(body, left, right)?;
+        let (target, after) = wrapped_target(body, left, right, true)?;
         let target = crate::artifact_uri::markdown_destination(target);
         if let Some(inner) = target.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
             let kind = (visible_uri(&body[1..], Some('<'), false) == Some(inner)).then_some("Path");
@@ -217,13 +217,31 @@ fn next_token(
         let (token, after) = text[first.len_utf8()..].split_once(first)?;
         return Some((token, None, after));
     }
+    // The generic separator pass consumed an opening CJK quote. Treat
+    // only path-led text as a single filename, leaving quoted prose and
+    // Markdown to the normal tokenizer. Never fall back to a clipped name.
+    if let Some(left @ ('“' | '「' | '『')) = prev {
+        let right = crate::artifact_uri::closing_bracket(left)?;
+        let head = text.split(separator).next()?;
+        let drive = windows_drive(head);
+        if drive || path_tail(head).is_some() {
+            // A Windows directory can end with a backslash before the quote.
+            let (token, after) = wrapped_target(text, left, right, !drive)?;
+            return Some((token, None, after));
+        }
+    }
     let (token, after) = text.split_at(word_end(text));
     Some((unquote(token), None, after))
 }
 
 // Consume one complete destination, leaving any adjacent link for the
 // next iteration. Balanced parentheses and escaped delimiters are data.
-fn wrapped_target(body: &str, left: char, right: char) -> Option<(&str, &str)> {
+fn wrapped_target(
+    body: &str,
+    left: char,
+    right: char,
+    backslash_escapes: bool,
+) -> Option<(&str, &str)> {
     let mut depth = 0;
     let mut escaped = false;
     for (i, c) in body.char_indices() {
@@ -237,7 +255,7 @@ fn wrapped_target(body: &str, left: char, right: char) -> Option<(&str, &str)> {
                 depth += 1;
             }
         }
-        escaped = c == '\\' && !escaped;
+        escaped = backslash_escapes && c == '\\' && !escaped;
     }
     None
 }
@@ -319,6 +337,18 @@ fn unquote(token: &str) -> &str {
     value
 }
 
+fn windows_drive(value: &str) -> bool {
+    value.as_bytes().get(1..3) == Some(b":\\") && value.as_bytes()[0].is_ascii_alphabetic()
+}
+
+// Dates and fractions in prose are not path prefixes. A quoted directory
+// prefix may end at the slash when the filename starts with a space.
+fn path_tail(value: &str) -> Option<&str> {
+    let (dir, tail) = value.split_once('/')?;
+    (!dir.contains(['=', ':']) && !value.bytes().all(|b| b.is_ascii_digit() || b == b'/'))
+        .then_some(tail)
+}
+
 fn classify(value: &str) -> Option<&'static str> {
     // Only the bounded URI parser above can admit an artifact. A broken
     // wrapper or invalid escape must never fall back to a shorter token.
@@ -381,12 +411,8 @@ fn classify(value: &str) -> Option<&'static str> {
         return None;
     }
     if base.is_some_and(|(path, _)| path.contains('.') && !path.starts_with(':'))
-        || value.split_once('/').is_some_and(|(dir, name)| {
-            !name.is_empty()
-                && !dir.contains(['=', ':'])
-                && !value.bytes().all(|b| b.is_ascii_digit() || b == b'/')
-        })
-        || (value.as_bytes().get(1..3) == Some(b":\\") && value.as_bytes()[0].is_ascii_alphabetic())
+        || path_tail(value).is_some_and(|name| !name.is_empty())
+        || windows_drive(value)
     {
         return Some("Path");
     }
@@ -403,6 +429,31 @@ mod tests {
             .iter()
             .map(|item| item.value.as_str())
             .collect()
+    }
+
+    #[test]
+    fn paired_cjk_quotes_keep_path_spaces_and_do_not_join_neighbors() {
+        let text = concat!(
+            r#"报告：“./本月 报告（终稿）.pdf”「src/示例 1.rs:9」『C:\My Files\图.png』，./next "#,
+            r#"「C:\」 “C:\My Files\” ./later “2026/12/26 ./note” “说明 ./normal” "#,
+            r#"“"./A B" ./last” “./坏� /tmp/leak” “./open suffix"#,
+        );
+        let expected = [
+            "./本月 报告（终稿）.pdf",
+            "src/示例 1.rs:9",
+            r"C:\My Files\图.png",
+            "./next",
+            r"C:\",
+            r"C:\My Files\",
+            "./later",
+            "./note",
+            "./normal",
+            "./A B",
+            "./last",
+        ];
+        let mut picker = Picker::new(false);
+        picker.scan(text, None);
+        assert_eq!(values(&picker), expected);
     }
 
     #[test]
