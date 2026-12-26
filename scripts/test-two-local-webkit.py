@@ -4843,9 +4843,26 @@ def exercise_ide_launch(driver, target):
     def welcome_state():
         return driver.execute("""
             const welcome = document.getElementById('terminal-empty');
-            return [document.getElementById('terminal-panes').inert,
-                getComputedStyle(welcome).visibility,
-                getComputedStyle(welcome.querySelector('.aura-orb')).animationPlayState];
+            const inert = document.getElementById('terminal-panes').inert;
+            const hosts = welcome.querySelectorAll(':scope > .weather-art');
+            const host = hosts.length === 1 ? hosts[0] : null;
+            const hidden = host && getComputedStyle(host).display === 'none';
+            const aura = welcome.querySelector(':scope > .welcome-aura');
+            const landscape = welcome.querySelector(':scope > .welcome-landscape');
+            const orb = aura?.querySelector('.aura-orb');
+            // A covered IDE launch can precede the first wallpaper paint.
+            // Only the unpainted observer host may stand in for the scene.
+            let scene = 'incomplete';
+            if (inert && hidden && !host.shadowRoot && !host.childElementCount &&
+                !welcome.querySelector('.welcome-aura, .welcome-landscape, .aura-orb')) {
+                scene = 'unmounted';
+            } else if (host && orb && landscape) {
+                const front = host.shadowRoot?.querySelector('canvas:last-child');
+                const painted = host.clientWidth && host.clientHeight && front?.width && front.height;
+                if (inert ? hidden : painted) scene = getComputedStyle(orb).animationPlayState;
+            }
+            return [inert, getComputedStyle(welcome).visibility,
+                getComputedStyle(welcome.querySelector('.symbol-spark')).animationPlayState, scene];
         """)
 
     def ready():
@@ -4868,7 +4885,9 @@ def exercise_ide_launch(driver, target):
         """, [filename])
 
     wait_for(ready, "IDE launch did not open a single live editor")
-    assert welcome_state() == [True, "hidden", "paused"], "covered welcome animation is still active"
+    covered = welcome_state()
+    assert covered[:3] == [True, "hidden", "paused"] and covered[3] in ("paused", "unmounted"), (
+        f"unexpected covered welcome state: {covered}")
     if target.is_dir():
         wait_for(lambda: driver.execute("""
             return document.activeElement.id === 'vproject-query' &&
@@ -4911,7 +4930,7 @@ def exercise_ide_launch(driver, target):
              "IDE launch did not shut down cleanly")
     driver.click("#vim9-release")
     driver.click("#center-back")
-    wait_for(lambda: welcome_state() == [False, "visible", "running"],
+    wait_for(lambda: welcome_state() == [False, "visible", "running", "running"],
              "returning to the terminal did not restore the welcome screen")
     driver.command("POST", "/refresh", {})
     wait_for(lambda: opened_page(driver) and driver.execute("""
