@@ -110,3 +110,22 @@ test('exact type terms combine with keywords and the dropdown without refreshing
   assert.deepEqual(h.writes,['https://example.test/a?b']);
   assert.equal(h.reads.length,1);
 });
+
+test('type lists keep snapshot order and reject incomplete or unknown types before bulk copy',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  for(const invalid of ['type:path,','type:,url','type:path,,url','type:url,typo']){
+    h.filter(invalid);
+    assert.equal(h.get('-items').children.length,0);
+    assert.equal(h.get('-all').disabled,true);
+  }
+  h.filter('type:hash,path type:url,path');
+  assert.equal(h.get('-items').children.length,2);
+  h.filter('TyPe:URL,Path,url');
+  h.get('-type').value='URL';h.get('-type').events.change();
+  assert.equal(h.get('-items').children.length,1);
+  h.get('-type').value='';h.get('-type').events.change();
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[results.items.map(item=>item.value).join('\n')]);
+  assert.equal(h.reads.length,1);
+});

@@ -102,9 +102,21 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   function filter(){
     if(!snapshot)return;
     const needle=query.value.trim().toLowerCase();
-    const tokens=needle?[...new Set(needle.split(/\s+/))]:[];
-    rows=items.filter(item=>(!type.value||item.kind===type.value)&&tokens.every(token=>
-      token.startsWith('type:')?item.kind.toLowerCase()===token.slice(5):item.search.includes(token)));
+    // Parse once per query. A malformed list must not broaden a bulk copy.
+    let allowed=type.value?[type.value]:kinds;
+    const words=new Set();
+    for(const token of needle.split(/\s+/)){
+      if(!token.startsWith('type:')){
+        if(token)words.add(token);
+        continue;
+      }
+      const group=new Set(token.slice(5).split(','));
+      allowed=allowed.filter(kind=>group.has(kind.toLowerCase()));
+      if([...group].some(label=>!kinds.some(kind=>kind.toLowerCase()===label)))allowed=[];
+      if(!allowed.length)break;
+    }
+    const tokens=[...words];
+    rows=items.filter(item=>allowed.includes(item.kind)&&tokens.every(word=>item.search.includes(word)));
     index=-1;
     const id=generation;
     list.replaceChildren(...rows.map((item,i)=>{
