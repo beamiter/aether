@@ -21,7 +21,8 @@ impl ActiveStream {
 
 impl Drop for ActiveStream {
     fn drop(&mut self) {
-        jterm_media::stop_stream_audio(&self.0);
+        // Tab changes drop the placement. The terminal still owns the raster.
+        jterm_media::suspend_stream_audio(&self.0);
     }
 }
 

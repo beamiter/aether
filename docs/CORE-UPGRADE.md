@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 5288f38 · 2026-12-26
+
+The session, bridge and desktop use `5288f388f6f7984c29dcdf3f96d28688d764d766` for resumable stream audio and playback clock recovery.
+
 ## f7b3eb6 · 2026-12-25
 
 The session, bridge and desktop use `f7b3eb60321d3fd0f27f973977cd6ddcc0af9b77` for budgeted stream buffering and overrun diagnostics.
