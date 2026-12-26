@@ -36,7 +36,7 @@ test('copy candidates reject duplicate, foreign, malformed and oversized data as
   }
 });
 
-function harness(){
+function harness(onCopy){
   const nodes=new Map(),reads=[],writes=[],messages=[];
   let owner={epoch:1};
   function node(){
@@ -46,19 +46,21 @@ function harness(){
       replaceChildren(...children){this.children=children;},focus(){},scrollIntoView(){},
       showModal(){this.open=true;},close(){this.open=false;this.events.close();},click(){this.events.click();}};
   }
-  const document={...node(),createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+  const document={...node(),defaultView:node(),createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
   const get=(name='')=>document.querySelector('#quick-select'+name);
   const picker=installQuickSelect(document,{
     getOwner:()=>owner,capture:()=>({owner}),scan:()=>new Promise(resolve=>reads.push(resolve)),
-    copy:value=>writes.push(value),report:text=>messages.push(text),restore(){},
+    copy:value=>{writes.push(value);return onCopy?.(value);},report:text=>messages.push(text),restore(){},
   });
   function key(key,extra={}){
     const event={key,target:get('-query'),preventDefault(){this.defaultPrevented=true;},...extra};
-    get().events.keydown(event);
+    document.events.keydown(event);
+    if(get().open)get().events.keydown(event);
     return event;
   }
   function filter(value){get('-query').value=value;get('-query').events.input();}
-  return {get,key,picker,filter,reads,writes,messages,retire:()=>{owner={epoch:2};picker.updateOwner();}};
+  return {get,key,picker,filter,reads,writes,messages,retire:()=>{owner={epoch:2};picker.updateOwner();},
+    release:(key,code)=>document.events.keyup({key,code}),blur:()=>document.defaultView.events.blur()};
 }
 
 test('type and query filtering are local and stale nodes cannot copy newly selected items',async()=>{
@@ -93,6 +95,124 @@ test('closing and changing the owner retire all pending reads, while Alt shortcu
   h.picker.open();h.retire();h.reads[2](results);await tick();
   assert.equal(h.get().open,false);
   assert.equal(h.get('-items').children.length,0);
+});
+
+test('Shift+Enter copies the filtered original values in snapshot order as one JSON array',async()=>{
+  const h=harness();
+  const values=['./源码/"报价".RS:7:4','C:\\开发\\测试.rs#L2-L7'];
+  const items=values.map(value=>({kind:'Path',value,sequence:null}));
+  items.splice(1,0,{kind:'URL',value:'https://host/file.rs',sequence:null},results.items[0]);
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  h.get('-type').value='Path';h.get('-type').events.change();
+  h.filter('文件名：*.rs');h.key('ArrowDown');
+  assert.equal(h.get('-detail').textContent,values[1]);
+  for(const extra of [{isComposing:true},{keyCode:229},{repeat:true},{ctrlKey:true},{altKey:true},
+    {metaKey:true},{defaultPrevented:true},{getModifierState:()=>true},{target:h.get('-type')}]){
+    h.key('Enter',{shiftKey:true,...extra});
+  }
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.key('ArrowUp',{shiftKey:true}).defaultPrevented,undefined);
+  assert.equal(h.key('Enter',{shiftKey:true}).defaultPrevented,true);
+  await tick();
+  assert.deepEqual(h.writes,[JSON.stringify(values)]);
+  assert.equal(h.get().open,false);
+});
+
+test('JSON copy is unavailable while loading, with no matches, invalid filters or a retired snapshot',async()=>{
+  const h=harness(),json=h.get('-json');
+  const blocked=()=>{
+    assert.equal(json.disabled,true);
+    h.key('Enter',{shiftKey:true});json.click();
+    assert.deepEqual(h.writes,[]);
+  };
+  h.picker.open();blocked();
+  h.reads[0](results);await tick();
+  for(const query of ['no matches','name:','type:typo','-ext:','“unfinished']){
+    h.filter(query);blocked();
+  }
+  h.filter('');assert.equal(json.disabled,false);
+  h.key('F5');blocked();
+  h.retire();h.reads[1](results);await tick();blocked();
+});
+
+test('JSON button locks out duplicate copies, then retries the current singleton as an array',async()=>{
+  let reject;
+  const h=harness(()=>h.writes.length===1?new Promise((_,fail)=>{reject=fail;}):undefined);
+  const json=h.get('-json');
+  h.picker.open();h.reads[0](results);await tick();
+  json.click();h.filter('type:url');
+  for(const id of ['-json','-all','-refresh'])assert.equal(h.get(id).disabled,true);
+  json.click();h.key('Enter',{shiftKey:true});h.key('Enter',{ctrlKey:true});h.key('Enter');
+  assert.deepEqual(h.writes,[JSON.stringify(results.items.map(item=>item.value))]);
+  reject(Error('clipboard busy'));await tick();
+  assert.equal(h.get().open,true);
+  assert.match(h.get('-status').textContent,/clipboard/i);
+  assert.equal(json.disabled,false);
+  json.click();await tick();
+  assert.equal(h.writes[1],JSON.stringify([results.items[1].value]));
+  assert.equal(h.get().open,false);
+});
+
+test('an old JSON write cannot dismiss or announce success in a new terminal snapshot',async()=>{
+  let finish;
+  const h=harness(()=>new Promise(resolve=>{finish=resolve;}));
+  h.picker.open();h.reads[0](results);await tick();
+  h.get('-json').click();h.retire();
+  h.picker.open();h.reads[1](results);await tick();
+  h.filter('type:url');finish();await tick();
+  assert.equal(h.get().open,true);
+  assert.equal(h.get('-detail').textContent,results.items[1].value);
+  assert.equal(h.get('-json').disabled,false);
+  assert.deepEqual(h.messages,[]);
+});
+
+test('held Enter stays out of the terminal when WebKit resets repeat on modifier release',async()=>{
+  for(const [code,other,modifier,chord] of [
+    ['NumpadEnter','Enter','Shift',{shiftKey:true}],['Enter','NumpadEnter','Control',{ctrlKey:true}],
+  ]){
+    const h=harness();
+    h.picker.open();h.reads[0](results);await tick();
+    h.key('Enter',{code,...chord});await tick();
+    assert.equal(h.get().open,false);
+    h.release('Enter',other);
+    assert.equal(h.key('Enter',{code:other,repeat:true}).defaultPrevented,undefined);
+    assert.equal(h.key('Enter',{code,...chord,repeat:true}).defaultPrevented,true);
+    h.release(modifier,modifier+'Left');
+    // A modifier can be released and re-pressed between two repeat events.
+    h.key(modifier,{code:modifier+'Left',...chord});
+    assert.equal(h.key('Enter',{code,...chord,repeat:false}).defaultPrevented,true);
+    h.release(modifier,modifier+'Left');
+    assert.equal(h.key('Enter',{code,repeat:false}).defaultPrevented,true);
+    h.release('Enter',code);
+    assert.equal(h.key('Enter',{code}).defaultPrevented,undefined);
+  }
+});
+
+test('Enter tracking recovers after blur, missed releases and soft keyboard presses without a code',async()=>{
+  for(const code of ['Enter','Unidentified',undefined]){
+    const h=harness();
+    h.picker.open();h.reads[0](results);await tick();
+    h.key('Enter',{code,shiftKey:true});await tick();
+    assert.equal(h.key('Enter',{code,shiftKey:true,repeat:true}).defaultPrevented,true);
+    assert.equal(h.key('Enter',{code,shiftKey:code==='Enter'}).defaultPrevented,undefined);
+    assert.equal(h.key('Enter',{code,repeat:true}).defaultPrevented,undefined);
+    h.picker.open();h.reads[1](results);await tick();
+    h.key('Enter',{code,ctrlKey:true});await tick();h.blur();
+    assert.equal(h.key('Enter',{code,repeat:true}).defaultPrevented,undefined);
+  }
+});
+
+test('native buttons keep their first Enter and suppress held repeats after moving focus',async()=>{
+  for(const id of ['-json','-all','-close','-refresh']){
+    const h=harness(),target=h.get(id),code='Enter';
+    h.picker.open();h.reads[0](results);await tick();
+    assert.equal(h.key('Enter',{target,code}).defaultPrevented,undefined);
+    target.click();await tick();
+    assert.equal(h.get().open,id==='-refresh');
+    assert.equal(h.key('Enter',{code,repeat:true}).defaultPrevented,true);
+    h.release('Enter',code);
+    if(!h.get().open)assert.equal(h.key('Enter',{code}).defaultPrevented,undefined);
+  }
 });
 
 test('exact type terms combine with keywords and the dropdown without refreshing',async()=>{

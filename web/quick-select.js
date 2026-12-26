@@ -1,6 +1,7 @@
 import {admittedRows,rowCell} from './channel-rows.js';
 import {CELL_CONCEALED} from './frames-v4.js';
 import {wrappedCopyEnd} from './terminal-selection.js';
+import {keyboardChord} from './shortcut-settings.js';
 
 const bytes=new TextEncoder();
 const budget=128*1024;
@@ -188,8 +189,8 @@ export function quickSelectItems(snapshot,history){
 export function installQuickSelect(document,{getOwner,capture,scan,copy,report,restore}){
   const get=id=>document.querySelector('#quick-select'+id);
   const dialog=get(''),query=get('-query'),type=get('-type'),status=get('-status');
-  const list=get('-items'),all=get('-all'),refresh=get('-refresh'),detail=get('-detail');
-  let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,held=false;
+  const list=get('-items'),all=get('-all'),json=get('-json'),refresh=get('-refresh'),detail=get('-detail');
+  let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
   const element=(tag,text)=>{
     const node=document.createElement(tag);
@@ -202,7 +203,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     items=[];rows=[];index=-1;
     list.replaceChildren();detail.textContent=status.textContent='';
     query.removeAttribute('aria-activedescendant');
-    all.disabled=true;
+    all.disabled=json.disabled=true;
     refresh.disabled=false;
   }
   function updateOwner(){
@@ -232,7 +233,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     status.textContent=(error??(rows.length?rows.length+' of '+items.length:'No matches'))+
       (snapshot.scanned?' · Grid + '+snapshot.scanned+' recent outputs':' · Current grid')+
       (snapshot.limited?' · Limited snapshot':'');
-    all.disabled=!rows.length||copying;
+    all.disabled=json.disabled=!rows.length||copying;
     choose(0);
   }
   function renderRows(){
@@ -246,7 +247,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
         element('small',item.sequence?'#'+item.sequence:'Grid'),element('kbd',i<9?'Alt+'+(i+1):''));
       row.addEventListener('click',()=>{
         if(!current(id)||item!==rows[i]||row!==list.children[i])return;
-        choose(i);void copyMatches(false);
+        choose(i);void copyMatches();
       });
       return row;
     }));
@@ -271,36 +272,61 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       else if(id===generation)updateOwner();
     }
   }
-  async function copyMatches(multiple){
+  async function copyMatches(format='selected'){
     if(copying||!current(generation)||index<0)return;
-    const selected=multiple?rows:[rows[index]],id=generation;
-    copying=true;all.disabled=refresh.disabled=true;
+    const selected=format==='selected'?[rows[index]]:rows,id=generation;
+    copying=true;all.disabled=json.disabled=refresh.disabled=true;
     try{
-      await copy(selected.map(row=>row.value).join('\n'));
+      const values=selected.map(row=>row.value);
+      await copy(format==='json'?JSON.stringify(values):values.join('\n'));
       if(!current(id))return;
       dialog.close();
-      report(selected.length===1?'Copied '+selected[0].kind.toLowerCase()+'.':selected.length+' values copied.');
+      if(format==='json')report('Copied JSON array ('+values.length+').');
+      else report(selected.length===1?'Copied '+selected[0].kind.toLowerCase()+'.':selected.length+' values copied.');
     }catch{
       if(current(id))status.textContent='Could not write to the clipboard. Try again.';
     }finally{
-      if(current(id)){copying=false;refresh.disabled=false;all.disabled=!rows.length;}
+      if(current(id)){copying=false;refresh.disabled=false;all.disabled=json.disabled=!rows.length;}
     }
   }
   query.addEventListener('input',filter);
   type.addEventListener('change',()=>{filter();query.focus();});
   refresh.addEventListener('click',()=>{query.focus();void load();});
-  all.addEventListener('click',()=>void copyMatches(true));
-  get('-close').addEventListener('click',()=>dialog.close());
+  all.addEventListener('click',()=>void copyMatches('lines'));
+  json.addEventListener('click',()=>void copyMatches('json'));
+  const close=get('-close');
+  close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
     const same=owner===getOwner();
     reset();owner=null;query.value=type.value='';
     if(same)restore();
   });
-  document.addEventListener('keyup',event=>{if(event.key==='Enter')held=false;},true);
-  document.addEventListener('keydown',event=>{
-    if(held&&event.key==='Enter'&&event.repeat)event.preventDefault();
+  // Closing the picker restores PTY focus before Enter is necessarily up.
+  // Like the palette, track each physical key across WebKitGTK modifier
+  // releases, which can reset repeat even while the key is still down.
+  const held=new Map();
+  const enterCode=event=>event.code&&event.code!=='Unidentified'?event.code:'';
+  function holdEnter(event){
+    held.set(enterCode(event),{chord:keyboardChord(event),changed:false});
+  }
+  document.addEventListener('keyup',event=>{
+    if(event.key==='Enter')held.delete(enterCode(event));
+    else if(held.size&&['Shift','Control','Alt','Meta'].includes(event.key)){
+      for(const press of held.values())press.changed=true;
+    }
   },true);
+  document.addEventListener('keydown',event=>{
+    if(!held.size||event.key!=='Enter')return;
+    const code=enterCode(event),press=held.get(code);
+    if(!press)return;
+    if(press.chord!==keyboardChord(event))press.changed=true;
+    // A fresh press can recover a missed release. Soft keyboards without
+    // physical codes only suppress explicit repeats.
+    if(event.repeat||(code&&press.changed))event.preventDefault();
+    else held.delete(code);
+  },true);
+  document.defaultView?.addEventListener?.('blur',()=>held.clear());
   dialog.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.metaKey||
         event.getModifierState?.('AltGraph'))return;
@@ -313,16 +339,21 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     if(event.altKey&&!event.ctrlKey&&!event.shiftKey&&/^[1-9]$/.test(event.key)){
       event.preventDefault();
       const next=Number(event.key)-1;
-      if(!event.repeat&&next<rows.length){choose(next);void copyMatches(false);}
+      if(!event.repeat&&next<rows.length){choose(next);void copyMatches();}
       return;
     }
-    if(event.target!==query||event.altKey||event.shiftKey)return;
+    if(event.key==='Enter'&&[json,all,refresh,close].includes(event.target)){
+      if(event.repeat)event.preventDefault();
+      else holdEnter(event); // Leave the initial activation to the native button.
+      return;
+    }
+    if(event.target!==query||event.altKey||(event.ctrlKey&&event.shiftKey))return;
     if(event.key==='Enter'){
       event.preventDefault();
-      if(!event.repeat){held=true;void copyMatches(event.ctrlKey);}
+      if(!event.repeat){holdEnter(event);void copyMatches(event.shiftKey?'json':event.ctrlKey?'lines':'selected');}
       return;
     }
-    if(event.ctrlKey)return;
+    if(event.ctrlKey||event.shiftKey)return;
     const step={ArrowUp:-1,ArrowDown:1,PageUp:-8,PageDown:8}[event.key];
     if(step){event.preventDefault();choose(index+step);}
   });

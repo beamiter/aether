@@ -750,6 +750,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 }
 #quick-select footer {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
   justify-content: space-between;
@@ -761,7 +762,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 @media (max-width: 560px), (max-height: 440px) {
   #quick-select {padding: 9px; top: 2vh; max-height: 96vh;}
   #quick-select footer {justify-content: flex-end;}
-  #quick-select footer span, #quick-select-items kbd {display: none;}
+  #quick-select footer span, #quick-select footer kbd, #quick-select-items kbd {display: none;}
   #quick-select-items li {grid-template-columns: 4.5rem minmax(0,1fr) max-content; padding: 6px 4px; gap: 5px;}
   #quick-select-query {flex-basis: 7rem;}
 }

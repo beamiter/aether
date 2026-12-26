@@ -109,10 +109,14 @@ export function installCommandHistory(document, {context, invoke, insert, return
     cwd.value = selected;
   }
 
+  const resultLimit = 100;
   function filtered(view) {
     const needle = query.value.toLocaleLowerCase();
     const directory = cwd.value, result = outcome.value;
-    const seen = new Map(), matches = [];
+    // Within each rank the catalog is already newest first. Keep only the
+    // rows that can reach the visible page, but count every matching command.
+    const seen = new Map(), ranked = [[], [], []];
+    let count = 0;
     for (const row of view.rows) {
       if (directory && row.cwd !== directory) continue;
       if (result !== 'all' && result !== commandOutcome(row.exitCode)) continue;
@@ -124,59 +128,73 @@ export function installCommandHistory(document, {context, invoke, insert, return
         directories.add(row.cwd);
       }
       // Do not complete a partial command match with unrelated path bytes.
-      const rank = Math.max(matchRank(row.commandSearch, needle), matchRank(row.directorySearch, needle));
-      if (rank) matches.push({row, rank});
+      let rank = matchRank(row.commandSearch, needle);
+      if (rank < 3) rank = Math.max(rank, matchRank(row.directorySearch, needle));
+      if (!rank) continue;
+      count++;
+      const group = ranked[3 - rank];
+      if (group.length < resultLimit) group.push(row);
     }
-    return matches.sort((a, b) => b.rank - a.rank);
+    return {count, rows: ranked.flat().slice(0, resultLimit)};
   }
 
   function select(view, entry) {
+    if (view.selected === entry) return;
     view.selected?.button.setAttribute('aria-current', 'false');
     view.selected = entry;
     entry?.button.setAttribute('aria-current', 'true');
   }
 
+  function createEntry(view, row) {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    const entry = {item, button, row};
+    button.type = 'button';
+    button.textContent = preview(row.command, 1024);
+    button.addEventListener('focus', () => {
+      if (!view.entries.includes(entry)) return;
+      view.preferred = row.id;
+      select(view, entry);
+    });
+    button.addEventListener('click', () => recall(view, entry));
+    const metadata = document.createElement('span');
+    metadata.id = 'command-history-meta-' + row.id;
+    const kind = commandOutcome(row.exitCode);
+    metadata.className = kind === 'success' ? 'succeeded' : kind === 'failure' ? 'failed' : kind;
+    const time = row.endTimeMs == null ? null : new Date(row.endTimeMs);
+    metadata.textContent = [
+      ({success:'Succeeded',failure:'Failed',interrupted:'Interrupted',suspended:'Suspended'})[kind] + ' · exit ' + row.exitCode,
+      time && Number.isFinite(time.getTime()) ? date.format(time) : '',
+      row.cwd ? preview(row.cwd, 512) : '',
+    ].filter(Boolean).join(' · ');
+    button.setAttribute('aria-describedby', metadata.id);
+    item.append(button, metadata);
+    return entry;
+  }
+
   function render(view) {
     if (!current(view)) return;
     const focused = view.entries.some(entry => entry.button === document.activeElement);
-    const matches = filtered(view);
+    const {count, rows} = filtered(view);
     const busy = view.inserting || view.loading;
     retry.disabled = busy;
-    submit.disabled = busy || !matches.length;
+    submit.disabled = busy || !count;
     here.disabled = !view.cwd;
     here.title = view.cwd ? 'This directory (Ctrl+D)' : 'Current directory unavailable';
     here.setAttribute('aria-pressed', String(Boolean(view.cwd && cwd.value === view.cwd)));
     unique.setAttribute('aria-pressed', String(view.unique));
     results.setAttribute('aria-busy', String(busy));
-    results.replaceChildren();
-    view.entries = matches.slice(0, 100).map(({row}) => {
-      const item = document.createElement('li');
-      const button = document.createElement('button');
-      const entry = {button, row};
-      button.type = 'button';
-      button.disabled = busy;
-      button.textContent = preview(row.command, 1024);
-      button.addEventListener('focus', () => {
-        if (!view.entries.includes(entry)) return;
-        view.preferred = row.id;
-        select(view, entry);
-      });
-      button.addEventListener('click', () => recall(view, entry));
-      const metadata = document.createElement('span');
-      metadata.id = 'command-history-meta-' + row.id;
-      const kind = commandOutcome(row.exitCode);
-      metadata.className = kind === 'success' ? 'succeeded' : kind === 'failure' ? 'failed' : kind;
-      const time = row.endTimeMs == null ? null : new Date(row.endTimeMs);
-      metadata.textContent = [
-        ({success:'Succeeded',failure:'Failed',interrupted:'Interrupted',suspended:'Suspended'})[kind] + ' · exit ' + row.exitCode,
-        time && Number.isFinite(time.getTime()) ? date.format(time) : '',
-        row.cwd ? preview(row.cwd, 512) : '',
-      ].filter(Boolean).join(' · ');
-      button.setAttribute('aria-describedby', metadata.id);
-      item.append(button, metadata);
-      results.append(item);
-      return entry;
-    });
+    // Reuse only continuously visible rows from this catalog. Native row
+    // IDs can repeat after a reload, so compare the record objects themselves.
+    if (view.loading || rows.length !== view.entries.length ||
+        rows.some((row, index) => row !== view.entries[index].row)) {
+      const visible = new Map(view.entries.map(entry => [entry.row, entry]));
+      view.entries = rows.map(row => visible.get(row) ?? createEntry(view, row));
+      results.replaceChildren(...view.entries.map(entry => entry.item));
+    }
+    for (const {button} of view.entries) {
+      if (button.disabled !== busy) button.disabled = busy;
+    }
     const preferred = view.entries.find(entry => entry.row.id === view.preferred);
     if (!preferred) view.preferred = null;
     select(view, preferred ?? view.entries[0]);
@@ -184,8 +202,8 @@ export function installCommandHistory(document, {context, invoke, insert, return
     else if (!busy) view.selected?.button.scrollIntoView?.({block: 'nearest'});
     if (view.error) status.textContent = view.error;
     else if (!busy) status.textContent = [
-      matches.length + ' matching commands.' + (matches.length > 100 ? ' Showing the first 100.' : ''),
-      ...(matches.length ? ['↑ ↓ to browse · Enter to insert for review.'] : []),
+      count + ' matching commands.' + (count > resultLimit ? ' Showing the first ' + resultLimit + '.' : ''),
+      ...(count ? ['↑ ↓ to browse · Enter to insert for review.'] : []),
       ...view.diagnostics,
     ].join(' ');
   }

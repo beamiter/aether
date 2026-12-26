@@ -11,7 +11,7 @@ function element() {
   return {handlers: {}, attributes: {}, children: [], value: '', options: [], textContent: '',
     addEventListener(name, fn) { this.handlers[name] = fn; },
     setAttribute(name, value) { this.attributes[name] = value; },
-    replaceChildren() { this.children = []; this.options = []; },
+    replaceChildren(...children) { this.children = children; this.options = [...children]; },
     append(...children) { this.children.push(...children); this.options.push(...children); },
     focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
   };
@@ -267,4 +267,64 @@ test('a different Enter key release cannot let a held Numpad Enter reach the ter
   h.handlers.keyup(repeat);
   h.handlers.keydown(repeat);
   assert.equal(suppressed, 1);
+});
+
+test('history reuses an unchanged first page while counting every match and admitting late higher ranks', async () => {
+  const rows = Array.from({length: 2000}, (_, i) => ({
+    ...row, id: i + 1, command: i < 1000 ? 'git a-b-c ' + i : 'echo ' + i,
+  }));
+  rows[1900].cwd = '/project/abc';
+  rows[1999].command = 'abc --help';
+  const h = setup(async () => history(rows));
+  h.picker.open();
+  await tick();
+  const results = h.control('results'), query = h.control('query');
+  const original = [...results.children];
+  assert.equal(original.length, 100);
+  let replacements = 0;
+  const replace = results.replaceChildren.bind(results);
+  results.replaceChildren = (...items) => { replacements++; replace(...items); };
+  query.value = 'git'; query.handlers.input();
+  assert.equal(replacements, 0);
+  assert.match(h.control('status').textContent, /^1000 matching commands\. Showing the first 100\./);
+  query.value = 'abc'; query.handlers.input();
+  assert.match(h.control('status').textContent, /^1002 matching commands\. Showing the first 100\./);
+  assert.deepEqual(visible(h), [2000, 1901, ...Array.from({length: 98}, (_, i) => i + 1)]
+    .map(id => 'command-history-meta-' + id));
+  assert.equal(results.children[2], original[0]);
+  assert.equal(original[0].children[0].attributes['aria-current'], 'false');
+  assert.equal(results.children[0].children[0].attributes['aria-current'], 'true');
+  query.value = ''; query.handlers.input();
+  assert.notEqual(results.children[99], original[99]);
+  await original[99].children[0].handlers.click();
+  assert.equal(h.insertions.length, 0);
+});
+
+test('history keeps the focused record through reordering and disables reused actions until insertion settles', async () => {
+  let release;
+  const seen = [];
+  const h = setup(async () => history([row, {...row, id: 8, command: 'Café menu'}]), {
+    insert: (selection, owner, receipt) => new Promise(resolve => {
+      seen.push(selection.recordId);
+      release = () => { receipt('Try again'); resolve(); };
+    }),
+  });
+  h.picker.open();
+  await tick();
+  const results = h.control('results'), query = h.control('query');
+  const [first, second] = results.querySelectorAll();
+  first.focus();
+  query.value = 'café'; query.handlers.input();
+  assert.equal(results.children[1].children[0], first);
+  assert.equal(h.focused(), first);
+  assert.equal(first.attributes['aria-current'], 'true');
+  const pending = first.handlers.click();
+  assert.equal(first.disabled, true);
+  assert.equal(second.disabled, true);
+  await second.handlers.click();
+  release(); await pending;
+  assert.deepEqual(seen, [7]);
+  assert.equal(first.disabled, false);
+  assert.equal(second.disabled, false);
+  assert.equal(h.control('status').textContent, 'Try again');
 });
