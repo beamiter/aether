@@ -350,3 +350,65 @@ test('palette searches the sidebar hint and restores it after temporary unavaila
   ui.shell.refreshAvailability();
   assert.equal(hint.textContent, action.paletteDetail);
 });
+
+test('complete agent phrases target the browser, IDE, new tab or resume without reusing the wrong tab', () => {
+  const actions = [
+    ['agent:resume:agy', 'Resume agy CLI in new tab'],
+    ['agent:resume:codex', 'Resume Codex CLI in new tab'],
+    ['agent:launch:agy', 'Open agy CLI in new tab'],
+    ['agent:launch:codex', 'Open Codex CLI in new tab'],
+    ['workspace:codex', 'Show Codex CLI conversations'],
+    ['codex_ide:show', 'Show Codex IDE'],
+  ];
+  for (const [query, expected] of [
+    ['codex', 'workspace:codex'], ['codex cli', 'workspace:codex'],
+    ['open codex IDE', 'codex_ide:show'], ['> new   codex', 'agent:launch:codex'],
+    ['codex cli resume', 'agent:resume:codex'], ['codex resume --last', 'agent:resume:codex'],
+    ['open antigravity', 'agent:launch:agy'], ['Antigravity CLI', 'agent:launch:agy'],
+    ['agy resume', 'agent:resume:agy'], ['resume antigravity', 'agent:resume:agy'],
+    ['agy --continue', 'agent:resume:agy'],
+  ]) {
+    const calls = [];
+    const ui = palette(actions.map(([id, label]) => ({
+      id, label, requireTopMatch: id.startsWith('agent:'), run: () => calls.push(id),
+    })));
+    ui.search(query);
+    assert.deepEqual(calls, []);
+    ui.enter();
+    assert.deepEqual(calls, [expected], query);
+  }
+});
+
+test('agent phrases preserve source selection, disabled results and explicit arguments', () => {
+  const calls = [];
+  const ui = palette([
+    {id:'agent:launch:agy', label:'Open agy CLI', enabled:() => false, run:() => calls.push('new')},
+    {id:'agent:resume:agy', label:'Resume agy CLI', requireTopMatch:true, run:() => calls.push('resume')},
+  ], {sources:{'#':() => [], '@': text => { calls.push(text); return []; }}});
+  ui.search('agy');
+  ui.enter();
+  assert.deepEqual(calls, []);
+  assert.equal(ui.dialog.open, true);
+  for (const term of ['# agy resume', '@ open antigravity', 'resume antigravity xyz', 'open antigravity\nnow']) {
+    ui.search(term);
+    assert.equal(ui.buttons.length, 0, term);
+  }
+  assert.deepEqual(calls, ['open antigravity']);
+});
+
+test('Enter never substitutes the IDE for a disabled exact Codex action', () => {
+  for (const [term, id] of [['open codex', 'agent:launch:codex'], ['> Codex', 'workspace:codex']]) {
+    const calls = [];
+    const ui = palette([
+      {id, label:'Open Codex CLI', enabled:() => false, run:() => calls.push('disabled')},
+      {id:'codex_ide:show', label:'Open Codex IDE', run:() => calls.push('ide')},
+    ]);
+    ui.search(term);
+    assert.equal(ui.buttons.length, 2);
+    ui.enter();
+    assert.deepEqual(calls, []);
+    assert.equal(ui.dialog.open, true);
+    ui.enter(ui.buttons[1]);
+    assert.deepEqual(calls, ['ide']);
+  }
+});

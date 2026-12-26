@@ -97,6 +97,7 @@ async fn open_shell<R: tauri::Runtime>(
     frame_version: Option<u8>,
     window_pixels: Option<ViewportPixels>,
     initial_grid: Option<local_sessions::InitialGrid>,
+    confirm_initial_grid: Option<bool>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<local_sessions::OpenedShell, String> {
     require_terminal_window(&window)?;
@@ -121,7 +122,11 @@ async fn open_shell<R: tauri::Runtime>(
             integrated,
             format,
             history,
-            window_pixels.map(|pixels| local_sessions::OpeningViewport { pixels, grid }),
+            window_pixels.map(|pixels| local_sessions::OpeningViewport {
+                pixels,
+                grid,
+                confirm_grid: confirm_initial_grid == Some(true),
+            }),
             directory,
             weak,
         ),

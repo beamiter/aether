@@ -6257,11 +6257,13 @@ test('local Antigravity uses live history only and yields paging to fullscreen v
 test('the first plain startup submits one fitted grid before its Channel without waiting for resize',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const owner={session:'a'.repeat(32),epoch:1,generation:1};
- for(const mode of ['fit','off','unmeasurable','error','rejected']){
+ for(const mode of ['fit','confirmed','mismatch','off','unmeasurable','error','rejected']){
   const requests=[],sent=[],frames=[],resize=deferred();
-  let receive;
+  let receive,subscription;
   const h=harness(async(name,args)=>{
    if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+   if(name==='open_shell'&&mode==='confirmed')return {...owner,initial_grid:{rows:21,cols:62}};
+   if(name==='open_shell'&&mode==='mismatch')return {...owner,initial_grid:{rows:21,cols:61}};
    if(name==='open_shell')return owner;
    if(name==='text_shell')sent.push([args.epoch,args.text]);
    if(name==='resize_shell'){
@@ -6270,6 +6272,7 @@ test('the first plain startup submits one fitted grid before its Channel without
    }
    if(name==='subscribe_local_shell'){
     requests.push([name,args.owner.epoch]);
+    subscription=args.owner;
     receive=args.stream.onmessage;
    }
    if(name==='ack_local_stream')frames.push('ack');
@@ -6282,9 +6285,11 @@ test('the first plain startup submits one fitted grid before its Channel without
   viewport.getBoundingClientRect=()=>({height:21*CELL_HEIGHT,width:mode==='unmeasurable'?0:62*CELL_WIDTH});
   if(mode==='off')h.el('#fit-size').checked=false;
   await tick();
-  const expected=['fit','rejected'].includes(mode)?[['resize_shell',1,21,62]]:[];
+  const expected=['fit','mismatch','rejected'].includes(mode)?[['resize_shell',1,21,62]]:[];
   expected.push(['subscribe_local_shell',1]);
   assert.deepEqual(requests,expected,mode);
+  assert.deepEqual({...subscription},owner,'the grid receipt is not an attachment field');
+  if(mode==='confirmed')assert.deepEqual([h.el('#rows').value,h.el('#cols').value],['21','62']);
   assert.deepEqual(sent,[[1,'py']],'typing is independent of initial resize');
   await receive({owner,kind:'update',sequence:'1',
    frame:channelSnapshot({...raw,session:owner.session,revision:'1'}),status:channelHealth(1)});
@@ -6403,12 +6408,14 @@ test('only a fitted first plain startup hints the PTY grid and still refits a ch
   const hint=opens[0].initialGrid;
   const expected=mode==='fit'?[21,62]:mode==='clamped'?[128,256]:null;
   assert.deepEqual(hint?[hint.rows,hint.cols]:null,expected,mode);
+  assert.equal(opens[0].confirmInitialGrid,expected?true:undefined,mode);
   const [rows,cols]=expected??[24,80];
   const pixels=backingGeometry(rows,cols,1.75);
   assert.equal(opens[0].windowPixels.width,pixels.width,mode);
   assert.equal(opens[0].windowPixels.height,pixels.height,mode);
   view.getBoundingClientRect=()=>({height:20*CELL_HEIGHT,width:59*CELL_WIDTH+4});
-  opening.resolve(1);await tick();
+  opening.resolve(hint?{session:'a'.repeat(32),epoch:1,generation:1,initial_grid:hint}:1);
+  await tick();
   if(mode==='fit'||mode==='hidden')assert.deepEqual(resizes,[[20,59]],mode);
  }
 });

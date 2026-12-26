@@ -2562,7 +2562,7 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     const opening=destination!==null?invoke('ssh_terminal',{action:{operation:'open',destination}})
       :retained?invoke('open_second_local_shell',{epoch:retained,...options,windowPixels:initialWindowPixels()})
       :invoke('open_shell',{...launch,...options,...(initialGrid
-        ?{initialGrid,windowPixels:windowPixels(initialGrid.rows,initialGrid.cols)}
+        ?{initialGrid,confirmInitialGrid:true,windowPixels:windowPixels(initialGrid.rows,initialGrid.cols)}
         :{windowPixels:initialWindowPixels()})});
     // Start native work before asking WebKit for focus (which can force layout).
     if(firstPlain){
@@ -2573,7 +2573,7 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     const result=await opening;
     if(generation!==attempt)return;
     const paneId=destination===null?acceptLocalPane(result):undefined;
-    const opened=destination===null&&paneId!==undefined?acceptOwner({
+    const opened=destination===null&&(paneId!==undefined||result?.initial_grid!==undefined)?acceptOwner({
       session:result.session,epoch:result.epoch,generation:result.generation,
     }):acceptOwner(destination===null?result:result?.owner??result);
     if(retained&&(opened.epoch<=retained||opened.session===detachedLocal?.session||opened.generation!==1))
@@ -2602,7 +2602,9 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     // Give its resize a head start over the Channel snapshot, without waiting
     // for the resize receipt or blocking transport on a failed measurement.
     if(fitBeforeStream){
-      try{requestFit();}
+      const applied=result?.initial_grid;
+      const confirmed=initialGrid&&applied?.rows===initialGrid.rows&&applied.cols===initialGrid.cols;
+      try{fitActiveViewport(confirmed?initialGrid:null);}
       catch(error){status.textContent='Initial terminal fit unavailable: '+String(error?.message??error);}
     }
     await startTransport();
@@ -3334,6 +3336,9 @@ const nestedFit=passivePanes.map((pane,index)=>{
 const fitViewports=[fitViewport,peerViewport,...nestedFit.map(pane=>pane.view)];
 let lastFit = null;
 function requestFit() {
+  fitActiveViewport(null);
+}
+function fitActiveViewport(openingGrid) {
   if (!fitSize?.checked || !owner || changingTab || recovery || resize.disabled) return;
   requestPeerFit();
   for(const pane of nestedFit)pane.request();
@@ -3344,6 +3349,10 @@ function requestFit() {
   if (!size || (sameOwner && lastFit.rows === size.rows && lastFit.cols === size.cols)) return;
   lastFit = {owner, ...size};
   colsInput.value=String(size.cols);rowsInput.value=String(size.rows);
+  // The first open can confirm the grid before the Channel delivers its
+  // snapshot. Only skip an identical post-open fit, never the subscription.
+  if (!sameOwner && !state && !sizes.busy() &&
+      openingGrid?.rows === size.rows && openingGrid.cols === size.cols) return;
   // A resize can finish before the renderer publishes its frame. Only the
   // initial fit can use the painted grid to suppress an otherwise new size.
   if (!sameOwner && !sizes.busy() && state?.rows.length === size.rows && state.cols === size.cols) return;

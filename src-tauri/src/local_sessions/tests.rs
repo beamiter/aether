@@ -1305,6 +1305,7 @@ fn initial_shell_grid_validates_bounds_and_preserves_legacy_default() {
     let hint = |rows, cols| OpeningViewport {
         pixels,
         grid: Some(InitialGrid { rows, cols }),
+        confirm_grid: false,
     };
     assert_eq!(
         OpeningViewport::legacy(pixels).grid_size().unwrap(),
@@ -1333,15 +1334,26 @@ fn initial_shell_grid_is_applied_before_the_first_snapshot_only() {
             height: 504,
         },
         grid: Some(InitialGrid { rows: 21, cols: 62 }),
+        confirm_grid: true,
     });
     let format = SnapshotFormat::Compatibility.into();
     assert!(sessions
         .open_in_directory(true, format, None, viewport, None, shared.clone())
         .is_err());
-    let owner = sessions
+    let opened = sessions
         .open_in_directory(false, format, None, viewport, None, shared.clone())
-        .unwrap()
-        .owner;
+        .unwrap();
+    let receipt = serde_json::to_value(&opened).unwrap();
+    assert_eq!(
+        receipt["initial_grid"],
+        serde_json::json!({"rows": 21, "cols": 62})
+    );
+    let owner = opened.owner;
+    let bridge = sessions.retained_bridge(owner.epoch).unwrap();
+    assert!(!bridge.has_acknowledged_frame());
+    let mut stale = owner.clone();
+    stale.generation += 1;
+    assert_eq!(bridge.retained_grid_size(&stale), None);
     let frame = sessions
         .registry
         .sessions
@@ -1358,4 +1370,41 @@ fn initial_shell_grid_is_applied_before_the_first_snapshot_only() {
     assert!(sessions
         .open_in_directory(false, format, None, viewport, None, shared)
         .is_err());
+    let legacy = sessions
+        .open(false, format, None, None, Arc::downgrade(&local))
+        .unwrap();
+    assert!(serde_json::to_value(&legacy)
+        .unwrap()
+        .get("initial_grid")
+        .is_none());
+    sessions.close(&legacy.owner).unwrap();
+}
+
+#[test]
+fn initial_shell_grid_without_opt_in_preserves_strict_attachment() {
+    use super::{InitialGrid, OpeningViewport, ViewportPixels};
+    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let mut sessions = local.lock().unwrap();
+    let viewport = OpeningViewport {
+        pixels: ViewportPixels {
+            width: 744,
+            height: 504,
+        },
+        grid: Some(InitialGrid { rows: 21, cols: 62 }),
+        confirm_grid: false,
+    };
+    let opened = sessions
+        .open_in_directory(
+            false,
+            SnapshotFormat::Compatibility.into(),
+            None,
+            Some(viewport),
+            None,
+            Arc::downgrade(&local),
+        )
+        .unwrap();
+    let receipt = serde_json::to_value(&opened).unwrap();
+    let owner: super::Attachment = serde_json::from_value(receipt).unwrap();
+    assert_eq!(owner, opened.owner);
+    sessions.close(&owner).unwrap();
 }

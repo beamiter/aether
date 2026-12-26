@@ -264,11 +264,13 @@ pub(crate) struct OpenedShell {
     pub(crate) owner: Attachment,
     #[serde(skip_serializing_if = "Option::is_none")]
     pane_history_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    initial_grid: Option<InitialGrid>,
 }
 
 // The optional hint only affects the first plain WebView launch. Existing
 // clients send pixels alone and still start with the historical 80×24 grid.
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InitialGrid {
     rows: usize,
@@ -279,11 +281,16 @@ pub(crate) struct InitialGrid {
 pub(crate) struct OpeningViewport {
     pub pixels: ViewportPixels,
     pub grid: Option<InitialGrid>,
+    pub confirm_grid: bool,
 }
 
 impl OpeningViewport {
     fn legacy(pixels: ViewportPixels) -> Self {
-        Self { pixels, grid: None }
+        Self {
+            pixels,
+            grid: None,
+            confirm_grid: false,
+        }
     }
 
     fn grid_size(self) -> Result<(usize, usize), String> {
@@ -410,13 +417,20 @@ impl LocalSessions {
             return Err("close the existing session first".into());
         }
         let owner = self.open_fresh(integrated, format, history, viewport, directory, shared)?;
-        let pane_history_id = self
-            .retained_bridge(owner.epoch)?
-            .completed_pane_id()
-            .map(str::to_owned);
+        let bridge = self.retained_bridge(owner.epoch)?;
+        let pane_history_id = bridge.completed_pane_id().map(str::to_owned);
+        // The session lock still excludes the first worker drain. Report only
+        // the actual opening frame. Older clients forward the entire reply as a
+        // strict Attachment, even when they supply a grid hint.
+        let initial_grid = viewport
+            .filter(|view| view.confirm_grid)
+            .and_then(|view| view.grid)
+            .and_then(|_| bridge.retained_grid_size(&owner))
+            .map(|(rows, cols)| InitialGrid { rows, cols });
         Ok(OpenedShell {
             owner,
             pane_history_id,
+            initial_grid,
         })
     }
 

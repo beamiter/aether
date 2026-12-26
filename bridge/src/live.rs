@@ -479,6 +479,14 @@ impl LiveBridge {
         self.accepted.is_some()
     }
 
+    /// The retained frame may lag a running shell. At open, before the first
+    /// drain, it is the grid recorded by open_session without another render.
+    pub fn retained_grid_size(&self, owner: &Attachment) -> Option<(usize, usize)> {
+        self.validate_attachment(owner).ok()?;
+        let frame = self.stable.as_deref()?;
+        Some((frame.rows().len(), frame.cols()))
+    }
+
     pub fn validate_input(&self, owner: &Attachment) -> Result<u32, String> {
         let epoch = self.validate_attachment(owner)?;
         if !self.input_attached {

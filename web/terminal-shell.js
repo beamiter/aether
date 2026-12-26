@@ -1,6 +1,24 @@
 import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
 
+// Resolve complete phrases to existing actions. The query never becomes
+// a command line and the normal availability checks still own activation.
+function preferredAgentAction(value) {
+  if (/[\r\n\t]/.test(value)) return;
+  const term = value.trim().replace(/^>/, '').trimStart().toLowerCase().replace(/ +/g, ' ');
+  if (term === 'codex ide' || term === 'open codex ide') return 'codex_ide:show';
+  if (term === 'codex resume --last') return 'agent:resume:codex';
+  const match = /^(?:(new|open|resume|continue) )?(codex|agy|antigravity)(?: cli)?(?: (new|open|resume|continue|--continue|--last|sidebar))?$/.exec(term);
+  if (!match || (match[1] && match[3])) return;
+  const provider = match[2] === 'antigravity' ? 'agy' : match[2];
+  const verb = match[1] || match[3];
+  if (provider === 'codex' && (!verb || verb === 'sidebar')) return 'workspace:codex';
+  if (!verb || verb === 'new' || verb === 'open') return 'agent:launch:' + provider;
+  if (verb === 'resume' || (provider === 'codex' ? verb === '--last' : verb === 'continue' || verb === '--continue')) {
+    return 'agent:resume:' + provider;
+  }
+}
+
 function paletteScore(action, lowerTerm, words, keysFor) {
   const label = action.label.toLowerCase();
   if (label === lowerTerm || keysFor(action).some(key => key.toLowerCase() === lowerTerm)) return 0;
@@ -23,13 +41,17 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
   if (!term) return rows;
   const lowerTerm = term.toLowerCase();
   const words = lowerTerm.split(/\s+/);
+  const preferred = preferredAgentAction(value);
+  const first = preferred && actions.find(action => action.id === preferred);
   const strict = rows.filter(action => {
+    if (first && action === first) return true;
     const text = [action.label, action.paletteDetail ?? '', ...keysFor(action)].join(' ').toLowerCase();
     return words.every(word => text.includes(word));
   });
   if (strict.length) {
     // Stable sort promotes exact, prefix, and word-boundary hits above loose matches.
-    return strict.sort((a, b) => paletteScore(a, lowerTerm, words, keysFor) - paletteScore(b, lowerTerm, words, keysFor));
+    const score = action => action === first ? -1 : paletteScore(action, lowerTerm, words, keysFor);
+    return strict.sort((a, b) => score(a) - score(b));
   }
   if (term.length < 3) return strict;
   return rows.filter(action => words.every(word => fuzzyHistoryMatch(action.label, word)));
@@ -117,10 +139,12 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   function updateResults() {
     let nextDefault = null;
+    // Don't substitute another destination when an exact action is disabled.
+    // Lower-ranked results remain selectable by pointer or arrow keys.
+    const preferred = preferredAgentAction(query.value);
+    const exact = preferred && rows[0]?.action.id === preferred;
     for (const row of rows) {
-      // A disabled search result must not turn Enter into a new CLI launch.
-      // A lower-ranked launch is still selectable by pointer or arrow keys.
-      if (updateAvailability(row) && (!row.action.requireTopMatch || row === rows[0])) {
+      if (updateAvailability(row) && (row === rows[0] || (!exact && !row.action.requireTopMatch))) {
         nextDefault ??= row.button;
       }
     }
