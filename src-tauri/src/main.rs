@@ -546,6 +546,20 @@ enum TerminalImageAction {
 }
 
 #[tauri::command]
+async fn suspend_terminal_stream<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    owner: Attachment,
+    image: local_sessions::Counter,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    run_attached(bridge.inner().clone(), owner, move |bridge, _| {
+        bridge.suspend_stream_audio(image.get())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn sample_terminal_stream<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     owner: Attachment,
@@ -1502,6 +1516,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             open_terminal_hyperlink,
             terminal_image_action,
             sample_terminal_stream,
+            suspend_terminal_stream,
             copy_terminal_text,
             shell_status,
             history_shell,

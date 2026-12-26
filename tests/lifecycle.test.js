@@ -57,7 +57,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   if(name==='set_shell_window_pixels')return animation.applyWindowPixels?.(args)??null;
   if(name==='ssh_terminal'&&args?.action?.operation==='recover_reload_layout')return animation.recoverReloadLayout?.()??null;
   const {owner,...parameters}=args??{};
-  const keepsOwner=['observe_local_pane','activate_local_tab','subscribe_local_shell','ack_local_stream','sample_terminal_stream','set_local_observer','set_local_observers','observe_local_shell','local_command_blocks','focus_shell'].includes(name);
+  const keepsOwner=['observe_local_pane','activate_local_tab','subscribe_local_shell','ack_local_stream','sample_terminal_stream','suspend_terminal_stream','set_local_observer','set_local_observers','observe_local_shell','local_command_blocks','focus_shell'].includes(name);
   const legacy=owner&&!keepsOwner?{epoch:owner.epoch,...parameters}:args;
   if(name==='shell_status')return {drained:false,write_error:null,dropped_reply_bytes:'0',...await health(legacy)};
   if(name==='ssh_terminal'&&args?.action.operation==='close_attached'){
@@ -1107,13 +1107,16 @@ test('a stream starts pulling only after the local Channel acknowledges its visi
   image_bytes:4,status:channelHealth(1)};
  const ack=deferred(),calls=[];
  const sample=new Uint8Array([255,0,0,255,1,0,0,0,0,0,0,0,255,255,255,255,74,84,86,49]);
+ const last=sample.slice(4);
+ new DataView(sample.buffer).setUint32(12,250000,true);
  let receive,image;
  const h=harness(async(name,args)=>{
   switch(name){
    case 'open_shell':return owner;
    case 'subscribe_local_shell':receive=args.stream.onmessage;return null;
    case 'ack_local_stream':return ack.promise;
-   case 'sample_terminal_stream':calls.push([args.owner.generation,args.image,args.previous]);return sample.buffer;
+   case 'sample_terminal_stream':calls.push([args.owner.generation,args.image,args.previous]);return args.previous?last.buffer:sample.buffer;
+   case 'suspend_terminal_stream':calls.push([args.owner.generation,args.image,'hidden']);return null;
    default:throw Error(name);
   }
  },undefined,undefined,(_canvas,frame)=>{image=frame.images?.['4'];},{},testChannel());
@@ -1127,6 +1130,10 @@ test('a stream starts pulling only after the local Channel acknowledges its visi
  await tick();
  assert.deepEqual(calls,[[1,'4',null]]);
  assert.equal(streamSample(image).index,1n);
+ h.visibility(true);await tick();
+ assert.deepEqual(calls.at(-1),[1,'4','hidden']);
+ h.visibility(false);await tick();
+ assert.deepEqual(calls.at(-1),[1,'4','1']);
  assert.equal(h.el('#input').disabled,false);
 });
 

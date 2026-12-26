@@ -1918,10 +1918,15 @@ function showShellStatus(info,mode){
 const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
 const inlineStreams=createInlineStreams({
   request:(owner,image,previous,codecs)=>invoke('sample_terminal_stream',{owner,image,previous,codecs}),
+  suspend:(owner,image)=>invoke('suspend_terminal_stream',{owner,image}),
   visible:image=>localStream?.owner===owner&&!document.hidden&&!terminalPanel.hidden&&
     !inlineHistory.active()&&visibleLiveFrame()?.images?.[image.id]===image,
   redraw:()=>repaintMedia(canvas),
 });
+document.addEventListener('visibilitychange',inlineStreams.visibilityChanged);
+const streamVisibility=new document.defaultView.MutationObserver(inlineStreams.visibilityChanged);
+for(const surface of [terminalPanel,historyCanvas])
+  streamVisibility.observe(surface,{attributes:true,attributeFilter:['hidden']});
 function stopTransport(){
   inlineStreams.clear();
   fullscreenCodexOwner=null;codexScroll.stop();

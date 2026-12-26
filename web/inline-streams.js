@@ -31,7 +31,7 @@ function decode(buffer, image, previous) {
   return {wait, sample:{index,pixels}};
 }
 
-export function createInlineStreams({request,visible,redraw,codecs}) {
+export function createInlineStreams({request,suspend,visible,redraw,codecs}) {
   const active = new Map();
   let binding;
 
@@ -46,14 +46,35 @@ export function createInlineStreams({request,visible,redraw,codecs}) {
     for (const [image,task] of active) release(image,task);
     binding = undefined;
   }
+  // Visibility events can be the last JS turn before the browser freezes
+  // timers. Never race a pull or suspend already in flight for this task.
+  function visibilityChanged() {
+    for (const [image,task] of active) {
+      if (task.timer === undefined || task.hidden === !visible(image)) continue;
+      clearTimeout(task.timer);
+      void poll(image,task);
+    }
+  }
   async function poll(image,task) {
     if (active.get(image) !== task) return;
+    task.timer = undefined;
     const schedule = delay => {
       if (!Number.isFinite(delay)) return;
       task.timer = setTimeout(()=>poll(image,task),delay);
       task.timer.unref?.();
     };
-    if (!visible(image)) {task.web?.pause();return schedule(125);}
+    task.hidden = !visible(image);
+    if (task.hidden) {
+      task.web?.pause();
+      if (task.native && suspend) {
+        try {
+          await suspend(binding,image.id);
+          task.native = false;
+        } catch { /* Retry on the next hidden poll if the attachment is still live. */ }
+        if (active.get(image) !== task) return;
+      }
+      return schedule(visible(image) ? 0 : 125);
+    }
     const previous = samples.get(image)?.index ?? 0n;
     const started = performance.now();
     try {
@@ -83,7 +104,8 @@ export function createInlineStreams({request,visible,redraw,codecs}) {
         return schedule(0);
       }
       if (task.web) throw new Error('unexpected change of decoder');
-      if (!visible(image)) return schedule(125);
+      task.native = true;
+      if (!visible(image)) return poll(image,task);
       const {wait,sample} = decode(buffer,image,previous);
       if (sample) {
         samples.get(image)?.video?.close();
@@ -109,5 +131,5 @@ export function createInlineStreams({request,visible,redraw,codecs}) {
       void poll(image,task);
     }
   }
-  return {update,clear};
+  return {update,clear,visibilityChanged};
 }

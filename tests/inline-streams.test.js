@@ -104,6 +104,62 @@ test('a hidden view waits, a late response cannot update the next owner, invalid
   player.clear();
 });
 
+test('hidden native audio is suspended once, and a fast return waits for suspension',async t=>{
+  const image=makeImage(), calls=[], timers=new Set();
+  let visible=true,finish;
+  t.mock.method(globalThis,'setTimeout',fn=>{timers.add(fn);return fn;});
+  t.mock.method(globalThis,'clearTimeout',fn=>timers.delete(fn));
+  const next=()=>{const [fn]=timers;timers.delete(fn);return fn();};
+  const player=createInlineStreams({
+    visible:()=>visible,redraw(){},codecs:0,
+    request:async(...args)=>{calls.push(args);return packet(1n,args[2]?null:red,6000);},
+    suspend:(...args)=>{calls.push(args);return new Promise(resolve=>{finish=resolve;});},
+  });
+  player.update(owner,frame(image));
+  await Promise.resolve();
+  visible=false;
+  player.visibilityChanged();
+  player.visibilityChanged();
+  visible=true;
+  player.visibilityChanged();
+  assert.deepEqual(calls,[[owner,image.id,null],[owner,image.id]]);
+  assert.equal(timers.size,0);
+  finish();
+  await Promise.resolve();
+  await next();
+  assert.deepEqual(calls.at(-1),[owner,image.id,'1']);
+  visible=false;
+  const hidden=next(); // Covers a history reader before its canvas is painted.
+  finish();
+  await hidden;
+  await next();
+  assert.equal(calls.length,4);
+  player.clear();
+  assert.equal(timers.size,0);
+});
+
+test('a late native response suspends its own owner before polling again',async t=>{
+  const image=makeImage(),calls=[];
+  let visible=true,respond,finish;
+  t.mock.method(globalThis,'setTimeout',()=>assert.fail('stale task scheduled'));
+  const player=createInlineStreams({
+    visible:()=>visible,redraw:()=>assert.fail('hidden draw'),codecs:0,
+    request:()=>new Promise(resolve=>{respond=resolve;}),
+    suspend:(...args)=>{calls.push(args);return new Promise(resolve=>{finish=resolve;});},
+  });
+  player.update(owner,frame(image));
+  visible=false;
+  player.visibilityChanged();
+  assert.deepEqual(calls,[]);
+  respond(packet(1n,red,6000));
+  await Promise.resolve();
+  assert.deepEqual(calls,[[owner,image.id]]);
+  player.clear();
+  finish();
+  await Promise.resolve();
+  assert.equal(streamSample(image),undefined);
+});
+
 test('WebCodecs transfers the response backing, closing superseded and detached frames',async t=>{
   const image=makeImage(), buffers=[packet(1n,red,10000),packet(2n,blue)], closed=[];
   let next,index=0;

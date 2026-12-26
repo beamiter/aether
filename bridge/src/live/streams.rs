@@ -69,6 +69,18 @@ impl StreamPacket {
 }
 
 impl LiveBridge {
+    fn visible_stream(&self, image: u64) -> Result<&ActiveStream, String> {
+        self.streams
+            .get(&image)
+            .ok_or_else(|| "stream is no longer visible".into())
+    }
+
+    /// Keep the reader attached while the WebView hides its live canvas.
+    pub fn suspend_stream_audio(&self, image: u64) -> Result<(), String> {
+        jterm_media::suspend_stream_audio(&self.visible_stream(image)?.0);
+        Ok(())
+    }
+
     pub fn sample_stream(&self, image: u64, previous: u64) -> Result<StreamPacket, String> {
         self.pull_stream(image, previous, 0)
     }
@@ -80,10 +92,7 @@ impl LiveBridge {
         previous: u64,
         codecs: u8,
     ) -> Result<StreamPacket, String> {
-        let stream = self
-            .streams
-            .get(&image)
-            .ok_or("stream is no longer visible")?;
+        let stream = self.visible_stream(image)?;
         let mut player = stream.1.lock().map_err(|_| "unavailable stream")?;
         if matches!(*player, Player::Unclaimed) {
             *player = if previous == 0 && codecs != 0 {
@@ -128,7 +137,7 @@ mod tests {
         terminal.enable_inline_media((12, 24), jterm_media::decode_extended);
         let mut header = STREAM_MAGIC.to_vec();
         header.extend_from_slice(&17u64.to_be_bytes());
-        header.extend_from_slice(&[0, 0, 0, 0, 0, 4, 0, 4, 24, 0]);
+        header.extend_from_slice(&[0, 0, 0, 0, 0, 4, 0, 4, 24, 1]);
         let body = STANDARD.encode(&header);
         terminal
             .feed(format!("\x1b]1337;File=inline=1;width=3;height=2:{body}\x07").as_bytes())
@@ -139,6 +148,7 @@ mod tests {
         // Claim the compressed input here so the test needs no external tools.
         let _input = jterm_media::take_stream_input(image.raster().unwrap()).unwrap();
         bridge.publish(bridge.reserve_publication(frame).unwrap());
+        assert!(bridge.suspend_stream_audio(image_id).is_err());
         assert!(bridge.sample_stream(image_id, 0).is_err());
         bridge.accepted = bridge.flight.take();
         bridge.update_soundtracks();
@@ -152,10 +162,14 @@ mod tests {
             }
         ));
         assert_eq!(sample.into_bytes().len(), 16);
+        bridge.suspend_stream_audio(image_id).unwrap();
+        bridge.suspend_stream_audio(image_id).unwrap();
+        assert!(bridge.sample_stream(image_id, 0).is_ok());
         assert!(bridge.sample_stream(image_id, 1).is_err());
         terminal.feed(b"\x1b[2J").unwrap();
         bridge.accepted = bridge.reserve_publication(terminal.frame().unwrap());
         bridge.update_soundtracks();
+        assert!(bridge.suspend_stream_audio(image_id).is_err());
         assert!(bridge.sample_stream(image_id, 0).is_err());
     }
 
