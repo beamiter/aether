@@ -485,14 +485,18 @@ and `F3` or `Shift+F3` to step between exact occurrences. Workspace search
 returns one match per record, up to 200 hits. Choosing a match rechecks
 its pane and revision before selecting text.
 
-**Quick Select** (`Ctrl+Shift+Space`) extracts up to 128 distinct values
-from visible terminal text and eligible recent output. Filter with the
+Press `Ctrl+Shift+Space` to open **Quick Select**. You can also press
+`Ctrl+Shift+P`, search for `Quick Select` and press `Enter`. The picker lists
+up to 128 distinct values from visible terminal text and eligible recent output. Filter with the
 keyboard and press Enter to copy, Alt+1 through Alt+9 to choose a visible
 item, or Ctrl+Enter to copy the filtered list. It sends nothing to the shell.
 Use space-separated keywords in any order. For example, `type:path src .rs`
 matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
 `address`, `hash` and `uuid`. Line anchors such as `lib.rs#L7-L9` and visible
 `sandbox:/mnt/data/…` paths are copied as displayed.
+Adjacent Markdown links appear as separate entries. For example, when the
+terminal displays `[source](./src/file name.rs#L1-L2)`, type `type:path file`,
+select the entry and press `Enter` to copy `./src/file name.rs#L1-L2`.
 [Shell integration contract](SHELL-INTEGRATION-CONTRACT.md)
 
 **Ask about command** opens a fresh API conversation with a preview. Review the
