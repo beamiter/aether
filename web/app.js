@@ -654,18 +654,35 @@ function paneTitle(number){
   const meta=localTabMetadata.get(number);
   return meta?.title||remoteLabel(number)||localTabTitles.get(number)||directoryForTab(number)||('Terminal '+number);
 }
+// Only decorate the foreground local editor. Never use OSC text to infer a
+// working directory, select a session or change the input path.
+function localEditorTitle(){
+  const current=localView();
+  if(!current||current===exitedOwner||startupSettings?.safeMode||remoteShellTabs.has(epoch)||
+      terminalPanel.hidden||workspaceTools.dataset.center||state?.screen!=='alternate'||
+      state.session!==current.session||state.epoch!==current.epoch||localTabOwners.get(epoch)?.session!==current.session)return '';
+  const group=paneGroup(epoch);
+  if(!group||group.id!==displayedPaneGroup||group.selected!==epoch||privateGroup(group)||
+      group.metadata.title||localTabMetadata.get(epoch)?.title)return '';
+  const title=localTabTitles.get(epoch);
+  return title&&/^JVide(?: (?:\[\+\] )?· (?!\.)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})?$/u.test(title)?title:'';
+}
+let alternateScreen=false;
 function renderTerminalLocation(){
   gitReview?.sync();
   const key=activePaneKey();
   const location=!owner||privatePane(key)?'':
     sshSession!==null?sshTabsById.get(activeSshView)?.destination:
       remoteShellTabs.has(epoch)?localTabMetadata.get(epoch)?.title||remoteLabel(epoch):localTabDirectories.get(epoch);
-  const text=location?(sshSession!==null||remoteShellTabs.has(epoch)?location:`Local · ${location}`):'';
+  const shell=location?(sshSession!==null||remoteShellTabs.has(epoch)?location:`Local · ${location}`):'';
+  alternateScreen=state?.screen==='alternate';
+  const editor=localEditorTitle(),text=editor||shell;
+  const heading=editor?'Aether · '+editor:'Aether';
+  if(document.title!==heading)document.title=heading;
+  const tooltip=editor&&shell?editor+'\n'+shell:text;
+  if(terminalLocation.title!==tooltip)terminalLocation.title=tooltip;
   terminalLocation.hidden=!text;
-  if(terminalLocation.textContent!==text){
-    terminalLocation.textContent=text;
-    terminalLocation.title=text;
-  }
+  if(terminalLocation.textContent!==text)terminalLocation.textContent=text;
 }
 const previewNotice=createPreviewNotice(document.querySelector('#codex-preview-notice'),
   ()=>sshSession===null&&!changingTab&&!recovery&&owner!==exitedOwner?owner:null);
@@ -3372,6 +3389,7 @@ resize.addEventListener('click', async () => {
 function describeCursor(frame=visibleLiveFrame()){
   refreshHyperlinkHint(frame);
   if(!frame)return;
+  if(alternateScreen!==(state?.screen==='alternate'))renderTerminalLocation();
   // The input and preedit share the painted grid's positioning origin.
   const left=frame.cursor_col*CELL_WIDTH,top=frame.cursor_row*CELL_HEIGHT;
   const moved=left!==imeLeft||top!==imeTop;
@@ -4284,6 +4302,8 @@ const historyPanel=document.querySelector('#terminal-history');
 const historyDock=document.querySelector('#terminal-history-dock');
 const sessionTools=document.querySelector('#session-tools');
 const workspaceTools=document.querySelector('#terminal-tools');
+workspaceTools.addEventListener('aether-center-change',renderTerminalLocation);
+new document.defaultView.MutationObserver(renderTerminalLocation).observe(terminalPanel,{attributes:true,attributeFilter:['hidden']});
 const historyQuery=document.querySelector('#history-find-query');
 const toolPanelFocus=installToolPanelFocus({
   panels:[sessionTools,workspaceTools],

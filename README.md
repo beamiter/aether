@@ -1585,23 +1585,34 @@ again. Use `aether --terminal -- -project` for a directory beginning with `-`.
 
 Local desktop shells advertise JVide title support with
 `JTERM_JVIDE_TUI=title-v1`. In a plain shell, run `jvide --tui file`.
-The active title shows the local filename and a `[+]` for pending edits.
-The original shell title returns on exit. Manual tab names and hidden
-title details keep priority. Safe mode, remote sessions, the native IDE
-and explicit commands do not offer this integration. Title text is for
-display only. It never selects a directory or starts a process.
+The active tab shows the local filename and a `[+]` for pending edits.
+While JVide owns the alternate screen, the terminal toolbar and the
+desktop window switcher also show that label, for example
+`Aether · JVide [+] · cart.py`. Hover over the toolbar label to see
+the shell directory. Switching tabs or leaving the editor clears the
+window label. A manual tab or group name and **Hide title details**
+take priority. An explicit `--title` keeps the native window title fixed.
+Safe mode, remote sessions, the native IDE and explicit commands do not
+offer this integration. Title text is for display only. It never selects
+a directory or starts a process.
 
 At shell startup Aether sets `JTERM_JVIDE_BACKGROUND` to `light` or `dark`
 from the pane's effective background, using the terminal's own color scheme
 report. JVide uses this as its initial background in a direct local shell.
-After changing the Aether theme, open a new tab to pick up the new hint.
+With the default Spacemacs theme and a Vim that supports `v:termosc`
+and `TermResponseAll`, JVide checks the pane background through OSC 11
+at startup and whenever focus returns. After changing the Aether theme,
+switch away and back. On older Vim versions, open a new shell for the
+updated startup hint.
 To keep your own setting, put `let g:vimrc_background = 'dark'` or
 `let g:vimrc_background = 'light'` in `~/.vimrc.before`.
 
 From a local file in JVide, press `Space vt` to open an Aether shell at
 the project root. Use `Space vT` (`:JVideTerminals`) to choose a host.
-Tab switches between project root and file directory. Enter opens a shell
-and Esc returns to the file.
+`Tab` switches between the project root and the file's directory.
+`Enter` opens a new host window. Press `s` to open a local shell inside
+the current Vim session, then use `F8` to hide or restore that shell.
+`Esc` dismisses the chooser and returns to the file.
 
 To exercise the PTY, background hint, title parser and focus events, put Vim 9.1+
 on PATH and run from the Aether checkout
@@ -1609,6 +1620,17 @@ on PATH and run from the Aether checkout
 ```sh
 JVIDE_ROOT="$(cd ../JVide && pwd)" cargo test --locked --manifest-path bridge/Cargo.toml \
   --lib live::tests::jvide -- --include-ignored
+```
+
+With Sway, wtype, grim and a D-Bus session available, run the desktop
+check on a private Wayland display. It uses an isolated home directory
+and opens a real Aether window.
+
+```sh
+cargo build --locked --manifest-path src-tauri/Cargo.toml
+VIM9_TEST_VIM="$(command -v vim)" python3 ../JVide/test/terminal_native.py aether \
+  --binary "$PWD/src-tauri/target/debug/tauri-terminal-lab" --wayland \
+  --terminal --terminal-light --output "$PWD/target/jvide-light-$$"
 ```
 
 `--no-restore` hides the saved-layout offer for this launch and preserves the previous layout on disk. An explicit command launch also enables this behavior.

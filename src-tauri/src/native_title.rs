@@ -1,0 +1,86 @@
+//! Reflect the public local editor label in the desktop window switcher.
+//! The page owns tab privacy and focus. No new IPC or shell actions are involved.
+use crate::cli::LaunchOptions;
+use gtk::prelude::*;
+use webkit2gtk::{WebView, WebViewExt};
+
+fn window_title(title: &str) -> &str {
+    if title == "Aether · JVide" {
+        return title;
+    }
+    let Some(name) = title
+        .strip_prefix("Aether · JVide · ")
+        .or_else(|| title.strip_prefix("Aether · JVide [+] · "))
+    else {
+        return "Aether";
+    };
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.chars().count() > 48
+        || name.chars().any(char::is_control)
+        || jterm_core::review_input::contains_visual_spoofing(name)
+    {
+        return "Aether";
+    }
+    title
+}
+
+pub(crate) fn install(view: &WebView, launch: &LaunchOptions) {
+    if launch.safe_mode
+        || launch.title.is_some()
+        || launch.ide.is_some()
+        || launch.execute.is_some()
+    {
+        return;
+    }
+    view.connect_title_notify(|view| {
+        let Some(window) = view
+            .toplevel()
+            .and_then(|widget| widget.downcast::<gtk::Window>().ok())
+        else {
+            return;
+        };
+        let trusted = view
+            .uri()
+            .and_then(|uri| tauri::Url::parse(&uri).ok())
+            .is_some_and(|uri| uri.scheme() == "tauri" && uri.host_str() == Some("localhost"));
+        let title = WebViewExt::title(view).unwrap_or_default();
+        let title = if trusted {
+            window_title(&title)
+        } else {
+            "Aether"
+        };
+        if window.title().as_deref() != Some(title) {
+            window.set_title(title);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bounded_editor_titles_reach_the_desktop() {
+        for accepted in [
+            "Aether · JVide",
+            "Aether · JVide · 结算.py",
+            "Aether · JVide [+] · 结算.py",
+        ] {
+            assert_eq!(window_title(accepted), accepted);
+        }
+        for rejected in [
+            "Aether · Shell",
+            "Aether · JVide · ",
+            "Aether · JVide · ../src/main.rs",
+            "Aether · JVide · .env",
+            "Aether · JVide · login\u{202e}txt",
+            "Aether · JVide · hello\u{200b}World",
+            "Aether · JVide · hello\nWorld",
+            &format!("Aether · JVide · {}", "文".repeat(49)),
+        ] {
+            assert_eq!(window_title(rejected), "Aether");
+        }
+    }
+}

@@ -44,6 +44,8 @@ mod local_workflows;
 mod native_folder_picker;
 mod native_ime;
 mod native_keyboard;
+#[cfg(target_os = "linux")]
+mod native_title;
 mod notebook_panel;
 mod organism;
 mod output_review;
@@ -1671,6 +1673,7 @@ fn main() {
                     }
                 }
                 native_folder_picker::install(&platform.inner());
+                native_title::install(&platform.inner(), launch);
                 native_keyboard::install(&platform.inner(), keyboard);
                 native_ime::install(&platform.inner(), ime_requests);
                 if let Some(context) = platform.inner().input_method_context() {

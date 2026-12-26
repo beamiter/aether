@@ -922,6 +922,59 @@ test('a local title restore reaches the directory service without a new frame',a
  assert.deepEqual(seen.at(-1),[1,2]);
 });
 
+test('only the public foreground JVide title decorates the toolbar and window',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let directories,screen='primary',revision=raw.revision;
+ const h=harness(async name=>{
+  if(name==='open_shell')return 1;
+  if(name==='ack_shell')return null;
+  if(name==='poll_shell')return {...raw,epoch:1,screen,revision:++revision};
+  throw Error('unexpected IPC '+name);
+ },undefined,undefined,undefined,{},undefined,{
+  Event,installLayoutDirectories:options=>{directories=options;return {request(){}};},
+ });
+ await h.click('#open');
+ const poll=async()=>{await h.timers.values().next().value();await tick();};
+ const label=h.el('#terminal-location'),doc=h.el('#terminal-panel').ownerDocument;
+ const report=title=>directories.onDirectories([{...directories.getTabs()[0],title,cwd:'/work'}]);
+ await poll();
+ report('JVide · 结算.py');
+ assert.equal(doc.title,'Aether');
+ screen='alternate';await poll();
+ assert.equal(doc.title,'Aether · JVide · 结算.py');
+ assert.equal(label.title,'JVide · 结算.py\nLocal · /work');
+ report('JVide [+] · 结算.py');
+ assert.equal(label.textContent,'JVide [+] · 结算.py');
+ assert.equal(doc.title,'Aether · JVide [+] · 结算.py');
+ const tools=h.el('#terminal-tools');
+ tools.dataset.center='workspace-api';
+ tools.handlers['aether-center-change']();
+ assert.equal(doc.title,'Aether');
+ delete tools.dataset.center;
+ tools.handlers['aether-center-change']();
+ assert.equal(doc.title,'Aether · JVide [+] · 结算.py');
+ await h.click('#workspace-group-private-title');
+ assert.equal(label.title,'');assert.equal(label.hidden,true);
+ assert.equal(doc.title,'Aether');
+ report('JVide · changed.py');
+ assert.equal(doc.title,'Aether');
+ await h.click('#workspace-group-private-title');
+ assert.equal(doc.title,'Aether · JVide · changed.py');
+ for(const invalid of ['other','JVide · .env','JVide · /full/path','JVide · bad\u200bname','JVide · '+'字'.repeat(49)]){
+  report(invalid);
+  assert.equal(doc.title,'Aether');
+  assert.equal(label.textContent,'Local · /work');
+ }
+ report('JVide · changed.py');
+ screen='primary';await poll();
+ assert.equal(doc.title,'Aether');assert.equal(label.title,'Local · /work');
+ screen='alternate';await poll();
+ assert.equal(doc.title,'Aether · JVide · changed.py');
+ const form=h.el('#local-tab-rename');form.elements={title:{value:'',focus(){}}};
+ h.click('#local-tab-rename-open');form.elements.title.value='Other';form.handlers.submit({preventDefault(){}});
+ assert.equal(doc.title,'Aether');assert.equal(label.textContent,'Local · /work');
+});
+
 test('unchanged terminal geometry does not request another working-directory checkpoint',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  let revision=raw.revision,end=0,checkpoints=0;
