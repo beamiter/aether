@@ -5,10 +5,10 @@ edition = "2021"
 default-run = "tauri-terminal-frame-bridge"
 
 [dependencies]
-jterm_media = { features = ["ffmpeg"], git = "https://github.com/beamiter/jterm_core", rev = "5288f388f6f7984c29dcdf3f96d28688d764d766" }
+jterm_media = { features = ["ffmpeg"], git = "https://github.com/beamiter/jterm_core", rev = "8c5ae2ab654ff72df348a1b8ff71dcdf72f7e02f" }
 base64 = "0.22"
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "5288f388f6f7984c29dcdf3f96d28688d764d766" }
-jterm_protocol = { git = "https://github.com/beamiter/jterm_core", rev = "5288f388f6f7984c29dcdf3f96d28688d764d766", features = ["engine-projection"] }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "8c5ae2ab654ff72df348a1b8ff71dcdf72f7e02f" }
+jterm_protocol = { git = "https://github.com/beamiter/jterm_core", rev = "8c5ae2ab654ff72df348a1b8ff71dcdf72f7e02f", features = ["engine-projection"] }
 getrandom = "0.4"
 libc = "0.2"
 png = "0.18.1"

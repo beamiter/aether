@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 8c5ae2a · 2026-12-26
+
+The session, bridge and desktop use `8c5ae2ab654ff72df348a1b8ff71dcdf72f7e02f` for stream audio continuity and DMA-BUF negotiation.
+
 ## 5288f38 · 2026-12-26
 
 The session, bridge and desktop use `5288f388f6f7984c29dcdf3f96d28688d764d766` for resumable stream audio and playback clock recovery.
