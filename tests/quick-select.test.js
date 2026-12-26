@@ -248,3 +248,51 @@ test('extension groups inspect filenames, intersect type filters and copy origin
   assert.deepEqual(h.writes,[items[4].value]);
   assert.equal(h.reads.length,1);
 });
+
+test('filename masks are anchored, intersect other filters and preserve copy destinations',async()=>{
+  const h=harness();
+  const items=[
+    ['Path','src/Main.RS:7:2'],['Path','./main.rs/sub.rs'],['Path','./spec.test.rs'],
+    ['Path','README.md#L2-L7'],['Path','C:\\My Files\\年度 报告.PDF'],
+    ['URL','https://主机/Main.rs?file=other.rs#L7'],['URL','https://main.rs?file=/Main.rs'],
+    ['Path','sandbox:/mnt/data/年度.pdf#ref/other.rs'],['Path','./Main.rs/'],
+    ['Address','127.0.0.1'],['Hash','deadbeef'],['Path','./.env'],['Path','./name:main.rs'],['Path','./İ.rs'],
+  ].map(([kind,value])=>({kind,value,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  const check=(query,...indices)=>{
+    h.filter(query);
+    assert.equal(h.get('-items').children.length,indices.length,query);
+    assert.equal(h.get('-detail').textContent,items[indices[0]]?.value??'',query);
+  };
+  check('NAME:main.rs',0,5);
+  check('name:main.rs -类型：链接',0);
+  check('文件名：年* 报告 ext:pdf',4);
+  check('文件名：“年度 报告.*”',4);
+  check('name:"年度 报告.pdf" type:path',4);
+  check('name:年**度* -name:「* 报告*」',7);
+  check('name:r*me*md',3);
+  check('name:*ub* name:*.rs',1);
+  check('name:.*',11);
+  check('name:i\u0307.*',13);
+  check('type:address,hash -name:*',9,10);
+  for(const query of ['name:main','name:other.rs','name:*.rs*rs','name:main.rs*.rs',
+    'name:deadbeef','name:*.pdf -文件名：年*']){
+    check(query);
+    assert.match(h.get('-status').textContent,/No matches/);
+  }
+  check('「name:main.rs」',12);
+  const stale=h.get('-items').children[0];
+  for(const query of ['name:','-文件名：','name:「」','-name:『  』','name:src/*.rs','-name:a\\b',
+    'type:url -name:?','name:"foo','-name:“年度 报告','name:「x」rs','name:foo”']){
+    check(query);
+    assert.match(h.get('-status').textContent,/Invalid filename/);
+    assert.equal(h.get('-all').disabled,true);
+    h.key('Enter');h.key('1',{altKey:true});h.key('Enter',{ctrlKey:true});stale.click();
+    assert.deepEqual(h.writes,[]);
+  }
+  check('文件名：main.* ext:rs',0,5);
+  h.get('-type').value='URL';h.get('-type').events.change();
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[items[5].value]);
+  assert.equal(h.reads.length,1);
+});

@@ -73,29 +73,41 @@ export function wrappedCopyEnd(frame, row) {
 const joinsNextRow = (frame,row,cells,enabled) => Boolean(enabled && (frame.row_wrapped?.[row] ?? cells.wrapped));
 const copyEnd = (frame,row,joined) => joined ? wrappedCopyEnd(frame,row) : frame.hard_copy_ends?.[row];
 
-// Project one logical line, omitting wide tails and the padding before a
-// soft wrap. A selected endpoint always identifies the head of a whole cell.
-function gridWord(frame, at, join) {
+// A drag freezes its frame. Keep just the current logical line until the
+// pointer leaves it, without retaining the projection in the copy snapshot.
+function gridWordLine(frame, at, join, previous) {
+  if (previous && previous.join === join && at >= previous.start && at < previous.end) return previous;
   const rows = admittedRows(frame.rows), cols = frame.cols;
   let first = Math.floor(at / cols), last = first;
   while (first && joinsNextRow(frame,first-1,rows[first-1],join)) first--;
   while (last+1 < rows.length && joinsNextRow(frame,last,rows[last],join)) last++;
-  const cells = [];
-  let text = '', offset;
+  const start = first*cols, end = (last+1)*cols;
+  const offsets = new Uint32Array(end-start+1);
+  let text = '';
   for (let row=first; row<=last; row++) {
-    const end = row === last ? cols : wrappedCopyEnd(frame,row) ?? cols;
-    for (let col=0; col<end; col++) {
-      const cell = rowCell(rows[row],col);
-      if (!cell?.width) continue;
-      const index = row*cols+col;
-      if (index===at) offset=text.length;
-      cells.push({index,offset:text.length});
-      text += cell.style & CELL_CONCEALED ? '\n' : cell.text;
+    const limit = row === last ? cols : wrappedCopyEnd(frame,row) ?? cols;
+    for (let col=0; col<cols; col++) {
+      const cell = col < limit ? rowCell(rows[row],col) : null;
+      if (cell?.width) text += cell.style & CELL_CONCEALED ? '\n' : cell.text;
+      offsets[row*cols+col-start+1] = text.length;
     }
   }
-  const span = offset === undefined ? null : terminalWordSpan(text,offset);
-  if (!span) return null;
-  return {anchor:cells.findLast(c=>c.offset<=span.start).index,active:cells.findLast(c=>c.offset<span.end).index};
+  // Repeated UTF-16 offsets skip wide tails and synthetic wrap padding.
+  function head(offset) {
+    let low=0,high=offsets.length-1;
+    while (low<high) {
+      const mid=(low+high)>>>1;
+      if (offsets[mid]<=offset) low=mid+1;
+      else high=mid;
+    }
+    return start+low-1;
+  }
+  return {start,end,join,wordAt(index) {
+    const col=index-start;
+    if (offsets[col]===offsets[col+1]) return null;
+    const span=terminalWordSpan(text,offsets[col]);
+    return span && {anchor:head(span.start),active:head(span.end-1)};
+  }};
 }
 
 // A transcript can expose just the last two rows of a much larger canvas.
@@ -274,7 +286,8 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     const rectangle = Boolean(event.altKey);
     const anchor = cellAt(visible, canvas, event, false, !rectangle);
     if (anchor === null) return clicks.reset();
-    const word=clicks.press(event,generation,anchor) && gridWord(visible,anchor,joinWrappedRows(visible));
+    const line=clicks.press(event,generation,anchor) && gridWordLine(visible,anchor,joinWrappedRows(visible));
+    const word=line && line.wordAt(anchor);
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
     if (rectangle) canvas.focus?.({preventScroll:true});
@@ -283,7 +296,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       generation,
       x: event.clientX,
       y: event.clientY,
-      word, target:word, endpoint:anchor,
+      line, word, target:word, endpoint:anchor,
       range: word ? {...word,rectangle:false} : {anchor, active: anchor, rectangle},
       moved: !!word,
     };
@@ -301,7 +314,8 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     drag.endpoint=active;
     if(drag.word){
       if(active>=drag.target.anchor&&active<=drag.target.active)return;
-      const target=gridWord(visible,active,joinWrappedRows(visible));
+      drag.line=gridWordLine(visible,active,joinWrappedRows(visible),drag.line);
+      const target=drag.line.wordAt(active);
       if(!target)return;
       drag.target=target;
       drag.range.anchor=Math.min(drag.word.anchor,target.anchor);

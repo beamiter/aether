@@ -23,7 +23,7 @@ function extensionGroup(list,exclude){
 }
 
 // Match the displayed filename without changing the original copy payload.
-function extensionLeaf(item){
+function filename(item){
   const value=item.search.slice(item.kind.length+1);
   if(item.kind==='URL'){
     const path=value.split(/[?#]/,1)[0],scheme=path.indexOf('://');
@@ -44,30 +44,58 @@ function extensionLeaf(item){
   return leaf.replace(/:[0-9]+(?::[0-9]+)?$/,'');
 }
 
+// '*' matches any run, including an empty one. Match both ends before
+// looking for non-overlapping middle fragments. No regex backtracking.
+function filenameMatches(leaf,parts){
+  if(!leaf)return false;
+  if(parts.length===1)return leaf===parts[0];
+  const suffix=parts.at(-1),end=leaf.length-suffix.length;
+  let start=parts[0].length;
+  if(start>end||!leaf.startsWith(parts[0])||!leaf.endsWith(suffix))return false;
+  for(let i=1;i<parts.length-1;i++){
+    if(!parts[i])continue;
+    const index=leaf.indexOf(parts[i],start);
+    if(index<0)return false;
+    start=index+parts[i].length;
+    if(start>end)return false;
+  }
+  return true;
+}
+
 // Apply exclusions to the dropdown's current scope. Validate every label
 // before removing anything so a partial exclusion cannot widen a bulk copy.
 function matchingItems(items,query,selectedType){
   let allowed=selectedType?[selectedType]:kinds;
-  const words=new Set(),phrases=new Set(),extensions=[];
+  const words=new Set(),phrases=new Set(),extensions=[],names=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
   // Skip an entire quoted term, including any type-like text inside it.
   const terms=/\P{White_Space}+/gu;
   let match;
   while((match=terms.exec(text))){
-    const token=match[0],close=phraseEnds.get(token[0]);
+    const token=match[0];
+    const term=/^(-?)(type|类型|ext|后缀|扩展名|name|文件名)[:：](.*)$/u.exec(token);
+    const name=term&&(term[2]==='name'||term[2]==='文件名');
+    let value=name?term[3]:token;
+    const close=phraseEnds.get(value[0]);
     if(close){
-      const start=match.index+1,end=text.indexOf(close,start);
-      const phrase=end<0?'':text.slice(start,end);
-      if(!/\P{White_Space}/u.test(phrase)||
+      const start=terms.lastIndex-value.length+1,end=text.indexOf(close,start);
+      value=end<0?'':text.slice(start,end);
+      if(!/\P{White_Space}/u.test(value)||
           (end+1<text.length&&!/\p{White_Space}/u.test(text[end+1]))){
-        return {matches:[],error:'Invalid phrase · Use paired quotes, e.g. “年度 报告”'};
+        if(!name)return {matches:[],error:'Invalid phrase · Use paired quotes, e.g. “年度 报告”'};
+        value='';
       }
-      phrases.add(phrase);
       terms.lastIndex=end+1;
+      if(!name){phrases.add(value);continue;}
+    }
+    if(name){
+      if(!value||/[\/\\?"“”「」『』]/u.test(value)){
+        return {matches:[],error:'Invalid filename · Try name:main.rs or -文件名：*.test.* · Only * is a wildcard'};
+      }
+      names.push({parts:value.split('*'),exclude:Boolean(term[1])});
       continue;
     }
-    const term=/^(-?)(type|类型|ext|后缀|扩展名)[:：](.*)$/u.exec(token);
     if(!term){words.add(token);continue;}
     if(term[2]!=='type'&&term[2]!=='类型'){
       const group=extensionGroup(term[3],Boolean(term[1]));
@@ -86,8 +114,10 @@ function matchingItems(items,query,selectedType){
   const tokens=[...words],literal=[...phrases];
   const matches=items.filter(item=>{
     if(!allowed.includes(item.kind))return false;
-    if(extensions.length){
-      const leaf=extensionLeaf(item);
+    if(extensions.length||names.length){
+      // Search keys stay fixed until a fresh snapshot replaces the items.
+      const leaf=item.filename??=filename(item);
+      if(names.some(({parts,exclude})=>filenameMatches(leaf,parts)===exclude))return false;
       if(!extensions.every(({suffixes,exclude})=>suffixes.some(suffix=>
         leaf.length>suffix.length&&leaf.endsWith(suffix))!==exclude))return false;
     }

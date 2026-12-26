@@ -489,6 +489,36 @@ test('wide continuations select complete words and double clicks respect mouse o
   assert.equal(h.overlay.rectangles[0].style.width,'48px');
 });
 
+test('word dragging projects a frozen soft-wrapped line once, including wide cells and gaps',()=>{
+  const cols=12,count=64,layout={left:0,top:0,width:cols*10,height:count*20};
+  const h=harness(layout);
+  const log=revision=>frame(revision,{cols,row_wrapped:null,wrap_copy_ends:Array(count).fill(11),
+    rows:Array.from({length:count},(_,row)=>new DenseChannelRow([
+      {text:'界',width:2},{text:' ',width:0},...cells(' abc '),{text:'e\u0301',width:1},
+      ...cells(revision===1?' xy ':' zz '),
+    ],{wrapped:row+1<count}))});
+  h.selection.present(log(1),1);
+  const original=DenseChannelRow.prototype.cell;
+  let reads=0;
+  DenseChannelRow.prototype.cell=function(col){reads++;return original.call(this,col);};
+  try{
+    h.event('pointerdown',point(0,4,{detail:2}));
+    h.selection.present(log(2),1);
+    for(let row=1;row<count;row++)h.event('pointermove',point(row,4));
+    h.event('pointermove',point(20,11)); // Certified padding has no word.
+    assert.equal(h.overlay.rectangles.at(-1).style.top,'1512px');
+    h.event('pointermove',point(9,1));
+    assert.ok(reads<cols*count+count*4,'a drag should reuse the frozen line, read '+reads+' cells');
+  }finally{DenseChannelRow.prototype.cell=original;}
+  h.event('pointerup',point(9,1));
+  assert.deepEqual(h.selection.snapshot(),{revision:1,text:'abc e\u0301 xy界'+ ' abc e\u0301 xy界'.repeat(8)});
+  assert.equal(h.selection.visibleFrame().revision,2);
+  assert.equal(h.selection.evidenceRange(),null,'the queued refresh changed selected text');
+  h.event('pointerdown',point(9,1,{detail:2}));
+  h.event('pointerup',point(9,1));
+  assert.equal(h.selection.snapshot().text,'zz界','a new gesture projects the latest frame');
+});
+
 test('an icon adjoining a wrapped CJK path remains outside the word on ordinary and dense rows',()=>{
   const wide=text=>[{text,width:2},{text:' ',width:0}];
   for(const dense of [false,true])for(const icon of ['⚙️','ℹ️']){
