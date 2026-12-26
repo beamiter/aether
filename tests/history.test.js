@@ -518,6 +518,42 @@ test('SSH copy verifies the visible archived selection after a different Find ha
  assert.equal(status.textContent,'Selection copied.');
 });
 
+test('archive copy resolves duplicate cell offsets, wrapped rows and partial combining marks',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},selectionStart:0,selectionEnd:0,
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,fn){this.handlers[name]=fn;}});
+ const output=element(),refresh=element(),owner={session:'remote-copy',epoch:1,generation:1};
+ const cell=(text,width=1)=>({text,width,foreground:'#ffffff',background:'#000000',style:0});
+ const blank=cell(' '),anchor={row:'17',column:0},text='界e\u0301x\n\n末';
+ const row=(id,wrapped,text_offsets,cells)=>({source:{row:String(id),column:0},text_offsets,paint:packedRow({wrapped,cells})});
+ const projection=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'3',cols:5,offset:0,total_rows:4,text,rows:[
+  row(17,true,[0,0,1,1,3,3],[blank,cell('界',2),cell(' ',0),cell('e\u0301'),blank]),
+  row(18,false,[3,3,4,4],[blank,cell('x'),blank]),
+  row(19,false,[5],[]),
+  row(20,false,[6,7,7],[cell('末',2),cell(' ',0)]),
+ ]});
+ const context={setTransform(){},clearRect(){},fillRect(){},save(){},restore(){},beginPath(){},rect(){},clip(){},fillText(){}};
+ let request;
+ const ui=installHistory({older:element(),newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport:{...element(),scrollTop:0,clientHeight:96},spacer:element(),canvas:{...element(),getContext:()=>context}},
+  enableProjection:()=>true,copyControls:{button:element(),status:element(),verify:()=>true},
+  invoke:async(name,args)=>{
+   if(name==='history_shell')return projection;
+   request=args.selection;
+   return {owner,text:request.expected};
+  }});
+ await refresh.handlers.click();
+ assert.equal(output.value,text);
+ for(const [start,end,start_row,start_col,end_row,end_col,expected] of [
+  [0,1,0,1,0,2,'界'],[1,2,0,3,0,4,'e\u0301'],[2,4,0,3,1,2,'e\u0301x'],
+  [3,4,1,1,1,2,'x'],[4,6,1,3,3,0,'\n\n'],[5,7,2,0,3,1,'\n末'],
+ ]){
+  output.setSelectionRange(start,end);
+  assert.equal(await ui.selectionText(),text.slice(start,end));
+  assert.deepEqual(request,{anchor,columns:5,start_row,start_col,end_row,end_col,expected});
+ }
+});
+
 test('dismissed history ignores a late match even after reopening on the same pane',async()=>{
  const h=searchSetup();
  const stale=h.find('old');
@@ -799,8 +835,9 @@ test('owned history selection overlay retains base pixels and exact wide text ac
   createElement:tag=>tag==='canvas'?{getContext:()=>({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),putImageData(){}})}:element()};
  let mutations=0,boxes=0,styleWrites=0,dataWrites=0,leftOffset=0,owner={session:'overlay-history',epoch:1,generation:1};
  const output=element(),refresh=element(),viewport={...element(),scrollTop:0,clientHeight:96};
+ const moves=[];
  const context={globalAlpha:1,globalCompositeOperation:'source-over',direction:'ltr',textAlign:'start',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
-  setTransform(){mutations++;},clearRect(){mutations++;},fillRect(){mutations++;},fillText(){mutations++;},drawImage(){mutations++;},save(){},restore(){},beginPath(){},rect(){},clip(){}};
+  setTransform(){mutations++;},clearRect(){mutations++;},fillRect(){mutations++;},fillText(){mutations++;},drawImage(source,...args){mutations++;if(source===canvas)moves.push(args);},save(){},restore(){},beginPath(){},rect(){},clip(){}};
  const canvas={...element(),ownerDocument:document,getContext:()=>context,getBoundingClientRect(){boxes++;return {left:leftOffset,top:(Number.parseFloat(this.style.top)||0)-viewport.scrollTop,width:Number.parseFloat(this.style.width)||this.width||300,height:Number.parseFloat(this.style.height)||this.height||150};}},overlay={...element(),ownerDocument:document};
  canvas.style=new Proxy(canvas.style,{set(target,key,value){styleWrites++;target[key]=value;return true;}});
  canvas.dataset=new Proxy(canvas.dataset,{set(target,key,value){dataWrites++;target[key]=value;return true;}});
@@ -848,6 +885,21 @@ test('owned history selection overlay retains base pixels and exact wide text ac
   select(0,0);assert.equal(mutations,0);assert.equal(overlay.children.length,0);assert.equal(overlay.hidden,true);
   mutations=0;viewport.scrollTop=9*24;viewport.handlers.scroll();assert.ok(mutations>0);assert.equal(canvas.dataset.firstRow,'6');
   select(31,34);assert.equal(mutations,0);assert.equal(overlay.style.top,'144px');assert.equal(overlay.children[0].style.top,'0px');
+  const scroll=row=>{moves.length=0;viewport.scrollTop=row*24;viewport.handlers.scroll();};
+  scroll(10);assert.deepEqual(moves,[[0,24,48,240,0,0,48,240]]);assert.equal(overlay.hidden,true);
+  scroll(9);assert.deepEqual(moves,[[0,0,48,240,0,24,48,240]]);assert.equal(overlay.hidden,false);
+  assert.deepEqual(overlay.children[0].style,{left:'12px',top:'0px',width:'36px',height:'24px'});
+  assert.equal(output.value.slice(output.selectionStart,output.selectionEnd),'界e\u0301');
+  output.focus=()=>{};
+  canvas.handlers.pointerdown({button:0,pointerId:1,altKey:true,clientX:25,clientY:25,preventDefault(){}});
+  canvas.handlers.pointerup({pointerId:1});
+  scroll(10);assert.equal(moves.length,1);
+  assert.deepEqual(overlay.children[0].style,{left:'12px',top:'72px',width:'24px',height:'24px'});
+  assert.ok(ui.hasSelection(),'the rectangular selection remains active after scrolling');
+  leftOffset=.5;scroll(9);assert.equal(moves.length,0);assert.equal(overlay.hidden,true);
+  scroll(10);assert.equal(moves.length,0,'a baked rectangle cannot move with the base');
+  leftOffset=0;scroll(9);assert.equal(moves.length,0,'a new overlay cannot reuse a baked highlight');
+  output.handlers.pointerdown();select(31,34);
   mutations=0;viewport.clientHeight=120;viewport.handlers.scroll();assert.ok(mutations>0);assert.equal(overlay.style.height,canvas.height+'px');
   globalThis.devicePixelRatio=2;mutations=0;viewport.handlers.scroll();assert.ok(mutations>0);assert.equal(overlay.hidden,true);
   select(31,35);assert.ok(mutations>0,'unsupported DPR retains baked selection rendering');

@@ -11,11 +11,44 @@ const typeNames=new Map([
 ]);
 const phraseEnds=new Map([['"','"'],['“','”'],['「','」'],['『','』']]);
 
+function extensionGroup(list,exclude){
+  const suffixes=[];
+  for(const label of list.split(/[,，、]/u)){
+    const suffix=label.replace(/^\./,'');
+    if(!suffix.split('.').every(part=>/[\p{Alphabetic}\p{N}]/u.test(part)&&
+        !/[^\p{Alphabetic}\p{N}\u0300-\u036f_+-]/u.test(part)))return null;
+    suffixes.push('.'+suffix);
+  }
+  return {suffixes,exclude};
+}
+
+// Match the displayed filename without changing the original copy payload.
+function extensionLeaf(item){
+  const value=item.search.slice(item.kind.length+1);
+  if(item.kind==='URL'){
+    const path=value.split(/[?#]/,1)[0],scheme=path.indexOf('://');
+    const slash=path.lastIndexOf('/');
+    return scheme>=0&&slash>scheme+2?path.slice(slash+1):'';
+  }
+  if(item.kind!=='Path')return '';
+  if(value.startsWith('sandbox:/mnt/data/')){
+    const path=value.split('#',1)[0];
+    return path.slice(path.lastIndexOf('/')+1);
+  }
+  const leaf=value.slice(Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'))+1);
+  const range=/#l([0-9]+)(?:-l([0-9]+))?$/.exec(leaf);
+  if(range){
+    const start=Number(range[1]),end=Number(range[2]??range[1]);
+    if(start>0&&start<=end&&end<=0xffffffff)return leaf.slice(0,range.index);
+  }
+  return leaf.replace(/:[0-9]+(?::[0-9]+)?$/,'');
+}
+
 // Apply exclusions to the dropdown's current scope. Validate every label
 // before removing anything so a partial exclusion cannot widen a bulk copy.
 function matchingItems(items,query,selectedType){
   let allowed=selectedType?[selectedType]:kinds;
-  const words=new Set(),phrases=new Set();
+  const words=new Set(),phrases=new Set(),extensions=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
   // Skip an entire quoted term, including any type-like text inside it.
@@ -34,10 +67,16 @@ function matchingItems(items,query,selectedType){
       terms.lastIndex=end+1;
       continue;
     }
-    const term=/^(-?)(?:type|类型)[:：](.*)$/u.exec(token);
+    const term=/^(-?)(type|类型|ext|后缀|扩展名)[:：](.*)$/u.exec(token);
     if(!term){words.add(token);continue;}
+    if(term[2]!=='type'&&term[2]!=='类型'){
+      const group=extensionGroup(term[3],Boolean(term[1]));
+      if(!group)return {matches:[],error:'Invalid extension · Try ext:rs,md or -后缀：tar.gz'};
+      extensions.push(group);
+      continue;
+    }
     const group=new Set();
-    for(const label of term[2].split(/[,，、]/u)){
+    for(const label of term[3].split(/[,，、]/u)){
       const kind=typeNames.get(label);
       if(!kind)return {matches:[],error:'Invalid type · Use path, url, address, hash or uuid'};
       group.add(kind);
@@ -45,9 +84,16 @@ function matchingItems(items,query,selectedType){
     allowed=allowed.filter(kind=>group.has(kind)!==Boolean(term[1]));
   }
   const tokens=[...words],literal=[...phrases];
-  const matches=items.filter(item=>allowed.includes(item.kind)&&
-    tokens.every(word=>item.search.includes(word))&&
-    literal.every(phrase=>item.search.includes(phrase,item.kind.length+1)));
+  const matches=items.filter(item=>{
+    if(!allowed.includes(item.kind))return false;
+    if(extensions.length){
+      const leaf=extensionLeaf(item);
+      if(!extensions.every(({suffixes,exclude})=>suffixes.some(suffix=>
+        leaf.length>suffix.length&&leaf.endsWith(suffix))!==exclude))return false;
+    }
+    return tokens.every(word=>item.search.includes(word))&&
+      literal.every(phrase=>item.search.includes(phrase,item.kind.length+1));
+  });
   return {matches};
 }
 

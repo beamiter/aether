@@ -60,32 +60,37 @@ function reflowedScrollTop(previous,next,scrollTop){
   return index<0?0:index*CELL_HEIGHT+scrollTop%CELL_HEIGHT;
 }
 
-function projectedCopyRange(page, start, end) {
-  let first, last;
-  for (const [row, offsets] of page.offsets.entries()) {
-    for (const [col, offset] of offsets.entries()) {
-      if (offset <= start) first = {row,col,offset};
-      if (offset >= end) {
-        last = {row,col,offset};
-        break;
-      }
-    }
-    if (last) break;
+// Validated UTF-16 boundaries are sorted, with repeats for wide tails and
+// padding. Find the first boundary at or beyond the requested offset.
+function offsetColumn(bounds, offset) {
+  let low=0,high=bounds.length;
+  while(low<high){
+    const mid=(low+high)>>>1;
+    if(bounds[mid]<offset)low=mid+1;
+    else high=mid;
   }
-  return first && last ? {
-    selection:{start_row:first.row,start_col:first.col,end_row:last.row,end_col:last.col},
-    expected:page.text.slice(first.offset,last.offset),from:start-first.offset,to:end-first.offset,
-  } : null;
+  return low;
+}
+
+function projectedCopyRange(page, start, end) {
+  // At a wrap, start on the following row and end on the preceding row.
+  const firstRow=page.offsets.findLastIndex(bounds=>bounds[0]<=start);
+  const lastRow=page.offsets.findIndex(bounds=>bounds.at(-1)>=end);
+  if(firstRow<0||lastRow<0)return null;
+  const first=page.offsets[firstRow],last=page.offsets[lastRow];
+  const from=offsetColumn(first,start+1)-1,to=offsetColumn(last,end);
+  const base=first[from];
+  return {
+    selection:{start_row:firstRow,start_col:from,end_row:lastRow,end_col:to},
+    expected:page.text.slice(base,last[to]),from:start-base,to:end-base,
+  };
 }
 
 function selectionColumns(cells,bounds,start,stop) {
-  let first=-1,last=0;
-  for(let col=0;col+1<bounds.length;col++){
-    if(bounds[col+1]<=bounds[col]||bounds[col+1]<=start||bounds[col]>=stop)continue;
-    if(first===-1)first=col;
-    last=col+cells[col].width;
-  }
-  return first===-1?null:{first,last};
+  const from=Math.max(start,bounds[0]),to=Math.min(stop,bounds.at(-1));
+  if(to<=from)return null;
+  const first=offsetColumn(bounds,from+1)-1,tail=offsetColumn(bounds,to)-1;
+  return {first,last:tail+cells[tail].width};
 }
 
 function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
@@ -184,8 +189,10 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
     if(!(sameBase && layered))canvas.style.top = `${first*CELL_HEIGHT}px`;
     const frame = sameBase && layered ? tile.frame : {...page, rows, layout:layoutKey, selection:layered?undefined:selection};
     let retained;
-    if (tile?.page === page && tile.stop <= tile.start && stop <= start &&
-        !tile.rectangle && !rectangle && tile.scale === scale && tile.end - tile.first === rows.length) {
+    // A separate DOM highlight never touches the bitmap. Reuse its base
+    // while scrolling and rebuild the overlay at the new row positions.
+    if (tile?.page === page && tile.scale === scale && tile.end - tile.first === rows.length &&
+        (tile.layered && layered || tile.stop <= tile.start && stop <= start && !tile.rectangle && !rectangle)) {
       const shift = first - tile.first, count = rows.length - Math.abs(shift);
       if (shift && count > 0) retained = {
         base:tile.frame, from:Math.max(0,shift), to:Math.max(0,-shift), count,

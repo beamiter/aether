@@ -203,3 +203,48 @@ test('phrases match contiguous value text and an unfinished filter blocks every 
   assert.deepEqual(h.writes,[values[0]]);
   assert.equal(h.reads.length,1);
 });
+
+test('extension groups inspect filenames, intersect type filters and copy original locations',async()=>{
+  const h=harness();
+  const items=[
+    ['Path','src/main.RS:12:4'],['Path','README.md#L2-L7'],['Path','C:\\My Files\\mod.rs'],
+    ['Path','./spec.test.rs'],['URL','https://host.rs/release/A.TAR.GZ?src=code.rs#L7'],
+    ['URL','https://host.rs?src=/fake.rs'],['Path','./.rs'],['Path','./src.rs/other'],
+    ['Path','./file.rs#not-a-line'],['Path','./file.rs:next'],['Path','./file.rs/'],
+    ['Address','127.0.0.1'],['Hash','deadbeef'],['Path','./ext:rs'],['Path','./日志.记录'],
+    ['Path','sandbox:/mnt/data/table%201.CSV'],['Path','./dir#part/a.rs'],
+    ['Path','sandbox:/mnt/data/table.csv#ref/new.rs'],['Path','sandbox:/mnt/data/报告.pdf#page=3'],
+    ['Path','./sample.İ'],['Path','./note.e\u0301'],['Path','./x.rs#L0'],
+    ['Path','./x.rs#L5-L2'],['Path','./x.rs#L4294967296'],
+  ].map(([kind,value])=>({value,kind,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  const check=(query,...indices)=>{
+    h.filter(query);
+    assert.equal(h.get('-items').children.length,indices.length,query);
+    assert.equal(h.get('-detail').textContent,items[indices[0]]?.value??'',query);
+  };
+  check('Ext:.RS,md -后缀：test.rs',0,1,2,16);
+  check('ext:rs ext:test.rs,md',3);
+  check('扩展名：tar.gz，CSV、记录 -类型：路径',4);
+  check('type:Path 扩展名:csv,记录',14,15,17);
+  check('ext:pdf',18);
+  check('ext:İ,e\u0301',19,20);
+  check('type:address,hash -ext:1,rs',11,12);
+  check('ext:.rs “my files”',2);
+  check('「ext:rs」',13);
+  const stale=h.get('-items').children[0];
+  for(const query of ['ext:','-后缀：','ext:.','-ext:rs,','ext:rs..ts','-ext:..rs',
+    'ext:tar.gz、，gz','-ext:*.ts','ext:/rs','type:url -扩展名：rs,','ext:rs:42']){
+    check(query);
+    assert.match(h.get('-status').textContent,/Invalid extension/);
+    assert.equal(h.get('-all').disabled,true);
+    h.key('Enter');h.key('1',{altKey:true});h.key('Enter',{ctrlKey:true});stale.click();
+    assert.deepEqual(h.writes,[]);
+  }
+  check('后缀：.rs、gz -ext:test.rs',0,2,4,16);
+  h.get('-type').value='URL';h.get('-type').events.change();
+  assert.equal(h.get('-items').children.length,1);
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[items[4].value]);
+  assert.equal(h.reads.length,1);
+});
