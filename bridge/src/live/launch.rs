@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, time::Instant};
 // Only desktop interactive shells with window updates can restore OSC 2
 // titles. Never trust the capability of the terminal that launched Aether.
 const JVIDE_TUI: &str = "JTERM_JVIDE_TUI";
+const JVIDE_BACKGROUND: &str = "JTERM_JVIDE_BACKGROUND";
 
 enum CommandDirectory<'a> {
     Startup(&'a std::path::Path),
@@ -15,6 +16,36 @@ enum CommandDirectory<'a> {
 }
 
 impl LiveBridge {
+    // A host may suppress the offer (safe mode or a non-shell executable).
+    // Both values are otherwise owned by the pane, never by parent env or
+    // caller strings. Match the terminal engine's CSI ?997 classification.
+    fn desktop_shell_environment<'a>(
+        &self,
+        extra: &'a [(String, String)],
+    ) -> Vec<(&'a str, &'a str)> {
+        let mut offer = self.local_desktop;
+        let mut env = Vec::with_capacity(extra.len() + 2);
+        for (key, value) in extra {
+            match key.as_str() {
+                JVIDE_TUI => offer &= value == "title-v1",
+                JVIDE_BACKGROUND => (),
+                name => env.push((name, value.as_str())),
+            }
+        }
+        let background = if offer {
+            let colors = self.desktop_colors.unwrap_or(crate::WIRE_COLOR_DEFAULTS);
+            match jterm_engine::colors::ColorState::new(colors).color_scheme_report() {
+                2 => "light",
+                _ => "dark",
+            }
+        } else {
+            ""
+        };
+        env.push((JVIDE_TUI, if offer { "title-v1" } else { "" }));
+        env.push((JVIDE_BACKGROUND, background));
+        env
+    }
+
     pub fn open(&mut self, rows: usize, cols: usize) -> Result<u32, String> {
         self.open_with_window_pixels(rows, cols, false, None)
     }
@@ -121,18 +152,13 @@ impl LiveBridge {
         } else {
             "aether"
         };
-        let desktop = self.local_desktop;
-        let journal_bound = integrated && desktop;
+        let journal_bound = integrated && self.local_desktop;
+        let overrides = self.desktop_shell_environment(extra);
         let epoch =
             self.open_session(close_work::Profile::interactive(integrated), |epoch, id| {
                 let mut environment =
                     vec![("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)];
-                environment.push((JVIDE_TUI, if desktop { "title-v1" } else { "" }));
-                environment.extend(
-                    extra
-                        .iter()
-                        .map(|(key, value)| (key.as_str(), value.as_str())),
-                );
+                environment.extend(overrides);
                 if journal_bound {
                     environment.push(("JSH_SESSION_ID", id));
                 }
@@ -179,6 +205,7 @@ impl LiveBridge {
                 }
                 // Headless and transport sessions have no desktop title owner.
                 environment.push((JVIDE_TUI, ""));
+                environment.push((JVIDE_BACKGROUND, ""));
                 Session::spawn_family_with_environment(
                     rows,
                     cols,
@@ -302,6 +329,7 @@ impl LiveBridge {
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
         environment.remove(std::ffi::OsStr::new(JVIDE_TUI));
+        environment.remove(std::ffi::OsStr::new(JVIDE_BACKGROUND));
         if matches!(directory, CommandDirectory::Remote) {
             // A remote tab has no local project or inherited journal identity.
             // The deploy launcher otherwise prepends unreviewed SSH options
@@ -404,11 +432,11 @@ impl LiveBridge {
         );
         environment.insert("TERM_PROGRAM_VERSION".into(), version.into());
         environment.insert("SHELL".into(), shell.as_os_str().to_owned());
-        environment.remove(std::ffi::OsStr::new(JVIDE_TUI));
-        if self.local_desktop {
-            environment.insert(JVIDE_TUI.into(), "title-v1".into());
-        }
-        environment.extend(extra.iter().map(|(key, value)| (key.into(), value.into())));
+        environment.extend(
+            self.desktop_shell_environment(extra)
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into())),
+        );
         let environment: Vec<_> = environment.into_iter().collect();
         self.open_session(close_work::Profile::custom_interactive(shell), |_, _| {
             let mut session =
@@ -435,7 +463,7 @@ impl LiveBridge {
         let mut session = spawn(frame_epoch, &id)?;
         session.enable_ordered_input();
         if self.local_desktop {
-            session.set_color_defaults(jterm_protocol::engine_projection::WIRE_COLOR_DEFAULTS);
+            session.set_color_defaults(self.desktop_colors.unwrap_or(crate::WIRE_COLOR_DEFAULTS));
             session.enable_window_updates();
             session.enable_underline_colors();
             session.enable_grapheme_clusters();

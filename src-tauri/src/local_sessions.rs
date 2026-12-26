@@ -601,6 +601,7 @@ impl LocalSessions {
             None => None,
         };
         let mut bridge = LiveBridge::local_desktop_after(prev_epoch);
+        bridge.set_color_defaults(colors);
         bridge.enable_inline_graphics(format);
         bridge.set_hyperlink_policy(jterm_core::link::is_openable_osc8);
         let local_shell = preferences.local_shell.as_deref().filter(|_| !integrated);
@@ -621,7 +622,7 @@ impl LocalSessions {
                 launch.terminal_only,
             );
             // A custom executable can be something other than a shell.
-            // Suppress desktop title hints in that case and in safe mode.
+            // Suppress desktop title and background hints then and in safe mode.
             if launch.safe_mode
                 || !jterm_core::vim9::shell_argv_eligible(&[program.to_owned(), "-i".into()])
             {
@@ -704,7 +705,6 @@ impl LocalSessions {
         } else {
             None
         };
-        bridge.set_color_defaults(colors);
         let output_ready = worker.watch(&bridge)?;
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {

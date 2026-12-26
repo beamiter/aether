@@ -1587,7 +1587,19 @@ title details keep priority. Safe mode, remote sessions, the native IDE
 and explicit commands do not offer this integration. Title text is for
 display only. It never selects a directory or starts a process.
 
-To exercise the PTY, title parser and focus events together, put Vim 9.1+
+At shell startup Aether sets `JTERM_JVIDE_BACKGROUND` to `light` or `dark`
+from the pane's effective background, using the terminal's own color scheme
+report. JVide uses this as its initial background in a direct local shell.
+After changing the Aether theme, open a new tab to pick up the new hint.
+To keep your own setting, put `let g:vimrc_background = 'dark'` or
+`let g:vimrc_background = 'light'` in `~/.vimrc.before`.
+
+From a local file in JVide, press `Space vt` to open an Aether shell at
+the project root. Use `Space vT` (`:JVideTerminals`) to choose a host.
+Tab switches between project root and file directory. Enter opens a shell
+and Esc returns to the file.
+
+To exercise the PTY, background hint, title parser and focus events, put Vim 9.1+
 on PATH and run from the Aether checkout
 
 ```sh

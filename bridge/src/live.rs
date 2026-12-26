@@ -175,6 +175,7 @@ pub struct LiveBridge {
     flight: Option<RetainedCellFrame>,
     accepted: Option<RetainedCellFrame>,
     local_desktop: bool,
+    desktop_colors: Option<jterm_engine::colors::TerminalDefaultColors>,
     title_revision: u32,
     inline_graphics: bool,
     agy_history: bool,
@@ -327,16 +328,15 @@ impl LiveBridge {
         Ok(())
     }
 
-    /// Change terminal defaults through the runtime owner. Normal publication
-    /// observes the new paint revision while preserving sync-output/resize holds.
+    /// Set before desktop launch so the shell and first frame agree. Changes
+    /// on a live session repaint without trying to rewrite a child's environment.
     pub fn set_color_defaults(
         &mut self,
         defaults: Option<jterm_engine::colors::TerminalDefaultColors>,
     ) {
+        self.desktop_colors = defaults;
         if let Some(session) = self.session.as_mut() {
-            session.set_color_defaults(
-                defaults.unwrap_or(jterm_protocol::engine_projection::WIRE_COLOR_DEFAULTS),
-            );
+            session.set_color_defaults(defaults.unwrap_or(crate::WIRE_COLOR_DEFAULTS));
         }
     }
 

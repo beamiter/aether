@@ -30,10 +30,10 @@ fn desktop_title_offer_and_stack_round_trip_on_both_shell_paths() {
         bridge
             .write(
                 epoch,
-                b"printf '\\033]2;%s %s\\007' \"$TERM_PROGRAM\" \"$JTERM_JVIDE_TUI\"\n",
+                b"printf '\\033]2;%s %s %s\\007' \"$TERM_PROGRAM\" \"$JTERM_JVIDE_TUI\" \"$JTERM_JVIDE_BACKGROUND\"\n",
             )
             .unwrap();
-        wait_title(&mut bridge, epoch, "aether title-v1");
+        wait_title(&mut bridge, epoch, "aether title-v1 dark");
         let original = bridge.title_revision(epoch).unwrap();
         assert_ne!(original, 0);
         assert!(bridge.title_revision(epoch + 1).is_err());
@@ -49,33 +49,87 @@ fn desktop_title_offer_and_stack_round_trip_on_both_shell_paths() {
         bridge.pump_unpublished().unwrap();
         assert_eq!(bridge.title_revision(epoch).unwrap(), edited);
         bridge.write(epoch, b"printf '\\033[23;2t'\n").unwrap();
-        wait_title(&mut bridge, epoch, "aether title-v1");
+        wait_title(&mut bridge, epoch, "aether title-v1 dark");
         assert_ne!(bridge.title_revision(epoch).unwrap(), edited);
         bridge.close(epoch).unwrap();
     }
 }
 
 #[test]
-fn desktop_can_decline_title_integration() {
-    let mut bridge = LiveBridge::local_desktop();
+fn desktop_shell_background_matches_first_paint_and_respects_opt_out() {
+    let light = jterm_engine::colors::TerminalDefaultColors {
+        background: (0, 210, 0), // light by the engine's CSI ?997 report
+        ..crate::WIRE_COLOR_DEFAULTS
+    };
+    for custom in [false, true] {
+        for decline in [false, true] {
+            let mut bridge = LiveBridge::local_desktop();
+            bridge.set_color_defaults(Some(light));
+            let mut env = vec![("JTERM_JVIDE_BACKGROUND".into(), "dark".into())];
+            if decline {
+                env.push(("JTERM_JVIDE_TUI".into(), String::new()));
+            }
+            let epoch = if custom {
+                bridge.open_desktop_custom_shell_with_environment(
+                    12,
+                    100,
+                    Path::new("/bin/sh"),
+                    None,
+                    "test",
+                    None,
+                    &env,
+                )
+            } else {
+                bridge.open_desktop_shell_with_environment(12, 100, false, None, "test", None, &env)
+            }
+            .unwrap();
+            let frame = bridge.recover_frame(epoch).unwrap();
+            assert_eq!(frame.rows[0][0].background, "#00d200");
+            write_owned_line(
+                &mut bridge,
+                epoch,
+                b"printf '\\033]2;offer:%s:%s\\007' \"$JTERM_JVIDE_TUI\" \"$JTERM_JVIDE_BACKGROUND\"\n",
+            );
+            wait_title(
+                &mut bridge,
+                epoch,
+                if decline {
+                    "offer::"
+                } else {
+                    "offer:title-v1:light"
+                },
+            );
+            bridge.close(epoch).unwrap();
+        }
+    }
+}
+
+#[test]
+fn transport_shell_discards_foreign_desktop_hints() {
+    let mut bridge = LiveBridge::default();
     let epoch = bridge
-        .open_desktop_shell_with_environment(
-            12,
-            100,
+        .open_shell(
+            4,
+            80,
             false,
             None,
-            "test",
-            None,
-            &[("JTERM_JVIDE_TUI".into(), String::new())],
+            &[
+                ("JTERM_JVIDE_TUI", "title-v1"),
+                ("JTERM_JVIDE_BACKGROUND", "light"),
+            ],
         )
         .unwrap();
-    bridge
-        .write(
-            epoch,
-            b"printf '\\033]2;safe:%s\\007' \"$JTERM_JVIDE_TUI\"\n",
-        )
-        .unwrap();
-    wait_title(&mut bridge, epoch, "safe:");
+    write_owned_line(
+        &mut bridge,
+        epoch,
+        b"test -z \"$JTERM_JVIDE_TUI$JTERM_JVIDE_BACKGROUND\" || exit 9; exit 0\n",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bridge.pump_attached_io(epoch).unwrap() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(bridge.session.as_ref().unwrap().exit_code(), Some(0));
     bridge.close(epoch).unwrap();
 }
 
@@ -100,6 +154,10 @@ fn desktop_jvide_focus_edit_save_and_return() {
         ("VIMRC_SKIP_PLUGINS".into(), "1".into()),
     ];
     let mut bridge = LiveBridge::local_desktop();
+    bridge.set_color_defaults(Some(jterm_engine::colors::TerminalDefaultColors {
+        background: (240, 245, 250),
+        ..crate::WIRE_COLOR_DEFAULTS
+    }));
     let epoch = bridge
         .open_desktop_shell_with_environment(24, 100, false, None, "test", None, &env)
         .unwrap();
@@ -131,8 +189,17 @@ fn desktop_jvide_focus_edit_save_and_return() {
     }
     bridge.write(epoch, b"A!\x1b").unwrap();
     wait_title(&mut bridge, epoch, "JVide [+] · test.txt");
-    bridge.write(epoch, b":write\r").unwrap();
+    bridge
+        .write(
+            epoch,
+            b":call writefile([&background], 'background.txt')\r:write\r",
+        )
+        .unwrap();
     wait_title(&mut bridge, epoch, "JVide · test.txt");
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("background.txt")).unwrap(),
+        "light\n"
+    );
     assert_eq!(
         std::fs::read_to_string(home.path().join("test.txt")).unwrap(),
         "changed outside!\n"
