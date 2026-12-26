@@ -48,8 +48,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const bindable = [...actions, paletteAction];
   let rows = [], defaultButton = null;
   let {bindings} = shortcutBindings(bindable);
-  const heldKeys = new Set();
-  const physicalKey = event => event.code && event.code !== 'Unidentified' ? event.code : event.key?.toLowerCase();
+  const heldKeys = new Map();
+  const hasPhysicalCode = event => event.code && event.code !== 'Unidentified';
+  const physicalKey = event => hasPhysicalCode(event) ? event.code : event.key?.toLowerCase();
+  function holdKey(event) {
+    const key = physicalKey(event);
+    if (key) heldKeys.set(key, {chord: keyboardChord(event), changed: false});
+  }
 
   function keysFor(action) {
     return [...bindings.values()].filter(binding => binding.action === action).map(binding => binding.display);
@@ -201,12 +206,12 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   query.addEventListener('focus', () => list.setAttribute('data-query-focus', ''));
   query.addEventListener('blur', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229 || event.key === 'Process' || isComposing()) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || isComposing()) return;
     // WebKit's search field can consume Escape even with an empty query.
-    if (event.key === 'Escape' && !event.defaultPrevented) {
+    if (event.key === 'Escape') {
       event.preventDefault();
       if (!event.repeat) {
-        heldKeys.add(physicalKey(event));
+        holdKey(event);
         dialog.close();
       }
       return;
@@ -219,7 +224,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (!close && !fromQuery && index < 0) return;
       event.preventDefault();
       if (!event.repeat) {
-        heldKeys.add(physicalKey(event));
+        holdKey(event);
         if (close) dialog.close();
         else (fromQuery ? defaultButton : rows[index].button)?.click();
       }
@@ -233,13 +238,17 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   document.addEventListener('keydown', event => {
     const key = physicalKey(event);
-    // An accepted shortcut may replace the focused PTY before keyup. Keep
-    // repeats with the original shortcut even after modifiers are released.
-    // A fresh press also retires an old hold if its keyup went missing.
-    if (!event.repeat) heldKeys.delete(key);
-    else if (heldKeys.has(key)) {
-      event.preventDefault();
-      return;
+    // WebKitGTK resets repeat after each modifier release. Keep the changed
+    // chord on the same physical key out of the newly focused PTY.
+    const held = heldKeys.get(key);
+    if (held) {
+      if (held.chord !== keyboardChord(event)) held.changed = true;
+      if (event.repeat || (hasPhysicalCode(event) && held.changed)) {
+        event.preventDefault();
+        return;
+      }
+      // A fresh press of the original shortcut can recover a missed keyup.
+      heldKeys.delete(key);
     }
     if (event.defaultPrevented || event.getModifierState?.('AltGraph') || event.isComposing ||
         event.keyCode === 229 || event.key === 'Dead' || event.key === 'Process' || isComposing()) return;
@@ -257,13 +266,18 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     // Host shortcuts never become input to the attached PTY.
     event.preventDefault();
     if (!event.repeat) {
-      if (key) heldKeys.add(key);
+      holdKey(event);
       if (action === paletteAction) toggle();
       else run(action);
     }
   }, true);
   document.addEventListener('keyup', event => {
     heldKeys.delete(physicalKey(event));
+    // Re-pressing the modifier before the next auto-repeat can restore the
+    // original chord without ever releasing the main key.
+    if (heldKeys.size && ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
+      for (const held of heldKeys.values()) held.changed = true;
+    }
   }, true);
   document.defaultView?.addEventListener('blur', () => heldKeys.clear());
   setShortcuts([]);

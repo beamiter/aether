@@ -30,6 +30,7 @@ function palette(actions, scopes = {}) {
   }
   const nodes = new Map();
   Object.assign(doc, element('document'), {
+    defaultView: element('window'),
     createElement: element,
     querySelector(id) {
       if (!nodes.has(id)) nodes.set(id, element(id));
@@ -47,6 +48,7 @@ function palette(actions, scopes = {}) {
     dialog, query, close, shell, setComposing(value) { composing = value; },
     press(key, flags = {}) { return doc.send('keydown', {key, target: query, ...flags}); },
     release(key, flags = {}) { return doc.send('keyup', {key, target: query, ...flags}); },
+    blur() { doc.defaultView.send('blur'); },
     search(value) { query.value = value; query.send('input'); },
     get buttons() { return results.querySelectorAll(); },
     get focused() { return doc.activeElement; },
@@ -256,6 +258,36 @@ test('block search shortcut leaves unsupported terminals alone and consumes repe
   assert.equal(ui.press('g',{code:'KeyG',repeat:true}).defaultPrevented,undefined);
   assert.equal(ui.press('G',chord).defaultPrevented,true);
   assert.equal(calls,2);
+});
+
+test('a held new-tab shortcut stays out of the new PTY when WebKit resets repeat on modifier changes', () => {
+  let opened = 0;
+  const ui = palette([{id:'session:new',label:'New shell',run:()=>{ opened++; },
+    shortcuts:[['ctrl+shift+t','Ctrl+Shift+T']]}]);
+  ui.dialog.close();
+  const chord = {code:'KeyT',ctrlKey:true,shiftKey:true};
+  const terminal = {id:'ime-input'};
+  assert.equal(ui.press('T',chord).defaultPrevented,true);
+  assert.equal(ui.press('T',{...chord,repeat:true,target:terminal}).defaultPrevented,true);
+  // Shift can be released and re-pressed entirely between auto-repeats.
+  ui.release('Shift',{code:'ShiftLeft',target:terminal});
+  ui.press('Shift',{code:'ShiftLeft',target:terminal});
+  assert.equal(ui.press('T',{...chord,repeat:false,target:terminal}).defaultPrevented,true);
+  for (const [modifier,ctrlKey] of [['Shift',true],['Control',false]]) {
+    ui.release(modifier,{code:modifier+'Left',target:terminal});
+    // The first autorepeat following each modifier release reports false.
+    for (const repeat of [false,true]) {
+      assert.equal(ui.press('t',{code:'KeyT',ctrlKey,repeat,target:terminal}).defaultPrevented,true);
+    }
+  }
+  assert.equal(opened,1);
+  ui.release('t',{code:'KeyT',target:terminal});
+  assert.equal(ui.press('t',{code:'KeyT',target:terminal}).defaultPrevented,undefined);
+  ui.release('t',{code:'KeyT',target:terminal});
+  ui.press('T',chord);
+  ui.blur();
+  assert.equal(ui.press('t',{code:'KeyT',target:terminal}).defaultPrevented,undefined);
+  assert.equal(opened,2);
 });
 
 test('palette prefers exact words, supports abbreviations and respects tab and action scopes', () => {

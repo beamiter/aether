@@ -2894,20 +2894,21 @@ for (const newTab of [false,true]) for (const cancel of [null,'new input','focus
   const event=(key,code,modifiers)=>({key,code,target:ime,currentTarget:ime,...modifiers,
    preventDefault(){this.defaultPrevented=true;}});
   const down=key=>{h.keydown(key);ime.handlers.keydown(key);};
+  const up=key=>{h.keyup(key);ime.handlers.keyup(key);};
   function cycle(reverse){
    down(event('Control','ControlLeft',{ctrlKey:true}));
    if(reverse)down(event('Shift','ShiftLeft',{ctrlKey:true,shiftKey:true}));
    const chord=event(newTab?'T':'Tab',newTab?'KeyT':'Tab',{ctrlKey:true,shiftKey:reverse});
    down(chord);
    assert.equal(chord.defaultPrevented,true);
-   ime.handlers.keyup(chord);
+   up(chord);
    if(newTab&&!cancel){
     const reset={ctrlKey:true,shiftKey:true,isTrusted:true,keyCode:0};
     down(event('Unidentified','Unidentified',reset));
-    ime.handlers.keyup(event('Unidentified','Unidentified',reset));
+    up(event('Unidentified','Unidentified',reset));
    }
-   if(reverse)ime.handlers.keyup(event('Shift','ShiftLeft',{ctrlKey:true}));
-   ime.handlers.keyup(event('Control','ControlLeft'));
+   if(reverse)up(event('Shift','ShiftLeft',{ctrlKey:true}));
+   up(event('Control','ControlLeft'));
   }
   cycle(newTab);
   await tick();
@@ -5362,6 +5363,8 @@ test('releasing a modifier first cannot type held tab shortcuts into the new PTY
    ['p','KeyP',{ctrlKey:true,altKey:true}],['T','KeyT',{ctrlKey:true,shiftKey:true}]]){
   assert.equal(await press(key,code,modifiers),true);
   const before=switches.length;
+  // WebKitGTK reports the first repeat after modifier release as a press.
+  assert.equal(await press(key==='T'?'t':key,code,{repeat:false}),true,code);
   assert.equal(await press(key==='T'?'t':key,code,{repeat:true}),true,code);
   assert.equal(switches.length,before);
  }
