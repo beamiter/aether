@@ -30,7 +30,7 @@ fn display_title(reported: &str, cwd: Option<&str>, home: Option<&std::path::Pat
         .as_deref()
         .and_then(|path| path.to_str())
         .unwrap_or(fallback);
-    jterm_core::title_bar::tab_label(reported, label)
+    jterm_core::title_bar::tab_label(crate::jvide_title::for_display(reported), label)
 }
 
 pub(super) fn valid_directory(value: &str) -> bool {
@@ -184,5 +184,13 @@ mod tests {
         assert_eq!(display_title("", Some("/home/me/repo"), home), "~/repo");
         assert_eq!(display_title("", Some("/home/me2"), home), "/home/me2");
         assert_eq!(display_title("", None, home), "");
+        assert_eq!(
+            display_title("JVide [+] · id_rsa", Some("/repo"), home),
+            "JVide"
+        );
+        assert_eq!(
+            display_title("JVide · 结算.py", Some("/repo"), home),
+            "JVide · 结算.py"
+        );
     }
 }

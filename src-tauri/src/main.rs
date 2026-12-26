@@ -37,6 +37,7 @@ mod command_history;
 mod companion;
 #[cfg(target_os = "linux")]
 mod eva_task_attention;
+mod jvide_title;
 mod local_block_search;
 mod local_sessions;
 mod local_workflows;

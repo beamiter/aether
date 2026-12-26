@@ -14,13 +14,7 @@ fn window_title(title: &str) -> &str {
     else {
         return "Aether";
     };
-    if name.is_empty()
-        || name.starts_with('.')
-        || name.contains('/')
-        || name.chars().count() > 48
-        || name.chars().any(char::is_control)
-        || jterm_core::review_input::contains_visual_spoofing(name)
-    {
+    if !crate::jvide_title::public_file(name) {
         return "Aether";
     }
     title
@@ -75,6 +69,8 @@ mod tests {
             "Aether · JVide · ",
             "Aether · JVide · ../src/main.rs",
             "Aether · JVide · .env",
+            "Aether · JVide [+] · id_ed25519",
+            "Aether · JVide · work.PEM",
             "Aether · JVide · login\u{202e}txt",
             "Aether · JVide · hello\u{200b}World",
             "Aether · JVide · hello\nWorld",

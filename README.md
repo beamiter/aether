@@ -1601,6 +1601,12 @@ Safe mode, remote sessions, the native IDE and explicit commands do not
 offer this integration. Title text is for display only. It never selects
 a directory or starts a process.
 
+Aether checks automatic JVide titles before displaying them. For a dotfile,
+a credential such as `id_ed25519` or a key such as `client.pem`, the label
+shows only `JVide`. A path, hidden formatting character or filename longer
+than 48 Unicode characters in the received title also hides the name and
+edit marker. This filter leaves other programs' titles and manual names alone.
+
 At shell startup Aether sets `JTERM_JVIDE_BACKGROUND` to `light` or `dark`
 from the pane's effective background, using the terminal's own color scheme
 report. JVide uses this as its initial background in a direct local shell.
@@ -1623,6 +1629,7 @@ To exercise the PTY, background hint, title parser and focus events, put Vim 9.1
 on PATH and run from the Aether checkout
 
 ```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml jvide_title
 JVIDE_ROOT="$(cd ../JVide && pwd)" cargo test --locked --manifest-path bridge/Cargo.toml \
   --lib live::tests::jvide -- --include-ignored
 ```
