@@ -11,6 +11,16 @@ shared = runpy.run_path(str(Path(__file__).with_name("test-remote-project-webkit
 native = shared["native"]
 wait = shared["wait"]
 
+
+def check_restored_cwd(receipt, owned):
+    # Shell redirection creates the file before pwd writes its line.
+    # Wait for a complete record, then reject a wrong directory immediately.
+    wait(lambda: receipt.is_file() and receipt.read_bytes().endswith(b"\n"),
+         "restored local cwd receipt was not completed")
+    actual = receipt.read_text().strip()
+    assert actual == str(owned), (actual, str(owned))
+
+
 def exercise_mixed_terminal_tabs(driver, owned, app):
     def stage():
         return driver.execute("""
@@ -139,8 +149,7 @@ def exercise_mixed_terminal_tabs(driver, owned, app):
     receipt=owned/"mixed-restored-local.pwd"
     driver.type("#input", "pwd > " + shlex.quote(str(receipt)))
     driver.type("#send", "\ue007")
-    wait(receipt.exists,"restored local cwd receipt")
-    assert receipt.read_text().strip() == str(owned)
+    check_restored_cwd(receipt, owned)
     assert not forbidden.exists()
     print(json.dumps({"case":"PRODUCT.MIXED.RESTART.NATIVE.001","result":"passed", "local_before":local,"local_after":fresh,"remote_first":first,"remote_second":second,"checks":["no network or PTY before explicit Restore","fresh local cwd","two distinct surviving SSH PTYs","mixed split geometry and active pane retained","exact restored SSH pixels","read-only remote reentry","draft never executed"]}),flush=True)
 
