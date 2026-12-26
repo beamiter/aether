@@ -409,7 +409,7 @@ def exercise_command_correction(driver):
     print(json.dumps({"local_correction_no_provider": True, "edited_confirm_cancel_run_once": True}), flush=True)
 
 
-def exercise_unified(driver):
+def exercise_unified(driver, owned, original):
     """Drive the same live shell through long output, filters and a parked-pane jump."""
     driver.click("#terminal-unified-mode")
     cards = "#command-block-list .command-block"
@@ -475,7 +475,11 @@ def exercise_unified(driver):
         document.querySelector('#workspace-group-tab-list').childElementCount === 2 &&
         document.querySelector('#active-pane').dataset.chatSurface === 'prompt'
     """, "a second integrated tab was not attached")
-    run("echo private-sample")
+    receipt = owned / "private-tab-pid"
+    run('echo private-sample; echo $$ > "$HOME/private-tab-pid"')
+    wait_for(lambda: receipt.exists() and receipt.stat().st_size, "the private shell did not report its PID")
+    private = NATIVE["shell_identity"](receipt)
+    assert private[1] and private != original
     driver.click("#pane-menu > summary")
     driver.click("#workspace-group-private-title")
     check(driver, """
@@ -510,13 +514,12 @@ def exercise_unified(driver):
     driver.click("#workspace-group-tab-list button:last-child")
     check(driver, """
         document.querySelector('#workspace-group-private-title').getAttribute('aria-pressed') === 'true' &&
+        document.querySelector('#workspace-group-tab-list button:last-child').getAttribute('aria-current') === 'true' &&
+        document.querySelector('#active-pane').dataset.chatSurface === 'prompt' &&
+        !document.querySelector('#input').disabled &&
         !document.querySelector('#terminal-close-tab').disabled
     """, "the temporary tab did not reactivate")
-    driver.click("#terminal-close-tab")
-    check(driver, """
-        document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
-        document.querySelector('#active-pane').dataset.presentation === 'unified'
-    """, "closing the temporary tab lost the original shell")
+    close_added_tab(driver, private, original, original_mode="unified", allow_review=False)
     exercise_command_rerun(driver)
     exercise_command_correction(driver)
     driver.click("#terminal-block-mode")
@@ -2226,7 +2229,10 @@ def close_added_tab(driver, identity, original, *, original_mode="terminal", all
             return state
 
     driver.click("#terminal-close-tab")
-    state = wait_for(result, "tab close did not finish or request confirmation")
+    try:
+        state = wait_for(result, "tab close did not finish or request confirmation")
+    except AssertionError as error:
+        raise AssertionError(f"{error} {tab_close_state(driver)}") from error
     if state["review"]:
         assert allow_review, "an idle tab unexpectedly requested confirmation"
         assert state["tabs"] == tabs
@@ -2247,7 +2253,7 @@ def close_added_tab(driver, identity, original, *, original_mode="terminal", all
         document.querySelector('#workspace-group-tab-list').childElementCount === 1 &&
         document.activeElement.id === 'ime-input' && !document.querySelector('#close').disabled
     """, "the original plain shell did not resume" if original_mode == "terminal"
-          else "the original Block prompt did not resume", original_mode)
+          else f"the original {original_mode} prompt did not resume", original_mode)
     assert tab_close_state(driver)["tabs"] == [[*source, True]]
     assert NATIVE["birth"](original[0]) == original[1]
     wait_for(lambda: NATIVE["birth"](identity[0]) != identity[1], "the added shell survived close")
@@ -2790,7 +2796,7 @@ def run(binary, jsh, *, restart_only=False, presentation_only=False, codex_histo
         # exercise_layout starts changing the window and sidebar size.
         exercise_bundled_workflows(driver)
         exercise_commands(driver)
-        exercise_unified(driver)
+        exercise_unified(driver, owned, (pid, started))
         exercise_shell_agent(driver, owned, agent_turns)
         exercise_pane_drag(driver, owned)
         exercise_early_input(driver, owned)
