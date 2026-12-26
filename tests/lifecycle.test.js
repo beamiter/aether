@@ -5981,6 +5981,54 @@ test('sidebar preference persists across reloads, toggles via command palette, a
  assert.equal(dialog.open,false,'clicking on the dialog backdrop closes it');
 });
 
+test('the first workbench measurement sees the saved font and repeated geometry only updates changed values',()=>{
+ const observed=new Map(),fonts=[],styles=[],aria=[];
+ const h=harness(async()=>null,undefined,undefined,undefined,{},testChannel(),{
+  installWorkbench(document,options){
+   const get=id=>document.getElementById(id),root=get('terminal-content');
+   const width=root.clientWidth;
+   Object.defineProperty(root,'clientWidth',{get(){
+    fonts.push(document.documentElement.style['--ui-font-size']);
+    return width;
+   }});
+   for(const node of [root,get('terminal-tools')]){
+    node.style.getPropertyValue=name=>node.style[name]??'';
+    node.style.setProperty=(name,value)=>{styles.push([name,value]);node.style[name]=value;};
+   }
+   for(const node of [get('sidebar-resize'),get('terminal-sidebar-toggle')]){
+    const set=node.setAttribute.bind(node);
+    node.setAttribute=(name,value)=>{aria.push([name,value]);set(name,value);};
+   }
+   document.defaultView.ResizeObserver=class{
+    constructor(callback){this.callback=callback;}
+    observe(node){observed.set(node,this.callback);}
+   };
+   return installWorkbench(document,{...options,read:key=>key==='aether.ui-font-size'?'17':null});
+  },
+ });
+ const root=h.el('#terminal-content'),grip=h.el('#sidebar-resize'),toolbar=h.el('.terminal-toolbar');
+ const layout=observed.get(root),position=observed.get(toolbar);
+ assert.deepEqual(fonts,['17px']);
+ assert.equal(root.style['--toolbar-height'],'37px');
+ assert.equal(grip.getAttribute('aria-valuenow'),'252');
+ styles.length=aria.length=0;
+ layout();position();
+ assert.equal(fonts.length,2);
+ assert.deepEqual(styles,[]);
+ assert.deepEqual(aria,[]);
+ toolbar.offsetHeight=42;
+ grip.removeAttribute('aria-valuenow');
+ root.style['--sidebar-size']='0px';
+ layout();position();
+ assert.deepEqual(styles,[['--sidebar-size','252px'],['--toolbar-height','42px']]);
+ assert.deepEqual(aria,[['aria-valuenow','252']]);
+ const inspector=h.el('#session-tools');
+ inspector.hasAttribute=name=>inspector.attributes.has(name);
+ inspector.open=true;inspector.setAttribute('data-docked','');
+ layout();
+ assert.equal(root.style['--session-size'],'340px','an inspector can open at the same width');
+});
+
 test('early appearance dispatch keeps SSH recovery ahead of the one-shot startup claim',async()=>{
  const appearance=deferred(),reload=deferred(),steps=[];
  harness(async name=>{
@@ -6288,6 +6336,55 @@ test('local Antigravity uses live history only and yields paging to fullscreen v
  await page(4,'passthrough',false);
  assert.deepEqual(calls,['history','PageUp','history','PageUp']);
  assert.deepEqual(codex,[false,false,false,false]);
+});
+
+test('a confirmed plain startup renders controls once and avoids only an identical opening pixel report',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const owner={session:'b'.repeat(32),epoch:1,generation:1};
+ for(const mode of ['confirmed','scale','grid','layout','unconfirmed']){
+  const reports=[],acks=[];
+  let receive,opening,groups=0,choices=0;
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+   if(name==='open_shell'){
+    opening=args;
+    return mode==='unconfirmed'?owner:{...owner,initial_grid:args.initialGrid};
+   }
+   if(name==='subscribe_local_shell')receive=args.stream.onmessage;
+   if(name==='ack_local_stream')acks.push(String(args.revision));
+   return null;
+  },undefined,undefined,canvas=>{
+   canvas.width=opening.windowPixels.width*(mode==='scale'||acks.length>=2?2:1);
+   canvas.height=opening.windowPixels.height;
+  },{},testChannel(),{
+   initializeStartup,shellConfiguration,getComputedStyle:()=>({}),beginStartupTyping:()=>()=>null,
+   installSidebarTabs(...args){
+    const sidebar=installSidebarTabs(...args);
+    return {...sidebar,update(...values){
+     if(opening)groups++;
+     sidebar.update(...values);
+    }};
+   },
+   applyWindowPixels:args=>reports.push([args.owner.session,args.layout,args.rows,args.cols,args.pixels.width]),
+  });
+  h.el('#split-pane-source').replaceChildren=()=>{if(opening)choices++;};
+  const view=h.el('#active-pane .viewport');
+  view.offsetWidth=view.clientWidth=0;
+  view.getBoundingClientRect=()=>({height:(raw.rows.length+(mode==='grid'?1:0))*CELL_HEIGHT,width:raw.cols*CELL_WIDTH});
+  await tick();
+  if(mode==='confirmed')assert.deepEqual([groups,choices],[1,1]);
+  const layout=mode==='layout'?'2':'1';
+  const deliver=n=>receive({owner,kind:'update',sequence:String(n),
+   frame:channelSnapshot({...raw,session:owner.session,layout,revision:String(n)}),status:channelHealth(1)});
+  await deliver(1);await deliver(2);
+  assert.deepEqual(acks,['1','2'],mode);
+  const width=opening.windowPixels.width;
+  assert.deepEqual(reports,mode==='confirmed'?[]:[[owner.session,layout,raw.rows.length,raw.cols,width*(mode==='scale'?2:1)]],mode);
+  if(mode==='confirmed'){
+   await deliver(3);
+   assert.deepEqual(reports,[[owner.session,layout,raw.rows.length,raw.cols,width*2]],'a later DPI change still reaches the PTY');
+  }
+ }
 });
 
 test('a confirmed first plain grid checkpoints once and the painted grid remains authoritative',async()=>{

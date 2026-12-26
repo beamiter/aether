@@ -89,9 +89,19 @@ function sceneClock(surfaceId) {
     },
   });
   const pulse = {animationName:'aether-aura-breathe', pause() { this.paused = true; }};
-  const host = {attachShadow:() => ({append() {}})};
-  const surface = {id:surfaceId, dataset:{theme:'aura'}, querySelector:() => host, getAnimations:() => [pulse]};
-  const refresh = installWallpapers(document, [surface]);
+  const mounted = [];
+  const host = {before:(...nodes) => mounted.unshift(...nodes), attachShadow:() => ({append() {}})};
+  const overlay = {cloneNode:()=>host};
+  const decoration = {
+    querySelector:selector=>selector==='.weather-art'?overlay:null,
+    children:[{cloneNode:()=>'aura'}, {cloneNode:()=>'landscape'}, overlay],
+  };
+  const surface = {id:surfaceId, dataset:{theme:'aura'},prepend:node=>mounted.unshift(node),
+    getAnimations(){
+      assert.deepEqual(mounted,['aura','landscape',host],'sample animations only after mounting static art');
+      return [pulse];
+    }};
+  const refresh = installWallpapers(document, [surface], decoration);
   const resize = width => observer([{target:host, contentRect:{width, height:width}}]);
   function next() {
     assert.equal(tasks.size,1);
@@ -100,7 +110,7 @@ function sceneClock(surfaceId) {
     cb();
     assert.equal(tasks.size,1);
   }
-  return {tasks,document,win,reduced,resize,refresh,next,canvases,pulse};
+  return {tasks,document,win,reduced,resize,refresh,next,canvases,pulse,mounted,host};
 }
 
 test('workspace keyboard activity retains a static sample, output cannot delay resumption',t=>{
@@ -150,12 +160,17 @@ test('one clock serves SVG and canvas and drops its wakeups and hidden buffers',
 });
 
 test('hidden startup scenes allocate layers only on first paint, then reuse them', () => {
-  const {document,resize,refresh,canvases,tasks}=sceneClock('terminal-empty');
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  const template = html.split('<template id="welcome-decoration">')[1].split('</template>')[0];
+  assert.match(template,/<div class="weather-art"[^>]*><\/div>\s*$/);
+  const {document,resize,refresh,canvases,tasks,mounted,host}=sceneClock('terminal-empty');
   resize(0);
   refresh();
+  assert.deepEqual(mounted,[host]);
   assert.equal(canvases.length,0);
   document.hidden=true;
   resize(720);
+  assert.deepEqual(mounted,[host]);
   assert.equal(canvases.length,0);
   assert.equal(tasks.size,0);
   document.hidden=false;
@@ -167,6 +182,7 @@ test('hidden startup scenes allocate layers only on first paint, then reuse them
   assert.equal(front.width,0);
   assert.equal(tasks.size,0);
   resize(320);
+  assert.deepEqual(mounted,['aura','landscape',host]);
   assert.equal(canvases.length,2);
   assert.equal(front.width,320);
   assert.equal(tasks.size,1);

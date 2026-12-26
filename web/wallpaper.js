@@ -16,8 +16,12 @@ export function renderScale(width, height, dpr) {
   return Math.min(1.5, dpr, Math.sqrt(1_500_000 / (width * height)));
 }
 
-function makeScene(document, surface) {
-  const host = surface.querySelector('.weather-art');
+function makeScene(document, surface, decoration) {
+  // Only the empty weather overlay is needed to observe the available area.
+  // A plain shell can skip both welcome screens, including their SVG trees.
+  const overlay = decoration?.querySelector('.weather-art');
+  const host = overlay ? overlay.cloneNode(true) : surface.querySelector('.weather-art');
+  if (overlay) surface.prepend(host);
   function layer(root) {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
@@ -28,6 +32,14 @@ function makeScene(document, surface) {
   let layers;
   const work = surface.id === 'workspace-wallpaper';
   let width = 0, height = 0, lastMinute, lastHour, lastTheme, scale, lit = false;
+  function prepare() {
+    if (!decoration) return;
+    // The overlay is the last layer. Keep it (and its observer) in place
+    // and attach the static layers before sampling animations in refresh.
+    const art = [...decoration.children].filter(node => node !== overlay);
+    host.before(...art.map(node => node.cloneNode(true)));
+    decoration = null;
+  }
   function resize(w,h) {
     width = w;
     height = h;
@@ -76,15 +88,18 @@ function makeScene(document, surface) {
     front.clearRect(0,0,width,height);
     drawScene(front, theme, width, height, time, work, local, lastHour);
   }
-  return {surface, host, work, resize, draw, visible: () => width > 0 && height > 0};
+  return {surface, host, work, prepare, resize, draw, visible: () => width > 0 && height > 0};
 }
 
 // One document, one clock, one pending wakeup regardless of tab/pane count.
 // ResizeObserver also reports display:none, so hidden heroes drop their buffers.
-export function installWallpapers(document, surfaces) {
+export function installWallpapers(document, surfaces, decoration) {
   const win = document.defaultView;
-  if (!win?.ResizeObserver) return () => {};
-  const scenes = surfaces.map(surface => makeScene(document, surface));
+  if (!win?.ResizeObserver) {
+    if (decoration) for (const surface of surfaces) surface.prepend(decoration.cloneNode(true));
+    return () => {};
+  }
+  const scenes = surfaces.map(surface => makeScene(document, surface, decoration));
   const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
   let active = [], animations = [], target, pointer;
   let timer, raf, last, due, slowUntil = 0, misses = 0, time = 0;
@@ -147,6 +162,7 @@ export function installWallpapers(document, surfaces) {
     if (!active.length || document.hidden) return;
     // Sample CSS keyframes (breathing aura, walking deer) on the same
     // adaptive clock. Never take control of unrelated UI transitions.
+    for (const scene of active) scene.prepare();
     for (const {surface} of active) {
       for (const animation of surface.getAnimations({subtree:true})) {
         if (!/^(aether-aura-|aether-spark-pulse$|deer-|garland$)/.test(animation.animationName)) continue;

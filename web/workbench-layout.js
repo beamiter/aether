@@ -14,6 +14,21 @@ function useDrawer(width,inspector,chatOpen,alternate) {
   return width < (inspector ? 920 : chatOpen ? 980 : alternate ? 960 : 700);
 }
 
+// ResizeObserver reports the initial size even when startup already measured
+// it. Compare the inline value, not computed style or a cached viewport size.
+export function setPixelVariable(element, name, pixels) {
+  const value = pixels + 'px';
+  if (element.style.getPropertyValue?.(name) !== value) element.style.setProperty(name,value);
+}
+
+function setAria(element, name, value) {
+  if (element.getAttribute(name) !== value) element.setAttribute(name,value);
+}
+
+function setHidden(element, hidden) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+
 export function workbenchWidths(width, {sidebar, session, collapsed, inspector, chat, chatOpen = false, alternate = false}) {
   const nav = !collapsed;
   const drawer = useDrawer(width,inspector,chatOpen,alternate);
@@ -106,46 +121,51 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
   const inspecting = () => inspector.open && inspector.hasAttribute('data-docked');
   const chatting = () => dock.hasAttribute('data-docked') && !inspecting();
   let alternate = false;
-  const narrow = () => useDrawer(root.clientWidth,inspecting(),chatting(),alternate);
-
   function setAlternateScreen(active) {
     if (active === alternate) return;
-    const previous = narrow();
+    const width = root.clientWidth, shown = inspecting(), chatOpen = chatting();
+    const previous = useDrawer(width,shown,chatOpen,alternate);
     alternate = active;
-    if (previous === narrow()) return;
+    if (previous === useDrawer(width,shown,chatOpen,alternate)) return;
     // Do not hide the sidebar under an active search or resize operation.
     transient = !sidebar.hidden && (sidebar.contains(document.activeElement) ||
       document.activeElement === grips.sidebar || !!grips.sidebar.dataset.dragging);
-    layout();
+    applyLayout(width);
     requestFit();
   }
 
   function layout() {
-    if (!root.clientWidth) return;
-    if (!narrow()) transient = false;
-    const hidden = narrow() ? !transient : collapsed;
+    applyLayout(root.clientWidth);
+  }
+
+  function applyLayout(width) {
+    if (!width) return;
     const shown = inspecting();
     const chatOpen = chatting();
-    dimensions = workbenchWidths(root.clientWidth, {...preferred, collapsed:hidden, inspector:shown, chatOpen, alternate});
+    const narrow = useDrawer(width,shown,chatOpen,alternate);
+    if (!narrow) transient = false;
+    const hidden = narrow ? !transient : collapsed;
+    dimensions = workbenchWidths(width, {...preferred, collapsed:hidden, inspector:shown, chatOpen, alternate});
     const {navigation,detail,drawer,overlay} = dimensions;
-    sidebar.hidden = grips.sidebar.hidden = hidden;
-    toggle.setAttribute('aria-expanded', String(!hidden));
+    setHidden(sidebar,hidden);
+    setHidden(grips.sidebar,hidden);
+    setAria(toggle,'aria-expanded',String(!hidden));
     stage.classList.toggle('sidebar-drawer',drawer);
     inspector.classList.toggle('session-overlay',shown && overlay);
     dock.classList.toggle('chat-overlay',chatOpen && overlay);
-    dock.hidden = !chatOpen;
-    grips.chat.hidden = !chatOpen || overlay;
-    root.style.setProperty('--sidebar-size', `${navigation}px`);
-    root.style.setProperty('--session-size', `${shown ? detail : 0}px`);
-    root.style.setProperty('--chat-size', `${chatOpen ? detail : 0}px`);
-    root.style.setProperty('--session-inset', `${overlay ? 0 : detail}px`);
+    setHidden(dock,!chatOpen);
+    setHidden(grips.chat,!chatOpen || overlay);
+    setPixelVariable(root,'--sidebar-size',navigation);
+    setPixelVariable(root,'--session-size',shown ? detail : 0);
+    setPixelVariable(root,'--chat-size',chatOpen ? detail : 0);
+    setPixelVariable(root,'--session-inset',overlay ? 0 : detail);
     for (const [side, handle] of Object.entries(grips)) {
       const now = side === 'sidebar' ? navigation : detail;
       if (!now || (side === 'session' && !shown) || (side === 'chat' && !chatOpen)) continue;
-      handle.setAttribute('aria-valuemin',String(Math.min(now, limits[side][0])));
-      handle.setAttribute('aria-valuemax',String(dimensions[side+'Max']));
-      handle.setAttribute('aria-valuenow',String(now));
-      handle.setAttribute('aria-valuetext',`${now} pixels`);
+      setAria(handle,'aria-valuemin',String(Math.min(now, limits[side][0])));
+      setAria(handle,'aria-valuemax',String(dimensions[side+'Max']));
+      setAria(handle,'aria-valuenow',String(now));
+      setAria(handle,'aria-valuetext',`${now} pixels`);
     }
   }
 
@@ -172,13 +192,14 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
 
   function show(visible) {
     handles.sidebar.end();
-    if (narrow()) transient = visible;
+    const width = root.clientWidth;
+    if (useDrawer(width,inspecting(),chatting(),alternate)) transient = visible;
     else {
       collapsed = !visible;
       write('aether.sidebar-hidden', collapsed ? '1' : '0');
     }
     const restore = !visible && (sidebar.contains(document.activeElement) || document.activeElement === grips.sidebar);
-    layout();
+    applyLayout(width);
     requestFit();
     if (restore) focusTerminal();
   }

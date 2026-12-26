@@ -1,4 +1,4 @@
-import {installWorkbenchLayout} from './workbench-layout.js';
+import {installWorkbenchLayout, setPixelVariable} from './workbench-layout.js';
 import {installWorkspaceNavigation} from './workspace-navigation.js';
 import {installChatDock} from './chat-dock.js';
 import {installWallpapers} from './wallpaper.js';
@@ -28,8 +28,7 @@ export function installWelcomeThemes(document, {read, write}) {
   const picker = document.getElementById('welcome-theme-picker').content;
   const surfaces = [...heroes, wallpaper];
   for (const hero of heroes) hero.prepend(picker.cloneNode(true));
-  for (const surface of surfaces) surface.prepend(scene.cloneNode(true));
-  const refresh = installWallpapers(document, surfaces);
+  const refresh = installWallpapers(document, surfaces, scene);
   const pickers = document.querySelectorAll('details.welcome-themes');
   for (const picker of pickers) {
     const summary = picker.querySelector('summary');
@@ -106,6 +105,19 @@ export function installWorkbench(document, options) {
   const main = panel.querySelector('.panel-content');
   const content = get('terminal-content');
   const toolbar = document.querySelector('.terminal-toolbar');
+  const size = get('ui-font-size'), info = get('workspace-preferences-status');
+  function setSize(value,save) {
+    const pixels = interfaceSize(value);
+    size.value = String(pixels);
+    setPixelVariable(document.documentElement,'--ui-font-size',pixels);
+    if (save) {
+      write('aether.ui-font-size',String(pixels));
+      info.textContent = 'Interface size saved. Terminal font size is unchanged.';
+      requestFit();
+    }
+  }
+  // The first width measurement should already use the saved interface font.
+  setSize(read('aether.ui-font-size'),false);
   terminal.dataset.workbench = 'true';
   function focusWorkspace() {
     if (panel.dataset.center && panel.open) heading.focus({preventScroll:true});
@@ -129,10 +141,10 @@ export function installWorkbench(document, options) {
     const toolbarHeight = toolbar.offsetHeight;
     const top = rect.top;
     for (const [name,n] of Object.entries({left:rect.left, top, width:rect.width, height:rect.bottom-top})) {
-      panel.style.setProperty('--center-'+name,n+'px');
-      content.style.setProperty('--center-'+name,n+'px');
+      setPixelVariable(panel,'--center-'+name,n);
+      setPixelVariable(content,'--center-'+name,n);
     }
-    content.style.setProperty('--toolbar-height',toolbarHeight+'px');
+    setPixelVariable(content,'--toolbar-height',toolbarHeight);
   }
 
   function display(id) {
@@ -336,11 +348,10 @@ export function installWorkbench(document, options) {
     roster.observe(node.parentElement,{attributes:true,attributeFilter:['hidden','open']});
   }
 
-  const size = get('ui-font-size'), startup = get('startup-view');
+  const startup = get('startup-view');
   const setWallpaperPalette = installWelcomeThemes(document, options);
   const welcomePref = get('welcome-on-startup');
   const welcomeToggles = [welcomePref, get('welcome-default-toggle'), get('startup-welcome-default-toggle')].filter(Boolean);
-  const info = get('workspace-preferences-status');
   const storedStartup = read('aether.startup');
   startup.value = ['auto','block','unified','chat','terminal','welcome'].includes(storedStartup) ? storedStartup : 'auto';
   const storedWelcome = read('aether.welcome-on-startup');
@@ -385,17 +396,6 @@ export function installWorkbench(document, options) {
     changeDefault(startup.value);
     info.textContent = 'Applies on restart. Saved layouts are kept.';
   });
-  function setSize(value,save) {
-    const pixels = interfaceSize(value);
-    size.value = String(pixels);
-    document.documentElement.style.setProperty('--ui-font-size',pixels+'px');
-    if (save) {
-      write('aether.ui-font-size',String(pixels));
-      info.textContent = 'Interface size saved. Terminal font size is unchanged.';
-      requestFit();
-    }
-  }
-  setSize(read('aether.ui-font-size'),false);
   size.addEventListener('change',() => setSize(Math.max(11,Math.min(19,Math.round(Number(size.value)||13))),true));
   get('ui-zoom-reset').addEventListener('click',() => setSize(13,true));
   function toggleTabs(){

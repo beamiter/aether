@@ -520,7 +520,16 @@ function windowPixelOwner() {
 }
 const reportWindowPixels = windowPixelQueue({
   getOwner: windowPixelOwner,
-  update: (attachment, geometry) => invoke('set_shell_window_pixels', {owner:attachment, ...geometry}),
+  update(attachment,geometry){
+    // open_shell already installed these exact backing pixels on the PTY.
+    // Compare inside the queue so it remembers the first paint even when
+    // no second ioctl is necessary. A resize advances the initial layout.
+    const stream=localStream,grid=stream?.openingGrid,pixels=stream?.openingPixels;
+    if(grid&&pixels&&stream.owner===attachment&&!stream.frame&&geometry.layout==='1'&&
+        grid.rows===geometry.rows&&grid.cols===geometry.cols&&
+        pixels.width===geometry.pixels.width&&pixels.height===geometry.pixels.height)return;
+    return invoke('set_shell_window_pixels',{owner:attachment,...geometry});
+  },
 });
 let cursorWindowActive=true;
 function terminalCursorFocused(){
@@ -808,10 +817,11 @@ function promoteDissolvedPanes(previous){
     if(!remaining?.has(key)&&paneBinding(key))paneGroups.promote(key);
   }
 }
-function recordLocalLayout(openingGrid){
+function recordLocalLayout(openingGrid,{renderGroups=true}={}){
   layoutDirectories?.request();
   if(!restoringLocalLayout&&!mixedRestoreInProgress&&!changingTab&&!settingSplit){
-    captureVisibleGroup();renderWorkspaceGroupTabs();
+    captureVisibleGroup();
+    if(renderGroups)renderWorkspaceGroupTabs();
   }
   if(protectSavedLayout){renderSavedLayout();return;}
   // For a fresh workspace the PTY can already confirm its opening geometry.
@@ -2008,7 +2018,7 @@ async function receiveLocalStream(stream,event){
     if(event.frame!==null){
       const next=acceptChannelPayload(stream.frame,event,{...attachment,frameVersion:stream.frameVersion});
       paintLiveFrame(next);state=next;stream.frame=next;revision=next.revision;describeCursor();
-      if(stream.openingGrid)stream.openingGrid=null;
+      if(stream.openingGrid)stream.openingGrid=stream.openingPixels=null;
     }
     paintPeer(peer);
     const passivePainted=commitPassive?.()===true;
@@ -2098,7 +2108,7 @@ function queueLocalStream(stream,event){
     stream.paintDeadline=setTimeout(stream.flushActive,Math.ceil(remaining));
   }
 }
-async function startTransport(onFirstPoll,openingGrid){
+async function startTransport(onFirstPoll,openingGrid,openingPixels){
   if(!owner||localTransport==='recovery')return;
   let channel;
   if(owner.session!==sshSession&&localTransport!=='poll'&&typeof Channel==='function'){
@@ -2117,7 +2127,7 @@ async function startTransport(onFirstPoll,openingGrid){
     },50);
     return poll(onFirstPoll);
   }
-  const stream={owner,channel,openingGrid,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
+  const stream={owner,channel,openingGrid,openingPixels,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
     animation:null,paintDeadline:null,flushActive:null,inputPaintUntil:0,inputPaintPending:false,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
@@ -2133,7 +2143,10 @@ async function startTransport(onFirstPoll,openingGrid){
     frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true,previewDeltas:true});}
   catch(error){failLocalStream(stream,error);}
   if(localStream===stream){
-    stream.ready=true;renderSplit();
+    stream.ready=true;
+    // The opening pane already rendered its split controls. Readiness only
+    // enables three-pane preview when there are other panes to observe.
+    if(!openingGrid||localTabEpochs.size!==1||sshTabsById.size||settingSplit||nestedTree)renderSplit();
     try{await syncObserver(stream);}
     catch(error){if(localStream===stream)status.textContent=`Split pane unavailable: ${String(error?.message??error)}`;}
   }
@@ -2583,10 +2596,11 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
       try{initialGrid=viewportDimensions(fitViewport,globalThis.getComputedStyle?.(fitViewport));}
       catch{/* A provisional layout is optional. Keep the normal post-open fit. */}
     }
+    const openingPixels=initialGrid&&windowPixels(initialGrid.rows,initialGrid.cols);
     const opening=destination!==null?invoke('ssh_terminal',{action:{operation:'open',destination}})
       :retained?invoke('open_second_local_shell',{epoch:retained,...options,windowPixels:initialWindowPixels()})
       :invoke('open_shell',{...launch,...options,...(initialGrid
-        ?{initialGrid,confirmInitialGrid:true,windowPixels:windowPixels(initialGrid.rows,initialGrid.cols)}
+        ?{initialGrid,confirmInitialGrid:true,windowPixels:openingPixels}
         :{windowPixels:initialWindowPixels()})});
     // Start native work before asking WebKit for focus (which can force layout).
     if(firstPlain){
@@ -2615,7 +2629,8 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     const applied=result?.initial_grid;
     const confirmedGrid=fitBeforeStream&&initialGrid&&applied?.rows===initialGrid.rows&&applied.cols===initialGrid.cols
       ?initialGrid:null;
-    recordLocalLayout(confirmedGrid);
+    // renderLocalTabs below includes the workspace group buttons.
+    recordLocalLayout(confirmedGrid,{renderGroups:!fitBeforeStream});
     renderLocalTabs();
     status.textContent=retained?'Second local shell opened; the first remains retained.':destination!==null?`SSH shell connected to ${destination}.`:integrated?'jsh with command blocks':'Local shell';
     if(destination!==null&&typeof result?.save_warning==='string')status.textContent+=' '+result.save_warning;
@@ -2632,7 +2647,7 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
       try{fitActiveViewport(confirmedGrid);}
       catch(error){status.textContent='Initial terminal fit unavailable: '+String(error?.message??error);}
     }
-    await startTransport(undefined,confirmedGrid);
+    await startTransport(undefined,confirmedGrid,confirmedGrid&&openingPixels);
   }catch(e){if(generation===attempt){status.textContent=retained?'Second shell open unconfirmed: '+String(e?.message??e)+'. Show retained local shells before trying again.':String(e?.message??e);if(!fromRestore){setOpenDisabled(false);attach.disabled=button.disabled=false;}}}
   finally{finishTyping?.();}
 }

@@ -4,12 +4,16 @@ import {fuzzyHistoryMatch} from './command-history.js';
 // Resolve complete phrases to existing actions. The query never becomes
 // a command line and the normal availability checks still own activation.
 function preferredAgentAction(value) {
-  if (/[\r\n\t]/.test(value)) return;
-  // Accept e.g. 恢复Codex as well as 恢复 Codex. Keep the user's query
-  // intact and apply the same exact action grammar to the remaining words.
-  const term = value.trim().replace(/^>/, '').trimStart().toLowerCase().replace(/ +/g, ' ')
-    .replace(/^(打开|新建|恢复|继续) */, (_, verb) =>
-      ({打开: 'open', 新建: 'new', 恢复: 'resume', 继续: 'resume'})[verb] + ' ');
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)) return;
+  // Move one Chinese action to the front. Keep the original search text
+  // and require the remaining words to match the same complete command.
+  let term = value.trim().replace(/^>/, '').trimStart().toLowerCase().replace(/ +/g, ' ');
+  const action = /^(打开|新建|恢复|继续)|(打开|新建|恢复|继续)$/.exec(term);
+  if (action) {
+    const verb = {打开: 'open', 新建: 'new', 恢复: 'resume', 继续: 'resume'}[action[0]];
+    const rest = action[1] ? term.slice(action[0].length) : term.slice(0, action.index);
+    term = verb + ' ' + rest.replace(/^ | $/g, '');
+  }
   if (term === 'codex ide' || term === 'open codex ide') return 'codex_ide:show';
   if (term === 'codex resume --last') return 'agent:resume:codex';
   const match = /^(?:(new|open|resume|continue) )?(codex|agy|antigravity)(?: cli)?(?: (new|open|resume|continue|--continue|--last|sidebar))?$/.exec(term);
@@ -18,7 +22,7 @@ function preferredAgentAction(value) {
   const verb = match[1] || match[3];
   if (provider === 'codex' && (!verb || verb === 'sidebar')) return 'workspace:codex';
   if (!verb || verb === 'new' || verb === 'open') return 'agent:launch:' + provider;
-  if (verb === 'resume' || (provider === 'codex' ? verb === '--last' : verb === 'continue' || verb === '--continue')) {
+  if (verb === 'resume' || verb === 'continue' || (provider === 'codex' ? verb === '--last' : verb === '--continue')) {
     return 'agent:resume:' + provider;
   }
 }
@@ -110,7 +114,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     updateHint(paletteAction, paletteButton.querySelector?.('kbd'), paletteButton);
     if (dialog.open) {
       const matches = matchingActions();
-      if (matches.length !== rows.length || matches.some((action, index) => action !== rows[index].action)) {
+      if (!sameRows(matches)) {
         render(matches);
       } else {
         rows.forEach(({action, hint}) => updateHint(action, hint));
@@ -137,6 +141,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (action.paletteDetail && reason.textContent !== action.paletteDetail) reason.textContent = action.paletteDetail;
     }
     const hideReason = !unavailable && !action.paletteDetail;
+    if (hideReason && reason.textContent) reason.textContent = '';
     if (reason.hidden !== hideReason) reason.hidden = hideReason;
     return !unavailable;
   }
@@ -167,18 +172,33 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     return paletteMatches(query.value, actions, keysFor, sources);
   }
 
-  function render(matches = matchingActions()) {
+  function sameRows(matches) {
+    return matches.length === rows.length && matches.every((action, index) => {
+      const row = rows[index];
+      return action === row.action && action.label === row.title && action.paletteIcon === row.icon;
+    });
+  }
+
+  function render(matches = matchingActions(), fromInput = false) {
     for (const selector of scopeButtons) {
-      selector.setAttribute('aria-pressed',String(query.value.trimStart().startsWith(selector.dataset.scope)));
+      const pressed = String(query.value.trimStart().startsWith(selector.dataset.scope));
+      if (selector.getAttribute('aria-pressed') !== pressed) selector.setAttribute('aria-pressed', pressed);
+    }
+    // Only reuse the current list while typing. Privacy changes and opening
+    // the dialog must discard old buttons even when labels happen to match.
+    if (fromInput && dialog.open && sameRows(matches)) {
+      updateResults();
+      return;
     }
     const focusedAction = rows.find(({button}) => button === document.activeElement)?.action;
     rows = matches.map(action => {
       const item = document.createElement('li');
       const button = document.createElement('button');
       const label = document.createElement('span');
-      label.textContent = action.label;
+      const {label: title, paletteIcon: icon} = action;
+      label.textContent = title;
       button.type = 'button';
-      if (action.paletteIcon?.localName === 'svg') button.append(action.paletteIcon.cloneNode(true));
+      if (icon?.localName === 'svg') button.append(icon.cloneNode(true));
       button.append(label);
       const reason = document.createElement('small');
       label.append(reason);
@@ -189,7 +209,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         if (dialog.open && rows.some(row => row.button === button) && button.getAttribute('aria-disabled') !== 'true') run(action);
       });
       item.append(button);
-      return {item, action, button, reason, hint};
+      return {item, action, button, reason, hint, title, icon};
     });
     updateResults();
     list.replaceChildren(...rows.map(row => row.item));
@@ -230,7 +250,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   });
   paletteButton.addEventListener('click', toggle);
   dismiss.addEventListener('click', () => dialog.close());
-  query.addEventListener('input', () => render());
+  query.addEventListener('input', () => render(matchingActions(), true));
   query.addEventListener('focus', () => list.setAttribute('data-query-focus', ''));
   query.addEventListener('blur', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {

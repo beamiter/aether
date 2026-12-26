@@ -50,6 +50,7 @@ function palette(actions, scopes = {}) {
     release(key, flags = {}) { return doc.send('keyup', {key, target: query, ...flags}); },
     blur() { doc.defaultView.send('blur'); },
     search(value) { query.value = value; query.send('input'); },
+    privacyChanged() { doc.send('aether-tab-privacy-changed'); },
     get buttons() { return results.querySelectorAll(); },
     get focused() { return doc.activeElement; },
     enter(target = query) { return dialog.send('keydown', {key: 'Enter', target}); },
@@ -363,7 +364,10 @@ test('complete agent phrases target the browser, IDE, new tab or resume without 
   for (const [query, expected] of [
     ['新建Codex CLI', 'agent:launch:codex'], ['恢复 Codex', 'agent:resume:codex'],
     ['打开 AGY', 'agent:launch:agy'], ['继续Antigravity CLI', 'agent:resume:agy'],
-    ['打开Codex IDE', 'codex_ide:show'],
+    ['打开Codex IDE', 'codex_ide:show'], ['Codex IDE打开', 'codex_ide:show'],
+    ['Codex CLI新建', 'agent:launch:codex'], ['AGY 打开', 'agent:launch:agy'],
+    ['Codex继续', 'agent:resume:codex'], ['Antigravity CLI 恢复', 'agent:resume:agy'],
+    ['continue codex', 'agent:resume:codex'], ['codex cli continue', 'agent:resume:codex'],
     ['codex', 'workspace:codex'], ['codex cli', 'workspace:codex'],
     ['open codex IDE', 'codex_ide:show'], ['> new   codex', 'agent:launch:codex'],
     ['codex cli resume', 'agent:resume:codex'], ['codex resume --last', 'agent:resume:codex'],
@@ -392,7 +396,7 @@ test('agent phrases preserve source selection, disabled results and explicit arg
   ui.enter();
   assert.deepEqual(calls, []);
   assert.equal(ui.dialog.open, true);
-  for (const term of ['继续 agy --continue', '新建', '恢复\nagy', '恢复agy 项目', '# agy resume', '@ open antigravity', 'resume antigravity xyz', 'open antigravity\nnow']) {
+  for (const term of ['打开\u000bagy', 'agy\u000c打开', '恢复\u2029agy', 'agy\u2028继续', '打开AGY继续', 'agy --continue打开', 'agy CLI 恢复 项目', 'agy\n恢复', '继续 agy --continue', '新建', '恢复\nagy', '恢复agy 项目', '# agy resume', '@ open antigravity', 'resume antigravity xyz', 'open antigravity\nnow']) {
     ui.search(term);
     assert.equal(ui.buttons.length, 0, term);
   }
@@ -414,4 +418,58 @@ test('Enter never substitutes the IDE for a disabled exact Codex action', () => 
     ui.enter(ui.buttons[1]);
     assert.deepEqual(calls, ['ide']);
   }
+});
+
+test('typing reuses stable results but immediately rechecks exact targets and permissions', () => {
+  let enabled = false, message = 'Locked';
+  const calls = [];
+  const ui = palette([
+    {id:'agent:launch:codex', label:'Open Codex CLI', enabled:() => enabled,
+      unavailableReason:() => message, run:() => calls.push('cli')},
+    {id:'codex_ide:show', label:'Open Codex IDE', run:() => calls.push('ide')},
+  ]);
+  ui.search('open code');
+  const [cli, ide] = ui.buttons;
+  const reason = cli.children[0].children[0];
+  assert.equal(ide.getAttribute('data-default-action'), '');
+  message = 'Unavailable in this tab';
+  ui.search('open codex');
+  assert.equal(ui.buttons[0], cli);
+  assert.equal(ui.buttons[1], ide);
+  assert.equal(reason.textContent, message);
+  assert.equal(ide.getAttribute('data-default-action'), null);
+  ui.enter();
+  assert.deepEqual(calls, []);
+  enabled = true;
+  ui.search('open codex ');
+  assert.equal(ui.buttons[0], cli);
+  assert.equal(cli.getAttribute('data-default-action'), '');
+  assert.equal(reason.textContent, '');
+  ui.enter();
+  assert.deepEqual(calls, ['cli']);
+});
+
+test('unchanged input results keep focus but privacy and label changes invalidate old buttons', () => {
+  const calls = [];
+  const action = {label:'Command history', run:() => calls.push('history')};
+  const ui = palette([action]);
+  ui.search('co');
+  const [old] = ui.buttons;
+  old.focus();
+  ui.search('com');
+  assert.equal(ui.focused, old);
+  assert.equal(ui.buttons[0], old);
+  ui.privacyChanged();
+  const [fresh] = ui.buttons;
+  assert.notEqual(fresh, old);
+  assert.equal(ui.focused, fresh);
+  old.click();
+  action.label = 'Command search';
+  ui.search('comm');
+  assert.notEqual(ui.buttons[0], fresh);
+  assert.equal(ui.buttons[0].children[0].textContent, 'Command search');
+  fresh.click();
+  assert.deepEqual(calls, []);
+  ui.enter(ui.focused);
+  assert.deepEqual(calls, ['history']);
 });
