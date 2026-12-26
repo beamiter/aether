@@ -125,21 +125,37 @@ def run(args):
                     and tree["first"].get("epoch") == first
                     and tree["second"].get("epoch") == second and tree)
 
-        def rectangle(selector):
-            return driver.execute("const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};")
-
         def drag(source,target,edge):
             driver.execute("document.body.scrollTop=0;document.documentElement.scrollTop=0;window.scrollTo(0,0);")
-            start=rectangle(source);end=rectangle(target)
-            viewport=driver.execute("return {width:innerWidth,height:innerHeight};")
-            (output/"last-gesture.json").write_text(json.dumps({"source":start,"target":end,"viewport":viewport,"edge":edge},indent=2)+"\n")
+            # A saved split can precede the passive observer's first frame.
+            # Sample both endpoints together and check the actual hit target.
+            def endpoints():
+                return driver.execute("const [src,dst]="+json.dumps([source,target])+""".map(s=>document.querySelector(s));
+                    if(!src || !dst || src.disabled || !src.dataset.paneDragSource)return null;
+                    if(src.matches('.focus-preview-pane') &&
+                       !src.closest('section')?.querySelector('canvas')?.dataset.geometry)return null;
+                    const rect=el=>{const {x,y,width,height}=el.getBoundingClientRect();return {x,y,width,height}};
+                    const a=rect(src),b=rect(dst);
+                    const hit=document.elementFromPoint(Math.round(a.x+a.width/2),Math.round(a.y+a.height/2));
+                    if(!src.contains(hit)||!a.width||!a.height||!b.width||!b.height)return null;
+                    return {source:a,target:b,viewport:{width:innerWidth,height:innerHeight}};
+                """)
+            geometry=wait(endpoints,"drag source not ready: "+source)
+            start,end,viewport=geometry["source"],geometry["target"],geometry["viewport"]
+            (output/"last-gesture.json").write_text(json.dumps({**geometry,"from":source,"to":target,"edge":edge},indent=2)+"\n")
             x=start["x"]+start["width"]/2;y=start["y"]+start["height"]/2
             tx=end["x"]+end["width"]*(.04 if edge=='left' else .96 if edge=='right' else .5)
             ty=end["y"]+end["height"]*(.04 if edge=='top' else .96 if edge=='bottom' else .5)
             if edge in ['left','right']:
                 ty=max(end["y"]+8,min(ty,viewport["height"]-12))
+            # Let WebKit establish pointer capture while still inside the
+            # source. A single coalesced move can otherwise leave the heading
+            # before the application sees the drag threshold being crossed.
+            lead=round(x)+(10 if tx>=x else -10)
             actions=[{"type":"pointerMove","origin":"viewport","duration":0,"x":round(x),"y":round(y)},
+                     {"type":"pause","duration":50},
                      {"type":"pointerDown","button":0},{"type":"pause","duration":50},
+                     {"type":"pointerMove","origin":"viewport","duration":80,"x":lead,"y":round(y)},
                      {"type":"pointerMove","origin":"viewport","duration":300,"x":round(tx),"y":round(ty)},
                      {"type":"pause","duration":100},{"type":"pointerUp","button":0}]
             driver.command("POST","/actions",{"actions":[{"type":"pointer","id":"pane-drag","parameters":{"pointerType":"mouse"},"actions":actions}]})
@@ -188,6 +204,7 @@ def run(args):
                     "active_and_passive_heading_promotion":True,"pty_identity_and_both_drafts_preserved":True,
                     "all_owned_children_reaped":True,"identities":identities}
         except BaseException:
+            with contextlib.suppress(Exception):state()
             with contextlib.suppress(Exception):(output/"failure-layout.json").write_text(json.dumps(layout(),indent=2)+"\n")
             (output/"failure-state.json").write_text(json.dumps(last_state,indent=2)+"\n")
             raise
