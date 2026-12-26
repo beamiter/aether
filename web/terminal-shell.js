@@ -5,7 +5,11 @@ import {fuzzyHistoryMatch} from './command-history.js';
 // a command line and the normal availability checks still own activation.
 function preferredAgentAction(value) {
   if (/[\r\n\t]/.test(value)) return;
-  const term = value.trim().replace(/^>/, '').trimStart().toLowerCase().replace(/ +/g, ' ');
+  // Accept e.g. 恢复Codex as well as 恢复 Codex. Keep the user's query
+  // intact and apply the same exact action grammar to the remaining words.
+  const term = value.trim().replace(/^>/, '').trimStart().toLowerCase().replace(/ +/g, ' ')
+    .replace(/^(打开|新建|恢复|继续) */, (_, verb) =>
+      ({打开: 'open', 新建: 'new', 恢复: 'resume', 继续: 'resume'})[verb] + ' ');
   if (term === 'codex ide' || term === 'open codex ide') return 'codex_ide:show';
   if (term === 'codex resume --last') return 'agent:resume:codex';
   const match = /^(?:(new|open|resume|continue) )?(codex|agy|antigravity)(?: cli)?(?: (new|open|resume|continue|--continue|--last|sidebar))?$/.exec(term);

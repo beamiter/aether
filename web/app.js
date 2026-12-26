@@ -762,7 +762,11 @@ function rememberLocalGeometry(frame){
   if(!validLocalGeometry(geometry))return;
   const old=localTabGeometry.get(frame.epoch);
   if(old?.rows===geometry.rows&&old?.cols===geometry.cols)return;
-  localTabGeometry.set(frame.epoch,geometry);recordLocalLayout();
+  localTabGeometry.set(frame.epoch,geometry);
+  const saved=recordLocalLayout();
+  // Only the successfully saved opening grid can have this object identity.
+  if(saved===false&&old&&localStream?.openingGrid===old&&localStream.frame===frame)
+    localStream.retryOpeningGrid=geometry;
 }
 function resetVisibleGroup(){
   displayedPaneGroup=null;nestedTree=null;splitEnabled=false;splitEpochs=[];tripleEpochs=[];
@@ -804,13 +808,23 @@ function promoteDissolvedPanes(previous){
     if(!remaining?.has(key)&&paneBinding(key))paneGroups.promote(key);
   }
 }
-function recordLocalLayout(){
+function recordLocalLayout(openingGrid){
   layoutDirectories?.request();
   if(!restoringLocalLayout&&!mixedRestoreInProgress&&!changingTab&&!settingSplit){
     captureVisibleGroup();renderWorkspaceGroupTabs();
   }
   if(protectSavedLayout){renderSavedLayout();return;}
-  persistLocalLayout(false);
+  // For a fresh workspace the PTY can already confirm its opening geometry.
+  // Save one complete checkpoint instead of rewriting it before the first ACK.
+  // A different painted grid still replaces this one in rememberLocalGeometry.
+  if(validLocalGeometry(openingGrid)&&!savedLayout&&!savedWorkspace&&!savedGroupLayout&&
+      !retainedLayoutBlocked&&!remoteShellTabs.has(epoch)&&!privatePane(epoch)){
+    localTabGeometry.set(epoch,openingGrid);
+    if(persistLocalLayout(false))return;
+    // A smaller checkpoint may still fit. Let the first frame retry the full one.
+    localTabGeometry.delete(epoch);
+  }
+  return persistLocalLayout(false);
 }
 function persistLocalLayout(deliberate){
   if(restoringLocalLayout||mixedRestoreInProgress||changingTab||settingSplit)return false;
@@ -850,6 +864,7 @@ function persistLocalLayout(deliberate){
     ()=>saveLocalShellLayout(compatibleLocalPresentation(next))&&(!threePanePreview||saveThreePaneLayout(null)));
   if(!stored)return false;
   savedLayout=next;
+  if(localStream?.retryOpeningGrid)localStream.retryOpeningGrid=null;
   if(deliberate)protectSavedLayout=false;
   renderSavedLayout();
   return stored;
@@ -1989,9 +2004,11 @@ async function receiveLocalStream(stream,event){
     const peer=target&&event.preview?.layout===target.layout?validateChannelPeer(event.preview,target,stream.frameVersion):null;
     const commitPassive=nestedIsVisible()||tripleIsVisible()?passiveSurfaces.prepare(event.preview,stream.frameVersion):null;
     let revision=null;
+    const retry=event.frame&&stream.retryOpeningGrid;
     if(event.frame!==null){
       const next=acceptChannelPayload(stream.frame,event,{...attachment,frameVersion:stream.frameVersion});
       paintLiveFrame(next);state=next;stream.frame=next;revision=next.revision;describeCursor();
+      if(stream.openingGrid)stream.openingGrid=null;
     }
     paintPeer(peer);
     const passivePainted=commitPassive?.()===true;
@@ -2009,6 +2026,13 @@ async function receiveLocalStream(stream,event){
     // Release backend backpressure before status/toolbar DOM work so PTY
     // drainage and the next frame can progress concurrently with that work.
     showShellStatus(event.status,'channel');
+    // Retry a failed size correction once, after sending the next active ACK.
+    // A new owner gets a new stream. Any newer geometry supersedes the retry.
+    if(retry&&stream.retryOpeningGrid===retry&&stream===localStream&&owner===stream.owner){
+      stream.retryOpeningGrid=null;
+      if(localTabGeometry.get(epoch)===retry&&!protectSavedLayout&&!retainedLayoutBlocked&&!privatePane(epoch))
+        persistLocalLayout(false);
+    }
     await acknowledging;
     if(stream.acknowledging===acknowledging)stream.acknowledging=null;
     // A later terminal update can arrive before the preceding ACK resolves.
@@ -2074,7 +2098,7 @@ function queueLocalStream(stream,event){
     stream.paintDeadline=setTimeout(stream.flushActive,Math.ceil(remaining));
   }
 }
-async function startTransport(onFirstPoll){
+async function startTransport(onFirstPoll,openingGrid){
   if(!owner||localTransport==='recovery')return;
   let channel;
   if(owner.session!==sshSession&&localTransport!=='poll'&&typeof Channel==='function'){
@@ -2093,7 +2117,7 @@ async function startTransport(onFirstPoll){
     },50);
     return poll(onFirstPoll);
   }
-  const stream={owner,channel,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
+  const stream={owner,channel,openingGrid,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
     animation:null,paintDeadline:null,flushActive:null,inputPaintUntil:0,inputPaintPending:false,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
@@ -2588,7 +2612,10 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     const fitBeforeStream=!!finishTyping&&opened.epoch===1&&opened.generation===1&&typeof Channel==='function';
     setActiveControls(true,{scheduleFit:!fitBeforeStream});
     if(destination===null)setLocalTools(true);
-    recordLocalLayout();
+    const applied=result?.initial_grid;
+    const confirmedGrid=fitBeforeStream&&initialGrid&&applied?.rows===initialGrid.rows&&applied.cols===initialGrid.cols
+      ?initialGrid:null;
+    recordLocalLayout(confirmedGrid);
     renderLocalTabs();
     status.textContent=retained?'Second local shell opened; the first remains retained.':destination!==null?`SSH shell connected to ${destination}.`:integrated?'jsh with command blocks':'Local shell';
     if(destination!==null&&typeof result?.save_warning==='string')status.textContent+=' '+result.save_warning;
@@ -2602,12 +2629,10 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     // Give its resize a head start over the Channel snapshot, without waiting
     // for the resize receipt or blocking transport on a failed measurement.
     if(fitBeforeStream){
-      const applied=result?.initial_grid;
-      const confirmed=initialGrid&&applied?.rows===initialGrid.rows&&applied.cols===initialGrid.cols;
-      try{fitActiveViewport(confirmed?initialGrid:null);}
+      try{fitActiveViewport(confirmedGrid);}
       catch(error){status.textContent='Initial terminal fit unavailable: '+String(error?.message??error);}
     }
-    await startTransport();
+    await startTransport(undefined,confirmedGrid);
   }catch(e){if(generation===attempt){status.textContent=retained?'Second shell open unconfirmed: '+String(e?.message??e)+'. Show retained local shells before trying again.':String(e?.message??e);if(!fromRestore){setOpenDisabled(false);attach.disabled=button.disabled=false;}}}
   finally{finishTyping?.();}
 }
@@ -3771,7 +3796,9 @@ function collectStrokes(queue,stroke){
 function queueStroke(queue,event){
   const tail=queue.strokeTail;
   queue.strokeTail=null;
-  if(!event||!/^(Key[A-Z]|Digit[0-9]|Space)$/.test(event.code))return;
+  // Keep ordinary shell paths and flags together. This is the set of
+  // printable positions checked by native_keyboard::valid_text_strokes.
+  if(!event||!/^(Key[A-Z]|Digit[0-9]|Space|Minus|Equal|BracketLeft|BracketRight|Semicolon|Quote|Backquote|Backslash|Comma|Period|Slash)$/.test(event.code))return;
   if(event.phase==='release'){
     if(tail&&!tail.up&&tail.down.code===event.code&&tail.down.name===event.name&&
         tail.down.focus_generation===event.focus_generation){

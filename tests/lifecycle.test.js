@@ -3183,6 +3183,42 @@ test('a physical pause or blur ends collection without duplicating pending text'
  assert.deepEqual(f.packets,[]);
 });
 
+test('queued paths and flags use one physical packet and leave Return separate',async t=>{
+ const packets=[];
+ const f=await codexPauseFixture(t,events=>{
+  packets.push(Array.from(events,([down,up])=>[down.name,down.code,up.name,up.code]));
+  return events.length;
+ });
+ const codes={'.':'Period','/':'Slash','-':'Minus','=':'Equal','[':'BracketLeft',']':'BracketRight',
+  ';':'Semicolon',"'":'Quote','`':'Backquote','\\':'Backslash',',':'Comma',' ':'Space'};
+ const text='./src/x.rs --opt=[a,b];\'c\'`d`\\e';
+ let at=5;
+ for(const key of text)f.key(key,at++,{code:codes[key]??'Key'+key.toUpperCase()});
+ f.key('Enter',at);
+ await tick();
+ assert.deepEqual(packets,[[...text].map(key=>{
+  const code=codes[key]??'Key'+key.toUpperCase();
+  return [key,code,key,code];
+ })]);
+ assert.deepEqual(f.seen,['press Enter','release Enter']);
+});
+
+test('punctuation never bridges a modified, keypad or repeated key',async t=>{
+ const packets=[];
+ const f=await codexPauseFixture(t,events=>{
+  packets.push(events.map(([down])=>down.name).join(''));
+  return events.length;
+ });
+ for(const [key,options] of [['_',{code:'Minus',shiftKey:true}],['.',{code:'NumpadDecimal'}],
+                             ['.',{code:'Period',repeat:true}],['.',{code:'Period',altKey:true}]]){
+  f.key('a',10);f.key('.',11,{code:'Period'});f.key(key,12,options);
+  f.key('/',13,{code:'Slash'});f.key('b',14);await tick();
+  assert.deepEqual(packets,['a.','/b']);
+  assert.deepEqual(f.seen,[(options.repeat?'repeat ':'press ')+key,'release '+key]);
+  packets.length=f.seen.length=0;
+ }
+});
+
 test('only complete consecutive strokes share an IPC and preserve the last physical pause',async t=>{
  const f=await codexPauseFixture(t,events=>events.length);
  await f.burst();
@@ -6252,6 +6288,124 @@ test('local Antigravity uses live history only and yields paging to fullscreen v
  await page(4,'passthrough',false);
  assert.deepEqual(calls,['history','PageUp','history','PageUp']);
  assert.deepEqual(codex,[false,false,false,false]);
+});
+
+test('a confirmed first plain grid checkpoints once and the painted grid remains authoritative',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const painted={rows:raw.rows.length,cols:raw.cols};
+ for(const mode of ['confirmed','resized','mismatch','retry','denied','protected']){
+  const opening={...painted,rows:painted.rows+(mode==='resized'?1:0)};
+  const previous={tabs:[{...plainLocalTab,title:'Retained',geometry:{rows:20,cols:84}}],active:0,split:false,panes:[]};
+  const storage=layoutStorage(mode==='protected'?previous:null);
+  const writes=[],sent=[],frames=[],resizes=[];
+  let receive,attempts=0,rows=opening.rows;
+  const save=storage.localStorage.setItem;
+  storage.localStorage.setItem=(name,value)=>{
+   writes.push(name);
+   if(mode==='denied'||(name==='aether.workspace-tab-groups.v2'&&mode==='retry'&&++attempts===1))
+    throw Error('storage full');
+   save(name,value);
+  };
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+   if(name==='open_shell'){
+    assert.deepEqual({...args.initialGrid},opening);
+    rows=painted.rows;
+    return {...owner,initial_grid:mode==='mismatch'?{...opening,cols:opening.cols+1}:opening};
+   }
+   if(name==='resize_shell')resizes.push({rows:args.rows,cols:args.cols});
+   if(name==='text_shell')sent.push(args.text);
+   if(name==='subscribe_local_shell')receive=args.stream.onmessage;
+   if(name==='ack_local_stream')frames.push('ack');
+   return null;
+  },undefined,undefined,()=>frames.push('paint'),storage,testChannel(),{initializeStartup,shellConfiguration,
+   getComputedStyle:()=>({}),beginStartupTyping:()=>accepted=>accepted?'py':null});
+  const view=h.el('#active-pane .viewport');
+  view.offsetWidth=view.clientWidth=0;
+  view.getBoundingClientRect=()=>({height:rows*CELL_HEIGHT,width:painted.cols*CELL_WIDTH});
+  await tick();
+  assert.deepEqual(resizes,['resized','mismatch'].includes(mode)?[painted]:[],mode);
+  assert.deepEqual(sent,['py'],mode);
+  if(mode==='confirmed'||mode==='resized'){
+   assert.deepEqual(readWorkspaceTabGroups(storage)?.local.tabs[0].geometry,opening,mode);
+   assert.equal(writes.filter(name=>name==='aether.local-shell-layout.v5').length,1,mode);
+  }else assert.equal(readWorkspaceTabGroups(storage),null,mode);
+  if(mode==='retry'){
+   assert.equal(attempts,1);
+   assert.deepEqual(readLocalShellLayout(storage)?.tabs,[plainLocalTab],'keep the small fallback checkpoint');
+  }
+  const before=writes.length;
+  await receive({owner,kind:'update',sequence:'1',
+   frame:channelSnapshot({...raw,session:owner.session,epoch:1,revision:'1'}),status:channelHealth(1)});
+  assert.deepEqual(frames,['paint','ack'],mode);
+  assert.deepEqual(sent,['py'],mode);
+  if(mode==='confirmed')assert.equal(writes.length,before,'the first matching frame needs no further writes');
+  if(mode==='protected'){
+   assert.deepEqual(writes,[]);
+   assert.deepEqual(readLocalShellLayout(storage)?.tabs,previous.tabs);
+  }else if(mode!=='denied')assert.deepEqual(readWorkspaceTabGroups(storage)?.local.tabs[0].geometry,painted,mode);
+ }
+});
+
+test('a failed correction of the confirmed opening grid retries on just the next active frame',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ // Number of ACKs already sent at each attempt to save a complete workspace.
+ const cases={once:[0,0,3],persistent:[0,0,3],saved:[0,0,2],changed:[0,0,2],
+  later:[0,2],protected:[],retired:[0,0],success:[0,0]};
+ for(const [mode,expected] of Object.entries(cases)){
+  const opening={rows:raw.rows.length+(mode==='later'?0:1),cols:raw.cols};
+  const storage=layoutStorage(mode==='protected'?{tabs:[plainLocalTab],active:0,split:false}:null);
+  const {getItem,setItem}=storage.localStorage;
+  const attempts=[];
+  let receive,reads=0,acks=0;
+  storage.localStorage.getItem=name=>{reads++;return getItem(name);};
+  storage.localStorage.setItem=(name,value)=>{
+   if(name==='aether.workspace-tab-groups.v2'){
+    attempts.push(acks);
+    if(attempts.length>1&&mode!=='success'&&(mode==='persistent'||mode==='changed'||attempts.length===2))
+     throw Error('storage full');
+   }
+   setItem(name,value);
+  };
+  const h=harness(async(name,args)=>{
+   if(name==='claim_startup_options')return {apply:true,start:true,noRestore:true,execute:false,mode:'terminal'};
+   if(name==='open_shell')return {...owner,initial_grid:opening};
+   if(name==='subscribe_local_shell')receive=args.stream.onmessage;
+   if(name==='ack_local_stream')acks++;
+   return null;
+  },undefined,undefined,undefined,storage,testChannel(),{initializeStartup,shellConfiguration,
+   getComputedStyle:()=>({}),beginStartupTyping:()=>()=>''});
+  const view=h.el('#active-pane .viewport');
+  view.offsetWidth=view.clientWidth=0;
+  view.getBoundingClientRect=()=>({height:opening.rows*CELL_HEIGHT,width:opening.cols*CELL_WIDTH});
+  await tick();
+  const deliver=(sequence,trim=0)=>receive({owner,kind:'update',sequence:String(sequence),status:channelHealth(1),
+   frame:trim===null?null:channelSnapshot({...raw,session:owner.session,epoch:1,revision:sequence,
+    layout:raw.layout+trim,rows:raw.rows.slice(0,raw.rows.length-trim)})});
+  const saved=()=>readWorkspaceTabGroups(storage)?.local.tabs[0].geometry;
+  await deliver(1);
+  await deliver(2,null);
+  if(mode!=='protected'&&mode!=='success')assert.deepEqual(saved(),opening,mode);
+  if(mode==='retired'){
+   await h.click('#detach');
+   await deliver(3);
+   assert.equal(acks,2);
+   assert.deepEqual(attempts,expected,mode);
+   continue;
+  }
+  if(mode==='saved')await h.click('#local-tab-mark');
+  const trim=mode==='changed'||mode==='later'?1:0;
+  await deliver(3,trim);
+  const settled=reads;
+  for(let n=4;n<=6;n++)await deliver(n,trim);
+  assert.equal(acks,6,mode);
+  assert.deepEqual(attempts,expected,mode);
+  assert.equal(reads,settled,mode);
+  if(mode!=='protected')assert.deepEqual(saved(),['persistent','changed','later'].includes(mode)?opening:
+   {rows:raw.rows.length,cols:raw.cols},mode);
+ }
 });
 
 test('the first plain startup submits one fitted grid before its Channel without waiting for resize',async()=>{

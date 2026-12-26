@@ -19,7 +19,21 @@ pub(crate) fn valid_text_strokes(events: &[[KeyEvent; 2]]) -> bool {
                 && press.hardware_code().is_some()
                 && (press.code.starts_with("Key")
                     || press.code.starts_with("Digit")
-                    || press.code == "Space")
+                    || matches!(
+                        press.code.as_str(),
+                        "Space"
+                            | "Minus"
+                            | "Equal"
+                            | "BracketLeft"
+                            | "BracketRight"
+                            | "Semicolon"
+                            | "Quote"
+                            | "Backquote"
+                            | "Backslash"
+                            | "Comma"
+                            | "Period"
+                            | "Slash"
+                    ))
                 && press.name == release.name
                 && press.code == release.code
                 && [press, release].into_iter().all(|event| {
@@ -225,6 +239,44 @@ mod tests {
             text: (phase == KeyPhase::Press).then(|| "a".into()),
             native_time: Some(12),
         })
+    }
+
+    #[test]
+    fn text_strokes_allow_physical_punctuation_but_not_keypad_or_modified_input() {
+        for (code, character) in [
+            ("Minus", "-"),
+            ("Equal", "="),
+            ("BracketLeft", "["),
+            ("BracketRight", "]"),
+            ("Semicolon", ";"),
+            ("Quote", "'"),
+            ("Backquote", "`"),
+            ("Backslash", "\\"),
+            ("Comma", ","),
+            ("Period", "."),
+            ("Slash", "/"),
+        ] {
+            let mut pair = stroke();
+            for event in &mut pair {
+                event.code = code.into();
+                event.name = character.into();
+            }
+            pair[0].text = Some(character.into());
+            assert!(valid_text_strokes(&[stroke(), pair]));
+        }
+        for (code, shift) in [
+            ("NumpadDecimal", false),
+            ("IntlBackslash", false),
+            ("Period", true),
+            ("Minus", true),
+        ] {
+            let mut pair = stroke();
+            for event in &mut pair {
+                event.code = code.into();
+                event.shift = shift;
+            }
+            assert!(!valid_text_strokes(&[stroke(), pair]));
+        }
     }
 
     #[test]

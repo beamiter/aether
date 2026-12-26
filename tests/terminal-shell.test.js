@@ -361,6 +361,9 @@ test('complete agent phrases target the browser, IDE, new tab or resume without 
     ['codex_ide:show', 'Show Codex IDE'],
   ];
   for (const [query, expected] of [
+    ['新建Codex CLI', 'agent:launch:codex'], ['恢复 Codex', 'agent:resume:codex'],
+    ['打开 AGY', 'agent:launch:agy'], ['继续Antigravity CLI', 'agent:resume:agy'],
+    ['打开Codex IDE', 'codex_ide:show'],
     ['codex', 'workspace:codex'], ['codex cli', 'workspace:codex'],
     ['open codex IDE', 'codex_ide:show'], ['> new   codex', 'agent:launch:codex'],
     ['codex cli resume', 'agent:resume:codex'], ['codex resume --last', 'agent:resume:codex'],
@@ -389,7 +392,7 @@ test('agent phrases preserve source selection, disabled results and explicit arg
   ui.enter();
   assert.deepEqual(calls, []);
   assert.equal(ui.dialog.open, true);
-  for (const term of ['# agy resume', '@ open antigravity', 'resume antigravity xyz', 'open antigravity\nnow']) {
+  for (const term of ['继续 agy --continue', '新建', '恢复\nagy', '恢复agy 项目', '# agy resume', '@ open antigravity', 'resume antigravity xyz', 'open antigravity\nnow']) {
     ui.search(term);
     assert.equal(ui.buttons.length, 0, term);
   }

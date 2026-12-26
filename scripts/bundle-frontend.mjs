@@ -44,9 +44,11 @@ const { outputFiles } = await build({
   },
   bundle: true,
   format: 'esm',
-  // Shorten local bindings in the startup module. Preserve public property
+  // WebKit parses this entire module before the first shell can open.
+  // Fold redundant syntax as well as local bindings. Keep public property
   // names, including the native IPC payloads and diagnostic entry points.
   minifyIdentifiers: true,
+  minifySyntax: true,
   minifyWhitespace: true,
   charset: 'utf8',
   outfile: 'aether.js',
