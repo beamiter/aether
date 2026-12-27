@@ -3,13 +3,9 @@ import {outputMatchView} from './command-output-lines.js';
 import {freezeBlockMatches,installBlockPreview} from './command-match-preview.js';
 import {searchRecall} from './search-recall.js';
 import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 
 const MAX_HITS=500;
-function stepIndex(index,count,step){
-  if(step==='ArrowDown')return (index+1)%count;
-  if(step==='ArrowUp')return index<0?count-1:(index-1+count)%count;
-  return index+(step==='previous'?-1:1);
-}
 
 const defaults=()=>({matchCase:false,regex:false,wholeWord:false,scope:'all',failed:false,bookmarked:false});
 const decimal=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
@@ -244,6 +240,20 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       else drainScan();
     });
   }
+  const queryFocused=()=>!panel.hidden&&!composition.composing&&document.activeElement===input&&
+    document.hasFocus?.()!==false;
+  function stepIndex(value,index,step){
+    const count=value.hits.length;
+    if(step==='ArrowDown')return (index+1)%count;
+    if(step==='ArrowUp')return index<0?count-1:(index-1+count)%count;
+    if(step==='PageDown'||step==='PageUp'){
+      const direction=step==='PageDown'?1:-1,start=Math.max(0,index);
+      return results.clientHeight>0
+        ?pageIndex(value.buttons,start,direction,results.clientHeight,button=>button.parentElement)
+        :Math.max(0,Math.min(count-1,start+direction));
+    }
+    return index+(step==='previous'?-1:1);
+  }
   function queueStep(value,step){
     // Keep only directions on the current query. An explicit navigation
     // request ends the short wait for more edits without starting a second scan.
@@ -257,12 +267,11 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   function applySteps(value){
     const steps=value.steps;
     value.steps=null;
-    if(!steps?.length||!value.hits.length||panel.hidden||composition.composing||
-        document.activeElement!==input||document.hasFocus?.()===false)return;
+    if(!steps?.length||!value.hits.length||!queryFocused())return;
     // Resolve against the verified list once, opening only the final card.
     let index=value.index;
     for(const step of steps){
-      const next=stepIndex(index,value.hits.length,step);
+      const next=stepIndex(value,index,step);
       if(next>=0&&next<value.hits.length)index=next;
     }
     if(index>=0&&index!==value.index)select(value,index,{focus:false});
@@ -390,6 +399,10 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
         status.textContent=selectionStatus(value);
       }
       applySteps(value);
+      // Replacing a long result list can reset its scrollTop in WebKit.
+      // Reveal the retained row without reopening a card or taking over a
+      // manual output selection. Navigation above already reveals a new hit.
+      if(index>=0&&value.index===index&&queryFocused())revealResult(value.buttons[index]);
     }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
   }
   function refresh({preserveSelection=true}={}){refreshingCards=false;return search({preserveSelection});}
@@ -455,8 +468,9 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       return;
     }
     if(!current(value))return;
+    const page=!event.shiftKey&&(event.key==='PageUp'||event.key==='PageDown');
     const step=event.key==='F3'?(event.shiftKey?'previous':'next'):
-      (inQuery||inResults)&&(event.key==='ArrowDown'||event.key==='ArrowUp')?event.key:null;
+      (inQuery||inResults)&&(event.key==='ArrowDown'||event.key==='ArrowUp'||page)?event.key:null;
     if(!value.hits.length){
       if(inQuery&&step&&!value.validated&&!value.invalid){
         event.preventDefault();
@@ -465,11 +479,12 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       return;
     }
     let index;
-    if(step)index=stepIndex(value.index,value.hits.length,step);
+    if(step){
+      const focused=inResults&&page?value.buttons.indexOf(event.target):-1;
+      index=stepIndex(value,focused>=0?focused:value.index,step);
+    }
     else if(inResults&&event.key==='Home')index=0;
     else if(inResults&&event.key==='End')index=value.hits.length-1;
-    else if(inResults&&event.key==='PageDown')index=Math.min(value.hits.length-1,Math.max(0,value.index)+10);
-    else if(inResults&&event.key==='PageUp')index=Math.max(0,value.index-10);
     if(index===undefined)return;
     event.preventDefault();select(value,index,{focus:!inQuery&&!inResults});
     if(inResults&&index>=0&&index<value.buttons.length)value.buttons[index].focus();

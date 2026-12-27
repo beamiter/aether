@@ -940,11 +940,15 @@ result. Use the line and column to distinguish occurrences within one
 output. Select a row or use `F3` and `Shift+F3` to open the matching record
 and bring the selected text into view, including in wrapped output.
 
-In the query field, Up and Down cycle through results and keep the selected
-row visible without moving keyboard focus. `F3` and `Shift+F3` stop at the
-ends. You can press these keys while a search runs. Aether opens the final
-match once the results arrive. Editing the query or leaving the field
-cancels those pending moves.
+In the query field, Up and Down cycle through results without moving keyboard
+focus. `Page Up` and `Page Down` move by the height of the result list.
+Paging and `F3` or `Shift+F3` stop at the ends. You can press these keys
+while a search runs. Aether opens the final match once the results arrive.
+Editing the query or leaving the field cancels those pending moves.
+
+Press `F5` to refresh completed commands. Aether keeps the selected row
+visible on refresh and when you reopen the search. Refreshing the list
+leaves any text you selected in the output alone.
 
 With an input method, search waits until you commit the text. After a broad
 search, rapid edits can share one scan. The previous results disappear as

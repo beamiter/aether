@@ -609,6 +609,71 @@ test('keyboard navigation reveals the hit and updates only the active pair in a 
  assert.equal(f.scans(),1);
 });
 
+// WebKit can reset the inner list on replaceChildren, independently of
+// the document scroll and the manually selected command output.
+function resultGeometry(list,tops,height){
+ const replace=list.replaceChildren;
+ Object.assign(list,{clientHeight:height,clientTop:0,scrollHeight:tops.at(-1),scrollTop:0,
+   getBoundingClientRect:()=>({top:0}),
+   replaceChildren(...rows){
+     replace.apply(this,rows);this.scrollTop=0;
+     rows.forEach((row,i)=>{
+       const [button]=row.children;
+       row.offsetTop=tops[i];
+       button.parentElement=row;
+       button.getBoundingClientRect=()=>({
+         top:tops[i]-list.scrollTop,bottom:tops[i+1]-list.scrollTop,height:tops[i+1]-tops[i],
+       });
+     });
+   }});
+}
+
+test('a focused search reveals the retained result after refresh and reopening without disturbing output',async()=>{
+ const hits=Array.from({length:500},(_,i)=>hit(1,'x',i));
+ const f=fixture({scan:async()=>done(hits)}),list=f.results;
+ resultGeometry(list,Array.from({length:501},(_,i)=>24*i),72);
+ f.document.activeElement=f.input;
+ f.textareas[1].value='x'.repeat(500);
+ await f.search('x');
+ f.press(f.input,{key:'ArrowUp'});
+ f.textareas[1].selection=['manual'];
+ for(const reason of ['refresh','reopen','unfocused']){
+   if(reason==='reopen'){f.controller.suspend();f.controller.setAvailable(true);}
+   else f.controller.invalidateForRefresh();
+   if(reason==='unfocused')f.document.activeElement=f.textareas[1];
+   await f.controller.refresh();
+   assert.equal(list.scrollTop,reason==='unfocused'?0:12000-72,reason);
+   assert.equal(list.children[499].children[0]['aria-current'],'true');
+   assert.deepEqual(f.textareas[1].selection,['manual']);
+ }
+});
+
+test('Page Up and Down use visible row geometry even when the first move precedes a scan',async()=>{
+ const pending=deferred(),f=fixture({scan:()=>pending.promise}),list=f.results;
+ resultGeometry(list,[0,24,64,96,226,250,284],72);
+ f.document.activeElement=f.input;
+ f.textareas[1].value='x'.repeat(6);
+ const found=f.search('x');
+ const move=(key,target=f.input)=>f.press(target,{key});
+ assert.equal(move('PageDown'),true);
+ pending.resolve(done(Array.from({length:6},(_,i)=>hit(1,'x',i))));await found;
+ assert.deepEqual(f.textareas[1].selection,[2,3]);
+ move('PageDown');
+ assert.deepEqual(f.textareas[1].selection,[3,4]);
+ assert.equal(list.scrollTop,96,'an oversized row starts at the top');
+ move('PageDown');
+ assert.deepEqual(f.textareas[1].selection,[4,5]);
+ move('PageUp');
+ assert.deepEqual(f.textareas[1].selection,[3,4]);
+ assert.equal(f.focus(),null);
+ for(const changes of [{shiftKey:true},{metaKey:true},{altKey:true},{ctrlKey:true},{isComposing:true},{keyCode:229}])
+   assert.equal(f.press(f.input,{key:'PageUp',...changes}),false);
+ assert.equal(move('PageDown',f.textareas[1]),false);
+ move('PageUp',list.children[1].children[0]);
+ assert.equal(f.focus(),list.children[0].children[0],'paging starts at the focused result');
+ assert.equal(f.scans(),1);
+});
+
 test('editing a search starts the list at the top and clears only the range it selected',async()=>{
  const output={textContent:'ab.c abxc',firstChild:{length:9},scrollIntoView(){}};
  const card={querySelector:selector=>selector==='textarea'?null:output};
