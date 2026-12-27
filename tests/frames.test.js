@@ -1301,11 +1301,15 @@ test('a single active edit reuses plain warm tiles inside the dirty span only',(
   }
  }
  for(const settings of [{lost:true},{opts:{ownedOpaqueContext:true}},{opts:{cursorLayer:true}},
-   {style:1},{tiny:true},{length:15},{scatter:true},{cold:10}]){
+   {style:1},{tiny:true},{length:15},{cold:10}]){
   assert.equal(edit(settings).draws.length,0,'native fallback for '+JSON.stringify(settings));
   if(settings.tiny)assert.equal(edit({scale:2,cold:1,...settings}).ink(),1,'2x raises the atlas above the pixel cutoff');
   else assert.equal(edit({scale:2,cold:1,...settings}).draws.length,0);
  }
+ const scatter=edit({scatter:true});
+ assert.equal(scatter.ink(),1,'a short native suffix leaves the long mixed-width span cached');
+ assert.deepEqual(scatter.words(),edit({scatter:true,software:true}).words());
+ assert.equal(edit({scale:2,scatter:true,cold:1}).draws.length,0);
  const cached=edit({scale:2,style:1});
  assert.equal(cached.ink(),0);
  assert.equal(cached.queries,0,'complete 2x hits skip the mixed ink checks');
@@ -1341,23 +1345,28 @@ for(const scale of [1,2])test(`active ${scale}x edits share a miss budget across
   [consecutive,112,16],
   [[consecutive[0],consecutive[2]],80,scale===1?10:80],
   [disjoint,80,scale===1?16:80],
+  [[consecutive[0],[3,11,15,0]],79,scale===1?21:79],
+  [[disjoint[0],[2,40,15,1]],47,scale===1?21:47],
+  // Keep the four native glyphs between the long runs even when each
+  // glyph is already in the atlas. Neither short run uses the miss budget.
+  [[[2,0,1,1],[2,5,32,8],[2,41,4,0],[2,49,16,4],[4,0,16,4]],69,scale===1?21:69],
  ]){
   const fast=edit(ranges),fallback=edit(ranges,true);
   assert.equal(fast.ink(),expected);
   assert.equal(fallback.ink(),native);
   assert.deepEqual(fast.words(),fallback.words());
   for(const [,,,,x,y,width] of fast.draws){
-   assert.ok(ranges.some(([index,first,length,cold])=>y===index*24&&
+   assert.ok(ranges.some(([index,first,length,cold])=>length>=16&&y===index*24&&
     x>=(first+cold)*12&&x+width<=(first+length)*12),'blits stay within one edited span');
   }
  }
  for(const spans of [
   [[2,0,64,7],...consecutive.slice(1)], // seventeenth miss
   [consecutive[0],[3,11,32,9]],         // too few hits on the second row
-  [consecutive[0],[3,11,15,0]],         // one short span
+  [[2,0,15,1],[2,40,15,1]],            // no eligible spans
   [[2,0,32,7],...disjoint.slice(1)],    // same budget across gaps
   [disjoint[0],[2,40,32,9]],            // too few hits in the second span
-  [disjoint[0],[2,40,15,1]],            // a separated short span
+  [[2,0,1,0],[2,40,16,5]],             // a short hit cannot offset a long miss
  ])assert.equal(edit(spans).draws.length,0);
 });
 

@@ -523,12 +523,17 @@ function canMixInk(canvas, source) {
     canvas.width*canvas.height > SMALL_SURFACE_MAX_PIXELS;
 }
 
+function warmSpan({first,last}) {
+  return last-first >= WARM_GLYPH_ATLAS_MIN_DAMAGE;
+}
+
 function canMixEditedInk(g, frame, damage, scale) {
-  // Each span has its own hit threshold and blits stop at its edges.
+  // A small counter change need not disable a longer run on the same grid.
   // At 2× scattered tile copies can cost more than drawing the text.
-  return !frame.selection && damage.every(({y,first,last},i)=>
-    (scale === 1 || y === damage[0].y+i) && last-first >= WARM_GLYPH_ATLAS_MIN_DAMAGE &&
-    !frame.rows[y].imageSlices?.length) && defaultInkContext(g);
+  if (frame.selection) return false;
+  const eligible = scale === 1 ? damage.some(warmSpan) :
+    damage.every((span,i)=>span.y === damage[0].y+i && warmSpan(span));
+  return eligible && damage.every(({y})=>!frame.rows[y].imageSlices?.length) && defaultInkContext(g);
 }
 
 function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit) {
@@ -547,7 +552,11 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
   // positions (+1 for the empty sentinel) straight into the scratch grid.
   // Never repack tiles or append misses while drawing a small update.
   let slots, totalMisses = 0, styled = false;
-  for (const {y,first,last} of damage) {
+  for (const span of damage) {
+    // Untouched scratch slots are zero. Short spans keep native ink and
+    // cannot contribute hits or misses to a longer span's cache decision.
+    if (edit1x && !warmSpan(span)) continue;
+    const {y,first,last} = span;
     const row = frame.rows[y];
     let hits = 0, misses = 0;
     for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
