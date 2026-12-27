@@ -1290,6 +1290,40 @@ test('fractional dense edits clear only pixel-aligned rectangles containing comp
   }
 });
 
+test('fractional damage leaves distant gaps untouched and joins wide glyphs only once',()=>{
+  const owned = {ownedOpaqueContext:true};
+  const {base,edit} = sparseFrames();
+  const next = edit(base,1,0,119);
+  const horizontal = sparseSurface(base,1.125,owned);
+  horizontal.draw(next);
+  assert.deepEqual(horizontal.clears,[[0,27,27,27],[756,27,27,27],[1593,27,27,27]]);
+  assert.equal(horizontal.glyphs.join(''),'XAAAAA');
+  try {
+    configureTerminalFont(null,{font_family:'monospace',font_size:14});
+    const grid = sparseSurface(base,1.25,owned);
+    grid.draw(next);
+    assert.deepEqual(grid.clears,[[0,0,25,95],[700,0,25,95],[1475,0,25,95]]);
+    assert.equal(grid.glyphs.length,24);
+    // Distinct rows retain their own exact bases. Each rectangle in the
+    // bottom band has only three rows and is clipped to the backing height.
+    const bottom = sparseSurface(base,1.25,owned);
+    bottom.draw(edit(edit(base,4,119),6,0));
+    assert.deepEqual(bottom.clears,[[0,95,25,71],[1475,95,25,71]]);
+    assert.equal(bottom.glyphs.length,12);
+    assert.equal(bottom.glyphs.filter(c=>c==='X').length,2);
+    // The right cursor's aligned edge at 62 cuts a neighbor's wide glyph.
+    // Once widened, the remaining two-cell gap merges into the first span.
+    const wide = sparseFrames(120,[[0,61]]);
+    const joined = sparseSurface(wide.base,1.25,owned);
+    joined.draw(wide.edit(wide.base,1,57,63));
+    assert.deepEqual(joined.clears,[[700,0,100,95]]);
+    assert.equal(joined.glyphs.length,31);
+    assert.equal(joined.glyphs.filter(c=>c==='界').length,1);
+  } finally {
+    configureTerminalFont(null,{font_family:'monospace',font_size:18});
+  }
+});
+
 test('an exact dense span and distant cursors do not scan the unchanged gaps',()=>{
   const {base,edit} = sparseFrames(256);
   const next = edit(base,1,3,255);

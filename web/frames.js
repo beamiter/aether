@@ -758,42 +758,50 @@ function alignedCells(pixels) {
   return Number.isInteger(pixels*4) ? 4 : 8;
 }
 
-function appendFractionalBand(damage, previous, frame, top, bottom, oldCursorRow, newCursorRow, step) {
-  const cols = frame.cols;
-  let first = cols, last = 0;
+function splitsBandGlyph(previous, frame, top, bottom, column) {
   for (let y=top; y<bottom; y++) {
     const before = previous.rows[y], after = frame.rows[y];
-    if (before.length !== cols || after.length !== cols) { first = 0; last = cols; break; }
-    if (before !== after) {
-      const span = cellSpanForBase(after,before);
-      if (!span) { first = 0; last = cols; break; }
-      first = Math.min(first,span.first);
-      last = Math.max(last,span.last);
-    }
-    if (y === oldCursorRow) {
-      first = Math.min(first,previous.cursor_col);
-      last = Math.max(last,previous.cursor_col+1);
-    }
-    if (y === newCursorRow) {
-      first = Math.min(first,frame.cursor_col);
-      last = Math.max(last,frame.cursor_col+1);
-    }
+    if (rowCell(after,column).width === 0 || (before !== after && rowCell(before,column).width === 0)) return true;
   }
-  first -= first % step;
-  last = Math.min(cols,Math.ceil(last/step)*step);
-  // A neighbor's wide glyph can cross the proposed edge. Each expansion
-  // reaches the next aligned boundary and must hold for the entire band.
-  for (let y=top; y<bottom && (first || last<cols);) {
-    const before = previous.rows[y], after = frame.rows[y];
-    if (first && (rowCell(before,first).width === 0 || rowCell(after,first).width === 0)) {
-      first -= step;
-      y = top;
-    } else if (last < cols && (rowCell(before,last).width === 0 || rowCell(after,last).width === 0)) {
-      last = Math.min(cols,last+step);
-      y = top;
-    } else y++;
-  }
+  return false;
+}
+
+function appendBandRect(damage, top, bottom, first, last) {
   for (let y=top; y<bottom; y++) damage.push({y,first,last});
+}
+
+function appendFractionalBand(damage, previous, frame, top, bottom, oldCursorRow, newCursorRow, step) {
+  // At most eight exact row spans and two cursor footprints. A missing
+  // base proof still requires the entire band, including its neighbors.
+  const cols = frame.cols, spans = [];
+  for (let y=top; y<bottom; y++) {
+    const before = previous.rows[y], after = frame.rows[y];
+    const span = before !== after && cellSpanForBase(after,before);
+    if (before.length !== cols || after.length !== cols || (before !== after && !span))
+      return appendBandRect(damage,top,bottom,0,cols);
+    if (span) spans.push(span);
+    if (y === oldCursorRow) spans.push({first:previous.cursor_col,last:previous.cursor_col+1});
+    if (y === newCursorRow) spans.push({first:frame.cursor_col,last:frame.cursor_col+1});
+  }
+  // Expand each edge to a device pixel that also separates whole glyphs
+  // in every row. A proven right edge bounds the next leftward expansion.
+  if (spans.length>1) spans.sort((a,b)=>a.first-b.first);
+  let first = -1, last = 0;
+  for (const span of spans) {
+    if (span.last <= last) continue;
+    let left = span.first - span.first % step;
+    if (first < 0 || left-last >= MIN_CELL_DAMAGE_GAP) {
+      while (left>last && splitsBandGlyph(previous,frame,top,bottom,left)) left -= step;
+      if (first < 0) first = left;
+      else if (left-last >= MIN_CELL_DAMAGE_GAP) {
+        appendBandRect(damage,top,bottom,first,last);
+        first = left;
+      }
+    }
+    last = Math.min(cols,Math.ceil(span.last/step)*step);
+    while (last<cols && splitsBandGlyph(previous,frame,top,bottom,last)) last = Math.min(cols,last+step);
+  }
+  appendBandRect(damage,top,bottom,first,last);
 }
 
 export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio || 1) {
@@ -1055,10 +1063,12 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       g.clearRect(0, 0, width, height);
     } else if (bandRows) {
       // Clearing rows separately would leave partially erased edge pixels.
-      for (let i=0; i<damage.length; i+=bandRows) {
+      for (let i=0; i<damage.length;) {
         const {y,first,last} = damage[i], top = y*rowPixels;
         const left = first * cellPixels, right = last === frame.cols ? width : last * cellPixels;
         g.clearRect(left,top,right-left,Math.min(bandRows*rowPixels,height-top));
+        // The final short band can itself have several disjoint rectangles.
+        i += Math.min(bandRows,frame.rows.length-y);
       }
     } else for (const {y,first,last} of damage) {
       const left = first * cellPixels, right = last === frame.cols ? width : last * cellPixels;
