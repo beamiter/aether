@@ -539,9 +539,9 @@ def run(args):
         if args.compositor_libraries:
             compositor_env["LD_LIBRARY_PATH"] = str(args.compositor_libraries.resolve(strict=True))
 
-        def spawn(command, name, environment=env):
+        def spawn(command, name, environment=env, *, stdin=subprocess.DEVNULL):
             with (root / name).open("wb") as log:
-                process = subprocess.Popen(command, cwd=root, env=environment, stdin=subprocess.DEVNULL,
+                process = subprocess.Popen(command, cwd=root, env=environment, stdin=stdin,
                                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             cleanup.callback(fixtures["stop_driver"], process)
             return process
@@ -581,12 +581,31 @@ def run(args):
         held_keyboard = None
         if not args.eva_work_card:
             keyboards_before = keyboard_count()
-            # Register the keymap before the long sleep, while no app owns focus.
-            held_keyboard = spawn([args.wtype, "-k", "F24", "-s", "600000"], "seat.log")
+            if args.three_shells_preview:
+                # WebKitGTK translates WebDriver chords through the seat keymap.
+                # wtype's F24-only map makes even PageDown "Unidentified".
+                # Keep the fixture's complete map attached for the entire journey.
+                keymap = root / "seat.xkb"
+                keymap.write_text("""xkb_keymap {
+                    xkb_keycodes { include "evdev+aliases(qwerty)" };
+                    xkb_types { include "complete" };
+                    xkb_compatibility { include "complete" };
+                    xkb_symbols { include "pc+us+inet(evdev)" };
+                };\n""")
+                keyboard_client = ime_client.with_name("native-keyboard")
+                held_keyboard = spawn([keyboard_client, "--stream", keymap], "seat.log", stdin=subprocess.PIPE)
+                cleanup.callback(held_keyboard.stdin.close)
+                # Establish the seat with an F24 press and release before any app owns focus.
+                held_keyboard.stdin.write(b"194 1\n194 0\n")
+                held_keyboard.stdin.flush()
+            else:
+                held_keyboard = spawn([args.wtype, "-k", "F24", "-s", "600000"], "seat.log")
 
         def keyboard_ready():
             if held_keyboard.poll() is not None:
                 raise RuntimeError("held virtual keyboard exited: " + (root / "seat.log").read_text(errors="replace"))
+            if args.three_shells_preview and (root / "seat.log").read_bytes().splitlines().count(b"ok") < 2:
+                return False
             return keyboard_count() > keyboards_before
 
         if held_keyboard:
@@ -934,7 +953,8 @@ if __name__ == "__main__":
     journey.add_argument("--companion-daemon", type=Path, help="run the private native Eva journey")
     journey.add_argument("--vim9", action="store_true", help="run the real Vim9 Wayland composition and bridge-loss journey")
     journey.add_argument("--output-review", action="store_true", help="verify the frozen output review and downloaded source")
-    journey.add_argument("--three-shells-preview", action="store_true", help="run the opt-in local three-pane journey")
+    journey.add_argument("--three-shells-preview", action="store_true",
+                         help="run the three-pane journey with native-keyboard installed beside the IME client")
     parser.add_argument("--sway", default="sway")
     parser.add_argument("--wtype", default="wtype")
     parser.add_argument("--compositor-libraries", type=Path)
