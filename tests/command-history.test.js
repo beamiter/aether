@@ -17,7 +17,7 @@ function element() {
     showModal() { this.open = true; }, close() { this.open = false; },
   };
 }
-function setup(invoke, {cwd = '/project', insert} = {}) {
+function setup(invoke, {cwd = '/project', insert, copy} = {}) {
   const controls = new Map();
   const handlers = {};
   let focused = null;
@@ -36,7 +36,7 @@ function setup(invoke, {cwd = '/project', insert} = {}) {
   const owner = {session: 'source', epoch: 1, generation: 1};
   let current = {owner, prompt: '5', cwd};
   const insertions = [];
-  const picker = installCommandHistory(document, {context: () => current, invoke,
+  const picker = installCommandHistory(document, {context: () => current, invoke, copy,
     insert: insert ?? (async (selection, target, receipt) => { insertions.push({selection, target}); receipt(null); }),
     returnToTerminal() {}, announce() {},
   });
@@ -589,4 +589,167 @@ test('a catalog arriving during preedit stays inert and canceling a later candid
   assert.equal(h.control('next').disabled, false);
   h.rotate(); h.control('next').handlers.click();
   assert.deepEqual(visible(h), []);
+});
+
+test('preview shows the native command and directory intact and copy never inserts or submits', async () => {
+  const command = '  printf ' + '🧪文'.repeat(480) + ' <b>tail</b>  ';
+  const cwd = '/' + 'Long path/'.repeat(75) + '目录';
+  const copied = [];
+  const h = setup(async () => history([row, {...row, id:8, command, cwd, exitCode:1}]),
+    {copy: async text => copied.push(text)});
+  h.picker.open(); await tick();
+  const [button, metadata, inspect] = h.control('results').children[1].children;
+  assert(button.textContent.endsWith('…'));
+  assert(metadata.textContent.endsWith('…'));
+  inspect.handlers.click();
+  assert.equal(h.focused(), h.control('detail'));
+  assert.equal(h.control('preview').hidden, false);
+  assert.equal(h.control('results').hidden, true);
+  assert.equal(h.control('text').textContent, command);
+  assert.equal(h.control('location').textContent, cwd);
+  assert.match(h.control('status').textContent, /Command 2 of 2 · Failed · exit 1/);
+  assert.deepEqual(copied, []);
+  assert(!h.key('c', ctrl));
+  for (const extra of [{repeat:true}, {isComposing:true}, {keyCode:229}, {getModifierState:()=>true},
+      {altKey:true}, {metaKey:true}, {defaultPrevented:true}]) {
+    h.key('C', {...ctrl, shiftKey:true, ...extra});
+  }
+  assert(h.key('C', {...ctrl, shiftKey:true}));
+  await tick();
+  assert.deepEqual(copied, [command]);
+  assert.equal(h.control('').open, true);
+  assert.equal(h.insertions.length, 0);
+  assert.match(h.control('status').textContent, /copied/);
+  assert(h.key('Escape'));
+  assert.equal(h.focused(), button);
+  assert.equal(h.control('preview').hidden, true);
+  assert.equal(h.control('text').textContent, '');
+  assert.equal(h.control('location').textContent, '');
+  assert(!h.key('C', {...ctrl, shiftKey:true}));
+  await h.control('copy').handlers.click();
+  assert.deepEqual(copied, [command]);
+});
+
+test('F4 browses the current page without losing the selected native record on return', async () => {
+  const rows = pageRows(102);
+  rows[101].cwd = null;
+  const h = setup(async () => history(rows));
+  h.picker.open(); await tick();
+  h.key('PageDown', {altKey:true});
+  assert(h.key('F4'));
+  assert(h.key('p', ctrl));
+  assert.equal(h.control('text').textContent, 'echo 101');
+  h.key('n', ctrl); h.key('n', ctrl);
+  assert.equal(h.control('text').textContent, 'echo 102');
+  assert.equal(h.control('location').textContent, 'Directory unavailable');
+  assert.match(h.control('status').textContent, /Command 102 of 102/);
+  h.key('f', ctrl);
+  assert.equal(h.focused(), h.control('query'));
+  assert.equal(h.control('text').textContent, '');
+  h.key('F4');
+  h.control('back').handlers.click();
+  assert.equal(h.focused().textContent, 'echo 102');
+  h.key('F4');
+  h.key('Enter', {repeat:true});
+  assert.equal(h.insertions.length, 0);
+  assert(h.key('Enter'));
+  await tick();
+  assert.deepEqual(h.insertions.map(item => item.selection), [{catalogId:'native',recordId:102}]);
+  assert.equal(h.control('').open, false);
+  assert.equal(h.control('text').textContent, '');
+});
+
+test('a late copy receipt cannot label a different command or cross a retired prompt', async () => {
+  let release;
+  const copied = [];
+  const h = setup(async () => history(pageRows(2)), {copy: text => new Promise((resolve, reject) => {
+    copied.push(text);
+    release = reject;
+  })});
+  h.picker.open(); await tick();
+  h.key('F4');
+  const copy = h.control('copy');
+  copy.focus();
+  const first = copy.handlers.click();
+  assert(copy.disabled);
+  assert.equal(h.focused(), h.control('detail'));
+  h.key('n', ctrl);
+  await copy.handlers.click();
+  release(new Error('clipboard busy')); await first;
+  assert.equal(copy.disabled, false);
+  assert.doesNotMatch(h.control('status').textContent, /clipboard busy/);
+  const retry = copy.handlers.click();
+  release(new Error('clipboard busy')); await retry;
+  assert.match(h.control('status').textContent, /clipboard busy/);
+  const pending = copy.handlers.click();
+  h.rotate();
+  release(new Error('retired')); await pending;
+  await copy.handlers.click();
+  assert.equal(h.control('text').textContent, '');
+  assert.equal(h.control('location').textContent, '');
+  assert.equal(h.control('status').textContent, '');
+  assert.deepEqual(copied, ['echo 1','echo 2','echo 2']);
+  assert.equal(h.insertions.length, 0);
+});
+
+test('reload, preedit and uncommitted field edits retire stale preview actions', async () => {
+  let n = 0;
+  const copied = [];
+  const h = setup(async () => history([{...row, command: 'echo ' + ++n}]), {copy:text=>copied.push(text)});
+  h.picker.open(); await tick();
+  const inspect = h.control('results').children[0].children[2];
+  const query = h.control('query');
+  inspect.handlers.click();
+  h.control('retry').handlers.click();
+  assert.equal(h.control('text').textContent, '');
+  await tick();
+  inspect.handlers.click();
+  assert(h.control('preview').hidden);
+  h.key('F4');
+  assert.equal(h.control('text').textContent, 'echo 2');
+  query.value = 'exit:bad';
+  await h.control('copy').handlers.click();
+  h.key('Enter');
+  query.handlers.input();
+  h.key('F4');
+  assert(h.control('preview').hidden);
+  search(h, '');
+  h.key('F4');
+  query.handlers.compositionstart();
+  h.key('F4');
+  await h.control('copy').handlers.click();
+  assert.equal(h.control('text').textContent, '');
+  assert.deepEqual(copied, []);
+  assert.equal(h.insertions.length, 0);
+});
+
+test('history filters preserve the focused action and an in-flight insert cannot strand focus', async () => {
+  let rejectInsert;
+  const h = setup(async () => history(pageRows(3)), {
+    insert: () => new Promise((_, reject) => { rejectInsert = reject; }),
+  });
+  h.picker.open(); await tick();
+  const query = h.control('query'), results = h.control('results');
+  const inspect = results.children[1].children[2];
+  inspect.focus();
+  for (const key of ['u', 'd', 'o']) {
+    assert(h.key(key, ctrl));
+    assert.equal(h.focused(), inspect);
+  }
+  assert(h.key('ArrowDown'));
+  assert.equal(h.focused(), results.children[2].children[2]);
+  h.focused().handlers.click();
+  assert.equal(h.control('text').textContent, 'echo 3');
+  assert(h.key('Enter'));
+  assert(h.key('Escape'));
+  assert.equal(h.focused(), query);
+  rejectInsert(new Error('insert failed')); await tick();
+  assert(h.key('F4'));
+  h.key('p', ctrl);
+  assert.match(h.control('status').textContent, /insert failed.*Command 2 of 3/);
+  h.control('retry').focus();
+  h.control('retry').handlers.click();
+  assert.equal(h.focused(), query);
+  await tick();
+  assert.equal(h.focused(), query);
 });

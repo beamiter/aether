@@ -120,6 +120,8 @@ Codex CLI 在主屏内运行时（例如 `codex --no-alt-screen`），向上滚�
 
 在命令历史中按 `Ctrl+F` 选中查询词，按 Page Up 或 Page Down 在本页内按可见高度移动，按 `Alt+PageUp` 或 `Alt+PageDown` 换页。按 Enter 将选中的命令填入原提示符，确认后再次按 Enter 执行。
 
+长命令在列表中可能显示省略号。按 `F4` 或点击 **Preview** 查看完整命令和目录，按 `Ctrl+P`、`Ctrl+N` 逐条查看本页结果。预览中按 `Ctrl+Shift+C` 或点击 **Copy command** 只复制命令原文，保留首尾空格，提示符内容保持不变。按 Esc 或 `F4` 回到选中项，按 `Ctrl+F` 返回搜索框。
+
 | 快捷键 | 操作 |
 | --- | --- |
 | `Ctrl+\`、`Ctrl+Alt+B` | 显示或隐藏侧栏、展开或收起侧栏的 Terminals 列表 |

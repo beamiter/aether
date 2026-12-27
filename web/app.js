@@ -1830,6 +1830,7 @@ const commandHistory=installCommandHistory(document,{
     return context&&{...context,cwd:privatePane(activePaneKey())?null:localTabDirectories.get(epoch)};
   },
   invoke:request=>invoke('read_command_history',request),
+  copy:text=>invoke('copy_terminal_text',{text}),
   insert:(selection,target,receipt)=>{
     if(inputOwner()!==target)throw new Error('The original shell prompt is unavailable.');
     return enqueueLogical('insert_command_history',selection,receipt);

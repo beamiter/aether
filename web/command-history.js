@@ -83,9 +83,9 @@ function historyQuery(text) {
 
 // Both recall surfaces use native buttons. Leave normal text editing, select
 // controls, IME candidate selection and focused button activation to WebKit.
-function eligibleKey(event) {
+function eligibleKey(event, shift = false) {
   return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
-    !event.getModifierState?.('AltGraph') && !event.metaKey && !event.shiftKey;
+    !event.getModifierState?.('AltGraph') && !event.metaKey && Boolean(event.shiftKey) === shift;
 }
 
 export function recallKey(event) {
@@ -121,7 +121,7 @@ function preview(text, limit) {
   return text.slice(0, end) + '…';
 }
 
-export function installCommandHistory(document, {context, invoke, insert, returnToTerminal, announce}) {
+export function installCommandHistory(document, {context, invoke, copy, insert, returnToTerminal, announce}) {
   const toggle = document.querySelector('#command-history-open');
   const dialog = document.querySelector('#command-history');
   const form = document.querySelector('#command-history-form');
@@ -133,6 +133,12 @@ export function installCommandHistory(document, {context, invoke, insert, return
   const reset = document.querySelector('#command-history-reset');
   const submit = document.querySelector('#command-history-form button[type="submit"]');
   const results = document.querySelector('#command-history-results');
+  const panel = document.querySelector('#command-history-preview');
+  const detail = document.querySelector('#command-history-detail');
+  const command = document.querySelector('#command-history-text');
+  const location = document.querySelector('#command-history-location');
+  const back = document.querySelector('#command-history-back');
+  const copyButton = document.querySelector('#command-history-copy');
   const retry = document.querySelector('#command-history-retry');
   const previousPage = document.querySelector('#command-history-prev');
   const nextPage = document.querySelector('#command-history-next');
@@ -154,6 +160,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
 
   function retire() {
     clearTimeout(active?.compositionTimer);
+    hidePreview();
     active = null;
     query.value = '';
     cwd.replaceChildren();
@@ -223,36 +230,112 @@ export function installCommandHistory(document, {context, invoke, insert, return
     entry?.button.setAttribute('aria-current', 'true');
   }
 
+  function hidePreview() {
+    if (active) active.preview = null;
+    panel.hidden = true;
+    results.hidden = false;
+    command.textContent = location.textContent = '';
+    copyButton.disabled = true;
+  }
+
+  function available(view, entry) {
+    return view && entry && current(view) && view.catalogId && !view.loading &&
+      !view.composing && !view.inserting && view.entries.includes(entry) &&
+      view.matches.text === query.value && view.matches.directory === cwd.value &&
+      view.matches.result === outcome.value;
+  }
+
+  function showPreview(view, entry) {
+    if (!available(view, entry)) return;
+    select(view, entry);
+    view.preferred = entry.row.id;
+    view.preview = entry;
+    panel.hidden = false;
+    results.hidden = true;
+    command.textContent = entry.row.command;
+    location.textContent = entry.row.cwd ?? 'Directory unavailable';
+    detail.scrollTop = 0;
+    render(view);
+    detail.focus();
+  }
+
+  function returnToList() {
+    if (!active?.preview || !current(active)) return;
+    hidePreview();
+    render(active);
+    const button = active.selected?.button;
+    (button && !button.disabled ? button : query).focus();
+  }
+
+  async function copyCommand() {
+    const view = active, entry = view?.preview;
+    if (!available(view, entry) || view.copying || view.selected !== entry) return;
+    // Only the native record contains the complete command, including spaces.
+    // Navigating away while the clipboard is busy must not relabel another row.
+    view.copying = true;
+    if (document.activeElement === copyButton) detail.focus();
+    copyButton.disabled = true;
+    status.textContent = 'Copying command…';
+    let message = 'Command copied.';
+    try {
+      await copy(entry.row.command);
+    } catch (error) {
+      message = 'Copy failed. ' + String(error?.message ?? error);
+    } finally {
+      view.copying = false;
+      if (current(view) && view.preview && !view.inserting) {
+        copyButton.disabled = false;
+        if (view.preview === entry) status.textContent = message;
+      }
+    }
+  }
+
   function createEntry(view, row) {
     const item = document.createElement('li');
     const button = document.createElement('button');
-    const entry = {item, button, row};
+    const inspect = document.createElement('button');
+    const entry = {item, button, row, inspect};
     button.type = 'button';
     button.textContent = preview(row.command, 1024);
-    button.addEventListener('focus', () => {
-      if (!view.entries.includes(entry)) return;
+    const highlight = () => {
+      if (view.preview || !view.entries.includes(entry)) return;
       view.preferred = row.id;
       select(view, entry);
-    });
-    button.addEventListener('click', () => recall(view, entry));
+    };
+    button.addEventListener('focus', highlight);
+    button.addEventListener('click', () => !view.preview && recall(view, entry));
+    inspect.type = 'button';
+    inspect.className = 'history-preview';
+    inspect.textContent = 'Preview';
+    inspect.title = 'Preview the full command and directory (F4)';
+    inspect.setAttribute('aria-keyshortcuts', 'F4');
+    inspect.setAttribute('aria-controls', panel.id);
+    inspect.addEventListener('focus', highlight);
+    inspect.addEventListener('click', () => { if (!view.preview) showPreview(view, entry); });
     const metadata = document.createElement('span');
     metadata.id = 'command-history-meta-' + row.id;
     const kind = row.outcome;
     metadata.className = kind === 'success' ? 'succeeded' : kind === 'failure' ? 'failed' : kind;
     const time = row.endTimeMs == null ? null : new Date(row.endTimeMs);
-    metadata.textContent = [
+    entry.summary = [
       outcomeLabels[kind] + ' · exit ' + row.exitCode,
       time && Number.isFinite(time.getTime()) ? date.format(time) : '',
-      row.cwd ? preview(row.cwd, 512) : '',
     ].filter(Boolean).join(' · ');
+    metadata.textContent = entry.summary + (row.cwd ? ' · ' + preview(row.cwd, 512) : '');
     button.setAttribute('aria-describedby', metadata.id);
-    item.append(button, metadata);
+    button.id = 'command-history-command-' + row.id;
+    inspect.setAttribute('aria-describedby', button.id + ' ' + metadata.id);
+    item.append(button, metadata, inspect);
     return entry;
   }
 
   function render(view) {
     if (!current(view)) return;
-    const focused = view.entries.some(entry => entry.button === document.activeElement);
+    // Restoring focus to a different action can turn the next Enter from
+    // preview into insertion, even if the same record survived filtering.
+    const focused = view.entries.find(entry => entry.button === document.activeElement ||
+      entry.inspect === document.activeElement);
+    const control = focused?.inspect === document.activeElement ? 'inspect' : 'button';
     const matches = filtered(view), count = matches.length;
     const start = view.page * pageSize, rows = matches.slice(start, start + pageSize);
     const busy = view.inserting || view.loading || view.composing;
@@ -275,13 +358,22 @@ export function installCommandHistory(document, {context, invoke, insert, return
       view.entries = rows.map(row => visible.get(row) ?? createEntry(view, row));
       results.replaceChildren(...view.entries.map(entry => entry.item));
     }
-    for (const {button} of view.entries) {
-      if (button.disabled !== busy) button.disabled = busy;
+    for (const {button, inspect} of view.entries) {
+      if (button.disabled !== busy) button.disabled = inspect.disabled = busy;
     }
     const preferred = view.entries.find(entry => entry.row.id === view.preferred);
     if (!preferred) view.preferred = null;
     select(view, preferred ?? view.entries[0]);
-    if (focused && !busy) (view.selected?.button ?? query).focus();
+    if (view.preview) {
+      copyButton.disabled = busy || Boolean(view.copying);
+      if (!busy) status.textContent = [
+        ...(view.error ? [view.error] : []),
+        'Command ' + (start + view.entries.indexOf(view.preview) + 1) + ' of ' + count,
+        view.preview.summary, 'Ctrl+P / Ctrl+N to browse this page · Enter to insert for review.',
+      ].join(' · ');
+      return;
+    }
+    if (focused && !busy) (view.selected?.[control] ?? query).focus();
     else if (!busy) view.selected?.button.scrollIntoView?.({block: 'nearest'});
     if (view.composing) status.textContent = 'Finish typing to update command history.';
     else if (view.loading) status.textContent = 'Loading command history…';
@@ -293,7 +385,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
         start ? `Showing ${start + 1}–${start + rows.length}.` : `Showing the first ${pageSize}.`,
         `Page ${view.page + 1} of ${Math.ceil(count / pageSize)}.`,
       ] : []),
-      ...(count ? ['↑ ↓ to browse · Enter to insert for review.'] : []),
+      ...(count ? ['↑ ↓ to browse · F4 to preview · Enter to insert for review.'] : []),
       ...view.diagnostics,
     ].join(' ');
   }
@@ -303,6 +395,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
     if (!view || !current(view) || view.loading || view.inserting || view.composing) return;
     const page = view.page + step;
     if (page < 0 || page * pageSize >= view.matches.rows.length) return;
+    if (view.preview) { hidePreview(); query.focus(); }
     view.page = page;
     view.preferred = null;
     // A paging button can disable itself at the boundary. Move focus before
@@ -312,8 +405,9 @@ export function installCommandHistory(document, {context, invoke, insert, return
   }
 
   async function recall(view, entry) {
-    if (!entry || !view.entries.includes(entry) || !current(view) ||
-        view.loading || view.inserting || view.composing || !view.catalogId) return;
+    if (!available(view, entry)) return;
+    if (document.activeElement === submit || document.activeElement === entry.button)
+      (view.preview ? detail : query).focus();
     view.inserting = true;
     view.preferred = entry.row.id;
     view.error = null;
@@ -338,6 +432,8 @@ export function installCommandHistory(document, {context, invoke, insert, return
   }
 
   function load(view) {
+    if (document.activeElement === retry) query.focus();
+    hidePreview();
     view.loading = true;
     view.error = view.catalogId = view.preferred = view.matches = null;
     view.page = 0;
@@ -382,6 +478,10 @@ export function installCommandHistory(document, {context, invoke, insert, return
 
   function changeFilter(action) {
     if (!active || !current(active)) return;
+    if (active.preview) {
+      if ([detail, copyButton, back].includes(document.activeElement)) query.focus();
+      hidePreview();
+    }
     if (action === 'd' && active.cwd) cwd.value = cwd.value === active.cwd ? '' : active.cwd;
     if (action === 'o') outcome.value = outcomeOrder[(outcomeOrder.indexOf(outcome.value) + 1) % outcomeOrder.length];
     if (action === 'u') active.unique = !active.unique;
@@ -399,7 +499,13 @@ export function installCommandHistory(document, {context, invoke, insert, return
   toggle.addEventListener('click', () => open());
   document.querySelector('#command-history-close').addEventListener('click', () => close(true));
   dialog.addEventListener('close', () => { if (!dialog.open) retire(); });
-  dialog.addEventListener('cancel', retire);
+  dialog.addEventListener('cancel', event => {
+    if (!active?.preview) return retire();
+    event.preventDefault();
+    returnToList();
+  });
+  back.addEventListener('click', returnToList);
+  copyButton.addEventListener('click', copyCommand);
   previousPage.addEventListener('click', () => turnPage(-1));
   nextPage.addEventListener('click', () => turnPage(1));
   retry.addEventListener('click', () => { if (active && !active.loading && !active.inserting && !active.composing) load(active); });
@@ -409,6 +515,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
   for (const control of [cwd, outcome]) control.addEventListener('change', () => changeFilter());
   function beginComposition() {
     if (!active) return;
+    if (active.preview) hidePreview();
     clearTimeout(active.compositionTimer);
     active.compositionTimer = null;
     if (active.composing) return;
@@ -444,7 +551,13 @@ export function installCommandHistory(document, {context, invoke, insert, return
   });
   dialog.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) heldEnter.add(event.code);
-    if (!eligibleKey(event) || !active || active.composing || !current(active)) return;
+    if (!active || active.composing || !current(active)) return;
+    if (active.preview && eligibleKey(event, true) && event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'c') {
+      event.preventDefault();
+      if (!event.repeat) copyCommand();
+      return;
+    }
+    if (!eligibleKey(event)) return;
     if (event.altKey) {
       if (event.ctrlKey || (event.key !== 'PageUp' && event.key !== 'PageDown')) return;
       event.preventDefault();
@@ -457,13 +570,43 @@ export function installCommandHistory(document, {context, invoke, insert, return
       if (!event.repeat && (key !== 'd' || active.cwd)) changeFilter(key);
       return;
     }
-    if (active.inserting) return;
-    if (event.ctrlKey && key === 'f') {
+    // Repeated native cancel events may not be cancelable in Chromium.
+    // Consume Escape here so one press only leaves the detail view.
+    if (!event.ctrlKey && key === 'escape' && active.preview) {
       event.preventDefault();
-      if (!event.repeat) { query.focus(); query.select(); }
+      if (!event.repeat) returnToList();
       return;
     }
-    moveRecallFocus(event, query, active.entries.map(entry => entry.button), active.selected?.button,
+    if (active.inserting) return;
+    if (!event.ctrlKey && key === 'f4') {
+      event.preventDefault();
+      if (!event.repeat) {
+        if (active.preview) returnToList();
+        else showPreview(active, active.selected);
+      }
+      return;
+    }
+    if (event.ctrlKey && key === 'f') {
+      event.preventDefault();
+      if (!event.repeat) {
+        if (active.preview) { hidePreview(); render(active); }
+        query.focus(); query.select();
+      }
+      return;
+    }
+    if (active.preview) {
+      if (event.ctrlKey && (key === 'n' || key === 'p')) {
+        event.preventDefault();
+        const index = active.entries.indexOf(active.preview);
+        showPreview(active, active.entries[index + (key === 'n' ? 1 : -1)]);
+      } else if (event.target === detail && !event.ctrlKey && key === 'enter') {
+        event.preventDefault();
+        if (!event.repeat) recall(active, active.preview);
+      }
+      return;
+    }
+    const control = event.target === active.selected?.inspect ? 'inspect' : 'button';
+    moveRecallFocus(event, query, active.entries.map(entry => entry[control]), active.selected?.[control],
       (from, step) => results.clientHeight > 0
         ? pageIndex(active.entries, from, step, results.clientHeight, entry => entry.item)
         : undefined);

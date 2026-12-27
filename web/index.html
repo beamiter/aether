@@ -200,6 +200,16 @@
   </form>
   <p id="command-history-status" role="status"></p>
   <ul id="command-history-results"></ul>
+  <section id="command-history-preview" aria-label="Command preview" hidden>
+    <div>
+      <button id="command-history-back" type="button" aria-keyshortcuts="F4" title="Back to results (F4 or Esc)">Back to results</button>
+      <button id="command-history-copy" type="button" aria-keyshortcuts="Control+Shift+C" title="Copy the complete command (Ctrl+Shift+C)">Copy command</button>
+    </div>
+    <div id="command-history-detail" role="region" aria-label="Full command and directory" tabindex="0">
+      <pre id="command-history-text"></pre>
+      <p id="command-history-location"></p>
+    </div>
+  </section>
 </dialog>
 <dialog id="appearance" aria-labelledby="appearance-title">
   <h2 id="appearance-title">Appearance and terminal settings</h2>

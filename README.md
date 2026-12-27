@@ -2174,6 +2174,13 @@ History shows up to 100 matches per page. Page Up and Page Down move by
 the visible list height on that page. Use **Previous page** and
 **Next page** or `Alt+PageUp` and `Alt+PageDown` to browse the loaded
 records. Changing a filter or reloading returns to the first page.
+
+Choose **Preview** or press `F4` to read the complete recorded command and
+directory. Use `Ctrl+P` and `Ctrl+N` to preview other results on this page.
+**Copy command** (`Ctrl+Shift+C`) copies only the command, preserving
+spaces and leaving the prompt untouched. Press `Esc` or `F4` to return to
+the selected row, or `Ctrl+F` to edit the search.
+
 Activate a command or choose **Insert selected**.
 The exact native record is inserted into the original live shell prompt for
 review. Press Enter in the shell to execute it. Changing panes or prompts closes

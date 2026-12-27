@@ -114,7 +114,7 @@ def exercise_commands(driver):
         document.activeElement.id === 'command-history-query' && document.activeElement.value === 'result-4'
     """, "palette did not route the exact history query")
     check(driver, """
-        document.querySelectorAll('#command-history-results button').length === 1 &&
+        document.querySelectorAll('#command-history-results button:first-child').length === 1 &&
         !document.querySelector('#command-history-here').disabled
     """, "the latest command and working directory were not available")
     driver.type("#command-history-query", "\ue009dou\ue000")
@@ -122,24 +122,38 @@ def exercise_commands(driver):
         document.querySelector('#command-history-here').getAttribute('aria-pressed') === 'true' &&
         document.querySelector('#command-history-unique').getAttribute('aria-pressed') === 'true' &&
         document.querySelector('#command-history-outcome').value === 'success' &&
-        document.querySelectorAll('#command-history-results button').length === 1
+        document.querySelectorAll('#command-history-results button:first-child').length === 1
     """, "combined history filters lost the current successful command")
     driver.click("#command-history-reset")
     driver.type("#command-history-query", "\ue009\ue010\ue000")
     check(driver, """
         document.activeElement === document.querySelector('#command-history-results li:last-child button')
     """, "Ctrl+End did not reach the last command")
-    driver.type("#command-history-results button:focus", "\ue009f\ue000")
+    driver.type("#command-history-results button:first-child:focus", "\ue009f\ue000")
     check(driver, "document.activeElement.id === 'command-history-query'", "Ctrl+F did not return to search")
     driver.type("#command-history-query", "cmd:result-3 exit:0 -is:failed")
     check(driver, """
-        document.querySelectorAll('#command-history-results button').length === 1 &&
-        document.querySelector('#command-history-results button').textContent.includes('result-3')
+        document.querySelectorAll('#command-history-results button:first-child').length === 1 &&
+        document.querySelector('#command-history-results button:first-child').textContent.includes('result-3')
     """, "structured filters did not find the expected jsh command")
+    driver.click("#command-history-results .history-preview")
+    check(driver, """
+        document.activeElement.id === 'command-history-detail' &&
+        document.querySelector('#command-history-text').textContent ===
+          document.querySelector('#command-history-results button:first-child').textContent &&
+        document.querySelector('#command-history-location').textContent.startsWith('/') &&
+        !document.querySelector('#command-history-copy').disabled
+    """, "history preview did not show the original command and directory")
+    driver.type("#command-history-detail", "\ue00c")
+    check(driver, """
+        document.activeElement === document.querySelector('#command-history-results button:first-child') &&
+        !document.querySelector('#command-history-text').textContent &&
+        !document.querySelector('#command-history-location').textContent
+    """, "Escape did not restore the selected command and clear its preview")
     driver.type("#command-history-query", " exit:bad")
     check(driver, """
         document.querySelector('#command-history-query').getAttribute('aria-invalid') === 'true' &&
-        !document.querySelector('#command-history-results button') &&
+        !document.querySelector('#command-history-results button:first-child') &&
         document.querySelector('#command-history-form button[type=submit]').disabled
     """, "an invalid exit code left a stale command available for insertion")
     driver.click("#command-history-close")
