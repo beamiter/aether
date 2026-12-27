@@ -290,7 +290,8 @@ function searchSetup(){
   setSelectionRange(start,end){this.selection=[start,end];this.selectionStart=start;this.selectionEnd=end;},addEventListener(n,f){this.handlers[n]=f;}});
  let owner={session:'owner',epoch:1,generation:1};
  const requests=[];
- const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},form:element(),query:element(),find:element(),older:element(),newer:element(),cancel:element(),status:element(),useSelection:element(),enabled:()=>true};
+ const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},form:element(),query:element(),find:element(),older:element(),newer:element(),
+  oldest:element(),newest:element(),cancel:element(),status:element(),useSelection:element(),enabled:()=>true};
  const output=element(), older=element();
  const document={activeElement:controls.query,body:element(),hasFocus:()=>true};
  controls.query.focus=()=>{document.activeElement=controls.query;};
@@ -1184,6 +1185,98 @@ test('search navigates newer matches and retains selection/count after reaching 
  h.requests[3].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'needle newest'),start:0,end:6,position:1,found:2,complete:true});await newer;
  assert.match(h.controls.status.textContent,/Match 1 of 2\./);
  assert.equal(h.output.value,'needle newest');
+});
+
+const jumpReply=(position,found,complete=false)=>({
+ kind:'match',id:1,epoch:1,snapshot:page(1,'needle '+position),start:0,end:6,position,found,complete,can_seek:true,
+});
+test('Ctrl+End scans to the oldest result without flashing intermediate selections and Ctrl+Home returns',async()=>{
+ const h=searchSetup(),{output,controls:c,requests}=h;
+ const jump=(key,extra={})=>output.handlers.keydown({key,target:output,ctrlKey:true,preventDefault(){},...extra});
+ assert.equal(c.oldest.disabled,true);
+ const first=h.find('needle');
+ requests[0].resolve(jumpReply(1,1));await first;
+ assert.equal(c.oldest.disabled,false);
+ assert.equal(c.newest.disabled,true);
+ for(const props of [{shiftKey:true},{isComposing:true},{keyCode:229},{altKey:true},{ctrlKey:false},{metaKey:true},{defaultPrevented:true},{target:c.query}]){
+  await jump('End',{...props,preventDefault(){assert.fail('stole browser or IME shortcut');}});
+ }
+ await jump('End',{repeat:true});
+ await jump('Home');
+ assert.equal(requests.length,1);
+ const oldest=jump('End');
+ assert.equal(c.oldest.disabled,true);
+ assert.equal(c.cancel.disabled,false);
+ assert.match(c.status.textContent,/oldest/);
+ await c.oldest.handlers.click();
+ await c.newer.handlers.click();
+ assert.equal(requests.length,2);
+ requests[1].resolve({kind:'more',id:1,epoch:1});await Promise.resolve();
+ assert.equal(requests.length,3);
+ assert.deepEqual(requests[2].args.search,requests[1].args.search);
+ assert.deepEqual(requests[1].args.search,{id:1,query:'needle',match_case:true,regex:false,restart:false,direction:'oldest'});
+ assert.equal(output.value,'needle 1');
+ requests[2].resolve(jumpReply(81,81,true));await oldest;
+ assert.equal(output.value,'needle 81');
+ assert.deepEqual(output.selection,[0,6]);
+ assert.match(c.status.textContent,/Match 81 of 81\./);
+ assert.equal(c.oldest.disabled,true);
+ assert.equal(c.older.disabled,true);
+ assert.equal(c.newest.disabled,false);
+ const newest=jump('Home');
+ assert.deepEqual(requests[3].args.search,{...requests[1].args.search,direction:'newest'});
+ requests[3].resolve(jumpReply(1,81,true));await newest;
+ assert.equal(output.value,'needle 1');
+ assert.match(c.status.textContent,/Match 1 of 81\./);
+ assert.equal(c.newest.disabled,true);
+ assert.equal(c.oldest.disabled,false);
+});
+
+test('older helpers keep normal navigation and never receive unsupported jumps',async()=>{
+ const h=searchSetup(),{output,controls:c,requests}=h;
+ const first=h.find('needle'),reply=jumpReply(1,1);
+ delete reply.can_seek;
+ requests[0].resolve(reply);await first;
+ assert.equal(c.older.disabled,false);
+ for(const key of ['Home','End']){
+  output.handlers.keydown({key,target:output,ctrlKey:true,preventDefault(){assert.fail('legacy key consumed');}});
+ }
+ for(const button of [c.newest,c.oldest]){
+  assert.equal(button.disabled,true);
+  await button.handlers.click();
+ }
+ assert.equal(requests.length,1);
+});
+
+test('late jumps cannot overwrite a canceled search, edited query, switched shell or rotated attachment',async()=>{
+ for(const retire of [h=>h.controls.cancel.handlers.click(),h=>h.controls.query.handlers.input(),h=>h.switchTo('other'),h=>h.rotate()]){
+  const h=searchSetup(),{controls:c,requests,output}=h;
+  const first=h.find('needle');
+  requests[0].resolve(jumpReply(1,1));await first;
+  const pending=c.oldest.handlers.click();
+  retire(h);
+  const old=output.value,status=c.status.textContent;
+  requests[1].resolve(jumpReply(97,97,true));await pending;
+  assert.equal(output.value,old);
+  assert.equal(c.status.textContent,status);
+  assert.equal(c.newest.disabled,true);
+  assert.equal(c.oldest.disabled,true);
+  assert.equal(requests.length,2);
+ }
+});
+
+test('edge jumps require exact positions and cannot lose known counts',async()=>{
+ for(const reply of [jumpReply(3,4,true),jumpReply(1,1,true),jumpReply(7,7),jumpReply(65537,65537,true),
+                     {kind:'end',id:1,epoch:1,found:8,complete:true}]){
+  const h=searchSetup(),{controls:c,requests,output}=h;
+  const first=h.find('needle');
+  requests[0].resolve(jumpReply(1,2));await first;
+  const pending=c.oldest.handlers.click();
+  requests[1].resolve(reply);await pending;
+  assert.equal(output.value,'needle 1');
+  assert.match(c.status.textContent,/invalid history search (count|response)/);
+  assert.equal(c.newest.disabled,true);
+ }
 });
 
 test('Enter and Shift+F3 step existing search and a closed panel cannot navigate',async()=>{

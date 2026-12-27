@@ -1703,6 +1703,7 @@ const history=installHistory({older:document.querySelector('#history-older'),new
   matchCase:document.querySelector('#history-find-case'),regex:document.querySelector('#history-find-regex'),
   useSelection:document.querySelector('#history-find-selection'),
   find:document.querySelector('#history-find'),older:document.querySelector('#history-find-older'),newer:document.querySelector('#history-find-newer'),
+  oldest:document.querySelector('#history-find-oldest'),newest:document.querySelector('#history-find-newest'),
   cancel:document.querySelector('#history-find-cancel'),status:document.querySelector('#history-find-status'),
   enabled:attachment=>!restoringLocalLayout&&!recovery&&(attachment.session!==sshSession||attachment===sshHistoryOwner)}});
 const localView=()=>owner&&owner.session!==sshSession&&!changingTab&&!recovery&&!restoringLocalLayout?owner:null;

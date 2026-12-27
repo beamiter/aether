@@ -11,7 +11,12 @@ use jterm_engine::{
     },
     terminal::Terminal,
 };
-use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU32,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +24,14 @@ pub(crate) enum SearchDirection {
     #[default]
     Older,
     Newer,
+    Oldest,
+    Newest,
+}
+
+impl SearchDirection {
+    pub(crate) fn seeks_edge(self) -> bool {
+        matches!(self, Self::Oldest | Self::Newest)
+    }
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -50,6 +63,9 @@ impl HistorySearchRequest {
         if self.restart && self.reuse_page.is_some() {
             return Err("a new history search cannot reuse a previous page".into());
         }
+        if self.restart && self.direction.seeks_edge() {
+            return Err("select a history match before jumping".into());
+        }
         validate_query(&self.query)?;
         Ok(())
     }
@@ -66,6 +82,8 @@ pub enum HistorySearchResponse {
         projection: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page_id: Option<NonZeroU32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        can_seek: bool,
         start: usize,
         end: usize,
         position: usize,
@@ -150,6 +168,18 @@ enum SearchCursor {
     Pattern(pattern::HistorySearch),
     Complete,
 }
+
+enum Target {
+    Index(usize),
+    More { pending: bool },
+    End,
+}
+
+// Keep PTY input and cancellation responsive even when many matches share
+// a page. An engine page transition can yield sooner.
+const SEEK_BATCH: usize = 256;
+const SEEK_QUANTUM: usize = 16;
+const SEEK_BUDGET: Duration = Duration::from_millis(4);
 
 fn utf16_len(text: &str) -> usize {
     if text.is_ascii() {
@@ -375,6 +405,97 @@ impl HistorySearch {
         self.navigate(terminal, epoch, projection, SearchDirection::Older, None)
     }
 
+    /// Advance the native cursor once. Only navigate commits the visible
+    /// selection, so stopping a multi-step jump keeps the last copy receipt.
+    fn scan_next(&mut self, terminal: &Terminal, source_end: u64) -> Result<Target, String> {
+        let progress = match &mut self.search {
+            SearchCursor::Literal(search) => search.step(terminal)?,
+            SearchCursor::Pattern(search) => search.step(terminal, &self.windows)?,
+            SearchCursor::Complete => return Ok(Target::End),
+        };
+        let mut found = match progress {
+            HistorySearchProgress::More => {
+                return Ok(Target::More {
+                    pending: matches!(self.search, SearchCursor::Pattern(_)),
+                })
+            }
+            HistorySearchProgress::End => {
+                // Drop the scan's capture, worker state and match buffer.
+                self.search = SearchCursor::Complete;
+                return Ok(Target::End);
+            }
+            HistorySearchProgress::Match(found) => found,
+        };
+        let index = self.matches.len();
+        if index >= 65_536 {
+            return Err(
+                "History navigation exceeds its 65,536-match limit. Refine the query.".into(),
+            );
+        }
+        let key = (
+            source_end - (found.offset + found.row_count) as u64,
+            found.row_count,
+        );
+        if let Some(text) = self.windows.get(&key) {
+            if !Arc::ptr_eq(text, &found.text) && **text != *found.text {
+                return Err("History match changed. Start a new search.".into());
+            }
+            found.text = text.clone();
+        } else {
+            // A new window always takes priority over cached paint.
+            self.projection = None;
+            if self.retained_bytes + found.text.len() > MAX_NAVIGATION_BYTES {
+                return Err(
+                    "History navigation exceeds its 8 MiB text limit. Refine the query.".into(),
+                );
+            }
+            self.retained_bytes += found.text.len();
+            self.windows.insert(key, found.text.clone());
+        }
+        self.matches.push((found, source_end));
+        Ok(Target::Index(index))
+    }
+
+    fn target(
+        &mut self,
+        terminal: &Terminal,
+        source_end: u64,
+        direction: SearchDirection,
+    ) -> Result<Target, String> {
+        if direction.seeks_edge() && self.selected.is_none() {
+            return Err("Select a history match before jumping.".into());
+        }
+        match direction {
+            SearchDirection::Newest => Ok(Target::Index(0)),
+            SearchDirection::Newer => Ok(self
+                .selected
+                .and_then(|s| s.index.checked_sub(1))
+                .map_or(Target::End, Target::Index)),
+            SearchDirection::Older => {
+                let index = self.selected.map_or(0, |s| s.index + 1);
+                if index < self.matches.len() {
+                    Ok(Target::Index(index))
+                } else {
+                    self.scan_next(terminal, source_end)
+                }
+            }
+            SearchDirection::Oldest => {
+                let started = Instant::now();
+                for step in 1..=SEEK_BATCH {
+                    match self.scan_next(terminal, source_end)? {
+                        Target::End => return Ok(Target::Index(self.matches.len() - 1)),
+                        Target::More { pending } => return Ok(Target::More { pending }),
+                        Target::Index(_) => {}
+                    }
+                    if step % SEEK_QUANTUM == 0 && started.elapsed() >= SEEK_BUDGET {
+                        break;
+                    }
+                }
+                Ok(Target::More { pending: false })
+            }
+        }
+    }
+
     pub(crate) fn navigate(
         &mut self,
         terminal: &Terminal,
@@ -390,138 +511,79 @@ impl HistorySearch {
             self.projection = None;
             return Err("History changed. Start a new search.".into());
         }
-        let target = match direction {
-            SearchDirection::Older => Some(self.selected.map_or(0, |s| s.index + 1)),
-            SearchDirection::Newer => self.selected.and_then(|s| s.index.checked_sub(1)),
-        };
-        let progress = if let Some(index) = target.filter(|index| *index < self.matches.len()) {
-            let (found, captured_end) = &self.matches[index];
-            let appended = (extent.end - captured_end) as usize;
-            HistorySearchProgress::Match(HistoryMatch {
-                revision: found.revision,
-                offset: found.offset + appended,
-                total_rows: found.total_rows + appended,
-                row_count: found.row_count,
-                text: found.text.clone(),
-                range: found.range.clone(),
-            })
-        } else if matches!(direction, SearchDirection::Newer) {
-            HistorySearchProgress::End
-        } else {
-            let progress = match &mut self.search {
-                SearchCursor::Literal(search) => search.step(terminal)?,
-                SearchCursor::Pattern(search) => search.step(terminal, &self.windows)?,
-                SearchCursor::Complete => HistorySearchProgress::End,
-            };
-            match progress {
-                HistorySearchProgress::Match(mut found) => {
-                    if self.matches.len() >= 65_536 {
-                        return Err(
-                            "History navigation exceeds its 65,536-match limit. Refine the query."
-                                .into(),
-                        );
-                    }
-                    let key = (
-                        extent.end - (found.offset + found.row_count) as u64,
-                        found.row_count,
-                    );
-                    if let Some(text) = self.windows.get(&key) {
-                        if !Arc::ptr_eq(text, &found.text) && **text != *found.text {
-                            return Err("History match changed. Start a new search.".into());
-                        }
-                        found.text = text.clone();
-                    } else {
-                        // A new window always takes priority over cached paint.
-                        self.projection = None;
-                        if self.retained_bytes + found.text.len() > MAX_NAVIGATION_BYTES {
-                            return Err("History navigation exceeds its 8 MiB text limit. Refine the query.".into());
-                        }
-                        self.retained_bytes += found.text.len();
-                        self.windows.insert(key, found.text.clone());
-                    }
-                    let cached = HistoryMatch {
-                        revision: found.revision,
-                        offset: found.offset,
-                        total_rows: found.total_rows,
-                        row_count: found.row_count,
-                        text: found.text.clone(),
-                        range: found.range.clone(),
-                    };
-                    self.matches.push((cached, extent.end));
-                    HistorySearchProgress::Match(found)
-                }
-                HistorySearchProgress::End => {
-                    // Navigation and copy need only the selected windows. Drop
-                    // the scan's capture, worker state and match buffer now.
-                    self.search = SearchCursor::Complete;
-                    HistorySearchProgress::End
-                }
-                more => more,
-            }
-        };
+        let target = self.target(terminal, extent.end, direction)?;
         let complete = matches!(self.search, SearchCursor::Complete);
-        Ok(match progress {
-            HistorySearchProgress::Match(found) => {
-                let delivery = projection
-                    .map(|request| self.project_match(terminal, &found, request, reuse_page))
-                    .transpose()?;
-                // Commit only after projection succeeds. A busy encoder must
-                // leave the previous selection copyable and this hit retryable.
-                let index = target.expect("a match has a navigation target");
-                let (start, end) = self.utf16_range(&found);
-                self.selected = Some(Selection {
-                    index,
-                    utf16_start: start,
-                    utf16_end: end,
-                });
-                let (projection, page_id) = match delivery {
-                    Some(Delivery::Reuse(owner, page_id)) => {
-                        return Ok(HistorySearchResponse::PageMatch {
-                            id,
-                            epoch,
-                            owner,
-                            page_id,
-                            start,
-                            end,
-                            position: index + 1,
-                            found: self.matches.len(),
-                            complete,
-                        });
-                    }
-                    Some(Delivery::Full(json, page_id)) => (Some(json), page_id),
-                    None => (None, None),
-                };
-                HistorySearchResponse::Match {
+        let index = match target {
+            Target::Index(index) => index,
+            Target::More { pending } => {
+                return Ok(HistorySearchResponse::More { id, epoch, pending })
+            }
+            Target::End => {
+                return Ok(HistorySearchResponse::End {
                     id,
                     epoch,
-                    snapshot: HistorySnapshot {
-                        epoch,
-                        revision: found.revision.to_string(),
-                        offset: found.offset,
-                        total_rows: found.total_rows,
-                        row_count: Some(found.row_count),
-                        text: found.text.to_string(),
-                    },
-                    projection,
+                    found: self.matches.len(),
+                    complete,
+                })
+            }
+        };
+        let (cached, captured_end) = &self.matches[index];
+        let appended = (extent.end - captured_end) as usize;
+        let found = HistoryMatch {
+            revision: cached.revision,
+            offset: cached.offset + appended,
+            total_rows: cached.total_rows + appended,
+            row_count: cached.row_count,
+            text: cached.text.clone(),
+            range: cached.range.clone(),
+        };
+        let delivery = projection
+            .map(|request| self.project_match(terminal, &found, request, reuse_page))
+            .transpose()?;
+        // Commit only after projection succeeds. A busy encoder must
+        // leave the previous selection copyable and this hit retryable.
+        let (start, end) = self.utf16_range(&found);
+        self.selected = Some(Selection {
+            index,
+            utf16_start: start,
+            utf16_end: end,
+        });
+        let (projection, page_id) = match delivery {
+            Some(Delivery::Reuse(owner, page_id)) => {
+                return Ok(HistorySearchResponse::PageMatch {
+                    id,
+                    epoch,
+                    owner,
                     page_id,
                     start,
                     end,
                     position: index + 1,
                     found: self.matches.len(),
                     complete,
-                }
+                });
             }
-            HistorySearchProgress::More => HistorySearchResponse::More {
-                id,
+            Some(Delivery::Full(json, page_id)) => (Some(json), page_id),
+            None => (None, None),
+        };
+        Ok(HistorySearchResponse::Match {
+            id,
+            epoch,
+            snapshot: HistorySnapshot {
                 epoch,
-                pending: matches!(self.search, SearchCursor::Pattern(_)),
+                revision: found.revision.to_string(),
+                offset: found.offset,
+                total_rows: found.total_rows,
+                row_count: Some(found.row_count),
+                text: found.text.to_string(),
             },
-            HistorySearchProgress::End => HistorySearchResponse::End {
-                id,
-                epoch,
-                found: self.matches.len(),
-                complete,
-            },
+            projection,
+            page_id,
+            can_seek: true,
+            start,
+            end,
+            position: index + 1,
+            found: self.matches.len(),
+            complete,
         })
     }
 }
@@ -547,6 +609,204 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         panic!("history search worker did not complete");
+    }
+
+    #[test]
+    fn jumping_requires_a_delivered_hit_and_legacy_matches_never_advertise_it() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.feed(b"needle\r\n\r\n").unwrap();
+        let mut search = HistorySearch::new(1, "needle".into()).unwrap();
+        for direction in [SearchDirection::Newest, SearchDirection::Oldest] {
+            let request = HistorySearchRequest {
+                id: 1,
+                query: "needle".into(),
+                restart: true,
+                direction,
+                match_case: true,
+                regex: false,
+                reuse_page: None,
+            };
+            assert!(request.validate().is_err());
+            assert!(search
+                .navigate(&terminal, 1, None, direction, None)
+                .is_err());
+        }
+        let mut value = serde_json::to_value(ready(&mut search, &terminal)).unwrap();
+        assert_eq!(value["can_seek"], true);
+        value.as_object_mut().unwrap().remove("can_seek");
+        let legacy: HistorySearchResponse = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(legacy).unwrap(), value);
+    }
+
+    #[test]
+    fn oldest_yields_without_moving_the_copy_receipt_and_resumes_after_append() {
+        for regex in [false, true] {
+            let mut terminal = Terminal::new(2, 80).unwrap();
+            for i in 0..400 {
+                terminal
+                    .feed(format!("🙂雪 row-{i:04}\r\n").as_bytes())
+                    .unwrap();
+            }
+            terminal.feed(b"\r\n").unwrap();
+            let mut search = HistorySearch::with_options(1, "🙂雪".into(), true, regex).unwrap();
+            let HistorySearchResponse::Match {
+                snapshot,
+                start,
+                end,
+                position: 1,
+                ..
+            } = ready(&mut search, &terminal)
+            else {
+                panic!("missing newest match")
+            };
+            let revision = snapshot.revision.parse().unwrap();
+            assert!(snapshot.text.contains("row-0399"));
+            let receipt = |search: &HistorySearch, terminal: &Terminal| {
+                search.copy_window(terminal, 1, 1, revision, start as u32, end as u32)
+            };
+            let jump = |search: &mut HistorySearch, terminal: &Terminal| {
+                search.navigate(terminal, 1, None, SearchDirection::Oldest, None)
+            };
+            assert!(matches!(
+                jump(&mut search, &terminal).unwrap(),
+                HistorySearchResponse::More { pending: false, .. }
+            ));
+            assert!((2..=SEEK_BATCH + 1).contains(&search.matches.len()));
+            assert_eq!(receipt(&search, &terminal).unwrap(), "🙂雪");
+            // Canceling the jump and using an ordinary step still selects #2.
+            assert!(matches!(
+                ready(&mut search, &terminal),
+                HistorySearchResponse::Match { position: 2, .. }
+            ));
+            terminal.feed("🙂雪 appended\r\n".as_bytes()).unwrap();
+            terminal.resize(3, 32).unwrap();
+            let mut reply = jump(&mut search, &terminal).unwrap();
+            for _ in 0..100 {
+                if !matches!(reply, HistorySearchResponse::More { .. }) {
+                    break;
+                }
+                reply = jump(&mut search, &terminal).unwrap();
+            }
+            let HistorySearchResponse::Match {
+                snapshot,
+                position: 400,
+                found: 400,
+                complete: true,
+                start: 0,
+                end: 3,
+                ..
+            } = reply
+            else {
+                panic!("missing oldest match")
+            };
+            assert!(snapshot.text.starts_with("🙂雪 row-0000"));
+            assert_eq!(snapshot.total_rows, terminal.history_rows());
+            assert_eq!(
+                search
+                    .copy_window(&terminal, 1, 400, revision, 0, 3)
+                    .unwrap(),
+                "🙂雪"
+            );
+            assert!(receipt(&search, &terminal).is_err());
+            let HistorySearchResponse::Match {
+                position: 1,
+                found: 400,
+                complete: true,
+                snapshot,
+                ..
+            } = search
+                .navigate(&terminal, 1, None, SearchDirection::Newest, None)
+                .unwrap()
+            else {
+                panic!("missing original newest match")
+            };
+            assert!(snapshot.text.contains("row-0399"));
+            assert!(!snapshot.text.contains("appended"));
+            assert_eq!(receipt(&search, &terminal).unwrap(), "🙂雪");
+            terminal.feed(b"\x1b[3J").unwrap();
+            assert!(jump(&mut search, &terminal).is_err());
+            assert!(receipt(&search, &terminal).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_jump_is_retryable_and_singletons_acknowledge_the_same_page() {
+        for (text, count) in [("ab", 1), ("ab 🙂ab 🙂ab", 3)] {
+            let mut terminal = Terminal::new(2, 32).unwrap();
+            terminal.feed(format!("{text}\r\n\r\n").as_bytes()).unwrap();
+            let mut search = HistorySearch::new(1, "ab".into()).unwrap();
+            let owner = Attachment {
+                session: "seek".into(),
+                epoch: 1,
+                generation: 1,
+            };
+            let format = Some((owner.clone(), crate::protocol_v4::RENDITION_VERSION, true));
+            let HistorySearchResponse::Match {
+                snapshot,
+                page_id: Some(id),
+                start,
+                end,
+                ..
+            } = ready_with_projection(&mut search, &terminal, format.clone())
+            else {
+                panic!("missing projected match")
+            };
+            let revision = snapshot.revision.parse().unwrap();
+            if count > 1 {
+                let invalid = Some((owner, crate::protocol_v4::VERSION, false));
+                assert!(search
+                    .navigate(&terminal, 1, invalid, SearchDirection::Oldest, Some(id))
+                    .is_err());
+                assert_eq!(
+                    search
+                        .copy_window(&terminal, 1, 1, revision, start as u32, end as u32)
+                        .unwrap(),
+                    "ab"
+                );
+            }
+            let edge = search
+                .navigate(
+                    &terminal,
+                    1,
+                    format.clone(),
+                    SearchDirection::Oldest,
+                    Some(id),
+                )
+                .unwrap();
+            let page = match edge {
+                HistorySearchResponse::PageMatch {
+                    page_id,
+                    start: 0,
+                    end: 2,
+                    position: 1,
+                    found: 1,
+                    complete: true,
+                    ..
+                } if count == 1 => {
+                    assert_eq!(page_id, id);
+                    id
+                }
+                HistorySearchResponse::Match {
+                    page_id: Some(new),
+                    start: 0,
+                    end: 2,
+                    position: 3,
+                    found: 3,
+                    complete: true,
+                    ..
+                } if count == 3 => {
+                    assert_ne!(new, id);
+                    new
+                }
+                _ => panic!("incorrect edge match"),
+            };
+            assert!(matches!(
+                search.navigate(&terminal, 1, format, SearchDirection::Newest, Some(page)).unwrap(),
+                HistorySearchResponse::PageMatch {
+                    page_id, position: 1, found, complete: true, ..
+                } if page_id == page && found == count
+            ));
+        }
     }
 
     #[test]

@@ -496,6 +496,11 @@ impl Relay {
         // The helper relaying stdio and the process retaining the archive
         // may upgrade separately. An older one rejects unknown request fields.
         if !self.history_navigation_supported {
+            if search.direction.seeks_edge() {
+                return Ok(Err(
+                    "Update the SSH helper and owner to jump between history matches.".into(),
+                ));
+            }
             search.reuse_page = None;
         }
         let reuse_page = search.reuse_page;
@@ -513,10 +518,11 @@ impl Relay {
         use crate::history_search::HistorySearchResponse;
         Ok(result.and_then(|mut reply| {
             match &mut reply {
-                HistorySearchResponse::Match { page_id, .. }
-                    if !self.history_navigation_supported =>
-                {
+                HistorySearchResponse::Match {
+                    page_id, can_seek, ..
+                } if !self.history_navigation_supported => {
                     *page_id = None;
+                    *can_seek = false;
                 }
                 HistorySearchResponse::PageMatch {
                     owner: source,

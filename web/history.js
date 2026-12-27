@@ -21,6 +21,7 @@ export function acceptHistory(value, epoch, rowLimit=1024) {
 }
 // Maximum ordinary page size in LiveBridge::history.
 const HISTORY_PAGE_ROWS=128;
+const MAX_HISTORY_MATCHES=65536;
 const oldestOffset=(total,rows=HISTORY_PAGE_ROWS)=>Math.max(0,total-rows);
 const validQuery=text=>text.length>0&&text.length<=128&&new TextEncoder().encode(text).length<=128&&
   !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(text);
@@ -28,6 +29,13 @@ const validQuery=text=>text.length>0&&text.length<=128&&new TextEncoder().encode
 // Keep one validated window per active search. Newer hosts accept its ID in
 // place of retransmitting every row. Legacy hosts still send the full page.
 const SEARCH_PAGE_CACHE_UNITS=256*1024;
+const seeksEdge=direction=>direction==='newest'||direction==='oldest';
+function canNavigate(search,direction){
+  if(!search?.hasHit||search.busy||seeksEdge(direction)&&!search.canSeek)return false;
+  return direction==='newest'||direction==='newer'?search.position>1:
+    !search.complete||search.position<search.found;
+}
+
 function searchWindow(search,owner,version){
   const cached=search.window;
   return cached&&cached.version===version&&cached.generation===owner.generation&&
@@ -574,9 +582,10 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     }
     searchControls.form.hidden=!enabled;
     searchControls.find.disabled=!enabled||!!activeSearch?.busy;
-    searchControls.older.disabled=!enabled||!activeSearch?.hasHit||activeSearch.busy||
-      activeSearch.complete&&activeSearch.position>=activeSearch.found;
-    if(searchControls.newer)searchControls.newer.disabled=!enabled||!activeSearch?.hasHit||activeSearch.busy||activeSearch.position<=1;
+    for(const direction of ['older','newer','oldest','newest']){
+      const button=searchControls[direction];
+      if(button)button.disabled=!enabled||!canNavigate(activeSearch,direction);
+    }
     searchControls.cancel.disabled=!enabled||!activeSearch?.busy;
     updateSelection();
   }
@@ -602,8 +611,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       activeSearch={id:++searchId,owner,query,...flags(),busy:false,hasHit:false,position:0,found:0,complete:false};
     }
     const current=activeSearch;
-    if(!current||current.owner!==owner||(!restart&&!current.hasHit))return;
-    if(!restart&&(direction==='newer'&&current.position<=1||direction==='older'&&current.complete&&current.position>=current.found))return;
+    if(!current||current.owner!==owner||!restart&&!canNavigate(current,direction))return;
     const isCurrent=()=>activeSearch===current&&getOwner()===owner;
     const remember=()=>{
       if(!current.hasHit)queryState?.recall.remember(current.query,{match_case:current.match_case,regex:current.regex});
@@ -615,7 +623,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     current.busy=true;
     if(group)group={...group,desired:group.offset,pending:null,promise:null};
     updateSearchControls();
-    searchControls.status.textContent='Searching retained history…';
+    searchControls.status.textContent=direction==='oldest'?'Searching for the oldest match…':'Searching retained history…';
     // A new request may replace the native search selection while the old
     // raw projection stays visible. Its painted cells still have row anchors.
     const previousMatch=nativeMatch;
@@ -623,23 +631,25 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     try{
       const options=format(owner);
       // Byte-limited search windows admit at least 16 rows until the oldest
-      // window. One extra step can finish the currently visible window.
-      const stepsLimit=MAX_PROJECTED_HISTORY_ROWS/16+1;
+      // window. A jump can also yield after each 16 newly cached matches.
+      const stepsLimit=MAX_PROJECTED_HISTORY_ROWS/16+1+(direction==='oldest'?MAX_HISTORY_MATCHES/16:0);
       for(let steps=0;steps<stepsLimit;steps++){
         const reusePage=current.hasHit?searchWindow(current,owner,options.frameVersion)?.id:null;
         const result=await invoke('search_local_history',{owner,...options,search:{
           id:current.id,query:current.query,match_case:current.match_case,regex:current.regex,restart,
-          ...(direction==='newer'?{direction}:{}),...(reusePage?{reuse_page:reusePage}:{})}});
+          ...(direction==='older'?{}:{direction}),...(reusePage?{reuse_page:reusePage}:{})}});
         if(!isCurrent())return;
         restart=false;
         if(!result||result.id!==current.id||result.epoch!==owner.epoch)throw new Error('invalid history search response');
         if(result.kind==='more'){
+          if(direction==='newest')throw new Error('invalid history search response');
           if(result.pending)await new Promise(resolve=>setTimeout(resolve,16));
           if(!isCurrent())return;
           continue;
         }
         if(result.kind==='end'){
-          if(result.found!==undefined&&(!Number.isSafeInteger(result.found)||result.found<0||result.found>65536||current.hasHit&&result.found<current.position))throw new Error('invalid history search count');
+          if(seeksEdge(direction))throw new Error('invalid history search response');
+          if(result.found!==undefined&&(!Number.isSafeInteger(result.found)||result.found<0||result.found>MAX_HISTORY_MATCHES||current.hasHit&&result.found<current.position))throw new Error('invalid history search count');
           if(result.complete!==undefined&&typeof result.complete!=='boolean')throw new Error('invalid history search count');
           current.found=result.found??current.found;
           current.complete=result.complete??direction==='older';
@@ -658,14 +668,16 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end>page.text.length||end<=start||
             /[\udc00-\udfff]/.test(page.text.charAt(start))||/[\udc00-\udfff]/.test(page.text.charAt(end))||
             (!current.regex&&current.match_case&&page.text.slice(start,end)!==current.query))throw new Error('invalid history search range');
-        const expected=direction==='newer'?current.position-1:current.position+1;
-        if(result.kind==='page_match'&&(result.position!==expected||typeof result.complete!=='boolean'||
+        const expected=direction==='newest'?1:direction==='oldest'?result.found:
+          direction==='newer'?current.position-1:current.position+1;
+        if((result.kind==='page_match'||seeksEdge(direction))&&
+           (result.position!==expected||typeof result.complete!=='boolean'||direction==='oldest'&&!result.complete||
             !Number.isInteger(result.found)||result.found<current.found||
             current.complete&&(!result.complete||result.found!==current.found)))
           throw new Error('invalid history search count');
         const position=result.position??expected;
         const found=result.found??Math.max(current.found,position);
-        if(result.complete!==undefined&&typeof result.complete!=='boolean'||!Number.isSafeInteger(position)||!Number.isSafeInteger(found)||position<1||position>found||found>65536)throw new Error('invalid history search count');
+        if(result.complete!==undefined&&typeof result.complete!=='boolean'||!Number.isSafeInteger(position)||!Number.isSafeInteger(found)||position<1||position>found||found>MAX_HISTORY_MATCHES)throw new Error('invalid history search count');
         if(output.value!==page.text)output.value=page.text;
         // The search may finish after the reader has moved to another control.
         // A navigation button disabled during the request can also blur to body.
@@ -684,6 +696,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         grid?.show(projection,{match:{start,end}});
         label.textContent=`History snapshot ${page.revision}. Select or copy the matching text.`;
         current.position=position;current.found=found;current.complete=result.complete??current.complete;
+        if(result.kind==='match')current.canSeek=result.can_seek===true;
         searchControls.status.textContent=`Match selected in retained history. Match ${position} of ${found}${current.complete?'':'+'}.`;
         nativeMatch={id:current.id,position,start,end};
         group={owner,offset:page.offset,total:page.total_rows,rows,desired:page.offset,pending:null,promise:null,projection,search:nativeMatch};
@@ -815,8 +828,8 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   }
   if(searchControls){
     searchControls.form.addEventListener('submit',event=>{event.preventDefault();return find(true);});
-    searchControls.older.addEventListener('click',()=>find(false));
-    searchControls.newer?.addEventListener('click',()=>find(false,'newer'));
+    for(const direction of ['older','newer','oldest','newest'])
+      searchControls[direction]?.addEventListener('click',()=>find(false,direction));
     searchControls.cancel.addEventListener('click',()=>stopSearch('Search canceled.'));
     const edited=()=>{queryState?.recall.edit();stopSearch();};
     function focusQuery(){
@@ -870,7 +883,13 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       if(event.defaultPrevented||beforeComposition!==null||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||
           searchControls.form.hidden||panel&&!panel.open)return;
       if(event.ctrlKey){
-        if(event.shiftKey||event.key.toLowerCase()!=='f')return;
+        if(event.shiftKey)return;
+        if(activeSearch?.canSeek&&event.target!==searchControls.query&&(event.key==='Home'||event.key==='End')){
+          event.preventDefault();
+          if(!event.repeat)return find(false,event.key==='Home'?'newest':'oldest');
+          return;
+        }
+        if(event.key.toLowerCase()!=='f')return;
         event.preventDefault();
         if(event.repeat)return;
         // A match selected automatically is not a new query. Keep its regex,

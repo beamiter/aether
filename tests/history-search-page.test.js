@@ -29,7 +29,7 @@ function fixture(){
   const viewport={...element(),scrollLeft:0,scrollTop:0,clientWidth:96,clientHeight:96,clientLeft:0,clientTop:0,
     scrollHeight:96,scrollWidth:96,closest:()=>panel,getBoundingClientRect:()=>({left:0,top:0})};
   const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),useSelection:element(),
-    cancel:element(),status:element(),enabled:()=>true};
+    oldest:element(),newest:element(),cancel:element(),status:element(),enabled:()=>true};
   controls.query.select=()=>controls.query.setSelectionRange(0,controls.query.value.length);
   const owner={session:'history',epoch:1,generation:1},copies=[],searches=[],button=element();
   const snapshot={epoch:1,revision:'9',offset:0,total_rows:1,row_count:1,text:'A界A界'};
@@ -52,7 +52,7 @@ function fixture(){
       }
       const {search}=args;
       searches.push(search);
-      position=search.restart?1:position+(search.direction==='newer'?-1:1);
+      position=search.restart||search.direction==='newest'?1:position+(search.direction==='newer'?-1:1);
       const start=position===1?3:1;
       return {id:search.id,epoch:1,kind:'match',position,found:2,complete:true,start,end:start+1,snapshot,...reply};
     }});
@@ -108,6 +108,24 @@ test('new paint replaces the acknowledged ID and a legacy full reply retires it'
   await h.older();
   assert.equal('reuse_page' in h.searches[3],false);
   assert.match(h.status(),/Match 2 of 2/);
+});
+
+test('jumps reuse an acknowledged page, retain navigation capability and update verified copy',async()=>{
+  const h=fixture();
+  Object.assign(h.reply,{page_id:7,can_seek:true});
+  await h.find();
+  const initial=h.draws();
+  delete h.reply.can_seek;
+  reuse(h);
+  await h.controls.oldest.handlers.click();
+  await h.copy();
+  assert.equal(h.controls.newest.disabled,false);
+  assert.equal(h.copies[0].position,2);
+  await h.controls.newest.handlers.click();
+  await h.copy();
+  assert.equal(h.copies[1].position,1);
+  assert.equal(h.draws(),initial);
+  assert.deepEqual(h.searches.slice(1).map(s=>[s.direction,s.reuse_page]),[['oldest',7],['newest',7]]);
 });
 
 test('foreign, mixed and stale compact results leave the current page and selection intact',async()=>{

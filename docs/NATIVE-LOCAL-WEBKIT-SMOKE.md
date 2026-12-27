@@ -186,7 +186,9 @@ selects 13 consecutive archive matches with F3, then retraces all 12 steps
 with Shift+F3. It checks each selected row number and verifies that the
 24 further replies reference the first page. The byte counts measure
 `JSON.stringify` of the replies received by WebKit, excluding transport
-framing. The fixture then drags across styled rows, changes the terminal
+framing. Ctrl+End and Ctrl+Home must select the oldest and newest archive
+rows, report the exact total and skip intermediate projections. The
+fixture then drags across styled rows, changes the terminal
 width while live output continues, pages back and checks the system
 clipboard twice. Use an unbundled debug build and a fresh output directory.
 
@@ -206,8 +208,9 @@ It checks the 19 colors, invalid hex rejection, cancellation, private file mode,
 duplicate refusal and that live Canvas pixels change only on explicit Apply.
 
 `scripts/test-ssh-history-webkit.py` runs the history journey against two
-independent SSH PTYs. It verifies projected rows and Unicode search in the
-native canvas, reads the system clipboard after copying, and checks that the
+independent SSH PTYs. It verifies acknowledged pages through the SSH relay,
+Unicode search in the native canvas and both jump buttons. It reads
+the system clipboard after copying and checks that the
 active SSH view retains its own archive when switching through local and SSH
 tabs. Pass the desktop executable and its `aether-terminal-host` helper.
 

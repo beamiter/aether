@@ -130,6 +130,30 @@ def exercise(driver,owned,backend):
     wait(lambda:state()['selected']=='remote','ordinary projected archive selection')
     driver.type('#history-copy','\ue007')
     wait(lambda:clipboard()==b'remote','native verified ordinary non-search projection copy')
+    # Verify both the helper and retaining host can relay page receipts.
+    # Observe only the response kind, page number and position.
+    driver.execute("""
+        const callbacks=window.__TAURI_INTERNALS__.callbacks, register=callbacks.set;
+        const samples=window.sshHistorySamples=[];
+        callbacks.set=function(id,handler) {
+            return register.call(this,id,reply=>{
+                if(reply?.kind==='match'||reply?.kind==='page_match')
+                    samples.push([reply.kind,reply.page_id,reply.position]);
+                return handler(reply);
+            });
+        };
+    """)
+    try:
+        search('remote-row-')
+        wait(lambda:state()['selected']=='remote-row-','dense SSH match')
+        for action,position in [('older',2),('newer',1)]:
+            driver.type('#history-find-'+action,'\ue007')
+            wait(lambda:f'Match {position} of ' in state()['find'],'dense SSH match '+action)
+        samples=driver.execute('return window.sshHistorySamples')
+        page=samples[0][1]
+        assert page and samples==[['match',page,1],['page_match',page,2],['page_match',page,1]],samples
+    finally:
+        driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set; delete window.sshHistorySamples;')
     driver.type('#history-find-regex','\ue00d')
     driver.type('#history-find-case','\ue00d')
     search('(?m)^OLD.*café e\u0301')
@@ -171,6 +195,11 @@ def exercise(driver,owned,backend):
           return count>12;
         ''')
     wait(painted,'actual native SSH projected archive pixels')
+    for action,position,context in [('oldest',2,'older '),('newest',1,'newer ')]:
+        driver.type('#history-find-'+action,'\ue007')
+        wait(lambda:(view:=state())['context']==context and view['selected']==NEEDLE and
+             f'Match {position} of 2.' in view['find'],'exact SSH jump '+action)
+        wait(painted,'painted SSH jump '+action)
     driver.type('#history-copy','\ue007')
     wait(lambda:clipboard()==NEEDLE.encode(),'verified Unicode SSH archive copy to OS clipboard')
     driver.type('#history-back-live','\ue007')
@@ -199,7 +228,7 @@ def exercise(driver,owned,backend):
     assert not forbidden.exists()
     assert supplementary_entries, 'supplementary query path was not exercised'
     print(json.dumps({'supplementary_query_native_entries':len(supplementary_entries),'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,'local':local,'first':first,'second':second,
-                      'checks':['negotiated exact helper history v1','4200 real PTY rows','older/newer projected pages','ordinary non-search projected selection copy','case-insensitive ANSI-row regex','Unicode search across archive pages','actual archive canvas pixels','verified OS clipboard','equal remote epoch isolation','park/reactivate/local switch preserves PTYs and draft']}),flush=True)
+                      'checks':['negotiated exact helper history v1','4200 real PTY rows','older/newer projected pages','ordinary non-search projected selection copy','same-page SSH receipts','case-insensitive ANSI-row regex','Unicode search across archive pages','oldest/newest jumps and exact total','actual archive canvas pixels','verified OS clipboard','equal remote epoch isolation','park/reactivate/local switch preserves PTYs and draft']}),flush=True)
 
 
 if __name__=='__main__':

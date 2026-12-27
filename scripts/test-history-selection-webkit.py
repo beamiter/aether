@@ -109,6 +109,7 @@ def search_same_page(driver, wait, env):
             return register.call(this,id,reply=>{
                 if(reply?.kind==='match'||reply?.kind==='page_match')samples.push({
                     kind:reply.kind,page:reply.page_id,position:reply.position,
+                    complete:reply.complete,found:reply.found,
                     bytes:new TextEncoder().encode(JSON.stringify(reply)).length,
                     full:!!reply.projection&&!!reply.snapshot
                 });
@@ -116,6 +117,16 @@ def search_same_page(driver, wait, env):
             });
         };
     """)
+
+    def selected(position):
+        return driver.execute("""
+            const output=document.querySelector('#history-output');
+            const last=window.historySearchSamples.at(-1);
+            if(last?.position!==arguments[0]||document.querySelector('#history-find').disabled||
+               output.value.slice(output.selectionStart,output.selectionEnd)!=='aether-archive-')return null;
+            return output.value.slice(output.selectionEnd,output.selectionEnd+4);
+        """, [position])
+
     try:
         driver.type('#history-find-query', 'aether-archive-')
         driver.click('#history-find')
@@ -132,16 +143,7 @@ def search_same_page(driver, wait, env):
                 else:
                     driver.keys(*(['\ue008'] if newer else []), '\ue033')
 
-            def selected():
-                return driver.execute("""
-                    const output=document.querySelector('#history-output');
-                    const last=window.historySearchSamples.at(-1);
-                    if(last?.position!==arguments[0]||document.querySelector('#history-find').disabled||
-                       output.value.slice(output.selectionStart,output.selectionEnd)!=='aether-archive-')return null;
-                    return output.value.slice(output.selectionEnd,output.selectionEnd+4);
-                """, [position])
-
-            number = wait(selected, f'archive match {position} was not selected')
+            number = wait(lambda: selected(position), f'archive match {position} was not selected')
             assert number.isdecimal()
             numbers.append(int(number))
         assert numbers == [numbers[0] + 1 - position for position in positions], numbers
@@ -152,10 +154,29 @@ def search_same_page(driver, wait, env):
         assert all(row['kind'] == 'page_match' and not row['full'] and row['page'] == first['page']
                    for row in rest), samples
         assert max(row['bytes'] for row in rest) < first['bytes'] // 10
+        # A jump may need several native steps. It must leave the previous
+        # selection visible until the final match and keep the exact total.
+        total = numbers[0] + 1
+        for key, code, target in [('End', '\ue010', total), ('Home', '\ue011', 1)]:
+            if env['GDK_BACKEND'] == 'wayland':
+                subprocess.run(['wtype', '-M', 'ctrl', '-k', key, '-m', 'ctrl'], env=env, check=True, timeout=5)
+            else:
+                driver.keys('\ue009', code)
+            number = wait(lambda: selected(target), f'Ctrl+{key} did not select match {target}')
+            assert int(number) == total - target
+            assert driver.execute("""
+                const last=window.historySearchSamples.at(-1);
+                return last.complete&&last.found===arguments[0]&&
+                    document.querySelector('#history-find-newest').disabled===(last.position===1)&&
+                    document.querySelector('#history-find-oldest').disabled===(last.position===last.found);
+            """, [total])
+        jumps = driver.execute('return window.historySearchSamples.slice(arguments[0]).map(s=>s.position);',
+                               [len(positions)])
+        assert jumps == [total, 1], jumps
         driver.click('#copy-visible')
         return {'steps': len(rest), 'first_reply_bytes': first['bytes'],
                 'repeat_reply_bytes': [row['bytes'] for row in rest],
-                'ordered_selections': numbers}
+                'ordered_selections': numbers, 'jump_positions': jumps}
     except Exception:
         with contextlib.suppress(RuntimeError, OSError):
             print(driver.execute("""

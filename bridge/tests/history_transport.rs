@@ -278,6 +278,37 @@ fn real_owner_projects_beyond_legacy_cutoff_and_finds_copies_and_retires_exact_s
         "search":{"id":3,"query":common,"restart":false,"direction":"newer","reuse_page":reused["page_id"]}}));
     assert_eq!(restored["kind"], "page_match");
     assert_eq!(restored["position"], 1);
+    assert_eq!(newest["can_seek"], true);
+    let mut edge = Value::Null;
+    wait(|| {
+        edge=host.call(json!({"kind":"search_history","owner":owner,"frame_version":8,"compact_offsets":true,
+            "search":{"id":3,"query":common,"restart":false,"direction":"oldest","reuse_page":restored["page_id"]}}));
+        edge["kind"] != "more"
+    });
+    assert_eq!(edge["kind"], "match");
+    assert_eq!(edge["position"], 1400);
+    assert_eq!(edge["found"], 1400);
+    assert_eq!(edge["complete"], true);
+    assert!(edge["snapshot"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("ROW0000"));
+    let copy_edge = json!({"search_id":3,"position":1400,"revision":edge["snapshot"]["revision"],
+        "start":edge["start"],"end":edge["end"],"expected":common});
+    assert_eq!(
+        host.call(json!({"kind":"history_copy","owner":owner,"selection":copy_edge}))["text"],
+        common
+    );
+    let latest=host.call(json!({"kind":"search_history","owner":owner,"frame_version":8,"compact_offsets":true,
+        "search":{"id":3,"query":common,"restart":false,"direction":"newest","reuse_page":edge["page_id"]}}));
+    assert_eq!(latest["kind"], "match");
+    assert_eq!(latest["position"], 1);
+    assert_eq!(latest["found"], 1400);
+    assert_eq!(latest["complete"], true);
+    assert_eq!(
+        host.call(json!({"kind":"history_copy","owner":owner,"selection":newest_copy}))["text"],
+        common
+    );
     host.call(json!({"kind":"resize","owner":owner,"rows":8,"cols":256}));
     let large_script = host.dir.path().join("large.py");
     fs::write(&large_script,"import sys\nfor _ in range(200): print('x'*210)\nprint('LARGE-DONE')\nprint('\\n'*32)\nsys.stdout.flush()\n").unwrap();
