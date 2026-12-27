@@ -196,11 +196,30 @@ def search_same_page(driver, wait, env):
             return !document.querySelector('#history-find').disabled&&
                 document.querySelector('#history-find-status').textContent.includes('Match 1 of');
         """), 'whole-word regex was not selected')
-        assert driver.execute(READ)['selected'] == 'cache'
+        narrow = driver.execute(READ)
+        assert narrow['selected'] == 'cache' and len(narrow['text'].splitlines()) == 1
+        if env['GDK_BACKEND'] == 'wayland':
+            subprocess.run(['wtype', '-M', 'alt', '-k', 'Return', '-m', 'alt'], env=env, check=True, timeout=5)
+        else:
+            driver.keys('\ue00a', '\ue007')
+        expanded = wait(lambda: (view := driver.execute(READ)) and view['selected'] == 'cache' and
+                        len(view['text'].splitlines()) > 1 and view, 'Alt+Enter did not show surrounding rows')
+        assert narrow['text'] in expanded['text']
+        assert driver.execute("""
+            const text=document.querySelector('#history-output');
+            return text.value.indexOf(arguments[0])+arguments[0].indexOf('cache')===text.selectionStart;
+        """, [narrow['text']]), 'a duplicate cache result displaced the selected row'
+        driver.keys('\ue033')
+        wait(lambda: driver.execute("""
+            return document.querySelector('#history-find-status').textContent.includes('Match 2 of');
+        """), 'F3 did not continue from the expanded result')
+        next_match = driver.execute(READ)
+        assert next_match['selected'] == 'cache' and next_match['text'] != narrow['text']
         driver.click('#copy-visible')
         return {'steps': len(rest), 'first_reply_bytes': first['bytes'],
                 'repeat_reply_bytes': [row['bytes'] for row in rest],
-                'ordered_selections': numbers, 'jump_positions': jumps, 'whole_word_shortcuts': True}
+                'ordered_selections': numbers, 'jump_positions': jumps, 'whole_word_shortcuts': True,
+                'regex_context_rows': len(expanded['text'].splitlines())}
     except Exception:
         with contextlib.suppress(RuntimeError, OSError):
             print(driver.execute("""

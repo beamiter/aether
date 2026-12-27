@@ -189,7 +189,9 @@ with Shift+F3. It checks each selected row number and verifies that the
 framing. Ctrl+End and Ctrl+Home must select the oldest and newest archive
 rows, report the exact total and skip intermediate projections. The query
 shortcuts toggle whole-word matching, case and regex, with exact selection
-of the original text. The fixture then drags across styled rows, changes the terminal
+of the original text. Alt+Enter must expand the correct occurrence of a
+repeated word into its surrounding archive and preserve F3 navigation.
+The fixture then drags across styled rows, changes the terminal
 width while live output continues, pages back and checks the system
 clipboard twice. Use an unbundled debug build and a fresh output directory.
 
@@ -213,7 +215,8 @@ independent SSH PTYs. The `sparse_search_requests` pair counts the native
 search replies needed to find the oldest numbered row and to confirm
 an absent query in a 4,200-row log. It verifies acknowledged pages through
 the SSH relay, Unicode whole words including combining marks in the native
-canvas and both jump buttons. It reads
+canvas and both jump buttons. It copies a regex match from its surrounding
+rows using **Show context**. It reads
 the system clipboard after copying and checks that the
 active SSH view retains its own archive when switching through local and SSH
 tabs. Pass the desktop executable and its `aether-terminal-host` helper.

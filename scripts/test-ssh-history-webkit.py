@@ -180,6 +180,11 @@ def exercise(driver,owned,backend,legacy_navigation=False):
     except AssertionError:
         print(json.dumps({'regex_state':state(),'controls':driver.execute("return {regex:document.querySelector('#history-find-regex').checked,matchCase:document.querySelector('#history-find-case').checked,query:document.querySelector('#history-find-query').value}")},ensure_ascii=False),flush=True)
         raise
+    driver.type('#history-find-context','\ue007')
+    wait(lambda:(view:=state())['selected']=='older '+NEEDLE and 'remote-row-3499' in view['text']
+         and 'remote-row-3501' in view['text'],'surrounding rows at the original SSH match')
+    driver.type('#history-copy','\ue007')
+    wait(lambda:clipboard()==('older '+NEEDLE).encode(),'verified copy from a reflowed SSH result')
     driver.type('#history-find-regex','\ue00d')
     driver.type('#history-find-case','\ue00d')
 
@@ -258,7 +263,7 @@ def exercise(driver,owned,backend,legacy_navigation=False):
     assert not forbidden.exists()
     assert supplementary_entries, 'supplementary query path was not exercised'
     checks=['negotiated exact helper history v1','4200 real PTY rows','older/newer projected pages',
-            'ordinary non-search projected selection copy','case-insensitive ANSI-row regex',
+            'ordinary non-search projected selection copy','case-insensitive ANSI-row regex','verified copy in context',
             'Unicode search across archive pages','actual archive canvas pixels','verified OS clipboard',
             'equal remote epoch isolation','park/reactivate/local switch preserves PTYs and draft']
     if legacy_navigation:

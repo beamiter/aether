@@ -642,6 +642,14 @@ current match is still selected, `Ctrl+F` returns to the original query
 and keeps its regular expression and navigation position. **Use selection**
 can still turn that match into a new literal query.
 
+To see what happened around a short match, click **Show context** or press
+`Alt+Enter` on the selected result. Aether opens the surrounding archive
+at the current terminal width and keeps the original occurrence highlighted,
+even when the same message appears several times. Select and copy the nearby
+lines or continue through the same search with F3 and Shift+F3. This action
+requires a projected archive. If a match cannot fit in one page, the
+original result stays visible.
+
 SSH search and verified archive selection require a current `aether-terminal-host`
 relay. New SSH sessions on that helper retain up to 10,000 rows within the
 engine's byte budget. Older helpers continue to provide text snapshots.

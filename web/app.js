@@ -1704,6 +1704,7 @@ const history=installHistory({older:document.querySelector('#history-older'),new
   wholeWord:document.querySelector('#history-find-whole-word'),
   wholeWordEnabled:attachment=>attachment.session!==sshSession||attachment===sshHistoryNavigationOwner,
   useSelection:document.querySelector('#history-find-selection'),
+  context:document.querySelector('#history-find-context'),
   find:document.querySelector('#history-find'),older:document.querySelector('#history-find-older'),newer:document.querySelector('#history-find-newer'),
   oldest:document.querySelector('#history-find-oldest'),newest:document.querySelector('#history-find-newest'),
   cancel:document.querySelector('#history-find-cancel'),status:document.querySelector('#history-find-status'),

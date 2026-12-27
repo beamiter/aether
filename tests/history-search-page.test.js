@@ -29,9 +29,9 @@ function fixture(){
   const viewport={...element(),scrollLeft:0,scrollTop:0,clientWidth:96,clientHeight:96,clientLeft:0,clientTop:0,
     scrollHeight:96,scrollWidth:96,closest:()=>panel,getBoundingClientRect:()=>({left:0,top:0})};
   const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),useSelection:element(),
-    oldest:element(),newest:element(),cancel:element(),status:element(),enabled:()=>true};
+    oldest:element(),newest:element(),context:element(),cancel:element(),status:element(),enabled:()=>true};
   controls.query.select=()=>controls.query.setSelectionRange(0,controls.query.value.length);
-  const owner={session:'history',epoch:1,generation:1},copies=[],searches=[],button=element();
+  const owner={session:'history',epoch:1,generation:1},copies=[],searches=[],contexts=[],button=element();
   const snapshot={epoch:1,revision:'9',offset:0,total_rows:1,row_count:1,text:'A界A界'};
   const encode=foreground=>{
     const cell=(text,width)=>({text,width,foreground,background:'#000000',style:0});
@@ -45,6 +45,10 @@ function fixture(){
     searchControls:controls,enableProjection:()=>true,visual:{viewport,spacer:element(),canvas,overlay},
     copyControls:{button,status:element(),verify:()=>true,write(){}},
     invoke:async(name,args)=>{
+      if(name==='history_shell'){
+        contexts.push(args);
+        return reply.context();
+      }
       if(name==='copy_projected_history'){
         copies.push(args.selection);
         if(reply.verify)return reply.verify();
@@ -57,7 +61,7 @@ function fixture(){
       return {id:search.id,epoch:1,kind:'match',position,found:2,complete:true,start,end:start+1,snapshot,...reply};
     }});
   controls.query.value='界';
-  return {owner,reply,encode,snapshot,output,overlay,copies,searches,canvas,ui,viewport,panel,baked,controls,
+  return {owner,reply,encode,snapshot,output,overlay,copies,searches,contexts,canvas,ui,viewport,panel,baked,controls,
     fontsReady:()=>fontEvents.get('loadingdone').forEach(fn=>fn()),copy:()=>button.handlers.click(),
     status:()=>controls.status.textContent,draws:()=>draws,
     find:()=>controls.form.handlers.submit({preventDefault(){}}),
@@ -67,6 +71,106 @@ function fixture(){
 function reuse(h,overrides={}){
   Object.assign(h.reply,{kind:'page_match',owner:{...h.owner},snapshot:undefined,projection:undefined,...overrides});
 }
+
+function contextPage(h,sources=[41,42,43]){
+  const page=JSON.parse(h.encode('#ffffff')),base=page.rows[0];
+  page.rows=sources.map((source,index)=>({...base,source:{row:String(source),column:0},
+    text_offsets:base.text_offsets.map(n=>n+index*(page.text.length+1))}));
+  page.text=sources.map(()=>page.text).join('\n');
+  page.total_rows=page.row_count=sources.length;
+  page.revision='10';
+  return JSON.stringify(page);
+}
+
+test('Show context anchors repeated text exactly, copies reflowed cells and resumes the same F3 search',async()=>{
+  const h=fixture(),{controls:c,output}=h;
+  assert.equal(c.context.disabled,true);
+  h.reply.page_id=9;
+  h.reply.context=()=>contextPage(h);
+  await h.find();
+  assert.equal(c.context.disabled,false);
+  const open=(extra={})=>output.handlers.keydown({currentTarget:output,target:output,
+    altKey:true,key:'Enter',preventDefault(){},...extra});
+  for(const extra of [{defaultPrevented:true},{isComposing:true},{keyCode:229},{shiftKey:true},{ctrlKey:true},
+      {metaKey:true},{currentTarget:c.form,target:c.query}]){
+    await open({...extra,preventDefault(){assert.fail('stole a shortcut');}});
+  }
+  await open({repeat:true});
+  assert.equal(h.contexts.length,0);
+  await open();
+  assert.deepEqual(h.contexts[0].anchor,{row:'42',column:0});
+  assert.ok(h.contexts[0].shift<0);
+  assert.equal(output.value,'A界A界\nA界A界\nA界A界');
+  assert.deepEqual([output.selectionStart,output.selectionEnd],[8,9]);
+  assert.match(h.status(),/Match 1 of 2 in context/);
+  assert.equal(c.context.disabled,true);
+  await h.copy();
+  assert.deepEqual(h.copies[0],{anchor:{row:'41',column:0},columns:6,
+    start_row:1,start_col:4,end_row:1,end_col:5,expected:'界'});
+  // An automatic resize may replace the page while keeping the result.
+  h.reply.context=()=>contextPage(h,[40,41,42,43]);
+  await h.ui.refreshProjection();
+  assert.deepEqual([output.selectionStart,output.selectionEnd],[13,14]);
+  await output.handlers.keydown({currentTarget:output,key:'f',ctrlKey:true,preventDefault(){}});
+  assert.equal(h.copies.length,1,'returning to the current query does not start a new one');
+  reuse(h);
+  await output.handlers.keydown({currentTarget:output,key:'F3',preventDefault(){}});
+  assert.equal(h.searches[1].id,1);
+  assert.equal(h.searches[1].restart,false);
+  assert.equal(h.searches[1].reuse_page,9);
+  assert.deepEqual([output.selectionStart,output.selectionEnd],[1,2]);
+  assert.equal(c.context.disabled,false);
+  await h.copy();
+  assert.equal(h.copies[1].search_id,1);
+  assert.equal(h.copies[1].position,2);
+});
+
+test('context requires shared source cells and keeps the raw selection on unrelated or foreign rows',async()=>{
+  for(const change of [h=>contextPage(h,[40,41,43]),h=>contextPage(h).replace('"generation":1','"generation":2')]){
+    const h=fixture(),{controls:c,output}=h;
+    await h.find();
+    h.reply.context=()=>change(h);
+    await c.context.handlers.click();
+    assert.match(h.status(),/Could not locate|foreign history projection/);
+    assert.equal(output.value,'A界A界');
+    assert.deepEqual([output.selectionStart,output.selectionEnd],[3,4]);
+    assert.equal(c.context.disabled,false);
+    await h.copy();
+    assert.equal(h.copies[0].search_id,1);
+    assert.equal(c.older.disabled,false);
+  }
+});
+
+test('late context cannot displace a manual selection, canceled query or expired source',async()=>{
+  for(const action of ['manual','edit','cancel','expire','dismiss']){
+    const h=fixture(),{controls:c,output}=h;
+    await h.find();
+    let resolve;
+    h.reply.context=()=>new Promise(done=>resolve=done);
+    const pending=c.context.handlers.click();
+    assert.equal(c.cancel.disabled,false);
+    assert.equal(c.older.disabled,true);
+    await c.context.handlers.click();
+    assert.equal(h.contexts.length,1);
+    if(action==='manual')output.setSelectionRange(0,1);
+    if(action==='edit')c.query.handlers.input();
+    if(action==='cancel')c.cancel.handlers.click();
+    if(action==='expire')h.ui.updateRetained(h.owner,'43');
+    if(action==='dismiss')h.ui.dismiss();
+    const status=h.status();
+    resolve(contextPage(h));await pending;
+    assert.equal(output.value,action==='expire'?'':'A界A界');
+    assert.equal(c.context.disabled,true);
+    if(action==='manual'){
+      assert.deepEqual([output.selectionStart,output.selectionEnd],[0,1]);
+      assert.match(h.status(),/Selection changed/);
+      assert.equal(c.older.disabled,false);
+    }else{
+      assert.equal(h.status(),status);
+      assert.equal(c.older.disabled,true);
+    }
+  }
+});
 
 test('a same-page reply reuses only the acknowledged window and advances the copy receipt',async()=>{
   const h=fixture();

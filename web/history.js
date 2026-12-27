@@ -498,10 +498,21 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     return grid?.hasRectangle() || output.selectionEnd>output.selectionStart;
   }
 
+  function selectedMatch(){
+    const hit=group?.search||group?.context;
+    return !!hit&&!grid?.hasRectangle()&&output.selectionStart===hit.start&&output.selectionEnd===hit.end;
+  }
+
+  function canShowContext(owner){
+    return !!owner&&group?.owner===owner&&activeSearch?.owner===owner&&activeSearch.hasHit&&
+      !activeSearch.busy&&group.search?.id===activeSearch.id&&!!group.projection?.sources.length&&selectedMatch();
+  }
+
   function updateSelection(){
     const owner=getOwner(),available=owner&&hasSelection();
     if(searchControls?.useSelection)
       searchControls.useSelection.disabled=!available||!!activeSearch?.busy||!!group&&group.owner!==owner;
+    if(searchControls?.context)searchControls.context.disabled=!canShowContext(owner);
     if(!copyControls)return;
     copyControls.button.disabled=!available;
     if(copyControls.replace)copyControls.replace.disabled=copyControls.button.disabled;
@@ -610,6 +621,69 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     updateSearchControls();
   }
 
+  function displayMatch(page,projection,{start,end},focusAtStart){
+    const document=output.ownerDocument,panel=searchControls.form.closest?.('details');
+    if(output.value!==page.text)output.value=page.text;
+    // The search may finish after the reader has moved to another control.
+    // A navigation button disabled during the request can also blur to body.
+    const active=document?.activeElement;
+    if(!document||document.hasFocus()&&(!panel||panel.open)&&
+        (active===focusAtStart||focusAtStart?.disabled&&active===document.body)){
+      output.focus({preventScroll:panel?.classList.contains('history-in-place')??false});
+    }
+    output.setSelectionRange(start,end);
+    const lineHeight=parseFloat(globalThis.getComputedStyle?.(output)?.lineHeight);
+    if(Number.isFinite(lineHeight)&&output.clientHeight){
+      let line=0;
+      for(let i=page.text.indexOf('\n');i>=0&&i<start;i=page.text.indexOf('\n',i+1))line++;
+      output.scrollTop=Math.max(0,line*lineHeight-output.clientHeight/2);
+    }
+    grid?.show(projection,{match:{start,end}});
+  }
+
+  async function showContext(){
+    const owner=getOwner(),search=activeSearch,current=group;
+    if(!canShowContext(owner)||!searchControls.enabled(owner))return;
+    const options=format(owner);
+    if(!options.frameVersion)return;
+    const {projection,search:hit}=current;
+    const row=projection.offsets.findLastIndex(bounds=>bounds[0]<=hit.start);
+    const anchor=projection.sources[row];
+    if(!anchor)return;
+    const focus=output.ownerDocument?.activeElement;
+    const isCurrent=()=>activeSearch===search&&getOwner()===owner;
+    selectionIntent=null;
+    search.busy=true;
+    updateSearchControls();
+    searchControls.status.textContent='Loading nearby history rows…';
+    try{
+      // Reflow the ordinary archive around the original raw cell. A matching
+      // string alone is ambiguous when the same log line occurs repeatedly.
+      const value=await invoke('history_shell',{owner,offset:0,...options,anchor,shift:-12});
+      if(!isCurrent()||group!==current)return;
+      if(!selectedMatch())throw new Error('Selection changed. Kept the original page.');
+      const page=acceptHistoryProjection(value,owner,false,options.frameVersion);
+      if(isExpired(page,owner)){dropPage(expired);return;}
+      const range=remapSelection(projection,page,hit.start,hit.end);
+      if(!range)throw new Error('Could not locate the full match in nearby rows. Kept the original page.');
+      const context={start:range[0],end:range[1]};
+      displayMatch(page,page,context,focus);
+      // Copy this reflowed selection by its cell anchors. The raw page and
+      // its search receipt remain available for the next F3 step.
+      group={owner,offset:page.offset,total:page.total_rows,rows:page.rows.length,desired:page.offset,
+        pending:null,promise:null,projection:page,context};
+      label.textContent=`History snapshot ${page.revision}. Select and copy the surrounding rows.`;
+      searchControls.status.textContent=`Match ${search.position} of ${search.found}${search.complete?'':'+'} in context. F3 moves to the next older match.`;
+    }catch(error){
+      if(!isCurrent())return;
+      const message=String(error?.message??error);
+      if(message===expired){dropPage(message);return;}
+      searchControls.status.textContent=message;
+    }finally{
+      if(isCurrent()){search.busy=false;updateSearchControls();}
+    }
+  }
+
   async function find(restart,direction='older'){
     const owner=getOwner();
     if(beforeComposition!==null||owner===null||!searchControls.enabled(owner)||activeSearch?.busy)return;
@@ -633,9 +707,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       if(!current.hasHit)queryState?.recall.remember(current.query,
         {match_case:current.match_case,regex:current.regex,whole_word:current.whole_word});
     };
-    const document=output.ownerDocument;
-    const panel=searchControls.form.closest?.('details');
-    const focusAtStart=document?.activeElement;
+    const focusAtStart=output.ownerDocument?.activeElement;
     selectionIntent=null;
     current.busy=true;
     if(group)group={...group,desired:group.offset,pending:null,promise:null};
@@ -696,22 +768,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         const position=result.position??expected;
         const found=result.found??Math.max(current.found,position);
         if(result.complete!==undefined&&typeof result.complete!=='boolean'||!Number.isSafeInteger(position)||!Number.isSafeInteger(found)||position<1||position>found||found>MAX_HISTORY_MATCHES)throw new Error('invalid history search count');
-        if(output.value!==page.text)output.value=page.text;
-        // The search may finish after the reader has moved to another control.
-        // A navigation button disabled during the request can also blur to body.
-        const active=document?.activeElement;
-        if(!document||document.hasFocus()&&(!panel||panel.open)&&
-            (active===focusAtStart||focusAtStart?.disabled&&active===document.body)){
-          output.focus({preventScroll:panel?.classList.contains('history-in-place')??false});
-        }
-        output.setSelectionRange(start,end);
-        const lineHeight=parseFloat(globalThis.getComputedStyle?.(output)?.lineHeight);
-        if(Number.isFinite(lineHeight)&&output.clientHeight){
-          let line=0;
-          for(let i=page.text.indexOf('\n');i>=0&&i<start;i=page.text.indexOf('\n',i+1))line++;
-          output.scrollTop=Math.max(0,line*lineHeight-output.clientHeight/2);
-        }
-        grid?.show(projection,{match:{start,end}});
+        displayMatch(page,projection,result,focusAtStart);
         label.textContent=`History snapshot ${page.revision}. Select or copy the matching text.`;
         current.position=position;current.found=found;current.complete=result.complete??current.complete;
         if(result.kind==='match')current.canSeek=result.can_seek===true;
@@ -732,7 +789,9 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
 
   function load(delta,keepViewport=false) {
     const owner=getOwner();if(owner===null)return Promise.resolve();
-    stopSearch();
+    // Automatic width changes reflow the context without retiring the
+    // search. Explicit page actions still switch to ordinary browsing.
+    if(!keepViewport||activeSearch?.owner!==owner||!activeSearch.hasHit)stopSearch();
     if(group?.owner!==owner){
       const retainedShell=sameShell(group?.owner,owner);
       // Recovery can rotate the attachment without replacing the PTY. Keep
@@ -791,6 +850,8 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           // snapshot was in flight should be the one adopted by the new page.
           const selection=bookmark?.selection??[output.selectionStart,output.selectionEnd,output.selectionDirection];
           const range=unchanged?null:remapSelection(current.projection,projection,selection[0],selection[1]);
+          const hit=keepViewport&&current.context;
+          const context=hit&&(unchanged?[hit.start,hit.end]:remapSelection(current.projection,projection,hit.start,hit.end));
           const direction=selection[2];
           const sameLayout=bookmark&&samePage&&projection?.cols===bookmark.columns;
           const scrollTop=keepViewport?reflowedScrollTop(current.projection,projection,grid.scrollTop()):
@@ -801,6 +862,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
               .every((source,index)=>sameSource(source,projection.sources[index+rectangle.range.top]));
           current.offset=current.desired=snapshot.offset;current.total=snapshot.total_rows;current.rows=rows;
           current.projection=projection;current.search=false;current.bookmark=null;
+          current.context=context?{start:context[0],end:context[1]}:null;
           // Refresh can advance the revision without changing this page.
           // Assigning even identical text would collapse the browser selection.
           if(!unchanged){
@@ -831,7 +893,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     return current.promise;
   }
   older.addEventListener('click',()=>load(20));newer.addEventListener('click',()=>load(-20));refresh.addEventListener('click',()=>load(0));
-  if(copyControls||searchControls?.useSelection){
+  if(copyControls||searchControls?.useSelection||searchControls?.context){
     output.addEventListener('select',updateSelection);
     output.addEventListener('selectionchange',updateSelection);
     updateSelection();
@@ -849,6 +911,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     for(const direction of ['older','newer','oldest','newest'])
       searchControls[direction]?.addEventListener('click',()=>find(false,direction));
     searchControls.cancel.addEventListener('click',()=>stopSearch('Search canceled.'));
+    searchControls.context?.addEventListener('click',showContext);
     const edited=()=>{queryState?.recall.edit();stopSearch();};
     function focusQuery(){
       searchControls.query.focus();
@@ -899,8 +962,16 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     searchControls.wholeWord?.addEventListener('change',edited);
     const navigateKey=event=>{
       const panel=searchControls.form.closest?.('details');
-      if(event.defaultPrevented||beforeComposition!==null||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||
+      if(event.defaultPrevented||beforeComposition!==null||event.isComposing||event.keyCode===229||event.metaKey||
           searchControls.form.hidden||panel&&!panel.open)return;
+      const fromPage=event.currentTarget===output||visual&&event.currentTarget===visual.viewport;
+      if(event.altKey){
+        if(fromPage&&!event.ctrlKey&&!event.shiftKey&&event.key==='Enter'&&canShowContext(getOwner())){
+          event.preventDefault();
+          if(!event.repeat)return showContext();
+        }
+        return;
+      }
       if(event.ctrlKey){
         if(event.shiftKey)return;
         if(event.target===searchControls.query){
@@ -928,10 +999,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         if(event.repeat)return;
         // A match selected automatically is not a new query. Keep its regex,
         // options and cursor intact when returning to the search field.
-        const fromPage=event.currentTarget===output||visual&&event.currentTarget===visual.viewport;
-        const hit=group?.search;
-        const onHit=hit&&!grid?.hasRectangle()&&output.selectionStart===hit.start&&output.selectionEnd===hit.end;
-        if(fromPage&&!activeSearch?.busy&&hasSelection()&&!onHit)return useSelection();
+        if(fromPage&&!activeSearch?.busy&&hasSelection()&&!selectedMatch())return useSelection();
         focusQuery();
         return;
       }
