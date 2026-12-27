@@ -2373,7 +2373,7 @@ function launchLocalTab(configuration=plainLocalTab,groupMetadata=null){
   if(previousSshView?.attachment!==owner)return;
   return inSshSwitch(()=>startLocalTab(null,{...options,previousSshView}));
 }
-function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,configuration=plainLocalTab,splitOnActivate=null,pointerReference=null,folderLaunchToken=null,layoutMove=false,previousSshView=null,groupMetadata=null}={}) {
+function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,afterClose=false,configuration=plainLocalTab,splitOnActivate=null,pointerReference=null,folderLaunchToken=null,layoutMove=false,previousSshView=null,groupMetadata=null}={}) {
   const freshLocal=(previousSshView!==null||!!configuration.remoteHost)&&owner===null&&targetEpoch===null&&!folderLaunchToken;
   if(pendingTerminalClose||sshSession!==null||changingTab||recovery||settingSplit&&!layoutMove||restoringLocalLayout&&!fromRestore||
       (!owner&&!freshLocal&&(folderLaunchToken?open.disabled:(showLocal.disabled||targetEpoch===null))))return;
@@ -2387,7 +2387,7 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,config
   paneIntent.cancel();
   history.park();
   changingTab={source:owner,targetEpoch,preserveInput,resizeDisabled:resize.disabled,hadChannel:localStream!==null||localTransport==='recovery',focusTerminal,configuration,
-    previousFrame:state,busy:false,view:null,splitOnActivate,pointerReference,folderLaunchToken,freshLocal,previousSshView,groupMetadata};
+    previousFrame:state,busy:false,view:null,afterClose,splitOnActivate,pointerReference,folderLaunchToken,freshLocal,previousSshView,groupMetadata};
   if(owner)rememberLocalDraft(owner);
   transport++;polling=null;stopTransport();
   filePreview.dismiss();pasteReview.reset();ime.reset();
@@ -2423,7 +2423,7 @@ async function attemptLocalTab(){
         if(owner)setLocalTools(true);
         else{setOpenDisabled(false);attach.disabled=button.disabled=false;}
         status.textContent=response.Err;
-        changingTab=null;renderLocalTabs(true);restoreViewport();
+        changingTab=null;renderLocalTabs(!change.afterClose||canFocusAfterClose());restoreViewport();
         if(change.freshLocal&&change.previousSshView){
           const restore=async()=>{
             if(sshTabsById.get(change.previousSshView.id)!==change.previousSshView)return;
@@ -2467,7 +2467,7 @@ async function attemptLocalTab(){
     change.attached=true;
     if(change.folderLaunchToken)void invoke('ssh_files',{action:{operation:'release_terminal_directory',token:change.folderLaunchToken}}).catch(()=>{});
     changingTab=null;reportPaintedWindowPixels(state);recordLocalLayout();renderLocalTabs(!change.focusTerminal);restoreViewport();
-    if(change.focusTerminal)focusTerminal();
+    if(change.focusTerminal&&(!change.afterClose||canFocusAfterClose()))focusTerminal();
     const reference=change.pointerReference;
     if(reference&&next.pointerFileReady&&localView()===next.owner&&reference.owner===change.source&&
        reference.target.session===next.owner.session&&reference.target.epoch===next.owner.epoch&&
@@ -2483,7 +2483,8 @@ async function attemptLocalTab(){
     clearTerminalPaint();
     status.textContent=`Shell tab activation unconfirmed: ${String(e?.message??e)}. Retry the switch to recover the view.`;
     change.pointerReference=null;
-    change.busy=false;renderLocalTabs();retryTab.focus();
+    change.busy=false;renderLocalTabs();
+    if(!change.afterClose||canFocusAfterClose())retryTab.focus();
   }
 }
 
@@ -2756,7 +2757,7 @@ async function parkCurrentTerminalView(){
   filePreview.dismiss();pasteReview.reset();ime.reset();
   setLocalTools(true);clearTerminalPaint();renderLocalTabs();
 }
-async function showManagedSsh(result,id,destination,returned=false,catalogId=null,restored=false){
+async function showManagedSsh(result,id,destination,{returned=false,catalogId=null,restored=false,afterClose=false}={}){
   const attachment=acceptOwner(result?.owner);
   const prior=sshTabsById.get(id);
   if(returned&&!restored&&(!prior||prior.attachment.session!==attachment.session||
@@ -2788,7 +2789,7 @@ async function showManagedSsh(result,id,destination,returned=false,catalogId=nul
     if(typeof result.save_warning==='string')status.textContent+=' '+result.save_warning;
   }
   renderTerminalStage();
-  focusTerminal();
+  if(!afterClose||canFocusAfterClose())focusTerminal();
 }
 async function inSshSwitch(change,{layoutMove=false}={}){
   if(!canSwitchSshView(layoutMove))return;
@@ -2817,17 +2818,17 @@ async function inSshSwitch(change,{layoutMove=false}={}){
     if(!protectSavedLayout&&!mixedRestoreInProgress)recordLocalLayout();
   }
 }
-async function reopenSshTab(record){
+async function reopenSshTab(record,afterClose=false){
   const detached=record.detached===true;
   const result=await sshViewCommand(record,detached?{operation:'attach'}:{operation:'reactivate',owner:record.attachment});
-  await showManagedSsh(detached?{...result,input_allowed:false}:result,record.id,record.destination,true);
+  await showManagedSsh(detached?{...result,input_allowed:false}:result,record.id,record.destination,{returned:true,afterClose});
   if(owner===record.attachment)record.detached=false;
 }
-function selectSshTab(record,{layoutMove=false}={}){
+function selectSshTab(record,{layoutMove=false,afterClose=false}={}){
   if(record.disconnected){status.textContent='Saved SSH terminal is disconnected. The saved checkpoint is retained.';return;}
   if(!record.attachment)return discardFailedSshTab(record);
   if(record.id===activeSshView&&owner){focusTerminal();return;}
-  return inSshSwitch(()=>reopenSshTab(record),{layoutMove});
+  return inSshSwitch(()=>reopenSshTab(record,afterClose),{layoutMove});
 }
 async function discardFailedSshTab(record){
   record.button.disabled=true;
@@ -2850,7 +2851,7 @@ function openAdditionalSsh(destination){
       rememberSshView(receipt?.view_id,destination,null);
       throw Error(receipt?.error??'SSH terminal open was not confirmed.');
     }
-    await showManagedSsh(receipt.response,receipt.view_id,destination,false,receipt.catalog_id);
+    await showManagedSsh(receipt.response,receipt.view_id,destination,{catalogId:receipt.catalog_id});
   });
 }
 returnToLocalView.addEventListener('click',()=>{
@@ -3111,6 +3112,39 @@ function workspaceCloseTarget(binding){
   return binding.viewId?{kind:'ssh',view_id:binding.viewId,owner:binding.owner}:{kind:'local',owner:binding.owner};
 }
 
+function closeButtonFocused(){
+  return [quickCloseTab,closeMarkedButton,document.querySelector('#workspace-group-close'),
+    document.querySelector('#workspace-group-close-marked')].includes(document.activeElement);
+}
+// WebKit can move focus to body when the initiating control is disabled.
+// Check again after a replacement writer has acknowledged its first frame.
+function canFocusAfterClose(){
+  return !document.hidden&&!terminalPanel.hidden&&document.hasFocus?.()&&
+    (document.activeElement===document.body||document.activeElement===imeInput||
+     document.activeElement===canvas||closeButtonFocused());
+}
+function restoreCloseButtonFocus(fromButton,attachment){
+  if(fromButton&&attachment&&owner===attachment&&document.activeElement===document.body&&
+     !input.disabled&&canNavigateTabs()&&canFocusAfterClose())focusTerminal();
+}
+function closeSummary(result,tabs){
+  const count=result.closed.length,failed=result.failures.length;
+  const marked=tabs===undefined;
+  const tabCount=marked?'':`${tabs} workspace ${tabs===1?'tab':'tabs'}`;
+  if(!failed)return marked?`Closed ${count} marked ${count===1?'pane':'panes'}.`:`Closed ${tabCount}.`;
+  const total=count+failed;
+  return `Closed ${count} of ${total} ${marked?'marked ':''}${total===1?'pane':'panes'}. ${failed} still open.`+
+    (tabs?` ${tabCount} closed.`:'');
+}
+async function resumeAfterClose(key){
+  if(key!=null&&paneBinding(key)){
+    await selectWorkspacePane(key,{afterClose:true});
+    if(!owner)return changingTab?' Retry the switch to recover the remaining pane.':
+      ' Select a remaining pane to resume it.';
+  }else if(canFocusAfterClose())focusTerminal();
+  return '';
+}
+
 async function reconcileWorkspaceClose(selection,prepared,result){
   const closed=selection.bindings.filter((binding,index)=>{
     const retained=paneBinding(binding.key);
@@ -3131,12 +3165,13 @@ async function reconcileWorkspaceClose(selection,prepared,result){
   if(!activeClosed&&visibleChanged)pruneVisibleGroup();
   if(activeClosed){setOpenDisabled(false);attach.disabled=button.disabled=false;}
   renderLocalTabs();
+  let recoveryHint='';
   if(activeClosed){
     const surviving=paneGroups.snapshot(groupId)??paneGroups.active();
-    if(surviving&&paneBinding(surviving.selected))await selectWorkspacePane(surviving.selected);
-    if(!owner)focusTerminal();
+    recoveryHint=await resumeAfterClose(surviving?.selected);
   }else if(visibleChanged&&localStream)await syncObserver(localStream).catch(()=>{});
   recordLocalLayout();
+  return recoveryHint;
 }
 
 async function closeWorkspaceGroups(mode){
@@ -3145,8 +3180,7 @@ async function closeWorkspaceGroups(mode){
   const selection=workspaceCloseSelection(mode);
   if(!selection)return;
   const active=selection.bindings.find(binding=>binding.owner===owner);
-  const fromCloseButton=document.activeElement===quickCloseTab||
-    document.activeElement===document.querySelector('#workspace-group-close');
+  const fromCloseButton=closeButtonFocused();
   const here={owner,epoch,viewId:activeSshView,workspace:selection,review:{
     title:selection.groups.length===1?'Close this workspace tab?':'Close these workspace tabs?',
     confirm:selection.groups.length===1?'Close tab':'Close tabs',
@@ -3176,20 +3210,17 @@ async function closeWorkspaceGroups(mode){
     const closed=active&&result?.closed.some(target=>sameWorkspaceCloseTarget(target,workspaceCloseTarget(active)));
     if(paused&&!closed&&owner===here.owner&&!keyQueue.locked)[input.disabled,send.disabled,resize.disabled]=paused;
     pendingTerminalClose=null;renderLocalTabs();
-    // WebKit drops focus on the body when the clicked Close button is
-    // disabled. A rejected close leaves its original terminal in place.
-    if(active&&!closed&&fromCloseButton&&owner===here.owner&&!input.disabled&&
-       document.activeElement===document.body&&document.hasFocus?.()&&canNavigateTabs())focusTerminal();
+    if(!closed)restoreCloseButtonFocus(fromCloseButton,here.owner);
   }
   if(result){
-    await reconcileWorkspaceClose(selection,prepared,result);
+    const hint=await reconcileWorkspaceClose(selection,prepared,result);
     const count=selection.groups.filter(group=>!paneGroups.snapshot(group.id)).length;
     const visibleDetail=(item,fallback)=>{
       const index=prepared.targets.findIndex(target=>sameWorkspaceCloseTarget(target,item.target));
       return selection.bindings[index]?.privateTitle?fallback:item.error;
     };
-    status.textContent=`Closed ${count} workspace ${count===1?'tab':'tabs'}.`+
-      (result.failures.length?` ${result.failures.length} panes could not close. ${visibleDetail(result.failures[0],'Private pane close was not confirmed.')}`:'')+
+    status.textContent=closeSummary(result,count)+(hint||'')+
+      (result.failures.length?' '+visibleDetail(result.failures[0],'Private pane close was not confirmed.'):'')+
       (result.cleanup_pending.length?' Direct-child cleanup is still pending.':'')+
       (result.warnings.length?` ${visibleDetail(result.warnings[0],'Saved state cleanup needs attention.')}`:'');
   }
@@ -3221,18 +3252,22 @@ async function reconcileMarkedClose(target,resolved,result){
     setOpenDisabled(false);attach.disabled=button.disabled=false;
   }
   renderLocalTabs();
+  let recoveryHint='';
   if(activeClosed){
     const remembered=paneGroups.snapshot(groupId)?.selected??paneGroups.active()?.selected;
     const resume=paneBinding(remembered)?remembered:nearby??(parkedSsh?workspacePaneKeys.remote(parkedSsh.id):null);
-    if(resume!==null)await selectWorkspacePane(resume);
-    if(!owner)focusTerminal();
+    recoveryHint=await resumeAfterClose(resume);
   }else if(localStream)await syncObserver(localStream).catch(()=>{});
   recordLocalLayout();
+  return recoveryHint;
 }
 async function closeMarkedTabs(){
   if(!canCloseMarkedTabs())return;
   captureVisibleGroup();
-  const target={owner,epoch,viewId:activeSshView,owners:markedLocalOwners()};
+  const fromCloseButton=closeButtonFocused();
+  const target={owner,epoch,viewId:activeSshView,owners:markedLocalOwners(),review:{
+    title:'Close marked panes with running work?',confirm:'Close marked panes',
+  }};
   let resolved,preparation,result,paused;
   pendingTerminalClose=target;
   renderLocalTabs();
@@ -3251,19 +3286,20 @@ async function closeMarkedTabs(){
     }
     result=acceptMarkedCloseResult(await invoke('commit_close_local_panes',{token:preparation.token,confirmed}),resolved);
   }catch(error){
-    if(owner===target.owner)status.textContent=`Close marked tabs: ${String(error?.message??error)}`;
+    if(owner===target.owner)status.textContent=`Close marked panes: ${String(error?.message??error)}`;
   }finally{
     if(!result&&typeof preparation?.token==='string')await invoke('cancel_close_local_panes',{token:preparation.token}).catch(()=>{});
     const activeClosed=result?.closed.some(attachment=>sameCloseOwner(attachment,target.owner));
     if(paused&&!activeClosed&&owner===target.owner&&!keyQueue.locked)[input.disabled,send.disabled,resize.disabled]=paused;
     pendingTerminalClose=null;
     renderLocalTabs();
+    if(!activeClosed)restoreCloseButtonFocus(fromCloseButton,target.owner);
   }
   if(result){
-    await reconcileMarkedClose(target,resolved,result);
-    const count=result.closed.length;
-    status.textContent=`Closed ${count} marked ${count===1?'tab':'tabs'}.`+
-      (result.failures.length?` ${result.failures.length} could not close: ${result.failures[0].error}`:'')+
+    const hint=await reconcileMarkedClose(target,resolved,result);
+    const failure=result.failures[0];
+    status.textContent=closeSummary(result)+(hint||'')+
+      (failure?' '+(privatePane(failure.owner.epoch)?'Private pane close was not confirmed.':failure.error):'')+
       (result.cleanup_pending.length?' Direct-child cleanup is still pending.':'');
   }
 }
@@ -6070,7 +6106,7 @@ async function restoreWorkspace(checkpoint){
         const record=rememberSshView(receipt.view_id,receipt.destination??'Saved SSH shell',attachment,view.catalogId);
         if(!record)throw Error('Invalid saved SSH view identity.');
         record.workspaceId=view.id;
-        await showManagedSsh({...receipt.response,input_allowed:false},receipt.view_id,record.destination,true,view.catalogId,true);
+        await showManagedSsh({...receipt.response,input_allowed:false},receipt.view_id,record.destination,{returned:true,catalogId:view.catalogId,restored:true});
         if(view.id!==receipt.view_id)removeSshView(view.id);
         record.disconnected=false;
         runtimeViews.set(view.id,workspacePaneKeys.remote(receipt.view_id));
@@ -6116,11 +6152,11 @@ async function restoreWorkspace(checkpoint){
 }
 
 
-function selectWorkspacePane(key,{layoutMove=false}={}){
+function selectWorkspacePane(key,{layoutMove=false,afterClose=false}={}){
   const binding=paneBinding(key);
   if(!binding)return;
-  if(binding.viewId)return selectSshTab(sshTabsById.get(binding.viewId),{layoutMove});
-  return sshSession!==null?inSshSwitch(()=>focusLocalView(key,{layoutMove}),{layoutMove}):startLocalTab(key,{focusTerminal:true,layoutMove});
+  if(binding.viewId)return selectSshTab(sshTabsById.get(binding.viewId),{layoutMove,afterClose});
+  return sshSession!==null?inSshSwitch(()=>focusLocalView(key,{layoutMove}),{layoutMove}):startLocalTab(key,{focusTerminal:true,layoutMove,afterClose});
 }
 function renderMixedPaneChoices(){
   const select=document.querySelector('#split-pane-source');

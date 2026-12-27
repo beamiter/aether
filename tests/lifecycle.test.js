@@ -6052,7 +6052,7 @@ test('Close Marked uses one review, preserves cancel and keeps a pinned active s
  const modal=h.el('#terminal-close-review');
  let closing=h.click('#local-tab-close-marked');await tick();
  assert.equal(modal.open,true);
- assert.equal(h.el('#terminal-close-title').textContent,'Close marked tabs with running work?');
+ assert.equal(h.el('#terminal-close-title').textContent,'Close marked panes with running work?');
  assert.deepEqual(Array.from(targets,owner=>owner.epoch),[1,2]);
  assert.deepEqual(Array.from(targets,owner=>owner.generation),[2,3]);
  h.click('#terminal-close-cancel');await closing;
@@ -7337,3 +7337,68 @@ test('pane map arrow navigation follows geometry and falls back to a list for ti
  assert.deepEqual(switches,[2,1]);
  assert(!map.dialog.open);
 });
+
+for(const workspace of [false,true]){
+test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane counts and leaves the surviving writer usable`,async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ for(const failed of [1,2])for(const focus of ['body','#history-find-query','retry']){
+  if(focus==='retry'&&failed===2)continue;
+  const storage=layoutStorage(null),owners=new Map(),sent=[];
+  let next=0,generation=0,revision=raw.revision,prepared,restores=0,retry=focus==='retry';
+  const attached=epoch=>({session:epoch.toString(16).padStart(32,'0'),epoch,generation:++generation});
+  const frame=owner=>({...raw,session:owner.session,epoch:owner.epoch,revision:++revision});
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell'){const owner=attached(++next);owners.set(next,owner);return owner;}
+   if(name==='activate_local_tab'){
+    if(args.targetEpoch===1){
+     if(retry){retry=false;return {Err:'Failed to select parked shell.'};}
+     if(focus==='#history-find-query')h.focus(focus);
+    }
+    const owner=attached(args.targetEpoch??++next);owners.set(owner.epoch,owner);
+    return {Ok:{owner,frame:frame(owner),input_allowed:true}};
+   }
+   if(name==='poll_shell'||name==='observe_local_shell')return frame(owners.get(args.epoch));
+   if(name==='ack_shell')return null;
+   if(name==='resolve_close_local_panes')return args.owners;
+   if(name===(workspace?'prepare_workspace_group_close':'prepare_close_local_panes')){
+    prepared=args.targets??args.owners;
+    return {token:'aabbccdd-1122-4433-8222-aabbccddeeff',targets:prepared,
+     work:prepared.map(t=>({owner:t.owner??t,requires_confirmation:false,description:'idle'})),requires_confirmation:false};
+   }
+   if(name===(workspace?'commit_workspace_group_close':'commit_close_local_panes')){
+    h.focus(failed===2?focus:'body');
+    const item=prepared.find(t=>(t.owner??t).epoch===failed);
+    const error='Terminal work changed during close. Review this pane again.';
+    return {closed:prepared.filter(t=>t!==item),failures:[workspace?{target:item,error}:{owner:item,error}],
+     cleanup_pending:[],warnings:[]};
+   }
+   if(name==='write_shell'){sent.push(args.epoch);return args.bytes.length;}
+   throw Error(name);
+  },undefined,undefined,undefined,storage);
+  await h.click('#open');h.click('#local-tab-mark');h.el('#input').value='draft 1';
+  await h.click('#new-local-tab');h.click('#local-tab-mark');h.el('#input').value='draft 2';
+  await h.click('#split-local');h.click('#workspace-group-mark');
+  h.el('#ime-input').focus=()=>{restores++;h.focus('#ime-input');};
+  const button=workspace?'#workspace-group-close-marked':'#local-tab-close-marked';
+  h.focus(button);await h.click(button);await tick();
+  const status=h.el('#status').textContent;
+  assert(status.startsWith(workspace?'Closed 1 of 2 panes. 1 still open.':'Closed 1 of 2 marked panes. 1 still open.'),status);
+  assert.match(status,/Terminal work changed/);
+  assert.equal(restores,focus==='body'?1:0);
+  const tabs=h.el('#local-tab-list').options;
+  assert.equal(tabs.length,1);assert.equal(tabs[0].dataset.epoch,String(failed));assert.match(tabs[0].textContent,/★/);
+  assert.equal(readWorkspaceTabGroups(storage).groups[0].metadata.marked,true);
+  if(focus==='retry'){
+   assert.match(status,/Select a remaining pane/);
+   tabs[0].handlers.click();await tick();
+  }
+  assert.equal(h.el('#input').value,'draft '+failed);assert.equal(h.el('#input').disabled,false);
+  assert.equal(h.el(button).disabled,false);
+  if(focus==='body'){
+   await h.click(button);
+   assert.match(h.el('#status').textContent,workspace?/^Closed 0 of 1 pane\./:/^Closed 0 of 1 marked pane\./);
+  }
+  await h.submit();assert.deepEqual(sent,[failed]);
+ }
+});
+}
