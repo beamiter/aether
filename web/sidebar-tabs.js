@@ -21,7 +21,7 @@ export function setTabLabel(button, label, directory) {
   if(button.title!==title)button.title=title;
 }
 
-export function installSidebarTabs(document, openPicker) {
+export function installSidebarTabs(document, openPicker, groupOf) {
   const get=id=>document.getElementById(id);
   const viewport=get('workspace-group-tabs'), list=get('workspace-group-tab-list');
   const picker=get('tab-list-open'), count=picker.querySelector('span');
@@ -29,11 +29,20 @@ export function installSidebarTabs(document, openPicker) {
   // Keep only IDs of visited groups. Fetch the current pane and attachment
   // from the live roster each time, including after a split or SSH reconnect.
   let visits=[];
+  // A pane can move between tabs. Remember only its runtime key, and
+  // restrict lookups to the available panes in the current split.
+  const paneVisits=[];
   function remember(entries){
     const retained=new Set(entries.map(entry=>entry.id));
     const current=entries.find(entry=>entry.current&&entry.available);
     visits=visits.filter(id=>retained.has(id)&&id!==current?.id);
     if(current)visits.unshift(current.id);
+    if(!groupOf)return;
+    for(let i=paneVisits.length-1;i>=0;i--){
+      const key=paneVisits[i];
+      if(!groupOf(key)||key===current?.key&&i>0)paneVisits.splice(i,1);
+    }
+    if(current&&paneVisits[0]!==current.key)paneVisits.unshift(current.key);
   }
   function reveal(){
     if(!selected||!viewport.clientHeight||viewport.scrollHeight<=viewport.clientHeight)return;
@@ -58,6 +67,13 @@ export function installSidebarTabs(document, openPicker) {
     tab.scrollIntoView({block:'nearest'});
   });
   return {
+    recentPane(peers){
+      for(const key of paneVisits){
+        const peer=peers.find(row=>row.key===key&&!row.current&&row.available);
+        if(peer)return peer;
+      }
+      return null;
+    },
     recent(entries){
       if(!entries.some(entry=>entry.current&&entry.available))return null;
       const available=new Map();

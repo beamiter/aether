@@ -2080,6 +2080,14 @@ test('directional palette actions move the single writer by visible layout, not 
  const list=h.el('#command-palette-results');
  list.querySelectorAll=()=>list.options.map(item=>item.children[0]);
  h.click('#command-palette-open');
+ for(const term of ['下一个窗格','上一个窗格','最近窗格']){
+  query.value=term;query.handlers.input();
+  const blocked=list.querySelectorAll()[0];
+  assert.equal(blocked.getAttribute('aria-disabled'),'true',term);
+  assert.equal(blocked.children[0].children[0].textContent,'Wait for the current terminal input to finish.');
+  await blocked.click();
+  assert.equal(dialog.open,true);
+ }
  query.value='focus pane up';query.handlers.input();
  const button=list.querySelectorAll()[0];
  let cursor=query;
@@ -2988,12 +2996,11 @@ for (const cancel of [null,'new input','focus change','input failure']) {
  });
 }
 
-for (const newTab of [false,true]) for (const cancel of [null,'new input','focus change','detach','input failure']) {
- test(`${newTab?'new tab':'tab cycling'} waits for modifier receipts${cancel?` and cancels on ${cancel}`:''}`,async()=>{
+async function modifierReceiptHarness(controlReceipt){
   const own=(epoch,generation)=>({session:String(epoch).repeat(32),epoch,generation});
   const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
   const log=[];
-  let receipt=deferred(), generation=1, nextEpoch=2;
+  let generation=1, nextEpoch=2, imeKeydown;
   const h=harness(async(name,args)=>{
    if(name==='open_shell')return own(1,1);
    if(name==='activate_local_tab'){
@@ -3004,10 +3011,15 @@ for (const newTab of [false,true]) for (const cancel of [null,'new input','focus
    if(name==='key_event_shell'){
     const {name,phase}=args.event;
     log.push([name,phase,args.epoch]);
-    return name==='Control'&&phase==='press'?receipt.promise:true;
+    return name==='Control'?controlReceipt(phase):true;
    }
    return null;
-  },undefined,undefined,undefined,{},testChannel());
+  },undefined,undefined,undefined,{},testChannel(),{installIme(field,options){
+   const adapter=installIme(field,options);
+   // The harness keeps only the last listener. Preserve the IME listener too.
+   imeKeydown=field.handlers.keydown;
+   return adapter;
+  }});
   h.el('#paste-review').hidden=true;
   await h.click('#open');await h.click('#new-local-tab');
   h.focus('#ime-input');
@@ -3015,8 +3027,48 @@ for (const newTab of [false,true]) for (const cancel of [null,'new input','focus
   Object.assign(ime,{closest:()=>ime});
   const event=(key,code,modifiers)=>({key,code,target:ime,currentTarget:ime,...modifiers,
    preventDefault(){this.defaultPrevented=true;}});
-  const down=key=>{h.keydown(key);ime.handlers.keydown(key);};
+  const down=key=>{h.keydown(key);imeKeydown(key);ime.handlers.keydown(key);};
   const up=key=>{h.keyup(key);ime.handlers.keyup(key);};
+  return {h,ime,down,up,event,log};
+}
+
+for(const recent of [false,true])for(const cancel of [null,'typing','focus round trip']){
+ test(`${recent?'recent':'next'} pane waits for modifier release${cancel?` and cancels on ${cancel}`:''}`,async()=>{
+  const receipt=deferred();
+  const {h,ime,down,up,event,log}=await modifierReceiptHarness(phase=>phase==='release'?receipt.promise:true);
+  await h.click('#split-local');
+  h.focus('#ime-input');
+  down(event('Control','ControlLeft',{ctrlKey:true}));
+  down(event('Alt','AltLeft',{ctrlKey:true,altKey:true}));
+  if(recent)down(event('Shift','ShiftLeft',{ctrlKey:true,altKey:true,shiftKey:true}));
+  const chord=event(recent?'P':'PageDown',recent?'KeyP':'PageDown',{ctrlKey:true,altKey:true,shiftKey:recent});
+  down(chord);assert.equal(chord.defaultPrevented,true);up(chord);
+  if(recent)up(event('Shift','ShiftLeft',{ctrlKey:true,altKey:true}));
+  up(event('Alt','AltLeft',{ctrlKey:true}));
+  up(event('Control','ControlLeft'));
+  await tick();h.renderStage();
+  const expected=[['activate',2,1],['Control','press',2],['Alt','press',2]];
+  if(recent)expected.push(['Shift','press',2],['Shift','release',2]);
+  expected.push(['Alt','release',2],['Control','release',2]);
+  assert.deepEqual(log,expected);
+  if(cancel==='typing'){
+   down(event('x','KeyX'));
+   ime.handlers.input({data:'x',inputType:'insertText'});
+   expected.push(['x','press',2]);
+  }else if(cancel==='focus round trip'){
+   h.focus('#input');h.focus('#ime-input');
+  }else expected.push(['activate',1,2]);
+  receipt.resolve(false);
+  await tick();await tick();
+  assert.deepEqual(log,expected);
+  assert.equal(h.el('#peer-pane').hidden,false);
+ });
+}
+
+for (const newTab of [false,true]) for (const cancel of [null,'new input','focus change','detach','input failure']) {
+ test(`${newTab?'new tab':'tab cycling'} waits for modifier receipts${cancel?` and cancels on ${cancel}`:''}`,async()=>{
+  let receipt=deferred();
+  const {h,down,up,event,log}=await modifierReceiptHarness(phase=>phase==='press'?receipt.promise:true);
   function cycle(reverse){
    down(event('Control','ControlLeft',{ctrlKey:true}));
    if(reverse)down(event('Shift','ShiftLeft',{ctrlKey:true,shiftKey:true}));
@@ -5588,6 +5640,74 @@ test('hiding a tab masks every pane title, mode and shell number including inact
  assert(get('').open);
 });
 
+test('palette tab and split shortcuts share one lookup per refresh and recheck on activation',async()=>{
+ let lists=0,snapshots=0,shell;
+ const {h}=await workspaceNavigation({
+  createTerminalPaneGroups(options){
+   const groups=createTerminalPaneGroups(options);
+   return {...groups,list(){lists++;return groups.list();},snapshot(id){snapshots++;return groups.snapshot(id);}};
+  },
+  installTerminalShell(document,options){
+   shell=options;
+   return installTerminalShell(document,options);
+  },
+ });
+ await h.click('#new-local-tab');await h.click('#split-local');
+ const current=shell.sources['#']()[0];
+ const shortcuts=shell.actions.filter(row=>/^(?:session:(?:jump:|last|recent|next|prev|find_)|pane:(?:recent|prev|next))/.test(row.id));
+ const refresh=()=>{
+  lists=snapshots=0;
+  const pass={};
+  for(const action of shortcuts)action.enabled(pass);
+  assert(current.enabled(pass));
+  return [lists,snapshots];
+ };
+ assert.deepEqual(refresh(),[1,1]);
+ assert.deepEqual(refresh(),[1,1]);
+ h.click('#workspace-group-private-title');
+ assert.equal(current.enabled(),false,'a stale public title cannot switch to a now-private tab');
+});
+
+test('pane shortcuts wrap through a nested split, keeping parked tabs out of the cycle',async()=>{
+ const {h,palette,press,switches}=await workspaceNavigation();
+ const cycle=key=>press(key,key,{ctrlKey:true,altKey:true});
+ const registry=fs.readFileSync(new URL('../src-tauri/src/shortcut_actions.txt',import.meta.url),'utf8').split('\n');
+ for(const [action,key] of [['next','Ctrl+Alt+PageDown'],['prev','Ctrl+Alt+PageUp'],['recent','Ctrl+Shift+Alt+P']]){
+   assert(registry.includes('pane:'+action));
+   assert.deepEqual(palette.shortcuts().find(row=>row.id==='pane:'+action)?.keys,[key]);
+ }
+ await h.click('#split-focused-columns');
+ await h.click('#split-focused-rows');
+ assert.equal(h.el('#terminal-panes').dataset.nested,'true');
+ await h.click('#new-local-tab');
+ await cycle('PageDown');
+ assert.deepEqual(switches,[2,3,4],'an unsplit tab stays put');
+ await press('1','Digit1',{ctrlKey:true});
+ assert.equal(switches.at(-1),3);
+ for(const key of ['PageDown','PageDown','PageUp','PageUp'])assert.equal(await cycle(key),true);
+ assert.deepEqual(switches.slice(-4),[1,2,1,3]);
+ assert.equal(h.el('#workspace-group-tab-list').options.length,2);
+ assert.equal(h.el('#terminal-panes').dataset.nested,'true');
+});
+
+test('recent pane follows visits inside this tab through a failed switch, privacy and key remapping',async()=>{
+ const {h,palette,press,switches,refuseOnce}=await workspaceNavigation();
+ const recent=()=>press('P','KeyP',{ctrlKey:true,shiftKey:true,altKey:true});
+ await h.click('#new-local-tab');await h.click('#split-local');
+ await recent();
+ assert.deepEqual(switches,[2,1]);
+ await h.click('#new-local-tab');
+ await press('1','Digit1',{ctrlKey:true});
+ h.click('#workspace-group-private-title');h.renderStage();h.renderStage();
+ refuseOnce();await recent();
+ await recent();await recent();
+ assert.deepEqual(switches,[2,1,3,1,2,2,1]);
+ palette.setShortcuts([{key:'f8',display:'F8',action:'pane:recent'}]);
+ await press('F8','F8',{});
+ assert.equal(switches.at(-1),2);
+ assert.equal(h.el('#peer-pane').hidden,false);
+});
+
 test('recent tab toggles actual visits across pinning, repeated frames and a refused activation',async()=>{
  const {h,palette,press,switches,refuseOnce}=await workspaceNavigation();
  const recent=()=>press('p','KeyP',{ctrlKey:true,altKey:true});
@@ -5906,6 +6026,7 @@ test('Close Marked uses one review, preserves cancel and keeps a pinned active s
 
 test('a local and equal-epoch SSH tab share one mixed split and passive frames carry only the target owner',async()=>{
  const local={session:'a'.repeat(32),epoch:1,generation:1},remote={session:'b'.repeat(32),epoch:1,generation:1};
+ let localGeneration=1,remoteGeneration=1;
  const base=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const frame=attachment=>({...base,session:attachment.session,epoch:attachment.epoch});
  const calls=[],id='c'.repeat(32),catalog='d'.repeat(32);
@@ -5918,13 +6039,13 @@ test('a local and equal-epoch SSH tab share one mixed split and passive frames c
   if(name==='park_local_tab_for_ssh')return null;
   if(name==='observe_local_pane')return {owner:args.owner,layout:args.layout,frame:frame(local)};
   if(name==='activate_local_tab'){
-   const owner={...local,generation:2};return {Ok:{owner,frame:frame(owner),input_allowed:true}};
+   const owner={...local,generation:++localGeneration};return {Ok:{owner,frame:frame(owner),input_allowed:true}};
   }
   if(name==='ssh_terminal'){
    const action=args.action;
    if(action.operation==='open_view')return {view_id:id,catalog_id:catalog,response:{owner:remote}};
    if(action.operation==='observe_view')return {view_id:id,owner:action.owner,layout:action.layout,frame:frame(remote),read_only:true};
-   if(action.operation==='view')return {view_id:id,response:action.action.operation==='reactivate'?{owner:{...remote,generation:2},frame:frame(remote),input_allowed:true}:null};
+   if(action.operation==='view')return {view_id:id,response:action.action.operation==='reactivate'?{owner:{...remote,generation:++remoteGeneration},frame:frame(remote),input_allowed:true}:null};
    if(action.operation==='close_view')return {view_id:id,response:{closed:true,cleanup_pending:false}};
    if(action.operation==='request')return action.command.kind==='status'?{...channelHealth(1)}:null;
   }
@@ -5953,6 +6074,20 @@ test('a local and equal-epoch SSH tab share one mixed split and passive frames c
  const remoteObservation=calls.find(([name,args])=>name==='ssh_terminal'&&args.action.operation==='observe_view');
  assert(remoteObservation);assert.deepEqual(remoteObservation[1].action.owner,remote);
  assert.equal(remoteObservation[1].action.view_id,id);
+ const ime=h.el('#ime-input');
+ ime.closest=()=>ime;
+ h.el('#paste-review').hidden=true;
+ const switchPane=async(key,code,shiftKey)=>{
+  const event={key,code,target:ime,currentTarget:ime,ctrlKey:true,altKey:true,shiftKey,
+   preventDefault(){this.defaultPrevented=true;}};
+  h.keydown(event);h.keyup(event);await tick();await tick();
+  assert.equal(event.defaultPrevented,true);
+ };
+ await switchPane('P','KeyP',true);
+ assert.equal(remoteGeneration,2,'the previous pane is the SSH view, despite its matching epoch');
+ await switchPane('PageDown','PageDown',false);
+ assert.equal(localGeneration,3,'cycling back resolves the new local attachment');
+ assert.equal(h.el('#terminal-panes').dataset.nested,'true');
  await h.click('#close');await tick();
  assert.match(h.el('#status').textContent,/SSH shell on mixed-host/);
  assert(calls.some(([name,args])=>name==='close_shell'&&args.epoch===local.epoch));

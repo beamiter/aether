@@ -249,6 +249,11 @@ class Driver:
     def type(self, selector, text):
         self.command("POST", self.element_path(selector) + "/value", {"text": text})
 
+    def keys(self, *chord):
+        events = [{"type": "keyDown", "value": key} for key in chord]
+        events.extend({"type": "keyUp", "value": key} for key in reversed(chord))
+        self.command("POST", "/actions", {"actions": [{"type": "key", "id": "shell-shortcuts", "actions": events}]})
+
     def clear(self, selector):
         self.command("POST", self.element_path(selector) + "/clear", {})
 
@@ -1963,10 +1968,7 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     def state():
         return driver.execute(READ)
 
-    def keys(*chord):
-        events = [{"type": "keyDown", "value": key} for key in chord]
-        events.extend({"type": "keyUp", "value": key} for key in reversed(chord))
-        driver.command("POST", "/actions", {"actions": [{"type": "key", "id": "shell-shortcuts", "actions": events}]})
+    keys = driver.keys
 
     def close_through_shortcut(expected):
         keys(ctrl, shift, "W")
@@ -5825,6 +5827,51 @@ def exercise_three_partial_restore(driver, owned, backend, binary, survivor, *, 
                       "survivors_writable": True, "no_draft_replay": True}), flush=True)
 
 
+def exercise_pane_shortcuts(driver, owned, tabs, identities):
+    """Cycle inside the visible split, leaving the fourth shell parked."""
+    ctrl, shift, alt = "\ue009", "\ue008", "\ue00a"
+    page_down, page_up = "\ue00f", "\ue00e"
+
+    def verify(slot, action):
+        # Check focus before Send Keys can focus the input on our behalf.
+        wait_for(lambda: driver.execute("""
+            return document.activeElement?.id === 'ime-input' &&
+                !document.querySelector('#input').disabled &&
+                document.querySelector('#terminal-panes').dataset.triple === 'true' &&
+                document.querySelector('#active-pane').dataset.slot === arguments[0] &&
+                document.querySelector('#local-tab-list [aria-current]')?.dataset.epoch === arguments[1];
+        """, [str(slot), tabs[slot]]), f"{action} did not focus pane {slot}")
+        receipt = owned / f"three-{action}.pid"
+        driver.type("#ime-input", f"echo $$ > {shlex.quote(str(receipt))}\ue007")
+        identity = wait_for(lambda: receipt.is_file() and receipt.stat().st_size and shell_identity(receipt),
+                            f"{action} did not reach a shell")
+        assert identity == identities[slot], f"{action} reached the wrong PTY"
+
+    driver.keys(ctrl, alt, page_down)
+    verify(0, "next-wrap")
+    driver.keys(ctrl, alt, page_up)
+    verify(2, "previous-wrap")
+
+    driver.keys(ctrl, shift, "L")
+    wait_for(lambda: driver.execute("""
+        return document.activeElement?.id === 'terminal-tab-picker-query' &&
+            document.querySelector('#terminal-tab-picker-tabs').getAttribute('aria-pressed') === 'true';
+    """), "picker did not open in tab scope with a parked tab")
+    driver.keys(ctrl, "\ue004")
+    wait_for(lambda: driver.execute("""
+        return document.querySelector('#terminal-tab-picker-panes').getAttribute('aria-pressed') === 'true' &&
+            document.querySelectorAll('#terminal-tab-picker-results button').length === 4;
+    """), "Ctrl+Tab did not reveal all four panes")
+    driver.type("#terminal-tab-picker-query", f"local shell {tabs[1]}\ue007")
+    verify(1, "pane-picker")
+    driver.keys(ctrl, shift, alt, "P")
+    verify(2, "recent")
+    driver.keys(ctrl, shift, alt, "P")
+    verify(1, "recent-back")
+    driver.keys(ctrl, alt, page_down)
+    verify(2, "next")
+
+
 def exercise_three_shells(driver, owned, backend, binary, *, data_home):
     """Three real PTYs, two independently updated passive canvases and one writer."""
     assert driver.execute("return document.querySelector('#split-three-local').hidden;")
@@ -5947,6 +5994,11 @@ def exercise_three_shells(driver, owned, backend, binary, *, data_home):
     wait_for(lambda: state()["current_tab"] == tabs[2] and state()["writable"] and
              driver.execute("return document.querySelector('#terminal-panes').dataset.triple;") == "true",
              "third shell did not return to its preview slot")
+    exercise_pane_shortcuts(driver, owned, tabs, identities)
+    assert parked in state()["tabs"] and birth(parked_id[0]) == parked_id[1]
+    print(json.dumps({"case": "AETHER.THREE_PANES.KEYBOARD_FOCUS", "backend": backend,
+                      "wrapped_both_directions": True, "picker_and_recent_toggle": True,
+                      "original_pty_identity_and_focus": True, "parked_pty_retained": True}), flush=True)
     # Use actual WebDriver pointer + key input to pick a directional action,
     # and have the selected shell attest its identity after each hop.
     for direction, slot in (("up", 1), ("left", 0), ("right", 1), ("down", 2)):

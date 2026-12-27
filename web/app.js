@@ -1380,6 +1380,9 @@ passivePanes.forEach(({focus,canvas:surface},index)=>{
   surface.addEventListener('click',select);
 });
 const paneIntent=paneInputIntent();
+// Even a brief trip to another control retires a deferred switch. Checking
+// activeElement only when the receipt arrives would miss a round trip.
+document.addEventListener('focusout',()=>paneIntent.cancel());
 function deferPaneIntent(available,run,expired){
   const queue=keyQueue, attachment=owner, focus=document.activeElement, layout=splitLayout;
   if(queue.pending===0||queue.locked||input.disabled)return false;
@@ -2227,8 +2230,11 @@ function setActiveControls(writable,{scheduleFit=true}={}){
   close.disabled=detach.disabled=restoringLocalLayout;
   if (writable && scheduleFit && fitSize?.checked) void Promise.resolve().then(requestFit);
 }
+function lineInputPending(){
+  return !!owner&&!keyQueue.locked&&input.disabled;
+}
 function localTabInputPending(){
-  return !!owner&&(keyQueue.pending>0||(!keyQueue.locked&&input.disabled));
+  return !!owner&&(keyQueue.pending>0||lineInputPending());
 }
 function canSwitchSshView(layoutMove=false){
   return !!invoke&&!pendingTerminalClose&&!switchingSshView&&!changingTab&&!recovery&&!restoringLocalLayout&&
@@ -4913,9 +4919,44 @@ function openTabFromAction(start){
     ()=>{status.textContent='Input is still finishing. Try opening a tab again.';}))return;
   return start();
 }
-const canCycleTabs=()=>terminalTabs().some(tab=>tab.available&&!tab.current);
-const recentTab=()=>sidebarTabs?.recent(terminalTabs());
-const tabAt=index=>index===8?terminalTabs().at(-1):terminalTabs()[index];
+// The palette supplies a fresh pass for each availability refresh. Actual
+// shortcuts and activations omit it and always resolve the current roster.
+const navigationTabs=(pass={})=>pass.navigationTabs??=terminalTabs();
+const canCycleTabs=pass=>navigationTabs(pass).some(tab=>tab.available&&!tab.current);
+const recentTab=pass=>sidebarTabs?.recent(navigationTabs(pass));
+const canOpenPicker=pass=>canFindTerminal(navigationTabs(pass));
+// Keyboard navigation needs only the active split. Resolve fresh bindings
+// again after input drains, without materializing titles for the workspace.
+function splitPanes(){
+  if(!owner||!canNavigateTabs()||lineInputPending())return [];
+  const group=paneGroups.snapshot(displayedPaneGroup);
+  if(!group||group.panes.length<2||group.selected!==activePaneKey())return [];
+  const rows=[];
+  for(const key of group.panes){
+    const binding=paneBinding(key,group);
+    if(!binding||binding.viewId&&sshTabsById.get(binding.viewId)?.disconnected)continue;
+    rows.push({id:key,key,target:binding.owner,current:key===group.selected,available:true});
+  }
+  return rows;
+}
+function splitTarget(step,pass={}){
+  const rows=pass.splitPanes??=splitPanes();
+  const index=rows.findIndex(row=>row.current&&row.target===owner);
+  if(index<0||rows.length<2)return null;
+  return step?rows[(index+step+rows.length)%rows.length]:sidebarTabs?.recentPane(rows);
+}
+const splitNavigationActions=[
+  ['next',1,'Next pane in tab','Ctrl+Alt+PageDown'],
+  ['prev',-1,'Previous pane in tab','Ctrl+Alt+PageUp'],
+  ['recent',0,'Switch to last used pane in tab','Ctrl+Shift+Alt+P'],
+].map(([id,step,label,shortcut])=>({
+  id:'pane:'+id,label,shortcuts:[[shortcut.toLowerCase(),shortcut]],
+  enabled:pass=>!!splitTarget(step,pass),
+  unavailableReason:()=>lineInputPending()?'Wait for the current terminal input to finish.':
+    step?'Requires another available pane in this tab.':'Visit another pane in this tab first.',
+  run:()=>{const pane=splitTarget(step);if(pane)return selectTerminalTab(pane,splitPanes);},
+}));
+const tabAt=(index,pass)=>navigationTabs(pass).at(index===8?-1:index);
 const canUseHistory=()=>!!owner&&!changingTab&&!recovery&&!document.querySelector('#history-find-form').hidden;
 function clickAction(label,id){
   const target=document.querySelector(id);
@@ -5210,17 +5251,17 @@ const actions=[
       id:`session:${id}`,label,enabled:()=>canCloseWorkspaceGroup(mode),run:()=>closeWorkspaceGroups(mode),
     })),
   {id:'session:find_tab',label:'Find terminal tab',shortcuts:[['ctrl+shift+l','Ctrl+Shift+L']],shortcutTargets:[findTabButton],
-    enabled:()=>canFindTerminal(terminalTabs()),run:openTerminalPicker},
-  {id:'session:find_pane',label:'Find terminal pane',enabled:()=>canFindTerminal(terminalTabs()),
+    enabled:canOpenPicker,run:openTerminalPicker},
+  {id:'session:find_pane',label:'Find terminal pane',enabled:canOpenPicker,
     run:()=>terminalTabPicker.open(true)},
   {id:'session:recent',label:'Switch to last used tab',shortcuts:[['ctrl+alt+p','Ctrl+Alt+P']],
-    enabled:()=>!!recentTab(),unavailableReason:()=> 'Visit another terminal tab first.',
+    enabled:pass=>!!recentTab(pass),unavailableReason:()=> 'Visit another terminal tab first.',
     run:()=>{const tab=recentTab();if(tab)return selectTerminalTab(tab);}},
   {id:'session:next',label:'Next tab',shortcuts:[['ctrl+tab','Ctrl+Tab'],['ctrl+pagedown','Ctrl+PageDown']],enabled:canCycleTabs,unavailableReason:()=> 'No other available terminal tab.',run:()=>cycleTabs(1)},
   {id:'session:prev',label:'Previous tab',shortcuts:[['ctrl+shift+tab','Ctrl+Shift+Tab'],['ctrl+pageup','Ctrl+PageUp']],enabled:canCycleTabs,unavailableReason:()=> 'No other available terminal tab.',run:()=>cycleTabs(-1)},
   ...Array.from({length:9},(_,index)=>({id:index===8?'session:last':`session:jump:${index}`,
     label:index===8?'Select last terminal tab':`Select terminal tab ${index+1}`,shortcuts:[[`ctrl+${index+1}`,`Ctrl+${index+1}`]],
-    enabled:()=>!!tabAt(index)?.available,run:()=>{const tab=tabAt(index);if(tab?.available)return selectTerminalTab(tab);}})),
+    enabled:pass=>!!tabAt(index,pass)?.available,run:()=>{const tab=tabAt(index);if(tab?.available)return selectTerminalTab(tab);}})),
   {id:'terminal:split_vertical',label:'Split left and right',shortcuts:[['ctrl+shift+e','Ctrl+Shift+E']],shortcutTargets:[splitToggle],enabled:()=>!splitToggle.disabled,unavailableReason:()=> 'Requires two available local shell tabs.',run:()=>splitFocused('columns',{legacyFirst:true})},
   {id:'terminal:split_horizontal',label:'Split top and bottom',shortcuts:[['ctrl+shift+d','Ctrl+Shift+D']],enabled:()=>!splitToggle.disabled,unavailableReason:()=> 'Requires two available local shell tabs.',run:()=>splitFocused('rows',{legacyFirst:true})},
   clickAction('Divide terminal into columns','#split-focused-columns'),
@@ -5230,6 +5271,7 @@ const actions=[
     shortcutTargets:[maximizePane],enabled:()=>!maximizePane.hidden&&!maximizePane.disabled,
     unavailableReason:()=> 'Requires a visible split layout.',run:togglePaneMaximize},
   {label:'Restore split layout',enabled:()=>!!maximizedPane&&!maximizePane.disabled,run:togglePaneMaximize},
+  ...splitNavigationActions,
   ...directionalPaneActions,
   ...paneAdjustmentActions,
   {id:'font:zoom_in',label:'Increase terminal font size',shortcuts:[['ctrl+=','Ctrl+='],['ctrl+shift++','Ctrl+Shift++']],enabled:()=>!!invoke,run:()=>appearance.zoomIn()},
@@ -5392,7 +5434,7 @@ const remoteHosts=installRemoteHosts(document,invoke,{
 });
 const codexIde=installCodexIde(document,invoke);
 const availableActions=actions.map(action=>({...action,
-  enabled:()=>!terminalPanel.hidden&&(!action.enabled||action.enabled()),
+  enabled:pass=>!terminalPanel.hidden&&(!action.enabled||action.enabled(pass)),
   unavailableReason:()=>terminalPanel.hidden?'Switch to Terminal first.':action.unavailableReason?.(),
 }));
 if(invoke)availableActions.push({
@@ -5463,7 +5505,7 @@ function paletteTabs(){
     enabled:(pass={})=>{
       // A render checks all visible tabs together. Activation starts a
       // fresh lookup even if the roster changed in the same event loop.
-      const tabs=pass.tabs??=new Map(terminalTabs().map(tab=>[tab.id,tab]));
+      const tabs=pass.tabs??=new Map(navigationTabs(pass).map(tab=>[tab.id,tab]));
       const tab=tabs.get(id);
       return !!tab&&tab.target===target&&tab.title===title&&tab.available;
     },
@@ -5736,7 +5778,7 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
   report:message=>{status.textContent=message;},
 })).finally(()=>emptyTerminal.removeAttribute('data-startup-pending'));
 
-sidebarTabs=installSidebarTabs(document,openTerminalPicker);
+sidebarTabs=installSidebarTabs(document,openTerminalPicker,paneGroups.groupOf);
 const gitOwner=()=>invoke&&localView()&&!startupSettings?.safeMode&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey())?owner:null;
 gitReview=installGitReview(document,{invoke,getOwner:gitOwner,focusTerminal});
 installPaneGit(document, {

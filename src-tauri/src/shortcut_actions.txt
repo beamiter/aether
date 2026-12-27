@@ -78,6 +78,9 @@ pane:focus_down
 pane:focus_left
 pane:focus_right
 pane:focus_up
+pane:next
+pane:prev
+pane:recent
 pane:resize_down
 pane:resize_left
 pane:resize_right
