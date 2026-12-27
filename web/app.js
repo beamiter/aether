@@ -3484,7 +3484,16 @@ document.querySelector('#command').addEventListener('submit',async event=>{
 
 const colsInput=document.querySelector('#cols'),rowsInput=document.querySelector('#rows');
 colsInput.value ||= '100';rowsInput.value ||= '24';
-const sizes=resizeQueue({getEpoch:()=>changingTab||recovery?null:owner,invoke:(command,{epoch:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),onDone:async()=>{await poll();await history.refreshProjection();},onError:e=>{status.textContent=String(e?.message??e);}});
+const sizes=resizeQueue({
+  getEpoch:()=>changingTab||recovery?null:owner,
+  invoke:(command,{epoch:attachment,...args})=>invokeAttached(command,{epoch:attachment.epoch,...args},attachment),
+  onDone:async({cols})=>{
+    const resized=owner;
+    await poll();
+    if(owner===resized)await history.refreshProjection(cols);
+  },
+  onError:e=>{status.textContent=String(e?.message??e);},
+});
 const fitSize = document.querySelector('#fit-size');
 const fitViewport = document.querySelector('#active-pane .viewport');
 // At the bottom of the PTY, the spare rows below a Block or Unified prompt are outside

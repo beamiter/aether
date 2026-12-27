@@ -1067,6 +1067,55 @@ test('automatic history reflow keeps the visible source after a scroll during th
  assert.equal(viewport.scrollTop,0,'explicit navigation still starts at the top of its page');
 });
 
+test('completed resizes during an archive read coalesce and preserve the original navigation',async()=>{
+ const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  addEventListener(name,handle){this.handlers[name]=handle;}});
+ const owner={session:'resizing',epoch:1,generation:1},requests=[];
+ const viewport={...element(),scrollTop:0,clientHeight:48},refresh=element(),older=element(),output=element();
+ const context={setTransform(){},clearRect(){},save(){},beginPath(){},rect(){},clip(){},fillText(){},restore(){},fillRect(){}};
+ const ui=installHistory({older,newer:element(),refresh,output,label:element(),getOwner:()=>owner,
+  visual:{viewport,spacer:element(),canvas:{...element(),getContext:()=>context}},enableProjection:()=>true,
+  invoke:(_,args)=>new Promise((resolve,reject)=>requests.push({args,resolve,reject}))});
+ function snapshot(cols,offset=0){
+  const labels=[...'ABCD'];
+  return JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'2',cols,offset,total_rows:30,
+   text:labels.join('\n'),rows:labels.map((text,index)=>({source:{row:String(20+index-offset),column:0},
+    text_offsets:[2*index,2*index+1],paint:packedRow({wrapped:false,cells:[{
+      text,foreground:'#ffffff',background:'#000000',width:1,style:0}]})}))});
+ }
+ const initial=refresh.handlers.click();
+ for(let cols=100;cols>=42;cols--)ui.refreshProjection(cols);
+ assert.equal(requests.length,1);
+ requests[0].resolve(snapshot(80));await tick();
+ assert.equal(output.value,'','the obsolete width never reaches the archive');
+ assert.deepEqual(requests[1].args,requests[0].args);
+ requests[1].resolve(snapshot(42));await initial;
+ assert.equal(output.value,'A\nB\nC\nD');
+
+ viewport.scrollTop=2*24+5;
+ ui.park();
+ const returning=ui.restoreParked();
+ ui.refreshProjection(50);
+ ui.refreshProjection(36);
+ requests[2].resolve(snapshot(36));await returning;
+ assert.equal(requests.length,3,'a reply already at the latest width needs no extra read');
+ assert.equal(viewport.scrollTop,2*24+5);
+ const paging=older.handlers.click();
+ ui.refreshProjection(44);
+ requests[3].resolve(snapshot(36,4));await tick();
+ assert.deepEqual(requests[4].args,requests[3].args,'keep the page step and its original source');
+ requests[4].resolve(snapshot(44,4));await paging;
+ assert.equal(viewport.scrollTop,0);
+
+ const stale=refresh.handlers.click();
+ ui.refreshProjection(40);
+ ui.reset();
+ requests[5].resolve(snapshot(44,4));await stale;
+ assert.equal(requests.length,6,'a reset prevents any follow-up');
+ assert.equal(output.value,'');
+});
+
 test('parked history revalidates the source in the returning shell generation',async()=>{
  const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},
   setSelectionRange(start,end,direction='none'){Object.assign(this,{selectionStart:start,selectionEnd:end,selectionDirection:direction});},

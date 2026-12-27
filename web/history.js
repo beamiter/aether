@@ -870,7 +870,10 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
     if(current.promise)return current.promise;
     current.promise=(async()=>{
       while(current.pending!==null&&isCurrent()){
-        const {offset:requested,corrected,centerSelection,keepViewport,boundary,focus}=current.pending;current.pending=null;
+        const request=current.pending;
+        current.pending=null;
+        current.resizedTo=null;
+        const {offset:requested,corrected,centerSelection,keepViewport,boundary,focus}=request;
         try {
           const source=current.projection?.sources[0];
           const bookmark=current.bookmark;
@@ -898,6 +901,13 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
               continue;
             }
             dropPage(expired);return;
+          }
+          // A resize can finish while this page is in flight. Repeat the
+          // same navigation once for the latest width, without ever showing
+          // a stale projection. A new resize is required for another read.
+          if(projection&&current.resizedTo!==null&&projection.cols!==current.resizedTo){
+            current.pending=request;
+            continue;
           }
           const snapshot=projection??acceptHistory(value,owner.epoch);
           const rows=projection?.rows.length??snapshot.row_count??HISTORY_PAGE_ROWS;
@@ -1177,7 +1187,14 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
         dropPage(expired,keep);
       }
     },
-    refreshProjection(){if(group?.projection&&!group.promise&&!group.search&&!activeSearch?.busy)return load(0,true);},
+    refreshProjection(columns){
+      if(!group||group.owner!==getOwner()||activeSearch?.busy)return;
+      if(group.promise){
+        if(Number.isSafeInteger(columns)&&columns>0)group.resizedTo=columns;
+        return;
+      }
+      if(group.projection&&!group.search)return load(0,true);
+    },
     reset(){dropPage('Snapshot cleared. Refresh to view current session.');},
   };
 }

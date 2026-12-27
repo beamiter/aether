@@ -222,7 +222,10 @@ For the same archive across a tab switch, add `--parked-zoom` with a
 fresh output directory. The test pauses four pixels into a 24-pixel
 row, closes History and switches tabs. Output continues in the first
 shell while the second increases the font and splits the workspace.
-Returning to the first pane must show the same archive source five
+On return, the test holds a real reply at 80 columns while enabling
+**Fit terminal to pane**. After the PTY reports its smaller width, it
+releases the reply and checks that WebKit reads the archive at the new
+width. The first pane must show the same archive source five
 pixels into the new 30-pixel row. The terminal must be narrower and the
 same row must stay at the top through at least three more status replies.
 

@@ -414,10 +414,31 @@ def parked_zoom(driver, wait, env, owned, producer):
             driver.keys('\ue009', '=')
             driver.command('DELETE', '/actions')
         wait(lambda: state()['height'] > old, 'font shortcut did not resize the terminal')
-    driver.click('#fit-size')
     driver.click('#split-local')
     wait(lambda: state()['split'], 'split layout unavailable')
+    # Keep one valid old-width response in flight while Fit terminal
+    # changes the PTY itself. The webview must reread the same source.
+    driver.execute("""
+        const original = window.fetch;
+        const read = window.archiveRead = {count:0, original};
+        window.fetch = async (...args) => {
+            const request = original.apply(window, args);
+            if (!String(args[0]).endsWith('/history_shell') || ++read.count !== 1) return request;
+            const reply = await request;
+            await new Promise(resolve => {read.release = resolve;});
+            return reply;
+        };
+    """)
     driver.click('#focus-peer-pane')
+    wait(lambda: driver.execute('return !!window.archiveRead.release'), 'missing returning history reply')
+    assert state()['width'] == first['width']
+    driver.click('#fit-size')
+    wait(lambda: (s := state())['width'] != first['width'] and s['width'] == producer()['columns'],
+         'terminal did not resize during the pending history read')
+    assert driver.execute("""
+        window.archiveRead.release();
+        return window.archiveRead.count === 1;
+    """), 'concurrent history requests'
     wait(lambda: (s := state())['pane'] == first['pane'] and s['ready'] and s['fit'] and
          s.get('width') and s['width'] != first['width'] and s['cols'] == s['width'], 'archive did not reflow')
     driver.click('#show-history')
@@ -431,12 +452,20 @@ def parked_zoom(driver, wait, env, owned, producer):
     wait(lambda: producer()['replies'] >= count + 3, 'return interrupted live output')
     restored = at_source()
     assert restored, 'subsequent updates displaced the reader'
-    driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set; delete window.archivePage;')
+    reads = driver.execute("""
+        delete window.__TAURI_INTERNALS__.callbacks.set;
+        delete window.archivePage;
+        const {count, original} = window.archiveRead;
+        window.fetch = original;
+        delete window.archiveRead;
+        return count;
+    """)
+    assert reads >= 2
     driver.type('#history-find-query', '\ue00c')
     (owned / 'finish-live').touch()
     wait((owned / 'tail-written').is_file, 'producer did not finish in the returning pane')
     driver.close_terminal()
-    return {'original': first, 'restored': restored, 'live_replies': producer()['replies']}
+    return {'original': first, 'restored': restored, 'history_reads': reads, 'live_replies': producer()['replies']}
 
 
 def run(args):
