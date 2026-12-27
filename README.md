@@ -1502,10 +1502,24 @@ lines in the enlarged view. The shortcuts below still work there. Widen
 narrower windows first. Versions without a path view, including
 0.172.0-alpha.2, keep their native key handling.
 
+**HTML preview** — In the focused source pane, press `o` or double-click
+the tab filename to render a local `.html`, `.htm` or `.xhtml` in a separate
+WebKitGTK window. Opening the source pane alone does not run scripts.
+Press `Ctrl+R` or `F5` to reload and `Esc` or `Ctrl+W` to close the window.
+The original Codex session and source stay open.
+
+The preview runs JavaScript and loads supported local resources from the
+page directory and its subdirectories (no symlinks, up to 64 MiB per file).
+For sites using a CDN or assets outside that tree, choose **Open in browser**
+or press `Ctrl+O` to open the original file in your browser. The Linux
+viewer uses `/usr/bin/python3` and the optional packages `python3-gi`,
+`gir1.2-gtk-3.0` and `gir1.2-webkit2-4.1` (Debian/Ubuntu). If the viewer
+cannot start, the terminal tries the default browser followed by `xdg-open`.
+
 | Action | Result |
 | --- | --- |
 | `h` | Cycle through four short guides for files, excerpts, tools and navigation. Press again within eight seconds to advance. |
-| `o` or double-click the tab filename | Open code, Markdown and configuration files in Vim9. HTML, TSX, images, audio, video, PDF and office documents use the system default. |
+| `o` or double-click the tab filename | Preview HTML in WebKit. Open code, Markdown and configuration files in Vim9. TSX, images, audio, video, PDF and office documents use the system default. |
 | `e` | Edit source in Vim9, including HTML, TSX and SVG. Other media still use the desktop viewer. |
 | Double-click a visible line number | Edit that line in Vim9. A single click keeps its normal behavior. |
 | `f` | Show the containing folder. |
