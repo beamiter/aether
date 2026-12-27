@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {installSshFiles, projectRelative} from '../web/ssh-files.js';
 
@@ -203,9 +204,16 @@ test('sorting preserves selections while filtered-out entries never silently rej
   assert.deepEqual(selected(), []);
 });
 
+function fileReference(data, path = rows[0].name) {
+  return {source: 'ssh_project', project: local, path, version: {
+    bytes: Buffer.byteLength(data), sha256: createHash('sha256').update(data).digest('hex'),
+  }};
+}
+const previewReceipt = (text, reference = fileReference(text)) => ({kind: 'preview', preview: {reference, text}});
+const downloadReceipt = data => ({kind: 'download', reference: fileReference(data), base64: Buffer.from(data).toString('base64')});
+
 test('preview follows exact selection through sort and retires when filtered out', async () => {
-  const reference = {source: 'ssh_project', project: local, path: 'file10.txt', version: {bytes: 1, sha256: 'f'.repeat(64)}};
-  const {get, actions, change} = await files(page(), {kind: 'preview', preview: {reference, text: 'x'}});
+  const {get, actions, change} = await files(page(), previewReceipt('x'));
   await get('preview').click();
   change('sort', 'folders');
   change('filter', 'FILE');
@@ -216,6 +224,138 @@ test('preview follows exact selection through sort and retires when filtered out
   assert.equal(get('text').textContent, '');
   assert.equal(get('version').textContent, '');
   assert.deepEqual(actions.map(action => action.operation), ['inspect', 'read']);
+});
+
+test('preview validates the selected project, path, version and bounded UTF-8 contents before display', async () => {
+  const ref = fileReference('x');
+  for (const reply of [
+    null, downloadReceipt('x'), previewReceipt('x', {...ref, source: 'local'}),
+    previewReceipt('x', {...ref, project: {...local, view: remote.view}}),
+    previewReceipt('x', {...ref, path: 'sub/file10.txt'}),
+    previewReceipt('x', {...ref, version: {bytes: 1, sha256: 'bad'}}),
+    previewReceipt('汉', ref), previewReceipt('\0'), previewReceipt('\ud800'),
+    previewReceipt('a'.repeat(256 * 1024 + 1)),
+  ]) {
+    const {get} = await files(page(), reply);
+    await get('preview').click();
+    assert.equal(get('snapshot').hidden, true);
+    assert.equal(get('text').textContent, '');
+    assert.equal(get('version').textContent, '');
+    assert.ok(get('status').textContent);
+  }
+  for (const text of ['', '文件 🚀\r\n', '汉\n'.repeat(65536)]) {
+    const {get} = await files(page(), previewReceipt(text));
+    await get('preview').click();
+    assert.equal(get('snapshot').hidden, false);
+    assert.equal(get('text').textContent, text);
+  }
+});
+
+test('a failed refresh keeps the last valid preview and its full download guard until a new preview succeeds', async t => {
+  const create = t.mock.method(URL, 'createObjectURL', () => 'blob:unexpected');
+  const first = fileReference('文'), next = fileReference('本');
+  const wrongSize = downloadReceipt('x');
+  wrongSize.reference.version.sha256 = first.version.sha256;
+  const {get, actions, choose} = await files(page(),
+    previewReceipt('文'), previewReceipt('x', next), wrongSize, downloadReceipt('本'),
+    previewReceipt('本'), downloadReceipt('文'), null);
+  await get('preview').click();
+  await get('preview').click();
+  assert.ok(get('status').textContent);
+  assert.equal(get('snapshot').hidden, false);
+  assert.equal(get('text').textContent, '文');
+  assert.ok(get('version').textContent.includes(first.version.sha256));
+  for (const expected of [first, first, next]) {
+    if (expected === next) await get('preview').click();
+    await get('download').click();
+    assert.deepEqual(actions.at(-1).expected, expected.version);
+    assert.ok(get('status').textContent);
+    assert.ok(get('version').textContent.includes(expected.version.sha256));
+  }
+  assert.equal(create.mock.callCount(), 0);
+  choose('file2.txt');
+  await get('download').click();
+  assert.equal(actions.at(-1).expected, null);
+  assert.equal(get('snapshot').hidden, true);
+});
+
+test('streamed downloads also pin the preview version and cancel an unexpected byte count before reading', async () => {
+  const first = previewReceipt('汉');
+  const progress = {id: 'job', view: local.view, name: rows[0].name, direction: 'download', bytes: 0, total: 1};
+  const {get, actions} = await files(transferFolder(local, rows, 0), first,
+    {kind: 'transfer', progress: {...progress, state: 'running'}},
+    {kind: 'transfer', progress: {...progress, state: 'cancelled'}});
+  await get('preview').click();
+  await get('download').click();
+  assert.deepEqual(actions.slice(2), [
+    {operation: 'transfer_begin_download', name: rows[0].name, selection: {view: local.view, page_id: 'L-page'},
+      expected: first.preview.reference.version},
+    {operation: 'transfer_cancel', view: local.view, id: progress.id},
+  ]);
+  assert.equal(get('transfer').hidden, true);
+  assert.equal(get('text').textContent, '汉');
+  assert.ok(get('status').textContent);
+  assert.doesNotMatch(get('status').textContent, /Downloaded/);
+});
+
+test('legacy downloads refuse noncanonical Base64 and unrelated receipts before creating a blob URL', async t => {
+  const create = t.mock.method(URL, 'createObjectURL', () => 'blob:unexpected');
+  const good = downloadReceipt('x');
+  for (const reply of [
+    ...[['eA=='], 'eA', 'eA \t', 'eB==', '????', 'eA==\n'].map(base64 => ({...good, base64})),
+    {...good, reference: fileReference('xx')},
+    {...good, reference: fileReference('x', 'other.txt')},
+    {...downloadReceipt('xyz'), base64: null},
+    downloadReceipt(Buffer.alloc(1024 * 1024 + 1)),
+  ]) {
+    const {get} = await files(page(), reply);
+    await get('download').click();
+    assert.ok(get('status').textContent);
+    assert.equal(get('download').disabled, false);
+    assert.equal(create.mock.callCount(), 0);
+  }
+});
+
+test('legacy downloads preserve arbitrary bytes, release the link and revoke its URL', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const create = t.mock.method(URL, 'createObjectURL', () => 'blob:file');
+  const revoke = t.mock.method(URL, 'revokeObjectURL', () => {});
+  for (const data of [Buffer.alloc(0), Buffer.from([0, 255, 128, 1]), Buffer.alloc(1024 * 1024, 255)]) {
+    const {document, get} = await files(page(), downloadReceipt(data));
+    const calls = [];
+    document.body = {append(link) {
+      link.click = () => calls.push([link.download, link.href]);
+      link.remove = () => calls.push('remove');
+    }};
+    await get('download').click();
+    assert.deepEqual(calls, [['file10.txt', 'blob:file'], 'remove']);
+    const [blob] = create.mock.calls.at(-1).arguments;
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()), data);
+    assert.match(get('status').textContent, /Download requested/);
+    t.mock.timers.tick(5000);
+    assert.equal(revoke.mock.callCount(), create.mock.callCount());
+    assert.deepEqual(revoke.mock.calls.at(-1).arguments, ['blob:file']);
+  }
+});
+
+test('closing a project before a read completes cannot publish a stale preview or start a download', async t => {
+  const create = t.mock.method(URL, 'createObjectURL', () => 'blob:unexpected');
+  for (const button of ['preview', 'download']) {
+    let finish;
+    const {get, actions} = await files(page(), new Promise(resolve => { finish = resolve; }), page(remote));
+    const pending = get(button).click();
+    get('close').click();
+    await settle();
+    assert.deepEqual(actions.at(-1), {operation: 'close', view: local.view});
+    assert.equal(get('projects').value, remote.view);
+    const status = get('status').textContent;
+    finish(button === 'preview' ? previewReceipt('old') : downloadReceipt('old'));
+    await pending;
+    assert.equal(get('snapshot').hidden, true);
+    assert.equal(get('text').textContent, '');
+    assert.equal(get('status').textContent, status);
+    assert.equal(create.mock.callCount(), 0);
+  }
 });
 
 test('Files restores filter settings per open project, then discards them on close', async () => {
@@ -481,6 +621,24 @@ test('cross-project paste refreshes the destination and only a confirmed move co
     assert.equal(h.get('transfer').hidden, true);
     assert.equal(h.get('close').disabled, false);
   }
+});
+
+test('a paste that starts after close retires its original job without updating the replacement page', async () => {
+  let start;
+  const h = await preparePaste('move', [
+    new Promise(resolve => { start = resolve; }),
+    transferFolder(local, [rows[3]], 0), crossReceipt('move', {state: 'cancelled'}),
+  ]);
+  h.get('close').click();
+  await settle();
+  const status = h.get('status').textContent;
+  start(crossReceipt('move'));
+  await h.pending;
+  assert.deepEqual(h.steps(), [{operation: 'close', view: remote.view}, cancel]);
+  assert.deepEqual(h.names(), ['file2.txt']);
+  assert.equal(h.get('status').textContent, status);
+  assert.equal(h.get('paste').disabled, true);
+  assert.equal(h.get('transfer').hidden, true);
 });
 
 test('cancel during a pending move waits for the owned step and reports any already published copy', async () => {

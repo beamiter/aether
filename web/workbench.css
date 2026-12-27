@@ -1765,6 +1765,24 @@ select:not([multiple]) {
 #files-filters label:first-child {flex: 1 1 15rem; min-width: 0;}
 #files-filter {flex: 1; min-width: 0;}
 #files-count {color: var(--muted); font-variant-numeric: tabular-nums;}
+#files-version, #files-find-status {color: var(--muted); margin-block: 6px;}
+#files-version {font-size: .9rem;}
+#files-find-tools {font-size: .93rem;}
+#files-find-tools > label {flex: 1 1 15rem;}
+#files-find-tools > div {display: flex; align-items: center; gap: 6px; max-width: 100%;}
+#files-find-tools button {white-space: nowrap;}
+#files-find {flex: 1; min-width: 0;}
+#files-goto-line {width: 12ch; min-width: 0; box-sizing: content-box;}
+#files-find-status {font-variant-numeric: tabular-nums;}
+#files-text {
+  margin: 0;
+  max-height: clamp(7rem, 38dvh, 24em);
+  font: 1rem/1.5 var(--terminal-font-family,monospace);
+}
+#files-text[data-long-line] {white-space: pre; overflow-wrap: normal;}
+#files-text::highlight(aether-files-hit) {background-color: var(--accent); color: var(--accent-ink);}
+#files-text mark {background-color: var(--accent); color: var(--accent-ink);}
+#files-text mark:empty {display: inline-block; height: 1em; width: 2px; vertical-align: text-bottom;}
 #terminal-tools[data-center="ssh-files"] :is(#files-go,#files-project-controls,#files-new-directory) label {flex: 1 1 16rem;}
 #terminal-tools[data-center="ssh-files"] :is(#files-projects,#files-path,#files-name) {flex: 1; min-width: 8rem; max-width: 100%;}
 #terminal-tools[data-center="ssh-files"] :is(#files-terminal-directory,#files-go-button,#files-enter:enabled,#files-preview:enabled) {

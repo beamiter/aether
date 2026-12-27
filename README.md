@@ -1038,11 +1038,21 @@ limit. Downloads go into the configured Downloads folder. Uploads and streamed d
 preserve existing destinations. The browser skips symlinks. A preview labels
 the host, path and SHA-256.
 Downloading a previewed file requires the same bytes. Preview again to select
-a changed version.
+a changed version. If that read fails, the previous snapshot and its download
+check remain in effect.
 Linux virtual files that report a zero size use a snapshot capped at 1 MiB.
 
+Choose **Preview text** or press Enter on a file. With focus in the preview,
+press `Ctrl+F` to find text in the current snapshot. Use **Aa** to match
+case or **Whole word** for complete words. The first match appears as you
+type. Press `F3` or `Shift+F3` to move through up to 4,096 matches.
+Press `Ctrl+G` and enter a line or a position such as `12:5`. Lines and
+columns start at 1, and each Unicode code point counts as one column.
+Escape in Find clears the query and returns to your last jump. Searching
+and jumping work locally even for SSH and Docker snapshots.
+
 Use **Back**, **Forward**, **Project root**, or the absolute path field to move
-within the project. Press `Ctrl+F` to filter the current page by name and
+within the project. Outside the preview, press `Ctrl+F` to filter the current page by name and
 Down to move to the entry list. Show just files or folders, toggle hidden
 entries, or sort by name with numbers in natural order. **Folders first**
 sorts each group by name. Each open project keeps its own filters and order.

@@ -1,0 +1,145 @@
+import {indexSourceText, nextSourceMatch, parseSourcePosition, sourceMatchStatus} from './file-preview-source.js';
+import {bindFilterInput} from './filter-input.js';
+import {plainTextRange, revealTextRange, setPreText} from './preformatted-text.js';
+
+// This view owns only the displayed text. Find and Go to never reread a file
+// or replace the version pin used by Files for a subsequent download.
+export function installSnapshotSearch(document) {
+  const get = id => document.getElementById('files-' + id);
+  const section = get('snapshot'), text = get('text'), status = get('find-status');
+  const query = get('find'), sensitive = get('match-case'), word = get('whole-word');
+  const previous = get('find-previous'), next = get('find-next');
+  const position = get('goto-line'), go = get('goto');
+  const win = document.defaultView, highlight = 'aether-files-hit';
+  const findInput = bindFilterInput(query, search, controls);
+  const gotoInput = bindFilterInput(position, controls, controls);
+  let source = null, anchor = null, target = null, options = null;
+  let hits = [], index = -1, truncated = false;
+  const resize = win?.ResizeObserver && new win.ResizeObserver(reveal);
+
+  function controls() {
+    previous.disabled = next.disabled = !hits.length || findInput.composing || gotoInput.composing;
+    go.disabled = !source || !position.value.trim() || findInput.composing || gotoInput.composing;
+  }
+  function unmark() {
+    if (!target) return;
+    if (target.nodeType === 1) setPreText(text, source.text);
+    else win.CSS.highlights.delete(highlight);
+    target = null;
+  }
+  function reveal() {
+    if (target) revealTextRange(text, target);
+  }
+  function mark({start, end}, message) {
+    unmark();
+    // Reuse the original text nodes, including for very dense logs. Empty
+    // lines need a visible caret without adding a character to the source.
+    if (start !== end && win?.CSS?.highlights && win.Highlight) {
+      target = plainTextRange(document, text, start, end);
+      win.CSS.highlights.set(highlight, new win.Highlight(target));
+    } else {
+      target = document.createElement('mark');
+      target.textContent = source.text.slice(start, end);
+      text.replaceChildren(source.text.slice(0, start), target, source.text.slice(end));
+    }
+    status.textContent = message;
+    reveal();
+  }
+  function step(backwards) {
+    if (!source || previous.disabled) return;
+    const offset = anchor?.column != null ? anchor.range.start : null;
+    index = nextSourceMatch(hits, index, anchor?.line ?? null, backwards, offset);
+    const hit = hits[index];
+    mark(hit, sourceMatchStatus(hits, index, truncated) + ' · Line ' + hit.line);
+  }
+  function search() {
+    if (!source || findInput.composing) return;
+    if (options?.term === query.value && options.sensitive === sensitive.checked && options.word === word.checked) {
+      controls();
+      return;
+    }
+    options = {term: query.value, sensitive: sensitive.checked, word: word.checked};
+    ({hits, truncated} = source.find(options.term, options.sensitive, options.word));
+    index = -1;
+    controls();
+    if (hits.length) return step(false);
+    unmark();
+    if (query.value) status.textContent = 'No matches';
+    else if (anchor) mark(anchor.range, anchor.message);
+    else status.textContent = source.lineCount + (source.lineCount === 1 ? ' line' : ' lines');
+  }
+  function jump() {
+    if (!source || go.disabled) return;
+    const parsed = parseSourcePosition(position.value);
+    if (!parsed) {
+      status.textContent = 'Use line or line:column.';
+      return;
+    }
+    const {line, column} = parsed;
+    const range = column === null ? source.lineRange(line) : source.columnRange(line, column);
+    if (!range) {
+      status.textContent = source.lineRange(line)
+        ? `No column ${column} on line ${line}.` : `Choose line 1–${source.lineCount}.`;
+      return;
+    }
+    const message = column === null ? `Line ${line} of ${source.lineCount}` : `Line ${line}, column ${column}`;
+    anchor = {line, column, range, message};
+    index = -1;
+    mark(range, message);
+  }
+  function focus(field) {
+    field.focus();
+    field.select();
+  }
+  section.addEventListener('keydown', event => {
+    if (!source || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.metaKey || findInput.composing || gotoInput.composing) return;
+    const key = event.key;
+    if (event.ctrlKey && !event.shiftKey && ['f', 'g'].includes(key.toLowerCase())) {
+      event.preventDefault();
+      event.stopPropagation();
+      focus(key.toLowerCase() === 'f' ? query : position);
+    } else if (!event.ctrlKey && (key === 'F3' || (key === 'Enter' && event.target === query))) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!query.value) focus(query);
+      else step(event.shiftKey);
+    } else if (!event.ctrlKey && !event.shiftKey && key === 'Enter' && event.target === position) {
+      event.preventDefault();
+      event.stopPropagation();
+      jump();
+    } else if (!event.ctrlKey && !event.shiftKey && key === 'Escape' && event.target === query) {
+      event.preventDefault();
+      event.stopPropagation();
+      query.value = '';
+      search();
+      text.focus({preventScroll: true});
+    }
+  });
+  for (const field of [sensitive, word]) field.addEventListener('change', search);
+  previous.addEventListener('click', () => step(true));
+  next.addEventListener('click', () => step(false));
+  go.addEventListener('click', jump);
+
+  function clear() {
+    resize?.disconnect();
+    unmark();
+    findInput.reset();
+    gotoInput.reset();
+    source = anchor = options = null;
+    hits = [];
+    index = -1;
+    query.value = position.value = text.textContent = status.textContent = '';
+    sensitive.checked = word.checked = false;
+    controls();
+  }
+  function show(value) {
+    clear();
+    source = indexSourceText(value);
+    setPreText(text, value);
+    text.scrollTop = text.scrollLeft = 0;
+    search();
+    resize?.observe(text);
+  }
+  return {show, clear};
+}

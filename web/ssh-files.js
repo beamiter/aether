@@ -1,9 +1,11 @@
 import {bindFilterInput} from './filter-input.js';
+import {installSnapshotSearch} from './file-snapshot-search.js';
 import {
   encodeFile, FILE_SELECTION_LIMIT, pumpCrossProjectTransfer, pumpDirectoryTransfer, pumpSshTransfer,
   SSH_TRANSFER_DEADLINE_MS,
 } from './ssh-file-transfer.js';
 
+const MAX_PREVIEW = 256 * 1024;
 const MAX_TRANSFER = 1024 * 1024;
 const NAVIGATION_LIMIT = 32;
 const FOLLOW_INTERVAL = 1250;
@@ -32,11 +34,27 @@ export function projectRelative(root, path) {
   return relative;
 }
 
-export function matchesFile(reference, project, path) {
+export function matchesFile(reference, project, path, expected = null) {
+  const version = reference?.version;
   return reference?.source === 'ssh_project' && sameProject(reference.project, project) &&
-    reference.path === path && Number.isSafeInteger(reference.version?.bytes) &&
-    reference.version.bytes >= 0 && reference.version.bytes <= MAX_TRANSFER &&
-    typeof reference.version.sha256 === 'string' && /^[0-9a-f]{64}$/.test(reference.version.sha256);
+    reference.path === path && Number.isSafeInteger(version?.bytes) &&
+    version.bytes >= 0 && version.bytes <= MAX_TRANSFER &&
+    typeof version.sha256 === 'string' && /^[0-9a-f]{64}$/.test(version.sha256) &&
+    (!expected || (version.bytes === expected.bytes && version.sha256 === expected.sha256));
+}
+
+// Legacy downloads arrive as Base64. Bound the input before decoding
+// and match Rust's canonical STANDARD format.
+function decodeDownload(base64, size) {
+  if (typeof base64 !== 'string' || base64.length !== 4 * Math.ceil(size / 3)) {
+    throw Error('Invalid SSH download length.');
+  }
+  const binary = atob(base64);
+  // atob also accepts whitespace, missing padding and nonzero trailing bits.
+  if (binary.length !== size || btoa(binary) !== base64) throw Error('Invalid SSH download contents.');
+  const bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 export function installSshFiles(document, invoke, {getTerminal = () => null, canLaunchFolder = () => true} = {}) {
@@ -50,13 +68,15 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   let followTimer = null, lastOwner = null, syncingDirectory = null, folderAllowed = true;
   let page = [], ordered = [], order = null, term = '';
   const input = bindFilterInput(query, filterEntries, controls);
+  const previewSearch = installSnapshotSearch(document);
   const navigationByView = new Map();
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
   function clearSnapshot() {
     snapshot = null;
     el('snapshot').hidden = true;
-    el('text').textContent = el('version').textContent = '';
+    previewSearch.clear();
+    el('version').textContent = '';
   }
   function selected(selection = names()) {
     return selection.length === 1 ? folder?.directory.entries.find(item => item.name === selection[0]) : null;
@@ -467,34 +487,53 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
 
   async function read(current, preview) {
     const {project, directory} = folder;
-    const name = selected()?.name;
-    if (!name) return;
+    const opener = document.activeElement;
+    const entry = selected();
+    if (entry?.kind !== 'file') return;
+    const {name} = entry;
     const path = join(directory.path, name);
+    // A failed refresh of this file must not release the last preview's
+    // download guard. Replace the snapshot only after a valid receipt.
+    if (snapshot && snapshot.path !== path) clearSnapshot();
     const expected = preview ? null : snapshot?.version ?? null;
-    if (preview) clearSnapshot();
     if (!preview && folder.streamed_transfers === true) {
       const outcome = await stream(current, {direction: 'download', name, expected, selection: selection()});
       if (current() && outcome) status.textContent = 'Downloaded to ' + safeLabel(outcome.saved_path);
       return;
     }
     const reply = await call({operation: 'read', selection: selection(), name, preview, expected});
-    if (!current() || selected()?.name !== name) return;
+    if (!current() || selected() !== entry) return;
+    if (reply?.kind !== (preview ? 'preview' : 'download')) throw Error('Unexpected SSH file receipt.');
     const ref = preview ? reply.preview?.reference : reply.reference;
-    if (!matchesFile(ref, project, path)) throw Error('SSH file source or version changed.');
-    if (preview && reply.kind === 'preview' && typeof reply.preview.text === 'string') {
+    if (!matchesFile(ref, project, path, expected)) throw Error('SSH file source or version changed.');
+    if (preview) {
+      const {text} = reply.preview;
+      // Rust verifies the digest. Check the UTF-8 text delivered by IPC
+      // before publishing it or pinning a version for future downloads.
+      if (typeof text !== 'string' || ref.version.bytes > MAX_PREVIEW || text.length > ref.version.bytes ||
+          /[\0\ud800-\udfff]/u.test(text) || new TextEncoder().encode(text).length !== ref.version.bytes) {
+        throw Error('Invalid UTF-8 file preview.');
+      }
       snapshot = ref;
-      el('version').textContent = project.host + ' · ' + absolute(project, path) + ' · SHA-256 ' + ref.version.sha256;
-      el('text').textContent = reply.preview.text;
+      el('version').textContent = safeLabel(project.host + ' · ' + absolute(project, path)) + ' · SHA-256 ' + ref.version.sha256;
       el('snapshot').hidden = false;
-    } else if (!preview && reply.kind === 'download' && (!expected || ref.version.sha256 === expected.sha256)) {
-      const bytes = Uint8Array.from(atob(reply.base64), c => c.charCodeAt(0));
-      if (bytes.length !== ref.version.bytes) throw Error('Incomplete SSH download.');
+      previewSearch.show(text);
+      // Disabling a busy list can move keyboard focus to the document.
+      // Never pull it back from another control or a different tool.
+      if (visible() && document.hasFocus?.() !== false &&
+          (document.activeElement === opener || document.activeElement === document.body)) {
+        el('text').focus({preventScroll: true});
+        el('text').scrollIntoView({block: 'nearest', inline: 'nearest'});
+      }
+    } else {
+      const bytes = decodeDownload(reply.base64, ref.version.bytes);
+      const link = document.createElement('a');
       const url = URL.createObjectURL(new Blob([bytes], {type: 'application/octet-stream'}));
-      const link = document.createElement('a'); link.href = url; link.download = name;
-      document.body.append(link);
-      try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); }
+      link.href = url; link.download = name;
+      try { document.body.append(link); link.click(); }
+      finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); }
       status.textContent = 'Download requested · SHA-256 ' + ref.version.sha256;
-    } else throw Error('Unexpected SSH file receipt.');
+    }
   }
   el('preview').addEventListener('click', () => run(current => read(current, true)));
   el('download').addEventListener('click', () => run(current => read(current, false)));

@@ -47,6 +47,22 @@ def runner_ssh_config(home, fixture):
             config.unlink()
 
 
+def exercise_snapshot_search(driver):
+    def marked():
+        return driver.execute("""
+            const range = CSS.highlights?.get('aether-files-hit')?.values().next().value;
+            return range?.toString() ?? document.querySelector('#files-text mark')?.textContent;
+        """)
+
+    driver.type("#files-find", "script")
+    wait(lambda: marked() == "script", "literal match in SSH preview")
+    driver.type("#files-find", "\ue007")
+    wait(lambda: driver.execute("return document.querySelector('#files-find-status').textContent")
+         == "Match 2 of 2 · Line 2", "next occurrence on same line")
+    driver.type("#files-goto-line", "1:16\ue007")
+    wait(lambda: marked() == "中", "Unicode column in SSH preview")
+
+
 def exercise_files(driver, owned, *, wayland_env=None, files_only=False, file_protocol=4):
     project = owned / "remote-project"
     project.mkdir()
@@ -100,6 +116,8 @@ def exercise_files(driver, owned, *, wayland_env=None, files_only=False, file_pr
     version = hashlib.sha256(remote_text.encode()).hexdigest()
     assert version in text("#files-version") and "aether-qa" in text("#files-version")
     assert not exists("#files-text script")
+    exercise_snapshot_search(driver)
+    assert text("#files-text") == remote_text and version in text("#files-version")
     # The new file has the same byte length. A size check alone must not pass,
     # and a rejected checksum must leave the SSH project available for retry.
     (project / name).write_text(remote_text.replace("Remote", "remote", 1))
@@ -112,6 +130,7 @@ def exercise_files(driver, owned, *, wayland_env=None, files_only=False, file_pr
     assert not (owned / "downloads" / name).exists()
     driver.click("#files-preview")
     wait(lambda: text("#files-text") == "New revision\n", "new SSH file revision")
+    assert driver.execute("return !document.querySelector('#files-find').value && !document.querySelector('#files-goto-line').value")
     driver.click("#files-download")
     downloaded = owned / "downloads" / name
     wait(lambda: downloaded.is_file(), "missing downloaded SSH snapshot")
