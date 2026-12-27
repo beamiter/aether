@@ -719,6 +719,12 @@ function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow
     return;
   }
   for (let x = start; x < end;) {
+    // A validated span shares every other cell with this precise base.
+    // Jump across untouched gaps between the edit and either cursor.
+    if (span && x !== oldCol && x !== newCol && (x < firstCell || x >= endCell)) {
+      x = Math.min(x < firstCell ? firstCell : end, x < oldCol ? oldCol : end, x < newCol ? newCol : end);
+      continue;
+    }
     if (x !== oldCol && x !== newCol && sameCellPaint(rowCell(before,x),rowCell(after,x))) {
       x++;
       continue;
@@ -744,14 +750,50 @@ function cellBoundedCursorContext(g) {
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
 }
 
-// At a 19px row height and 125% scale, four rows cover exactly 95 pixels.
-// Restrict this to exact binary fractions and bounded ink on the owned grid.
-// Images and selections retain their existing full-surface composition.
-function fractionalBandRows(canvas, frame, options, scale, rowPixels) {
-  if (options?.ownedOpaqueContext !== true || !Number.isInteger(scale*8) || frame.selection ||
-      (frame.images && Object.keys(frame.images).length) || !cellBoundedCursorContext(canvas.getContext('2d'))) return 0;
-  if (Number.isInteger(rowPixels*2)) return 2;
-  return Number.isInteger(rowPixels*4) ? 4 : 8;
+// The caller only admits scales in eighths. At 125% a 10x19 cell needs
+// two columns and four rows to reach exact physical pixel boundaries.
+function alignedCells(pixels) {
+  if (Number.isInteger(pixels)) return 1;
+  if (Number.isInteger(pixels*2)) return 2;
+  return Number.isInteger(pixels*4) ? 4 : 8;
+}
+
+function appendFractionalBand(damage, previous, frame, top, bottom, oldCursorRow, newCursorRow, step) {
+  const cols = frame.cols;
+  let first = cols, last = 0;
+  for (let y=top; y<bottom; y++) {
+    const before = previous.rows[y], after = frame.rows[y];
+    if (before.length !== cols || after.length !== cols) { first = 0; last = cols; break; }
+    if (before !== after) {
+      const span = cellSpanForBase(after,before);
+      if (!span) { first = 0; last = cols; break; }
+      first = Math.min(first,span.first);
+      last = Math.max(last,span.last);
+    }
+    if (y === oldCursorRow) {
+      first = Math.min(first,previous.cursor_col);
+      last = Math.max(last,previous.cursor_col+1);
+    }
+    if (y === newCursorRow) {
+      first = Math.min(first,frame.cursor_col);
+      last = Math.max(last,frame.cursor_col+1);
+    }
+  }
+  first -= first % step;
+  last = Math.min(cols,Math.ceil(last/step)*step);
+  // A neighbor's wide glyph can cross the proposed edge. Each expansion
+  // reaches the next aligned boundary and must hold for the entire band.
+  for (let y=top; y<bottom && (first || last<cols);) {
+    const before = previous.rows[y], after = frame.rows[y];
+    if (first && (rowCell(before,first).width === 0 || rowCell(after,first).width === 0)) {
+      first -= step;
+      y = top;
+    } else if (last < cols && (rowCell(before,last).width === 0 || rowCell(after,last).width === 0)) {
+      last = Math.min(cols,last+step);
+      y = top;
+    } else y++;
+  }
+  for (let y=top; y<bottom; y++) damage.push({y,first,last});
 }
 
 export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio || 1) {
@@ -842,9 +884,13 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const rowPixels = ch * scale;
   const cellPixels = cw * scale;
   const fractionalRows = !Number.isInteger(rowPixels);
-  const bandRows = fractionalRows ? fractionalBandRows(canvas,frame,options,scale,rowPixels) : 0;
+  // Only bounded ink on the owned grid can be replaced in aligned bands.
+  // Images and selections retain their existing composition paths.
+  const bandRows = (fractionalRows || !Number.isInteger(cellPixels)) && options?.ownedOpaqueContext === true &&
+    Number.isInteger(scale*8) && !frame.selection && (!frame.images || !Object.keys(frame.images).length) &&
+    cellBoundedCursorContext(canvas.getContext('2d')) ? alignedCells(rowPixels) : 0;
   const full = !last || (playback && frame.selection) || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
-    last.fontRevision !== fontRevision || last.scale !== scale || (fractionalRows && (!bandRows || bandRows !== last.bandRows)) ||
+    last.fontRevision !== fontRevision || last.scale !== scale || bandRows !== last.bandRows || (fractionalRows && !bandRows) ||
     canvas.width !== width || canvas.height !== height ||
     previous.session !== frame.session || previous.epoch !== frame.epoch ||
     previous.layout !== frame.layout || previous.screen !== frame.screen || previous.cols !== frame.cols ||
@@ -880,7 +926,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     if (!full && bandRows) {
       if (!changed) continue;
       const start = y - y % bandRows, end = Math.min(start + bandRows,frame.rows.length);
-      for (let row=start; row<end; row++) damage.push({y:row,first:0,last:frame.cols});
+      appendFractionalBand(damage,previous,frame,start,end,oldCursorRow,newCursorRow,alignedCells(cellPixels));
       y = end-1;
       continue;
     }
@@ -1010,8 +1056,9 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     } else if (bandRows) {
       // Clearing rows separately would leave partially erased edge pixels.
       for (let i=0; i<damage.length; i+=bandRows) {
-        const top = damage[i].y*rowPixels;
-        g.clearRect(0,top,width,Math.min(bandRows*rowPixels,height-top));
+        const {y,first,last} = damage[i], top = y*rowPixels;
+        const left = first * cellPixels, right = last === frame.cols ? width : last * cellPixels;
+        g.clearRect(left,top,right-left,Math.min(bandRows*rowPixels,height-top));
       }
     } else for (const {y,first,last} of damage) {
       const left = first * cellPixels, right = last === frame.cols ? width : last * cellPixels;

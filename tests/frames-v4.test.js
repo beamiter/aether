@@ -1219,6 +1219,90 @@ test('cursor-only dense deltas skip identical row gaps while preserving wide bou
 
 });
 
+function sparseFrames(cols = 120, wide = []) {
+  const unit = Uint8Array.of(255,255,255,17,34,51,0,1,1);
+  const baseStamp = {...stamp,version:SSH_DENSE_FRAME_VERSION,cursor_row:1,cursor_col:57,cursor_visible:true};
+  const rows = Array.from({length:7},(_,y)=>{
+    const bytes = Buffer.concat(Array(cols).fill(unit)), glyphs = Array(cols).fill('A');
+    for (const [row,x] of wide) if (y===row) {
+      bytes[9*x+7]=2; bytes[9*(x+1)+7]=0;
+      glyphs[x]='界'; glyphs[x+1]=' ';
+    }
+    return {wrapped:false,columns:cols,cell_bytes:bytes.toString('base64'),text:glyphs.join('')};
+  });
+  const base = accept(null,{kind:'snapshot',stamp:baseStamp,cols,rows});
+  function edit(previous, index, column, cursor_col = previous.cursor_col) {
+    const frame = {kind:'delta',stamp:{...baseStamp,revision:String(BigInt(previous.revision)+1n),cursor_col},
+      base_revision:previous.revision,rows:[{index,row:{wrapped:false,columns:cols,cell_bytes:null,
+        text:'X',cell_span:[column,1]}}]};
+    const packet = binaryChannelEvent({kind:'update',frame,frame_bytes:Buffer.byteLength(JSON.stringify(frame)),
+      cell_bytes:unit.length},unit);
+    return acceptChannelPayload(previous,decodeLocalChannelEvent(packet),owner);
+  }
+  return {base, edit};
+}
+
+function sparseSurface(base, scale, options) {
+  const clears = [], glyphs = [];
+  const g = {globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1,
+    setTransform(){},save(){},restore(){},beginPath(){},rect(){},clip(){},fillRect(){},
+    clearRect(...area){clears.push(area);},fillText(text){glyphs.push(text);}};
+  const canvas = {style:{},getContext:()=>g};
+  paint(canvas,base,scale,undefined,options);
+  clears.length = glyphs.length = 0;
+  return {clears,glyphs,g,draw:next=>paint(canvas,next,scale,undefined,options)};
+}
+
+test('fractional dense edits clear only pixel-aligned rectangles containing complete glyphs',()=>{
+  const owned = {ownedOpaqueContext:true};
+  const {base,edit} = sparseFrames();
+  const next = edit(base,1,57,58);
+  const horizontal = sparseSurface(base,1.125,owned);
+  horizontal.draw(next);
+  assert.deepEqual(horizontal.clears,[[756,27,54,27]]);
+  assert.equal(horizontal.glyphs.join(''),'AXAA');
+  try {
+    configureTerminalFont(null,{font_family:'monospace',font_size:14});
+    const grid = sparseSurface(base,1.25,owned);
+    grid.draw(next);
+    assert.deepEqual(grid.clears,[[700,0,50,95]]);
+    assert.equal(grid.glyphs.join(''),'AAAAAXAAAAAAAAAA');
+    // Row 2 forces the left edge from 56 to 54. Rechecking row 0 expands it again.
+    const wide = sparseFrames(120,[[0,53],[2,55],[3,59]]);
+    const expanded = sparseSurface(wide.base,1.25,owned);
+    expanded.draw(wide.edit(wide.base,1,57,58));
+    assert.deepEqual(expanded.clears,[[650,0,125,95]]);
+    assert.equal(expanded.glyphs.filter(c=>c==='界').length,3);
+    const odd = sparseFrames(119), edge = sparseSurface(odd.base,1.25,owned);
+    edge.draw(odd.edit(odd.base,6,118));
+    assert.deepEqual(edge.clears,[[1475,95,12,71]]);
+    assert.equal(edge.glyphs.join(''),'AAX');
+    const skipped = sparseSurface(base,1.25,owned);
+    skipped.draw(edit(next,1,5));
+    assert.deepEqual(skipped.clears,[[0,0,1500,95]]);
+    assert.equal(skipped.glyphs.filter(c=>c==='X').length,2);
+    const shadow = sparseSurface(base,1.25,owned);
+    shadow.g.shadowBlur = 1;
+    shadow.draw(next);
+    assert.deepEqual(shadow.clears,[[0,0,1500,166]]);
+  } finally {
+    configureTerminalFont(null,{font_family:'monospace',font_size:18});
+  }
+});
+
+test('an exact dense span and distant cursors do not scan the unchanged gaps',()=>{
+  const {base,edit} = sparseFrames(256);
+  const next = edit(base,1,3,255);
+  const grid = sparseSurface(base,1);
+  const read = DenseChannelRow.prototype.cell;
+  let reads = 0;
+  DenseChannelRow.prototype.cell = function(column) { reads++; return read.call(this,column); };
+  try { grid.draw(next); } finally { DenseChannelRow.prototype.cell = read; }
+  assert.ok(reads <= 20,`unexpected cell reads: ${reads}`);
+  assert.deepEqual(grid.clears,[[36,24,12,24],[684,24,12,24],[3060,24,12,24]]);
+  assert.equal(grid.glyphs.join(''),'XAA');
+});
+
 test('link-free dense spans preserve retained hyperlink order without rescanning untouched cells',()=>{
  const cols=120,bytes=Buffer.concat(Array.from({length:cols},()=>Buffer.from([255,255,255,17,34,51,0,1,1])));
  const links=[{id:18,target:'https://example.test/second'},{id:17,target:'https://example.test/first'}];
