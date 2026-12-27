@@ -626,7 +626,28 @@ def exercise_line_filter(driver):
           "the filtered clipboard write did not finish")
     if shutil.which("xclip"):
         assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == expected.encode()
+    driver.click("#block-lines-query")
+    driver.keys("\ue008", "\ue033")  # Shift+F3 starts at the last kept line.
+    check(driver, """document.activeElement.id === 'block-lines-query' &&
+        document.querySelector('#block-lines-position').textContent === 'Line 12 · 3 / 3'""",
+        "reverse navigation included context or lost the query")
+    driver.keys("\ue033")
+    check(driver, """document.querySelector('#block-lines-position').textContent === 'Line 10 · 1 / 3'""",
+          "F3 did not wrap to the first kept line")
+    driver.click("#block-lines-next")
     driver.click("#block-lines-numbers")
+    check(driver, """document.querySelector('#block-lines-position').textContent === 'Line 11 · 2 / 3' &&
+        document.querySelector('#block-lines-result').textContent === arguments[0]""",
+        "removing line numbers lost the selected output line", expected)
+    driver.keys("\ue00a", ENTER)  # Alt+Enter rechecks the retained source.
+    check(driver, """document.querySelector('#block-lines-form').hidden &&
+        document.activeElement === document.querySelector(arguments[0]+' pre') &&
+        getSelection().toString() === '11' && document.activeElement.textContent === arguments[1]""",
+        "the output filter did not select the original line", selector, original)
+    driver.keys("\ue00a", "\ue008", "f")
+    check(driver, """document.activeElement.id === 'block-lines-query' &&
+        document.querySelector('#block-lines-result').textContent === arguments[0]""",
+        "the filter draft was lost after opening the original line", expected)
     driver.type("#block-lines-query", "\ue00c")
     check(driver, """document.activeElement.id === 'ime-input' &&
         document.querySelector('#block-lines-form').hidden &&
@@ -641,7 +662,8 @@ def exercise_line_filter(driver):
     driver.type("#block-lines-query", chord)
     check(driver, "document.activeElement.id === 'ime-input'", "Alt+Shift+F did not close the filter")
     driver.click("#block-live")
-    print(json.dumps({"command_line_filter": True, "regex_invert_context_and_clipboard": True}), flush=True)
+    print(json.dumps({"command_line_filter": True, "regex_invert_context_and_clipboard": True,
+                      "filtered_line_navigation_and_jump": True}), flush=True)
 
 
 def exercise_match_preview(driver):

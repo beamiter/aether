@@ -596,6 +596,12 @@ text without these prefixes. Changing the filter during that check cancels
 the pending copy. Escape restores the full text. Reopen the same card's
 filter to resume the last committed query.
 
+With a nonempty filter, `F3` and `Shift+F3` step through kept lines in
+either direction, skipping context and wrapping at the ends. With **Invert**
+on, these are the lines that did not match. The current line stays selected
+when you adjust context or line numbers. Choose **Go to line** or press
+`Alt+Enter` to verify and select that exact line in the original output.
+
 In command search, press `Ctrl+P` to inspect a frozen preview.
 Use `F3` or `Shift+F3` to step between occurrences and `Home` or `End`
 to jump to the first or last match. Each command and its output form

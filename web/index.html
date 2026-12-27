@@ -1024,8 +1024,14 @@
         <label>Context <select id="block-lines-context"><option value="0">0</option><option value="1">±1</option><option value="2">±2</option><option value="3">±3</option><option value="5">±5</option><option value="10">±10</option></select></label>
         <button id="block-lines-close" type="button" aria-label="Close output filter" title="Close output filter (Esc)">×</button>
       </div>
-      <div class="block-lines-controls">
+      <div class="block-lines-controls" id="block-lines-actions">
         <span id="block-lines-status" role="status"></span>
+        <div id="block-lines-navigation" role="group" aria-label="Browse kept lines" hidden>
+          <button id="block-lines-prev" type="button" aria-label="Previous kept line" title="Previous kept line (Shift+F3)" aria-keyshortcuts="Shift+F3" aria-controls="block-lines-result"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+          <button id="block-lines-next" type="button" aria-label="Next kept line" title="Next kept line (F3)" aria-keyshortcuts="F3" aria-controls="block-lines-result"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+          <span id="block-lines-position" role="status"></span>
+          <button id="block-lines-go" type="button" title="Select this line in the original output (Alt+Enter)" aria-keyshortcuts="Alt+Enter" disabled>Go to line</button>
+        </div>
         <button id="block-lines-copy" type="button" title="Copy visible lines (Ctrl+Enter)" disabled>Copy lines</button>
       </div>
       <pre id="block-lines-result" tabindex="0" aria-label="Filtered output" hidden></pre>

@@ -42,14 +42,23 @@ function fixture(text='one\ntwo\nthree',onCopy){
   const nodes=new Map();
   const make=()=>({
     events:{},hidden:false,value:'',dataset:{},open:false,isConnected:true,
-    addEventListener(name,fn){this.events[name]=fn;},select(){},insertBefore(){},focus(){},
+    addEventListener(name,fn){this.events[name]=fn;},select(){},insertBefore(){},focus(){document.activeElement=this;},
+    scrollIntoView(){},setSelectionRange(start,end){this.selection=[start,end];},
+    replaceChildren(...parts){
+      this.mark=parts.find(part=>typeof part==='object');
+      this.textContent=parts.map(part=>part.textContent??part).join('');
+    },
     append(){},contains(){return false;},querySelector(){return {scrollIntoView(){}};},
   });
   const node=key=>{if(!nodes.has(key))nodes.set(key,make());return nodes.get(key);};
-  const document={querySelector:id=>node(id.slice('#block-lines-'.length))};
+  const capture={};
+  const document={querySelector:id=>node(id.slice('#block-lines-'.length)),createElement:make,
+    addEventListener(name,fn){capture[name]=fn;},hasFocus:()=>!document.blurred};
   const identity={sequence:'41',revision:'a'.repeat(64)},record={...identity,output:{text}};
   let owner={},retained=true;
   const card=make(),output=make(),pending=[],copies=[];
+  output.value=text;
+  node('form').contains=target=>[...nodes.values()].includes(target);
   card.querySelector=()=>output;
   const filter=installOutputFilter(document,{
     panel:make(),getOwner:()=>owner,cardFor:()=>retained?card:null,copy:text=>{copies.push(text);return onCopy?.();},
@@ -62,7 +71,14 @@ function fixture(text='one\ntwo\nthree',onCopy){
     if(key==='context')field.value=String(value);else field.checked=value;
     field.events.change();
   }
-  return {node,pending,copies,identity,reply,submit,change,output,open:()=>filter.open(record,card),
+  function key(key,extra={}){
+    const event={key,target:document.activeElement,preventDefault(){this.handled=true;},
+      stopPropagation(){},...extra};
+    node('form').events.keydown(event);
+    return !!event.handled;
+  }
+  return {node,pending,copies,identity,reply,submit,change,output,key,capture,document,focused:()=>document.activeElement,
+    open:()=>filter.open(record,card),
     close:filter.close,expire:()=>{retained=false;filter.sync();},switch:()=>{owner={};filter.sync();},
     changeOwner:()=>{owner={};}};
 }
@@ -314,4 +330,167 @@ test('output copy verifies the same query, record, and projected text before wri
   assert.match(h.node('status').textContent,/changed/);
   h.expire();
   assert.equal(h.node('form').hidden,true);
+});
+
+test('F3 browses only kept lines and preserves the source line across numbering and shared context',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const text='one\n🧪文\n\n🧪文\nfive\nsix\nseven\neight\nnine\n终';
+  const h=fixture(text),result=h.node('result'),position=h.node('position');
+  h.open();h.submit('🧪文|终');t.mock.timers.tick(0);
+  const ranges=[[1,2],[3,4],[9,10]];
+  h.reply(ranges);await flush();
+  assert.equal(h.node('navigation').hidden,false);
+  assert.equal(h.node('go').disabled,true);
+  assert(h.key('F3'));
+  assert.equal(result.mark.textContent,'🧪文');
+  assert.equal(position.textContent,'Line 2 · 1 / 3');
+  h.node('next').events.click();
+  h.change('numbers',true);
+  h.change('context',1);
+  assert.equal(position.textContent,'Line 4 · 2 / 3');
+  assert.equal(result.mark.textContent,' 4: 🧪文');
+  assert.equal(result.textContent,' 1- one\n 2: 🧪文\n 3- \n 4: 🧪文\n 5- five\n 9- nine\n10: 终');
+  h.key('F3');
+  assert.equal(result.mark.textContent,'10: 终');
+  h.key('F3');
+  assert.equal(position.textContent,'Line 2 · 1 / 3');
+  h.node('prev').events.click();
+  assert.equal(position.textContent,'Line 10 · 3 / 3');
+  h.key('F3',{shiftKey:true});
+  assert.equal(h.pending.length,0);
+  assert.equal(h.focused(),h.node('query'));
+  assert(h.key('Enter',{altKey:true}));
+  assert.equal(h.node('go').disabled,true);
+  assert.equal(h.node('copy').disabled,true);
+  h.reply(ranges);await flush();
+  const start=text.lastIndexOf('🧪文');
+  assert.deepEqual(h.output.selection,[start,start+'🧪文'.length]);
+  assert.equal(h.focused(),h.output);
+  assert.equal(h.node('result').textContent,'');
+  assert.equal(h.node('position').textContent,'');
+  assert.deepEqual(h.copies,[]);
+});
+
+test('inverted navigation skips matching context, keeps blank lines and handles the last unterminated line',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=fixture('甲\nx\n\nx\nx\nx\n乙\n末');
+  h.open();h.submit('x');t.mock.timers.tick(0);
+  const ranges=[[1,2],[3,6]];
+  h.reply(ranges);await flush();
+  h.key('F3');
+  h.change('drop',true);
+  h.change('context',1);
+  assert(h.node('go').disabled);
+  h.key('F3',{shiftKey:true});
+  assert.equal(h.node('result').mark.textContent,'末');
+  h.key('F3');
+  assert.equal(h.node('result').mark.textContent,'甲');
+  h.key('F3');
+  assert.equal(h.node('position').textContent,'Line 3 · 2 / 4');
+  assert.equal(h.node('result').mark.textContent,'\n');
+  h.key('F3');
+  assert.equal(h.node('position').textContent,'Line 7 · 3 / 4');
+  h.change('numbers',true);
+  assert.equal(h.node('result').mark.textContent,'7: 乙');
+  h.key('F3',{shiftKey:true});
+  h.node('go').events.click();
+  h.reply(ranges);await flush();
+  assert.deepEqual(h.output.selection,[4,5]);
+});
+
+test('every line subset and its inverse map correctly through merged and disjoint contexts',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const lines=['🧪','中','e\u0301','','ab','末'];
+  for(let mask=0;mask<1<<lines.length;mask++){
+    const h=fixture(lines.join('\n')),ranges=[];
+    const hits=lines.map((_,i)=>Boolean(mask&(1<<i)));
+    for(const [i,hit] of hits.entries()){
+      if(!hit)continue;
+      if(hits[i-1])ranges.at(-1)[1]++;
+      else ranges.push([i,i+1]);
+    }
+    h.open();h.submit('filter');t.mock.timers.tick(0);h.reply(ranges);await flush();
+    for(const drop of [false,true]){
+      h.change('drop',drop);
+      const kept=lines.map((_,i)=>i).filter(i=>hits[i]!==drop);
+      assert.equal(h.node('navigation').hidden,!kept.length);
+      for(const context of [0,1,2,10])for(const numbered of [false,true]){
+        h.change('context',context);
+        h.change('numbers',numbered);
+        for(const [rank,i] of kept.entries()){
+          h.key('F3');
+          assert.equal(h.node('position').textContent,'Line '+(i+1)+' · '+(rank+1)+' / '+kept.length);
+          assert.equal(h.node('result').mark.textContent,(numbered?(i+1)+': ':'')+(lines[i]||'\n'));
+        }
+      }
+      assert.equal(h.pending.length,0);
+    }
+  }
+});
+
+test('navigation remains local for a dense 256 KiB log and accepts a line at the byte boundary',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=fixture('\n'.repeat(262144));
+  h.open();h.submit('^$');t.mock.timers.tick(0);h.reply([[0,262144]]);await flush();
+  h.key('F3',{shiftKey:true});
+  assert.equal(h.node('position').textContent,'Line 262144 · 262144 / 262144');
+  assert.equal(h.pending.length,0);
+  h.node('go').events.click();h.reply([[0,262144]]);await flush();
+  assert.deepEqual(h.output.selection,[262143,262144]);
+});
+
+test('navigation ignores modified or composing keys and never jumps to stale or changed rows',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const action of ['edit','cursor','return','blur','window','context','preedit','switch','expire','changed','output','revision']){
+    const h=fixture('two\ntwo\ntwo'),ranges=[[0,2]];
+    h.open();h.submit('two');t.mock.timers.tick(0);h.reply(ranges);await flush();
+    for(const extra of [{ctrlKey:true},{altKey:true},{metaKey:true},{isComposing:true},
+        {keyCode:229},{defaultPrevented:true},{getModifierState:()=>true}]){
+      assert(!h.key('F3',extra));
+    }
+    assert(h.node('go').disabled);
+    h.key('F3');
+    h.key('Enter',{altKey:true,repeat:true});
+    assert.equal(h.pending.length,0);
+    h.node('go').events.click();h.node('go').events.click();h.node('copy').events.click();
+    assert.equal(h.pending.length,1);
+    if(action==='edit')h.node('query').value='three';
+    if(action==='cursor')h.key('F3');
+    if(action==='return'){h.key('F3');h.key('F3');}
+    if(action==='blur')h.output.focus();
+    if(action==='window')h.document.blurred=true;
+    if(action==='context')h.change('context',1);
+    if(action==='preedit')h.node('query').events.compositionstart();
+    if(action==='switch')h.switch();
+    if(action==='expire')h.expire();
+    if(action==='output')h.output.value='two\ntwo\nchanged';
+    h.reply(action==='changed'?[[1,3]]:ranges,action==='revision'?{...h.identity,revision:'f'.repeat(64)}:h.identity);
+    await flush();
+    assert.equal(h.output.selection,undefined,action);
+    assert.deepEqual(h.copies,[],action);
+    if(['changed','output','revision'].includes(action)){
+      assert.match(h.node('status').textContent,/changed/);
+      assert(h.node('go').disabled);
+    }
+  }
+});
+
+test('a dismissal key cannot repeat into the live terminal before the physical key is released',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const [key,code] of [['Escape','Escape'],['Enter','NumpadEnter']]){
+    const h=fixture();
+    h.open();
+    h.node('close').focus();
+    assert(h.key(key,{code}));
+    assert(h.node('form').hidden);
+    let stopped=0;
+    const event={key,code,repeat:true,preventDefault(){stopped++;}};
+    h.capture.keydown(event);
+    h.capture.keyup({code:'Enter'});
+    h.capture.keydown(event);
+    assert.equal(stopped,2);
+    h.capture.keyup({code});
+    h.capture.keydown(event);
+    assert.equal(stopped,2);
+  }
 });

@@ -1,6 +1,8 @@
 import {MAX_OUTPUT_BYTES} from './command-block-limits.js';
+import {openBlockHit} from './command-block-search.js';
 import {outputLineOffsets} from './command-output-lines.js';
 import {bindFilterInput} from './filter-input.js';
+import {plainTextRange,revealTextRange,setPreText} from './preformatted-text.js';
 
 function indexOutput(text){
   if(typeof text!=='string'||text.length>MAX_OUTPUT_BYTES)throw Error('Invalid output filter.');
@@ -13,17 +15,44 @@ export function projectLines(text,ranges,drop=false,context=0){
   return projectIndexed(indexOutput(text),ranges,drop,context);
 }
 
-function projectIndexed({text,offsets},ranges,drop,context,numbers=false){
+// Index each retained run, not each line. The three coordinates are its
+// first retained ordinal, original line and offset in the displayed text.
+// Number prefixes are fixed width, including on context lines.
+function locateLine(text,offsets,runs,used,prefix,ordinal){
+  let low=0,high=used/3;
+  while(low+1<high){
+    const mid=(low+high)>>>1;
+    if(runs[3*mid]<=ordinal)low=mid;
+    else high=mid;
+  }
+  const base=low*3,first=runs[base+1],delta=ordinal-runs[base],line=first+delta;
+  const start=offsets[line],limit=offsets[line+1];
+  let end=limit;
+  if(text[end-1]==='\n'){
+    end--;
+    if(text[end-1]==='\r')end--;
+  }
+  // A blank line has only its terminator to select in the original output.
+  if(end===start)end=limit;
+  const left=runs[base+2]+start-offsets[first]+delta*prefix;
+  return {line:line+1,start,end,left,right:left+prefix+end-start};
+}
+
+function projectIndexed({text,offsets},ranges,drop,context,numbers=false,navigate=false){
   if(!Array.isArray(ranges)||!Number.isInteger(context)||context<0||context>10)throw Error('Invalid output filter.');
   const total=offsets.length-1,parts=[];
+  if(ranges.length>Math.ceil(total/2))throw Error('Invalid line range in filtered output.');
   const labels=[],batch=[],width=numbers?String(total).length:0;
-  let cursor=0;
+  const prefix=numbers?width+2:0;
+  const runs=navigate?new Uint32Array(3*(ranges.length+Number(drop))):null;
+  let cursor=0,used=0,kept=0,displayed=0;
   let end=-1,matched=0,shown=0,from=0,to=0;
   // Merge expanded ranges before slicing. A dense log needs just one slice
   // even when retaining every blank line with ten lines of context.
   function flush(){
     if(to<=from)return;
     parts.push(text.slice(offsets[from],offsets[to]));
+    displayed+=offsets[to]-offsets[from]+prefix*(to-from);
     shown+=to-from;
     // Keep one text node even for dense logs. Walk the sorted matches once
     // so context shared by adjacent hits is labelled only once.
@@ -39,6 +68,12 @@ function projectIndexed({text,offsets},ranges,drop,context,numbers=false){
     if(first>=last)return;
     const start=Math.max(0,first-context);
     if(start>to){flush();from=start;}
+    if(runs){
+      runs[used++]=kept;
+      runs[used++]=first;
+      runs[used++]=displayed+offsets[first]-offsets[from]+prefix*(first-from);
+      kept+=last-first;
+    }
     to=Math.min(total,last+context);
   }
   for(const range of ranges){
@@ -54,6 +89,7 @@ function projectIndexed({text,offsets},ranges,drop,context,numbers=false){
   flush();
   const value={text:parts.join(''),matched,total,shown};
   if(numbers){labels.push(batch.join(''));value.numbered=labels.join('');}
+  if(runs&&kept)value.navigation={count:kept,at:i=>locateLine(text,offsets,runs,used,prefix,i)};
   return value;
 }
 
@@ -62,8 +98,12 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   const form=get('form'),query=get('query'),status=get('status'),result=get('result');
   const matchCase=get('case'),regex=get('regex'),word=get('word'),drop=get('drop'),context=get('context');
   const numbers=get('numbers'),copyButton=get('copy'),dismiss=get('close');
+  const bar=get('actions'),navigation=get('navigation'),position=get('position');
+  const previous=get('prev'),next=get('next'),go=get('go');
+  const win=document.defaultView,highlight='aether-filter-line';
   const drafts=new WeakMap();
   let active=null,criteria=null,applying=null,pending=false,timer=null,projection=null;
+  let target=null,resize=null;
   const composition=bindFilterInput(query,()=>schedule(85),invalidate);
 
   function current(view=active){
@@ -82,11 +122,19 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     invalidate();
     return false;
   }
+  function unmark(){
+    resize?.disconnect();
+    if(target)win?.CSS?.highlights?.delete(highlight);
+    target=null;
+    position.textContent='';
+    navigation.hidden=go.disabled=true;
+  }
   function invalidate(){
     criteria=null;
     clearTimeout(timer);
     pending=false;
     projection=null;
+    unmark();
     copyButton.disabled=true;
     result.textContent='';
     result.hidden=true;
@@ -116,21 +164,27 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     const {sequence,revision}=view.record;
     return scan(view.owner,{sequence,revision},opts.query,opts.options);
   }
-  function project(view,opts,reply,numbered=false){
+  function project(view,opts,reply,display=false){
     if(reply?.record?.sequence!==view.record.sequence||reply.record.revision!==view.record.revision||
         view.index&&view.index.text!==view.record.output.text)
       throw Error('The retained command changed. Reopen its filter.');
     view.index??=indexOutput(view.record.output.text);
-    return projectIndexed(view.index,reply.ranges,opts.drop,opts.context,numbered);
+    return projectIndexed(view.index,reply.ranges,opts.drop,opts.context,display&&opts.numbers,display&&!!opts.query);
   }
   // These controls change only the projection. Read them after the native
   // scan finishes so changes during a scan never issue another request.
   function render(view,scanOptions,reply){
     const opts={...scanOptions,drop:drop.checked&&!!scanOptions.query,context:Number(context.value),numbers:numbers.checked};
-    const value=project(view,opts,reply,opts.numbers);
-    projection={view,opts,reply,text:value.text};
-    result.textContent=value.numbered??value.text;
+    const value=project(view,opts,reply,true);
+    const index=projection?.reply===reply&&projection.opts.drop===opts.drop?projection.index:-1;
+    unmark();
+    projection={view,opts,reply,text:value.text,display:value.numbered??value.text,nav:value.navigation,index};
+    setPreText(result,projection.display);
     result.hidden=!value.shown;
+    if(value.navigation){
+      navigation.hidden=false;
+      position.textContent='F3 to browse';
+    }
     status.textContent=value.shown+' of '+value.total+' lines'+(opts.query?' · '+value.matched+' matched':'');
     copyButton.disabled=!copy||!value.text;
     // Replacing a long output near the bottom can leave all matching
@@ -143,6 +197,55 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
       if(maxTop<0)list.scrollTop+=maxTop;
       else if(box.bottom>bounds.bottom)list.scrollTop+=Math.min(maxTop,box.bottom-bounds.bottom+6);
     }
+    if(index>=0&&value.navigation)selectLine(projection,index);
+  }
+  function reveal(){
+    if(!target?.getBoundingClientRect||!current())return;
+    revealTextRange(result,target);
+    // Unified uses the outer transcript scroll. Keep its sticky actions
+    // clear of the first visual row, including for a long wrapped line.
+    const list=form.closest('#command-block-list');
+    if(!list)return;
+    const bounds=list.getBoundingClientRect(),rect=target.getBoundingClientRect();
+    const top=Math.max(bounds.top,bar.getBoundingClientRect().bottom);
+    if(rect.top<top||rect.bottom>bounds.bottom){
+      const space=Math.max(0,bounds.bottom-top);
+      list.scrollTop+=rect.top-top-Math.max(0,(space-rect.height)/3);
+    }
+  }
+  function selectLine(source,index){
+    const {line,left,right}=source.nav.at(index);
+    source.index=index;
+    position.textContent='Line '+line+' · '+(index+1)+' / '+source.nav.count;
+    go.disabled=!!source.busy;
+    if(win?.CSS?.highlights&&win.Highlight){
+      target=plainTextRange(document,result,left,right);
+      win.CSS.highlights.set(highlight,new win.Highlight(target));
+    }else{
+      target=document.createElement('mark');
+      target.textContent=source.display.slice(left,right);
+      result.replaceChildren(source.display.slice(0,left),target,source.display.slice(right));
+    }
+    reveal();
+    if(win?.ResizeObserver){
+      resize??=new win.ResizeObserver(reveal);
+      resize.observe(result);
+    }
+  }
+  function validProjection(source){
+    if(!source||projection!==source||!current(source.view)||!verifyInput(source.opts))return false;
+    const {opts}=source;
+    if(opts.drop===(drop.checked&&!!opts.query)&&opts.context===Number(context.value)&&opts.numbers===numbers.checked)return true;
+    redisplay();
+    return false;
+  }
+  function step(direction){
+    const source=projection;
+    if(!source?.nav||!validProjection(source))return;
+    if(source.stale)return schedule();
+    const total=source.nav.count;
+    const index=source.index<0?(direction<0?total-1:0):(source.index+direction+total)%total;
+    selectLine(source,index);
   }
   function redisplay(){
     if(!projection||!current(projection.view))return;
@@ -182,40 +285,55 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     status.textContent='Filtering…';
     timer=setTimeout(()=>void apply(),delay);
   }
-  async function copyLines(){
+  async function useLines(jump=false){
     const source=projection;
-    if(copyButton.disabled||!copy||!source)return;
-    const {opts}=source;
-    function valid(){
-      if(projection!==source||!current(source.view)||!verifyInput(opts))return false;
-      if(opts.drop===(drop.checked&&!!opts.query)&&opts.context===Number(context.value)&&opts.numbers===numbers.checked)return true;
-      redisplay();
-      return false;
-    }
-    if(!valid())return;
+    if(!source||source.busy||(jump?go.disabled:copyButton.disabled)||!validProjection(source))return;
+    const {view,index}=source,selected=target;
     let verifiedSource=false;
-    copyButton.disabled=true;
+    if(document.activeElement===go||document.activeElement===copyButton||jump&&!form.contains(document.activeElement))
+      result.focus({preventScroll:true});
+    const focus=document.activeElement;
+    source.busy=copyButton.disabled=go.disabled=true;
     try{
-      const reply=await request(source.view,source.opts);
-      if(!valid())return;
-      const verified=project(source.view,source.opts,reply);
+      const reply=await request(view,source.opts);
+      if(!validProjection(source))return;
+      const verified=project(view,source.opts,reply);
       // Repeated lines or overlapping context can produce identical text
       // for different matches. Verify the source positions as well.
       const ranges=source.reply.ranges;
       if(!verified.text||verified.text!==source.text||ranges.length!==reply.ranges.length||
           ranges.some(([start,end],i)=>start!==reply.ranges[i][0]||end!==reply.ranges[i][1]))
         throw Error('The filtered output changed.');
+      if(jump){
+        // The user may keep browsing while the native recheck is in flight.
+        if(selected!==target||document.hidden||document.hasFocus?.()===false||
+            focus!==document.activeElement||!form.contains(focus))return;
+        const {start,end}=source.nav.at(index),text=view.index.text;
+        if((view.output.value??view.output.textContent)!==text||
+            view.card.querySelector('[data-copy-region="output"]')!==view.output)
+          throw Error('The original output changed.');
+        close();
+        openBlockHit(document,view.card,{surface:'output',start,end,text:text.slice(start,end)});
+        return;
+      }
+      source.stale=false;
       verifiedSource=true;
       await copy(verified.text);
-      if(valid())status.textContent='Copied '+verified.shown+(verified.shown===1?' line.':' lines.');
+      if(validProjection(source))status.textContent='Copied '+verified.shown+(verified.shown===1?' line.':' lines.');
     }catch(error){
-      if(valid()){
+      if(validProjection(source)){
         // A clipboard failure can reuse the verified scan. A failed recheck
         // must not replace its warning with another view of stale ranges.
         source.stale=!verifiedSource;
         status.textContent=String(error?.message??error);
       }
-    }finally{if(valid())copyButton.disabled=false;}
+    }finally{
+      if(validProjection(source)){
+        source.busy=false;
+        copyButton.disabled=!copy||!source.text;
+        go.disabled=source.stale||source.index<0;
+      }
+    }
   }
   function open(record,card){
     close();
@@ -240,20 +358,42 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     form.querySelector('label').scrollIntoView({block:'nearest'});
     schedule();
   }
+  // Dismissing the filter hands focus straight back to the live PTY.
+  // Consume repeats until the same physical key comes up.
+  let held=null;
+  document.addEventListener?.('keydown',event=>{
+    if(!held||(event.code||event.key)!==held)return;
+    if(event.repeat)event.preventDefault();
+    else held=null;
+  },true);
+  document.addEventListener?.('keyup',event=>{
+    if((event.code||event.key)===held)held=null;
+  },true);
+  win?.addEventListener?.('blur',()=>{held=null;});
   form.addEventListener('keydown',event=>{
     if(event.defaultPrevented||composition.composing||event.isComposing||event.keyCode===229)return;
-    if(event.key==='Escape'){
+    if(event.metaKey||event.getModifierState?.('AltGraph'))return;
+    if(event.key==='Escape'||event.key==='Enter'&&event.target===dismiss&&!event.altKey&&!event.ctrlKey){
       event.preventDefault();event.stopPropagation();
-      if(!event.repeat)close(true);
-    }else if(event.key==='Enter'&&event.target===query){
+      if(!event.repeat){held=event.code||event.key;close(true);}
+    }else if(event.key==='F3'&&!event.altKey&&!event.ctrlKey){
       event.preventDefault();event.stopPropagation();
-      if(!event.repeat)event.ctrlKey?void copyLines():schedule();
+      step(event.shiftKey?-1:1);
+    }else if(event.key==='Enter'&&event.altKey&&!event.shiftKey&&!event.ctrlKey){
+      event.preventDefault();event.stopPropagation();
+      if(!event.repeat)void useLines(true);
+    }else if(event.key==='Enter'&&event.target===query&&!event.altKey){
+      event.preventDefault();event.stopPropagation();
+      if(!event.repeat)event.ctrlKey?void useLines():schedule();
     }
   });
   form.addEventListener('submit',event=>{event.preventDefault();schedule();});
   for(const field of [matchCase,regex,word])field.addEventListener('change',()=>schedule());
   for(const field of [drop,context,numbers])field.addEventListener('change',redisplay);
-  copyButton.addEventListener('click',()=>void copyLines());
+  previous.addEventListener('click',()=>step(-1));
+  next.addEventListener('click',()=>step(1));
+  go.addEventListener('click',()=>void useLines(true));
+  copyButton.addEventListener('click',()=>void useLines());
   dismiss.addEventListener('click',()=>close(true));
   return {open,close,sync,isOpen:()=>!!active,contains:target=>!!active&&form.contains(target)};
 }
