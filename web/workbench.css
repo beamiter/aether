@@ -1198,6 +1198,39 @@ select:not([multiple]) {
 #terminal-tools[data-center="agent-workspace"] #workspace-view .viewport {height: max(100px,calc(var(--center-height) - 255px));}
 #terminal-tools[data-center="agent-workspace"] #workspace-input {resize: vertical;}
 
+/* Keep project paths and host identities readable at narrow panel widths. */
+#project-working-set {overflow-wrap: anywhere;}
+#pws-query {align-items: end;}
+#pws-query label {display: grid; flex: 1 1 17rem; gap: 4px;}
+#pws-query :is(select,input), #pws-filter {width: 100%; min-width: 0;}
+#pws-review:enabled, .pws-terminal-view:enabled {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+#pws-status:empty {display: none;}
+#pws-snapshot :is(p,h4,pre) {margin: 4px 0; white-space: pre-wrap; unicode-bidi: plaintext;}
+#pws-project, #pws-entries pre {font-family: var(--terminal-font-family, monospace);}
+#pws-revision, #pws-count, #pws-terminal-status, #pws-entries details {color: var(--muted); font-size: .92rem;}
+#pws-bounds {font-weight: 600;}
+#pws-filters {padding-block: 10px; border-block: 1px solid var(--border);}
+#pws-filters label {flex: 1 1 16rem;}
+#pws-filter {flex: 1;}
+#pws-count {font-variant-numeric: tabular-nums;}
+#pws-entries {padding: 0; margin: 0; list-style: none;}
+#pws-entries > li {padding: 10px 8px; border-bottom: 1px solid var(--border);}
+#pws-entries > li:focus {outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-soft);}
+#pws-entries h4 {font-size: 1.05rem;}
+#pws-entries h4 + p {color: var(--accent);}
+#pws-entries button {margin: 4px 6px 2px 0; max-width: 100%;}
+#pws-entries summary {cursor: pointer; margin-top: 6px;}
+#pws-terminal {padding: 8px 12px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md);}
+#pws-terminal > .workspace-controls {justify-content: space-between; margin: 0;}
+#pws-terminal-title {unicode-bidi: plaintext;}
+#pws-screen {max-height: clamp(7rem,50dvh,40rem); overflow: auto;}
+#pws-screen:has(canvas[hidden]) {display: none;}
+#pws-terminal-canvas {display: block;}
+
 /* Closed panels must not lengthen the document. Their toolbar buttons are
    always available and the open panels scroll within the workbench. */
 #terminal-panel[data-workbench] :is(#session-tools,#terminal-tools,#terminal-history):not([open]),

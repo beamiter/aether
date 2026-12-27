@@ -1421,17 +1421,35 @@
         <option value="local">Local Workspace host</option>
         <option id="pws-remote-option" value="remote" disabled>Connect a verified Remote Workspace first</option>
       </select></label>
-      <label>Host-side absolute project root <input id="pws-root" maxlength="4096" placeholder="/path/on/owning/host" required></label>
+      <label>Host-side absolute project root <input id="pws-root" maxlength="4096" placeholder="/path/on/owning/host" autocomplete="off" spellcheck="false" required></label>
       <button id="pws-review" type="submit" disabled>Review project working set</button>
     </form>
     <p id="pws-status" role="status"></p>
     <section id="pws-snapshot" aria-label="Project working set" hidden>
       <p id="pws-host"></p><p id="pws-project"></p><p id="pws-revision"></p><p id="pws-bounds"></p>
-      <ul id="pws-entries"></ul>
+      <div id="pws-filters" class="workspace-controls" role="group" aria-label="Filter reviewed activities">
+        <label>Filter <input id="pws-filter" type="search" placeholder="Title, type, state or path" aria-controls="pws-entries" aria-keyshortcuts="Control+F" maxlength="512" autocomplete="off" spellcheck="false" title="Filter activities (Ctrl+F) · Down or Up to focus a result"></label>
+        <select id="pws-kind" aria-label="Activity type" aria-controls="pws-entries">
+          <option value="">All types</option><option value="Cli">Terminals</option><option value="Task">Tasks</option>
+        </select>
+        <select id="pws-state" aria-label="Activity state" aria-controls="pws-entries">
+          <option value="">All states</option><option value="running">Running</option><option value="busy">Busy</option>
+          <option value="saved">Saved</option><option value="interrupted">Interrupted</option><option value="unconfirmed">Unconfirmed</option>
+        </select>
+        <button id="pws-reset" type="button">Clear filters</button>
+        <output id="pws-count" for="pws-filter pws-kind pws-state" aria-live="polite"></output>
+      </div>
       <section id="pws-terminal" aria-label="Read-only terminal screen" hidden>
+        <div class="workspace-controls">
+          <strong id="pws-terminal-title"></strong>
+          <button id="pws-close" type="button" aria-keyshortcuts="Escape">Close preview</button>
+        </div>
         <p id="pws-terminal-status" role="status"></p>
-        <canvas id="pws-terminal-canvas" aria-label="Observed terminal screen" hidden></canvas>
+        <div id="pws-screen" tabindex="0" role="region" aria-label="Terminal screen preview">
+          <canvas id="pws-terminal-canvas" aria-label="Observed terminal screen" hidden></canvas>
+        </div>
       </section>
+      <ul id="pws-entries" aria-label="Reviewed activities"></ul>
     </section>
   </details>
   <div class="workspace-controls">

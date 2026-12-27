@@ -1219,8 +1219,18 @@ in the catalog. Refresh the catalog if that instance has exited or changed.
 
 In **Project working set**, select the local host or a verified Remote Workspace
 host, enter its absolute project root and choose **Review project working set**.
+Press `Ctrl+F` to combine words from the title, type, state and paths with the
+type and state menus. Filtering searches only the reviewed snapshot. The host
+returns up to 64 activities and marks an incomplete snapshot.
+Down or Enter in the filter focuses the first match. Up focuses the last.
+Use the arrow keys or `Ctrl+N` and `Ctrl+P` to move between matches, Page Up
+and Page Down to move by a screen, and Tab to reach the actions. Expand
+**Activity identity** to inspect conversation and runtime identifiers.
+
 Each running terminal offers **View terminal screen** and **Continue terminal
-here**. Detach the original writer before continuing the same terminal. The
+here**. Press Escape in a read-only preview to return to its button.
+Filtering out that activity also closes the preview. Detach the original
+writer before continuing the same terminal in **Agent Workspace**. The
 host verifies the selected runtime and project again on attachment. Use
 **Detach terminal** to release the lease. Changing the reviewed root or host
 also releases a terminal continued from that project.
