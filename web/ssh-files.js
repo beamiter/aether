@@ -1,8 +1,10 @@
 import {bindFilterInput} from './filter-input.js';
-import {encodeFile, pumpDirectoryTransfer, pumpSshTransfer, SSH_TRANSFER_DEADLINE_MS} from './ssh-file-transfer.js';
+import {
+  encodeFile, FILE_SELECTION_LIMIT, pumpCrossProjectTransfer, pumpDirectoryTransfer, pumpSshTransfer,
+  SSH_TRANSFER_DEADLINE_MS,
+} from './ssh-file-transfer.js';
 
 const MAX_TRANSFER = 1024 * 1024;
-const MAX_SELECTION = 64;
 const NAVIGATION_LIMIT = 32;
 const FOLLOW_INTERVAL = 1250;
 const byName = new Intl.Collator(undefined, {numeric: true, sensitivity: 'accent'});
@@ -103,7 +105,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       size + ' selected' + (folder.directory.next ? ' · More available' : '') : '';
     if (count.textContent !== summary) count.textContent = summary;
     const managed = !!folder?.directory.folder_stamp;
-    el('copy-path').disabled = selectionLocked || size === 0 || size > MAX_SELECTION;
+    el('copy-path').disabled = selectionLocked || size === 0 || size > FILE_SELECTION_LIMIT;
     el('copy').disabled = el('cut').disabled = el('delete').disabled = !managed || el('copy-path').disabled;
     el('rename').disabled = selectionLocked || !managed || !entry;
     el('paste').disabled = locked || !managed || clipboardCount === 0;
@@ -607,11 +609,13 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   async function manage(current, management, label, fixedSelection = selection()) {
     const project = folder.project;
     const reply = await call({operation: 'manage', selection: fixedSelection, management});
-    if (!current()) return;
-    if (reply.kind === 'cross_transfer' && management.kind === 'paste') {
+    // A superseded paste can still return a live job. Retire it by its
+    // original identity without displaying it in the replacement view.
+    if (reply?.kind === 'cross_transfer' && management.kind === 'paste') {
       await crossTransfer(current, reply, project);
       return;
     }
+    if (!current()) return;
     if (reply.kind !== 'managed' || !sameProject(reply.project, project) ||
         !Number.isInteger(reply.clipboard_count) || !Array.isArray(reply.failures)) {
       throw Error('Files did not confirm the operation. Refresh the folder.');
@@ -628,41 +632,34 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     if (current()) status.textContent = message + failures;
   }
   async function crossTransfer(current, first, project) {
-    const initial = first.progress;
-    if (!initial || initial.view !== project.view || !['copy', 'move'].includes(initial.direction) ||
-        typeof initial.id !== 'string' || !initial.id) throw Error('Invalid cross-project transfer receipt.');
-    const request = {view: initial.view, id: initial.id};
-    const job = {direction: initial.direction, name: initial.name, controller: new AbortController()};
-    let progress = initial;
-    let receipt = first;
-    transfer = job;
-    controls();
+    const job = {controller: new AbortController()};
+    let receipt;
     try {
-      while (progress.state === 'running') {
-        job.progress = progress.total ? progress : null;
-        job.name = progress.name;
-        showTransfer();
-        const operation = job.cancelling || !current() ? 'cross_project_cancel' : 'cross_project_step';
-        receipt = await call({operation, ...request});
-        progress = receipt.progress;
-        if (receipt.kind !== 'cross_transfer' || progress?.view !== request.view || progress.id !== request.id ||
-            progress.direction !== initial.direction || !['running', 'complete', 'cancelled'].includes(progress.state)) {
-          throw Error('The cross-project transfer changed.');
-        }
-      }
-    } catch (error) {
-      try { await call({operation: 'cross_project_cancel', ...request}); } catch { /* native work may already be retired */ }
-      throw error;
+      receipt = await pumpCrossProjectTransfer(call, first, project.view,
+        () => !current() || job.cancelling === true,
+        progress => {
+          if (transfer !== job) {
+            transfer = job;
+            controls();
+          }
+          job.progress = progress.total ? progress : null;
+          job.direction = progress.direction;
+          job.name = progress.name;
+          showTransfer();
+        });
     } finally {
       if (transfer === job) { transfer = null; showTransfer(); }
     }
     if (!current()) return;
+    const {progress} = receipt;
     clipboardCount = receipt.clipboard_count;
-    const failures = progress.failures?.length
-      ? ` ${progress.failures.length} could not finish. ${safeLabel(progress.failures.slice(0, 5).join('  '))}` : '';
+    // Native appends the warning about an already published copy last.
+    const issues = progress.failures;
+    const failures = issues.length
+      ? ` ${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}. ${safeLabel(issues.slice(-5).join('  '))}` : '';
     const message = (progress.state === 'cancelled' ? 'Transfer canceled. ' : '') +
       `Pasted ${progress.changed} ${progress.changed === 1 ? 'entry' : 'entries'}.` + failures;
-    if (progress.changed || progress.failures?.length) {
+    if (progress.changed || issues.length) {
       try { await browse(current, {kind: 'refresh'}); }
       catch (error) { if (current()) { status.textContent = `${message} Refresh failed: ${error}`; } return; }
     }

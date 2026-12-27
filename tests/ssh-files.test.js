@@ -23,6 +23,7 @@ function filesDocument() {
       focus() { document.activeElement = this; },
       select() { this.selectAll = true; },
       scrollIntoView() { this.revealed = true; },
+      removeAttribute(name) { delete this[name]; },
       replaceChildren(...items) { this.renders++; this.options = items; },
       append(child) { this.options.push(child); },
       get selectedOptions() { return this.options.filter(option => option.selected); },
@@ -420,4 +421,168 @@ test('switching Files projects discards pending IME blur work and restores only 
   await settle();
   assert.equal(query.value, 'src');
   assert.deepEqual(names(), ['src10', 'src2']);
+});
+
+const transfer = {view: remote.view, id: '209e718b-5bd5-442a-a518-5f1774ec28c8'};
+const step = {operation: 'cross_project_step', ...transfer};
+const cancel = {operation: 'cross_project_cancel', ...transfer};
+const target = {view: remote.view, page_id: 'R-page'};
+const refresh = {operation: 'browse', selection: target, navigation: {kind: 'refresh'}};
+function crossReceipt(direction, changes = {}, clipboard_count = 1) {
+  return {kind: 'cross_transfer', clipboard_count, progress: {
+    ...transfer, direction, name: 'file10.txt', bytes: 0, total: 0, state: 'running', changed: 0, failures: [], ...changes,
+  }};
+}
+function transferFolder(project, entries, clipboard_count) {
+  const reply = page(project, entries, {next: null});
+  Object.assign(reply.folder, {streamed_transfers: true, clipboard_count});
+  return reply;
+}
+
+async function preparePaste(direction, replies, sources = [rows[0]]) {
+  const count = sources.length;
+  const captured = {kind: 'managed', project: local, changed: 0, failures: [], clipboard_count: count};
+  const h = await files(transferFolder(local, sources, 0), captured, transferFolder(remote, [], count), ...replies);
+  h.get('transfer').hidden = true;
+  const cut = direction === 'move';
+  h.choose(...sources.map(item => item.name));
+  await h.get(cut ? 'cut' : 'copy').click();
+  h.change('projects', remote.view);
+  await settle();
+  assert.deepEqual(h.actions, [
+    {operation: 'inspect'},
+    {operation: 'manage', selection: {view: local.view, page_id: 'L-page'},
+      management: {kind: 'capture', names: sources.map(item => item.name), cut}},
+    {operation: 'select_project', owner: local.view, view: remote.view},
+  ]);
+  assert.equal(h.get('paste').disabled, false);
+  const pending = h.get('paste').click();
+  assert.deepEqual(h.actions[3], {operation: 'manage', selection: target, management: {kind: 'paste'}});
+  return {...h, pending, steps: () => h.actions.slice(4)};
+}
+
+test('cross-project paste refreshes the destination and only a confirmed move consumes the clipboard', async () => {
+  for (const direction of ['copy', 'move']) {
+    const moving = direction === 'move', remaining = moving ? 0 : 1;
+    const copied = crossReceipt(direction, {bytes: 4, total: 4});
+    // A move has a separate delete step after publication. Its commit
+    // receipt still says running and leaves the source on the clipboard.
+    const h = await preparePaste(direction, [
+      crossReceipt(direction), crossReceipt(direction, {total: 4}), copied,
+      ...(moving ? [copied] : []),
+      crossReceipt(direction, {bytes: 4, total: 4, state: 'complete', changed: 1}, remaining),
+      transferFolder(remote, [rows[0]], remaining),
+    ]);
+    await h.pending;
+    assert.deepEqual(h.steps(), moving ? [step, step, step, step, refresh] : [step, step, step, refresh]);
+    assert.deepEqual(h.names(), ['file10.txt']);
+    assert.equal(h.get('status').textContent, 'Pasted 1 entry.');
+    assert.equal(h.get('paste').disabled, moving);
+    assert.equal(h.get('transfer').hidden, true);
+    assert.equal(h.get('close').disabled, false);
+  }
+});
+
+test('cancel during a pending move waits for the owned step and reports any already published copy', async () => {
+  for (const published of [false, true]) {
+    const copied = crossReceipt('move', {bytes: 4, total: 4});
+    const failures = published ? ['file10.txt was copied before cancellation; the original source was preserved.'] : [];
+    let finish;
+    const h = await preparePaste('move', [
+      crossReceipt('move'), crossReceipt('move', {total: 4}), ...(published ? [copied] : []),
+      new Promise(resolve => { finish = resolve; }),
+      crossReceipt('move', {bytes: 4, total: 4, state: 'cancelled', failures}),
+      ...(published ? [transferFolder(remote, [rows[0]], 1)] : []),
+    ]);
+    await settle();
+    assert.equal(h.get('transfer').hidden, false);
+    for (const id of ['projects', 'close', 'paste']) assert.equal(h.get(id).disabled, true, id);
+    h.get('transfer-cancel').click();
+    assert.equal(h.get('transfer-cancel').disabled, true);
+    assert.match(h.get('transfer-message').textContent, /Canceling/);
+    assert.deepEqual(h.steps(), published ? [step, step, step] : [step, step]);
+    finish(copied);
+    await h.pending;
+    assert.deepEqual(h.steps(), published ? [step, step, step, cancel, refresh] : [step, step, cancel]);
+    assert.match(h.get('status').textContent, /Transfer canceled/);
+    if (published) assert.match(h.get('status').textContent, /original source was preserved/);
+    assert.deepEqual(h.names(), published ? ['file10.txt'] : []);
+    assert.equal(h.get('paste').disabled, false);
+    assert.equal(h.get('transfer').hidden, true);
+  }
+});
+
+test('cancellation after five earlier failures keeps the published-copy warning visible', async () => {
+  const skipped = Array.from({length: 5}, (_, i) => ({...rows[0], name: `skip${i}.txt`}));
+  const sources = [...skipped, rows[0]];
+  const receipt = changes => crossReceipt('move', changes, sources.length);
+  const failures = skipped.map(item => `${item.name}: source changed`);
+  const warning = 'file10.txt was copied before cancellation; the original source was preserved.';
+  const copied = {total: 4, bytes: 4, failures};
+  let publish;
+  const h = await preparePaste('move', [
+    receipt({name: skipped[0].name}),
+    ...skipped.map(({name}, i) => receipt({name, failures: failures.slice(0, i + 1)})),
+    receipt({total: 4, failures}), receipt(copied),
+    new Promise(resolve => { publish = resolve; }),
+    receipt({...copied, state: 'cancelled', failures: [...failures, warning]}),
+    transferFolder(remote, [rows[0]], sources.length),
+  ], sources);
+  await settle();
+  h.get('transfer-cancel').click();
+  publish(receipt(copied));
+  await h.pending;
+  assert.deepEqual(h.steps().slice(-2), [cancel, refresh]);
+  assert.ok(h.get('status').textContent.includes(warning));
+  assert.equal(h.get('paste').disabled, false);
+});
+
+test('a partial cross-project copy can reduce the total when the native helper drops unfinished bytes', async () => {
+  const entries = [rows[0], rows[3]];
+  const receipt = changes => crossReceipt('copy', changes, 2);
+  const first = {total: 4, bytes: 4, changed: 1};
+  const h = await preparePaste('copy', [
+    receipt({}), receipt({total: 4}), receipt({total: 4, bytes: 4}), receipt(first),
+    receipt({...first, total: 10, name: 'file2.txt'}),
+    receipt({...first, name: 'file2.txt', state: 'complete', failures: ['file2.txt: source changed']}),
+    transferFolder(remote, [rows[0]], 2),
+  ], entries);
+  await h.pending;
+  assert.deepEqual(h.steps(), [step, step, step, step, step, refresh]);
+  assert.match(h.get('status').textContent, /Pasted 1 entry.*file2\.txt: source changed/);
+  assert.equal(h.get('paste').disabled, false);
+});
+
+test('an invalid initial paste receipt cannot report success, empty the clipboard or step another project', async () => {
+  for (const changes of [{state: 'complete', changed: 1}, {state: 'unknown'}, {view: local.view}]) {
+    const h = await preparePaste('move', [crossReceipt('move', changes, changes.changed ? 0 : 1)]);
+    await h.pending;
+    assert.deepEqual(h.steps(), []);
+    assert.ok(h.get('status').textContent);
+    assert.doesNotMatch(h.get('status').textContent, /Pasted/);
+    assert.equal(h.get('paste').disabled, false);
+    assert.equal(h.get('transfer').hidden, true);
+  }
+});
+
+test('invalid cross-project completion cancels only the original transfer and keeps prior clipboard state', async () => {
+  for (const [changes, count] of [
+    [{id: 'c3c94547-b15b-4447-a276-b47752977e8e'}, 0], [{view: local.view}, 0],
+    [{direction: 'copy'}, 0], [{bytes: 5}, 0], [{changed: 2}, 0],
+    [{failures: [null]}, 0], [{}, -1],
+  ]) {
+    const copied = crossReceipt('move', {bytes: 4, total: 4});
+    const h = await preparePaste('move', [
+      crossReceipt('move'), crossReceipt('move', {total: 4}), copied, copied,
+      crossReceipt('move', {state: 'complete', bytes: 4, total: 4, changed: 1, ...changes}, count),
+      crossReceipt('move', {state: 'cancelled', bytes: 4, total: 4}),
+    ]);
+    await h.pending;
+    assert.deepEqual(h.steps(), [step, step, step, step, cancel], JSON.stringify({changes, count}));
+    assert.ok(h.get('status').textContent);
+    assert.doesNotMatch(h.get('status').textContent, /Pasted/);
+    assert.equal(h.get('paste').disabled, false);
+    assert.equal(h.get('transfer').hidden, true);
+    assert.equal(h.get('projects').disabled, false);
+  }
 });

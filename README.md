@@ -1050,9 +1050,12 @@ Use Ctrl or Shift with the entry list to select multiple items.
 Use **Add project** to open another location and **Open projects** to switch
 between them. Aether keeps up to eight projects open. **Copy** or **Cut** can
 capture entries in one project and **Paste** can transfer them to another host
-or container. The destination is published after checksum verification. A cut
-then verifies the original source before deleting it. Failed entries remain
-available for retry.
+or container. The byte total grows as each entry starts. Aether verifies the
+checksum before publishing the copy. For a cut, it then verifies the source
+before deleting it. Canceling stops the remaining work and keeps published
+copies. If you cancel between publication and deletion, the status message
+confirms that the original was preserved. Check the destination before
+retrying. Entries that haven't moved stay on the Files clipboard.
 
 **Upload folder** opens the native local folder chooser. **Download folder**
 saves the selected remote tree to Downloads. Folder transfers preserve empty

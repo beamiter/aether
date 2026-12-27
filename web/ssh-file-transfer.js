@@ -1,4 +1,5 @@
 export const SSH_FILE_LIMIT = 512 * 1024 * 1024;
+export const FILE_SELECTION_LIMIT = 64;
 const DIRECTORY_ARCHIVE_LIMIT = 544 * 1024 * 1024;
 export const SSH_TRANSFER_DEADLINE_MS = 15 * 60 * 1000;
 // Both transfer.rs and directory.rs move at most STREAM_CHUNK_BYTES per
@@ -18,21 +19,111 @@ export function encodeFile(bytes) {
 // A 544 MiB archive takes 8,704 native steps. Refresh the UI on each
 // percentage point or after 100 ms, but check cancellation on every step.
 // No deferred paint can outlive a transfer or interrupt publication.
+function progressReporter(showProgress) {
+  let last, lastTime;
+  return progress => {
+    const {name, bytes, total} = progress;
+    const now = performance.now();
+    if (last && name === last.name && total === last.total &&
+        (bytes === last.bytes || (bytes < total && (bytes - last.bytes) * 100 < total && now - lastTime < 100))) return;
+    last = {name, bytes, total};
+    lastTime = now;
+    showProgress({...progress});
+  };
+}
+
 function observeTransfer({direction, signal}, isCancelled, showProgress) {
   if (direction !== 'upload' && direction !== 'download') throw Error('Invalid SSH transfer direction.');
   const cancelled = () => signal?.aborted || isCancelled();
-  let lastBytes = 0, lastTime = 0;
+  const report = progressReporter(showProgress);
   function proceed(progress) {
     if (cancelled()) return false;
-    const {bytes, total} = progress;
-    const now = performance.now();
-    if (bytes && bytes < total && (bytes - lastBytes) * 100 < total && now - lastTime < 100) return true;
-    lastBytes = bytes;
-    lastTime = now;
-    showProgress({...progress});
+    report(progress);
     return !cancelled();
   }
   return {cancelled, proceed};
+}
+
+function crossProgress(reply, {view, id, direction, count}, current) {
+  const next = reply?.progress;
+  if (reply?.kind !== 'cross_transfer' || !next || next.view !== view || next.id !== id ||
+      next.direction !== direction || typeof next.name !== 'string' || !next.name ||
+      !Number.isSafeInteger(next.total) || next.total > DIRECTORY_ARCHIVE_LIMIT ||
+      !Number.isSafeInteger(next.bytes) || next.bytes < current.bytes || next.bytes > next.total ||
+      next.bytes - current.bytes > CHUNK_BYTES || !Number.isInteger(next.changed) ||
+      next.changed < current.changed || next.changed > current.changed + 1 || next.changed > count ||
+      reply.clipboard_count !== (direction === 'move' ? count - next.changed : count)) {
+    throw Error('The cross-project transfer changed. Refresh the folder.');
+  }
+  // A failed entry can also close a connection, adding a second warning
+  // about skipped entries. Never lose a previously confirmed warning.
+  const {failures} = next;
+  if (!Array.isArray(failures) || failures.length < current.failures.length ||
+      failures.length > current.failures.length + 2 ||
+      (next.total < current.total && failures.length === current.failures.length) ||
+      !failures.every((message, index) => index < current.failures.length
+        ? message === current.failures[index] : typeof message === 'string' && message.length)) {
+    throw Error('Invalid cross-project transfer diagnostics. Refresh the folder.');
+  }
+  return next;
+}
+
+// Cross-project jobs own two native streams. The next entry can increase
+// total, and failure releases its untransferred bytes. Reaching total still
+// leaves publication and (on a move) source deletion as cancellable steps.
+export async function pumpCrossProjectTransfer(call, first, view, isCancelled, showProgress) {
+  const initial = first?.progress;
+  const count = first?.clipboard_count;
+  if (first?.kind !== 'cross_transfer' || !initial || initial.view !== view ||
+      typeof initial.id !== 'string' || !initial.id || initial.id.length > 128 ||
+      !['copy', 'move'].includes(initial.direction) || initial.state !== 'running') {
+    throw Error('Invalid cross-project transfer receipt.');
+  }
+  const id = initial.id;
+  const owner = {view, id, direction: initial.direction, count};
+  const cancel = () => call({operation: 'cross_project_cancel', view, id});
+  const report = progressReporter(showProgress);
+  let cancelling = false;
+  try {
+    if (!Number.isInteger(count) || count < 1 || count > FILE_SELECTION_LIMIT ||
+        typeof initial.name !== 'string' || !initial.name || initial.bytes !== 0 || initial.total !== 0 ||
+        initial.changed !== 0 || !Array.isArray(initial.failures) || initial.failures.length) {
+      throw Error('Invalid cross-project transfer receipt.');
+    }
+    let current = initial;
+    let idle = 0;
+    for (;;) {
+      cancelling = isCancelled();
+      if (!cancelling) {
+        report(current);
+        cancelling = isCancelled();
+      }
+      const reply = await (cancelling ? cancel() : call({operation: 'cross_project_step', view, id}));
+      const next = crossProgress(reply, owner, current);
+      if (cancelling) {
+        if (next.state !== 'cancelled' || next.bytes !== current.bytes || next.total !== current.total ||
+            next.changed !== current.changed || next.name !== current.name) {
+          throw Error('Cross-project transfer cancellation was not confirmed. Refresh the folder.');
+        }
+        return reply;
+      }
+      if (next.state === 'complete' && next.bytes === next.total &&
+          (next.changed === count || next.failures.length)) return reply;
+      // An empty move can initialize, read EOF and publish without
+      // advancing a counter. Its next step must delete or report failure.
+      idle = next.bytes === current.bytes && next.total === current.total &&
+        next.changed === current.changed && next.failures.length === current.failures.length ? idle + 1 : 0;
+      if (next.state !== 'running' || next.changed === count || idle > 3) {
+        throw Error('The cross-project transfer did not confirm progress. Refresh the folder.');
+      }
+      current = next;
+    }
+  } catch (error) {
+    if (!cancelling) {
+      try { await cancel(); } catch { /* preserve the original failure if native already retired the job */ }
+    }
+    throw error;
+  }
 }
 
 function decodeProgress(reply, target, previous) {
