@@ -1242,8 +1242,8 @@ fn try_scalar_row<'a>(
     {
         return Ok(None);
     }
-    // Copy-only printed-space/tab bits do not affect the wire pen. Usually
-    // the complete flags already match, avoiding this expanded comparison.
+    // After masking width, the copy-only printed-space/tab bits can still
+    // differ. Compare the remaining wire properties in that case.
     let pen = |flags: jterm_engine::grid::StyleFlags| {
         (
             flags.bold(),
@@ -1278,20 +1278,29 @@ fn try_scalar_row<'a>(
     let limit = (columns / 4).clamp(1, starts.len()).min(samples - 1);
     let mut count = 1;
     let mut head = &row.cells[0];
-    let mut has_wide = head.flags.wide() || head.flags.wide_continuation();
+    let mut has_wide = false;
+    let mut previous_wide = true; // The first cell starts a run.
+    let mut run_count = 0;
+    let narrow_flags = |mut flags: jterm_engine::grid::StyleFlags| {
+        flags.set_wide(false);
+        flags.set_wide_continuation(false);
+        flags
+    };
     for (column, cell) in row.cells.iter().enumerate() {
         if !cell.hyperlink_id.is_none() {
             return Ok(None);
         }
-        // Width does not change the pen. Record it separately to avoid
-        // visiting individual column widths for entirely narrow rows.
-        let same_flags = if cell.flags == head.flags {
-            true
-        } else {
-            has_wide |= cell.flags.wide() || cell.flags.wide_continuation();
-            pen(cell.flags) == pen(head.flags)
-        };
-        if cell.foreground != head.foreground || cell.background != head.background || !same_flags {
+        let wide = cell.flags.wide() || cell.flags.wide_continuation();
+        has_wide |= wide;
+        let changed = cell.foreground != head.foreground
+            || cell.background != head.background
+            || (narrow_flags(cell.flags) != narrow_flags(head.flags)
+                && pen(cell.flags) != pen(head.flags));
+        // A wide head, its continuation and the first following narrow
+        // cell each start a new run even when they share the same pen.
+        run_count += usize::from(wide || previous_wide || changed);
+        previous_wide = wide;
+        if changed {
             if count == limit {
                 return Ok(None);
             }
@@ -1305,9 +1314,9 @@ fn try_scalar_row<'a>(
     // identical RGB values, in which case adjacent runs must coalesce.
     let style_at = |column: usize| projection.scalar_style(&row.cells[column]);
     let mut styles = Vec::with_capacity(count);
-    // Wide rows have more runs than pens. Use pack_row's normal growth
-    // policy so a non-power-of-two pen count cannot over-reserve the tail.
-    let mut runs = Vec::with_capacity(if has_wide { 0 } else { count });
+    // Color aliases and clipped wide heads can merge runs but cannot
+    // create extra ones. Reserve once, bounded by the physical width.
+    let mut runs = Vec::with_capacity(run_count);
     styles.push(style_at(0));
     let (mut start, mut style) = (0, 0);
     let mut text_bytes = projection.text_bytes;
@@ -1352,6 +1361,7 @@ fn try_scalar_row<'a>(
             start = end;
         }
     }
+    debug_assert!(runs.len() <= run_count);
     if text_bytes > wire::MAX_TEXT_BYTES {
         return Err("terminal frame exceeds text limit".into());
     }
@@ -1926,27 +1936,36 @@ struct BoundedJson {
     limit: usize,
 }
 
-impl Write for BoundedJson {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > self.limit - self.bytes.len() {
+impl BoundedJson {
+    #[cold]
+    fn reserve_fragment(&mut self, additional: usize) -> io::Result<()> {
+        let len = self.bytes.len();
+        if additional > self.limit - len {
             return Err(io::Error::other("terminal frame exceeds JSON byte limit"));
         }
-        let required = self.bytes.len() + bytes.len();
-        let capacity = self.bytes.capacity();
-        if required > capacity {
-            let target = required.max(capacity.saturating_mul(2)).min(self.limit);
-            self.bytes
-                .try_reserve_exact(target - self.bytes.len())
-                .map_err(io::Error::other)?;
-        }
-        self.bytes.extend_from_slice(bytes);
+        let target = (len + additional)
+            .max(self.bytes.capacity().saturating_mul(2))
+            .min(self.limit);
+        self.bytes
+            .try_reserve_exact(target - len)
+            .map_err(io::Error::other)
+    }
+}
+
+impl Write for BoundedJson {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.write_all(bytes)?;
         Ok(bytes.len())
     }
 
-    // This sink accepts the whole slice or fails before appending any bytes.
-    // Avoid the generic partial-write/retry loop for each JSON fragment.
+    // The serializer emits several punctuation fragments for every wide
+    // cell. Inline those small writes, leaving growth and errors out of line.
+    #[inline(always)]
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.write(bytes)?;
+        if bytes.len() > self.bytes.capacity().min(self.limit) - self.bytes.len() {
+            self.reserve_fragment(bytes.len())?;
+        }
+        self.bytes.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -2539,6 +2558,48 @@ mod tests {
     }
 
     #[test]
+    fn cropped_gradient_charges_unchanged_unicode_on_both_sides() {
+        let mut t = jterm_engine::terminal::Terminal::new(2, 128).unwrap();
+        t.enable_grapheme_clusters();
+        let line = format!("{}中é{}🙂", gradient(16), gradient(100));
+        t.feed(line.as_bytes()).unwrap();
+        let before = t.frame().unwrap();
+        let replacement = gradient(100).replace('R', "▀");
+        t.feed(format!("\x1b[1;20H{replacement}").as_bytes())
+            .unwrap();
+        let frame = t.frame().unwrap();
+        let span = changed_cell_span(&before, &frame, 0).unwrap();
+        assert_eq!(span, 19..119);
+
+        let projection = || Projection {
+            colors: frame.paint_colors(),
+            extended_rendition: true,
+            ..Projection::default()
+        };
+        let mut general = projection();
+        let row = pack_row(wire_row(&frame, 0, &mut general).unwrap());
+        let mut expected_bytes = vec![7, 8];
+        let expected = encode_dense_row(row, Some(&mut expected_bytes), Some(span.clone()));
+        let mut direct = projection();
+        let mut bytes = vec![7, 8];
+        let actual = try_scalar_row(&frame, 0, &mut direct, Some(&mut bytes), Some(&span))
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes.len(), 2 + span.len() * DENSE_CELL_BYTES);
+        assert_eq!(bytes, expected_bytes);
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        // A continuation occupies one blank on the wire, even when omitted.
+        assert_eq!(
+            direct.text_bytes,
+            16 + "中 é".len() + span.len() * '▀'.len_utf8() + "🙂 ".len() + 7
+        );
+        assert_eq!(direct.text_bytes, general.text_bytes);
+    }
+
+    #[test]
     fn gradient_prefix_does_not_override_palette_or_annotated_rows() {
         // Stride 16 samples distinct colors with distinct neighbors except
         // for columns 0 and 16: palette red resolves to the explicit red.
@@ -2963,6 +3024,31 @@ mod tests {
         assert_eq!(writer.bytes.capacity(), 19);
         assert!(writer.write_all(b"x").is_err());
         assert_eq!(writer.bytes.len(), 19);
+    }
+
+    #[test]
+    fn bounded_json_honors_exact_limits_for_spare_capacity_and_escaped_runs() {
+        // Allocator capacity can exceed the logical budget.
+        let mut writer = BoundedJson {
+            bytes: Vec::with_capacity(32),
+            limit: 3,
+        };
+        assert_eq!(writer.write(b"ab").unwrap(), 2);
+        assert!(writer.write(b"cd").is_err());
+        writer.write_all(b"c").unwrap();
+        writer.write_all(b"").unwrap();
+        assert!(writer.write_all(b"d").is_err());
+        assert_eq!(writer.bytes, b"abc");
+
+        let runs = [(0, "中", 2), (0, " ", 0), (1, "🙂\"\\\n", 1)].repeat(256);
+        let expected = serde_json::to_string(&runs).unwrap();
+        assert!(expected.len() > 4096);
+        assert_eq!(
+            encode_bounded_json(&runs, expected.len()).unwrap(),
+            expected
+        );
+        assert!(encode_bounded_json(&runs, expected.len() - 1).is_err());
+        assert!(encode_bounded_json(&runs, 0).is_err());
     }
 
     #[test]
