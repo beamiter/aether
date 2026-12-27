@@ -270,3 +270,108 @@ test('a compressed stream pauses when hidden, appends once, and detaches its blo
   assert.ok(cancelled && revoked);
   assert.equal(player.next(),Infinity);
 });
+
+async function silentPlayer(t) {
+  const {streamVideo}=await import('../web/stream-video.js');
+  const indices=[];
+  let now=0, callback, source, failures=0;
+  const buffer={buffered:{length:0},appendBuffer(){}};
+  const video={
+    currentTime:0,readyState:0,ended:false,
+    requestVideoFrameCallback(fn){callback=fn;return 18;},
+    cancelVideoFrameCallback(id){assert.equal(id,18);},
+    play(){return Promise.resolve();},
+    pause(){},removeAttribute(){},load(){},
+  };
+  for (const key of ['MediaSource','document']) {
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    t.after(()=>{if(old) Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  globalThis.document={createElement:()=>video};
+  globalThis.MediaSource=class {
+    constructor(){source=this;}
+    addSourceBuffer(){return buffer;}
+    endOfStream(){}
+  };
+  t.mock.method(globalThis.performance,'now',()=>now);
+  t.mock.method(URL,'createObjectURL',()=>'blob:probe');
+  t.mock.method(URL,'revokeObjectURL',()=>{});
+  const player=streamVideo({codec:1,fps:24},s=>indices.push(s.index),()=>failures++);
+  source.onsourceopen();
+  player.next();
+  return {player,video,buffer,indices,
+    frame:time=>callback(now,{mediaTime:time}),
+    tick:(time,ms=42)=>{now+=ms;video.currentTime=time;return player.next();},
+    eof:()=>player.accept({codec:1,fps:24,eof:true}),
+    errors:()=>failures};
+}
+
+test('a WebView that decodes video without firing callbacks paints through the final frame',async t=>{
+  const {player,video,buffer,indices,tick,eof,errors}=await silentPlayer(t);
+  tick(0);
+  assert.deepEqual(indices,[],'no decoded picture');
+  video.readyState=2;
+  tick(0);
+  tick(0);
+  buffer.updating=true;
+  tick(1/24);
+  buffer.updating=false;
+  eof();
+  assert.ok(tick(2/24)<=21,'keep sampling through buffered EOF');
+  tick(3/24);
+  video.ended=true;
+  assert.equal(tick(4/24),Infinity);
+  assert.deepEqual(indices,[1n,2n,3n,4n]);
+  assert.equal(errors(),0);
+  player.close();
+  assert.equal(tick(1),Infinity);
+  assert.equal(indices.length,4);
+});
+
+test('compressed playback favors frame timestamps and recovers after callbacks stall',async t=>{
+  const {player,video,indices,frame,tick,errors}=await silentPlayer(t);
+  video.readyState=4;
+  frame(2/24);
+  tick(3/24,10);
+  tick(4/24,10);
+  assert.deepEqual(indices,[3n]);
+  tick(6/24,200);
+  frame(5/24);
+  frame(6/24);
+  frame(7/24);
+  assert.deepEqual(indices,[3n,7n,8n],'late callbacks never rewind or duplicate a redraw');
+  player.pause();
+  frame(8/24);
+  assert.equal(indices.length,3);
+  assert.equal(errors(),0);
+  player.close();
+});
+
+test('a stalled compressed EOF expires, including when the decoder reports no frames',async t=>{
+  const {player,indices,tick,eof,errors}=await silentPlayer(t);
+  eof();
+  tick(0);
+  assert.equal(tick(0,10001),Infinity);
+  assert.equal(errors(),1);
+  assert.deepEqual(indices,[]);
+  player.close();
+});
+
+test('the fallback clock waits for decoded pixels at a frame boundary without depending on counters',async t=>{
+  const {player,video,indices,tick}=await silentPlayer(t);
+  video.readyState=3;
+  let frames=1;
+  video.getVideoPlaybackQuality=()=>({totalVideoFrames:frames,droppedVideoFrames:0});
+  tick(0.01);
+  tick(1/24);
+  assert.deepEqual(indices,[1n],'the clock can advance before the next image is drawable');
+  frames++;
+  tick(0.055,12);
+  assert.deepEqual(indices,[1n,2n]);
+  tick(0.18,125);
+  assert.deepEqual(indices,[1n,2n,5n],'a stalled quality counter cannot freeze playback');
+  video.getVideoPlaybackQuality=()=>{throw new Error('unavailable');};
+  tick(0.23);
+  assert.deepEqual(indices,[1n,2n,5n,6n]);
+  player.close();
+});

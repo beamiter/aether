@@ -558,7 +558,10 @@ negotiates playback once per placement with one IPC request in flight.
   requestVideoFrameCallback can receive compressed video. FFmpeg copies
   the video track from Matroska into short MP4 fragments without decoding.
   The WebView plays a muted, local blob and draws the video into the terminal
-  canvas at presentation time. This avoids per-frame RGBA IPC. Browser,
+  canvas at presentation time. If WebKit decodes pictures without firing
+  frame callbacks, the visible view samples the playback clock until the
+  callbacks resume. It also checks for new decoded pictures when the
+  browser exposes a frame count. This avoids per-frame RGBA IPC. Browser,
   driver and codec support determine hardware acceleration and any copies
   during canvas composition. A compressed path alone does not prove GPU
   zero-copy. Up to four remuxers use two queued 32 KiB chunks each. The

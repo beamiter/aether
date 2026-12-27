@@ -36,7 +36,8 @@ export function streamVideo({codec,fps},present,failed) {
   video.playsInline = true;
   const url = URL.createObjectURL(media);
   let source, pending, callback, closed = false, ended = false, playing = false;
-  let progress = performance.now();
+  let progress = performance.now(), lastCallback = -Infinity, painted = 0, lastPicture;
+  const halfFrame = Math.max(8,Math.floor(500/fps));
   media.onsourceopen = () => {
     if (closed || source) return;
     try {
@@ -46,14 +47,43 @@ export function streamVideo({codec,fps},present,failed) {
   };
   video.onerror = failed;
   video.src = url;
+  function paint(index) {
+    if (!playing || !Number.isSafeInteger(index) || index <= painted) return;
+    painted = index;
+    progress = performance.now();
+    present({video,index:BigInt(index)});
+  }
   function frame(_,metadata) {
     if (closed) return;
-    progress = performance.now();
-    // mediaTime is the PTS of the decoded frame actually due, including gaps.
-    present({video,index:BigInt(1 + Math.round(metadata.mediaTime*fps))});
+    // Prefer the decoded PTS, including any gaps in the stream.
+    lastCallback = performance.now();
+    paint(1 + Math.round(metadata.mediaTime*fps));
     if (!closed) callback = video.requestVideoFrameCallback(frame);
   }
   callback = video.requestVideoFrameCallback(frame);
+  // Some WebKitGTK versions decode into a drawable video but never deliver
+  // a frame callback. Reuse the visible stream's existing poll, including
+  // while a SourceBuffer append or the final buffered playback is pending.
+  function sampleClock(now) {
+    if (now-lastCallback < Math.max(80,2000/fps) && !video.ended) return false;
+    if (video.readyState >= 2) {
+      const cursor = video.currentTime * fps;
+      // At EOF currentTime points just beyond the last picture.
+      const index = video.ended ? Math.max(1,Math.ceil(cursor)) : 1 + Math.floor(cursor);
+      if (index <= painted) return true;
+      // The clock can cross a frame boundary just before the decoder
+      // publishes the new pixels. Never depend on this optional counter
+      // for progress or equate it with a timestamp across dropped frames.
+      let quality;
+      try { quality = video.getVideoPlaybackQuality?.(); } catch { /* use the playback clock */ }
+      const picture = quality?.totalVideoFrames - quality?.droppedVideoFrames;
+      if (!video.ended && picture > 0 && picture === lastPicture &&
+          now-progress < Math.max(100,2500/fps)) return true;
+      lastPicture = picture;
+      paint(index);
+    }
+    return true;
+  }
   function pause() {
     progress = performance.now();
     if (!playing) return;
@@ -64,7 +94,10 @@ export function streamVideo({codec,fps},present,failed) {
     if (closed) return Infinity;
     // Don't keep pulling status replies indefinitely from an empty or
     // malformed stream. No more polling also expires the remuxer's lease.
-    if (!ended && performance.now()-progress > 10000) {
+    const now = performance.now();
+    const interval = playing && sampleClock(now) ? halfFrame : Infinity;
+    if (closed) return Infinity;
+    if (now-progress > 10000) {
       failed();
       return Infinity;
     }
@@ -84,13 +117,13 @@ export function streamVideo({codec,fps},present,failed) {
         return 8;
       } else return 16;
     }
-    if (ended) return video.ended ? Infinity : 125;
+    if (ended) return video.ended ? Infinity : Math.min(125,interval);
     const ranges = source.buffered;
     if (ranges.length && ranges.start(0) < video.currentTime-5) {
       source.remove(0,video.currentTime-2);
       return 16;
     }
-    if (ranges.length && ranges.end(ranges.length-1) > video.currentTime+2) return 60;
+    if (ranges.length && ranges.end(ranges.length-1) > video.currentTime+2) return Math.min(60,interval);
     return 0;
   }
   return {
