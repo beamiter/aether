@@ -733,11 +733,21 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #quick-select-items li:hover {background: var(--surface-2);}
 #quick-select-items li[aria-selected="true"] {background: var(--accent-soft); border-color: var(--accent-border);}
 #quick-select-items code {overflow: hidden; white-space: pre; text-overflow: ellipsis; unicode-bidi: isolate;}
+#quick-select-items .quick-select-path {display: flex;}
+#quick-select-items .quick-select-path bdi {direction: ltr;}
+#quick-select-items .quick-select-path > bdi {min-width: 0; overflow: hidden; text-overflow: ellipsis;}
+#quick-select-items .quick-select-path > bdi:last-child {
+  flex: none;
+  max-width: 100%;
+  direction: rtl;
+  text-align: left;
+}
 #quick-select-items span {color: var(--accent); font-weight: 600;}
 #quick-select-items small, #quick-select-items kbd {color: var(--muted); justify-self: end;}
 #quick-select-items kbd:empty {display: none;}
 #quick-select-detail:not(:empty) {
   display: block;
+  flex-shrink: 0;
   white-space: pre-wrap;
   color: var(--success);
   overflow: auto;
@@ -765,6 +775,15 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   #quick-select footer span, #quick-select footer kbd, #quick-select-items kbd {display: none;}
   #quick-select-items li {grid-template-columns: 4.5rem minmax(0,1fr) max-content; padding: 6px 4px; gap: 5px;}
   #quick-select-query {flex-basis: 7rem;}
+  #quick-select-detail:not(:empty) {padding: 5px 8px; margin-block: 5px;}
+}
+@media (max-width: 480px) {
+  #quick-select-items li {grid-template-columns: minmax(0,1fr) max-content; row-gap: 2px; padding-block: 4px;}
+  #quick-select-items code {grid-area: 2 / 1 / 3 / -1;}
+}
+@media (max-height: 360px) {
+  #quick-select .workspace-search-head {margin-block-end: 4px;}
+  #quick-select-status {margin-block: 4px;}
 }
 .workspace-search-fields, .workspace-search-head, #workspace-block-filters, #workspace-block-search footer {
   display: flex;
@@ -825,6 +844,19 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 }
 .workspace-match-command {color: var(--muted);}
 .workspace-match-preview mark {background: color-mix(in srgb,var(--warning) 22%,transparent); color: var(--warning); border-radius: 2px;}
+/* Keep the match visible when the surrounding line contains wide text.
+   The prefix uses an isolated bdi so its ellipsis can face away from the hit. */
+.workspace-match-preview:has(mark) > span:first-child {
+  direction: rtl;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (width >= 560px) {
+  #workspace-block-results .workspace-match-preview:has(mark) {display: flex;}
+  .workspace-match-preview:has(mark) > * {min-width: 0; overflow: hidden; text-overflow: ellipsis;}
+  .workspace-match-preview mark {flex: none; max-width: 100%;}
+}
 #workspace-block-search footer {justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: .9rem;}
 @media (width < 560px) {
   #workspace-block-search {padding: 10px;}
@@ -833,6 +865,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   .workspace-match-head {gap: 5px; flex-wrap: wrap;}
   .workspace-match-pane {max-width: 45%;}
   #workspace-block-results .workspace-match-preview {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em;}
+  .workspace-match-preview:has(mark) > span:first-child {display: inline-block; vertical-align: bottom; max-width: 100%;}
 }
 @media (height < 500px) {
   #workspace-block-search {top: 2vh; max-height: 96vh;}
@@ -1090,6 +1123,17 @@ select:not([multiple]) {
   box-shadow: var(--shadow-sm);
 }
 #block-copy-regions {color: var(--accent);}
+/* WebKit only paints a focused textarea's selection. While the search owns
+   keyboard focus, mark the first matched fragment in scroll coordinates. */
+#command-blocks #command-block-panel #command-block-list textarea[data-search-hit]:not(:focus) {
+  --command-hit-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  background-image: linear-gradient(var(--command-hit-color),var(--command-hit-color));
+  background-attachment: local;
+  background-repeat: no-repeat;
+  background-position: var(--command-hit-position);
+  background-size: var(--command-hit-size);
+  transition-property: border-color, box-shadow;
+}
 /* Continuous history. One scroll owner and selectable preformatted output,
    including styled spans and inline references. */
 #active-pane[data-presentation="unified"] #command-block-list {

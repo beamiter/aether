@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::Range,
     time::Instant,
 };
 
@@ -215,9 +216,75 @@ enum Output {
         // Omit this on complete captures to preserve existing checkpoint digests.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        // A saved record has no live style provenance. Keep this out of
+        // both the wire schema and the stable checkpoint digest.
+        #[serde(skip)]
+        live_hidden: Option<Box<[Range<usize>]>>,
     },
     ScreenOperation,
     ByteLimit,
+}
+
+fn has_concealed_output(record: &CommandBlock) -> bool {
+    record
+        .output_annotations
+        .as_ref()
+        .is_some_and(|annotations| {
+            annotations
+                .spans
+                .iter()
+                .any(|span| span.style.flags.concealed())
+        })
+}
+
+impl Output {
+    fn project(record: &CommandBlock) -> (Self, Option<OutputAnnotations>) {
+        let source = match &record.output {
+            Ok(text) => text,
+            Err(OutputUnavailable::ScreenOperation) => return (Self::ScreenOperation, None),
+            Err(OutputUnavailable::ByteLimit) => return (Self::ByteLimit, None),
+        };
+        let mut hidden = Vec::new();
+        let annotations = record.output_annotations.as_ref();
+        let (text, styles) =
+            if let Some(annotations) = annotations.filter(|_| has_concealed_output(record)) {
+                // The wire's text styles cannot express SGR 8. Mask those bytes
+                // before serializing, searching or retaining the command. Keep
+                // the offsets of subsequent visible UTF-8 text and links exact.
+                if !annotations.valid_for(source) {
+                    return (Self::ScreenOperation, None);
+                }
+                let mut bytes = source.as_bytes().to_vec();
+                let mut visible = annotations.clone();
+                visible.spans.retain(|span| {
+                    if !span.style.flags.concealed() {
+                        return true;
+                    }
+                    let range = span.bytes.clone();
+                    bytes[range.clone()].fill(b' ');
+                    hidden.push(range);
+                    false
+                });
+                visible.links.retain(|link| {
+                    let next = hidden.partition_point(|range| range.end <= link.bytes.start);
+                    hidden
+                        .get(next)
+                        .is_none_or(|range| range.start >= link.bytes.end)
+                });
+                let text = String::from_utf8(bytes).expect("masked whole UTF-8 ranges");
+                let styles = OutputAnnotations::new(&text, &visible);
+                (text, styles)
+            } else {
+                let styles = annotations.and_then(|styles| OutputAnnotations::new(source, styles));
+                (source.clone(), styles)
+            };
+        let output = Self::Text {
+            text,
+            truncated: record.output_omitted_bytes != 0,
+            live_hidden: Some(hidden.into_boxed_slice()),
+        };
+        (output, styles)
+    }
 }
 
 impl From<&CommandBlock> for RetainedBlock {
@@ -232,25 +299,13 @@ impl RetainedBlock {
     }
 
     fn project_sized(record: &CommandBlock, sequence: u64, stream: Option<&str>) -> (Self, usize) {
-        let output = match &record.output {
-            Ok(text) => Output::Text {
-                text: text.clone(),
-                truncated: record.output_omitted_bytes != 0,
-            },
-            Err(OutputUnavailable::ScreenOperation) => Output::ScreenOperation,
-            Err(OutputUnavailable::ByteLimit) => Output::ByteLimit,
-        };
+        let (output, output_annotations) = Output::project(record);
         let output_source = record.output_source.as_ref().map(|source| {
             let mut source = RetainedOutputSource::from(source);
             source.identity =
                 stream.map(|stream| OutputSourceIdentity::new(stream, record.sequence));
             source
         });
-        let output_annotations = record
-            .output
-            .as_ref()
-            .ok()
-            .and_then(|text| OutputAnnotations::new(text, record.output_annotations.as_ref()?));
         let mut block = Self {
             sequence: sequence.to_string(),
             execution_id: record.execution_id.clone(),
@@ -268,9 +323,18 @@ impl RetainedBlock {
         // Include every retained field, including capture availability.
         // The empty revision is omitted from this stable wire projection.
         let (revision, bytes) = block.digest_and_size();
-        let bytes = bytes + r#","revision":"""#.len() + revision.len();
+        let wire_bytes = bytes + r#","revision":"""#.len() + revision.len();
+        // The live-only ranges do not enter the wire digest. Charge their
+        // allocation to the cache as well, even for many tiny hidden spans.
+        let extra = match &block.output {
+            Output::Text {
+                live_hidden: Some(ranges),
+                ..
+            } => std::mem::size_of_val(&**ranges),
+            _ => 0,
+        };
         block.revision = revision;
-        (block, bytes)
+        (block, wire_bytes + extra)
     }
 
     fn digest_without_revision(&self) -> String {
@@ -293,6 +357,19 @@ impl RetainedBlock {
         match &self.output {
             Output::Text { text, .. } => Some(text),
             Output::ScreenOperation | Output::ByteLimit => None,
+        }
+    }
+
+    /// Only complete live captures retain enough information to tell
+    /// literal whitespace from concealed bytes in a Quick Select row.
+    pub fn selectable_output(&self) -> Option<(&str, &[Range<usize>])> {
+        match &self.output {
+            Output::Text {
+                text,
+                truncated: false,
+                live_hidden: Some(hidden),
+            } => Some((text, hidden)),
+            _ => None,
         }
     }
 
@@ -1455,7 +1532,15 @@ impl LiveBridge {
                 bookmarked.push(block.sequence.clone());
             }
             if include(&block) {
-                blocks.push(block.into_owned());
+                let mut block = block.into_owned();
+                if recovered {
+                    // In-memory restore and Undo bypass deserialization. The
+                    // snapshot must carry the same provenance as a disk load.
+                    if let Output::Text { live_hidden, .. } = &mut block.output {
+                        *live_hidden = None;
+                    }
+                }
+                blocks.push(block);
             }
         }
         Ok(CommandBlockSnapshot {
@@ -1492,7 +1577,10 @@ impl LiveBridge {
             .as_ref()
             .and_then(|session| session.terminal().completed_command_blocks())
             .and_then(|records| records.back())
-            .filter(|record| record.sequence == sequence && record.output_omitted_bytes == 0);
+            .filter(|record| record.sequence == sequence && record.output_omitted_bytes == 0)
+            // This path borrows raw engine text and cannot substitute the
+            // masked projection. Do not return an unmasked failure excerpt.
+            .filter(|record| !has_concealed_output(record));
         record
             .and_then(|record| record.output.as_ref().ok())
             .filter(|output| !output.trim().is_empty())
@@ -2070,6 +2158,12 @@ mod tests {
         let original = bridge.command_blocks(epoch).unwrap();
         let revision8 = original.blocks[0].revision.clone();
         assert_eq!(original.blocks.len(), 8);
+        // An in-memory checkpoint has never crossed serde. Treat its output
+        // exactly like a record reloaded from disk, including after Undo.
+        assert!(original
+            .blocks
+            .iter()
+            .all(|block| block.selectable_output().is_none()));
         let mut saved = None;
         let cleared = bridge
             .edit_completed_history(&owner, CompletedEdit::Clear, |history| {
@@ -2114,6 +2208,10 @@ mod tests {
             CHECKPOINT_BLOCKS
         );
         assert_eq!(restored.blocks[0].sequence, "9");
+        assert!(restored.blocks[0].selectable_output().is_some());
+        assert!(restored.blocks[1..]
+            .iter()
+            .all(|block| block.selectable_output().is_none()));
         assert!(!restored.can_undo_clear);
         assert_eq!(restored.blocks[1].revision, revision8);
         assert!(restored.restored.contains(&"8".into()));
@@ -2180,6 +2278,111 @@ mod tests {
         assert!(!snapshot.can_undo_clear);
         let target = reopened.attachment(next).unwrap();
         reopened.close_guarded(&target, true).unwrap();
+    }
+
+    fn capture_packets(packets: &[&str]) -> CommandBlock {
+        let mut terminal = jterm_engine::terminal::Terminal::new(24, 80).unwrap();
+        terminal.enable_hyperlinks(|_, target| target.starts_with("https://"));
+        terminal.observe_command_blocks();
+        terminal
+            .feed(b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C;id=run;command=fixture\x07")
+            .unwrap();
+        for packet in packets {
+            terminal.feed(packet.as_bytes()).unwrap();
+        }
+        terminal.feed(b"\x1b]133;D;0;id=run\x1b\\").unwrap();
+        terminal.completed_command_blocks().unwrap()[0].clone()
+    }
+
+    fn capture_with_concealment() -> CommandBlock {
+        capture_packets(&[
+            "before ./visible.txt\r\n",
+            "left \x1b]8;;https://concealed.test/link\x1b\\\x1b[8m./隐藏.txt\x1b[28m\x1b]8;;\x1b\\ right\r\n",
+            "\x1b[1m./after.rs:42\x1b[0m\r\n",
+        ])
+    }
+
+    #[test]
+    fn concealed_capture_redacts_the_wire_without_moving_visible_styles() {
+        let raw = capture_with_concealment();
+        assert!(raw
+            .output_annotations
+            .as_ref()
+            .unwrap()
+            .spans
+            .iter()
+            .any(|span| span.style.flags.concealed()));
+        let block = RetainedBlock::from(&raw);
+        let wire = serde_json::to_string(&block).unwrap();
+        assert!(!wire.contains("隐藏.txt"));
+        assert!(!wire.contains("concealed.test"));
+        let text = block.captured_output().unwrap();
+        assert!(text.starts_with("before ./visible.txt\nleft "));
+        assert!(text.ends_with(" right\n./after.rs:42\n"));
+        assert_eq!(text.len(), raw.output.as_ref().unwrap().len());
+        let styles = block
+            .output_annotations
+            .clone()
+            .unwrap()
+            .restore(text)
+            .unwrap();
+        assert_eq!(styles.spans.len(), 1);
+        assert!(styles.spans[0].style.flags.bold());
+        assert_eq!(&text[styles.spans[0].bytes.clone()], "./after.rs:42");
+        assert!(styles.links.is_empty());
+        let restored: RetainedBlock = serde_json::from_str(&wire).unwrap();
+        assert!(restored.valid_revision());
+        assert_eq!(restored.captured_output(), Some(text));
+        let (_, hidden) = block.selectable_output().unwrap();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(&text[hidden[0].clone()], " ".repeat("./隐藏.txt".len()));
+        assert!(restored.selectable_output().is_none());
+        assert!(!wire.contains("live_hidden"));
+    }
+
+    #[test]
+    fn live_concealment_ranges_count_against_the_cache_and_keep_unrelated_links() {
+        let count = jterm_engine::archived_text::MAX_ARCHIVE_SPANS;
+        let dense = "\x1b[8m秘\x1b[28m.".repeat(count);
+        let raw = capture_packets(&[
+            &dense,
+            "\r\n\x1b]8;;https://visible.test/path\x1b\\open\x1b]8;;\x1b\\",
+        ]);
+        let (block, bytes) = RetainedBlock::project_sized(&raw, 1, None);
+        let (text, hidden) = block.selectable_output().unwrap();
+        assert_eq!(hidden.len(), count);
+        assert_eq!(text, format!("{}\nopen", "   .".repeat(count)));
+        assert!(block.valid_revision());
+        assert_eq!(
+            bytes,
+            serde_json::to_vec(&block).unwrap().len() + std::mem::size_of_val(hidden)
+        );
+        let annotations = block
+            .output_annotations
+            .clone()
+            .unwrap()
+            .restore(text)
+            .unwrap();
+        assert!(annotations.spans.is_empty());
+        assert_eq!(annotations.links.len(), 1);
+        assert_eq!(annotations.links[0].target, "https://visible.test/path");
+        assert_eq!(&text[annotations.links[0].bytes.clone()], "open");
+    }
+
+    #[test]
+    fn picker_requires_complete_live_text_and_valid_concealment_ranges() {
+        let mut raw = raw_record(1, Ok("visible\n"));
+        let block = RetainedBlock::from(&raw);
+        assert_eq!(block.selectable_output(), Some(("visible\n", &[][..])));
+        raw.output_omitted_bytes = 3;
+        let truncated = RetainedBlock::from(&raw);
+        assert!(truncated.selectable_output().is_none());
+        assert_eq!(truncated.captured_output(), Some("visible\n"));
+        let mut raw = capture_with_concealment();
+        raw.output_annotations.as_mut().unwrap().spans[0].bytes.end = usize::MAX;
+        let invalid = RetainedBlock::from(&raw);
+        assert!(invalid.captured_output().is_none());
+        assert!(invalid.selectable_output().is_none());
     }
 
     #[test]

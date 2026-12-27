@@ -30,24 +30,25 @@ export function decodeOutputAnnotations(text, annotations) {
       || annotations.spans.length + annotations.links.length === 0) {
     throw new Error('Invalid command output annotations.');
   }
-  const offsets = [0];
-  let bytes = 0, units = 0;
-  for (const character of text) {
-    const code = character.codePointAt(0);
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-    units += character.length;
-    offsets[bytes] = units;
-  }
   const decode = (records, valid) => {
-    let previous = 0;
+    // Each list is ordered independently. Walk only as far as its last
+    // boundary instead of allocating a sparse entry for every UTF-8 byte.
+    let bytes = 0, units = 0;
+    function advance(target) {
+      while (bytes < target && units < text.length) {
+        const code = text.codePointAt(units);
+        bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+        units += code > 0xffff ? 2 : 1;
+      }
+      if (bytes !== target) throw new Error('Invalid command output annotation range.');
+      return units;
+    }
     return records.map(record => {
       const {start, end} = record?.bytes ?? {};
-      if (!Number.isInteger(start) || !Number.isInteger(end) || start < previous || end <= start
-          || offsets[start] === undefined || offsets[end] === undefined || !valid(record)) {
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < bytes || end <= start || !valid(record)) {
         throw new Error('Invalid command output annotation range.');
       }
-      previous = end;
-      return {...record, start: offsets[start], end: offsets[end]};
+      return {...record, start: advance(start), end: advance(end)};
     });
   };
   let linkBytes = 0;
@@ -55,7 +56,8 @@ export function decodeOutputAnnotations(text, annotations) {
     && record.flags >= 0 && record.flags <= 383 && Array.isArray(record.colors)
     && record.colors.length === 3 && record.colors.every(validColor));
   const links = decode(annotations.links, record => {
-    if (typeof record.target !== 'string' || !record.target || /[\u0000-\u001f\u007f-\u009f\ufffd]/.test(record.target)) return false;
+    if (typeof record.target !== 'string' || !record.target || record.target.length > 2048
+        || /[\u0000-\u001f\u007f-\u009f\ufffd]/.test(record.target)) return false;
     const length = encoder.encode(record.target).length;
     linkBytes += length;
     return length <= 2048 && linkBytes <= 32768;

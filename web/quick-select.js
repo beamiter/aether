@@ -6,6 +6,10 @@ import {keyboardChord} from './shortcut-settings.js';
 const bytes=new TextEncoder();
 const budget=128*1024;
 const kinds=['Path','URL','Address','Hash','UUID'];
+const sourceNames=new Map([
+  ['grid','grid'],['screen','grid'],['屏幕','grid'],['网格','grid'],
+  ['history','history'],['历史','history'],
+]);
 const typeNames=new Map([
   ...kinds.map(kind=>[kind.toLowerCase(),kind]),
   ['路径','Path'],['网址','URL'],['链接','URL'],['地址','Address'],['哈希','Hash'],['标识符','UUID'],
@@ -23,36 +27,72 @@ function extensionGroup(list,exclude){
   return {suffixes,exclude};
 }
 
-// Match the displayed filename without changing the original copy payload.
-function filename(item){
-  const value=item.search.slice(item.kind.length+1);
-  if(item.kind==='URL'){
-    const path=value.split(/[?#]/,1)[0],scheme=path.indexOf('://');
-    const slash=path.lastIndexOf('/');
-    return scheme>=0&&slash>scheme+2?path.slice(slash+1):'';
+// All callers validate decimal spelling before converting to numbers.
+const validPosition=n=>n>0&&n<=0xffffffff;
+function lineRange(match){
+  if(!match)return null;
+  const first=Number(match[1]),last=Number(match[2]??match[1]);
+  return validPosition(first)&&first<=last&&validPosition(last)?{first,last}:null;
+}
+
+function lineGroup(list,exclude){
+  const ranges=[];
+  for(const entry of list.split(/[,，、]/u)){
+    const range=lineRange(/^([0-9]+)(?:-([0-9]+))?$/.exec(entry));
+    if(!range)return null;
+    ranges.push(range);
   }
-  if(item.kind!=='Path')return '';
-  if(value.startsWith('sandbox:/mnt/data/')){
-    const path=value.split('#',1)[0];
-    return path.slice(path.lastIndexOf('/')+1);
+  return {ranges,exclude};
+}
+
+function lineMatches(lines,{ranges,exclude}){
+  const overlap=lines!=null&&ranges.some(r=>r.first<=lines.last&&lines.first<=r.last);
+  return overlap!==exclude;
+}
+
+const anchor=fragment=>lineRange(/^l([0-9]+)(?:-l([0-9]+))?$/.exec(fragment));
+
+// Derive both filters once from the search key. Keep the copy payload intact.
+function fileParts(item){
+  if(item.kind!=='Path'&&item.kind!=='URL')return {name:''};
+  const value=item.search.slice(item.kind.length+1);
+  if(item.kind==='URL'||value.startsWith('sandbox:/mnt/data/')){
+    // Neither a port nor a query parameter is a source line.
+    const hash=value.indexOf('#');
+    let path=hash<0?value:value.slice(0,hash);
+    if(item.kind==='URL'){
+      path=path.split('?',1)[0];
+      const scheme=path.indexOf('://');
+      if(scheme<0||path.lastIndexOf('/')<=scheme+2)return {name:''};
+    }
+    const name=path.slice(path.lastIndexOf('/')+1);
+    return {name,lines:name&&hash>=0?anchor(value.slice(hash+1)):null};
   }
   const leaf=value.slice(Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'))+1);
-  const range=/#l([0-9]+)(?:-l([0-9]+))?$/.exec(leaf);
-  if(range){
-    const start=Number(range[1]),end=Number(range[2]??range[1]);
-    if(start>0&&start<=end&&end<=0xffffffff)return leaf.slice(0,range.index);
+  const hash=leaf.lastIndexOf('#');
+  if(hash>=0){
+    const lines=anchor(leaf.slice(hash+1)),name=leaf.slice(0,hash);
+    if(lines)return {name,lines:name&&!name.includes('#')?lines:null};
   }
-  // Match the native compiler-location parser. Preserve the complete
-  // original path for copying, including its position and spelling.
+  // Match the native compiler-location parser. A malformed column must
+  // not be reinterpreted as a line number.
   const location=/\(([0-9]+)(?:,([0-9]+))?\)$/.exec(leaf);
   if(location){
     const name=leaf.slice(0,location.index),dot=name.lastIndexOf('.');
-    const extension=name.slice(dot+1);
-    const valid=pos=>Number(pos)>0&&Number(pos)<=0xffffffff;
+    const extension=name.slice(dot+1),line=Number(location[1]);
     if(dot>0&&!/[:#?=]/.test(name)&&/[a-z]/.test(extension)&&/^[a-z0-9_+-]+$/.test(extension)
-      &&valid(location[1])&&valid(location[2]??'1'))return name;
+      &&validPosition(line)&&validPosition(Number(location[2]??1))){
+      return {name,lines:{first:line,last:line}};
+    }
   }
-  return leaf.replace(/:[0-9]+(?::[0-9]+)?$/,'');
+  // Keep the existing filename filter for zero-based tool output.
+  const suffix=/:([0-9]+)(?::([0-9]+))?$/.exec(leaf);
+  if(suffix){
+    const name=leaf.slice(0,suffix.index),line=Number(suffix[1]);
+    const valid=name&&!/[:#?]/.test(name)&&validPosition(line)&&validPosition(Number(suffix[2]??1));
+    return {name,lines:valid?{first:line,last:line}:null};
+  }
+  return {name:leaf};
 }
 
 // '*' matches any run, including an empty one. Match both ends before
@@ -76,8 +116,8 @@ function filenameMatches(leaf,parts){
 // Apply exclusions to the dropdown's current scope. Validate every label
 // before removing anything so a partial exclusion cannot widen a bulk copy.
 function matchingItems(items,query,selectedType){
-  let allowed=selectedType?[selectedType]:kinds;
-  const words=new Set(),phrases=new Set(),extensions=[],names=[];
+  let allowed=selectedType?[selectedType]:kinds,origins=['grid','history'];
+  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
   // Skip an entire quoted term, including any type-like text inside it.
@@ -85,7 +125,7 @@ function matchingItems(items,query,selectedType){
   let match;
   while((match=terms.exec(text))){
     const token=match[0];
-    const term=/^(-?)(type|类型|ext|后缀|扩展名|name|文件名)[:：](.*)$/u.exec(token);
+    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号)[:：](.*)$/u.exec(token);
     const name=term&&(term[2]==='name'||term[2]==='文件名');
     let value=name?term[3]:token;
     const close=phraseEnds.get(value[0]);
@@ -108,7 +148,14 @@ function matchingItems(items,query,selectedType){
       continue;
     }
     if(!term){words.add(token);continue;}
-    if(term[2]!=='type'&&term[2]!=='类型'){
+    if(term[2]==='line'||term[2]==='行号'){
+      const group=lineGroup(term[3],Boolean(term[1]));
+      if(!group)return {matches:[],error:'Invalid line · Try line:7,12-20 or -行号：8-10'};
+      lines.push(group);
+      continue;
+    }
+    const source=term[2]==='source'||term[2]==='来源';
+    if(!source&&term[2]!=='type'&&term[2]!=='类型'){
       const group=extensionGroup(term[3],Boolean(term[1]));
       if(!group)return {matches:[],error:'Invalid extension · Try ext:rs,md or -后缀：tar.gz'};
       extensions.push(group);
@@ -116,18 +163,24 @@ function matchingItems(items,query,selectedType){
     }
     const group=new Set();
     for(const label of term[3].split(/[,，、]/u)){
-      const kind=typeNames.get(label);
-      if(!kind)return {matches:[],error:'Invalid type · Use path, url, address, hash or uuid'};
-      group.add(kind);
+      const value=(source?sourceNames:typeNames).get(label);
+      if(!value)return {matches:[],error:source
+        ?'Invalid source · Try source:grid, source:history or -来源：历史'
+        :'Invalid type · Use path, url, address, hash or uuid'};
+      group.add(value);
     }
-    allowed=allowed.filter(kind=>group.has(kind)!==Boolean(term[1]));
+    const keep=value=>group.has(value)!==Boolean(term[1]);
+    if(source)origins=origins.filter(keep);
+    else allowed=allowed.filter(keep);
   }
   const tokens=[...words],literal=[...phrases];
   const matches=items.filter(item=>{
-    if(!allowed.includes(item.kind))return false;
-    if(extensions.length||names.length){
+    if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
+    if(extensions.length||names.length||lines.length){
       // Search keys stay fixed until a fresh snapshot replaces the items.
-      const leaf=item.filename??=filename(item);
+      const file=item.file??=fileParts(item);
+      if(!lines.every(group=>lineMatches(file.lines,group)))return false;
+      const leaf=file.name;
       if(names.some(({parts,exclude})=>filenameMatches(leaf,parts)===exclude))return false;
       if(!extensions.every(({suffixes,exclude})=>suffixes.some(suffix=>
         leaf.length>suffix.length&&leaf.endsWith(suffix))!==exclude))return false;
@@ -200,25 +253,61 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const get=id=>document.querySelector('#quick-select'+id);
   const dialog=get(''),query=get('-query'),type=get('-type'),status=get('-status');
   const list=get('-items'),all=get('-all'),json=get('-json'),refresh=get('-refresh'),detail=get('-detail');
-  let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false;
+  let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,composing=false,loading=false;
+  let appliedQuery=null,appliedType=null,compositionTimer=null,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
   const element=(tag,text)=>{
     const node=document.createElement(tag);
     node.textContent=text;
     return node;
   };
+  function syncButtons(){
+    refresh.disabled=copying||loading||composing;
+    all.disabled=json.disabled=refresh.disabled||!rows.length;
+    list.setAttribute('aria-busy',String(loading||composing));
+  }
+  function clearCompositionTimer(){
+    clearTimeout(compositionTimer);
+    compositionTimer=null;
+  }
   function reset(){
     generation++;
-    copying=false;snapshot=null;
+    clearCompositionTimer();
+    appliedQuery=appliedType=null;
+    copying=loading=composing=false;snapshot=null;
     items=[];rows=[];index=-1;
     list.replaceChildren();detail.textContent=status.textContent='';
     query.removeAttribute('aria-activedescendant');
-    all.disabled=json.disabled=true;
-    refresh.disabled=false;
+    syncButtons();
   }
   function updateOwner(){
     if(dialog.open&&getOwner()!==owner)dialog.close();
   }
+  const showFileEnd=item=>item.kind==='Path'||(item.kind==='URL'&&item.value.includes('#'));
+  function valueLabel(item){
+    if(!showFileEnd(item))return element('code',item.value);
+    // Let the directory shrink first. Keep punctuation and RTL text in
+    // the original order even when the filename itself needs clipping.
+    const code=element('code',''),leaf=element('bdi','');
+    const cut=Math.max(0,item.value.lastIndexOf('/'),item.value.lastIndexOf('\\'));
+    code.className='quick-select-path';
+    // Flex items otherwise introduce a spoken space inside the path.
+    code.setAttribute('aria-label',item.value);
+    if(cut)code.append(element('bdi',item.value.slice(0,cut)));
+    leaf.append(element('bdi',item.value.slice(cut)));
+    code.append(leaf);
+    return code;
+  }
+  function revealChoice(){
+    if(!dialog.open||index<0)return;
+    list.children[index].scrollIntoView({block:'nearest'});
+    if(followEnd)detail.scrollTop=detail.scrollHeight;
+  }
+  const Observe=document.defaultView?.ResizeObserver;
+  if(Observe)new Observe(revealChoice).observe(list);
+  detail.addEventListener('scroll',()=>{
+    if(detail.scrollTop+detail.clientHeight<detail.scrollHeight-1)followEnd=false;
+  });
   function choose(next){
     if(index>=0)list.children[index].setAttribute('aria-selected','false');
     index=rows.length?Math.max(0,Math.min(rows.length-1,next)):-1;
@@ -229,10 +318,16 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     node.setAttribute('aria-selected','true');
     query.setAttribute('aria-activedescendant',node.id);
     detail.textContent=rows[index].value;
-    node.scrollIntoView({block:'nearest'});
+    followEnd=showFileEnd(rows[index]);
+    if(!followEnd)detail.scrollTop=0;
+    revealChoice();
   }
   function filter(){
-    if(!snapshot)return;
+    if(!snapshot||composing)return;
+    // Canceling the IME or receiving a trailing input for the same commit
+    // must not move the selection that Enter is about to copy.
+    if(appliedQuery===query.value&&appliedType===type.value)return;
+    appliedQuery=query.value;appliedType=type.value;
     const {matches:next,error}=matchingItems(items,query.value,type.value);
     // A different spelling can leave the frozen results unchanged. Keep
     // existing nodes only when every slot still refers to the same item.
@@ -243,7 +338,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     status.textContent=(error??(rows.length?rows.length+' of '+items.length:'No matches'))+
       (snapshot.scanned?' · Grid + '+snapshot.scanned+' recent outputs':' · Current grid')+
       (snapshot.limited?' · Limited snapshot':'');
-    all.disabled=json.disabled=!rows.length||copying;
+    syncButtons();
     choose(0);
   }
   function renderRows(){
@@ -253,10 +348,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       const row=document.createElement('li');
       row.id='quick-select-option-'+i;
       row.setAttribute('role','option');row.setAttribute('aria-selected','false');
-      row.append(element('span',item.kind),element('code',item.value),
+      row.append(element('span',item.kind),valueLabel(item),
         element('small',item.sequence?'#'+item.sequence:'Grid'),element('kbd',i<9?'Alt+'+(i+1):''));
       row.addEventListener('click',()=>{
-        if(!current(id)||item!==rows[i]||row!==list.children[i])return;
+        if(composing||!current(id)||item!==rows[i]||row!==list.children[i])return;
         choose(i);void copyMatches();
       });
       return row;
@@ -265,7 +360,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   async function load(){
     reset();
     const id=generation;
-    refresh.disabled=true;
+    loading=true;syncButtons();
     status.textContent='Reading visible text…';
     try{
       const request=capture();
@@ -278,14 +373,18 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     }catch(error){
       if(current(id))status.textContent=String(error?.message??error);
     }finally{
-      if(current(id))refresh.disabled=false;
+      if(current(id)){loading=false;syncButtons();}
       else if(id===generation)updateOwner();
     }
   }
   async function copyMatches(format='selected'){
-    if(copying||!current(generation)||index<0)return;
+    if(composing||copying||!current(generation)||index<0)return;
     const selected=format==='selected'?[rows[index]]:rows,id=generation;
-    copying=true;all.disabled=json.disabled=refresh.disabled=true;
+    const action=document.activeElement;
+    // Keep host shortcuts out of an in-flight copy and make Enter retry
+    // the same action on failure unless focus has moved elsewhere.
+    if(action===json||action===all)dialog.focus();
+    copying=true;syncButtons();
     try{
       const values=selected.map(row=>row.value);
       await copy(format==='json'?JSON.stringify(values):values.join('\n'));
@@ -296,12 +395,46 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     }catch{
       if(current(id))status.textContent='Could not write to the clipboard. Try again.';
     }finally{
-      if(current(id)){copying=false;refresh.disabled=false;all.disabled=json.disabled=!rows.length;}
+      if(current(id)){
+        copying=false;syncButtons();
+        if((action===json||action===all)&&document.activeElement===dialog&&!action.disabled)action.focus();
+      }
     }
   }
-  query.addEventListener('input',filter);
+  // Composition can outlive a scan. Never confirm the previous match or
+  // a partial candidate via a pointer shortcut while the IME owns input.
+  function beginComposition(){
+    if(!dialog.open)return;
+    clearCompositionTimer();
+    if(composing)return;
+    composing=true;syncButtons();
+  }
+  function finishComposition(){
+    if(!composing)return;
+    clearCompositionTimer();
+    composing=false;filter();syncButtons();
+  }
+  query.addEventListener('compositionstart',beginComposition);
+  query.addEventListener('compositionend',event=>{
+    if(!composing)return;
+    // GTK ends the deleted preedit with empty data before delivering the
+    // committed text. Wait for that commit or keyup. Pointer cancels may
+    // have no keyup, so let an idle cancellation settle too.
+    if(event?.data!=='')return finishComposition();
+    clearCompositionTimer();
+    compositionTimer=setTimeout(finishComposition,180);
+  });
+  query.addEventListener('keyup',event=>{
+    if(compositionTimer!==null&&!event.isComposing)finishComposition();
+  });
+  query.addEventListener('input',event=>event?.isComposing?beginComposition():filter());
   type.addEventListener('change',()=>{filter();query.focus();});
-  refresh.addEventListener('click',()=>{query.focus();void load();});
+  function refreshSnapshot(){
+    if(refresh.disabled||!current(generation))return;
+    // Disabling a focused button can strand WebKit focus on the document.
+    query.focus();void load();
+  }
+  refresh.addEventListener('click',refreshSnapshot);
   all.addEventListener('click',()=>void copyMatches('lines'));
   json.addEventListener('click',()=>void copyMatches('json'));
   const close=get('-close');
@@ -338,13 +471,29 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   },true);
   document.defaultView?.addEventListener?.('blur',()=>held.clear());
   dialog.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.metaKey||
+    if(event.defaultPrevented||composing||event.isComposing||event.keyCode===229||event.metaKey||
         event.getModifierState?.('AltGraph'))return;
+    if(event.key===' '&&event.ctrlKey&&event.shiftKey&&!event.altKey&&[close,refresh,json,all].includes(event.target)){
+      // Repeating the picker shortcut must not activate a focused button.
+      event.preventDefault();return;
+    }
+    if((event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
+      // WebKit can tab out to the document body while the modal stays open.
+      const last=[all,json,refresh,type].find(control=>!control.disabled);
+      if(event.shiftKey&&(event.target===close||event.target===dialog)){
+        event.preventDefault();last.focus();
+      }else if(!event.shiftKey&&event.target===last){
+        event.preventDefault();close.focus();
+      }
+      return;
+    }
     if(event.key==='Escape'){
       event.preventDefault();if(!event.repeat)dialog.close();return;
     }
     if(event.key==='F5'){
-      event.preventDefault();if(!event.repeat&&!refresh.disabled)void load();return;
+      event.preventDefault();
+      if(!event.repeat&&!event.altKey&&!event.ctrlKey&&!event.shiftKey)refreshSnapshot();
+      return;
     }
     if(event.altKey&&!event.ctrlKey&&!event.shiftKey&&/^[1-9]$/.test(event.key)){
       event.preventDefault();

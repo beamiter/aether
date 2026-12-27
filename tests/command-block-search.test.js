@@ -38,7 +38,7 @@ function fixture(config={}) {
   const el = () => ({
     value: '', disabled: true, children: [], events: {},dataset:{},
     addEventListener(name, fn) { this.events[name] = fn; },
-    replaceChildren() { this.children = []; },
+    replaceChildren(...children) { this.children = children; },
     append(item) { this.children.push(item); },
     contains(item) { return item === this || this.children.some(child => child.contains(item)); },
     click() { return this.events.click?.(); },
@@ -71,7 +71,7 @@ function fixture(config={}) {
     getOwner: () => owner,
     scan: async (...args) => { scans++;calls.push(args);return config.scan?config.scan(...args):{hits,scanIncomplete:true,capped:false}; },
     cardFor: config.cardFor??(({sequence}) => ({querySelector: () => textareas[sequence]})),
-    onBookmark:config.onBookmark,onRefresh:config.onRefresh,onClose:config.onClose,
+    recordFor:config.recordFor,onBookmark:config.onBookmark,onRefresh:config.onRefresh,onClose:config.onClose,
   });
   const search = async (query='word') => {
     input.value = query;
@@ -211,6 +211,42 @@ test('matcher filters are always explicit and returned exact text selects each c
  assert.equal(f.results.children[1].children[0]['aria-current'],'true');
 });
 
+test('repeated matches show the preview’s Unicode coordinates without borrowing stale text',async()=>{
+ const text='🧪文 A A\n A';
+ const hits=[hit(1,'A',4),hit(1,'A',6),hit(1,'A',9),hit(2,'A',0),hit(2,'A',1)];
+ const reads=[];
+ const f=fixture({scan:async()=>done(hits),recordFor:record=>{
+  reads.push(record.sequence);
+  return record.sequence==='1'?{...record,output:{kind:'text',text}}:null;
+ }});
+ f.textareas[1].value=text;
+ await f.search('A');
+ const labels=f.results.children.map(item=>item.children[0].textContent);
+ assert.match(labels[0],/^Output · #1 .*Line 1 · Column 4.*printf fixture/);
+ assert.match(labels[1],/Line 1 · Column 6/);
+ assert.match(labels[2],/Line 2 · Column 2/);
+ assert.doesNotMatch(labels[3],/Line/);
+ assert.deepEqual(reads,['1','2']);
+ f.press(f.input);
+ assert.match(f.status.textContent,/Match 1 of 5.*Line 1 · Column 4/);
+ f.results.children[3].children[0].click();
+ assert.match(f.status.textContent,/Refresh blocks/);
+});
+
+test('500 results from one log share one source lookup and remain distinct without the result index',async()=>{
+ const text='x\n'.repeat(60000),hits=Array.from({length:500},(_,i)=>hit(1,'x',i*240));
+ let reads=0;
+ const f=fixture({scan:async()=>done(hits),recordFor:record=>{
+  reads++;
+  return {...record,output:{kind:'text',text}};
+ }});
+ await f.search('x');
+ const labels=f.results.children.map(item=>item.children[0].textContent.replace(/ · \d+$/,''));
+ assert.equal(new Set(labels).size,500);
+ assert.match(labels.at(-1),/Line 59881 · Column 1/);
+ assert.equal(reads,1);
+});
+
 test('one active scan plus latest queued intent bounds burst input and option changes',async()=>{
  const jobs=[],f=fixture({scan:(owner,query,options)=>{const job=deferred();jobs.push({query,options,...job});return job.promise;}});
  const first=f.search('one');await tick();assert.equal(jobs.length,1);
@@ -251,6 +287,42 @@ test('IME preedit retires old hits and waits for a single committed search acros
  assert.equal(f.results.children.length,2);
 });
 
+test('GTK deleteCompositionText followed by insertFromComposition searches only the final text',async()=>{
+ const f=fixture(),events=f.input.events;
+ await f.search('log ');
+ events.compositionstart();
+ f.input.value='log u4e2d';events.input({isComposing:true,inputType:'insertCompositionText'});
+ f.input.value='log ';events.input({isComposing:true,inputType:'deleteCompositionText'});
+ events.compositionend({data:''});
+ await new Promise(resolve=>setTimeout(resolve,45));
+ f.input.value='log 中';events.input({isComposing:true,inputType:'insertFromComposition'});
+ await events.compositionend({data:'中'});
+ await events.keyup({key:'Enter',isComposing:false});
+ assert.deepEqual(f.calls.map(row=>row[1]),['log ','log 中']);
+
+ // A real cancellation ends with the empty event and no second commit.
+ events.compositionstart();
+ f.input.value='log 中u65';events.input({isComposing:true});
+ f.input.value='log 中';events.input({isComposing:true,inputType:'deleteCompositionText'});
+ events.compositionend({data:''});
+ await events.keyup({key:'Escape',isComposing:false});
+ assert.equal(f.results.children.length,2);
+ assert.deepEqual(f.calls.map(row=>row[1]),['log ','log 中','log 中']);
+
+ // Pointer cancellation has no key release, so it uses the fallback.
+ events.compositionstart();
+ events.compositionend({data:''});
+ await new Promise(resolve=>setTimeout(resolve,220));
+ assert.equal(f.scans(),4);
+
+ // A pane switch before keyup also retires the deferred cancellation.
+ events.compositionstart();
+ events.compositionend({data:''});
+ f.controller.suspend();
+ await events.keyup({key:'Escape',isComposing:false});
+ assert.equal(f.scans(),4);
+});
+
 test('leaving a pane during composition restores its last committed query',async()=>{
  const owner={session:'first',epoch:7,generation:1};
  const f=fixture({owner});
@@ -288,6 +360,204 @@ test('keyboard navigation reveals the hit and updates only the active pair in a 
  assert.equal(list.scrollTop,0);
  assert.deepEqual(writes,[[499,'true'],[499,'false'],[0,'true']]);
  assert.equal(f.focus(),f.input);
+ assert.equal(f.scans(),1);
+});
+
+test('F3 reveals the selected line inside a long output while the query keeps focus',async()=>{
+ const prefix='x\n'.repeat(60000)+'🧪文 ',match='完成';
+ const text=prefix+match+'\n'+'y\n'.repeat(100)+match+'\n';
+ const hits=[hit(1,match,prefix.length),hit(1,match,text.lastIndexOf(match))];
+ const f=fixture({scan:async()=>done(hits)}),output=f.textareas[1];
+ const rowHeight=24,padding=9,height=60103*rowHeight+2*padding;
+ Object.assign(output,{value:text,clientHeight:180,scrollHeight:height,scrollTop:height-180});
+ f.document.defaultView={getComputedStyle:()=>({lineHeight:'24px',paddingTop:'9px',paddingBottom:'9px'})};
+ await f.search(match);
+ f.input.focus();
+ const visible=row=>output.scrollTop<=row*rowHeight+padding&&
+   output.scrollTop+output.clientHeight>=(row+1)*rowHeight+padding;
+ f.press(f.input);
+ assert.ok(visible(60000));
+ assert.deepEqual(output.selection,[prefix.length,prefix.length+match.length]);
+ assert.equal(f.focus(),f.input);
+ const prior=output.scrollTop;
+ f.press(f.input,{key:'ArrowUp'});
+ assert.ok(visible(60101));
+ assert.ok(output.scrollTop>prior);
+ f.results.children[0].children[0].click();
+ assert.ok(visible(60000));
+ assert.equal(f.focus(),output);
+ // At 110% zoom WebKit reports a 24px computed height but lays each line
+ // out at 26 physical pixels. There are still no soft wraps in this output.
+ const pitch=26/1.1;
+ let rulers=0;
+ f.document.defaultView.devicePixelRatio=1.1;
+ f.document.createElement=()=>({style:{},remove(){},getBoundingClientRect:()=>({height:pitch*2})});
+ f.document.body={append(){rulers++;}};
+ output.scrollHeight=Math.round(60103*pitch+2*padding);
+ f.input.focus();
+ f.press(f.input);
+ f.press(f.input,{shiftKey:true});
+ assert.ok(output.scrollTop<=60000*pitch+padding&&output.scrollTop+180>=60001*pitch+padding);
+ assert.equal(rulers,1);
+ assert.equal(f.scans(),1);
+});
+
+test('wrapped log layout grows through complete lines and does not copy the full log for its first hit',async()=>{
+ const unit='🧪文\t abcdefghijklmnop\n',text=unit.repeat(9000);
+ const hits=[0,5,8999].map(row=>hit(1,'🧪',row*unit.length));
+ const f=fixture({scan:async()=>done(hits)}),output=f.textareas[1];
+ Object.assign(output,{value:text,clientHeight:100,clientWidth:120,offsetWidth:120,scrollHeight:18001*24,
+  scrollTop:0,getBoundingClientRect:()=>({width:120})});
+ await f.search('🧪');
+ const chunks=[];
+ Object.assign(f.document,{
+  defaultView:{getComputedStyle:()=>({lineHeight:'24px',paddingTop:'0',paddingBottom:'0'})},
+  createElement:()=>({style:{},setAttribute(){},getBoundingClientRect:()=>({top:0}),remove(){},
+   attachShadow:()=>({append:node=>chunks.push(node.data)})}),
+  createTextNode:data=>({data}),body:{append(){}},
+  createRange:()=>({
+   setStart(node,index){this.start=index;},
+   setEnd(node,index){assert.equal(node.data.slice(this.start,index),'🧪');},
+   getClientRects(){return [{top:0,height:24}];},
+  }),
+ });
+ f.press(f.input);
+ assert.equal(chunks.length,1);
+ assert.ok(chunks[0].length<5000);
+ f.press(f.input);
+ assert.equal(chunks.length,1);
+ f.press(f.input);
+ assert.equal(chunks.join(''),text);
+ assert.ok(chunks.every(part=>part.endsWith('\n')));
+ assert.equal(f.scans(),1);
+});
+
+test('soft wraps measure only the active hit and reuse one layout until resize, blur or refresh',async()=>{
+ const prefix='前一行\n',line='e\u0301🧪文'.repeat(100);
+ const hits=[hit(1,'🧪',prefix.length+52),hit(1,'🧪',prefix.length+402),hit(2,'word')];
+ const f=fixture({scan:async()=>done(hits)}),output=f.textareas[1];
+ const list={clientTop:0,clientHeight:48,scrollTop:0,getBoundingClientRect:()=>({top:0})};
+ let fraction=0;
+ Object.assign(output,{value:prefix+line,clientHeight:96,clientWidth:320,offsetWidth:322,clientTop:0,scrollHeight:2400,scrollTop:2304,
+  closest:()=>list,getBoundingClientRect:()=>({top:120-list.scrollTop,width:output.offsetWidth+fraction})});
+ const style={lineHeight:'24px',paddingTop:'0',paddingBottom:'0',paddingLeft:'4px',paddingRight:'4px'};
+ f.document.defaultView={getComputedStyle:()=>style};
+ await f.search('🧪');
+ const measured=[],widths=[];
+ let removed=0;
+ Object.assign(f.document,{
+  createElement:()=>({style:{},setAttribute(){},getBoundingClientRect:()=>({top:10}),remove(){removed++;},
+   attachShadow({mode}){assert.equal(mode,'closed');return {append(){}};}}),
+  createTextNode:data=>({data}),
+  body:{append:node=>{
+   assert.equal(node.style.paddingLeft,'4px');
+   assert.equal(node.style.paddingRight,'4px');
+   widths.push(node.style.width);
+  }},
+  createRange:()=>({
+   setStart(node,index){this.start=index;assert.equal(node.data,prefix+line);},
+   setEnd(node,index){assert.equal(node.data.slice(this.start,index),'🧪');measured.push(this.start-prefix.length);},
+   getClientRects(){return [{top:0,height:0},{top:10+(measured.at(-1)===52?240:1968),height:24}];},
+  }),
+ });
+ const visible=top=>{
+  const y=output.getBoundingClientRect().top+top-output.scrollTop;
+  assert.ok(y>=0&&y+24<=list.clientHeight);
+ };
+ f.input.focus();
+ f.press(f.input);visible(240);
+ assert.deepEqual(measured,[52]);
+ f.press(f.input);visible(1968);
+ assert.deepEqual(measured,[52,402]);
+ assert.deepEqual(widths,['320px']);
+ assert.equal(removed,0);
+ fraction=-.5;
+ f.press(f.input,{shiftKey:true});visible(240);
+ assert.deepEqual(widths,['320px','319.5px']);
+ // A 264px field at 110% zoom in WebKit reports a DOMRect just below
+ // the original layout unit. Rounding down again drops an entire column.
+ output.clientWidth=264;output.offsetWidth=266;fraction=263.991455078125-264;
+ f.press(f.input);visible(1968);
+ assert.deepEqual(widths,['320px','319.5px','263.992px']);
+ assert.equal(removed,2);
+ f.get('#command-block-panel').events.focusout({relatedTarget:null});
+ assert.equal(removed,3);
+ f.press(f.input,{shiftKey:true});visible(240);
+ f.controller.invalidateForRefresh();
+ assert.equal(removed,4);
+ assert.equal(f.focus(),f.input);
+ assert.equal(f.scans(),1);
+});
+
+test('inactive output marks measure one hard line, follow resize and clear before focus or preedit',async()=>{
+ const prefix='x\n'.repeat(60000),line='🧪文 A A\n',text=prefix+line+'tail';
+ const hits=[4,6].map(at=>hit(1,'A',prefix.length+at));
+ const f=fixture({scan:async()=>done(hits)}),field=f.textareas[1];
+ const props=new Map(),measured=[];
+ let resize,removed=0,advance=10,fold;
+ const card={addEventListener(name,action){if(name==='toggle')fold=action;},removeEventListener(){fold=null;}};
+ Object.assign(field,{value:text,clientHeight:120,clientWidth:320,offsetWidth:320,
+  scrollHeight:60002*24+8,scrollTop:0,isConnected:true,
+  closest:selector=>selector==='details.command-block'?card:null,
+  setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  getBoundingClientRect:()=>({width:field.clientWidth,top:0}),
+  style:{setProperty:(name,value)=>props.set(name,value),removeProperty:name=>props.delete(name)},
+ });
+ Object.assign(f.document,{
+  defaultView:{
+   getComputedStyle:()=>({lineHeight:'24px',paddingTop:'4px',paddingBottom:'4px',paddingLeft:'8px',paddingRight:'8px'}),
+   ResizeObserver:class{
+    constructor(callback){resize=callback;}
+    observe(target){assert.equal(target,field);}
+    disconnect(){resize=null;}
+   },
+  },
+  createTextNode:data=>({data}),
+  body:{append(){}},
+  createRange:()=>({
+   setStart(node,index){this.start=index;measured.push(node.data);},
+   setEnd(node,index){assert.equal(node.data.slice(this.start,index),'A');},
+   getClientRects(){
+    const left=10+advance*this.start;
+    return [{top:0,height:0,width:0},{left,right:left+advance,width:advance,top:0,height:24}];
+   },
+  }),
+ });
+ await f.search('A');
+ f.document.createElement=()=>({style:{},setAttribute(){},getBoundingClientRect:()=>({left:10,top:0}),
+  remove(){removed++;},attachShadow:()=>({append(){}})});
+ f.input.focus();
+ f.press(f.input);
+ assert.equal(field.dataset.searchHit,'true');
+ assert.equal(props.get('--command-hit-position'),'48px 1440004px');
+ assert.equal(props.get('--command-hit-size'),'10px 24px');
+ f.press(f.input);
+ assert.equal(props.get('--command-hit-position'),'68px 1440004px');
+ assert.deepEqual(measured,[line,line]);
+ assert.equal(removed,0);
+ field.clientWidth=field.offsetWidth=290;advance=12;
+ resize();resize();
+ assert.equal(props.size,0);
+ await new Promise(resolve=>setTimeout(resolve,110));
+ assert.equal(props.get('--command-hit-position'),'80px 1440004px');
+ assert.deepEqual(measured,[line,line,line]);
+ assert.equal(field.value.slice(field.selectionStart,field.selectionEnd),'A');
+ assert.equal(f.focus(),f.input);
+ field.events.focus();
+ assert.equal(props.size,0);
+ assert.equal(resize,null);
+ f.press(f.input,{shiftKey:true});
+ fold({currentTarget:{open:false}});
+ assert.equal(props.size,0);
+ assert.equal(fold,null);
+ f.press(f.input);
+ field.clientWidth=field.offsetWidth=270;
+ resize();
+ f.input.events.compositionstart();
+ await new Promise(resolve=>setTimeout(resolve,110));
+ assert.equal(props.size,0);
+ assert.equal(field.dataset.searchHit,undefined);
+ assert.equal(resize,null);
  assert.equal(f.scans(),1);
 });
 

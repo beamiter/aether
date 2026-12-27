@@ -13,10 +13,29 @@ test('filter projection preserves terminal line boundaries and overlapping conte
   assert.equal(projectLines('row\n'.repeat(60000)+'完成',[[60000,60001]]).text,'完成');
   assert.throws(()=>projectLines('x'.repeat(262145),[]));
   assert.deepEqual(projectLines('',[]),{text:'',total:0,matched:0,shown:0});
-  for(const ranges of [null,[[1,1]],[[2,1]],[[0,2],[1,2]],[[0,1],[1,2]],[[0,3]],[[0,0.5]],[[-1,0]]]){
+  for(const ranges of [null,[[1,1]],[[2,1]],[[0,2],[1,2]],[[0,1],[1,2]],[[0,3]],[[0,0.5]],[[-1,0]],[[,1]],[[0,,]]]){
     assert.throws(()=>projectLines('one\ntwo',ranges));
   }
   for(const n of [1.5,-1,11,Infinity])assert.throws(()=>projectLines('a',[],false,n));
+});
+
+test('filtering and inverting every combination of nearby ranges preserves exact Unicode lines',()=>{
+  for(const last of ['终','终\n']){
+    const lines=['\n','中文\n','🧪\n','e\u0301\n','\n','x\ty\n',last];
+    for(let mask=0;mask<1<<lines.length;mask++){
+      const ranges=[],hits=lines.map((_,i)=>Boolean(mask&(1<<i)));
+      for(const [i,hit] of hits.entries()){
+        if(!hit)continue;
+        if(hits[i-1])ranges.at(-1)[1]++;
+        else ranges.push([i,i+1]);
+      }
+      for(const drop of [false,true])for(const context of [0,1,2,10]){
+        const kept=lines.filter((_,i)=>hits.some((hit,j)=>hit!==drop&&Math.abs(i-j)<=context));
+        assert.deepEqual(projectLines(lines.join(''),ranges,drop,context),
+          {text:kept.join(''),matched:hits.filter(Boolean).length,total:lines.length,shown:kept.length});
+      }
+    }
+  }
 });
 
 function fixture(){
@@ -61,6 +80,37 @@ test('a late filter response never replaces a newer query or survives a pane swi
   assert.equal(h.node('result').textContent,'');
   assert.equal(h.node('form').hidden,true);
   assert.deepEqual(h.copies,[]);
+});
+
+test('filter preedit retires the previous projection without saving or submitting candidate text',async()=>{
+  const h=fixture(),query=h.node('query');
+  h.open();h.submit('two');await tick();h.reply();await tick();
+  assert.equal(h.node('copy').disabled,false);
+  query.events.compositionstart?.();
+  assert.equal(h.node('copy').disabled,true);
+  assert.equal(h.node('result').textContent,'');
+  query.value='zhong';query.events.input({isComposing:true});
+  h.node('regex').events.change();
+  h.submit('zhong');
+  await tick();
+  assert.equal(h.pending.length,0);
+  h.close();h.open();
+  query.events.compositionend();
+  await tick();
+  assert.equal(query.value,'two');
+  assert.equal(h.pending[0].query,'two');
+
+  query.events.compositionstart?.();
+  h.reply();await tick();
+  assert.equal(h.node('copy').disabled,true);
+  query.value='中文';
+  query.events.input({isComposing:false});
+  query.events.compositionend();
+  query.events.input({isComposing:false});
+  await new Promise(resolve=>setTimeout(resolve,105));
+  assert.deepEqual(h.pending.map(item=>item.query),['中文']);
+  h.reply([]);await tick();
+  assert.match(h.node('status').textContent,/0 of 3 lines/);
 });
 
 test('output copy verifies the same query, record, and projected text before writing',async()=>{

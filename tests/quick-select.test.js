@@ -38,15 +38,19 @@ test('copy candidates reject duplicate, foreign, malformed and oversized data as
 
 function harness(onCopy){
   const nodes=new Map(),reads=[],writes=[],messages=[];
-  let owner={epoch:1};
+  let owner={epoch:1},focused,resize;
   function node(){
     return {events:{},attributes:{},children:[],value:'',open:false,
+      get textContent(){return this.children.length?this.children.map(n=>n.textContent).join(''):this.text??'';},
+      set textContent(value){this.text=value;this.children=[];},
       setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},
       addEventListener(key,fn){this.events[key]=fn;},append(...children){this.children.push(...children);},
-      replaceChildren(...children){this.children=children;},focus(){},scrollIntoView(){},
+      replaceChildren(...children){this.children=children;},focus(){focused=this;},scrollIntoView(){this.shown=(this.shown??0)+1;},
       showModal(){this.open=true;},close(){this.open=false;this.events.close();},click(){this.events.click();}};
   }
-  const document={...node(),defaultView:node(),createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+  const document={...node(),defaultView:node(),createElement:node,get activeElement(){return focused;},
+    querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+  document.defaultView.ResizeObserver=class{constructor(fn){resize=fn;}observe(){}};
   const get=(name='')=>document.querySelector('#quick-select'+name);
   const picker=installQuickSelect(document,{
     getOwner:()=>owner,capture:()=>({owner}),scan:()=>new Promise(resolve=>reads.push(resolve)),
@@ -59,7 +63,7 @@ function harness(onCopy){
     return event;
   }
   function filter(value){get('-query').value=value;get('-query').events.input();}
-  return {get,key,picker,filter,reads,writes,messages,retire:()=>{owner={epoch:2};picker.updateOwner();},
+  return {get,key,picker,filter,reads,writes,messages,focus:()=>focused,resize:()=>resize(),retire:()=>{owner={epoch:2};picker.updateOwner();},
     release:(key,code)=>document.events.keyup({key,code}),blur:()=>document.defaultView.events.blur()};
 }
 
@@ -116,6 +120,201 @@ test('Shift+Enter copies the filtered original values in snapshot order as one J
   await tick();
   assert.deepEqual(h.writes,[JSON.stringify(values)]);
   assert.equal(h.get().open,false);
+});
+
+test('only plain F5 refreshes and old rows cannot act on a reused slot',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  h.get('-type').value='Path';
+  h.filter('line:42');
+  const stale=h.get('-items').children[0];
+  assert.ok(stale);
+  for(const extra of [{repeat:true},{shiftKey:true},{altKey:true},{ctrlKey:true},{metaKey:true},
+      {isComposing:true},{keyCode:229}])h.key('F5',extra);
+  assert.equal(h.reads.length,1);
+  h.key('F5');h.key('F5');h.get('-refresh').click();
+  assert.equal(h.reads.length,2);
+  assert.equal(h.get('-items').children.length,0);
+  assert.equal(h.get('-query').value,'line:42');
+  assert.equal(h.get('-type').value,'Path');
+  stale.click();h.key('Enter');assert.deepEqual(h.writes,[]);
+  h.reads[1]({...results,items:[
+    {kind:'Path',value:'./new.rs:42',sequence:null},
+    {kind:'Path',value:'./old.rs:21',sequence:null},
+    {kind:'URL',value:'https://example.test/a#L42',sequence:null},
+  ]});await tick();
+  stale.click();assert.deepEqual(h.writes,[]);
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,['./new.rs:42']);
+});
+
+test('F5 restores query focus before disabling a focused action',async()=>{
+  for(const name of ['-refresh','-json','-all','-type','-close']){
+    const h=harness(),target=h.get(name);
+    h.picker.open();h.reads[0](results);await tick();
+    target.focus();
+    h.key('F5',{target,repeat:true});
+    assert.equal(h.focus(),target);
+    h.key('F5',{target});
+    assert.equal(h.focus(),h.get('-query'));
+    h.reads[1](results);await tick();
+    h.key('ArrowDown',{target:h.focus()});
+    assert.equal(h.get('-detail').textContent,results.items[1].value);
+  }
+});
+
+test('Tab wraps inside the picker both while loading and after filtering',async()=>{
+  const h=harness(),close=h.get('-close');
+  h.picker.open();
+  for(const name of ['-type','-all','-refresh']){
+    if(name==='-all'){h.reads[0](results);await tick();}
+    if(name==='-refresh')h.filter('missing');
+    const last=h.get(name);
+    assert.equal(h.key('Tab',{target:last}).defaultPrevented,true);
+    assert.equal(h.focus(),close);
+    assert.equal(h.key('Tab',{target:close,shiftKey:true}).defaultPrevented,true);
+    assert.equal(h.focus(),last);
+    assert.equal(h.key('Tab',{target:last,ctrlKey:true}).defaultPrevented,undefined);
+  }
+});
+
+test('the picker shortcut cannot activate a focused copy, close or refresh button',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  for(const name of ['-json','-all','-refresh','-close']){
+    const target=h.get(name);
+    assert.equal(h.key(' ',{target,ctrlKey:true,shiftKey:true}).defaultPrevented,true);
+    assert.equal(h.key(' ',{target}).defaultPrevented,undefined);
+  }
+  assert.equal(h.key(' ',{ctrlKey:true,shiftKey:true,isComposing:true}).defaultPrevented,undefined);
+});
+
+test('a failed button copy restores its retry target without stealing focus',async()=>{
+  let fail;
+  const h=harness(()=>new Promise((resolve,reject)=>{fail=reject;}));
+  h.picker.open();h.reads[0](results);await tick();
+  for(const name of ['-all','-json']){
+    const action=h.get(name);
+    action.focus();action.click();
+    assert.equal(h.focus(),h.get());
+    if(name==='-json')h.get('-query').focus();
+    fail(Error('busy'));await tick();
+    assert.equal(h.focus(),name==='-json'?h.get('-query'):action);
+  }
+});
+
+test('long paths keep their exact values and reveal the selection after reflow',async()=>{
+  const h=harness(),detail=h.get('-detail'),list=h.get('-items');
+  const values=['/源码/'+('深层目录/').repeat(65)+'<img>.rs:120:8',
+    'C:\\开发\\'+('路径\\').repeat(60)+'שם.cpp(42,8)','https://example.test/entry?next=/a/leaf#L141'];
+  detail.scrollHeight=800;detail.clientHeight=64;
+  h.picker.open();h.reads[0]({...results,items:values.map((value,i)=>({
+    value,kind:i===2?'URL':'Path',sequence:'18446744073709551615',
+  }))});await tick();
+  assert.deepEqual(list.children.map(row=>row.children[1].textContent),values);
+  assert.deepEqual(list.children.map(row=>row.children[1].attributes['aria-label']),values);
+  h.key('ArrowDown');
+  const selected=list.children[1];
+  assert.equal(detail.textContent,values[1]);
+  detail.scrollHeight=1600;h.resize();
+  assert.equal(detail.scrollTop,1600);assert.equal(selected.shown,2);
+  detail.scrollTop=20;detail.events.scroll();h.resize();
+  assert.equal(detail.scrollTop,20);
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[values.join('\n')]);
+  h.resize();assert.equal(selected.shown,3);
+});
+
+test('preedit blocks click, bulk copy and refresh even if the snapshot arrives mid-composition',async()=>{
+  for(const beforeLoad of [true,false]){
+    const h=harness(),query=h.get('-query');
+    h.picker.open();
+    if(beforeLoad)query.events.compositionstart();
+    h.reads[0](results);await tick();
+    if(!beforeLoad)query.events.compositionstart();
+    h.filter('a');
+    h.get('-items').children[0]?.click();
+    for(const name of ['-all','-json','-refresh']){
+      assert.equal(h.get(name).disabled,true);
+      h.get(name).click();
+    }
+    h.key('F5');h.key('Enter');h.key('1',{altKey:true});
+    assert.equal(h.reads.length,1);
+    assert.deepEqual(h.writes,[]);
+    query.value='中';query.events.compositionend();
+    assert.equal(h.get('-detail').textContent,'./中 文');
+    assert.equal(h.get('-all').disabled,false);
+    h.get('-all').click();await tick();
+    assert.deepEqual(h.writes,['./中 文']);
+  }
+});
+
+test('GTK deleting a preedit keeps old matches locked through the following commit',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  const stale=h.get('-items').children[1];
+  query.events.compositionstart();
+  query.value='u4e2d';query.events.input({isComposing:true});
+  query.value='';query.events.input({isComposing:true,inputType:'deleteCompositionText'});
+  query.events.compositionend({data:''});
+  for(const name of ['-all','-json','-refresh']){
+    assert.equal(h.get(name).disabled,true);
+    h.get(name).click();
+  }
+  stale.click();h.key('Enter',{ctrlKey:true});h.key('2',{altKey:true});h.key('F5');
+  assert.deepEqual(h.writes,[]);assert.equal(h.reads.length,1);
+  query.value='中';query.events.input({isComposing:true,inputType:'insertFromComposition'});
+  assert.equal(h.get('-all').disabled,true);
+  query.events.compositionend({data:'中'});
+  stale.click();h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,['./中 文']);
+});
+
+test('canceling an IME candidate preserves the selected path and ignores a duplicate input',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  h.filter('type:path');h.key('ArrowDown');
+  query.events.compositionstart();
+  query.value='type:path u65';query.events.input({isComposing:true});
+  query.value='type:path';query.events.compositionend({data:''});
+  query.events.keyup({key:'Escape',isComposing:false});
+  query.events.input({isComposing:false});
+  assert.equal(h.get('-detail').textContent,'./a.rs:42');
+  assert.equal(query.attributes['aria-activedescendant'],'quick-select-option-1');
+  h.key('Enter');await tick();
+  assert.deepEqual(h.writes,['./a.rs:42']);
+});
+
+test('preedit from input alone and a late cancel cannot expose a reopened snapshot',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  query.value='中';query.events.input({isComposing:true});
+  h.key('Enter',{ctrlKey:true});assert.deepEqual(h.writes,[]);
+  query.value='';query.events.compositionend({data:''});
+  h.retire();h.picker.open();h.reads[1](results);await tick();
+  h.key('ArrowDown');
+  query.events.compositionend({data:'中'});
+  assert.equal(h.get('-detail').textContent,results.items[1].value);
+  query.events.compositionstart();
+  await new Promise(resolve=>setTimeout(resolve,220));
+  assert.equal(h.get('-all').disabled,true);
+  query.value='中';query.events.compositionend({data:'中'});
+  h.key('1',{altKey:true});await tick();
+  assert.deepEqual(h.writes,['./中 文']);
+});
+
+test('a renewed composing input cancels the fallback for an earlier empty end',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  query.events.compositionstart();
+  query.events.compositionend({data:''});
+  query.value='中';query.events.input({isComposing:true});
+  await new Promise(resolve=>setTimeout(resolve,220));
+  h.key('Enter',{ctrlKey:true});h.key('F5');
+  assert.deepEqual(h.writes,[]);assert.equal(h.reads.length,1);
+  query.events.compositionend({data:'中'});
+  h.key('Enter');await tick();
+  assert.deepEqual(h.writes,['./中 文']);
 });
 
 test('JSON copy is unavailable while loading, with no matches, invalid filters or a retired snapshot',async()=>{
@@ -435,4 +634,121 @@ test('filename masks are anchored, intersect other filters and preserve copy des
   h.key('Enter',{ctrlKey:true});await tick();
   assert.deepEqual(h.writes,[items[5].value]);
   assert.equal(h.reads.length,1);
+});
+
+test('source filters use the retained item origin and intersect type, line and dropdown filters',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  const values=()=>h.get('-items').children.map(row=>row.children[1].textContent);
+  for(const query of ['source:grid','SOURCE:SCREEN','来源：网格','来源:屏幕','-来源：历史']){
+    h.filter(query);assert.deepEqual(values(),['./中 文'],query);
+  }
+  for(const query of ['来源：历史','source:history','-来源:屏幕','source:grid、history -source:grid']){
+    h.filter(query);assert.deepEqual(values(),['https://example.test/a?b','./a.rs:42'],query);
+  }
+  h.filter('来源：历史，屏幕');assert.deepEqual(values(),results.items.map(item=>item.value));
+  h.get('-type').value='Path';h.get('-type').events.change();
+  assert.deepEqual(values(),['./中 文','./a.rs:42']);
+  h.filter('source:grid source:history');assert.deepEqual(values(),[]);
+  assert.match(h.get('-status').textContent,/No matches/);
+  h.filter('source:history type:path line:42');
+  h.key('Enter',{shiftKey:true});await tick();
+  assert.deepEqual(h.writes,['["./a.rs:42"]']);
+  assert.equal(h.reads.length,1);
+});
+
+test('unknown or unfinished source exclusions cannot expand a copy or revive stale clicks',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  const stale=h.get('-items').children[0];
+  for(const query of ['source:','-source:history,','来源：空','source:grid -来源：屏幕、未知',
+      'source:grid source:history -source:xx']){
+    h.filter(query);
+    assert.match(h.get('-status').textContent,/Invalid source/,query);
+    assert.equal(h.get('-all').disabled,true);
+    assert.equal(h.get('-json').disabled,true);
+    stale.click();h.key('Enter');h.get('-all').click();h.get('-json').click();
+    assert.deepEqual(h.writes,[]);
+  }
+  h.filter('"source:grid"');assert.match(h.get('-status').textContent,/No matches/);
+  h.filter('来源：网格');h.key('Enter');await tick();
+  assert.deepEqual(h.writes,['./中 文']);
+});
+
+test('line filters overlap real source spans and preserve original copy order',async()=>{
+  const h=harness();
+  const items=[
+    ['Path','src/İtem.RS:12:4'],['Path','README.md#L7-L12'],['Path','Program.cs(8,3)'],
+    ['Path','C:\\My Files\\主程序.cs(21)'],['URL','https://host:12/src/Main.rs?x=3#L20-L30'],
+    ['Path','sandbox:/mnt/data/table.csv#L5'],['Address','127.0.0.1:12'],['Path','./test.rs'],
+    ['Path','./src/main.rs:0007'],['Path','./last.rs:4294967295:1'],['Path','./line:word'],
+  ].map(([kind,value])=>({kind,value,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  const check=(query,...indices)=>{
+    h.filter(query);
+    assert.doesNotMatch(h.get('-status').textContent,/Invalid/,query);
+    assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),
+      indices.map(i=>items[i].value),query);
+    assert.equal(h.get('-detail').textContent,items[indices[0]]?.value??'',query);
+  };
+  check('LiNe:12',0,1);
+  check('行号：8',1,2);
+  check('line:4-7,21 -类型：网址',1,3,5,8);
+  check('行号：5、8-12，30 -line:10',0,2,4,5);
+  check('line:20-25 line:28-31 ext:rs',4);
+  check('line:12 name:i\u0307tem.rs',0);
+  check('type:path name:*.rs -行号：7-12',7,9);
+  check('-line:1-4294967295',6,7,10);
+  check('line:4294967295',9);
+  check('line:007 ext:RS',8);
+  check('「line:word」',10);
+  check('line:3');
+  check('line:4');
+  check('line:12 -line:12');
+  check('line:12,21',0,1,3,4);
+  h.get('-type').value='Path';h.get('-type').events.change();
+  h.key('Enter',{shiftKey:true});await tick();
+  assert.deepEqual(h.writes,[JSON.stringify([items[0].value,items[1].value,items[3].value])]);
+  assert.equal(h.reads.length,1);
+});
+
+test('invalid line ranges disable all copy paths and cannot revive a stale result',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  const stale=h.get('-items').children[0];
+  for(const query of ['line:','-行号：','line:-5','line:7-','line:8-7','line:0','line:1-0',
+    'line:+7','line:1-+7','-line:7,','行号：7、、8','-line:7-8-9','line:7:2',
+    'line:4294967296','line:1-4294967296','line:７','type:url type:path -line:bad']){
+    h.filter(query);
+    assert.match(h.get('-status').textContent,/Invalid line/,query);
+    assert.equal(h.get('-items').children.length,0);
+    assert.equal(h.get('-all').disabled,true);
+    assert.equal(h.get('-json').disabled,true);
+    assert.equal(h.get('-detail').textContent,'');
+    h.key('Enter');h.key('1',{altKey:true});h.key('Enter',{ctrlKey:true});
+    h.key('Enter',{shiftKey:true});stale.click();
+    assert.deepEqual(h.writes,[]);
+  }
+  h.filter('行号：42');
+  h.key('1',{altKey:true});await tick();
+  assert.deepEqual(h.writes,['./a.rs:42']);
+});
+
+test('malformed locations and unrelated URL numbers never supply source lines',async()=>{
+  const h=harness();
+  const items=[
+    './x.rs:0','./x.rs:4:0','./x.rs:0:5','./x.rs:4:5:6','./x.rs::5','./x.rs:+4:5',
+    './x.rs:4294967296:5','./x.rs:4:4294967296','./x.rs#L0','./x.rs#L7-L5',
+    './x.rs#L4294967296','./x.rs#L8-L9-L10','./x.rs#file:7','./dir/:7',
+    './x.cs(0,7)','./x.cs(7,0)','./x.cs(1,2,3)','https://host:7','https://host#L7',
+    'https://host/?x=other.rs#L7','https://host/src.rs:7','https://host/a#page=7',
+    'https://host/a?line=7','https://host/a#L1-L5?x=7','https://host/a#ref#L7',
+    'sandbox:/mnt/data/table.csv#page=7','./ok.rs:7:1',
+  ].map(value=>({kind:value.startsWith('https:')?'URL':'Path',value,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  h.filter('name:x.rs ext:rs');
+  assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),
+    ['./x.rs:0','./x.rs:4:0','./x.rs:0:5','./x.rs:4294967296:5','./x.rs:4:4294967296']);
+  h.filter('line:1-4294967295');h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,['./ok.rs:7:1']);
 });

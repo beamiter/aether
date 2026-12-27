@@ -62,9 +62,11 @@ pub(crate) async fn quick_select<R: tauri::Runtime>(
                 picker.limited = true;
                 break;
             }
-            if let Some(text) = block.captured_output() {
-                picker.scan(text, Some(&block.sequence));
+            if let Some((text, hidden)) = block.selectable_output() {
+                picker.scan_visible(text, Some(&block.sequence), hidden);
                 scanned += 1;
+            } else {
+                picker.limited = true;
             }
         }
     }
@@ -95,6 +97,19 @@ impl Picker {
     // Visit complete logical lines newest first. Never return the suffix
     // of a token cut by the byte limit, or join text from separate captures.
     fn scan(&mut self, text: &str, sequence: Option<&str>) {
+        self.scan_visible(text, sequence, &[]);
+    }
+
+    fn scan_visible(
+        &mut self,
+        text: &str,
+        sequence: Option<&str>,
+        hidden: &[std::ops::Range<usize>],
+    ) {
+        // Hidden ranges refer to the untrimmed capture. A masked span can
+        // otherwise make both sides of one path look like separate items.
+        let mut hidden = hidden.iter().rev().peekable();
+        let mut line_end = text.strip_suffix('\n').unwrap_or(text).len();
         if self.remaining == 0 || self.items.len() == MAX_ITEMS {
             self.limited |= !text.is_empty();
             return;
@@ -117,6 +132,13 @@ impl Picker {
             0
         };
         for line in text.rsplit_terminator('\n') {
+            let line_start = line_end - line.len();
+            while hidden.next_if(|span| span.start >= line_end).is_some() {}
+            line_end = line_start.saturating_sub(1);
+            if hidden.peek().is_some_and(|span| span.end > line_start) {
+                self.limited = true;
+                continue;
+            }
             let line = line.strip_suffix('\r').unwrap_or(line);
             let mut rest = line;
             while !rest.is_empty() {
@@ -129,6 +151,10 @@ impl Picker {
                 let Some(first) = rest.chars().next() else {
                     break;
                 };
+                if let Some(after) = skip_log_word(rest) {
+                    rest = after;
+                    continue;
+                }
                 // Preserve punctuation within visible artifacts. Generic word
                 // splitting would truncate a name at e.g. a full-width '('.
                 let prev = before[..before.len() - rest.len()].chars().next_back();
@@ -145,14 +171,10 @@ impl Picker {
                 let Some(kind) = kind.or_else(|| classify(value)) else {
                     continue;
                 };
-                if value.chars().any(|ch| {
-                    ch.is_control()
-                        || ch == '\u{fffd}'
-                        || jterm_core::review_input::is_terminal_visual_spoofing_character(ch)
-                }) || !self.seen.insert(value.to_owned())
-                {
+                if self.seen.contains(value) || has_invisible_text(value) {
                     continue;
                 }
+                self.seen.insert(value.to_owned());
                 self.items.push(Item {
                     value: value.to_owned(),
                     kind,
@@ -204,7 +226,8 @@ fn next_token(
     line_start: bool,
 ) -> Option<(&str, Option<&'static str>, &str)> {
     use crate::artifact_uri::{take, visible_uri, wrapped_body};
-    if line_start && prev.is_none_or(char::is_whitespace) {
+    let diagnostic = line_start && prev.is_none_or(char::is_whitespace);
+    if diagnostic {
         if let Some((path, after)) = windows_diagnostic(text) {
             return Some((path, Some("Path"), after));
         }
@@ -241,6 +264,11 @@ fn next_token(
         }
     }
     let (token, after) = text.split_at(word_end(text));
+    if diagnostic {
+        if let Some(location) = grep_location(token) {
+            return Some((location, Some("Path"), &text[location.len() + 1..]));
+        }
+    }
     let value = unquote(token);
     let kind = diagnostic_kind(value, token.ends_with("):") || followed_by_colon(after));
     Some((value, kind, after))
@@ -257,7 +285,7 @@ fn diagnostic_kind(value: &str, colon: bool) -> Option<&'static str> {
         && !value.starts_with(r"\\")
         && !value.contains(['/', ':', '='])
         && (colon || value.contains('\\'))
-        && diagnostic_name(value.rsplit('\\').next()?).is_some())
+        && diagnostic_location(value.rsplit('\\').next()?).is_some())
     .then_some("Path")
 }
 
@@ -293,7 +321,7 @@ fn windows_diagnostic(text: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    diagnostic_name(path.rsplit(['/', '\\']).next()?)?;
+    diagnostic_location(path.rsplit(['/', '\\']).next()?)?;
     Some((path, after.strip_prefix([':', '：'])?))
 }
 
@@ -402,23 +430,87 @@ fn unquote(token: &str) -> &str {
     value
 }
 
-// MSVC, Roslyn and tsc print file.ext(line[,column]). Reject malformed
-// positions as a whole so filename filters never strip a partial suffix.
-fn diagnostic_name(leaf: &str) -> Option<&str> {
-    let (name, location) = leaf.strip_suffix(')')?.rsplit_once('(')?;
-    let (stem, extension) = name.rsplit_once('.')?;
-    if stem.is_empty()
-        || name.contains([':', '#', '?', '='])
-        || !extension.bytes().any(|b| b.is_ascii_alphabetic())
-        || !extension
+fn position(value: &str) -> Option<u32> {
+    value
+        .parse()
+        .ok()
+        .filter(|&n| n > 0 && !value.starts_with('+'))
+}
+
+fn has_invisible_text(text: &str) -> bool {
+    text.chars().any(|ch| {
+        ch.is_control()
+            || ch == '\u{fffd}'
+            || jterm_core::review_input::is_terminal_visual_spoofing_character(ch)
+    })
+}
+
+fn diagnostic_file(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && !name.contains([':', '#', '?', '='])
+        && extension.bytes().any(|b| b.is_ascii_alphabetic())
+        && extension
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
+}
+
+// rg -n and git grep can attach the match directly to the coordinates.
+// Only separate an unquoted, line-leading path with a directory component:
+// a dotted hostname and a port are otherwise indistinguishable from a file.
+fn grep_location(token: &str) -> Option<&str> {
+    let local = if token.as_bytes().get(1) == Some(&b':') && windows_path(token) {
+        &token[2..]
+    } else {
+        token
+    };
+    let (path, fields) = local.split_once(':')?;
+    let (line, body) = fields.split_once(':')?;
+    position(line)?;
+    let body = match body.split_once(':') {
+        Some((column, rest)) if column.bytes().all(|b| b.is_ascii_digit()) => {
+            // A bare IPv6 address may start with a plausible column. Never
+            // split it into two different, independently copyable values.
+            if body.parse::<std::net::Ipv6Addr>().is_ok() {
+                return None;
+            }
+            position(column)?;
+            rest
+        }
+        _ => body,
+    };
+    let first = *body.as_bytes().first()?;
+    // Only accept a digit-led match when the entire payload can stand on
+    // its own. Extra coordinates and invalid ports stay ambiguous.
+    if (first.is_ascii_digit()
+        && body.parse::<std::net::Ipv4Addr>().is_err()
+        && body.parse::<std::net::SocketAddrV4>().is_err()
+        && !(body.len() == 36 && uuid::Uuid::try_parse(body).is_ok()))
+        || matches!(first, b':' | b'+' | b'-')
+        || path.starts_with(['(', '[', '{'])
+        || (path.starts_with(r"\\") && !windows_path(path))
+        || path.contains(['=', '#', '?'])
+        || !diagnostic_file(path.rsplit_once(['/', '\\'])?.1)
+        // Do not turn either side of an inadmissible token into a match.
+        || has_invisible_text(token)
     {
         return None;
     }
-    let valid = |s: &str| !s.starts_with('+') && s.parse::<u32>().is_ok_and(|n| n != 0);
+    Some(&token[..token.len() - body.len() - 1])
+}
+
+// MSVC, Roslyn and tsc print file.ext(line[,column]). Reject malformed
+// positions as a whole so filename filters never strip a partial suffix.
+fn diagnostic_location(leaf: &str) -> Option<(&str, u32)> {
+    let (name, location) = leaf.strip_suffix(')')?.rsplit_once('(')?;
+    if !diagnostic_file(name) {
+        return None;
+    }
     let (line, column) = location.split_once(',').unwrap_or((location, "1"));
-    (valid(line) && valid(column)).then_some(name)
+    position(column)?;
+    Some((name, position(line)?))
 }
 
 fn windows_path(value: &str) -> bool {
@@ -445,6 +537,45 @@ fn path_tail(value: &str) -> Option<&str> {
         .then_some(tail)
 }
 
+// These whitespace-delimited log words lack the punctuation needed
+// for paths, URLs or addresses. A hash or UUID can still be surrounded
+// by parentheses or prose punctuation. Check its normal spelling before
+// skipping it, and leave all oversized words to the regular limit check.
+fn skip_log_word(text: &str) -> Option<&str> {
+    let mut end = 0;
+    let mut decorated = false;
+    for byte in text.bytes().take(MAX_VALUE + 1) {
+        match byte {
+            b' ' | b'\t' => break,
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' => {}
+            b'+' | b'#' | b'!' | b';' | b',' | b'(' | b')' | b'{' | b'}' => decorated = true,
+            _ => return None,
+        }
+        end += 1;
+    }
+    if end == 0 || end > MAX_VALUE {
+        return None;
+    }
+    let word = &text[..end];
+    if end >= 7 && identifier(if decorated { unquote(word) } else { word }).is_some() {
+        return None;
+    }
+    Some(&text[end..])
+}
+
+fn identifier(value: &str) -> Option<&'static str> {
+    if matches!(value.len(), 7..=40 | 64)
+        && value.bytes().all(|b| b.is_ascii_hexdigit())
+        && (value.len() >= 40 || value.bytes().any(|b| b.is_ascii_alphabetic()))
+    {
+        return Some("Hash");
+    }
+    if value.len() == 36 && uuid::Uuid::try_parse(value).is_ok() {
+        return Some("UUID");
+    }
+    None
+}
+
 fn classify(value: &str) -> Option<&'static str> {
     // Device namespaces are not UNC file shares.
     if value.starts_with(r"\\.\") || value.starts_with(r"\\?\") {
@@ -466,14 +597,8 @@ fn classify(value: &str) -> Option<&'static str> {
             .any(|s| scheme.eq_ignore_ascii_case(s)))
         .then_some("URL");
     }
-    if matches!(value.len(), 7..=40 | 64)
-        && value.bytes().all(|b| b.is_ascii_hexdigit())
-        && (value.len() >= 40 || value.bytes().any(|b| b.is_ascii_alphabetic()))
-    {
-        return Some("Hash");
-    }
-    if value.len() == 36 && uuid::Uuid::try_parse(value).is_ok() {
-        return Some("UUID");
+    if let Some(kind) = identifier(value) {
+        return Some(kind);
     }
     if (value.contains('.') || value.contains(':'))
         && (value.parse::<IpAddr>().is_ok()
@@ -529,6 +654,115 @@ mod tests {
             .iter()
             .map(|item| item.value.as_str())
             .collect()
+    }
+
+    #[test]
+    fn masked_history_omits_entire_lines_across_the_snapshot_cut() {
+        let text = "./old\n./目录.rs:7\r\n./left    ./right\n./new\n";
+        let gap = text.find("    ").unwrap();
+        let mut picker = Picker::new(false);
+        picker.remaining = text.len() - 3;
+        picker.scan_visible(text, Some("7"), std::slice::from_ref(&(gap..gap + 4)));
+        assert!(picker.limited);
+        assert_eq!(values(&picker), ["./new", "./目录.rs:7"]);
+        assert!(picker
+            .items
+            .iter()
+            .all(|item| item.sequence.as_deref() == Some("7")));
+
+        let mut picker = Picker::new(false);
+        picker.scan_visible("./a    ./b\n./safe\n   ./z", Some("8"), &[3..7, 18..21]);
+        assert_eq!(values(&picker), ["./safe"]);
+        assert!(picker.limited);
+    }
+
+    #[test]
+    fn plain_log_words_preserve_identifiers_and_the_snapshot_limit() {
+        let hash = "1".repeat(40);
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let text = format!(
+            "build_tag warning -n 01234567 (abcdef0),\t{{{uuid}}} {hash}; abcdef0 ./ok {}",
+            "x".repeat(MAX_VALUE + 1)
+        );
+        let mut picker = Picker::new(false);
+        picker.scan(&text, None);
+        assert_eq!(values(&picker), ["abcdef0", uuid, hash.as_str(), "./ok"]);
+        assert!(picker.limited);
+    }
+
+    #[test]
+    fn ambiguous_coordinates_and_invalid_addresses_never_imply_a_column() {
+        for token in [
+            "src/log.ini:8:2001:db8::1",
+            "src/log.ini:8:1:2:3:4:5:6:7:8",
+            "src/log.ini:8:127.0.0.1:65536",
+            "src/log.ini:8:0:127.0.0.1",
+            "src/log.ini:8:3:127.0.0.256",
+            "src/log.ini:8:3:1:2",
+            "src/log.ini:8:1234567890123456789012345678901234567890",
+        ] {
+            assert_eq!(grep_location(token), None, "{token}");
+        }
+    }
+
+    #[test]
+    fn grep_lines_keep_the_location_and_scan_the_result_separately() {
+        let cases = [
+            (
+                "src/库/reader_test.rs:25:let path = \"./a\";",
+                "src/库/reader_test.rs:25\n./a",
+            ),
+            ("  ./src/lib.rs:32:9:fn helper() {}", "./src/lib.rs:32:9"),
+            (
+                "./src/lib.rs:41:https://example.test/x",
+                "./src/lib.rs:41\nhttps://example.test/x",
+            ),
+            ("src/读取.rs:6:提示：完成", "src/读取.rs:6"),
+            ("src/log.ini:8:127.0.0.1", "src/log.ini:8\n127.0.0.1"),
+            (
+                "src/log.ini:8:127.0.0.1:8000",
+                "src/log.ini:8\n127.0.0.1:8000",
+            ),
+            (
+                "src/log.ini:8:3:127.0.0.1:80",
+                "src/log.ini:8:3\n127.0.0.1:80",
+            ),
+            (
+                "src/list.txt:9:4:16fd2706-8baf-433b-82eb-8c7fada847da",
+                "src/list.txt:9:4\n16fd2706-8baf-433b-82eb-8c7fada847da",
+            ),
+            (r"C:\src\mod.cpp:18:4:error: failed", r"C:\src\mod.cpp:18:4"),
+            (
+                "src/test.ts:14:./docs/ref.md#L1",
+                "src/test.ts:14\n./docs/ref.md#L1",
+            ),
+        ];
+        for (row, expected) in cases {
+            let mut picker = Picker::new(false);
+            picker.scan(row, None);
+            assert_eq!(values(&picker).join("\n"), expected, "{row}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_grep_prefixes_stay_intact() {
+        for token in [
+            "src/x.rs:7:0:fn",
+            "src/x.rs:7:4:3:fn",
+            "src/x.rs:7:-1:fn",
+            "example.test:443:fn",
+            "https://example.test/x.rs:7:fn",
+            "src/x.rs?x=5:7:fn",
+            r"\\.\pipe\bad.cs:7:alert",
+            "src/x.rs:7:\u{fffd}",
+            "src/x.rs:7:5:./other\0.txt",
+            "src/\u{202e}x.rs:7:./other",
+        ] {
+            assert_eq!(grep_location(token), None, "{token}");
+        }
+        let mut picker = Picker::new(false);
+        picker.scan("'./src/x.rs:7:fn' ./src/y.rs:8:literal", None);
+        assert_eq!(values(&picker), ["./src/x.rs:7:fn", "./src/y.rs:8:literal"]);
     }
 
     #[test]

@@ -1,27 +1,36 @@
 import {MAX_OUTPUT_BYTES} from './command-block-limits.js';
+import {outputLineOffsets} from './command-output-lines.js';
 
 // A filtered projection never becomes a new command capture. Keep line endings
 // from the original output, including a final line without a trailing LF.
 export function projectLines(text,ranges,drop=false,context=0){
   if(typeof text!=='string'||text.length>MAX_OUTPUT_BYTES||!Array.isArray(ranges)||
      !Number.isInteger(context)||context<0||context>10)throw Error('Invalid output filter.');
-  const lines=text.match(/[^\n]*\n|[^\n]+$/g)??[];
-  const hits=new Uint8Array(lines.length);
-  let end=-1,matched=0;
+  const offsets=outputLineOffsets(text),total=offsets.length-1,parts=[];
+  let end=-1,matched=0,shown=0,from=0,to=0;
+  // Merge expanded ranges before slicing. A dense log needs just one slice
+  // even when retaining every blank line with ten lines of context.
+  function flush(){
+    if(to>from){parts.push(text.slice(offsets[from],offsets[to]));shown+=to-from;}
+  }
+  function include(first,last){
+    if(first>=last)return;
+    const start=Math.max(0,first-context);
+    if(start>to){flush();from=start;}
+    to=Math.min(total,last+context);
+  }
   for(const range of ranges){
-    if(!Array.isArray(range)||range.length!==2||range.some(n=>!Number.isInteger(n))||
-        range[0]<=end||range[0]<0||range[1]<=range[0]||range[1]>lines.length)
+    if(!Array.isArray(range)||range.length!==2||!Number.isInteger(range[0])||!Number.isInteger(range[1])||
+        range[0]<=end||range[0]<0||range[1]<=range[0]||range[1]>total)
       throw Error('Invalid line range in filtered output.');
-    hits.fill(1,range[0],range[1]);
+    if(drop)include(Math.max(0,end),range[0]);
+    else include(range[0],range[1]);
     matched+=range[1]-range[0];
     end=range[1];
   }
-  const visible=new Uint8Array(lines.length);
-  for(let i=0;i<lines.length;i++){
-    if(Boolean(hits[i])!==drop)visible.fill(1,Math.max(0,i-context),i+context+1);
-  }
-  const kept=lines.filter((_,i)=>visible[i]);
-  return {text:kept.join(''),matched,total:lines.length,shown:kept.length};
+  if(drop)include(Math.max(0,end),total);
+  flush();
+  return {text:parts.join(''),matched,total,shown};
 }
 
 export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,returnToTerminal}){
@@ -48,8 +57,8 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   }
   function close(focus=false){
     if(!active)return;
-    const {card,output}=active;
-    drafts.set(card,{query:query.value,matchCase:matchCase.checked,regex:regex.checked,
+    const {card,output,composing,committed}=active;
+    drafts.set(card,{query:composing?committed:query.value,matchCase:matchCase.checked,regex:regex.checked,
       word:word.checked,drop:drop.checked,context:context.value});
     active=null;
     invalidate();
@@ -65,22 +74,24 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   }
   function request(view,opts){
     const {sequence,revision}=view.record;
-    return scan(view.owner,{sequence,revision},opts.query,opts.options).then(reply=>{
-      if(reply?.record?.sequence!==sequence||reply.record.revision!==revision)
-        throw Error('The retained command changed. Reopen its filter.');
-      return projectLines(view.record.output.text,reply.ranges,opts.drop,opts.context);
-    });
+    return scan(view.owner,{sequence,revision},opts.query,opts.options);
+  }
+  function project(view,opts,reply){
+    if(reply?.record?.sequence!==view.record.sequence||reply.record.revision!==view.record.revision)
+      throw Error('The retained command changed. Reopen its filter.');
+    return projectLines(view.record.output.text,reply.ranges,opts.drop,opts.context);
   }
   async function apply(){
-    if(!current())return;
+    if(!current()||active.composing)return;
     if(applying){pending=true;return;}
     applying=true;
     const view=active,token=version;
     const opts={query:query.value,options:{matchCase:matchCase.checked,regex:regex.checked,wholeWord:word.checked},
       drop:drop.checked&&!!query.value,context:Number(context.value)};
     try{
-      const value=await request(view,opts);
+      const reply=await request(view,opts);
       if(!current(view)||version!==token)return;
+      const value=project(view,opts,reply);
       projection={view,opts,value};
       result.textContent=value.text;
       result.hidden=!value.shown;
@@ -104,7 +115,8 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     }
   }
   function schedule(delay=0){
-    if(!current())return;
+    if(!current()||active.composing)return;
+    active.committed=query.value;
     invalidate();
     status.textContent='Filtering…';
     timer=setTimeout(()=>void apply(),delay);
@@ -115,8 +127,9 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     const valid=()=>projection===source&&current(source.view);
     copyButton.disabled=true;
     try{
-      const verified=await request(source.view,source.opts);
+      const reply=await request(source.view,source.opts);
       if(!valid())return;
+      const verified=project(source.view,source.opts,reply);
       if(!verified.text||verified.text!==source.value.text)throw Error('The filtered output changed.');
       await copy(verified.text);
       if(valid())status.textContent='Copied '+verified.shown+(verified.shown===1?' line.':' lines.');
@@ -135,7 +148,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     word.checked=!!saved?.word;
     drop.checked=!!saved?.drop;
     context.value=saved?.context??'0';
-    active={record,card,owner:getOwner(),output};
+    active={record,card,owner:getOwner(),output,composing:false,committed:query.value};
     card.open=true;
     card.dataset.filtering='true';
     card.insertBefore(form,output);
@@ -147,7 +160,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     schedule();
   }
   form.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
+    if(event.defaultPrevented||active?.composing||event.isComposing||event.keyCode===229)return;
     if(event.key==='Escape'){
       event.preventDefault();event.stopPropagation();
       if(!event.repeat)close(true);
@@ -157,8 +170,19 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     }
   });
   form.addEventListener('submit',event=>{event.preventDefault();schedule();});
-  query.addEventListener('input',event=>{if(!event.isComposing)schedule(85);else invalidate();});
-  query.addEventListener('compositionend',()=>schedule(85));
+  // Keep the last committed draft if the card is closed during preedit.
+  function beginComposition(){
+    if(!active||active.composing)return;
+    active.composing=true;
+    invalidate();
+  }
+  query.addEventListener('compositionstart',beginComposition);
+  query.addEventListener('input',event=>{if(event.isComposing)beginComposition();else schedule(85);});
+  query.addEventListener('compositionend',()=>{
+    if(!active?.composing)return;
+    active.composing=false;
+    schedule(85);
+  });
   for(const field of [matchCase,regex,word,drop,context])field.addEventListener('change',()=>schedule());
   copyButton.addEventListener('click',()=>void copyLines());
   dismiss.addEventListener('click',()=>close(true));

@@ -500,6 +500,12 @@ Press `Ctrl+Shift+Space` to open **Quick Select**. You can also press
 up to 128 distinct values from visible terminal text and eligible recent output. Filter with the
 keyboard and press Enter to copy, Alt+1 through Alt+9 to choose a visible
 item, or Ctrl+Enter to copy the filtered list. It sends nothing to the shell.
+The list stays fixed as new text arrives. Press `F5` to refresh this pane,
+keep the filter and select the first match. Refresh clears old results.
+Finish or cancel any input-method composition before copying or refreshing.
+After a refresh, the query field regains focus so you can navigate with
+the arrow keys.
+If the pane is temporarily unavailable, press `F5` to retry.
 Use space-separated keywords in any order. For example, `type:path src .rs`
 matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
 `address`, `hash` and `uuid`. Line anchors such as `lib.rs#L7-L9` and visible
@@ -509,6 +515,19 @@ Use `type:path,url src` or `类型：路径，网址 src` to find paths and URLs
 Chinese labels are `路径`, `网址` (or `链接`), `地址`, `哈希` and `标识符` (UUID).
 Use `,`, `，` or `、` without spaces inside a list. Separate terms must all
 match. An empty or unknown type displays `Invalid type` and disables copying.
+
+Use `source:grid` or `来源：屏幕` for the displayed grid and `source:history`
+or `来源：历史` for items from completed command output. If a value occurs
+in both, the grid copy wins. For example, `source:history ext:rs line:8`
+finds Rust locations covering line 8 in older output. Use `-source:history`
+to exclude older output. An empty or unknown source disables copying.
+
+History is available for the current local jsh session. Quick Select checks
+up to 32 recent commands, skipping restored or truncated captures and rows
+marked as concealed. The pinned engine can discard style metadata in
+heavily styled output. When it does, the picker cannot identify concealed
+text in that capture. Plain shells and alternate-screen applications supply
+only the displayed grid. Refreshing rereads the same terminal.
 
 A displayed path such as `“./monthly report.pdf”` stays in one piece. Use
 `type:path "monthly report"` to match that sequence, including the space.
@@ -531,6 +550,20 @@ an ordinary function call. Drive paths such as `C:/src/Main.cpp(42)` and
 UNC paths such as `\\server\share\Main.cpp` also work. At the start of a
 diagnostic line, `C:\My Project\Main.cpp(42): error` can contain spaces.
 Elsewhere, quote the entire path when it contains spaces.
+
+For a search result such as `src/lib.rs:8:2:let value = 1;`, Quick Select
+offers `src/lib.rs:8:2` and scans the rest of the line separately. This
+also works with `rg -n` output without a column. The location must start
+the line with an unquoted path containing a directory and an extension.
+For `net/config.ini:16:192.0.2.7:8080`, use `line:16` to select the file
+location or `type:address` to select the address with its port.
+
+Use `line:8` or `行号：8` to find `src/lib.rs:8:2`, `Program.cs(8,3)` and
+file links whose anchor spans line 8, such as `README.md#L7-L12`.
+Try `ext:rs line:7,12-20 -line:15` to select Rust locations on line 7
+or lines 12 through 20 and exclude any span that covers line 15.
+Only positive line numbers count. Columns, ports and URL query values
+are ignored. Incomplete or reversed ranges disable copying.
 
 Press `Shift+Enter` or choose **Copy JSON** to copy all filtered values
 as a JSON array of strings in display order. Even a single match keeps
@@ -569,11 +602,16 @@ their captured output. Matching is case-insensitive by default. Use **Match
 case**, **Regex**, **Whole word**, or the command/output scope to refine it.
 **Failed** and **Bookmarked** can be combined with those options. An empty
 query browses the records in the selected scope. Each occurrence has its own
-result. Select a row or use `F3` and `Shift+F3` to open the matching record and
-select its exact text. In the query field, Up and Down cycle through results
+result. Use the line and column to distinguish occurrences within one
+output. Select a row or use `F3` and `Shift+F3` to open the matching record
+and bring the selected text into view, including in wrapped output.
+In the query field, Up and Down cycle through results
 and keep the selected row visible without moving keyboard focus. When using
 an input method, search waits until you commit the text. **Reset search**
 clears the query and search options.
+
+Use `Ctrl+Shift+Alt+F` to search across non-private local jsh panes.
+Each result shows a snippet for the first match in that record.
 
 Bookmark a command on its card or directly from a result. `Ctrl+Shift+B`
 toggles the bookmark on the selected result. **Bookmarked only**

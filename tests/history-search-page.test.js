@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {installHistory} from '../web/history.js';
+import {CHANNEL_RENDITION_VERSION} from '../web/frames-v4.js';
+import {CELL_WIDTH,CELL_HEIGHT,configureTerminalFont} from '../web/frames.js';
+import {packedRow} from './fixtures/packed-channel.js';
+
+function fixture(){
+  const element=()=>({value:'',textContent:'',handlers:{},style:{},dataset:{},children:[],
+    selectionStart:0,selectionEnd:0,focus(){},
+    setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+    addEventListener(name,fn){this.handlers[name]=fn;},replaceChildren(...nodes){this.children=nodes;}});
+  const fontEvents=new Map(),baked=[];
+  const document={documentElement:{lang:'en',dir:'ltr'},fonts:{status:'loaded',
+    addEventListener(name,fn){if(!fontEvents.has(name))fontEvents.set(name,[]);fontEvents.get(name).push(fn);}},
+    createElement:tag=>tag==='canvas'?{getContext:()=>({...context})}:element()};
+  let draws=0,position=0;
+  const draw=()=>draws++;
+  const context={globalAlpha:1,globalCompositeOperation:'source-over',direction:'ltr',textAlign:'start',
+    filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,setTransform:draw,
+    clearRect(){draw();baked.length=0;},fillRect(...box){draw();if(this.fillStyle==='#78a8f46b')baked.push(box);},
+    fillText:draw,drawImage:draw,save(){},restore(){},beginPath(){},rect(){},clip(){}};
+  const canvas={...element(),width:300,height:150,ownerDocument:document,getContext:()=>context,
+    setPointerCapture(id){this.pointer=id;},hasPointerCapture(id){return this.pointer===id;},
+    releasePointerCapture(){this.pointer=null;},
+    getBoundingClientRect(){return {left:0,top:0,width:parseFloat(this.style.width)||300,height:parseFloat(this.style.height)||150};}};
+  const overlay={...element(),ownerDocument:document},output=element();
+  const panel={...element(),open:true};
+  const viewport={...element(),scrollLeft:0,scrollTop:0,clientWidth:96,clientHeight:96,clientLeft:0,clientTop:0,
+    scrollHeight:96,scrollWidth:96,closest:()=>panel,getBoundingClientRect:()=>({left:0,top:0})};
+  const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),
+    cancel:element(),status:element(),enabled:()=>true};
+  const owner={session:'history',epoch:1,generation:1},copies=[],button=element();
+  const snapshot={epoch:1,revision:'9',offset:0,total_rows:1,row_count:1,text:'A界A界'};
+  const encode=foreground=>{
+    const cell=(text,width)=>({text,width,foreground,background:'#000000',style:0});
+    const pair=[cell('A',1),cell('界',2),cell(' ',0)];
+    return JSON.stringify({...snapshot,owner,version:CHANNEL_RENDITION_VERSION,cols:6,rows:[{
+      source:{row:'42',column:0},text_offsets:[0,1,2,2,3,4,4],paint:packedRow({wrapped:false,cells:[...pair,...pair]}),
+    }]});
+  };
+  const reply={projection:encode('#ffffff')};
+  const ui=installHistory({older:element(),newer:element(),refresh:element(),output,label:element(),getOwner:()=>owner,
+    searchControls:controls,enableProjection:()=>true,visual:{viewport,spacer:element(),canvas,overlay},
+    copyControls:{button,status:element(),verify:()=>true,write(){}},
+    invoke:async(name,args)=>{
+      if(name==='copy_projected_history'){
+        copies.push(args.selection);
+        return {owner,text:'界'};
+      }
+      const {search}=args;
+      position=search.restart?1:position+(search.direction==='newer'?-1:1);
+      const start=position===1?3:1;
+      return {id:search.id,epoch:1,kind:'match',position,found:2,complete:true,start,end:start+1,snapshot,...reply};
+    }});
+  controls.query.value='界';
+  return {owner,reply,encode,snapshot,output,overlay,copies,canvas,ui,viewport,panel,baked,
+    fontsReady:()=>fontEvents.get('loadingdone').forEach(fn=>fn()),copy:()=>button.handlers.click(),
+    status:()=>controls.status.textContent,draws:()=>draws,
+    find:()=>controls.form.handlers.submit({preventDefault(){}}),
+    older:()=>controls.older.handlers.click(),newer:()=>controls.newer.handlers.click()};
+}
+
+test('history navigation reuses a byte-identical page but moves the wide selection and copy receipt',async()=>{
+  const h=fixture();
+  await h.find();
+  assert.match(h.status(),/Match 1 of 2/);
+  const initial=h.draws();
+  assert.ok(initial>0);
+  assert.equal(h.overlay.children[0].style.left,'48px');
+  await h.copy();
+  await h.older();
+  assert.equal(h.draws(),initial);
+  assert.equal(h.overlay.children[0].style.left,'12px');
+  assert.equal(h.overlay.children[0].style.width,'24px');
+  assert.deepEqual([h.output.selectionStart,h.output.selectionEnd],[1,2]);
+  await h.copy();
+  assert.deepEqual(h.copies.map(c=>[c.search_id,c.position,c.start,c.end]),[[1,1,3,4],[1,2,1,2]]);
+  await h.newer();
+  assert.equal(h.draws(),initial);
+  assert.equal(h.overlay.children[0].style.left,'48px');
+  await h.find();
+  assert.ok(h.draws()>initial,'a new search gets its own page');
+});
+
+test('a change in paint, source receipt or attachment still invalidates history page reuse',async()=>{
+  const h=fixture();
+  await h.find();
+  const initial=h.draws();
+  h.reply.projection=h.encode('#11aa22');
+  await h.older();
+  assert.ok(h.draws()>initial);
+  h.reply.snapshot={...h.snapshot,revision:'10'};
+  await h.newer();
+  assert.match(h.status(),/projection changed its source/);
+  assert.deepEqual([h.output.selectionStart,h.output.selectionEnd],[1,2]);
+  delete h.reply.snapshot;
+  await h.find();
+  h.owner.generation++;
+  await h.older();
+  assert.match(h.status(),/foreign history projection/);
+});
+
+test('narrowing or scaling a searched page keeps the whole wide hit visible until the reader scrolls',async()=>{
+  const h=fixture();
+  const resize=(width,size)=>{
+    const oldHeight=CELL_HEIGHT,oldWidth=CELL_WIDTH;
+    h.viewport.clientWidth=width;
+    configureTerminalFont(null,{font_family:'monospace',font_size:size});
+    h.ui.refreshGeometry(oldHeight,oldWidth);
+  };
+  try{
+    await h.find();
+    assert.equal(h.viewport.scrollLeft,0);
+    resize(60,18);
+    assert.equal(h.viewport.scrollLeft,12);
+    resize(60,24);
+    assert.equal(h.viewport.scrollLeft,36);
+    assert.equal(h.output.value.slice(h.output.selectionStart,h.output.selectionEnd),'界');
+    h.viewport.scrollLeft=12;
+    h.viewport.handlers.scroll();
+    resize(48,24);
+    assert.equal(h.viewport.scrollLeft,12,'manual navigation takes priority');
+    await h.older();
+    h.ui.dismiss();
+    resize(24,24);
+    assert.equal(h.viewport.scrollLeft,12,'dismissed searches no longer follow the hit');
+  }finally{resize(96,18);}
+});
+
+test('a cached history page refreshes its glyphs and clears old highlights across font and DPR changes',async()=>{
+  const h=fixture(),originalScale=globalThis.devicePixelRatio;
+  const resize=size=>{
+    const oldHeight=CELL_HEIGHT,oldWidth=CELL_WIDTH;
+    configureTerminalFont(null,{font_family:'monospace',font_size:size});
+    h.ui.refreshGeometry(oldHeight,oldWidth);
+  };
+  try{
+    globalThis.devicePixelRatio=1;
+    await h.find();
+    const initial=h.draws();
+    h.fontsReady();await Promise.resolve();
+    assert.ok(h.draws()>initial);
+    resize(24);
+    assert.equal(h.overlay.children[0].style.left,'64px');
+    await h.older();
+    assert.equal(h.overlay.children[0].style.width,'32px');
+    assert.equal(h.overlay.children[0].style.left,'16px');
+    globalThis.devicePixelRatio=2;
+    await h.newer();
+    assert.deepEqual(h.baked,[[64,0,32,32]]);
+    assert.equal(h.overlay.hidden,true);
+    assert.equal(h.overlay.children.length,0);
+    await h.older();
+    assert.deepEqual(h.baked,[[16,0,32,32]]);
+    globalThis.devicePixelRatio=1;
+    await h.newer();
+    assert.deepEqual(h.baked,[]);
+    assert.equal(h.overlay.children.length,1);
+    assert.equal(h.overlay.children[0].style.left,'64px');
+  }finally{
+    if(originalScale===undefined)delete globalThis.devicePixelRatio;else globalThis.devicePixelRatio=originalScale;
+    resize(18);
+  }
+});
+
+test('a search step releases a rectangular drag, retires hidden highlights and respects history expiry',async()=>{
+  const h=fixture();
+  await h.find();
+  const pointer={button:0,pointerId:7,clientX:2,clientY:8,altKey:true,preventDefault(){}};
+  h.canvas.handlers.pointerdown(pointer);
+  h.canvas.handlers.pointermove({...pointer,clientX:42});
+  assert.equal(h.canvas.pointer,7);
+  assert.equal(h.overlay.children[0].style.width,'48px');
+  await h.older();
+  assert.equal(h.canvas.pointer,null);
+  h.canvas.handlers.pointermove({...pointer,clientX:66});
+  assert.deepEqual([h.output.selectionStart,h.output.selectionEnd],[1,2]);
+  assert.equal(h.overlay.children[0].style.width,'24px');
+  h.panel.open=false;
+  await h.newer();
+  assert.equal(h.overlay.hidden,true);
+  assert.equal(h.overlay.children.length,0);
+  h.panel.open=true;
+  h.panel.handlers.toggle();
+  assert.equal(h.overlay.children[0].style.left,'48px');
+  h.ui.updateRetained(h.owner,'43');
+  assert.equal(h.viewport.hidden,true);
+  assert.equal(h.overlay.children.length,0);
+  assert.equal(h.output.value,'');
+});
+
+test('oversized encoded history projections are displayed without caching the wire payload',async()=>{
+  const h=fixture();
+  h.reply.projection=' '.repeat(256*1024)+h.reply.projection;
+  await h.find();
+  const first=h.draws();
+  await h.older();
+  assert.match(h.status(),/Match 2 of 2/);
+  assert.ok(h.draws()>first);
+});

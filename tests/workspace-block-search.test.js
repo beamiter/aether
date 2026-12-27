@@ -32,18 +32,18 @@ test('opening a workspace hit never selects a changed projection or splits a sur
   assert.deepEqual(calls,['focus',[4,6],'scroll']);
 });
 
-function harness(){
+function harness({ResizeObserver}={}){
   const nodes=new Map(),scans=[],jumps=[],reports=[];
   let visible=panes;
-  function node(){
-    return {events:{},attributes:{},dataset:{},children:[],value:'',open:false,
+  function node(tag){
+    return {tag,events:{},attributes:{},dataset:{},children:[],value:'',open:false,
       setAttribute(key,value){this.attributes[key]=value;},getAttribute(key){return this.attributes[key];},
       removeAttribute(key){delete this.attributes[key];},addEventListener(key,fn){this.events[key]=fn;},
       append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},
       focus(){},scrollIntoView(){},showModal(){this.open=true;},close(){this.open=false;this.events.close();},
       click(){this.events.click();}};
   }
-  const document={...node(),createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+  const document={...node(),defaultView:{...node(),ResizeObserver},createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
   const control=name=>document.querySelector('#workspace-block-'+name);
   const search=installWorkspaceBlockSearch(document,{getPanes:()=>visible,
     scan:(targets,query,settings)=>new Promise((resolve,reject)=>scans.push({targets,query,settings,resolve,reject})),
@@ -55,6 +55,48 @@ function harness(){
   }
   return {control,search,scans,jumps,reports,key,document,change:next=>{visible=next;}};
 }
+
+test('long workspace previews keep literal RTL context separate from the exact Unicode match',async()=>{
+  const h=harness(),before='日志 <b> עברית\u202e 🧪 ',text='🧪'.repeat(121),after=' </b> & "🧪"';
+  const result={...hit(),before,after,text,start:before.length,end:before.length+text.length};
+  h.search.open('🧪+');
+  h.scans[0].resolve(reply([result]));await tick();
+  const row=h.control('results').children[0];
+  const [prefix,mark,suffix]=row.children.at(-1).children;
+  assert.equal(prefix.children[0].tag,'bdi');
+  assert.equal(prefix.children[0].textContent,'日志 <b> עברית  🧪 ');
+  assert.equal(mark.tag,'mark');
+  assert.equal(mark.textContent,'🧪'.repeat(120)+'…');
+  assert.equal(suffix.textContent,after);
+  h.key('Enter');await tick();
+  assert.equal(h.jumps[0].hit.text,text);
+  assert.equal(h.jumps[0].hit.start,before.length);
+  assert.equal(h.jumps[0].hit.end,before.length+text.length);
+});
+
+test('workspace reflow keeps the active hit visible and cannot reveal retired results',async()=>{
+  let resize;
+  const h=harness({ResizeObserver:class{
+    constructor(callback){resize=callback;}
+    observe(target){this.target=target;}
+  }});
+  const list=h.control('results'),scrolls=[];
+  h.search.open('ok');
+  h.scans[0].resolve(reply());await tick();
+  const second=list.children[1],mark=second.children.at(-1).children[1];
+  second.scrollIntoView=()=>scrolls.push('row');
+  mark.scrollIntoView=()=>scrolls.push('mark');
+  list.clientHeight=120;second.offsetHeight=90;
+  h.key('ArrowDown');
+  resize();
+  list.clientHeight=60;
+  resize();
+  assert.deepEqual(scrolls,['row','row','mark']);
+  assert.equal(h.control('query').getAttribute('aria-activedescendant'),second.id);
+  assert.equal(h.scans.length,1);
+  h.key('Escape');resize();
+  assert.equal(scrolls.length,3);
+});
 
 test('search coalesces rapid changes, discards late results, handles errors and never activates retired nodes',async()=>{
   const h=harness(),list=h.control('results');
@@ -97,6 +139,38 @@ test('workspace Enter is explicit, IME-safe and guarded against repeats after sw
   event.prevented=false;h.document.events.keydown(event);assert.equal(event.prevented,false);
   h.change([panes[0]]);
   assert.equal(h.jumps[0].current(),false);
+});
+
+test('workspace composition blocks stale results, option scans and Enter until text is committed',async()=>{
+  const h=harness(),query=h.control('query'),list=h.control('results');
+  h.search.open('ok');
+  h.scans[0].resolve(reply());await tick();
+  const old=list.children[0];
+  query.events.compositionstart?.();
+  assert.equal(list.children.length,0);
+  old.click();
+  query.value='zhong';query.events.input({isComposing:true});
+  h.control('failed').click();
+  h.document.events['aether-tab-privacy-changed']();
+  h.key('F5');h.key('Enter');
+  assert.equal(h.scans.length,1);
+  assert.equal(h.jumps.length,0);
+  query.value='中文';
+  query.events.input({isComposing:false});
+  query.events.compositionend();
+  query.events.input({isComposing:false});
+  await new Promise(resolve=>setTimeout(resolve,140));
+  assert.deepEqual(h.scans.map(item=>item.query),['ok','中文']);
+  assert.equal(h.scans[1].settings.failed,true);
+  query.events.compositionstart?.();
+  h.scans[1].resolve(reply());await tick();
+  assert.equal(list.children.length,0);
+  h.control('close').click();
+  h.search.open('new');
+  query.events.compositionend();
+  assert.equal(h.scans[2].query,'new');
+  h.scans[2].resolve(reply());await tick();
+  assert.equal(list.children.length,2);
 });
 
 test('changed privacy and replaced sessions clear results even with pending native work',async()=>{

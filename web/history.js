@@ -23,6 +23,21 @@ export function acceptHistory(value, epoch, rowLimit=1024) {
 const HISTORY_PAGE_ROWS=128;
 const oldestOffset=(total,rows=HISTORY_PAGE_ROWS)=>Math.max(0,total-rows);
 
+// Dense matches often share a whole projected window. Retain at most one
+// encoded page (256 Ki UTF-16 units) with the active search. Large images
+// still render normally without keeping a second copy of their payload.
+const SEARCH_PAGE_CACHE_UNITS=256*1024;
+function searchProjection(search,encoded,owner,version){
+  if(!version){search.window=null;return null;}
+  const cached=search.window;
+  if(cached&&cached.version===version&&cached.generation===owner.generation&&
+      cached.page.session===owner.session&&cached.page.epoch===owner.epoch&&cached.encoded===encoded)
+    return cached.page;
+  const page=acceptHistoryProjection(encoded,owner,true,version);
+  search.window=encoded.length<=SEARCH_PAGE_CACHE_UNITS?{encoded,page,version,generation:owner.generation}:null;
+  return page;
+}
+
 // A projected row starts at a raw history cell. A shared source plus exact
 // intervening text identifies the same selection even when the page or the
 // soft-wrap boundaries move. A matching string by itself could be another row.
@@ -97,7 +112,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   const clicks=wordClickTracker();
   const overscan = 3;
   let page = null, tile = null, pointer = null, dragFrame = null, rectangle = null, layoutKey = Symbol();
-  let pendingScrollTop = null, pendingColumn = null, pendingReveal = null;
+  let pendingScrollTop = null, pendingColumn = null, followedMatch = null;
   const panel = viewport.closest?.('details');
   const scrollTop = () => pendingScrollTop ?? viewport.scrollTop;
   const scrollColumn = (width=CELL_WIDTH) => pendingColumn ?? viewport.scrollLeft/width;
@@ -128,6 +143,12 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
 
   function render(fromScroll=false) {
     if (!page?.rows.length || panel && !panel.open) return;
+    // Keep an active Find result in view across pane and font changes, but
+    // never pull a reader back after a manual scroll or a new selection.
+    if(followedMatch&&(pointer||rectangle||output.selectionStart!==followedMatch.start||
+        output.selectionEnd!==followedMatch.end||fromScroll===true&&followedMatch.left!==undefined&&
+        (viewport.scrollLeft!==followedMatch.left||viewport.scrollTop!==followedMatch.top)))
+      followedMatch=null;
     if (pendingScrollTop !== null) {
       const top = pendingScrollTop;
       pendingScrollTop = null;
@@ -138,14 +159,18 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       pendingColumn = null;
       viewport.scrollLeft = left;
     }
-    if (pendingReveal && viewport.clientWidth > 0) {
-      const {first,last}=pendingReveal;
-      pendingReveal=null;
+    if (followedMatch && viewport.clientWidth > 0) {
+      const {first,last,row}=followedMatch;
       const left=first*CELL_WIDTH,right=last*CELL_WIDTH;
       const current=viewport.scrollLeft,width=viewport.clientWidth;
       // A result wider than the viewport starts at its first matched cell.
       const next=right-left>width||left<current ? left : Math.max(current,right-width);
       if(next!==current)viewport.scrollLeft=next;
+      const top=row*CELL_HEIGHT,height=viewport.clientHeight;
+      if(height>0&&(top<viewport.scrollTop||top+CELL_HEIGHT>viewport.scrollTop+height))
+        viewport.scrollTop=Math.max(0,top-Math.max(0,(height-CELL_HEIGHT)/2));
+      followedMatch.left=viewport.scrollLeft;
+      followedMatch.top=viewport.scrollTop;
     }
     const top = Math.floor(viewport.scrollTop/CELL_HEIGHT);
     const visible = Math.ceil(viewport.clientHeight/CELL_HEIGHT)+1;
@@ -297,6 +322,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
     if (event.shiftKey) {clearRectangle();render();}
   });
   globalThis.addEventListener?.('resize',render);
+  if(window.ResizeObserver)new window.ResizeObserver(()=>{if(followedMatch)render();}).observe(viewport);
   window.addEventListener?.('blur',()=>finishDrag());
   canvas.addEventListener('pointerdown',event=>{
     if (pointer || event.button!==0 || event.ctrlKey || event.metaKey || event.getModifierState?.('AltGraph')) return;
@@ -323,6 +349,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
     scrollTop,
     scrollColumn,
     finishDrag,
+    stopFollowing(){followedMatch=null;},
     relocate(move){
       finishDrag();
       const top = scrollTop(),column = scrollColumn();
@@ -362,19 +389,27 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       clicks.reset();
       finishDrag();
       clearRectangle();
-      page=next;tile=null;layoutKey=Symbol();clearOverlay();
-      pendingReveal=null;
+      // Only a validated match on the same immutable page can reuse a tile.
+      // render() still checks the current viewport, scale and paint context.
+      const reuse=match&&next&&page===next&&(!panel||panel.open);
+      if(!reuse){page=next;tile=null;layoutKey=Symbol();clearOverlay();}
+      followedMatch=null;
       viewport.hidden=!page?.rows.length;
       if(viewport.hidden){pendingScrollTop=null;pendingColumn=0;clearPaint(canvas);return;}
-      spacer.style.width=`${page.cols*CELL_WIDTH}px`;
-      spacer.style.height=`${page.rows.length*CELL_HEIGHT}px`;
+      if(!reuse){
+        spacer.style.width=`${page.cols*CELL_WIDTH}px`;
+        spacer.style.height=`${page.rows.length*CELL_HEIGHT}px`;
+      }
       if (column!==null) pendingColumn=column;
       if (scrollTop!==null) pendingScrollTop=scrollTop;
       else if (match||center!==null) {
         const start=match?.start??center;
         const row=page.offsets.findIndex(bounds=>bounds.at(-1)>start);
         pendingScrollTop=Math.max(0,row*CELL_HEIGHT-viewport.clientHeight/2);
-        if(match&&row>=0)pendingReveal=selectionColumns(page.rows[row],page.offsets[row],start,match.end);
+        if(match&&row>=0){
+          const columns=selectionColumns(page.rows[row],page.offsets[row],start,match.end);
+          if(columns)followedMatch={...match,...columns,row};
+        }
       } else pendingScrollTop=0;
       render();
     },
@@ -513,6 +548,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
 
   function stopSearch(message=''){
     activeSearch=null;
+    grid?.stopFollowing();
     if(searchControls)searchControls.status.textContent=message;
     updateSearchControls();
   }
@@ -576,7 +612,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         }
         if(result.kind!=='match')throw new Error('invalid history search response');
         const snapshot=acceptHistory(result.snapshot,owner.epoch,MAX_PROJECTED_HISTORY_ROWS);
-        const projection=options.frameVersion?acceptHistoryProjection(result.projection,owner,true,options.frameVersion):null;
+        const projection=searchProjection(current,result.projection,owner,options.frameVersion);
         if(projection&&(projection.text!==snapshot.text||projection.revision!==snapshot.revision||
             projection.offset!==snapshot.offset||projection.total_rows!==snapshot.total_rows||projection.rows.length!==snapshot.row_count))
           throw new Error('history search projection changed its source');
@@ -602,7 +638,8 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         updateCopy();
         const lineHeight=parseFloat(globalThis.getComputedStyle?.(output)?.lineHeight);
         if(Number.isFinite(lineHeight)&&output.clientHeight){
-          const line=page.text.slice(0,start).split('\n').length-1;
+          let line=0;
+          for(let i=page.text.indexOf('\n');i>=0&&i<start;i=page.text.indexOf('\n',i+1))line++;
           output.scrollTop=Math.max(0,line*lineHeight-output.clientHeight/2);
         }
         grid?.show(projection,{match:{start,end}});

@@ -37,6 +37,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   const controls=options.map(name=>[name,get(name)]);
   const action=document.querySelector('#block-workspace');
   let generation=0,timer=null,queued=null,running=false,rows=[],index=-1,enterHeld=false;
+  let composing=false;
   const element=(tag,cls,text)=>{
     const node=document.createElement(tag);
     if(cls)node.className=cls;
@@ -55,6 +56,16 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     list.setAttribute('aria-busy','false');
     query.removeAttribute('aria-activedescendant');
   }
+  function revealSelection(){
+    const row=rows[index];
+    if(!dialog.open||!row)return;
+    // Narrow layouts wrap the context. In a short window the whole command
+    // may not fit, so keep the matched text itself in view.
+    const target=row.node.offsetHeight>list.clientHeight?row.match:row.node;
+    target.scrollIntoView({block:'nearest'});
+  }
+  const Observe=document.defaultView?.ResizeObserver;
+  if(Observe)new Observe(revealSelection).observe(list);
   function choose(next){
     if(!rows.length)return;
     rows[index]?.node.setAttribute('aria-selected','false');
@@ -62,7 +73,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     const {node}=rows[index];
     node.setAttribute('aria-selected','true');
     query.setAttribute('aria-activedescendant',node.id);
-    node.scrollIntoView({block:'nearest'});
+    revealSelection();
   }
   function jump(row){
     if(!dialog.open||!rows.includes(row))return;
@@ -90,10 +101,13 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       element('span','workspace-match-outcome',[outcome,elapsed].filter(Boolean).join(' · ')));
     node.append(head);
     if(hit.surface==='output')node.append(element('code','workspace-match-command',hit.label));
-    const line=element('code','workspace-match-preview');
+    const line=element('code','workspace-match-preview'),before=element('span');
+    // Clip the prefix from the left without reversing punctuation in paths
+    // or letting an RTL run change the position of the highlighted text.
+    before.append(query.value?element('bdi',null,row.before):inline(row.before));
     const match=[...hit.text.slice(0,242)];
-    line.append(element('span',null,row.before),element(query.value?'mark':'span',null,match.slice(0,120).join('')+(match.length>120?'…':'')),
-      element('span',null,row.after));
+    row.match=element(query.value?'mark':'span',null,match.slice(0,120).join('')+(match.length>120?'…':''));
+    line.append(before,row.match,element('span',null,row.after));
     node.append(line);
     row.node=node;
     node.addEventListener('click',()=>jump(row));
@@ -131,7 +145,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   }
   function schedule(delay=0){
     reset();
-    if(!dialog.open)return;
+    if(!dialog.open||composing)return;
     const panes=getPanes();
     if(!panes.length){status.textContent='No eligible local jsh panes.';return;}
     const term=query.value;
@@ -151,6 +165,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   }
   function open(term=''){
     if(dialog.open)return;
+    composing=false;
     query.value=term;
     scope.value='all';
     for(const [,button] of controls)button.setAttribute('aria-pressed','false');
@@ -159,8 +174,20 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     schedule();
   }
   action.addEventListener('click',()=>open());
-  query.addEventListener('input',event=>{if(event.isComposing)reset();else schedule(120);});
-  query.addEventListener('compositionend',()=>schedule(120));
+  // A refresh, option change or pane event may race a multi-key preedit.
+  // Invalidate immediately and let compositionend schedule the committed text.
+  function beginComposition(){
+    if(composing||!dialog.open)return;
+    composing=true;
+    reset();
+  }
+  query.addEventListener('compositionstart',beginComposition);
+  query.addEventListener('input',event=>{if(event.isComposing)beginComposition();else schedule(120);});
+  query.addEventListener('compositionend',()=>{
+    if(!composing)return;
+    composing=false;
+    schedule(120);
+  });
   scope.addEventListener('change',()=>schedule());
   get('refresh').addEventListener('click',()=>{query.focus();schedule();});
   for(const [,button] of controls)button.addEventListener('click',()=>{
@@ -170,13 +197,14 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   get('close').addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
+    composing=false;
     query.value='';
     if(rows.length||queued||list.getAttribute('aria-busy')==='true')reset();
     status.textContent='';
   });
   document.addEventListener('aether-tab-privacy-changed',()=>{if(dialog.open)schedule();});
   dialog.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.ctrlKey)return;
+    if(event.defaultPrevented||composing||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.ctrlKey)return;
     if(event.key==='Escape'){event.preventDefault();dialog.close();return;}
     if(event.key==='F5'){event.preventDefault();if(!event.repeat)schedule();return;}
     if(event.target!==query)return;

@@ -1,5 +1,6 @@
 import {surfaceLimit} from './command-block-limits.js';
-import {installBlockPreview} from './command-match-preview.js';
+import {outputMatchView} from './command-output-lines.js';
+import {freezeBlockMatches,installBlockPreview} from './command-match-preview.js';
 import {searchRecall} from './search-recall.js';
 
 const defaults=()=>({matchCase:false,regex:false,wholeWord:false,scope:'all',failed:false,bookmarked:false});
@@ -29,9 +30,31 @@ export function validateBlockHit(hit){
     start:hit.start,end:hit.end,text:hit.text,bookmarked:hit.bookmarked};
 }
 
+// The service returns consecutive matches from each surface. Distinguish
+// repeated labels using the preview's Unicode coordinates, without retaining
+// copies of any source text or putting output snippets in the results list.
+function repeatedLocations(hits,recordFor){
+  const locations=new Map();
+  if(!recordFor)return locations;
+  for(let start=0,end;start<hits.length;start=end){
+    const {record,surface}=hits[start];
+    end=start+1;
+    while(end<hits.length&&hits[end].surface===surface&&hits[end].record.sequence===record.sequence&&
+        hits[end].record.revision===record.revision)end++;
+    if(end===start+1)continue;
+    // A native scan can finish before the corresponding cards refresh.
+    // Omit unverifiable coordinates for this source only. Opening rechecks it.
+    let rows;
+    try{rows=freezeBlockMatches(hits.slice(start,end),recordFor);}
+    catch{continue;}
+    for(const {hit,line,column} of rows)locations.set(hit,`Line ${line} · Column ${column}`);
+  }
+  return locations;
+}
+
 // A result can outlive a refresh or an attachment. The caller resolves the
 // exact retained revision and this second check verifies the DOM projection.
-export function openBlockHit(document,card,hit,{focus=true,scroll=true}={}){
+export function openBlockHit(document,card,hit,{focus=true,scroll=true,view}={}){
   const output=hit.surface==='output';
   const textarea=output?card?.querySelector('textarea'):null;
   const target=textarea??card?.querySelector(output?'.command-block-annotated-output':'summary code');
@@ -49,6 +72,13 @@ export function openBlockHit(document,card,hit,{focus=true,scroll=true}={}){
   }
   if(scroll){
     target.scrollIntoView({block:'nearest'});
+    if(textarea){
+      // Workspace jumps are one-shot. The command search owns one layout
+      // across consecutive hits so long wrapped text is measured only once.
+      const active=view??outputMatchView(document);
+      try{active.reveal(textarea,text,hit.start,view&&!focus?hit.end:null);}
+      finally{if(!view)active.clear();}
+    }else view?.clear();
     // A long Unified output can span many screens. Reveal the matched
     // range itself even when the element already fills its scroll owner.
     if(range?.getBoundingClientRect){
@@ -65,7 +95,16 @@ export function openBlockHit(document,card,hit,{focus=true,scroll=true}={}){
 
 export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,copyText,onBookmark,onRefresh,onClose,onSelection}){
   const panel=document.querySelector('#command-block-panel'),form=document.querySelector('#command-block-search');
+  const view=outputMatchView(document),tools=form.closest?.('details');
+  tools?.addEventListener('toggle',()=>{if(!tools.open)view.clear();});
+  document.defaultView?.addEventListener?.('blur',view.clear);
+  document.defaultView?.addEventListener?.('resize',()=>view.reflow());
+  document.addEventListener?.('aether-terminal-font',()=>view.reflow(true));
+  document.fonts?.addEventListener?.('loadingdone',()=>view.reflow(true));
   const input=document.querySelector('#command-block-query'),results=document.querySelector('#command-block-matches');
+  panel.addEventListener('focusout',event=>{
+    if(!form.contains(event.relatedTarget)&&!results.contains(event.relatedTarget))view.clear();
+  });
   const status=document.querySelector('#command-block-search-status');
   const previous=document.querySelector('#command-block-match-previous'),next=document.querySelector('#command-block-match-next');
   const previewButton=document.querySelector('#command-block-preview');
@@ -90,7 +129,12 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     wholeWord:document.querySelector('#command-block-whole-word'),scope:document.querySelector('#command-block-scope'),
     failed:document.querySelector('#command-block-search-failed'),bookmarked:document.querySelector('#command-block-search-bookmarked')};
   let request=null,intentOwner=null,refreshingCards=false,refreshFocus=null,runningScan=null,queuedScan=null;
-  let composing=false;
+  let composing=false,compositionTimer=null;
+  function resetComposition(){
+    clearTimeout(compositionTimer);
+    compositionTimer=null;
+    composing=false;
+  }
   const intents=new Map();
   const session=owner=>typeof owner?.session==='string'&&Number.isInteger(owner.epoch)?JSON.stringify([owner.session,owner.epoch]):owner;
   const options=()=>({matchCase:!!controls.matchCase?.checked,regex:!!controls.regex?.checked,wholeWord:!!controls.wholeWord?.checked,
@@ -116,7 +160,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   function enterOwner(){
     const owner=getOwner();if(!owner)return null;
     if(intentOwner!==owner){
-      saveIntent();composing=false;
+      saveIntent();resetComposition();
       const saved=intents.get(session(owner));intentOwner=owner;
       const restored=saved?.invalid?saved.valid:saved;
       input.value=restored?.query??'';applyOptions(restored?.options??defaults());
@@ -163,13 +207,13 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     return new Promise((resolve,reject)=>{queuedScan={value,resolve,reject};drainScan();});
   }
   function retire(message=''){
-    request=null;cancelQueuedScan();results.replaceChildren();status.textContent=message;navigation(null);
+    request=null;view.clear();cancelQueuedScan();results.replaceChildren();status.textContent=message;navigation(null);
   }
   function invalidateForRefresh(){
     if(current(request)&&request.focusTarget)refreshFocus=request.focusTarget;
     saveIntent();refreshingCards=true;retire('Refreshing completed commands…');
   }
-  function suspend(){preview?.close();saveIntent();composing=false;retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
+  function suspend(){preview?.close();saveIntent();resetComposition();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
   function forget(owner){
     if(intentOwner&&session(intentOwner)===session(owner)){
       suspend();input.value='';applyOptions(defaults());
@@ -195,12 +239,16 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     const hit=value.hits[index];
     choose(value,index);
     if(scroll)revealResult(value.buttons[index]);
-    const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll});
-    if(!target){status.textContent='Refresh blocks to open this result, then search again.';return false;}
+    const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll,view});
+    if(!target){view.clear();status.textContent='Refresh blocks to open this result, then search again.';return false;}
     intents.get(session(value.owner))?.recall.remember(value.query,value.options);
     value.focusTarget=target;
     onSelection?.(hit.record);
-    status.textContent=`${value.browse?'Command':'Match'} ${index+1} of ${value.hits.length}.${limits(value)}`;return true;
+    status.textContent=selectionStatus(value);return true;
+  }
+  function selectionStatus(value){
+    const location=value.locations?.get(value.hits[value.index]);
+    return `${value.browse?'Command':'Match'} ${value.index+1} of ${value.hits.length}.${location?' '+location+'.':''}${limits(value)}`;
   }
   function limits(value){
     let message=value.capped?' The result limit was reached.':'';
@@ -241,17 +289,21 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       const found=validateResult(response);
       Object.assign(value,found,{validated:true});saveIntent();
       if(submitted)intent?.recall.remember(query,opts);
+      if(!value.browse)value.locations=repeatedLocations(found.hits,recordFor);
+      const items=[];
       for(const [index,hit] of found.hits.entries()){
         const item=document.createElement('li'),button=document.createElement('button');button.type='button';button.className='command-block-match';
-        button.textContent=`${hit.surface==='output'?'Output':'Command'} · #${hit.record.sequence} · ${hit.label} · ${index+1}`;
+        const location=value.locations?.get(hit);
+        button.textContent=`${hit.surface==='output'?'Output':'Command'} · #${hit.record.sequence} · ${location?location+' · ':''}${hit.label} · ${index+1}`;
         mark(button,false);
         button.addEventListener('click',()=>select(value,index));item.append(button);value.buttons.push(button);
         if(onBookmark){
           const mark=document.createElement('button');mark.type='button';mark.textContent=hit.bookmarked?'Unbookmark':'Bookmark';
           mark.addEventListener('click',()=>bookmark(value,index));item.append(mark);
         }
-        results.append(item);
+        items.push(item);
       }
+      results.replaceChildren(...items);
       navigation(value);
       status.textContent=`${found.hits.length?`${found.hits.length} ${value.browse?'completed commands':'matches in retained commands or captured output'}.`:
         value.browse?'No eligible completed commands.':'No matches in retained commands or captured output.'}${limits(value)}`;
@@ -260,7 +312,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       if(index>=0){
         if(retained>=0&&priorFocus?.isConnected!==false)value.focusTarget=priorFocus;
         choose(value,index);
-        status.textContent=`${value.browse?'Command':'Match'} ${index+1} of ${value.hits.length}.${limits(value)}`;
+        status.textContent=selectionStatus(value);
       }
     }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
   }
@@ -271,7 +323,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(intent){intent.selected=null;intent.rank=null;if(source!=='recall')intent.recall.edit();}
     retire();return search();
   }
-  function clearQuery(){composing=false;input.value='';return changed();}
+  function clearQuery(){resetComposition();input.value='';return changed();}
   function reset(){applyOptions(defaults());return clearQuery();}
   form.addEventListener('submit',event=>{event.preventDefault();return search({submitted:true});});
   // Never send IME preedit text to the matcher or save it as a pane's
@@ -281,11 +333,27 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     composing=true;
     retire();
   }
-  input.addEventListener('compositionstart',beginComposition);
-  input.addEventListener('compositionend',()=>{
+  function commitComposition(){
     if(!composing)return;
-    composing=false;
+    resetComposition();
     return changed();
+  }
+  input.addEventListener('compositionstart',()=>{
+    clearTimeout(compositionTimer);
+    compositionTimer=null;
+    beginComposition();
+  });
+  input.addEventListener('compositionend',event=>{
+    if(!composing)return;
+    // GTK can end the deleted preedit with empty data, then deliver a
+    // second compositionend with the committed character before keyup.
+    // A canceled pointer composition may have no corresponding keyup.
+    if(event?.data!=='')return commitComposition();
+    clearTimeout(compositionTimer);
+    compositionTimer=setTimeout(commitComposition,180);
+  });
+  input.addEventListener('keyup',event=>{
+    if(compositionTimer!==null&&!event.isComposing)return commitComposition();
   });
   input.addEventListener('input',event=>{
     if(event?.isComposing)return beginComposition();
