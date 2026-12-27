@@ -1,7 +1,9 @@
 //! Resolve native Codex file actions entirely on the local PTY owner. Never
 //! accept a renderer-supplied path or read the desktop clipboard.
 use super::{Attachment, LocalSessions};
-use crate::codex_preview::{open_system, Action, Feedback, Poll, Preview, Resume, Target};
+use crate::codex_preview::{
+    open_system, Action, Feedback, Poll, Preview, Resume, Target, ZoomProfile,
+};
 use crate::vim9_workbench::shell;
 use jterm_engine::{frame::CellFrame, grid::Color};
 use std::sync::{Arc, Mutex};
@@ -393,7 +395,7 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                     );
                 }
                 Ok(Poll::Restore(Some(Target::System(path)))) => {
-                    if open_system(&path).is_err() {
+                    if open_system(&path, ZoomProfile::Percent).is_err() {
                         host.notify(owner.session, Some("Could not open the system viewer."));
                     }
                 }

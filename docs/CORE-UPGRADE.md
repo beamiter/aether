@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 592a714 · 2026-12-27
+
+The session, bridge and desktop use `592a714abc99d4ed0af2bf687ddb613d0217d813` for the shared Codex preview queue, source excerpts and WebKit HTML viewer.
+
 ## 3edab78 · 2026-12-27
 
 The session, bridge and desktop use `3edab7895e2767fc4f2129f284c3d3df8fe5d978` for original filename projection, editable keycaps and the shared native grapheme fast path.

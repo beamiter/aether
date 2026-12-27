@@ -20,7 +20,7 @@ mod cli;
 #[cfg(target_os = "linux")]
 mod codex_ide;
 #[cfg(target_os = "linux")]
-mod codex_preview;
+use jterm_core::codex_preview;
 #[cfg(not(target_os = "linux"))]
 mod codex_ide {
     #[derive(Default)]
