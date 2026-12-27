@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 6a157a4 · 2026-12-27
+
+The session, bridge and desktop use `6a157a40c24f9c3052334b75f84e0ea0cf29ad85` for shared diagnostic locations, artifact URI validation, terminal handoff and history rendering.
+
 ## 8c5ae2a · 2026-12-26
 
 The session, bridge and desktop use `8c5ae2ab654ff72df348a1b8ff71dcdf72f7e02f` for stream audio continuity and DMA-BUF negotiation.

@@ -1142,3 +1142,81 @@ test('a failed refresh clears stale copy labels along with the marks',async()=>{
   assert.equal(h.get('-all').disabled,true);
   assert.match(h.get('-status').textContent,/invalid/);
 });
+
+test('columns respect the requested source lines, spans and explicit positions',async()=>{
+  const h=harness();
+  const values=[
+    'src/İtem.RS:12:04','Program.cs(8,3)','README.md#L7C2',
+    'https://example.test:7/x.rs?q=4#L7C8-L9C3','sandbox:/mnt/data/a.csv#L5C4',
+    './src/main.rs:7','./log.rs:8-17','./log.rs#L8-17','./last.rs:1:4294967295',
+    './#️⃣.rs#L8C7','./*️⃣.rs:8:7','./1️⃣.rs:8:7',
+  ];
+  const items=values.map(value=>({kind:value.startsWith('https:')?'URL':'Path',value,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  const check=(query,...indices)=>{
+    h.filter(query);
+    assert.doesNotMatch(h.get('-status').textContent,/Invalid/,query);
+    assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),
+      indices.map(i=>values[i]),query);
+  };
+  check('line:7 col:2',2);
+  check('line:7 -col:2',3,5);
+  check('列号：8 行号：7',3);
+  check('column:1-4 line:9',3);
+  check('列：4 行号：8 ext:rs',3);
+  check('col:5 line:9');
+  check('line:12 ext:rs -col:4',6,7);
+  check('name:i\u0307tem.rs col:4',0);
+  check('col:4,3 -type:url',0,1,4);
+  check('line:1 col:4294967295',8);
+  check('name:#️⃣.rs line:8 col:7',9);
+  check('name:*️⃣.rs line:8 col:7',10);
+  check('line:8 col:7 -type:url',9,10,11);
+  h.key('Enter',{shiftKey:true});await tick();
+  assert.deepEqual(h.writes,[JSON.stringify(values.slice(9))]);
+});
+
+test('invalid column exclusions suspend marking and all copy routes, including stale clicks',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  const stale=h.get('-items').children[0];
+  for(const query of ['col:','-column:','列号：0','col:-5','-col:2-','列：-1','col:9-8',
+      'col:1-4294967296','col:1、,3','col:2:7','type:url -列号：４','-column:+1']){
+    h.filter(query);
+    assert.match(h.get('-status').textContent,/Invalid column/,query);
+    assert.equal(h.get('-items').children.length,0);
+    assert.equal(h.get('-all').disabled,true);
+    assert.equal(h.get('-json').disabled,true);
+    assert.equal(h.get('-mark').disabled,true);
+    stale.click();h.key('Enter');h.key('Enter',{ctrlKey:true});h.key('Enter',{shiftKey:true});
+    h.key('1',{altKey:true});assert.deepEqual(h.writes,[]);
+  }
+  h.filter('line:42 -col:1-5');
+  h.key('Enter');await tick();
+  assert.deepEqual(h.writes,['./a.rs:42']);
+});
+
+test('ports, malformed anchors and ambiguous endpoints never supply coordinates',async()=>{
+  const h=harness();
+  const items=['https://host:7/path:7:2?q=2','https://host:7/#L7C2','./bad.rs:7:0',
+    './bad.rs#L7C2-L8','./bad.rs#L7-L8C2','./bad.rs#L7C3-L7C2','./bad.rs#L7C3-L6C4',
+    './bad.rs:8-9#L7C2','./bad.rs#L8#L7C2','127.0.0.1:7:2','./bad.rs(7,0)',
+    'example.test:7-8','//example.test:443/x.rs:7-8','./good.rs:7:2']
+    .map(value=>({kind:value.startsWith('https:')?'URL':'Path',value,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  h.filter('line:7');h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,['./good.rs:7:2']);
+});
+
+test('parentheses in path stems are distinct from explicit compiler locations',async()=>{
+  const h=harness();
+  const values=['./note(1):8-10','./note.rs(1):8-10','./note.rs(0):8-10','./#L8','./note(3,1):8-10'];
+  const items=values.map(value=>({kind:'Path',value,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  h.filter('line:8');
+  assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),
+    [values[0],values[2],values[4]]);
+  h.filter('name:*');
+  assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),
+    [values[0],values[1],values[2],values[4]]);
+});

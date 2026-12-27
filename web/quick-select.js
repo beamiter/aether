@@ -52,14 +52,76 @@ function lineMatches(lines,{ranges,exclude}){
   return overlap!==exclude;
 }
 
-const anchor=fragment=>lineRange(/^l([0-9]+)(?:-l([0-9]+))?$/.exec(fragment));
+// Keep each column on its own line. A multi-line span can end at a
+// smaller column, but both column endpoints must be explicit.
+function anchor(fragment){
+  const pair=/^l([0-9]+)c([0-9]+)(?:-l([0-9]+)c([0-9]+))?$/.exec(fragment);
+  if(!pair)return lineRange(/^l([0-9]+)(?:-l?([0-9]+))?$/.exec(fragment));
+  const first=Number(pair[1]),last=Number(pair[3]??pair[1]);
+  const start=Number(pair[2]),end=Number(pair[4]??pair[2]);
+  if(![first,last,start,end].every(validPosition)||last<first||(last===first&&end<start))return null;
+  return {first,last,start,end};
+}
 
-// Derive both filters once from the search key. Keep the copy payload intact.
+function matchesLocation(span,lines,columns){
+  const onLines=range=>lines.every(group=>lineMatches(range,group));
+  if(!onLines(span))return false;
+  if(!columns.length)return true;
+  if(span?.start==null)return columns.every(group=>group.exclude);
+  const {first,last,start,end}=span;
+  if(first===last)return columns.every(group=>lineMatches({first:start,last:end},group));
+  // An interior line covers every column. There are at most four possible
+  // subspans, irrespective of how many line and column terms were entered.
+  const allowed=[true];
+  return columns.every(({ranges,exclude})=>{
+    const from=ranges.some(r=>r.last>=start)?first:first+1;
+    const to=ranges.some(r=>r.first<=end)?last:last-1;
+    const index=(from-first)*2+(last-to);
+    const hit=from<=to&&(allowed[index]??=onLines({first:from,last:to}));
+    return hit!==exclude;
+  });
+}
+
+// A keycap base is a literal character, never a fragment marker or wildcard.
+const fragmentMarker=/#(?!\ufe0f?\u20e3)/u;
+const wildcard=/\*(?!\ufe0f?\u20e3)/u;
+const ipv4=value=>{
+  const parts=value.split('.');
+  return parts.length===4&&parts.every(p=>/^(?:0|[1-9][0-9]{0,2})$/.test(p)&&Number(p)<256);
+};
+
+function diagnosticLocation(leaf){
+  const location=/\(([0-9]+)(?:,([0-9]+))?\)$/.exec(leaf);
+  if(location){
+    const name=leaf.slice(0,location.index),dot=name.lastIndexOf('.');
+    const extension=name.slice(dot+1),line=Number(location[1]);
+    const col=location[2]===undefined?null:Number(location[2]);
+    if(dot>0&&!/[:?=]/.test(name)&&!fragmentMarker.test(name)&&/[a-z]/.test(extension)&&
+        /^[a-z0-9_+-]+$/.test(extension)&&validPosition(line)&&(col===null||validPosition(col))){
+      return {name,lines:{first:line,last:line,start:col,end:col}};
+    }
+  }
+  return null;
+}
+
+function localRange(value,leaf){
+  if(leaf===value||!leaf.includes('-'))return null;
+  const suffix=/:([0-9]+)-([0-9]+)$/.exec(leaf);
+  if(!suffix||!suffix.index||!/[\\/]/.test(value))return null;
+  const name=leaf.slice(0,suffix.index),root=value.split(/[\\/]/,1)[0];
+  if(name==='.'||name==='..'||/[:?]/.test(name)||fragmentMarker.test(name)||
+      diagnosticLocation(name)||
+      (root.includes(':')&&!/^[a-z]:(?:\\|\/(?!\/))/.test(value))||
+      (value.startsWith('//')&&(/[@:#]/.test(value.slice(2).split('/',1)[0])||value.includes('?'))))return null;
+  const lines=lineRange(suffix);
+  return lines?{name,lines}:null;
+}
+
+// Parse only the folded search key. Keep the original clipboard text intact.
 function fileParts(item){
   if(item.kind!=='Path'&&item.kind!=='URL')return {name:''};
   const value=item.search.slice(item.kind.length+1);
   if(item.kind==='URL'||value.startsWith('sandbox:/mnt/data/')){
-    // Neither a port nor a query parameter is a source line.
     const hash=value.indexOf('#');
     let path=hash<0?value:value.slice(0,hash);
     if(item.kind==='URL'){
@@ -71,28 +133,23 @@ function fileParts(item){
     return {name,lines:name&&hash>=0?anchor(value.slice(hash+1)):null};
   }
   const leaf=value.slice(Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'))+1);
+  const range=localRange(value,leaf);
+  if(range)return range;
   const hash=leaf.lastIndexOf('#');
   if(hash>=0){
     const lines=anchor(leaf.slice(hash+1)),name=leaf.slice(0,hash);
-    if(lines)return {name,lines:name&&!name.includes('#')?lines:null};
+    if(lines&&!fragmentMarker.test(name)&&!/[?:]/.test(name))return {name,lines:name?lines:null};
   }
-  // Match the native compiler-location parser. A malformed column must
-  // not be reinterpreted as a line number.
-  const location=/\(([0-9]+)(?:,([0-9]+))?\)$/.exec(leaf);
-  if(location){
-    const name=leaf.slice(0,location.index),dot=name.lastIndexOf('.');
-    const extension=name.slice(dot+1),line=Number(location[1]);
-    if(dot>0&&!/[:#?=]/.test(name)&&/[a-z]/.test(extension)&&/^[a-z0-9_+-]+$/.test(extension)
-      &&validPosition(line)&&validPosition(Number(location[2]??1))){
-      return {name,lines:{first:line,last:line}};
-    }
-  }
+  const diagnostic=diagnosticLocation(leaf);
+  if(diagnostic)return diagnostic;
   // Keep the existing filename filter for zero-based tool output.
   const suffix=/:([0-9]+)(?::([0-9]+))?$/.exec(leaf);
   if(suffix){
     const name=leaf.slice(0,suffix.index),line=Number(suffix[1]);
-    const valid=name&&!/[:#?]/.test(name)&&validPosition(line)&&validPosition(Number(suffix[2]??1));
-    return {name,lines:valid?{first:line,last:line}:null};
+    const col=suffix[2]===undefined?null:Number(suffix[2]);
+    const valid=name&&!/[:?]/.test(name)&&!fragmentMarker.test(name)&&validPosition(line)&&
+      (col===null||(validPosition(col)&&(leaf!==value||!ipv4(name))));
+    return {name,lines:valid?{first:line,last:line,start:col,end:col}:null};
   }
   return {name:leaf};
 }
@@ -121,7 +178,7 @@ function matchingItems(items,query,selectedType,marked){
   if(query.length>2048)return {matches:[],error:'Filter is limited to 2,048 characters'};
   let allowed=selectedType?[selectedType]:kinds,origins=['grid','history'];
   let markFilter=null;
-  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[];
+  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[],columns=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
   // Skip an entire quoted term, including any type-like text inside it.
@@ -129,7 +186,7 @@ function matchingItems(items,query,selectedType,marked){
   let match;
   while((match=terms.exec(text))){
     const token=match[0];
-    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号|is|状态)[:：](.*)$/u.exec(token);
+    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号|col|column|列号|列|is|状态)[:：](.*)$/u.exec(token);
     const name=term&&(term[2]==='name'||term[2]==='文件名');
     let value=name?term[3]:token;
     const close=phraseEnds.get(value[0]);
@@ -148,7 +205,7 @@ function matchingItems(items,query,selectedType,marked){
       if(!value||/[\/\\?"“”「」『』]/u.test(value)){
         return {matches:[],error:'Invalid filename · Try name:main.rs or -文件名：*.test.* · Only * is a wildcard'};
       }
-      names.push({parts:value.split('*'),exclude:Boolean(term[1])});
+      names.push({parts:value.split(wildcard),exclude:Boolean(term[1])});
       continue;
     }
     if(!term){words.add(token);continue;}
@@ -159,6 +216,12 @@ function matchingItems(items,query,selectedType,marked){
       if(markFilter!==null&&markFilter!==expected)
         return {matches:[],error:'Choose either marked or unmarked values'};
       markFilter=expected;
+      continue;
+    }
+    if(['col','column','列号','列'].includes(term[2])){
+      const group=lineGroup(term[3],Boolean(term[1]));
+      if(!group)return {matches:[],error:'Invalid column · Try col:2,4-9 or -列号：5'};
+      columns.push(group);
       continue;
     }
     if(term[2]==='line'||term[2]==='行号'){
@@ -190,10 +253,10 @@ function matchingItems(items,query,selectedType,marked){
   const matches=items.filter(item=>{
     if(markFilter!==null&&marked.has(item)!==markFilter)return false;
     if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
-    if(extensions.length||names.length||lines.length){
+    if(extensions.length||names.length||lines.length||columns.length){
       // Search keys stay fixed until a fresh snapshot replaces the items.
       const file=item.file??=fileParts(item);
-      if(!lines.every(group=>lineMatches(file.lines,group)))return false;
+      if(!matchesLocation(file.lines,lines,columns))return false;
       const leaf=file.name;
       if(names.some(({parts,exclude})=>filenameMatches(leaf,parts)===exclude))return false;
       if(!extensions.every(({suffixes,exclude})=>suffixes.some(suffix=>

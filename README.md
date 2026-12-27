@@ -790,9 +790,8 @@ to exclude older output. An empty or unknown source disables copying.
 
 History is available for the current local jsh session. Quick Select checks
 up to 32 recent commands, skipping restored or truncated captures and rows
-marked as concealed. The pinned engine can discard style metadata in
-heavily styled output. When it does, the picker cannot identify concealed
-text in that capture. Plain shells and alternate-screen applications supply
+marked as concealed. In heavily styled output the engine masks concealed
+bytes before dropping style metadata. Plain shells and alternate-screen applications supply
 only the displayed grid. Refreshing rereads the same terminal.
 
 A displayed path such as `“./monthly report.pdf”` stays in one piece. Use
@@ -817,6 +816,13 @@ UNC paths such as `\\server\share\Main.cpp` also work. At the start of a
 diagnostic line, `C:\My Project\Main.cpp(42): error` can contain spaces.
 Elsewhere, quote the entire path when it contains spaces.
 
+Quick Select keeps spaces in stack traces. For `File "/work/my app/main.py", line 14`,
+use `ext:py line:14` to copy `/work/my app/main.py:14`. For
+`at parse (/work/a b.ts:14:2)`, use `line:14 col:2` to copy `/work/a b.ts:14:2`.
+It also recognizes Rust source arrows, Java frames, .NET source lines,
+Go trace locations and quoted compiler paths. A keycap such as `*️⃣`
+in a filename is literal. Only a plain `*` acts as a wildcard.
+
 For a search result such as `src/lib.rs:8:2:let value = 1;`, Quick Select
 offers `src/lib.rs:8:2` and scans the rest of the line separately. This
 also works with `rg -n` output without a column. The location must start
@@ -828,8 +834,12 @@ Use `line:8` or `行号：8` to find `src/lib.rs:8:2`, `Program.cs(8,3)` and
 file links whose anchor spans line 8, such as `README.md#L7-L12`.
 Try `ext:rs line:7,12-20 -line:15` to select Rust locations on line 7
 or lines 12 through 20 and exclude any span that covers line 15.
-Only positive line numbers count. Columns, ports and URL query values
-are ignored. Incomplete or reversed ranges disable copying.
+Use `col:3,5-8`, `column:3` or `列号：3` to filter explicit columns.
+For a span such as `#L7C8-L9C3`, `line:9 col:3` matches, while
+`line:9 col:4` does not. Local paths like `./main.rs:7-12` and links
+ending in `#L7-12` can match a line range without supplying a column.
+Only positive positions count. Ports and URL query values are ignored.
+Incomplete or reversed filter ranges disable copying.
 
 With no marks, press `Shift+Enter` or choose **Copy JSON** to copy all filtered values
 as a JSON array of strings in display order. Even a single match keeps
@@ -1440,7 +1450,12 @@ also releases a terminal continued from that project.
 In an Aether SSH shell, run `jterm-sessiond --jterm-live-sessions` on the host,
 then `jterm-sessiond --jterm-reattach RUNTIME_EPOCH` to continue the listed live
 provider terminal there. Close the shell view or press **Ctrl+]** to release
-that lease.
+that lease. For a readable list add `--table`. To choose without copying an
+epoch, run `jterm-sessiond --jterm-reattach --pick` in an interactive shell.
+Enter a number or press **Esc** to cancel. Aether and the four native
+frontends also accept these flags locally. A session that has restarted
+or acquired another writer cannot be selected from a stale menu.
+
 Use **Remove from Workspace** on an idle local CLI conversation to review and
 remove its catalog entry and indexed evidence. The original transcript belongs
 to the CLI provider.
