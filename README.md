@@ -1576,8 +1576,8 @@ ImageMagick and Python Pillow.
 
 ## Terminal appearance
 
-Open **Appearance** to choose the terminal font family and size. The new
-font applies to the live grid, retained commands, plain or styled output and
+Open **Appearance** to choose the terminal font family and size. **Save settings**
+applies the font to the live grid, retained commands, plain or styled output and
 filtered output immediately. **Interface size** controls labels and buttons
 separately. Block, Unified and Chat reuse the terminal foreground, background,
 selection and ANSI palette. Changing the theme recolors retained ANSI indices
@@ -2099,18 +2099,31 @@ custom theme from `$XDG_CONFIG_HOME/aether/themes` (normally
 `~/.config/aether/themes`). Custom files use the shared theme TOML format.
 **Refresh themes** reloads the available files. Selecting a theme previews
 the prompt, ANSI swatches and default foreground/background contrast.
+
 **Customize…** opens a private copy of that palette. Edit the foreground,
 background, cursor and 16 ANSI colors with the swatches or six-digit hex
 fields. Use the arrow keys on the numbered swatches and press Enter to
 edit a color. The editor shows text and cursor contrast against the
 background. Low contrast is a warning and leaves your colors unchanged.
-Restore any edited color individually or choose **Reset colors** to
-restore the starting palette. **Save copy**
-creates a new TOML file without overwriting existing files or changing the
-live terminal. Choose **Apply theme** separately. Safe mode disables creation.
-**Apply theme** adapts the interface for light or dark colors and saves the
-selection in `aether/appearance.json` in the user configuration directory and
-updates every retained local terminal. New local shells inherit the selection.
+Restore one color or use **Reset colors** to recover the starting palette.
+Until you close the editor, **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z`
+or `Ctrl+Y`) cover the last 64 color edits, including resets and unfinished hex values.
+In **Theme name**, the shortcuts edit the name instead.
+
+Finish composing text with your input method before saving a copy or settings.
+**Save copy** creates a new TOML file and leaves the theme in preview.
+If the name already exists, your edits and undo history stay available.
+Change the name and retry. Safe mode disables creation.
+**Apply theme** adapts the interface for light or dark colors, updates every
+retained local terminal and saves the selection in `aether/appearance.json`
+in the user configuration directory. New local shells inherit the selection.
+
+While **Appearance** stays open, applying or refreshing themes preserves
+unsaved terminal and companion preferences. Untouched fields can update.
+**Save settings** saves the current preferences and leaves the previewed theme
+unapplied. Save again for edits made while waiting.
+Reopening **Appearance** starts from saved settings and the applied theme.
+
 The optional shell-to-Vim bridge and companion preferences have a private
 `aether/workbench.json` file. This keeps the original terminal preferences
 readable by releases that predate these options. If that optional file cannot

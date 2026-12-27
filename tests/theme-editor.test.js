@@ -23,7 +23,7 @@ function fixture(save){
     scrollIntoView(){this.revealed=true;},
     edit(value){this.value=value;this.events.input();},
   });
-  const document={createElement:node,querySelector(selector){
+  const document={...node(),body:node(),createElement:node,querySelector(selector){
     if(!elements.has(selector))elements.set(selector,node());
     return elements.get(selector);
   }};
@@ -207,4 +207,160 @@ test('only an exact native receipt previews the copy, with one save in flight an
   const third=h.submit();saves[2].resolve({name:'Sky 2',preview});await third;
   assert.deepEqual(h.created,[{name:'Sky 2',preview}]);
   assert.equal(h.get('').open,false);
+});
+
+const row=(h,i)=>i<3?h.get('primary').children[i]:h.get('ansi').children[i-3];
+function shortcut(h,target,key,extra={}){
+  let blocked=false;
+  h.get('form').events.keydown({key,target,ctrlKey:true,preventDefault(){blocked=true;},...extra});
+  return blocked;
+}
+
+test('undo and redo group a hex edit, picker drag, restore and palette reset without editing the name',()=>{
+  const h=fixture(()=>assert.fail('history cannot save'));
+  const undo=h.get('undo'),redo=h.get('redo'),name=h.get('name');
+  const [,picker,bg,restore]=row(h,1).children;
+  const [,last,ansi]=row(h,18).children;
+  assert.ok(undo.disabled&&redo.disabled);
+  name.edit('Test');
+  for(const value of ['', 'a', 'ab', 'abc','abcd','abcde','abcdef'])bg.edit(value);
+  bg.events.blur();
+  last.edit('#123456');last.edit('#222222');last.edit('#333333');last.events.change();
+  assert.ok(shortcut(h,ansi,'z'));
+  assert.equal(ansi.value,'#0F78F0');
+  assert.equal(bg.value,'#ABCDEF');
+  assert.ok(shortcut(h,bg,'z'));
+  assert.equal(bg.value,'#15212D');
+  assert.equal(picker.value,'#15212d');
+  assert.equal(h.get('sample').style.backgroundColor,'rgb(21 33 45)');
+  assert.ok(undo.disabled);
+  assert.ok(shortcut(h,bg,'Z',{shiftKey:true}));
+  assert.ok(shortcut(h,bg,'y'));
+  assert.equal(ansi.value,'#333333');
+  assert.equal(h.get('swatches').children[15].style.backgroundColor,'#333333');
+  assert.ok(redo.disabled);
+  restore.events.click();
+  assert.equal(bg.value,'#15212D');
+  undo.events.click();
+  assert.equal(bg.value,'#ABCDEF');
+  h.get('reset').events.click();
+  assert.equal(ansi.value,'#0F78F0');
+  assert.ok(redo.disabled);
+  undo.events.click();
+  assert.equal(ansi.value,'#333333');
+  assert.equal(bg.value,'#ABCDEF');
+  assert.equal(shortcut(h,name,'z'),false);
+  assert.equal(shortcut(h,bg,'z',{altKey:true}),false);
+  assert.equal(name.value,'Test');
+  bg.edit('#FF0000');
+  assert.ok(redo.disabled);
+});
+
+test('palette history restores invalid hex with its own last valid preview and is isolated by open',()=>{
+  const h=fixture(()=>assert.fail('editing cannot save'));
+  const undo=h.get('undo'),redo=h.get('redo');
+  const [,picker,bg]=row(h,1).children;
+  h.get('name').edit('Sky');
+  bg.edit('aabbcc');bg.edit('#cc');
+  h.get('reset').events.click();
+  assert.equal(h.get('save').disabled,false);
+  undo.events.click();
+  assert.equal(bg.value,'#cc');
+  assert.equal(picker.value,'#aabbcc');
+  assert.equal(h.get('contrast').textContent,'Text —\nCursor —');
+  assert.equal(h.get('sample').style.backgroundColor,'rgb(170 187 204)');
+  assert.ok(h.get('save').disabled);
+  undo.events.click();
+  assert.equal(bg.value,'#AABBCC');
+  assert.equal(h.get('save').disabled,false);
+  redo.events.click();assert.ok(h.get('save').disabled);
+  h.get('cancel').events.click();h.editor.open('dark',palette,labels);
+  assert.ok(undo.disabled&&redo.disabled);
+  bg.edit('#FFFFFF');
+  assert.equal(row(h,1).children[2].value,'#15212D');
+  assert.ok(undo.disabled&&redo.disabled);
+});
+
+test('name and color preedit cannot save early or update the committed palette',async()=>{
+  const saves=[],h=fixture(async draft=>{saves.push(draft);return {name:draft.name,preview:palette};});
+  const bg=row(h,1).children[2],name=h.get('name');
+  name.edit('Sky');
+  name.events.compositionstart();
+  name.edit('kong');
+  assert.ok(h.get('save').disabled);
+  name.events.compositionend({data:''});
+  name.edit('空');
+  await h.submit();assert.deepEqual(saves,[]);
+  name.events.keyup({key:'Enter'});
+  assert.equal(h.get('save').disabled,false);
+  bg.events.compositionstart();
+  bg.edit('#ffffff');
+  assert.equal(h.get('sample').style.backgroundColor,'rgb(21 33 45)');
+  assert.ok(h.get('save').disabled&&h.get('reset').disabled);
+  assert.equal(shortcut(h,bg,'z',{isComposing:true}),false);
+  await h.submit();assert.deepEqual(saves,[]);
+  bg.edit('#15212D');bg.events.compositionend({data:'x'});
+  assert.equal(h.get('save').disabled,false);
+  await h.submit();assert.equal(saves.length,1);
+  assert.equal(saves[0].name,'空');
+});
+
+test('tracked Enter survives GTK modifier release until the matching physical key comes up',()=>{
+  const h=fixture(()=>assert.fail('unexpected save'));
+  const swatch=h.get('swatches').children[0].children[0];
+  const input=row(h,3).children[2];
+  h.get('name').edit('Sky');
+  const press=(target,shiftKey=false)=>shortcut(h,target,'Enter',{code:'Enter',repeat:false,ctrlKey:false,shiftKey});
+  assert.equal(press(swatch,true),false);
+  swatch.events.click();
+  h.document.events.keyup({key:'Shift',code:'ShiftLeft'});
+  assert.ok(press(input));
+  h.document.events.keyup({key:'Enter',code:'NumpadEnter'});
+  assert.ok(press(input));
+  h.document.events.keyup({key:'Enter',code:'Enter'});
+  assert.equal(press(input),false);
+});
+
+test('a failed save preserves palette history and in-flight controls cannot rewrite it',async()=>{
+  let fail;
+  const h=fixture(()=>new Promise((_,reject)=>{fail=reject;}));
+  const bg=row(h,1).children[2];
+  h.get('name').edit('Sky');bg.edit('445566');bg.focus();
+  const saving=h.submit();
+  h.document.activeElement=h.document.body; // browsers blur a disabled control
+  assert.ok(h.get('undo').disabled&&h.get('redo').disabled);
+  h.get('undo').events.click();assert.equal(bg.value,'445566');
+  fail(Error('already exists'));await saving;
+  assert.match(h.get('status').textContent,/already exists/);
+  assert.equal(h.document.activeElement,bg);
+  assert.equal(h.get('undo').disabled,false);
+  h.get('undo').events.click();
+  assert.equal(bg.value,'#15212D');
+});
+
+test('dragging back through the original color cannot overwrite an earlier undo step',()=>{
+  const h=fixture(()=>assert.fail('editing cannot save'));
+  const bg=row(h,1).children[2],picker=row(h,18).children[1];
+  bg.edit('222222');
+  picker.edit('#333333');picker.edit('#0f78f0');picker.edit('#444444');picker.events.change();
+  h.get('undo').events.click();
+  assert.equal(bg.value,'#222222');
+  assert.equal(picker.value,'#0f78f0');
+  const undo=h.get('undo'),redo=h.get('redo');
+  undo.focus();undo.events.click();
+  assert.equal(bg.value,'#15212D');
+  assert.equal(h.document.activeElement,redo);
+  redo.events.click();redo.events.click();
+  assert.equal(h.document.activeElement,undo);
+});
+
+test('only the most recent 64 color steps are kept and the original remains available through reset',()=>{
+  const h=fixture(()=>assert.fail('editing cannot save'));
+  const bg=row(h,1).children[2];
+  for(let i=1;i<=65;i++)bg.edit(i.toString(16).padStart(6,'0'));
+  for(let i=0;i<64;i++)h.get('undo').events.click();
+  assert.ok(h.get('undo').disabled);
+  assert.equal(bg.value,'#000001');
+  h.get('reset').events.click();
+  assert.equal(bg.value,'#15212D');
 });

@@ -1424,6 +1424,13 @@ def exercise_theme_preview(driver, owned):
         document.querySelector('#theme-color-1').getAttribute('aria-invalid') === 'true'""")
     driver.click("#theme-editor-reset")
     assert driver.execute("return document.querySelector('#theme-color-1').value") == "#FAFAFA"
+    driver.click("#theme-editor-undo")
+    check(driver, """document.querySelector('#theme-color-1').value === '#12zz45' &&
+        document.querySelector('#theme-editor-save').disabled""", "Undo lost the invalid color draft")
+    driver.click("#theme-editor-redo")
+    check(driver, """document.querySelector('#theme-color-1').value === '#FAFAFA' &&
+        document.querySelector('#theme-editor-name').value === arguments[0] &&
+        !document.querySelector('#theme-editor-save').disabled""", "Redo did not recover the reset palette", theme_name)
     driver.click("#theme-editor-cancel")
     assert not target.exists() and (config / "appearance.json").read_bytes() == before
     customize()
@@ -1454,7 +1461,7 @@ def exercise_theme_preview(driver, owned):
         !document.querySelector('#appearance-theme').disabled &&
         document.querySelector('#appearance-contrast').textContent.startsWith('Applied')""",
         "saved custom theme could not be reloaded", theme_name)
-    print(json.dumps({"theme_editor_cancel": True, "private_copy": True, "no_overwrite": True,
+    print(json.dumps({"theme_editor_cancel": True, "theme_undo_redo": True, "private_copy": True, "no_overwrite": True,
                       "nineteen_colors": True, "explicit_apply": True}), flush=True)
     driver.click('#appearance-theme option[value="aether-default"]')
     driver.click("#appearance-apply")
