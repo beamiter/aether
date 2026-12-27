@@ -305,6 +305,14 @@ added and attribute changes in the command panel. Compare repeated runs of
 the same backend and build profile under similar load. Timings include
 WebDriver input pacing and have no pass threshold.
 
+`scripts/test-command-output-position-webkit.py` takes the same arguments
+and uses two local jsh panes. It scrolls a plain Block output and a colored
+Chat output with Page Down, switches panes and checks the pixel positions.
+Splitting the window changes the line breaks in both outputs. A mix of
+short and long lines lets the test verify which source row is visible
+without using Aether's own position calculation. The test also finishes
+a command in the background, checks the unread count and returns to Live.
+
 `scripts/test-command-block-navigation-webkit.py` uses two real jsh PTYs to
 verify completed command order, failed command boundaries, bookmark wrapping,
 and the selected block's output edges. The test checks that each pane keeps
