@@ -247,6 +247,12 @@ def exercise(driver, owned, args):
 
         measure("jump_forward", lambda: driver.type(search, "\ue015" * 24), at(24))
         measure("jump_and_wrap", lambda: driver.type(search, "\ue013" * 24), at(500))
+        # Send the keys in the same WebDriver request as the query. A scan
+        # may be queued or running when navigation reaches the input field.
+        for label, key, index in (("down", "\ue015", 3), ("up", "\ue013", 498), ("f3", "\ue033", 3)):
+            driver.type("#command-block-query-clear", "\ue007")
+            check("reset completed commands", lambda r: not r["query"] and r["count"] == 5)
+            measure("typed_" + label, lambda: driver.type(search, "ampneedle" + key * 3), at(index))
         assert sequence() == before and state()["draftEmpty"]
         driver.type(search, "\ue00c")
         driver.close_terminal()

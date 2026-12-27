@@ -481,6 +481,80 @@ def exercise_vim9(driver, fixtures, root, control, ime, keyboard, compositor):
             "automatic_bridge_loss_fallback": True, "same_vim_pid_and_pty": True,
             "saved_from_fallback_and_reaped": True}
 
+def exercise_command_search(driver, fixtures, root, control, ime, keyboard):
+    """Keep candidate text out of a broad command search and navigate on commit."""
+    wait = fixtures["wait_for"]
+    query = "#command-block-query"
+    tool = root / "search-output.py"
+    tool.write_text("from pathlib import Path\n"
+                    "for i in range(1200): print(f'{i:04} ampneedle 你 中文')\n"
+                    "(Path.home() / 'output-written').touch()\n")
+
+    def ready():
+        return driver.execute("return !document.querySelector('#workflows').disabled;")
+
+    driver.type("#open-integrated", "\ue007")
+    wait(ready, "integrated shell did not reach the prompt")
+    driver.type("#input", f"/usr/bin/python3 -I {shlex.quote(str(tool))}")
+    driver.type("#send", "\ue007")
+    wait(lambda: (root / "HOME/output-written").is_file() and ready(), "fixture did not finish")
+    driver.execute("document.querySelector('#ime-input').focus()")
+    keyboard("-M", "ctrl", "-M", "shift", "-k", "g", "-m", "shift", "-m", "ctrl")
+    wait(lambda: driver.execute("return document.activeElement.id === 'command-block-query'"),
+         "command search did not get focus")
+    driver.type(query, "ampneedle ")
+    wait(lambda: driver.execute("return document.querySelector('#command-block-matches').childElementCount === 500"),
+         "missing broad search results")
+    # Hold the native response intact so the real keys deterministically
+    # arrive during the scan. Count only trusted keyboard and IME events.
+    driver.execute("""
+        const q = document.getElementById('command-block-query'), original = window.fetch;
+        const p = window.commandIme = {started:false, committed:false, scans:0, keys:0, original};
+        q.addEventListener('compositionstart', event => { if(event.isTrusted) p.started = true; });
+        q.addEventListener('compositionend', event => { if(event.isTrusted) p.committed = true; });
+        q.addEventListener('keydown', event => {
+            if(event.isTrusted && ['ArrowDown','F3'].includes(event.key)) p.keys++;
+        });
+        window.fetch = async (...args) => {
+            const request = original.apply(window,args);
+            if (!String(args[0]).endsWith('/search_local_blocks')) return request;
+            p.scans++;
+            const reply = await request;
+            await new Promise(resolve => {p.release = resolve;});
+            return reply;
+        };
+    """)
+    (control / "start").touch()
+    wait(lambda: driver.execute("""
+        return window.commandIme.started && document.activeElement.value === 'ampneedle ni' &&
+            !document.querySelector('#command-block-matches').childElementCount;
+    """), "candidate text did not retire the old results")
+    assert driver.execute("return window.commandIme.scans === 0"), "preedit ran a search"
+    (control / "commit").touch()
+    wait(lambda: driver.execute("""
+        return window.commandIme.committed && !!window.commandIme.release &&
+            document.activeElement.value === 'ampneedle 你';
+    """), "committed query did not start its native search")
+    driver.type(query, "\ue015\ue015\ue033")
+    assert driver.execute("""
+        const p = window.commandIme;
+        window.fetch = p.original;
+        p.release();
+        return p.keys === 3 && p.scans === 1;
+    """), "expected three real navigation steps and one committed scan"
+    wait(lambda: driver.execute("""
+        const output = document.querySelector('#command-block-list details[open] textarea[data-search-hit]');
+        return document.activeElement.id === 'command-block-query' &&
+            document.querySelector('#command-block-search-status').textContent.startsWith('Match 3 of 500.') &&
+            output?.value.slice(output.selectionStart,output.selectionEnd) === 'ampneedle 你';
+    """), "navigation did not select the committed occurrence while keeping query focus")
+    assert ime.wait(timeout=5) == 0
+    driver.type(query, "\ue00c")
+    driver.close_terminal()
+    return {"case_id": "PRODUCT.COMMAND.SEARCH.IME", "result": "passed",
+            "preedit_scans": 0, "committed_scans": 1, "trusted_steps": 3, "selected_match": 3}
+
+
 def run(args):
     fixtures = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
     wait_for = fixtures["wait_for"]
@@ -665,6 +739,12 @@ def run(args):
         driver.open(binary)
         cleanup.callback(driver.close)
         wait_for(lambda: fixtures["opened_page"](driver), "embedded Aether page did not load")
+        if args.command_search:
+            result = exercise_command_search(driver, fixtures, root, control, ime, keyboard)
+            result.update(backend="wayland", binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+            (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(json.dumps(result), flush=True)
+            return
         if args.eva_work_card:
             def resize_window(width):
                 replies = compositor(f'[title="^Aether$"] floating enable, resize set {width} 720')
@@ -960,6 +1040,7 @@ if __name__ == "__main__":
     journey.add_argument("--companion-daemon", type=Path, help="run the private native Eva journey")
     journey.add_argument("--vim9", action="store_true", help="run the real Vim9 Wayland composition and bridge-loss journey")
     journey.add_argument("--output-review", action="store_true", help="verify the frozen output review and downloaded source")
+    journey.add_argument("--command-search", action="store_true", help="verify composed search text and pending navigation")
     journey.add_argument("--three-shells-preview", action="store_true",
                          help="run the three-pane journey with native-keyboard installed beside the IME client")
     parser.add_argument("--sway", default="sway")
@@ -973,6 +1054,8 @@ if __name__ == "__main__":
         parser.error("--companion-daemon requires the real --jsh fixture")
     if args.output_review and not args.jsh:
         parser.error("--output-review requires the real --jsh fixture")
+    if args.command_search and not args.jsh:
+        parser.error("--command-search requires the real --jsh fixture")
     if args.eva_work_card and not args.companion_daemon:
         parser.error("--eva-work-card requires --companion-daemon")
     if args.eva_two_outputs and (not args.eva_work_card or args.scale == 1):

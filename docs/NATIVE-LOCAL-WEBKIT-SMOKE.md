@@ -277,8 +277,10 @@ preview and selects the last directory in the native menu.
 
 The same session opens completed-command search with `Ctrl+Shift+G`.
 It checks the 500-result limit, selects 24 matches, wraps back to the last
-one and verifies the output text, line, column and query focus. The shell
-completion cursor and empty draft must stay unchanged.
+one and verifies the output text, line, column and query focus. It also
+types a query and three navigation keys in a single WebDriver request.
+The `typed_down`, `typed_up` and `typed_f3` samples must reach matches 3,
+498 and 3. The shell completion cursor and empty draft must stay unchanged.
 
 Run on an isolated Linux test machine with WebKitWebDriver, a private
 loopback interface and the local SSH fixture dependencies. Point `bin` to
@@ -609,6 +611,18 @@ rectangle, and the PTY receives the committed character exactly once. Its
 second stage opens two real PTYs and cancels a pending preedit when switching
 tabs. Fresh input reaches the newly selected shell. The input-method fixture
 is built from Frost's `scripts/native-ime-client.c`.
+
+Use `--command-search` to check the search field with a real input method.
+The test writes 1,200 lines to a disposable jsh session. While composing
+`ni`, the old results disappear and the native search count stays at zero.
+Committing `你` starts one search. The test holds its reply until WebKit
+receives Down twice and `F3` once. The selected text must be `ampneedle 你`
+at match 3 of 500, with focus still in the search field.
+
+```sh
+dbus-run-session -- /usr/bin/python3 -B scripts/test-wayland-ime.py "$desktop" \
+  --command-search --jsh "$jsh" --ime-client "$ime_client" --output "$evidence/command-ime"
+```
 
 ## Local and SSH Files and remote Workspace
 
