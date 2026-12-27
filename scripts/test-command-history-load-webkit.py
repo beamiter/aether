@@ -238,15 +238,31 @@ def exercise(driver, owned, args):
         measure("filter_blocks", lambda: driver.type(search, "ampneedle"), lambda r:
                 r["query"] == "ampneedle" and r["count"] == 500)
 
-        def at(index):
+        def at(index, *, selection=True):
             def reached(row):
                 return (row["focused"] == search[1:] and row["index"] == index and row["visible"]
-                        and row["outputMatch"] and row["status"].startswith(
+                        and (not selection or row["outputMatch"]) and row["status"].startswith(
                             f"Match {index} of 500. Line {index} · Column 6."))
             return reached
 
+        def page_round_trip(view):
+            # The final rows all have equally wide three-digit labels.
+            rows = driver.execute("""
+                const list = document.getElementById('command-block-matches');
+                const last = list.lastElementChild;
+                const pitch = last.offsetTop - last.previousElementSibling.offsetTop;
+                return Math.max(1, Math.floor(list.clientHeight/pitch));
+            """)
+            assert 0 < rows < 500
+            evidence[view + "_page_rows"] = rows
+            measure(view + "_page_up", lambda: driver.type(search, "\ue00e"), at(500 - rows))
+            measure(view + "_page_down", lambda: driver.type(search, "\ue00f"), at(500))
+            for step in ("_page_up", "_page_down"):
+                assert evidence["samples"][view + step]["scans"] == 0
+
         measure("jump_forward", lambda: driver.type(search, "\ue015" * 24), at(24))
         measure("jump_and_wrap", lambda: driver.type(search, "\ue013" * 24), at(500))
+        page_round_trip("shell")
         # Send the keys in the same WebDriver request as the query. A scan
         # may be queued or running when navigation reaches the input field.
         for label, key, index in (("down", "\ue015", 3), ("up", "\ue013", 498), ("f3", "\ue033", 3)):
@@ -255,6 +271,48 @@ def exercise(driver, owned, args):
             measure("typed_" + label, lambda: driver.type(search, "ampneedle" + key * 3), at(index))
         assert sequence() == before and state()["draftEmpty"]
         driver.type(search, "\ue00c")
+        # A compact Block list can lose its scroll offset when WebKit
+        # replaces the results. Reopening must only reveal the retained row.
+        driver.type("#terminal-block-mode", "\ue007")
+        shortcut("g")
+        check("Block search", lambda r: r["focused"] == search[1:] and r["count"] == 500)
+        driver.type("#command-block-query-clear", "\ue007")
+        check("Block search reset", lambda r: not r["query"] and r["count"] == 5)
+        driver.type(search, "ampneedle\ue013")
+        check("last Block search result", at(500))
+        page_round_trip("block")
+        driver.execute("""
+            const field = document.querySelector('#command-block-list textarea[data-search-hit]');
+            field.setSelectionRange(0, 4);
+            window.manualBlockSelection = field;
+        """)
+        measure("refresh_blocks", lambda: driver.type(search, "\ue035"), at(500, selection=False))
+        assert driver.execute("""
+            const field = window.manualBlockSelection;
+            delete window.manualBlockSelection;
+            return field.isConnected && field.selectionStart === 0 && field.selectionEnd === 4;
+        """), "revealing a row overwrote the user's output selection"
+        driver.type(search, "\ue013")
+        check("penultimate result", at(499))
+        driver.type(search, "\ue00c")
+        measure("reopen_blocks", lambda: shortcut("g"), at(499, selection=False))
+        driver.type(search, "\ue013")
+        check("before changing panes", at(498))
+        assert sequence() == before and state()["draftEmpty"]
+
+        def current_tab():
+            return driver.execute("return document.querySelector('#local-tab-list [aria-current=true]')?.dataset.epoch")
+
+        first = current_tab()
+        driver.type("#new-jsh-tab", "\ue007")
+        wait(lambda: (tab := current_tab()) and tab != first, "another local pane")
+        ready()
+        driver.type("#local-tab-list [data-epoch=" + json.dumps(first) + "]", "\ue007")
+        wait(lambda: current_tab() == first, "original local pane")
+        ready()
+        measure("return_to_blocks", lambda: shortcut("g"), at(498, selection=False))
+        driver.type(search, "\ue00c")
+        driver.close_terminal()
         driver.close_terminal()
     except Exception:
         try:

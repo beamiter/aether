@@ -282,6 +282,12 @@ types a query and three navigation keys in a single WebDriver request.
 The `typed_down`, `typed_up` and `typed_f3` samples must reach matches 3,
 498 and 3. The shell completion cursor and empty draft must stay unchanged.
 
+The test measures the number of rows per page in Shell and Block. Pressing
+`Page Up` and `Page Down` must select the expected occurrence with no new
+scan. The test checks the final rows of the compact Block list after
+`F5`, reopening the search and returning from a second jsh tab. A separate
+output selection must survive the refresh.
+
 Run on an isolated Linux test machine with WebKitWebDriver, a private
 loopback interface and the local SSH fixture dependencies. Point `bin` to
 the directory containing both built binaries, and put jsh on PATH.
