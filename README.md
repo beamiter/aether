@@ -2408,7 +2408,10 @@ Command output stays in the separate opt-in output checkpoints.
 Restored command cards never enter the metadata index again.
 
 The picker reads up to 2,000 records from the last 4 MiB in the background.
-Search commands or directories. Press `Ctrl+D` to toggle the current directory,
+Search commands or directories. Choose an exact path from **Directory**.
+The current directory and your existing selection stay at the top after a
+reload. Other paths appear under **Recorded directories** with the most recent first.
+Press `Ctrl+D` to toggle the current directory,
 `Ctrl+O` to cycle outcomes and `Ctrl+U` to keep the newest matching occurrence
 per command and directory. `Ctrl+F` selects the query for editing.
 Use `Ctrl+N`, `Ctrl+P`, Page Up, Page Down or `Ctrl+Home` and `Ctrl+End`

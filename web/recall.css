@@ -27,6 +27,20 @@
 #command-history-results {min-height: min(8rem, 26vh); overscroll-behavior: contain;}
 #command-history-results:empty {display: none;}
 #command-history-results li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; margin: 0 3px 10px;}
+/* A page can contain 100 long, wrapped commands. Keep every native action
+   in the list, but only lay out offscreen rows as they approach the viewport.
+   Give the current item and its predecessor real sizes before WebKit
+   scrolls to the selection, including Ctrl+End and Ctrl+P from the query. */
+@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 5rem) and selector(:has(*)) {
+  #command-history-results li {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 5rem;
+  }
+  #command-history-results li:focus-within,
+  #command-history-results li:has(> button[aria-current="true"], + li:focus-within, + li > button[aria-current="true"]) {
+    content-visibility: visible;
+  }
+}
 #command-history-results li:first-child {margin-top: 3px;}
 #command-history-results span {grid-column: 1 / -1; padding-inline-start: 10px;}
 #command-history-results .history-preview {

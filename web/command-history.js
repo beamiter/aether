@@ -145,6 +145,8 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   const status = document.querySelector('#command-history-status');
   const date = new Intl.DateTimeFormat(undefined, {dateStyle: 'short', timeStyle: 'medium'});
   const heldEnter = new Set();
+  const win = document.defaultView;
+  let revealFrame = null;
   let active = null, openChain = Promise.resolve();
 
   query.setAttribute('aria-controls', results.id);
@@ -159,6 +161,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   }
 
   function retire() {
+    cancelReveal();
     clearTimeout(active?.compositionTimer);
     hidePreview();
     active = null;
@@ -178,13 +181,20 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   function directories(view) {
     const selected = cwd.value;
     const values = new Set(['', view.cwd, selected, ...view.rows.map(row => row.cwd).filter(Boolean)]);
-    cwd.replaceChildren();
+    // WebKit rechecks all existing options on each append to a live select.
+    // Build the history group off-screen. Keep the current and previously
+    // selected directories at the front, even after a truncated reload.
+    const pinned = [], history = document.createElement('optgroup');
+    history.label = 'Recorded directories';
     for (const directory of values) {
       const option = document.createElement('option');
       option.value = directory;
       option.textContent = directory || 'All directories';
-      cwd.append(option);
+      if (!directory || directory === view.cwd || directory === selected) pinned.push(option);
+      else history.append(option);
     }
+    if (history.children.length) pinned.push(history);
+    cwd.replaceChildren(...pinned);
     cwd.value = selected;
   }
 
@@ -228,6 +238,32 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     view.selected?.button.setAttribute('aria-current', 'false');
     view.selected = entry;
     entry?.button.setAttribute('aria-current', 'true');
+  }
+
+  function cancelReveal() {
+    if (revealFrame !== null) win.cancelAnimationFrame(revealFrame);
+    revealFrame = null;
+  }
+
+  // Rows above a keyboard jump can grow when WebKit lays out their wrapped
+  // text for the first time. Correct the list after that paint, provided the
+  // same selection is still current and the reader hasn't scrolled away.
+  function settleSelection(view) {
+    cancelReveal();
+    const entry = view.selected;
+    if (!entry || !win?.requestAnimationFrame) return;
+    revealFrame = win.requestAnimationFrame(() => {
+      const top = results.scrollTop;
+      revealFrame = win.requestAnimationFrame(() => {
+        revealFrame = null;
+        if (!available(view, entry) || view.preview || view.selected !== entry || results.scrollTop !== top) return;
+        const target = document.activeElement === entry.inspect ? entry.inspect : entry.button;
+        const row = target.getBoundingClientRect(), box = results.getBoundingClientRect();
+        if (row.top <= box.top && row.bottom >= box.bottom) return;
+        if (row.top < box.top || row.height > box.height) results.scrollTop += row.top - box.top;
+        else if (row.bottom > box.bottom) results.scrollTop += row.bottom - box.bottom;
+      });
+    });
   }
 
   function hidePreview() {
@@ -301,6 +337,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       if (view.preview || !view.entries.includes(entry)) return;
       view.preferred = row.id;
       select(view, entry);
+      settleSelection(view);
     };
     button.addEventListener('focus', highlight);
     button.addEventListener('click', () => !view.preview && recall(view, entry));
@@ -352,8 +389,9 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     query.setAttribute('aria-invalid', String(Boolean(view.matches?.error)));
     // Reuse only continuously visible rows from this catalog. Native row
     // IDs can repeat after a reload, so compare the record objects themselves.
-    if (view.loading || rows.length !== view.entries.length ||
-        rows.some((row, index) => row !== view.entries[index].row)) {
+    const changed = view.loading || rows.length !== view.entries.length ||
+      rows.some((row, index) => row !== view.entries[index].row);
+    if (changed) {
       const visible = new Map(view.entries.map(entry => [entry.row, entry]));
       view.entries = rows.map(row => visible.get(row) ?? createEntry(view, row));
       results.replaceChildren(...view.entries.map(entry => entry.item));
@@ -375,6 +413,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     }
     if (focused && !busy) (view.selected?.[control] ?? query).focus();
     else if (!busy) view.selected?.button.scrollIntoView?.({block: 'nearest'});
+    if (changed && !busy) settleSelection(view);
     if (view.composing) status.textContent = 'Finish typing to update command history.';
     else if (view.loading) status.textContent = 'Loading command history…';
     else if (view.matches?.error) status.textContent = view.matches.error;
@@ -467,6 +506,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     const next = context();
     if (!next || active?.inserting) return;
     const directory = typeof next.cwd === 'string' && next.cwd.startsWith('/') ? next.cwd : '';
+    cancelReveal();
     clearTimeout(active?.compositionTimer);
     active = {...next, cwd: directory, rows: [], entries: [], diagnostics: [], unique: false, composing: false};
     query.value = initialQuery; cwd.value = ''; outcome.value = 'all';

@@ -17,7 +17,7 @@ function element() {
     showModal() { this.open = true; }, close() { this.open = false; },
   };
 }
-function setup(invoke, {cwd = '/project', insert, copy} = {}) {
+function setup(invoke, {cwd = '/project', insert, copy, defaultView} = {}) {
   const controls = new Map();
   const handlers = {};
   let focused = null;
@@ -26,7 +26,7 @@ function setup(invoke, {cwd = '/project', insert, copy} = {}) {
     node.focus = () => { document.activeElement = focused = node; node.handlers.focus?.(); };
     return node;
   }
-  const document = {createElement, querySelector(id) {
+  const document = {createElement, defaultView, querySelector(id) {
     if (!controls.has(id)) controls.set(id, Object.assign(createElement(), {id: id.slice(1)}));
     return controls.get(id);
   }, addEventListener(name, fn) { handlers[name] = fn; }};
@@ -253,6 +253,48 @@ test('history pages by visible height and Ctrl+F selects the filter without losi
   assert.equal(h.insertions.length, 0);
 });
 
+test('history keeps a wrapped selection visible after layout without taking over manual scrolling', async () => {
+  const frames = new Map();
+  let serial = 0;
+  const h = setup(async () => history(pageRows(100)), {defaultView: {
+    requestAnimationFrame(callback) { frames.set(++serial, callback); return serial; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+  }});
+  const advance = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback();
+  };
+  h.picker.open();
+  await tick();
+  const results = h.control('results');
+  results.scrollTop = 90;
+  results.getBoundingClientRect = () => ({top: 100, bottom: 300, height: 200});
+  const [first, last] = [results.children[0], results.children[99]];
+  first.children[0].getBoundingClientRect = () => ({top: 70, bottom: 120, height: 50});
+  last.children[0].getBoundingClientRect = () => ({top: 270, bottom: 420, height: 150});
+  last.children[2].getBoundingClientRect = () => ({top: 80, bottom: 110, height: 30});
+  assert(h.key('End', ctrl));
+  assert.equal(frames.size, 1);
+  advance();
+  assert.equal(results.scrollTop, 90);
+  advance();
+  assert.equal(results.scrollTop, 210);
+  last.children[2].focus();
+  advance(); advance();
+  assert.equal(results.scrollTop, 190, 'keep the focused preview button visible');
+  first.children[0].focus();
+  advance();
+  results.scrollTop = 800;
+  advance();
+  assert.equal(results.scrollTop, 800, 'manual scroll wins');
+  last.children[0].focus();
+  advance();
+  h.rotate();
+  assert.equal(frames.size, 0, 'retiring the owner cancels the pending correction');
+  assert.equal(h.insertions.length, 0);
+});
+
 test('history filters by exact directory and outcome before grouping by command plus cwd', async () => {
   const h = setup(async () => history());
   h.picker.open();
@@ -278,6 +320,35 @@ test('history filters by exact directory and outcome before grouping by command 
   assert.equal(h.control('here').attributes['aria-pressed'], 'false');
   assert.equal(visible(h).length, 5);
   assert.equal(h.focused(), h.control('query'));
+});
+
+test('a large directory list is attached in a single group without losing the selection on reload', async () => {
+  const rows = pageRows(2000).map((item, index) => ({...item, cwd: '/history/' + index}));
+  let catalog = rows;
+  const h = setup(async () => history(catalog));
+  const cwd = h.control('cwd');
+  let appends = 0;
+  const append = cwd.append.bind(cwd);
+  cwd.append = (...items) => { appends++; append(...items); };
+  h.picker.open();
+  await tick();
+  assert.equal(appends, 0);
+  const [all, current, group] = cwd.children;
+  assert.deepEqual([all.value, current.value], ['', '/project']);
+  assert.equal(group.label, 'Recorded directories');
+  assert.deepEqual(group.children.map(option => option.value), rows.map(record => record.cwd));
+  cwd.value = group.children.at(-1).value;
+  cwd.handlers.change();
+  assert.deepEqual(visible(h), ['command-history-meta-2000']);
+  catalog = [rows[0], {...rows[1], cwd: rows[0].cwd}, {...rows[2], cwd: '/project'}];
+  h.control('retry').handlers.click();
+  await tick();
+  assert.equal(cwd.value, '/history/1999');
+  assert.deepEqual(cwd.children.slice(0, 3).map(option => option.value), ['', '/project', cwd.value]);
+  assert.deepEqual(cwd.children[3].children.map(option => option.value), ['/history/0']);
+  assert.deepEqual(visible(h), []);
+  h.control('reset').handlers.click();
+  assert.equal(visible(h).length, catalog.length);
 });
 
 test('scoped queries search complete directories and rank contiguous matches ahead of abbreviations', async () => {
