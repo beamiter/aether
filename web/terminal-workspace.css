@@ -272,6 +272,11 @@
 #git-jump-file, #git-jump-hint, #git-jump footer {color: var(--muted); font-size: .92rem;}
 #git-jump button {display: grid; place-items: center; padding: 4px; background: transparent; border-color: transparent;}
 #git-jump button:enabled:hover {background: var(--surface-ghost-hover);}
+#git-jump #git-jump-expand {
+  padding: 7px 10px; color: var(--accent);
+  background: var(--accent-soft); border-color: var(--accent-border);
+}
+#git-jump #git-jump-expand:hover {background: var(--accent-mid);}
 #git-jump-close, #git-jump footer span {margin-inline-start: auto;}
 #git-jump-query {min-width: 0;}
 #git-jump-list {min-height: 0; overflow: auto; overscroll-behavior: contain;}
@@ -347,12 +352,17 @@
 .git-code {color: var(--warning);font: bold .94rem monospace;}
 #git-files [data-kind=untracked] .git-code {color: var(--success);}
 .git-body section {display: flex;flex-direction: column;min-height: 0;background: var(--terminal-bg);overflow: auto;}
-.git-file-heading {background: var(--surface-1);min-height: 31px;flex-shrink: 0;}
+.git-file-heading {flex-wrap: wrap; background: var(--surface-1);min-height: 31px;flex-shrink: 0;}
 #git-filename {font-weight: 600;}
 #git-hunks {display: flex; align-items: center; gap: 5px;}
 #git-position {white-space: nowrap; color: var(--muted);font: .88rem monospace;}
 #git-hunks button {display: grid; place-items: center; padding: 5px; background: transparent; border-color: transparent;color: var(--muted);}
 #git-hunks button:hover {background: var(--surface-ghost-hover);color: var(--ui-text);}
+#git-context-control {display: flex; align-items: center; gap: 6px; font-size: .9rem; color: var(--muted);}
+#git-context {padding: 5px 22px 5px 7px; font-size: inherit;}
+@media (max-width: 960px) {
+  #git-context-control span {display: none;}
+}
 #git-wrap {font-size:.9rem;padding: 5px 8px;}
 #git-wrap[aria-pressed=true] {color: var(--accent); background: var(--accent-soft);border-color: var(--accent-border);}
 #git-counts {margin-right: auto;display: flex;gap: 7px;font: 600 .95rem monospace;}
@@ -448,7 +458,7 @@
   #git-message {margin: 2px 8px; max-height: 2.6em; overflow: auto;}
 }
 @media (min-width: 490px) and (max-width: 739px) and (max-height: 420px) {
-  .git-file-heading {flex-wrap: nowrap;}
+  .git-file-heading {gap: 4px;}
 }
 @media (max-width: 460px) {
   #git-find {
@@ -465,6 +475,20 @@
   #git-find-next {grid-area: next;}
   #git-find :is(input,select,button) {font-size: .87rem; padding-inline: 3px;}
   #git-find-count {font-size: .82rem;}
+}
+
+/* Fit both rows of the Find bar and a readable diff on short screens.
+   Keep the baseline switch beside the filename and the hunk tools together. */
+@media (max-width: 489px) and (max-height: 420px) {
+  #git-changes footer {max-height: 1.95rem; overflow: auto; font-size: .85rem;}
+  #git-changes .git-file-heading {gap: 2px 5px; min-height: 0; padding: 3px 6px;}
+  #git-filename, #git-counts, #git-baseline {order: -1;}
+  #git-filename {min-width: 0; flex: 1 1 26%;}
+  #git-counts {gap: 4px;}
+  #git-changes .git-file-heading :is(button,select) {padding-block: 3px; font-size: .86rem;}
+  #git-hunks {gap: 2px;}
+  #git-changes #git-find {padding-block: 2px;}
+  #git-find :is(input,select,button) {padding-block: 3px;}
 }
 
 /* Keep the real terminal output legible beneath numbered hit targets. */

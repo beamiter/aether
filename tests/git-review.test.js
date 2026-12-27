@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installGitReview,patchLines} from '../web/git-review.js';
 import {patchDestinations} from '../web/git-patch-jump.js';
+import {contextExpansion} from '../web/git-patch-context.js';
 import {findPatchMatches} from '../web/git-patch-search.js';
 
 test('unified hunks track both line numbers, distinguishing file headers from edited text',()=>{
@@ -847,4 +848,172 @@ test('a jump survives resize even when scroll fires first, and releases the anch
   assert.equal(observed,null);
   resize();
   assert.equal(top,700);
+});
+
+const spread={...changes,selected:'tree',patch:'@@ -1,4 +1,4 @@\n-start\n+begin\n a\n b\n c\n@@ -23,4 +23,4 @@\n x\n y\n z\n-old\n+last\n'};
+const expanded={...spread,patch:'@@ -1,26 +1,26 @@\n-start\n+begin\n a\n b\n c\n'+' context\n'.repeat(18)+' x\n y\n z\n-old\n+last\n'};
+const compact={...spread,patch:'@@ -1 +1 @@\n-start\n+begin\n@@ -26 +26 @@\n-old\n+last\n'};
+
+function setContext(h,size){
+  const control=h.get('git-context');
+  control.value=String(size);
+  control.handlers.change();
+}
+
+test('context suggestions use the nearest edit on either side including zero-length ranges',()=>{
+  const {rows}=patchLines(spread.patch);
+  const size=q=>contextExpansion(rows,q,3)?.size;
+  assert.deepEqual(['5','-11','−15','+16'].map(size),[10,10,30,10]);
+  for(const q of ['0','3','#2','abc','250','9e1','9007199254740999'])assert.equal(size(q),undefined);
+  const insertion=patchLines('@@ -12,0 +13,2 @@\n+x\n+y\n').rows;
+  assert.deepEqual(contextExpansion(insertion,'-12',0),{side:'left',line:12,size:3});
+  assert.equal(contextExpansion(insertion,'-13',0).size,3);
+  assert.equal(contextExpansion(insertion,'-16',0).size,10);
+  const deletion=patchLines('@@ -31,3 +30,0 @@\n-a\n-b\n-c\n').rows;
+  assert.equal(contextExpansion(deletion,'+34',0).size,10);
+  assert.equal(contextExpansion(deletion,'+31',0).size,3);
+  assert.equal(contextExpansion(deletion,'+130',30).size,100);
+  assert.equal(contextExpansion(deletion,'+131',30),null);
+  assert.equal(contextExpansion(deletion,'+31',100),null);
+});
+
+test('a missing line only reads more after explicit confirmation, keeps filters and restores the exact line',async()=>{
+  const h=await opened(spread);
+  const {open,field,type,press,dialog}=jumpControls(h);
+  const button=h.get('git-jump-expand'),context=h.get('git-context'),patch=h.get('git-patch');
+  assert.equal(context.value,'3');
+  h.input('only-other');
+  h.key('F6');
+  open();type('−15');press('Enter');
+  assert.equal(h.pending.length,1);
+  assert.match(button.textContent,/±30.*old line 15/);
+  field.handlers.compositionstart();
+  button.handlers.click();
+  assert.equal(h.pending.length,1);
+  field.handlers.compositionend({data:'15'});
+  field.value='17';
+  button.handlers.click();
+  assert.equal(h.pending.length,1);
+  type('−15');button.handlers.click();
+  assert.equal(dialog.open,false);
+  assert.equal(context.disabled,true);
+  assert.equal(button.textContent,'');
+  assert.deepEqual(h.pending[1].args,{owner:h.active,fileId:'tree',againstMain:false,contextLines:30});
+  setContext(h,100);
+  assert.equal(h.pending.length,2);
+  assert.equal(context.value,'30');
+  h.pending[1].resolve(expanded);
+  await tick();
+  const selected=patch.children.find(row=>row.dataset.jump);
+  assert.equal(selected.dataset.old,15);
+  assert.equal(patch.dataset.split,'true');
+  assert.equal(h.document.activeElement,patch);
+  assert.equal(h.get('git-filter').value,'only-other');
+  assert.equal(h.get('git-position').textContent,'1 / 1');
+  assert.equal(context.disabled,false);
+  setContext(h,0);
+  h.pending[2].resolve(compact);
+  await tick();
+  assert.equal(patch.children.some(row=>row.dataset.jump),false);
+  assert.equal(h.get('git-position').textContent,'1 / 2');
+});
+
+test('context keeps the current match by coordinate when groups merge or split',async()=>{
+  const h=await opened(spread);
+  const query=h.get('git-find-query'),count=h.get('git-find-count');
+  h.key('F3');
+  query.value=' ';
+  query.handlers.input({});
+  assert.equal(count.textContent,'1/12');
+  h.key('F3',{shiftKey:true});
+  assert.equal(count.textContent,'12/12');
+  setContext(h,30);
+  h.pending[1].resolve(expanded);
+  await tick();
+  assert.equal(count.textContent,'27/27');
+  assert.equal(query.value,' ');
+  setContext(h,3);
+  h.pending[2].resolve(spread);
+  await tick();
+  assert.equal(count.textContent,'12/12');
+});
+
+test('untracked previews only expose context for main, rejecting invalid sizes or stale replies',async()=>{
+  const h=await opened(snapshot),control=h.get('git-context-control');
+  assert.equal(control.hidden,true);
+  setContext(h,10);
+  assert.equal(h.pending.length,1);
+  h.get('git-baseline').handlers.click();
+  h.pending[1].resolve({...snapshot,patch:spread.patch});
+  await tick();
+  assert.equal(control.hidden,false);
+  for(const value of ['-1',1,3,50,101,'--other'])setContext(h,value);
+  assert.equal(h.pending.length,2);
+  h.key('F7');
+  setContext(h,0);
+  assert.deepEqual(h.pending[2].args,{owner:h.active,fileId:'token',againstMain:true,contextLines:0});
+  h.pending[2].resolve({...snapshot,patch:compact.patch});
+  await tick();
+  assert.equal(h.get('git-position').textContent,'2 / 2');
+  assert.equal(h.get('git-patch').children[4].scroll.block,'center');
+  setContext(h,100);
+  h.change(null);
+  h.pending[3].resolve({...snapshot,patch:expanded.patch});
+  await tick();
+  assert.equal(h.get('git-patch').children.length,0);
+  assert.equal(control.hidden,true);
+  assert.equal(h.get('git-context').value,'3');
+  assert.equal(h.get('git-jump-expand').textContent,'');
+});
+
+test('a pending context request cannot overwrite newer find input or redirect a stale pointer press',async()=>{
+  const h=await opened(spread);
+  const {open,type}=jumpControls(h),button=h.get('git-jump-expand');
+  open();type('15');
+  button.handlers.pointerdown();
+  type('-12');
+  button.handlers.click({detail:1});
+  assert.equal(h.pending.length,1);
+  button.handlers.click({detail:0});
+  assert.equal(h.pending.length,2);
+  h.key('F3');
+  const field=h.get('git-find-query');
+  field.value='last';
+  field.handlers.input({});
+  h.pending[1].resolve(expanded);
+  await tick();
+  assert.equal(h.document.activeElement,field);
+  assert.equal(h.get('git-find-count').textContent,'1/1');
+  assert.equal(h.get('git-patch').children.some(line=>line.dataset.jump),false);
+  assert.equal(h.get('git-patch').children.at(-1).children[0].children[1].tag,'mark');
+});
+
+test('existing jump and context selector focus both survive a radius change and file switches retain the radius',async()=>{
+  const h=await opened(spread),context=h.get('git-context');
+  const {open,type,press}=jumpControls(h);
+  open();type('-26');press('Enter');
+  context.focus();
+  setContext(h,30);
+  h.pending[1].resolve(expanded);
+  await tick();
+  assert.equal(h.document.activeElement,context);
+  assert.equal(h.get('git-patch').children.find(line=>line.dataset.jump).dataset.old,26);
+  h.buttons()[1].handlers.click();
+  assert.deepEqual(h.pending[2].args,{owner:h.active,fileId:'index',againstMain:false,contextLines:30});
+  h.pending[2].resolve({...expanded,selected:'index'});
+  await tick();
+  assert.equal(h.get('git-patch').children.some(line=>line.dataset.jump),false);
+  assert.equal(context.value,'30');
+});
+
+test('limited rows, non-diff files and unreachable addresses do not offer a context reload',async()=>{
+  const h=await opened({...spread,patch:spread.patch+' a\n'.repeat(5000)});
+  const {open,type}=jumpControls(h);
+  open();type('15');
+  assert.equal(h.get('git-jump-expand').hidden,true);
+  const newFile=await opened({...snapshot,patch:spread.patch});
+  const picker=jumpControls(newFile);
+  picker.open();picker.type('-15');
+  assert.equal(newFile.get('git-jump-expand').hidden,true);
+  assert.equal(contextExpansion(patchLines(spread.patch).rows,'27',3),null);
 });

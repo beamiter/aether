@@ -2375,6 +2375,16 @@
           <output id="git-position" aria-label="Current change"></output>
           <button type="button" id="git-next" title="Next change (F7)" aria-label="Next change" aria-keyshortcuts="F7"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
         </div>
+        <label id="git-context-control" hidden>
+          <span>Context</span>
+          <select id="git-context" aria-label="Lines of context around each Git change" title="Reload this diff with more or fewer unchanged lines" aria-controls="git-patch" disabled>
+            <option value="0">Edits only</option>
+            <option value="3" selected>±3 lines</option>
+            <option value="10">±10 lines</option>
+            <option value="30">±30 lines</option>
+            <option value="100">±100 lines</option>
+          </select>
+        </label>
         <button id="git-wrap" type="button" aria-pressed="true" title="Wrap long lines">Wrap</button>
         <button id="git-baseline" type="button" aria-pressed="false" hidden>Compare with main</button>
       </div>
@@ -2406,6 +2416,7 @@
   <input id="git-jump-query" type="text" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="git-jump-list" aria-labelledby="git-jump-title" aria-describedby="git-jump-hint" autocomplete="off" maxlength="512" spellcheck="false" placeholder="Line number, #change or edited text…" autofocus>
   <div id="git-jump-hint">42 new line · −42 old line · #2 second change</div>
   <div id="git-jump-list" role="listbox" aria-label="Changes in displayed diff"></div>
+  <button type="button" id="git-jump-expand" aria-controls="git-patch" hidden></button>
   <footer>
     <output id="git-jump-count" aria-label="Matching changes"></output>
     <button id="git-jump-prev" type="button" title="Previous page (Page Up)" aria-label="Previous page" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-left"></use></svg></button>

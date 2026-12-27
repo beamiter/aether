@@ -123,9 +123,16 @@ def run(binary, output):
         check("!document.querySelector('#git-baseline').hidden")
         check("document.querySelector('#git-filename').textContent==='tools/benchmark_velocity.py'")
         check("document.querySelectorAll('#git-patch .add').length===5")
+        check("document.querySelector('#git-context-control').hidden")
         shot("new-file")
         click("#git-baseline")
         check("document.querySelectorAll('#git-patch .add').length===3 && document.querySelectorAll('#git-patch .remove').length===1")
+        check("!document.querySelector('#git-context-control').hidden && document.querySelector('#git-context').value==='3'")
+        click('#git-context option[value="0"]')
+        check("document.querySelector('#git-baseline').getAttribute('aria-pressed')==='true' && "
+              "document.querySelectorAll('#git-patch .add').length===3 && !document.querySelector('#git-patch .context')")
+        click('#git-context option[value="3"]')
+        check("document.querySelectorAll('#git-patch .context').length===2")
         shot("comparison")
         # Two new guard lines precede the modified expression. Match the
         # expression, then switch layouts without losing the search cursor.
@@ -199,9 +206,28 @@ def run(binary, output):
         check("document.querySelector('#git-jump').open && !document.querySelector('#git-jump-list [role=option]')")
         driver.keys("\ue00c")  # Escape
         check("document.querySelector('#git-changes').open && !!document.querySelector('#git-patch .hunk[data-jump]')")
+        # Typing a missing address does not probe Git. Loading the
+        # suggested radius is explicit and reuses the current status ID.
+        driver.keys(ctrl, "g")
+        driver.type("#git-jump-query", "15")
+        check("!document.querySelector('#git-jump-expand').hidden && "
+              "document.querySelector('#git-jump-expand').textContent.includes('±30') && "
+              "document.querySelector('#git-context').value==='3'")
+        shot("expand")
+        click("#git-jump-expand")
+        check("""document.querySelector('#git-context').value==='30' &&
+            document.querySelectorAll('#git-patch .context').length===24 &&
+            !!document.querySelector('#git-patch .context[data-jump][data-new="15"]') &&
+            document.activeElement.id==='git-patch'""")
+        shot("context")
+        click('#git-context option[value="0"]')
+        check("document.querySelectorAll('#git-patch .hunk').length===2 && !document.querySelector('#git-patch .context')")
         click("#git-find-toggle")
         driver.type("#git-find-query", "WORKING COPY")
         check("document.querySelector('#git-find-count').textContent==='1/1'")
+        click('#git-context option[value="10"]')
+        check("document.querySelectorAll('#git-patch .context').length===20 && "
+              "document.querySelector('#git-find-count').textContent==='1/1'")
         click('#git-find-scope option[value="remove"]')
         check("document.querySelector('#git-find-count').textContent==='0/0'")
         click("#git-find-close")

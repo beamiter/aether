@@ -1,6 +1,7 @@
 import {bindFilterInput} from './filter-input.js';
 import {markEdits,patchLayout} from './git-patch-layout.js';
 import {installGitPatchSearch,revealPatchText} from './git-patch-search.js';
+import {CONTEXT_SIZES,changeAnchor,locateLine,rowAnchor} from './git-patch-context.js';
 import {installGitPatchJump} from './git-patch-jump.js';
 import {pageIndex} from './list-page.js';
 import {plainTextRange,setPreText} from './preformatted-text.js';
@@ -110,7 +111,9 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   const branch=get('git-branch'),filename=get('git-filename'),counts=get('git-counts');
   const patch=get('git-patch'),message=get('git-message'),scope=get('git-scope');
   const find=installGitPatchSearch(document,patch,clearDestination);
-  const picker=installGitPatchJump(document,()=>hunkIndex,goTo);
+  const context=get('git-context'),contextControl=get('git-context-control');
+  let radius=3,displayed=[];
+  const picker=installGitPatchJump(document,()=>hunkIndex,goTo,target=>changeContext(target.size,target));
   let destination=null,resize=null;
   // Layout and scroll events can arrive in either order on resize. Keep
   // a long line's matched character on screen before testing visibility.
@@ -134,14 +137,14 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     destination.width=patch.clientWidth;
     destination.height=patch.clientHeight;
   }
-  function goTo({index,change,offset},row){
+  function goTo({index,change,offset},row,focus=true){
     clearDestination();
     find.release();
     const line=patch.children[index];
     destination={line,row,offset};
     line.dataset.jump='true';
     showHunk(change);
-    patch.focus({preventScroll:true});
+    if(focus)patch.focus({preventScroll:true});
     revealDestination();
     if(document.defaultView?.ResizeObserver){
       resize??=new document.defaultView.ResizeObserver(fitDestination);
@@ -213,6 +216,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   wrap.addEventListener('click',()=>toggleLayout('wrap',wrap));
   function resetPatch(dismiss=false){
     clearDestination();
+    displayed=[];
     picker.render([]);
     find.reset(dismiss);
     clearEdits?.();clearEdits=null;
@@ -237,7 +241,10 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     entries=visible=[];limited=false;details=matches.textContent='';
     filter.removeAttribute('aria-invalid');
     filter.removeAttribute('aria-describedby');
+    contextControl.hidden=context.disabled=true;
     if(resetFilters){
+      radius=3;
+      context.value='3';
       query=group=filter.value=kind.value='';
       input.reset();
     }
@@ -337,11 +344,42 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     });
     applyFilter(true);
   }
-  function render(data,compare){
+  function changeContext(size,target){
+    context.value=String(radius);
+    if(!selected||contextControl.hidden||context.disabled||!CONTEXT_SIZES.includes(size)||size===radius)return;
+    const resume={
+      target,hit:find.anchor(),revision:find.revision,jump:rowAnchor(destination?.row),
+      change:changeAnchor(displayed,hunkIndex),
+      refocus:document.activeElement===context,
+    };
+    radius=size;
+    context.value=String(radius);
+    patch.focus({preventScroll:true});
+    void load(selected,againstMain,resume);
+  }
+  context.addEventListener('change',()=>changeContext(Number(context.value)));
+
+  function restoreContext(rows,resume,found){
+    if(resume.refocus&&document.activeElement===patch&&!contextControl.hidden)context.focus({preventScroll:true});
+    const exact=locateLine(rows,resume.target??resume.jump);
+    if(exact){
+      goTo(exact,rows[exact.index],false);
+      return;
+    }
+    if(resume.target&&!message.textContent)message.textContent='Line not in the updated preview.';
+    if(found)return;
+    const anchor=locateLine(rows,resume.change);
+    if(!anchor)return;
+    showHunk(anchor.change);
+    patch.children[anchor.index].scrollIntoView({block:'center',inline:'nearest'});
+  }
+  function render(data,compare,resume){
     selected=data.selected;
     againstMain=compare;
     branch.textContent=data.branch;
     const file=data.files.find(item=>item.id===selected);
+    contextControl.hidden=!compare&&file?.kind!=='staged'&&file?.kind!=='unstaged';
+    context.disabled=contextControl.hidden;
     filename.title=filename.textContent=file?.path??'Working tree';
     baseline.hidden=!data.has_main&&!compare;
     baseline.setAttribute('aria-pressed',String(compare));
@@ -372,10 +410,14 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       file?.kind==='staged'?'HEAD → index · git diff --cached':
       file?.kind==='unstaged'?'Index → working tree · git diff':file?'Resolve conflicts before comparing.':'Submodules and ignored files are excluded.';
     renderFiles(data);
-    picker.render(rows);
-    find.render(rows);
+    displayed=rows;
+    picker.render(rows,contextControl.hidden||limited?null:radius);
+    // If Find changed during the read, its new query and focus win.
+    const restore=resume&&resume.revision===find.revision&&!find.composing;
+    const found=find.render(rows,restore?resume.hit:null);
+    if(restore)restoreContext(rows,resume,found);
   }
-  async function load(fileId=null,compare=false){
+  async function load(fileId=null,compare=false,resume=null){
     const owner=current;
     if(!owner||owner!==getOwner()||!dialog.open)return;
     const id=++request;
@@ -383,15 +425,17 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     // Disabling or hiding a focused control can send the next shortcut
     // to the document body, where the terminal owns keyboard bindings.
     const focused=document.activeElement;
-    if(focused===refresh||focused===baseline||focused===get('git-jump-toggle')||focused===document.body||hunkControls.contains(focused)){
+    if(focused===refresh||focused===baseline||focused===context||focused===get('git-jump-toggle')||focused===document.body||hunkControls.contains(focused)){
       filter.focus({preventScroll:true});
     }
-    refresh.disabled=baseline.disabled=true;
+    refresh.disabled=baseline.disabled=context.disabled=true;
     message.textContent='Reading Git changes…';
     resetPatch();
     try{
-      const data=await invoke('local_git_changes',{owner,fileId,againstMain:compare});
-      if(valid())render(data,compare);
+      const args={owner,fileId,againstMain:compare};
+      if(radius!==3)args.contextLines=radius;
+      const data=await invoke('local_git_changes',args);
+      if(valid())render(data,compare,fileId===data.selected?resume:null);
     }catch(error){
       if(!valid())return;
       if(files.contains(document.activeElement)||document.activeElement===document.body)filter.focus({preventScroll:true});

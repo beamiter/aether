@@ -43,7 +43,7 @@ export function installGitPatchSearch(document,patch,onMatch){
   const previous=get('previous'),next=get('next');
   const win=document.defaultView,highlight='aether-git-hit';
   let rows=[],hits=[],index=-1,truncated=false,matchCase=false,target=null,unmark=null;
-  let resize=null;
+  let resize=null,revision=0;
   const input=bindFilterInput(field,search,clearHits);
 
   function release(){
@@ -84,13 +84,21 @@ export function installGitPatchSearch(document,patch,onMatch){
     revealPatchText(patch,hits[index].row.body,target);
     return true;
   }
-  function search(){
+  function anchor(){
+    if(!target)return;
+    const {row,start}=hits[index];
+    if(row.left||row.right)return {left:row.left,right:row.right,start};
+  }
+  function search(previousHit){
+    revision++;
     clearHits();
     if(bar.hidden||input.composing||!field.value)return;
     ({hits,truncated}=findPatchMatches(rows,field.value,scope.value,matchCase));
     if(!hits.length){count.textContent='0/0';return;}
     previous.disabled=next.disabled=false;
-    index=0;
+    // Changing the context can insert matches before the current one.
+    index=previousHit?Math.max(0,hits.findIndex(({row,start})=>
+      row.left===previousHit.left&&row.right===previousHit.right&&start===previousHit.start)):0;
     highlightCurrent();
   }
   function step(direction){
@@ -99,6 +107,7 @@ export function installGitPatchSearch(document,patch,onMatch){
     highlightCurrent();
   }
   function close(focus){
+    revision++;
     clearHits();
     input.reset();
     field.value='';scope.value='all';matchCase=false;
@@ -108,6 +117,7 @@ export function installGitPatchSearch(document,patch,onMatch){
     if(focus)patch.focus({preventScroll:true});
   }
   function open(){
+    revision++;
     bar.hidden=false;
     toggle.setAttribute('aria-expanded','true');
     field.focus();field.select();
@@ -121,7 +131,7 @@ export function installGitPatchSearch(document,patch,onMatch){
     sensitive.setAttribute('aria-pressed',String(matchCase));
     search();
   });
-  scope.addEventListener('change',search);
+  scope.addEventListener('change',()=>search());
   function keydown(event){
     if(event.ctrlKey)return false;
     if(event.key==='F3'||event.key==='Enter'&&event.target===field){
@@ -146,5 +156,14 @@ export function installGitPatchSearch(document,patch,onMatch){
     if([previous,next].includes(document.activeElement))field.focus({preventScroll:true});
     clearHits();
   }
-  return {reset,keydown,reveal,release,get composing(){return input.composing;},render(nextRows){rows=nextRows;search();}};
+  return {
+    reset,keydown,reveal,release,anchor,
+    get revision(){return revision;},
+    get composing(){return input.composing;},
+    render(nextRows,previousHit){
+      rows=nextRows;
+      search(previousHit);
+      return !!target;
+    },
+  };
 }

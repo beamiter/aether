@@ -1,4 +1,5 @@
 import {compileLiteral} from './file-preview-source.js';
+import {contextExpansion} from './git-patch-context.js';
 import {bindFilterInput} from './filter-input.js';
 
 const PAGE=8;
@@ -71,15 +72,23 @@ function span(first,last){
   return first===undefined?'—':first===last?String(first):first+'–'+last;
 }
 
-export function installGitPatchJump(document,current,go){
+export function installGitPatchJump(document,current,go,expand){
   const get=id=>document.getElementById('git-jump'+id);
   const dialog=get(''),toggle=get('-toggle'),field=get('-query'),list=get('-list');
   const count=get('-count'),prev=get('-prev'),next=get('-next');
-  const input=bindFilterInput(field,filter);
+  const more=get('-expand');
+  let radius=null,expansion=null,pressed=null;
+  const input=bindFilterInput(field,filter,hideExpansion);
+  function hideExpansion(){
+    expansion=pressed=null;
+    more.hidden=true;
+    more.textContent='';
+  }
   let rows=[],targets=[],selected=0,query='',empty='',origin=null;
 
   function clear(){
     input.reset();
+    hideExpansion();
     field.value=query=count.textContent=get('-file').textContent='';
     field.removeAttribute('aria-activedescendant');
     list.replaceChildren();
@@ -136,6 +145,14 @@ export function installGitPatchJump(document,current,go){
     if(!dialog.open)return;
     query=field.value;
     ({targets,empty}=patchDestinations(rows,query));
+    hideExpansion();
+    if(!targets.length&&radius!==null){
+      expansion=contextExpansion(rows,query,radius);
+      if(expansion){
+        more.textContent='Load ±'+expansion.size+' lines and go to '+(expansion.side==='left'?'old':'new')+' line '+expansion.line;
+        more.hidden=false;
+      }
+    }
     selected=query.trim()?0:Math.max(0,targets.findIndex(item=>item.change===current()));
     draw();
   }
@@ -154,6 +171,16 @@ export function installGitPatchJump(document,current,go){
     field.focus();
     filter();
   }
+  more.addEventListener('pointerdown',()=>{pressed=expansion;});
+  more.addEventListener('pointercancel',()=>{pressed=null;});
+  more.addEventListener('click',event=>{
+    const same=!event?.detail||pressed===expansion;
+    pressed=null;
+    if(!same||!dialog.open||input.composing||field.value!==query||!expansion)return;
+    const target=expansion;
+    close(false);
+    expand(target);
+  });
   toggle.addEventListener('click',open);
   prev.addEventListener('click',()=>move(selected-PAGE));
   next.addEventListener('click',()=>move(selected+PAGE));
@@ -186,9 +213,10 @@ export function installGitPatchJump(document,current,go){
     else return;
     event.preventDefault();
   });
-  return {open,render(nextRows){
+  return {open,render(nextRows,context=null){
     if(dialog.open||origin)close(false);
     rows=nextRows;
+    radius=context;
     toggle.disabled=!rows.some(row=>row.left!==''||row.right!=='');
   }};
 }
