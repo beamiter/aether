@@ -1844,6 +1844,20 @@ impl LocalSessions {
         owner: &Attachment,
         confirmed: bool,
     ) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String> {
+        self.close_pane_if(
+            owner,
+            |_, work| Ok(confirmed || !work.requires_confirmation),
+        )
+    }
+
+    fn close_pane_if(
+        &mut self,
+        owner: &Attachment,
+        approve: impl FnOnce(
+            &LiveBridge,
+            &tauri_terminal_frame_bridge::live::CloseWork,
+        ) -> Result<bool, String>,
+    ) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String> {
         if self.closed_panes.contains(owner) {
             return Ok(tauri_terminal_frame_bridge::live::CloseOutcome {
                 closed: true,
@@ -1856,14 +1870,14 @@ impl LocalSessions {
                 },
             });
         }
-        let work = self
+        let bridge = &self
             .registry
             .sessions
             .get(&owner.session)
             .ok_or("No such retained local terminal.")?
-            .bridge
-            .close_work(owner)?;
-        if work.requires_confirmation && !confirmed {
+            .bridge;
+        let work = bridge.close_work(owner)?;
+        if !approve(bridge, &work)? {
             return Ok(tauri_terminal_frame_bridge::live::CloseOutcome {
                 closed: false,
                 work,

@@ -12,7 +12,6 @@ pub(super) struct Grant {
     targets: Vec<Target>,
 }
 struct Target {
-    owner: Attachment,
     work: CloseWork,
     identity: String,
 }
@@ -35,26 +34,25 @@ pub(crate) struct Outcome {
     pub cleanup_pending: Vec<Attachment>,
 }
 impl LocalSessions {
-    fn inspect_close_target(&self, owner: &Attachment) -> Result<Target, String> {
+    fn inspect_close_targets<'a>(
+        &self,
+        owners: impl Iterator<Item = &'a Attachment>,
+    ) -> Result<Vec<Target>, String> {
         // Stable session lookup, never an epoch search or active-view lookup.
-        let owned = self
-            .registry
-            .sessions
-            .get(&owner.session)
-            .ok_or("A selected local terminal is no longer retained.")?;
-        owned.bridge.validate_attachment(owner)?;
-        let work = owned.bridge.close_work(owner)?;
-        let identity = owned.bridge.close_work_identity(owner)?;
-        let after = owned.bridge.close_work(owner)?;
-        if work.requires_confirmation != after.requires_confirmation || work.reason != after.reason
-        {
-            return Err("Terminal activity changed during close inspection. Prepare again.".into());
-        }
-        Ok(Target {
-            owner: owner.clone(),
-            work,
-            identity,
-        })
+        let targets = owners
+            .map(|owner| {
+                let owned = self
+                    .registry
+                    .sessions
+                    .get(&owner.session)
+                    .ok_or("A selected local terminal is no longer retained.")?;
+                Ok((&owned.bridge, owner))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(LiveBridge::inspect_close_batch(&targets)?
+            .into_iter()
+            .map(|(work, identity)| Target { work, identity })
+            .collect())
     }
     /// Refresh only a known retained stable identity. This never activates a
     /// view or grants input; the later preparation still requires exact leases.
@@ -104,10 +102,7 @@ impl LocalSessions {
         {
             return Err("Select each local terminal once.".into());
         }
-        let targets = owners
-            .iter()
-            .map(|owner| self.inspect_close_target(owner))
-            .collect::<Result<Vec<_>, _>>()?;
+        let targets = self.inspect_close_targets(owners.iter())?;
         let token = uuid::Uuid::new_v4().to_string();
         let result = Prepared {
             token: token.clone(),
@@ -155,14 +150,27 @@ impl LocalSessions {
         }
         // Entire-set admission above holds the registry mutex supplied by the
         // IPC worker. Kernel processes may still exit; report actual cleanup.
-        Ok(finish_admitted(
-            grant
-                .targets
-                .into_iter()
-                .map(|target| target.owner)
-                .collect(),
-            |owner| self.close_pane(owner, true),
-        ))
+        Ok(finish_admitted(grant.targets, |target| {
+            self.close_reviewed_pane(target)
+        }))
+    }
+
+    // The registry lock cannot freeze jobs in the kernel. If a later pane
+    // changes while an earlier one is closing, retain it for a fresh review.
+    fn close_reviewed_pane(
+        &mut self,
+        target: &Target,
+    ) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String> {
+        self.close_pane_if(&target.work.owner, |bridge, work| {
+            if work.reason != target.work.reason
+                || work.requires_confirmation != target.work.requires_confirmation
+                || (work.requires_confirmation
+                    && bridge.close_work_identity(&work.owner)? != target.identity)
+            {
+                return Err("Terminal work changed during close. Review this pane again.".into());
+            }
+            Ok(true)
+        })
     }
 
     pub(crate) fn validate_close_local_panes(
@@ -185,11 +193,8 @@ impl LocalSessions {
         if Instant::now() >= grant.expires {
             return Err("The close approval expired. Prepare again.".into());
         }
-        let fresh = grant
-            .targets
-            .iter()
-            .map(|target| self.inspect_close_target(&target.owner))
-            .collect::<Result<Vec<_>, _>>()?;
+        let fresh =
+            self.inspect_close_targets(grant.targets.iter().map(|target| &target.work.owner))?;
         for (before, after) in grant.targets.iter().zip(&fresh) {
             if before.identity != after.identity
                 || before.work.reason != after.work.reason
@@ -205,14 +210,14 @@ impl LocalSessions {
 }
 
 fn finish_admitted(
-    owners: Vec<Attachment>,
-    mut close: impl FnMut(
-        &Attachment,
-    ) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String>,
+    targets: Vec<Target>,
+    mut close: impl FnMut(&Target) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String>,
 ) -> Outcome {
     let mut result = Outcome::default();
-    for owner in owners {
-        match close(&owner) {
+    for target in targets {
+        let receipt = close(&target);
+        let owner = target.work.owner;
+        match receipt {
             Ok(receipt) if receipt.closed => {
                 if receipt.cleanup_pending {
                     result.cleanup_pending.push(owner.clone());
@@ -264,6 +269,31 @@ mod tests {
             }
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn grouped_close_keeps_the_identity_of_each_parked_terminal_in_caller_order() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let mut sessions = local.lock().unwrap();
+        let first = terminal(&mut sessions, &local);
+        let second = terminal(&mut sessions, &local);
+        idle(&mut sessions, &first);
+        idle(&mut sessions, &second);
+        let order = [&second, &first];
+        let group = sessions.inspect_close_targets(order.into_iter()).unwrap();
+        assert_eq!(group.len(), order.len());
+        for (target, owner) in group.iter().zip(order) {
+            let bridge = &sessions.registry.sessions[&owner.session].bridge;
+            assert_eq!(&target.work.owner, owner);
+            assert_eq!(target.work.reason, bridge.close_work(owner).unwrap().reason);
+            assert_eq!(target.identity, bridge.close_work_identity(owner).unwrap());
+        }
+        let bridge = &sessions.registry.sessions[&first.session].bridge;
+        assert!(LiveBridge::inspect_close_batch(&[(bridge, &first); 2]).is_err());
+        assert!(LiveBridge::inspect_close_batch(&[(bridge, &first); 9]).is_err());
+        assert!(LiveBridge::inspect_close_batch(&[(bridge, &second)]).is_err());
+        for owner in order {
+            assert!(sessions.close_pane(owner, true).unwrap().closed);
         }
     }
     #[test]
@@ -459,10 +489,14 @@ mod tests {
         let prepared = sessions
             .prepare_close_local_panes(vec![first.clone(), second.clone()])
             .unwrap();
+        let reviewed = sessions
+            .inspect_close_targets([&second].into_iter())
+            .unwrap();
         send(&mut sessions, vec![3]);
         wait_reason(&mut sessions, "pending_input");
         send(&mut sessions, b"sleep 21\n".to_vec());
         wait_reason(&mut sessions, "foreground_job");
+        assert!(sessions.close_reviewed_pane(&reviewed[0]).is_err());
         assert!(sessions
             .commit_close_local_panes(&prepared.token, true)
             .is_err());
@@ -480,6 +514,89 @@ mod tests {
         );
     }
     #[test]
+    fn same_foreground_job_gaining_a_child_invalidates_the_whole_batch() {
+        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let mut sessions = local.lock().unwrap();
+        let first = terminal(&mut sessions, &local);
+        let second = terminal(&mut sessions, &local);
+        idle(&mut sessions, &first);
+        idle(&mut sessions, &second);
+
+        let idle_targets = sessions
+            .inspect_close_targets([&first, &second].into_iter())
+            .unwrap();
+        let send_until = |sessions: &mut LocalSessions, bytes: &[u8], phase: &str| {
+            let bridge = &mut sessions
+                .registry
+                .sessions
+                .get_mut(&second.session)
+                .unwrap()
+                .bridge;
+            let frame = bridge.recover_frame(second.epoch).unwrap();
+            bridge.acknowledge(second.epoch, frame.revision).unwrap();
+            assert_eq!(
+                bridge
+                    .write_owned_raw(second.clone(), bytes.to_vec())
+                    .unwrap(),
+                bytes.len()
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                bridge.pump_unpublished().unwrap();
+                let title = bridge.reported_title(second.epoch).unwrap();
+                if let Some(pid) = title.strip_prefix(phase) {
+                    assert_eq!(bridge.close_work(&second).unwrap().reason, "foreground_job");
+                    break pid.parse::<u32>().unwrap();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "waiting for {phase}, got {title:?}"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // The same foreground sh stays in wait while a new subshell blocks
+        // on the PTY. POSIX $$ in the subshell still names its parent shell.
+        let command = br#"/bin/sh -c 'printf "\033]2;alone-%s\007" "$$"; read -r go; (printf "\033]2;paired-%s\007" "$$"; read -r done) </dev/tty & wait'
+"#;
+        let pid = send_until(&mut sessions, command, "alone-");
+        let prepared = sessions
+            .prepare_close_local_panes(vec![first.clone(), second.clone()])
+            .unwrap();
+        assert!(prepared.requires_confirmation);
+        assert_eq!(send_until(&mut sessions, b"go\n", "paired-"), pid);
+        let grant = sessions.pending_close_batch.as_ref().unwrap();
+        let bridge = &sessions.registry.sessions[&second.session].bridge;
+        assert_eq!(grant.targets[1].work.reason, "foreground_job");
+        assert_ne!(
+            grant.targets[1].identity,
+            bridge.close_work_identity(&second).unwrap()
+        );
+
+        assert!(sessions
+            .commit_close_local_panes(&prepared.token, true)
+            .is_err());
+        assert!(sessions.pending_close_batch.is_none());
+        for owner in [&first, &second] {
+            sessions.registry.sessions[&owner.session]
+                .bridge
+                .validate_attachment(owner)
+                .unwrap();
+        }
+        // Simulate this job starting after the group passed admission. The
+        // last per-pane check must leave the new job running.
+        let outcome = finish_admitted(idle_targets, |target| sessions.close_reviewed_pane(target));
+        assert_eq!(outcome.closed, vec![first]);
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(outcome.failures[0].owner, second);
+        let remaining = &sessions.registry.sessions[&second.session].bridge;
+        assert_eq!(
+            remaining.close_work(&second).unwrap().reason,
+            "foreground_job"
+        );
+        assert!(sessions.close_pane(&second, true).unwrap().closed);
+    }
+    #[test]
     fn admitted_cleanup_reports_exact_partial_results_and_continues() {
         let owners = (1..=3)
             .map(|epoch| Attachment {
@@ -488,8 +605,21 @@ mod tests {
                 generation: 1,
             })
             .collect::<Vec<_>>();
+        let targets = owners
+            .iter()
+            .map(|owner| Target {
+                work: CloseWork {
+                    owner: owner.clone(),
+                    requires_confirmation: false,
+                    reason: "idle".into(),
+                    description: "test".into(),
+                },
+                identity: String::new(),
+            })
+            .collect();
         let mut visited = Vec::new();
-        let result = finish_admitted(owners.clone(), |owner| {
+        let result = finish_admitted(targets, |target| {
+            let owner = &target.work.owner;
             visited.push(owner.clone());
             if owner.epoch == 2 {
                 return Err("injected cleanup failure".into());
@@ -497,12 +627,7 @@ mod tests {
             Ok(tauri_terminal_frame_bridge::live::CloseOutcome {
                 closed: true,
                 cleanup_pending: owner.epoch == 1,
-                work: CloseWork {
-                    owner: owner.clone(),
-                    requires_confirmation: false,
-                    reason: "idle".into(),
-                    description: "test".into(),
-                },
+                work: target.work.clone(),
             })
         });
         assert_eq!(visited, owners);
