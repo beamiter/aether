@@ -677,6 +677,12 @@ def exercise_command_timeline(driver):
         document.querySelector('#command-review-diff').getBoundingClientRect().bottom <=
           document.querySelector('#ime-input').getBoundingClientRect().top
     """, "the quick comparison was obscured, reversed or incomplete")
+    driver.click("#command-review-next")
+    check(driver, """
+        document.querySelector('#command-review-position').textContent.startsWith('1 / 1') &&
+        document.querySelector('.diff-removed')?.dataset.current === 'true' &&
+        document.querySelector('.diff-added')?.dataset.current === 'true'
+    """, "the changed retention lines were not highlighted together")
     driver.click("#command-review-source")
     check(driver, """
         !document.querySelector('#command-review-outputs').hidden &&

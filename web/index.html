@@ -1075,6 +1075,11 @@
           <summary id="command-review-outcomes" title="Show commands, folders, exit status and source"></summary>
           <pre id="command-review-metadata" tabindex="0" aria-label="Compared command details"></pre>
         </details>
+        <div id="command-review-changes" role="group" aria-label="Navigate output changes" hidden>
+          <button id="command-review-previous" type="button" title="Previous change (Shift+F7)" aria-label="Previous output change" aria-keyshortcuts="Shift+F7"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+          <button id="command-review-next" type="button" title="Next change (F7)" aria-label="Next output change" aria-keyshortcuts="F7"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+          <output id="command-review-position" aria-label="Current change and retained line numbers"></output>
+        </div>
         <pre id="command-review-diff" tabindex="0" aria-label="Frozen output comparison"></pre>
         <div id="command-review-outputs" hidden>
           <div><bdi id="command-review-left-name"></bdi><pre id="command-review-left" tabindex="0" aria-labelledby="command-review-left-name"></pre></div>

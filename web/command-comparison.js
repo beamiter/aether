@@ -1,4 +1,7 @@
 import {commandExitLabel} from './command-outcome.js';
+import {outputLineOffsets} from './command-output-lines.js';
+import {needsHorizontalScroll} from './file-preview-source.js';
+import {plainTextRange, setPreText} from './preformatted-text.js';
 
 const same=(a,b)=>a.sequence===b.sequence&&a.revision===b.revision;
 
@@ -50,4 +53,161 @@ export function comparisonDetails(rows,records,receipt){
   const summary=receipt.summary+(receipt.complete?'':' · partial comparison');
   const report=['Aether · captured text comparison',body,summary,receipt.comparison].join('\n\n');
   return {title,body,report,summary};
+}
+
+// jterm_core writes one bounded hunk, with a leading space for common
+// lines. Count rows instead of searching for their escaped display text:
+// identical lines may occur many times and either input can end without LF.
+export function comparisonChanges(text){
+  const changes=[];
+  let before=0,after=0,group=null,inHunk=false,line=0;
+  for(let start=0,end;start<text.length;start=end,line++){
+    const lf=text.indexOf('\n',start);
+    end=lf<0?text.length:lf+1;
+    if(!inHunk){
+      if(text[start]==='@'&&/^@@ -[01],\d+ \+[01],\d+ @@\n$/.test(text.slice(start,end)))inHunk=true;
+      continue;
+    }
+    const prefix=text[start];
+    if(prefix===' '){
+      before++;after++;group=null;
+    }else if(prefix==='-'||prefix==='+'){
+      if(!group){
+        group={start,first:line,before,after,removed:0,added:0};
+        changes.push(group);
+      }
+      if(prefix==='-'){before++;group.removed++;}
+      else{after++;group.added++;}
+    }else if(prefix!=='\\')break; // End notice, including a clipped report.
+    if(group){group.end=end;group.last=line;}
+    if(before>4096||after>4096)return [];
+  }
+  return changes;
+}
+
+function lineLabel(first,count){
+  return count>1?(first+1)+'–'+(first+count):count?String(first+1):'—';
+}
+
+export function installComparisonNavigation(document){
+  const get=id=>document.querySelector('#command-review-'+id);
+  const controls=get('changes'),position=get('position'),diff=get('diff');
+  const outputs=get('outputs'),source=get('source'),left=get('left'),right=get('right');
+  const tools=document.querySelector('#command-block-tools');
+  const win=document.defaultView,highlight='aether-output-change';
+  let changes=[],index=-1,colored=false,offsets=null;
+
+  function clearHighlight(){
+    win?.CSS?.highlights?.delete(highlight);
+    const active=changes[index];
+    if(colored&&active){
+      for(let i=active.first;i<=active.last;i++)delete diff.children[i].dataset.current;
+    }
+  }
+  function reset(){
+    clearHighlight();
+    changes=[];index=-1;offsets=null;
+    controls.hidden=true;
+    position.textContent='';
+    diff.hidden=false;outputs.hidden=true;
+    source.setAttribute('aria-pressed','false');
+  }
+
+  // Scroll inside each pane, without scrolling the terminal or stealing
+  // the reader's selection. For an insertion/deletion, align the empty
+  // side on the next common line (or the end of its retained output).
+  function reveal(pre,start,end,ranges){
+    if(!pre.firstChild||!document.createRange)return;
+    pre.scrollLeft=0;
+    if(start===end&&start===pre.textContent.length){pre.scrollTop=pre.scrollHeight;return;}
+    const range=plainTextRange(document,pre,start,Math.max(start+1,end));
+    if(end>start)ranges.push(range);
+    const anchor=range.cloneRange();
+    anchor.collapse(true);
+    const y=anchor.getBoundingClientRect().top-pre.getBoundingClientRect().top;
+    pre.scrollTop+=y-12;
+  }
+  function revealPanel(){
+    // Both the inline toolbar and the standalone command panel can clip
+    // the comparison. Keep the arrows and first changed rows together.
+    const panel=tools.closest?.('#command-block-home')??tools;
+    if(!(panel.scrollHeight>panel.clientHeight))return;
+    const box=panel.getBoundingClientRect();
+    const top=controls.getBoundingClientRect().top-box.top-4;
+    const bottom=(outputs.hidden?diff:outputs).getBoundingClientRect().bottom-box.bottom+4;
+    if(top<0||bottom>0)panel.scrollTop+=Math.min(top,bottom>0?bottom:0);
+  }
+  function show(){
+    const group=changes[index];
+    if(!group)return;
+    const {before,after,removed,added}=group;
+    position.textContent=(index+1)+' / '+changes.length+' · Before '+lineLabel(before,removed)+' · After '+lineLabel(after,added);
+    const ranges=[];
+    if(!outputs.hidden){
+      offsets??=[outputLineOffsets(left.textContent),outputLineOffsets(right.textContent)];
+      for(const [pre,lines,first,count] of [[left,offsets[0],before,removed],[right,offsets[1],after,added]]){
+        if(first+count<lines.length)reveal(pre,lines[first],lines[first+count],ranges);
+      }
+    }else if(colored){
+      for(let i=group.first;i<=group.last;i++)diff.children[i].dataset.current='true';
+      const first=diff.children[group.first];
+      if(first.getBoundingClientRect)diff.scrollTop+=first.getBoundingClientRect().top-diff.getBoundingClientRect().top-12;
+      diff.scrollLeft=0;
+    }else reveal(diff,group.start,group.end,ranges);
+    if(ranges.length&&win?.CSS?.highlights&&win.Highlight){
+      win.CSS.highlights.set(highlight,new win.Highlight(...ranges));
+    }
+    revealPanel();
+  }
+  function step(direction){
+    if(!changes.length)return;
+    clearHighlight();
+    index=index<0?(direction>0?0:changes.length-1):(index+direction+changes.length)%changes.length;
+    show();
+  }
+  get('previous').addEventListener('click',()=>step(-1));
+  get('next').addEventListener('click',()=>step(1));
+  source.addEventListener('click',()=>{
+    clearHighlight();
+    diff.hidden=outputs.hidden;
+    outputs.hidden=!diff.hidden;
+    source.setAttribute('aria-pressed',String(diff.hidden));
+    show();
+  });
+
+  function render(text,earlier,later){
+    reset();
+    changes=comparisonChanges(text);
+    controls.hidden=!changes.length;
+    if(changes.length)position.textContent=changes.length===1?'1 change':changes.length+' changes';
+    const long=needsHorizontalScroll(text);
+    const lines=long?[]:text.split(/(?<=\n)/,2049);
+    colored=!long&&lines.length<=2048;
+    if(!colored)setPreText(diff,text,long);
+    else{
+      diff.removeAttribute('data-long-line');
+      diff.replaceChildren(...lines.map((line,i)=>{
+        const span=document.createElement('span');
+        span.className=line.startsWith('@@')||i<2&&/^(---|\+\+\+) /.test(line)?'diff-meta':
+          line.startsWith('+')?'diff-added':line.startsWith('-')?'diff-removed':'diff-context';
+        span.textContent=line;
+        return span;
+      }));
+    }
+    diff.scrollLeft=diff.scrollTop=0;
+    for(const [side,record] of [['left',earlier],['right',later]]){
+      get(side+'-name').textContent='#'+record.sequence+' · '+record.command.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,160);
+      const body=get(side);
+      setPreText(body,record.output.text);
+      body.scrollLeft=body.scrollTop=0;
+    }
+  }
+  function keydown(event){
+    if(event.key!=='F7'||!changes.length||event.defaultPrevented||event.isComposing||event.keyCode===229||
+      event.ctrlKey||event.metaKey||event.altKey)return;
+    event.preventDefault();
+    event.stopPropagation();
+    if(!event.repeat)step(event.shiftKey?-1:1);
+  }
+  return {render,reset,keydown};
 }

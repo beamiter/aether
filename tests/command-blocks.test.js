@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readingCommandAtViewport,capturedFileReferences,installCommandBlocks,commandDuration,materializeCommandWindow,validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
 import {commandExitLabel,commandOutcome,commandFailed} from '../web/command-outcome.js';
-import {comparisonTarget,comparisonDetails} from '../web/command-comparison.js';
+import {comparisonTarget,comparisonDetails,comparisonChanges,installComparisonNavigation} from '../web/command-comparison.js';
 
 const owner={session:'a'.repeat(32),epoch:3,generation:2};
 const block={
@@ -455,6 +455,98 @@ test('frozen run details quote command controls and carry the comparison bounds'
   assert.ok(result.report.includes('echo 文\\n\\t\\u{202e}revision'));
   assert.doesNotMatch(result.report,/[\u2028\u202e]/);
   assert.match(result.report,/restored[\s\S]*observed 331 ms[\s\S]*limit · partial comparison\n\n-a\n\+b\n$/);
+});
+
+const comparisonHeader='--- Earlier retained output\n+++ Later retained output\n';
+
+test('change groups count native rows independently of headings, repeated text and missing newlines',()=>{
+  const diff=comparisonHeader+'[Earlier output is partial: capture or comparison input limit reached.]\n'+
+    '@@ -1,5 +1,5 @@\n same\n+same\n same\n-same\n same\n--- 文\n\\ No newline at end of compared text\n+++ 文\n';
+  const groups=comparisonChanges(diff);
+  assert.deepEqual(groups.map(({start,end,first,last,before,after,removed,added})=>
+    [diff.slice(start,end),first,last,before,after,removed,added]),[
+    ['+same\n',5,5,1,1,0,1],
+    ['-same\n',7,7,2,3,1,0],
+    ['--- 文\n\\ No newline at end of compared text\n+++ 文\n',9,11,4,4,1,1],
+  ]);
+});
+
+test('change navigation stops at display limits and ignores empty or unsupported reports',()=>{
+  const diff=comparisonHeader+'@@ -0,0 +1,4 @@\n+🧪\n+trunc\n[Comparison display clipped]\n+unseen\n';
+  const [group]=comparisonChanges(diff);
+  assert.equal(diff.slice(group.start,group.end),'+🧪\n+trunc\n');
+  assert.equal(group.added,2);
+  for(const body of ['','-a\n+b\n','@@ -1,1 +1,1 @@\n same\n[Identical]\n',
+    '@@ -0,0 +1,4097 @@\n'+'+x\n'.repeat(4097)]){
+    assert.deepEqual(comparisonChanges(comparisonHeader+body),[]);
+  }
+});
+
+test('frozen change navigation wraps across both outputs and leaves the original copy intact',async()=>{
+  const {get,document}=commandBlockDom(),copies=[];
+  const rows=[7,6].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64),
+    output:{kind:'text',text:n===7?'same\nnew\nend\n':'old\nother\nsame\nend\n'}}));
+  const diff=comparisonHeader+'@@ -1,4 +1,3 @@\n-old\n-other\n same\n+new\n end\n';
+  let active=owner;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async()=>({...snapshot,blocks:rows}),returnToTerminal(){},copyText:text=>copies.push(text),
+    compare:async()=>({owner,reviewId:'87dea754-7433-48a5-9c44-bcaf5137a207',complete:true,summary:'changes',comparison:diff}),
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  get('#command-block-previous').click();
+  await blocks.openFromCommand('compare');
+  const review=id=>get('#command-review-'+id);
+  const current=()=>review('diff').children.filter(line=>line.dataset.current).map(line=>line.textContent);
+  function press(options={}){
+    let prevented=false;
+    get('#command-review').events.keydown({key:'F7',...options,preventDefault(){prevented=true;},stopPropagation(){}});
+    return prevented;
+  }
+  assert.equal(review('position').textContent,'2 changes');
+  for(const options of [{isComposing:true},{keyCode:229},{ctrlKey:true},{altKey:true},{metaKey:true},{defaultPrevented:true}]){
+    assert.equal(press(options),false);
+  }
+  assert.deepEqual(current(),[]);
+  assert.equal(press({shiftKey:true}),true);
+  assert.equal(review('position').textContent,'2 / 2 · Before — · After 2');
+  assert.deepEqual(current(),['+new\n']);
+  review('next').click();
+  assert.deepEqual(current(),['-old\n','-other\n']);
+  review('source').click();
+  assert.equal(review('position').textContent,'1 / 2 · Before 1–2 · After —');
+  assert.deepEqual(current(),[]);
+  assert.equal(review('left').textContent,rows[1].output.text);
+  assert.equal(review('right').textContent,rows[0].output.text);
+  press();
+  review('source').click();
+  assert.deepEqual(current(),['+new\n']);
+  review('previous').click();
+  await review('copy').click();await review('report').click();
+  assert.equal(copies[0],diff);
+  assert.ok(copies[1].endsWith(diff));
+  active=null;blocks.updateOwner();
+  assert.equal(review('changes').hidden,true);
+  assert.equal(review('position').textContent,'');
+  assert.equal(press(),false);
+});
+
+test('large plain comparisons navigate without allocating one span per line and reset on replacement',()=>{
+  const {get,document}=commandBlockDom();
+  const navigation=installComparisonNavigation(document);
+  const diff=comparisonHeader+'@@ -1,4095 +1,4096 @@\n'+' same\n'.repeat(4095)+'+尾\n';
+  const run={...block,output:{kind:'text',text:'same\n'.repeat(4095)}};
+  navigation.render(diff,run,{...run,output:{kind:'text',text:run.output.text+'尾\n'}});
+  const body=get('#command-review-diff');
+  assert.equal(body.textContent,diff);
+  assert.equal(body.children.length,0);
+  get('#command-review-next').click();
+  assert.equal(get('#command-review-position').textContent,'1 / 1 · Before — · After 4096');
+  get('#command-review-source').click();
+  navigation.render(comparisonHeader+'@@ -1,1 +1,1 @@\n 文\n',block,block);
+  assert.equal(get('#command-review-changes').hidden,true);
+  assert.equal(get('#command-review-outputs').hidden,true);
+  assert.equal(body.hidden,false);
 });
 
 test('single selection freezes a verified repeated run and never accepts a delayed result for another selection',async()=>{

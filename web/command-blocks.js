@@ -1,6 +1,6 @@
 import {MAX_COMMAND_BYTES,MAX_OUTPUT_BYTES} from './command-block-limits.js';
 import {commandOutcome,commandExitLabel,commandFailed} from './command-outcome.js';
-import {comparisonTarget,comparisonDetails} from './command-comparison.js';
+import {comparisonTarget,comparisonDetails,installComparisonNavigation} from './command-comparison.js';
 import {installBlockSearch,openBlockHit} from './command-block-search.js';
 import {installCommandBlockBatchReview,validBatchText} from './command-block-batch-review.js';
 import {installCommandTimeline} from './command-timeline.js';
@@ -255,8 +255,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   const afterSelect=document.querySelector('#command-review-after');
   const compareButton=document.querySelector('#command-review-compare');
   const reviewPanel=document.querySelector('#command-review');
-  const reviewDiff=document.querySelector('#command-review-diff'),reviewOutputs=document.querySelector('#command-review-outputs');
-  const reviewSource=document.querySelector('#command-review-source'),reviewCopy=document.querySelector('#command-review-copy');
+  const comparisonNavigation=installComparisonNavigation(document);
+  const reviewDiff=document.querySelector('#command-review-diff'),reviewCopy=document.querySelector('#command-review-copy');
   const reviewDetails=document.querySelector('#command-review-details'),reviewReport=document.querySelector('#command-review-report');
   const reviewStatus=document.querySelector('#command-review-status');
   const reviewMarkdown=document.querySelector('#command-review-markdown');
@@ -890,7 +890,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     reviewOperation=null;
     frozen=null;
     delete tools.dataset.comparison;
-    setReviewSource(false);
+    comparisonNavigation.reset();
     for(const side of ['left','right']){
       document.querySelector('#command-review-'+side+'-name').textContent='';
       document.querySelector('#command-review-'+side).textContent='';
@@ -1216,11 +1216,6 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     else openFromCommand('search');
   }
 
-  function setReviewSource(shown){
-    reviewDiff.hidden=shown;
-    reviewOutputs.hidden=!shown;
-    reviewSource.setAttribute('aria-pressed',String(shown));
-  }
   function closeComparison(){
     if(tools.dataset.comparison){
       delete tools.dataset.comparison;
@@ -1232,9 +1227,9 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       compareButton.focus({preventScroll:true});
     }
   }
-  reviewSource.addEventListener('click',()=>setReviewSource(reviewOutputs.hidden));
   document.querySelector('#command-review-close').addEventListener('click',closeComparison);
   reviewPanel.addEventListener('keydown',event=>{
+    comparisonNavigation.keydown(event);
     if(event.key==='Escape'&&!event.isComposing&&!event.defaultPrevented){
       event.preventDefault();event.stopPropagation();closeComparison();
     }
@@ -1249,28 +1244,6 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   }
   reviewCopy.addEventListener('click',()=>copyReview(false));
   reviewReport.addEventListener('click',()=>copyReview(true));
-
-  function renderComparison(text,earlier,later){
-    reviewReport.hidden=reviewCopy.hidden=!copyText;
-    reviewCopy.disabled=!text;
-    setReviewSource(false);
-    reviewDiff.scrollTop=0;
-    // Keep a very large comparison as one literal text node. The exact
-    // receipt remains the source for clipboard and export in both cases.
-    const lines=text.split(/(?<=\n)/,2049);
-    if(lines.length>2048)reviewDiff.textContent=text;
-    else reviewDiff.replaceChildren(...lines.map((line,i)=>{
-      const kind=line.startsWith('@@')||i<2&&/^(---|\+\+\+) /.test(line)?'diff-meta':
-        line.startsWith('+')?'diff-added':line.startsWith('-')?'diff-removed':'diff-context';
-      return element('span',line,kind);
-    }));
-    for(const [side,record] of [['left',earlier],['right',later]]){
-      const name=document.querySelector('#command-review-'+side+'-name'),body=document.querySelector('#command-review-'+side);
-      name.textContent='#'+record.sequence+' · '+record.command.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,160);
-      body.textContent=record.output.text;
-      body.scrollTop=0;
-    }
-  }
 
   async function freezeSelection(event,pair=null){
     event?.preventDefault();
@@ -1295,7 +1268,9 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       document.querySelector('#command-review-metadata').textContent=details.body;
       document.querySelector('#command-review-outcomes').textContent=details.title;
       document.querySelector('#command-review-summary').textContent='#'+before.sequence+' → #'+after.sequence+' · '+details.summary;
-      renderComparison(receipt.comparison,earlier,later);
+      reviewReport.hidden=reviewCopy.hidden=!copyText;
+      reviewCopy.disabled=!receipt.comparison;
+      comparisonNavigation.render(receipt.comparison,earlier,later);
       reviewStatus.textContent='';
       return frozen;
     }catch(error){

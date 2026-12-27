@@ -1340,7 +1340,7 @@ select:not([multiple]) {
   background: var(--surface-input);
   font-variant-numeric: tabular-nums;
 }
-#command-review-outputs {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,16rem),1fr)); gap: 8px;}
+#command-review-outputs {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px;}
 #command-review-outputs bdi {display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
 #command-review-outputs > div {min-width: 0;}
 #command-review-outputs pre {
@@ -1357,6 +1357,12 @@ select:not([multiple]) {
 #command-review-diff .diff-removed {color: var(--failure);}
 #command-review-diff .diff-meta {color: var(--accent);}
 #command-review-diff .diff-context {color: var(--ui-text,inherit);}
+#command-review-changes {display: flex; align-items: center; gap: 5px; margin-top: 6px;}
+#command-review-changes button {display: grid; place-items: center; padding: 4px 7px;}
+#command-review-position {color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;}
+#command-review pre[data-long-line] {white-space: pre;}
+#command-review-diff [data-current] {background: var(--accent-mid);}
+#command-review pre::highlight(aether-output-change) {background-color: var(--accent-mid);}
 #terminal-chat-transcript #command-block-tools[data-comparison] > :not(#command-review,#command-review-status) {display: none;}
 #command-block-tools[data-comparison] #command-review {margin: 0; padding: 2px; border: 0; background: transparent;}
 #command-block-tools[data-comparison] #command-review :is(pre,p) {margin: 6px 0;}

@@ -2063,6 +2063,12 @@ Expand the exit statuses to check command and folder, provenance, observed
 duration when available, and content revision. **Copy report** includes
 that context and comparison limits. **Copy comparison** copies the diff.
 
+With focus in the comparison, press `F7` or `Shift+F7` to jump between
+groups of changed lines. **Both outputs** lines up the two captures at
+the selected change. Line numbers start at 1 in each retained capture.
+A dash means that side has no lines in the change. Navigation covers the
+displayed part of a clipped comparison and leaves copies and exports intact.
+
 In a local **jsh with Blocks** session, open **Command blocks**, select two
 completed commands under **Before** and **After**, and click **Compare
 captured outputs**. The comparison retains both record IDs, content revisions,

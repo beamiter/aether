@@ -1,9 +1,8 @@
-import {needsHorizontalScroll} from './file-preview-source.js';
+import {plainTextRange, setPreText} from './preformatted-text.js';
 
 const MAX_SOURCE = 1024 * 1024;
 const POLL_DELAY = 160;
 const MATCH_LIMIT = 4096;
-const TEXT_CHUNK = 16384;
 const isRunning = run => run?.outcome.kind === 'running';
 
 export async function readNotebookFile(file) {
@@ -85,18 +84,7 @@ function notebookNavigation(document, root) {
   // range on the original text for large sources. Reveal it in both the
   // independently scrolling code block and the enclosing workbench.
   function revealRange(pre, start, end) {
-    const range = document.createRange();
-    let node = pre.firstChild, offset = 0;
-    while (offset + node.length <= start) {
-      offset += node.length;
-      node = node.nextSibling;
-    }
-    range.setStart(node, start - offset);
-    while (offset + node.length < end) {
-      offset += node.length;
-      node = node.nextSibling;
-    }
-    range.setEnd(node, end - offset);
+    const range = plainTextRange(document, pre, start, end);
     highlights.set(highlight, new win.Highlight(range));
     const hit = range.getBoundingClientRect(), box = pre.getBoundingClientRect();
     pre.scrollTop += hit.top - box.top - (pre.clientHeight - hit.height) / 2;
@@ -230,25 +218,6 @@ export function installNotebook(document, invoke) {
     return node;
   }
 
-  function setText(pre, text) {
-    const long = needsHorizontalScroll(text);
-    pre.toggleAttribute('data-long-line', long);
-    if (!long) {
-      pre.textContent = text;
-      return;
-    }
-    // WebKit can return zero-width ranges near the end of a very long
-    // text node. Keep adjacent text nodes without changing the source.
-    const chunks = [];
-    for (let start = 0; start < text.length;) {
-      let end = start + TEXT_CHUNK;
-      if (/[\udc00-\udfff]/.test(text[end])) end--;
-      chunks.push(text.slice(start, end));
-      start = end;
-    }
-    pre.replaceChildren(...chunks);
-  }
-
   function cellButton(label, action, cell, number, handler) {
     const button = element('button', label);
     button.type = 'button';
@@ -271,7 +240,7 @@ export function installNotebook(document, invoke) {
       for (const part of value.parts) {
         const pre = document.createElement('pre');
         const text = part.kind === 'text' ? part.text : part.source;
-        setText(pre, text);
+        setPreText(pre, text);
         if (part.kind === 'text') {
           parts.append(pre);
           entries.push({text, pre});
@@ -323,7 +292,7 @@ export function installNotebook(document, invoke) {
       byId('notebook-run-title').textContent = value ? title + ' · ' + outcomeLabel(value.outcome) : '';
     }
     for (const lane of ['stdout', 'stderr']) {
-      if (run?.[lane] !== value?.[lane]) setText(byId('notebook-' + lane), value?.[lane] ?? '');
+      if (run?.[lane] !== value?.[lane]) setPreText(byId('notebook-' + lane), value?.[lane] ?? '');
     }
     run = value;
     byId('notebook-output-limit').hidden = !value?.truncated;
