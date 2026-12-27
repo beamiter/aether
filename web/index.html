@@ -859,8 +859,21 @@
       <button id="codex-ide-excerpts-current" type="button" aria-pressed="true" autofocus>Current</button>
       <button id="codex-ide-excerpts-page" type="button" aria-pressed="false">This page</button>
       <button id="codex-ide-excerpts-all" type="button" aria-pressed="false">All results</button>
+      <button id="codex-ide-excerpts-choose" type="button" aria-pressed="false" aria-controls="codex-ide-excerpts-choices">Choose</button>
     </div>
-    <textarea id="codex-ide-excerpts-preview" aria-label="Exact clipboard text" aria-describedby="codex-ide-excerpts-summary" rows="7" readonly spellcheck="false" autocomplete="off"></textarea>
+    <section class="codex-ide-excerpts-body">
+      <section id="codex-ide-excerpts-choices" aria-label="Choose messages" hidden>
+        <div>
+          <button id="codex-ide-excerpts-earlier" type="button" aria-label="Previous page" title="Previous page (Page Up)">←</button>
+          <span id="codex-ide-excerpts-range" role="status"></span>
+          <button id="codex-ide-excerpts-later" type="button" aria-label="Next page" title="Next page (Page Down)">→</button>
+          <button id="codex-ide-excerpts-clear" type="button" disabled>Clear all</button>
+        </div>
+        <section id="codex-ide-excerpts-list" role="group" aria-label="Matching messages" aria-describedby="codex-ide-excerpts-keys"></section>
+        <p id="codex-ide-excerpts-keys">↑ ↓ move · Space selects · PgUp PgDn turn pages</p>
+      </section>
+      <textarea id="codex-ide-excerpts-preview" aria-label="Exact clipboard text" aria-describedby="codex-ide-excerpts-summary" rows="7" readonly spellcheck="false" autocomplete="off"></textarea>
+    </section>
     <span id="codex-ide-excerpts-summary" role="status"></span>
     <div>
       <span id="codex-ide-excerpts-status" role="status"></span>

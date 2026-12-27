@@ -1,22 +1,18 @@
 import {copyText, setLabel} from './codex-ide-render.js';
-import {excerptParts, label, PAGE} from './codex-ide-results.js';
+import {PAGE} from './codex-ide-results.js';
+import {installExcerptChoices, partAt, samePart} from './codex-ide-excerpt-choices.js';
 
 const MAX_RESULTS = 100, MAX_BYTES = 64 * 1024;
-
-// Use the result list's rendering boundaries. Never copy the underlying
-// Markdown, tool details outside the excerpt, draft, query or project metadata.
-function quote({row, question}, ordinal) {
-  const position = row.matches.count > 1 ? ' · ' + (ordinal + 1) + '/' + row.matches.count : '';
-  const title = (question ? '#' + question + ' · ' : '') + label(row) + position;
-  return title + '\n> ' + excerptParts(row.matches, ordinal).join('');
-}
 
 export function installResultCopy(document, get, source) {
   const query = get('find'), toggle = get('find-copy'), dialog = get('excerpts');
   const preview = get('excerpts-preview'), summary = get('excerpts-summary'), status = get('excerpts-status');
   const current = get('excerpts-current'), page = get('excerpts-page'), all = get('excerpts-all');
   const refresh = get('excerpts-refresh'), copy = get('excerpts-copy');
-  const scopes = [current, page, all];
+  const choose = get('excerpts-choose'), scopes = [current, page, all, choose];
+  const choices = installExcerptChoices(document, get, source, {
+    limit:MAX_RESULTS, change:updatePreview, warn:text => feedback(text, true),
+  });
   let mode = current, snapshot = null, pressed = null, revision = 0, copying = false;
 
   function range({hits, message}) {
@@ -29,7 +25,7 @@ export function installResultCopy(document, get, source) {
     setLabel(status, text);
     status.dataset.warning = String(warning);
   }
-  function clear() {
+  function resetPreview() {
     revision++;
     snapshot = null;
     preview.value = '';
@@ -43,34 +39,43 @@ export function installResultCopy(document, get, source) {
   }
   function render(button) {
     if (!dialog.open || toggle.disabled) return;
-    clear();
+    if (button === choose && mode === choose && snapshot) return;
+    choices.close();
     mode = button;
     for (const option of scopes) option.setAttribute('aria-pressed', String(mode === option));
-    const data = source(), [start, end] = range(data);
-    const parts = [], lines = [];
-    snapshot = {start, end, parts};
-    if (end - start > MAX_RESULTS) {
-      setLabel(summary, 'Over 100 results. Choose This page or narrow your search.');
+    const data = source();
+    if (mode === choose) {
+      choices.open(data);
+      updatePreview([]);
       return;
     }
-    for (let i = start; i < end; i++) {
-      const hit = data.hits[i], {row, question} = hit;
-      const ordinal = i === data.message ? data.index - hit.offset : 0;
-      parts.push({matches:row.matches, ordinal, question});
-      if (row.id > 0 && row.itemType !== 'unconfirmedInput') lines.push(quote(hit, ordinal));
+    const [start, end] = range(data);
+    if (end - start > MAX_RESULTS) {
+      resetPreview();
+      snapshot = {overflow:end - start};
+      setLabel(summary, 'Over 100 results. Choose messages or narrow your search.');
+      return;
     }
+    updatePreview(Array.from({length:end - start}, (_, i) => partAt(data, start + i)));
+  }
+  function updatePreview(parts) {
+    resetPreview();
+    snapshot = {parts};
+    const lines = parts.filter(part => part.title).map(part => part.title + '\n> ' + part.body.join(''));
     if (!lines.length) {
-      setLabel(summary, 'Only confirmed messages can be copied.');
+      setLabel(summary, mode === choose ? '0 selected · Check up to 100 messages across pages.' :
+        'Only confirmed messages can be copied.');
       return;
     }
     const text = lines.join('\n\n');
     const bytes = new TextEncoder().encode(text).length;
     if (bytes > MAX_BYTES) {
-      setLabel(summary, 'Over 64 KiB. Choose fewer results.');
+      setLabel(summary, lines.length + ' excerpts · Over 64 KiB. Choose fewer results.');
       return;
     }
     const omitted = parts.length - lines.length;
-    setLabel(summary, lines.length + (lines.length === 1 ? ' excerpt' : ' excerpts') +
+    const count = mode === choose ? ' selected' : lines.length === 1 ? ' excerpt' : ' excerpts';
+    setLabel(summary, lines.length + count +
       ' · ' + bytes + ' bytes' + (omitted ? ' · ' + omitted + ' unconfirmed omitted' : ''));
     preview.rows = Math.max(4, Math.min(18, lines.length * 3));
     preview.value = snapshot.text = text;
@@ -78,19 +83,26 @@ export function installResultCopy(document, get, source) {
     copy.disabled = false;
     copy.setAttribute('aria-disabled', 'false');
   }
-  // A stable snapshot costs at most 100 identity checks, with no additional
-  // transcript text reads. A changed preview must be explicitly requested.
+  // Only the preview and the visible choices need identity checks.
+  // A stable snapshot never re-reads transcript text.
   function unchanged() {
-    const data = source(), [start, end] = range(data);
-    if (!snapshot || snapshot.start !== start || snapshot.end !== end) return false;
-    return snapshot.parts.every((part, offset) => {
-      const i = start + offset, hit = data.hits[i];
-      return hit?.row.matches === part.matches && hit.question === part.question &&
-        (i === data.message ? data.index - hit.offset : 0) === part.ordinal;
-    });
+    const data = source();
+    if (mode === choose) {
+      if (!choices.unchanged(data)) return false;
+    } else {
+      const [start, end] = range(data);
+      if (snapshot.overflow) return snapshot.overflow === end - start;
+      if (snapshot.parts[0]?.at !== start || snapshot.parts.length !== end - start) return false;
+    }
+    return snapshot.parts.every(part => samePart(data, part));
+  }
+  function clear() {
+    choices.close();
+    resetPreview();
   }
   function invalidate() {
-    const refocus = document.activeElement === copy || document.activeElement === preview;
+    const refocus = document.activeElement === copy || document.activeElement === preview ||
+      get('excerpts-choices').contains?.(document.activeElement);
     clear();
     setLabel(summary, 'Results changed. Refresh and review before copying.');
     refresh.hidden = false;
@@ -122,12 +134,12 @@ export function installResultCopy(document, get, source) {
   toggle.addEventListener('click', open);
   for (const button of scopes) button.addEventListener('click', () => {
     render(button);
-    if (dialog.open) button.focus({preventScroll:true});
+    if (dialog.open && button !== choose) button.focus({preventScroll:true});
   });
   refresh.addEventListener('click', () => {
     if (refresh.hidden) return;
     render(mode);
-    mode.focus({preventScroll:true});
+    if (mode !== choose) mode.focus({preventScroll:true});
   });
   get('excerpts-cancel').addEventListener('click', () => close());
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });

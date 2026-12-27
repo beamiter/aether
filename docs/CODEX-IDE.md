@@ -181,8 +181,17 @@ Open **Results** and choose **Copy…**, or press Alt+Y in Find or on the
 selected result. The preview starts with **Current**, a short excerpt
 around the selected occurrence. Choose **This page** for the current
 page of up to 20 messages, or **All results** for every matching message
-in the current search. To collect excerpts from a few messages, bookmark
-them with Alt+B and enable **Saved** before opening the preview.
+in the current search.
+
+Use **Choose** to pick individual messages across pages, even when the
+search has more than 100 results. The selection starts empty on the page
+containing the current match. Check messages in any order. The preview
+keeps them in conversation order and shows the selected count and size.
+In the list, move with ↑ and ↓, press Space to toggle a message, and
+use Page Up or Page Down to change pages. **Clear all** unchecks every
+page. Switching the copy scope or closing the dialog clears the selection.
+For a set you want to revisit, use Alt+B to bookmark messages in Find
+and enable **Saved** before opening the preview.
 
 Each entry shows the question number when available, the message type,
 and the occurrence number if there are multiple matches. The selected
@@ -196,10 +205,11 @@ It includes the entire preview, including lines below the scroll area.
 If clipboard access fails, select the text in the preview and use the
 system copy command. Esc returns to Find without changing the draft.
 
-The preview accepts up to 100 matching messages and 64 KiB of UTF-8
-text. If either limit is exceeded, choose a smaller scope or narrow the
-search. If a result changes, choose **Refresh preview** and review the
-new text before copying.
+The preview accepts up to 100 messages and 64 KiB of UTF-8 text.
+Uncheck messages or narrow the search to stay within those limits.
+If the result count, a visible choice or a selected message changes
+while choosing, the dialog clears all selections, including other pages.
+Choose **Refresh preview** and select the messages again.
 
 ## Find a project conversation
 

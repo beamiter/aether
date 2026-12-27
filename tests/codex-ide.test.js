@@ -4074,3 +4074,72 @@ for(const [press,reason] of [['pointer','The Codex workspace changed.'],['Space'
   await copy.click();assert.deepEqual(writes,[preview.value]);
  });
 }
+
+function chooseExcerpts(entries,term='Hit'){
+ const h=excerptSearch(entries,term),{get}=h;
+ h.open();get('excerpts-choose').click();
+ const list=get('excerpts-list'),boxes=()=>list.querySelectorAll('input');
+ const toggle=i=>{const input=boxes()[i];input.checked=!input.checked;input.handlers.change();};
+ return {...h,list,boxes,toggle,earlier:get('excerpts-earlier'),later:get('excerpts-later'),
+  clear:get('excerpts-clear'),refresh:get('excerpts-refresh')};
+}
+test('Choosing nonadjacent results follows transcript order and never exposes pending activity',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:41},(_,i)=>message(i+1,'Hit '+(i+1)));
+ entries[1]={...message(2,'Hit private','status'),item_type:'unconfirmedInput'};
+ entries.push(message(0,'Hit draft','user'));
+ const h=chooseExcerpts(entries),{list,boxes,toggle,earlier,later,get,copy,preview}=h;
+ assert(copy.disabled&&h.clear.disabled&&earlier.disabled&&!later.disabled&&!preview.value);
+ assert.equal(boxes().length,20);assert(boxes()[1].disabled);assert(!list.textContent.includes('private'));
+ toggle(1);assert(!preview.value);toggle(3);toggle(2);
+ const retired=boxes()[0];later.click();later.click();
+ assert.equal(get('excerpts-range').textContent,'41–42 of 42');
+ assert(later.disabled&&boxes()[1].disabled&&!list.textContent.includes('draft'));
+ retired.checked=true;retired.handlers.change();assert(!boxes()[0].checked&&!preview.value.includes('Hit 1'));
+ toggle(0);earlier.click();toggle(5);earlier.click();
+ assert(boxes()[2].checked&&boxes()[3].checked);toggle(2);
+ const expected=[4,26,41].map(n=>'Reply\n> Hit '+n).join('\n\n');
+ assert.equal(preview.value,expected);assert.deepEqual(writes,[]);
+ assert.equal(h.summary(),'3 selected · '+Buffer.byteLength(expected)+' bytes');
+ get('excerpts-choose').click();await copy.click();assert.deepEqual(writes,[expected]);
+ h.clear.click();assert(copy.disabled&&h.clear.disabled&&!preview.value&&!boxes()[3].checked);
+ later.click();assert(!boxes()[5].checked);toggle(3);
+ get('excerpts-current').click();assert.equal(preview.value,'Reply\n> Hit 1');assert(!list.children.length);
+ get('excerpts-choose').click();assert(!preview.value&&copy.disabled&&h.clear.disabled);
+});
+test('A chooser revalidates off-page selections, retires stale presses and drops rows on workspace change',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:22},(_,i)=>message(i+1,'Hit '+(i+1)));
+ const h=chooseExcerpts(entries),{list,toggle,boxes,later,preview,copy,refresh}=h;
+ toggle(0);later.click();toggle(1);
+ const old=boxes()[1],expected=preview.value;
+ h.render(2,entries);assert.equal(boxes()[1],old);assert.equal(preview.value,expected);
+ copy.handlers.pointerdown();toggle(0);await copy.handlers.click({detail:1});assert.deepEqual(writes,[]);
+ copy.handlers.keydown({key:' '});
+ const changed=[message(1,'Hit updated'),...entries.slice(1)];
+ h.render(3,changed);assert(!refresh.hidden&&copy.disabled&&!preview.value&&!list.children.length);
+ refresh.click();assert(copy.disabled&&!preview.value&&!boxes()[0].checked);toggle(0);
+ assert.equal(preview.value,'Reply\n> Hit updated');
+ await copy.handlers.click({detail:0});assert.deepEqual(writes,[]);
+ h.render(4,[changed[0],message(2,'Hit changed'),...entries.slice(2)]);
+ assert(!refresh.hidden&&!preview.value&&!list.children.length);
+ refresh.click();toggle(0);h.render(5,entries.slice(1));
+ assert(!refresh.hidden&&!preview.value&&!list.children.length);
+ refresh.click();toggle(0);h.render(6,entries,{thread_id:'elsewhere'});
+ assert(!h.dialog.open&&!list.children.length&&!preview.value&&!h.summary()&&copy.disabled);
+});
+test('Choose stays within 100 messages and requires a smaller selection above 64 KiB',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const h=chooseExcerpts(Array.from({length:105},(_,i)=>message(i+1,'Hit '+(i+1))));
+ for(let page=0;page<5;page++){for(let i=0;i<20;i++)h.toggle(i);h.later.click();}
+ const text=h.preview.value;assert.equal(text.split('\n\n').length,100);
+ h.toggle(0);assert(!h.boxes()[0].checked);assert.match(h.feedback(),/Limit/);assert.equal(h.preview.value,text);
+ h.earlier.click();h.toggle(19);h.later.click();h.toggle(1);
+ assert(h.preview.value.endsWith('Hit 102'));await h.copy.click();assert.deepEqual(writes,[h.preview.value]);
+ const term='雪'.repeat(512),wide=chooseExcerpts(Array.from({length:43},(_,i)=>message(i+1,term)),term);
+ for(let page=0;page<2;page++){for(let i=0;i<20;i++)wide.toggle(i);wide.later.click();}
+ wide.toggle(0);wide.toggle(1);assert(!wide.copy.disabled);const before=wide.preview.value;
+ wide.toggle(2);assert(wide.copy.disabled&&!wide.preview.value);assert.match(wide.summary(),/64 KiB/);
+ await wide.copy.click();assert.equal(writes.length,1);
+ wide.toggle(2);assert.equal(wide.preview.value,before);assert(!wide.copy.disabled);
+});

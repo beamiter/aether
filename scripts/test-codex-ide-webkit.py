@@ -237,8 +237,32 @@ EXERCISE = r"""
   copyExcerpts.click();
   check(writes.length === 1 && writes[0] === clipboardText.value && !writes[0].includes('/work/demo'),
         'clipboard differed from the preview');
+  get('excerpts-choose').click();
+  const choices = get('excerpts-list'), boxes = () => choices.querySelectorAll('input');
+  check(!clipboardText.value && copyExcerpts.disabled && boxes().length === 20 &&
+        document.activeElement === boxes()[19] && choices.querySelector('mark').textContent === 'Long reply body',
+        'Choose did not focus the current result with an empty selection');
+  boxes()[19].click();
+  check(excerptKey('PageUp') && document.activeElement === boxes()[0] && excerptKey('ArrowDown') &&
+        document.activeElement === boxes()[1], 'selection keyboard navigation lost focus');
+  boxes()[1].click();
+  check(clipboardText.value.startsWith('#42 · Reply') && clipboardText.value.includes('#80 · Reply · 189/190') &&
+        clipboardText.value.split('\n\n').length === 2 && writes.length === 1 &&
+        get('excerpts-summary').textContent.startsWith('2 selected'), 'incorrect cross-page selection');
+  check(excerptKey('PageDown') && boxes()[19].checked && excerptKey('End') &&
+        document.activeElement === boxes()[19], 'returning to a page lost the selection');
+  check(excerpts.scrollWidth <= excerpts.clientWidth + 1 && excerpts.scrollHeight <= excerpts.clientHeight + 1 &&
+        choices.clientHeight >= 45 && choices.scrollWidth <= choices.clientWidth + 1 &&
+        clipboardText.clientHeight >= 60 && copyExcerpts.getBoundingClientRect().bottom <= innerHeight,
+        'clipped chooser or preview');
+  copyExcerpts.click();
+  check(writes.length === 2 && writes[1] === clipboardText.value, 'selection copied unreviewed text');
+  get('excerpts-clear').click();
+  check(!clipboardText.value && copyExcerpts.disabled && !boxes()[19].checked &&
+        document.activeElement === get('excerpts-choose'), 'clear did not reset all chosen results');
   check(excerptKey('Escape') && !excerpts.open && !clipboardText.value && !results.hidden &&
-        input.value === draftAtSearch, 'closing preview lost results, retained text or changed draft');
+        !choices.children.length && input.value === draftAtSearch,
+        'closing preview lost results, retained text or changed draft');
   checkResult('#80 · Reply · 189/190');
   check(findKey('y',{altKey:true}) && excerpts.open && clipboardText.value.split('\n\n').length === 1,
         'Alt+Y did not reopen a single excerpt');
