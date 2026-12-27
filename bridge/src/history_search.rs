@@ -11,7 +11,7 @@ use jterm_engine::{
     },
     terminal::Terminal,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +33,9 @@ pub struct HistorySearchRequest {
     pub(crate) match_case: bool,
     #[serde(default)]
     pub(crate) regex: bool,
+    /// The one projected window already validated for this search, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reuse_page: Option<NonZeroU32>,
 }
 
 fn default_match_case() -> bool {
@@ -43,6 +46,9 @@ impl HistorySearchRequest {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.id == 0 {
             return Err("history search id must be positive".into());
+        }
+        if self.restart && self.reuse_page.is_some() {
+            return Err("a new history search cannot reuse a previous page".into());
         }
         validate_query(&self.query)?;
         Ok(())
@@ -58,6 +64,19 @@ pub enum HistorySearchResponse {
         snapshot: HistorySnapshot,
         #[serde(skip_serializing_if = "Option::is_none")]
         projection: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_id: Option<NonZeroU32>,
+        start: usize,
+        end: usize,
+        position: usize,
+        found: usize,
+        complete: bool,
+    },
+    PageMatch {
+        id: u32,
+        epoch: u32,
+        owner: Attachment,
+        page_id: NonZeroU32,
         start: usize,
         end: usize,
         position: usize,
@@ -97,6 +116,11 @@ struct ProjectionKey {
     total_rows: usize,
 }
 
+enum Delivery {
+    Full(String, Option<NonZeroU32>),
+    Reuse(Attachment, NonZeroU32),
+}
+
 #[derive(Clone, Copy)]
 struct Selection {
     index: usize,
@@ -113,6 +137,9 @@ pub(crate) struct HistorySearch {
     matches: Vec<(HistoryMatch, u64)>,
     windows: SearchWindows,
     projection: Option<(ProjectionKey, Arc<str>)>,
+    // Never rewind when a window is evicted. IDs belong to one search and
+    // a late acknowledgement must not identify a different painted page.
+    page_sequence: u32,
     retained_bytes: usize,
     source: Option<std::ops::Range<u64>>,
     selected: Option<Selection>,
@@ -192,6 +219,7 @@ impl HistorySearch {
             matches: Vec::new(),
             windows: SearchWindows::new(),
             projection: None,
+            page_sequence: 0,
             retained_bytes: 0,
             source: None,
             selected: None,
@@ -272,30 +300,40 @@ impl HistorySearch {
         terminal: &Terminal,
         found: &HistoryMatch,
         (owner, version, compact_offsets): (Attachment, u8, bool),
-    ) -> Result<String, String> {
-        // Raw rows retain their widths across resize. Read their current paint
-        // revision as well: a palette change can leave search offsets intact.
-        let page = terminal.history_page(found.offset, found.row_count)?;
+        reuse_page: Option<NonZeroU32>,
+    ) -> Result<Delivery, String> {
+        // navigate checks the original retained extent before each step.
+        // A palette change can leave all the source coordinates intact.
         let key = ProjectionKey {
             owner,
             version,
             compact_offsets,
             search_revision: found.revision,
-            paint_revision: page.revision,
-            offset: page.offset,
-            row_count: page.row_count,
-            total_rows: page.total_rows,
+            paint_revision: terminal.history_paint_revision(),
+            offset: found.offset,
+            row_count: found.row_count,
+            total_rows: found.total_rows,
         };
         if let Some((_, json)) = self
             .projection
             .as_ref()
             .filter(|(stored, _)| *stored == key)
         {
+            let page_id = NonZeroU32::new(self.page_sequence);
+            if let Some(id) = reuse_page.filter(|id| Some(*id) == page_id) {
+                return Ok(Delivery::Reuse(key.owner, id));
+            }
             let _scratch =
                 semantic_v4::FrameScratch::acquire().ok_or(semantic_v4::ENCODERS_BUSY)?;
-            return Ok(json.to_string());
+            return Ok(Delivery::Full(json.to_string(), page_id));
         }
         self.projection = None;
+        let page = terminal.history_page(found.offset, found.row_count)?;
+        if (page.offset, page.row_count, page.total_rows)
+            != (key.offset, key.row_count, key.total_rows)
+        {
+            return Err("History match changed. Start a new search.".into());
+        }
         let first = terminal.history_extent().end - (found.offset + found.row_count) as u64;
         let json = semantic_v4::encode_history(
             key.owner.clone(),
@@ -312,10 +350,19 @@ impl HistorySearch {
             (version, compact_offsets),
         )?;
         let remaining = MAX_NAVIGATION_BYTES - self.retained_bytes;
-        if json.len() + key.owner.session.capacity() <= remaining.min(MAX_CACHED_PROJECTION_BYTES) {
+        let page_id = self
+            .page_sequence
+            .checked_add(1)
+            .and_then(NonZeroU32::new)
+            .filter(|_| {
+                json.len() + key.owner.session.capacity()
+                    <= remaining.min(MAX_CACHED_PROJECTION_BYTES)
+            });
+        if let Some(id) = page_id {
+            self.page_sequence = id.get();
             self.projection = Some((key, Arc::from(json.as_str())));
         }
-        Ok(json)
+        Ok(Delivery::Full(json, page_id))
     }
 
     #[cfg(test)]
@@ -325,7 +372,7 @@ impl HistorySearch {
         epoch: u32,
         projection: Option<(Attachment, u8, bool)>,
     ) -> Result<HistorySearchResponse, String> {
-        self.navigate(terminal, epoch, projection, SearchDirection::Older)
+        self.navigate(terminal, epoch, projection, SearchDirection::Older, None)
     }
 
     pub(crate) fn navigate(
@@ -334,6 +381,7 @@ impl HistorySearch {
         epoch: u32,
         projection: Option<(Attachment, u8, bool)>,
         direction: SearchDirection,
+        reuse_page: Option<NonZeroU32>,
     ) -> Result<HistorySearchResponse, String> {
         let id = self.id;
         let extent = terminal.history_extent();
@@ -414,8 +462,8 @@ impl HistorySearch {
         let complete = matches!(self.search, SearchCursor::Complete);
         Ok(match progress {
             HistorySearchProgress::Match(found) => {
-                let projection = projection
-                    .map(|request| self.project_match(terminal, &found, request))
+                let delivery = projection
+                    .map(|request| self.project_match(terminal, &found, request, reuse_page))
                     .transpose()?;
                 // Commit only after projection succeeds. A busy encoder must
                 // leave the previous selection copyable and this hit retryable.
@@ -426,6 +474,23 @@ impl HistorySearch {
                     utf16_start: start,
                     utf16_end: end,
                 });
+                let (projection, page_id) = match delivery {
+                    Some(Delivery::Reuse(owner, page_id)) => {
+                        return Ok(HistorySearchResponse::PageMatch {
+                            id,
+                            epoch,
+                            owner,
+                            page_id,
+                            start,
+                            end,
+                            position: index + 1,
+                            found: self.matches.len(),
+                            complete,
+                        });
+                    }
+                    Some(Delivery::Full(json, page_id)) => (Some(json), page_id),
+                    None => (None, None),
+                };
                 HistorySearchResponse::Match {
                     id,
                     epoch,
@@ -438,6 +503,7 @@ impl HistorySearch {
                         text: found.text.to_string(),
                     },
                     projection,
+                    page_id,
                     start,
                     end,
                     position: index + 1,
@@ -516,7 +582,7 @@ mod tests {
                 found: 2,
                 ..
             } = search
-                .navigate(&terminal, 1, None, SearchDirection::Newer)
+                .navigate(&terminal, 1, None, SearchDirection::Newer, None)
                 .unwrap()
             else {
                 panic!("missing newer cached match")
@@ -548,7 +614,7 @@ mod tests {
             ));
             assert!(matches!(
                 search
-                    .navigate(&terminal, 1, None, SearchDirection::Newer)
+                    .navigate(&terminal, 1, None, SearchDirection::Newer, None)
                     .unwrap(),
                 HistorySearchResponse::Match {
                     position: 2,
@@ -567,7 +633,7 @@ mod tests {
         ));
         terminal.feed(b"\x1b[3J").unwrap();
         assert!(search
-            .navigate(&terminal, 1, None, SearchDirection::Newer)
+            .navigate(&terminal, 1, None, SearchDirection::Newer, None)
             .is_err());
     }
 
@@ -587,7 +653,7 @@ mod tests {
                     ready(&mut search, &terminal)
                 } else {
                     search
-                        .navigate(&terminal, 1, None, SearchDirection::Newer)
+                        .navigate(&terminal, 1, None, SearchDirection::Newer, None)
                         .unwrap()
                 };
                 let HistorySearchResponse::Match {
@@ -666,11 +732,11 @@ mod tests {
             }
         ));
         assert!(search
-            .navigate(&terminal, 1, unsupported, SearchDirection::Newer)
+            .navigate(&terminal, 1, unsupported, SearchDirection::Newer, None)
             .is_err());
         assert!(matches!(
             search
-                .navigate(&terminal, 1, None, SearchDirection::Newer)
+                .navigate(&terminal, 1, None, SearchDirection::Newer, None)
                 .unwrap(),
             HistorySearchResponse::Match {
                 position: 1,
@@ -799,7 +865,20 @@ mod tests {
             serde_json::from_str(r#"{"id":1,"query":"needle","restart":true}"#).unwrap();
         assert!(request.match_case);
         assert!(!request.regex);
+        assert!(request.reuse_page.is_none());
+        assert!(serde_json::to_value(&request)
+            .unwrap()
+            .get("reuse_page")
+            .is_none());
         assert!(request.validate().is_ok());
+        let mut record = serde_json::to_value(&request).unwrap();
+        record["reuse_page"] = 0.into();
+        assert!(serde_json::from_value::<HistorySearchRequest>(record.clone()).is_err());
+        record["reuse_page"] = 1.into();
+        assert!(serde_json::from_value::<HistorySearchRequest>(record)
+            .unwrap()
+            .validate()
+            .is_err());
         for query in ["foo.*bar", r"error\s+code", "a+"] {
             assert!(HistorySearch::with_options(1, query.into(), true, true).is_ok());
         }
@@ -1237,6 +1316,134 @@ mod tests {
     }
 
     #[test]
+    fn acknowledged_page_advances_selection_and_copy_without_repeating_the_text() {
+        let mut terminal = Terminal::new(2, 128).unwrap();
+        terminal.feed("🙂ab 🙂ab 🙂ab\r\n\r\n".as_bytes()).unwrap();
+        let owner = Attachment {
+            session: "dense".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let format = Some((owner.clone(), crate::protocol_v4::RENDITION_VERSION, true));
+        for regex in [false, true] {
+            let mut search = HistorySearch::with_options(5, "ab".into(), true, regex).unwrap();
+            let first = ready_with_projection(&mut search, &terminal, format.clone());
+            let full_bytes = serde_json::to_vec(&first).unwrap().len();
+            let HistorySearchResponse::Match {
+                snapshot,
+                page_id: Some(id),
+                start: 12,
+                end: 14,
+                ..
+            } = first
+            else {
+                panic!("missing full page")
+            };
+            let revision = snapshot.revision.parse().unwrap();
+            for (direction, position, start) in [
+                (SearchDirection::Older, 2, 7),
+                (SearchDirection::Older, 3, 2),
+                (SearchDirection::Newer, 2, 7),
+                (SearchDirection::Newer, 1, 12),
+            ] {
+                let reply = search
+                    .navigate(&terminal, 1, format.clone(), direction, Some(id))
+                    .unwrap();
+                let encoded = serde_json::to_vec(&reply).unwrap();
+                assert!(encoded.len() < full_bytes / 2);
+                let decoded: HistorySearchResponse = serde_json::from_slice(&encoded).unwrap();
+                let HistorySearchResponse::PageMatch {
+                    owner: source,
+                    page_id,
+                    start: from,
+                    end: to,
+                    position: index,
+                    ..
+                } = decoded
+                else {
+                    panic!("expected a compact result")
+                };
+                assert_eq!(
+                    (&source, page_id, index, from, to),
+                    (&owner, id, position, start, start + 2)
+                );
+                assert_eq!(
+                    search
+                        .copy_window(&terminal, 5, index as u32, revision, from as u32, to as u32)
+                        .unwrap(),
+                    "ab"
+                );
+                assert!(search
+                    .copy_window(
+                        &terminal,
+                        5,
+                        index as u32 + 1,
+                        revision,
+                        from as u32,
+                        to as u32
+                    )
+                    .is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn stale_identity_or_changed_rendering_gets_a_full_page_and_ids_never_wrap() {
+        let mut terminal = Terminal::new(2, 80).unwrap();
+        terminal
+            .feed(b"needle needle needle needle needle needle needle needle needle\r\n\r\n")
+            .unwrap();
+        let mut owner = Attachment {
+            session: "page".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let mut search = HistorySearch::new(1, "needle".into()).unwrap();
+        let full =
+            |search: &mut HistorySearch, terminal: &Terminal, owner: &Attachment, compact, id| {
+                let request = Some((
+                    owner.clone(),
+                    crate::protocol_v4::RENDITION_VERSION,
+                    compact,
+                ));
+                let reply = search
+                    .navigate(terminal, 1, request, SearchDirection::Older, id)
+                    .unwrap();
+                let HistorySearchResponse::Match {
+                    projection: Some(_),
+                    page_id,
+                    ..
+                } = reply
+                else {
+                    panic!("expected a full page")
+                };
+                page_id
+            };
+        let first = full(&mut search, &terminal, &owner, true, None).unwrap();
+        let wrong = NonZeroU32::new(first.get() + 1);
+        assert_eq!(
+            full(&mut search, &terminal, &owner, true, wrong),
+            Some(first)
+        );
+        let dense = full(&mut search, &terminal, &owner, false, Some(first)).unwrap();
+        assert_ne!(dense, first);
+        owner.generation += 1;
+        let rebound = full(&mut search, &terminal, &owner, false, Some(dense)).unwrap();
+        assert_ne!(rebound, dense);
+        terminal.set_color_defaults(jterm_engine::colors::TerminalDefaultColors::default());
+        let themed = full(&mut search, &terminal, &owner, false, Some(rebound)).unwrap();
+        assert_ne!(themed, rebound);
+        terminal.feed(b"append\r\n").unwrap();
+        let appended = full(&mut search, &terminal, &owner, false, Some(themed)).unwrap();
+        assert_ne!(appended, themed);
+        search.page_sequence = u32::MAX;
+        assert!(full(&mut search, &terminal, &owner, true, Some(appended)).is_none());
+        assert!(full(&mut search, &terminal, &owner, true, Some(first)).is_none());
+        terminal.set_history_row_limit(1);
+        assert!(search.step(&terminal, 1, None).is_err());
+    }
+
+    #[test]
     fn projection_cache_never_reduces_navigation_space_or_limits_delivery() {
         let owner = Attachment {
             session: "budget".into(),
@@ -1252,6 +1459,7 @@ mod tests {
             ready_with_projection(&mut search, &terminal, format.clone()),
             HistorySearchResponse::Match {
                 projection: Some(_),
+                page_id: None,
                 ..
             }
         ));
@@ -1262,6 +1470,7 @@ mod tests {
         let mut search = HistorySearch::new(2, "needle".into()).unwrap();
         let HistorySearchResponse::Match {
             projection: Some(json),
+            page_id: None,
             ..
         } = ready_with_projection(&mut search, &terminal, format)
         else {

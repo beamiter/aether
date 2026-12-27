@@ -181,6 +181,26 @@ return to an unfinished Unicode draft without changing the displayed snapshot.
 The completed-command fixture checks Alt+Up and Alt+Down for scope and flags,
 using the native virtual keyboard on Wayland.
 
+`scripts/test-history-selection-webkit.py` opens a real local PTY and
+selects 13 consecutive archive matches with F3, then retraces all 12 steps
+with Shift+F3. It checks each selected row number and verifies that the
+24 further replies reference the first page. The byte counts measure
+`JSON.stringify` of the replies received by WebKit, excluding transport
+framing. The fixture then drags across styled rows, changes the terminal
+width while live output continues, pages back and checks the system
+clipboard twice. Use an unbundled debug build and a fresh output directory.
+
+```sh
+app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
+xvfb-run -a -s '-screen 0 1600x1200x24 -nolisten tcp' dbus-run-session -- \
+  python3 scripts/test-history-selection-webkit.py "$app" \
+  --sha256 "$(sha256sum "$app" | cut -d ' ' -f1)" --backend x11 --output history-x11
+```
+
+For Wayland, start the command at `dbus-run-session` with `--backend wayland`
+and another output directory. The script starts its own headless Sway
+session with Xwayland disabled and uses `wtype` for the function keys.
+
 The workbench restart journey also edits a palette under a new Unicode name.
 It checks the 19 colors, invalid hex rejection, cancellation, private file mode,
 duplicate refusal and that live Canvas pixels change only on explicit Apply.

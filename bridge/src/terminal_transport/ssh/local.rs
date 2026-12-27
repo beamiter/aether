@@ -190,6 +190,7 @@ fn spawn(mut executable: File, mode: &'static str, external: bool) -> Result<Rel
         close_work_supported: false,
         close_batch_supported: false,
         projected_history_supported: false,
+        history_navigation_supported: false,
         directory_supported: false,
         files_broker_supported: false,
         files_scope: None,

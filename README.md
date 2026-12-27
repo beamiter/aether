@@ -662,8 +662,11 @@ establishes the exact total. **Find** starts a fresh search, and **Cancel** stop
 between history windows. Navigation retains shared immutable text with an
 8 MiB text limit and a 65,536-match limit. Exceeding either shows an error.
 When several matches share a page, Aether can reuse up to 256 KiB of encoded
-page data within the same 8 MiB budget. New search text takes priority over
-the cached page.
+page data within the same 8 MiB budget. On an unchanged page F3 sends only
+the new match location and selection details back to the view. New output,
+a theme change or switching to a different page can require another full
+transfer. Older SSH helpers continue sending full pages. New search text
+takes priority over the cached page.
 
 With jsh installed on the application's PATH, **New session → jsh with blocks**
 starts an integrated local shell. **Block** shows completed commands with

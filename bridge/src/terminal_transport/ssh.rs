@@ -174,6 +174,7 @@ impl Endpoint {
             close_work_supported: false,
             close_batch_supported: false,
             projected_history_supported: false,
+            history_navigation_supported: false,
             directory_supported: false,
             files_broker_supported: false,
             files_scope: None,
@@ -272,6 +273,7 @@ pub struct Relay {
     close_work_supported: bool,
     close_batch_supported: bool,
     projected_history_supported: bool,
+    history_navigation_supported: bool,
     directory_supported: bool,
     files_broker_supported: bool,
     files_scope: Option<super::files_broker::Claim>,
@@ -304,6 +306,7 @@ impl Relay {
         }
         self.host = Some(identity.to_owned());
         self.projected_history_supported = super::history::negotiated(&reply);
+        self.history_navigation_supported = super::history::navigation_negotiated(&reply);
         self.close_batch_supported = reply.get("close_batch_version").and_then(Value::as_u64)
             == Some(u64::from(super::close_batch::VERSION))
             && reply
@@ -485,21 +488,48 @@ impl Relay {
     pub fn search_history(
         &mut self,
         owner: Attachment,
-        search: crate::history_search::HistorySearchRequest,
+        mut search: crate::history_search::HistorySearchRequest,
         frame_version: u8,
         compact_offsets: bool,
     ) -> io::Result<Result<crate::history_search::HistorySearchResponse, String>> {
         self.require_projected_history()?;
-        self.exchange(
+        // The helper relaying stdio and the process retaining the archive
+        // may upgrade separately. An older one rejects unknown request fields.
+        if !self.history_navigation_supported {
+            search.reuse_page = None;
+        }
+        let reuse_page = search.reuse_page;
+        let id = search.id;
+        let result = self.exchange(
             Command::SearchHistory {
-                owner,
+                owner: owner.clone(),
                 search,
                 frame_version,
                 compact_offsets,
             },
             MAX_REQUEST,
             MAX_REPLY,
-        )
+        )?;
+        use crate::history_search::HistorySearchResponse;
+        Ok(result.and_then(|mut reply| {
+            match &mut reply {
+                HistorySearchResponse::Match { page_id, .. }
+                    if !self.history_navigation_supported =>
+                {
+                    *page_id = None;
+                }
+                HistorySearchResponse::PageMatch {
+                    owner: source,
+                    id: search_id,
+                    page_id,
+                    ..
+                } if *source != owner || *search_id != id || Some(*page_id) != reuse_page => {
+                    return Err("SSH history page changed. Search again.".into());
+                }
+                _ => {}
+            }
+            Ok(reply)
+        }))
     }
     pub fn history_copy(
         &mut self,

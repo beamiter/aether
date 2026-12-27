@@ -6,6 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub const VERSION: u8 = 1;
+pub const NAVIGATION_VERSION: u8 = 1;
 pub const DEFAULT_RETAINED_ROWS: usize = 10_000;
 pub(crate) fn negotiated(reply: &serde_json::Value) -> bool {
     reply
@@ -16,6 +17,18 @@ pub(crate) fn negotiated(reply: &serde_json::Value) -> bool {
             .get("projected_history_relay_version")
             .and_then(serde_json::Value::as_u64)
             == Some(u64::from(VERSION))
+}
+pub(crate) fn navigation_negotiated(reply: &serde_json::Value) -> bool {
+    let version = Some(u64::from(NAVIGATION_VERSION));
+    negotiated(reply)
+        && reply
+            .get("history_navigation_version")
+            .and_then(serde_json::Value::as_u64)
+            == version
+        && reply
+            .get("history_navigation_relay_version")
+            .and_then(serde_json::Value::as_u64)
+            == version
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -263,6 +276,26 @@ mod tests {
         .is_err());
         assert!(serde_json::from_value::<super::super::Command>(json!({"kind":"history_projected","owner":owner,"offset":0,"frameVersion":8,"compactOffsets":true})).is_ok());
     }
+    #[test]
+    fn extended_navigation_needs_matching_host_and_relay_capabilities() {
+        let mut caps = json!({"projected_history_version":1,"projected_history_relay_version":1});
+        assert!(!navigation_negotiated(&caps));
+        caps["history_navigation_version"] = NAVIGATION_VERSION.into();
+        assert!(!navigation_negotiated(&caps));
+        caps["history_navigation_relay_version"] = NAVIGATION_VERSION.into();
+        assert!(navigation_negotiated(&caps));
+        for field in [
+            "projected_history_version",
+            "projected_history_relay_version",
+            "history_navigation_version",
+            "history_navigation_relay_version",
+        ] {
+            let mut changed = caps.clone();
+            changed[field] = 2.into();
+            assert!(!navigation_negotiated(&changed));
+        }
+    }
+
     #[test]
     fn rectangle_copy_preserves_clusters_wide_boundaries_and_padding() {
         let mut terminal = jterm_engine::terminal::Terminal::new(2, 8).unwrap();

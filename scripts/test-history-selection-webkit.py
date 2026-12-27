@@ -100,6 +100,73 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def search_same_page(driver, wait, env):
+    """Measure the JS representation of Tauri replies, without recording the archive."""
+    driver.execute("""
+        const callbacks=window.__TAURI_INTERNALS__.callbacks, register=callbacks.set;
+        const samples=window.historySearchSamples=[];
+        callbacks.set=function(id,handler) {
+            return register.call(this,id,reply=>{
+                if(reply?.kind==='match'||reply?.kind==='page_match')samples.push({
+                    kind:reply.kind,page:reply.page_id,position:reply.position,
+                    bytes:new TextEncoder().encode(JSON.stringify(reply)).length,
+                    full:!!reply.projection&&!!reply.snapshot
+                });
+                return handler(reply);
+            });
+        };
+    """)
+    try:
+        driver.type('#history-find-query', 'aether-archive-')
+        driver.click('#history-find')
+        positions = [1, *range(2, 14), *range(12, 0, -1)]
+        numbers = []
+        for i, position in enumerate(positions):
+            if i:
+                # F3 and Shift+F3 keep navigating from the selected match.
+                newer = position < positions[i-1]
+                if env['GDK_BACKEND'] == 'wayland':
+                    # The physical modifier must reach the private Wayland seat.
+                    keys = ['-M', 'shift', '-k', 'F3', '-m', 'shift'] if newer else ['-k', 'F3']
+                    subprocess.run(['wtype', *keys], env=env, check=True, timeout=5)
+                else:
+                    driver.keys(*(['\ue008'] if newer else []), '\ue033')
+
+            def selected():
+                return driver.execute("""
+                    const output=document.querySelector('#history-output');
+                    const last=window.historySearchSamples.at(-1);
+                    if(last?.position!==arguments[0]||document.querySelector('#history-find').disabled||
+                       output.value.slice(output.selectionStart,output.selectionEnd)!=='aether-archive-')return null;
+                    return output.value.slice(output.selectionEnd,output.selectionEnd+4);
+                """, [position])
+
+            number = wait(selected, f'archive match {position} was not selected')
+            assert number.isdecimal()
+            numbers.append(int(number))
+        assert numbers == [numbers[0] + 1 - position for position in positions], numbers
+        samples = driver.execute('return window.historySearchSamples;')
+        assert [row['position'] for row in samples] == positions
+        first, rest = samples[0], samples[1:]
+        assert first['kind'] == 'match' and first['full'] and first.get('page')
+        assert all(row['kind'] == 'page_match' and not row['full'] and row['page'] == first['page']
+                   for row in rest), samples
+        assert max(row['bytes'] for row in rest) < first['bytes'] // 10
+        driver.click('#copy-visible')
+        return {'steps': len(rest), 'first_reply_bytes': first['bytes'],
+                'repeat_reply_bytes': [row['bytes'] for row in rest],
+                'ordered_selections': numbers}
+    except Exception:
+        with contextlib.suppress(RuntimeError, OSError):
+            print(driver.execute("""
+                return {samples:window.historySearchSamples, focused:document.activeElement?.id,
+                    status:document.querySelector('#history-find-status').textContent};
+            """), flush=True)
+        raise
+    finally:
+        driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set; delete window.historySearchSamples;')
+
+
 def run(args):
     binary = args.binary.absolute()
     assert binary.is_file() and not binary.is_symlink() and digest(binary) == args.sha256
@@ -221,6 +288,7 @@ def run(args):
             driver.click('#send')
             initial = wait(producer, 'real PTY producer did not finish archive setup')
             assert initial['tty'].startswith('/dev/pts/')
+            search = search_same_page(driver, wait, env)
             # Observe the real projection once to place the native drag on its
             # visual row, which can differ from the logical text line after wraps.
             driver.execute("""
@@ -331,6 +399,7 @@ def run(args):
               'actual_pty_before_resize': before, 'actual_pty_after_resize': after, 'actual_pty_after_paging': latest,
               'anchored_archive_range_after_resize': after_resize['label'], 'older_archive_range': after_page['label'],
               'compact_copy_offsets_received': True,
+              'same_page_history_search': search,
               'selection_survived_reflow_and_paging': True, 'native_clipboard_poison_replaced': True,
               'both_copy_shortcut_and_visible_button_write_exact_bytes': True,
               'archive_stayed_off_live_until_explicit_snapshot': True, 'same_pty_final_output_painted': True,

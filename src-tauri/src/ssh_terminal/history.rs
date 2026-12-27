@@ -54,6 +54,7 @@ impl RemoteSession {
                     Response::HistorySearch(reply) => {
                         let epoch = match reply {
                             HistorySearchResponse::Match { epoch, .. }
+                            | HistorySearchResponse::PageMatch { epoch, .. }
                             | HistorySearchResponse::More { epoch, .. }
                             | HistorySearchResponse::End { epoch, .. } => *epoch,
                         };

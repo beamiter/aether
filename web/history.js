@@ -25,19 +25,45 @@ const oldestOffset=(total,rows=HISTORY_PAGE_ROWS)=>Math.max(0,total-rows);
 const validQuery=text=>text.length>0&&text.length<=128&&new TextEncoder().encode(text).length<=128&&
   !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(text);
 
-// Dense matches often share a whole projected window. Retain at most one
-// encoded page (256 Ki UTF-16 units) with the active search. Large images
-// still render normally without keeping a second copy of their payload.
+// Keep one validated window per active search. Newer hosts accept its ID in
+// place of retransmitting every row. Legacy hosts still send the full page.
 const SEARCH_PAGE_CACHE_UNITS=256*1024;
-function searchProjection(search,encoded,owner,version){
-  if(!version){search.window=null;return null;}
+function searchWindow(search,owner,version){
   const cached=search.window;
-  if(cached&&cached.version===version&&cached.generation===owner.generation&&
-      cached.page.session===owner.session&&cached.page.epoch===owner.epoch&&cached.encoded===encoded)
-    return cached.page;
-  const page=acceptHistoryProjection(encoded,owner,true,version);
-  search.window=encoded.length<=SEARCH_PAGE_CACHE_UNITS?{encoded,page,version,generation:owner.generation}:null;
-  return page;
+  return cached&&cached.version===version&&cached.generation===owner.generation&&
+      cached.page.session===owner.session&&cached.page.epoch===owner.epoch?cached:null;
+}
+
+function searchPage(search,result,owner,version,reusePage){
+  const cached=searchWindow(search,owner,version);
+  if(result.kind==='page_match'){
+    const source=result.owner;
+    if(!reusePage||cached?.id!==reusePage||result.page_id!==reusePage||
+       source?.session!==owner.session||source.epoch!==owner.epoch||source.generation!==owner.generation||
+       result.projection!==undefined||result.snapshot!==undefined)
+      throw new Error('history search page changed. Search again.');
+    return {page:cached.page,projection:cached.page,rows:cached.page.rows.length};
+  }
+  if(result.kind!=='match')throw new Error('invalid history search response');
+  const snapshot=acceptHistory(result.snapshot,owner.epoch,MAX_PROJECTED_HISTORY_ROWS);
+  const id=result.page_id;
+  if(id!==undefined&&(!version||!Number.isInteger(id)||id<1||id>0xffffffff))
+    throw new Error('invalid history search page id');
+  if(!version){
+    search.window=null;
+    return {page:snapshot,projection:null,rows:snapshot.row_count??HISTORY_PAGE_ROWS};
+  }
+  const encoded=result.projection;
+  const page=typeof encoded==='string'&&cached?.encoded===encoded?cached.page:
+    acceptHistoryProjection(encoded,owner,true,version);
+  if(page.text!==snapshot.text||page.revision!==snapshot.revision||page.offset!==snapshot.offset||
+      page.total_rows!==snapshot.total_rows||page.rows.length!==snapshot.row_count)
+    throw new Error('history search projection changed its source');
+  // Only legacy comparisons need the wire string. Large projections bypass
+  // the cache entirely, including the ID used to request the shorter reply.
+  search.window=encoded.length<=SEARCH_PAGE_CACHE_UNITS?
+    {id,encoded:id?null:encoded,page,version,generation:owner.generation}:null;
+  return {page,projection:page,rows:page.rows.length};
 }
 
 // A projected row starts at a raw history cell. A shared source plus exact
@@ -600,7 +626,10 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       // window. One extra step can finish the currently visible window.
       const stepsLimit=MAX_PROJECTED_HISTORY_ROWS/16+1;
       for(let steps=0;steps<stepsLimit;steps++){
-        const result=await invoke('search_local_history',{owner,...options,search:{id:current.id,query:current.query,match_case:current.match_case,regex:current.regex,restart,...(direction==='newer'?{direction}:{})}});
+        const reusePage=current.hasHit?searchWindow(current,owner,options.frameVersion)?.id:null;
+        const result=await invoke('search_local_history',{owner,...options,search:{
+          id:current.id,query:current.query,match_case:current.match_case,regex:current.regex,restart,
+          ...(direction==='newer'?{direction}:{}),...(reusePage?{reuse_page:reusePage}:{})}});
         if(!isCurrent())return;
         restart=false;
         if(!result||result.id!==current.id||result.epoch!==owner.epoch)throw new Error('invalid history search response');
@@ -621,20 +650,20 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
             : 'No matches in retained history.';
           return;
         }
-        if(result.kind!=='match')throw new Error('invalid history search response');
-        const snapshot=acceptHistory(result.snapshot,owner.epoch,MAX_PROJECTED_HISTORY_ROWS);
-        const projection=searchProjection(current,result.projection,owner,options.frameVersion);
-        if(projection&&(projection.text!==snapshot.text||projection.revision!==snapshot.revision||
-            projection.offset!==snapshot.offset||projection.total_rows!==snapshot.total_rows||projection.rows.length!==snapshot.row_count))
-          throw new Error('history search projection changed its source');
+        const {page,projection,rows}=searchPage(current,result,owner,options.frameVersion,reusePage);
         if(isExpired(projection,owner)){dropPage(expired);return;}
-        const {start,end}=result, page=projection??snapshot;
+        const {start,end}=result;
         // Rust returns UTF-16 offsets into well-formed text. Case-folded and
         // regex hits cannot rely on a literal equality check for boundaries.
         if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end>page.text.length||end<=start||
             /[\udc00-\udfff]/.test(page.text.charAt(start))||/[\udc00-\udfff]/.test(page.text.charAt(end))||
             (!current.regex&&current.match_case&&page.text.slice(start,end)!==current.query))throw new Error('invalid history search range');
-        const position=result.position??(direction==='newer'?current.position-1:current.position+1);
+        const expected=direction==='newer'?current.position-1:current.position+1;
+        if(result.kind==='page_match'&&(result.position!==expected||typeof result.complete!=='boolean'||
+            !Number.isInteger(result.found)||result.found<current.found||
+            current.complete&&(!result.complete||result.found!==current.found)))
+          throw new Error('invalid history search count');
+        const position=result.position??expected;
         const found=result.found??Math.max(current.found,position);
         if(result.complete!==undefined&&typeof result.complete!=='boolean'||!Number.isSafeInteger(position)||!Number.isSafeInteger(found)||position<1||position>found||found>65536)throw new Error('invalid history search count');
         if(output.value!==page.text)output.value=page.text;
@@ -657,7 +686,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         current.position=position;current.found=found;current.complete=result.complete??current.complete;
         searchControls.status.textContent=`Match selected in retained history. Match ${position} of ${found}${current.complete?'':'+'}.`;
         nativeMatch={id:current.id,position,start,end};
-        group={owner,offset:page.offset,total:page.total_rows,rows:snapshot.row_count??HISTORY_PAGE_ROWS,desired:page.offset,pending:null,promise:null,projection,search:nativeMatch};
+        group={owner,offset:page.offset,total:page.total_rows,rows,desired:page.offset,pending:null,promise:null,projection,search:nativeMatch};
         remember();
         current.hasHit=true;
         return;

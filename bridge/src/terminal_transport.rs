@@ -527,6 +527,7 @@ impl Host {
                 "instance": &self.identity,
                 "packed_snapshot_version": SSH_DENSE_FRAME_VERSION,
                 "projected_history_version": history::VERSION,
+                "history_navigation_version": history::NAVIGATION_VERSION,
                 "close_work_version": crate::live::close_work::VERSION,
                         "close_batch_version":close_batch::VERSION,
                 "frame_observation_version": observe::VERSION,

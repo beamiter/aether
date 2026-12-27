@@ -190,6 +190,7 @@ impl LiveBridge {
             epoch,
             projection,
             request.direction,
+            request.reuse_page,
         )
     }
 }

@@ -36,6 +36,8 @@ impl Host {
             .unwrap();
         assert_eq!(caps["projected_history_version"], 1);
         assert_eq!(caps["projected_history_relay_version"], 1);
+        assert_eq!(caps["history_navigation_version"], 1);
+        assert_eq!(caps["history_navigation_relay_version"], 1);
         host.id = caps["instance"].as_str().unwrap().into();
         host
     }
@@ -252,6 +254,30 @@ fn real_owner_projects_beyond_legacy_cutoff_and_finds_copies_and_retires_exact_s
         host.call(json!({"kind":"history_copy","owner":owner,"selection":newest_copy}))["text"],
         common
     );
+    let reused = host.call(
+        json!({"kind":"search_history","owner":owner,"frame_version":8,"compact_offsets":true,
+        "search":{"id":3,"query":common,"restart":false,"reuse_page":newer["page_id"]}}),
+    );
+    let _: tauri_terminal_frame_bridge::history_search::HistorySearchResponse =
+        serde_json::from_value(reused.clone()).unwrap();
+    assert_eq!(reused["kind"], "page_match");
+    assert_eq!(reused["owner"], owner);
+    assert_eq!(reused["page_id"], newer["page_id"]);
+    assert!(reused.get("projection").is_none() && reused.get("snapshot").is_none());
+    assert_eq!(reused["position"], 2);
+    assert_eq!(reused["start"], older["start"]);
+    assert_eq!(reused["end"], older["end"]);
+    let copied = json!({"search_id":3,"position":2,"revision":newer["snapshot"]["revision"],
+        "start":reused["start"],"end":reused["end"],"expected":common});
+    assert_eq!(
+        host.call(json!({"kind":"history_copy","owner":owner,"selection":copied}))["text"],
+        common
+    );
+    // Keep the original position active for the owner rotation check below.
+    let restored=host.call(json!({"kind":"search_history","owner":owner,"frame_version":8,"compact_offsets":true,
+        "search":{"id":3,"query":common,"restart":false,"direction":"newer","reuse_page":reused["page_id"]}}));
+    assert_eq!(restored["kind"], "page_match");
+    assert_eq!(restored["position"], 1);
     host.call(json!({"kind":"resize","owner":owner,"rows":8,"cols":256}));
     let large_script = host.dir.path().join("large.py");
     fs::write(&large_script,"import sys\nfor _ in range(200): print('x'*210)\nprint('LARGE-DONE')\nprint('\\n'*32)\nsys.stdout.flush()\n").unwrap();

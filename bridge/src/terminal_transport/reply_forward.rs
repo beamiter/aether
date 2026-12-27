@@ -56,6 +56,10 @@ pub(super) fn forward_identify_reply(
             super::history::VERSION.into(),
         );
         identity.insert(
+            "history_navigation_relay_version".into(),
+            super::history::NAVIGATION_VERSION.into(),
+        );
+        identity.insert(
             "close_work_relay_version".into(),
             crate::live::close_work::VERSION.into(),
         );

@@ -31,7 +31,7 @@ function fixture(){
   const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),useSelection:element(),
     cancel:element(),status:element(),enabled:()=>true};
   controls.query.select=()=>controls.query.setSelectionRange(0,controls.query.value.length);
-  const owner={session:'history',epoch:1,generation:1},copies=[],button=element();
+  const owner={session:'history',epoch:1,generation:1},copies=[],searches=[],button=element();
   const snapshot={epoch:1,revision:'9',offset:0,total_rows:1,row_count:1,text:'A界A界'};
   const encode=foreground=>{
     const cell=(text,width)=>({text,width,foreground,background:'#000000',style:0});
@@ -51,17 +51,99 @@ function fixture(){
         return {owner,text:'界'};
       }
       const {search}=args;
+      searches.push(search);
       position=search.restart?1:position+(search.direction==='newer'?-1:1);
       const start=position===1?3:1;
       return {id:search.id,epoch:1,kind:'match',position,found:2,complete:true,start,end:start+1,snapshot,...reply};
     }});
   controls.query.value='界';
-  return {owner,reply,encode,snapshot,output,overlay,copies,canvas,ui,viewport,panel,baked,controls,
+  return {owner,reply,encode,snapshot,output,overlay,copies,searches,canvas,ui,viewport,panel,baked,controls,
     fontsReady:()=>fontEvents.get('loadingdone').forEach(fn=>fn()),copy:()=>button.handlers.click(),
     status:()=>controls.status.textContent,draws:()=>draws,
     find:()=>controls.form.handlers.submit({preventDefault(){}}),
     older:()=>controls.older.handlers.click(),newer:()=>controls.newer.handlers.click()};
 }
+
+function reuse(h,overrides={}){
+  Object.assign(h.reply,{kind:'page_match',owner:{...h.owner},snapshot:undefined,projection:undefined,...overrides});
+}
+
+test('a same-page reply reuses only the acknowledged window and advances the copy receipt',async()=>{
+  const h=fixture();
+  h.reply.page_id=17;
+  await h.find();
+  assert.equal('reuse_page' in h.searches[0],false);
+  const initial=h.draws();
+  reuse(h);
+  await h.older();
+  assert.equal(h.searches[1].reuse_page,17);
+  assert.equal(h.draws(),initial);
+  assert.deepEqual([h.output.selectionStart,h.output.selectionEnd],[1,2]);
+  assert.equal(h.overlay.children[0].style.left,'12px');
+  await h.copy();
+  assert.deepEqual(h.copies[0],{search_id:1,position:2,revision:'9',start:1,end:2,expected:'界'});
+  await h.newer();
+  assert.equal(h.searches[2].reuse_page,17);
+  assert.equal(h.overlay.children[0].style.left,'48px');
+  await h.copy();
+  assert.equal(h.copies[1].position,1);
+  await h.find();
+  assert.equal('reuse_page' in h.searches[3],false);
+  assert.match(h.status(),/history search page changed/);
+});
+
+test('new paint replaces the acknowledged ID and a legacy full reply retires it',async()=>{
+  const h=fixture();
+  h.reply.page_id=1;
+  await h.find();
+  const initial=h.draws();
+  h.reply.page_id=2;
+  h.reply.projection=h.encode('#112233');
+  await h.older();
+  assert.equal(h.searches[1].reuse_page,1);
+  assert.ok(h.draws()>initial);
+  delete h.reply.page_id;
+  await h.newer();
+  assert.equal(h.searches[2].reuse_page,2);
+  await h.older();
+  assert.equal('reuse_page' in h.searches[3],false);
+  assert.match(h.status(),/Match 2 of 2/);
+});
+
+test('foreign, mixed and stale compact results leave the current page and selection intact',async()=>{
+  for(const change of [
+    {page_id:2},{owner:undefined},{owner:{session:'other',epoch:1,generation:1}},
+    {owner:{session:'history',epoch:1,generation:2}},{owner:{session:'history',epoch:2,generation:1}},
+    {projection:''},{snapshot:{}},{start:0},{position:1},{found:3},{complete:false},
+  ]){
+    const h=fixture();
+    h.reply.page_id=1;
+    await h.find();
+    reuse(h,change);
+    await h.older();
+    assert.match(h.status(),/history search (page changed|range|count)/);
+    assert.deepEqual([h.output.value,h.output.selectionStart,h.output.selectionEnd],['A界A界',3,4]);
+    assert.equal(h.controls.older.disabled,true);
+  }
+});
+
+test('invalid page IDs and oversized projections cannot opt in to abbreviated replies',async()=>{
+  for(const id of [0,-1,'1',1.5,2**32,null]){
+    const h=fixture();
+    h.reply.page_id=id;
+    await h.find();
+    assert.match(h.status(),/invalid history search page id/);
+    assert.equal(h.output.value,'');
+  }
+  const h=fixture();
+  h.reply.page_id=1;
+  h.reply.projection=' '.repeat(256*1024)+h.reply.projection;
+  await h.find();
+  reuse(h);
+  await h.older();
+  assert.equal('reuse_page' in h.searches[1],false);
+  assert.match(h.status(),/history search page changed/);
+});
 
 test('Use selection waits for the projected SSH receipt and cannot overwrite a later draft',async()=>{
   const h=fixture(),{query,useSelection}=h.controls;

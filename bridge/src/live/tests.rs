@@ -1918,6 +1918,7 @@ fn local_history_compact_offsets_are_opt_in_for_pagination_and_each_search_reque
             match_case: true,
             regex: false,
             direction: crate::history_search::SearchDirection::Older,
+            reuse_page: None,
         };
         let response = if compact {
             bridge.search_history_with_compact_offsets(
