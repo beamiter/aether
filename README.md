@@ -397,6 +397,14 @@ layouts with images, painted selections or no such alignment keep the full
 repaint. Moving the window between display scales also refreshes idle split
 panes and inline scrollback.
 
+The active canvas can also copy scrolling rows when the row height is a
+whole number of device pixels but the column width is fractional. For
+example, 10 × 20 cells become 12.5 × 25 pixels at 125% scale. It repairs
+cursor and curved underline pixels on whole glyph boundaries. On the v9
+binary channel, Rust packs simple rows with up to six style runs directly
+when their palette fits. Wide cells, grapheme clusters, hyperlinks, images
+and colored underlines retain the general encoding path.
+
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
 the view acknowledges it. The live canvas displays direct Kitty RGB, RGBA
