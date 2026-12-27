@@ -130,6 +130,19 @@ or Enter and Shift+Enter in the search field to step through individual
 matches. Select a snippet to read it in the conversation and keep the
 query. Esc closes the list first, then returns to your previous position.
 
+To jump straight to an occurrence, click the **#** counter or press
+Ctrl+G in the search field or on the selected result. Enter a number
+from 1 to the current total, including full-width digits such as `１２３`.
+The preview shows the destination before you move. Press Enter or choose
+**Jump** to confirm, **First** or **Last** to go to either end, or Esc
+to cancel. The query and **Results** stay open.
+
+Numbers count individual matches in the loaded, filtered messages.
+For example, if the first reply contains three hits, number 4 goes to
+the next matching message. When the conversation updates, the preview
+and total follow the latest results while the number you typed stays
+in place. If all matches disappear, the jump window closes.
+
 Choose **Go to match** or press Alt+Enter in the search field to leave
 search and keep reading there. The selected activity stays open and new
 output waits until you resume following. Pending prompts cannot be jump

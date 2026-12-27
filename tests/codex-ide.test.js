@@ -3773,3 +3773,76 @@ test('Word search supports dense adjacent hits without per-hit markup or rescann
  render(2);assert.equal(reads,0);
  find(h,'x'.repeat(512));assert.equal(get('find-status').textContent,'No matches');
 });
+
+function matchJump(h){
+ const {get}=h,dialog=get('match-dialog'),number=get('match-number'),preview=get('match-preview');
+ const type=value=>{number.value=value;number.handlers.input({});};
+ return {dialog,number,preview,type,accept:get('match-accept'),toggle:get('find-jump'),
+  status:()=>get('find-status').textContent,
+  open:()=>key(h,'g',get('find'),{ctrlKey:true}),press:(value,opts={})=>key(h,value,number,opts)};
+}
+
+test('Ctrl+G previews exact occurrences, accepts fullwidth digits and preserves reading position on cancel',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[message(1,'Start','user'),message(2,'x'.repeat(150000)),
+  {...message(3,'Build','activity'),item_type:'commandExecution',details:'x tail'},message(4,'End')];
+ api.render(view({entries}));get('find-toggle').click();
+ const j=matchJump(h);assert(j.toggle.hidden&&j.toggle.disabled);
+ get('input').value='keep this';find(h,'#last -in:question x');get('find-results-toggle').click();
+ assert.equal(j.status(),'1 / 150001');assert(j.open());assert(j.dialog.open&&j.number.focused&&j.number.selected);
+ const top=items.scrollTop;
+ for(const invalid of ['0','150002','1e4','-2','+1','1.5','1 2','1,000','','99999999999999999999999999999999']){
+  j.type(invalid);assert.equal(j.number.getAttribute('aria-invalid'),'true',invalid);
+  assert(j.accept.disabled);assert(j.press('Enter'));assert(j.dialog.open);assert.equal(j.preview.textContent,'');
+ }
+ j.type(' １５０００１ ');assert.equal(j.preview.children[0].textContent,'#1 · Command · 1/1');
+ assert.equal(j.preview.querySelectorAll('mark')[0].textContent,'x');assert(!items.children[2].open);
+ assert(j.press('Escape'));assert(!j.dialog.open);assert.equal(items.scrollTop,top);assert(!get('find-results').hidden);
+ j.toggle.click();j.type('00123456');assert(j.press('Enter',{repeat:true}));assert(j.dialog.open);
+ assert(j.press('Enter'));assert.equal(j.status(),'123456 / 150001');assert.equal(j.preview.textContent,'');
+ assert(key(h,'Enter',get('find'),{repeat:true}));assert.equal(j.status(),'123456 / 150001');
+ assert.equal(get('find-list').children[0].children[0].textContent,'#1 · Reply · 123456/150000');
+ j.open();assert.equal(j.number.value,'123456');get('match-last').click();
+ assert.equal(j.status(),'150001 / 150001');assert(items.children[2].open);
+ j.open();get('match-first').click();assert.equal(j.status(),'1 / 150001');assert(!items.children[2].open);
+ j.open();j.type('150001');j.accept.click();assert(items.children[2].open);
+ assert(key(h,'Enter',get('find'),{altKey:true}));assert(items.children[2].dataset.contextCurrent);
+ assert.equal(get('input').value,'keep this');assert(j.toggle.hidden&&j.toggle.disabled);
+});
+
+test('A jump tracks live results, retires pending clicks and clears its preview when matches or threads disappear',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const render=(revision,texts,thread_id='one')=>api.render(view({revision,thread_id,
+  entries:texts.map((t,i)=>message(i+1,t))}));
+ render(1,['hit first','hit second']);get('find-toggle').click();find(h,'hit');
+ const j=matchJump(h);j.open();j.type('2');const preview=j.preview.children[1];
+ render(2,['hit first','hit second','hit third']);
+ assert.equal(j.number.value,'2');assert.equal(j.preview.children[1],preview);
+ assert(get('match-hint').textContent.endsWith('3'));
+ j.accept.handlers.pointerdown();render(3,['hit first','hit replacement','hit third']);
+ j.accept.handlers.click({detail:1});assert(j.dialog.open);assert(j.preview.textContent.includes('replacement'));
+ render(4,['hit first']);assert(j.dialog.open&&j.accept.disabled);assert.equal(j.preview.textContent,'');
+ render(5,['hit first','hit new']);assert(!j.accept.disabled);j.accept.click();
+ assert.equal(j.status(),'2 / 2');assert(items.children[1].dataset.findCurrent);
+ j.open();render(6,['gone']);assert(!j.dialog.open&&j.toggle.disabled);assert.equal(j.number.value,'');
+ render(7,['hit again']);j.open();render(8,['hit again'],'two');
+ assert(!j.dialog.open);assert.equal(j.preview.textContent,'');assert.equal(get('match-hint').textContent,'');
+});
+
+test('Match number waits for the GTK commit, dismisses only one layer and resets on hide',t=>{
+ const h=transcriptHarness(),{api,get}=h;
+ get('open').click();api.render(view({entries:[message(1,'ok OK Ok')]}));get('find-toggle').click();
+ find(h,'ok');const j=matchJump(h);
+ assert(!key(h,'g',get('input'),{ctrlKey:true}));
+ get('find').handlers.compositionstart();assert(!j.open());j.toggle.click();assert(!j.dialog.open);
+ get('find').handlers.compositionend();j.open();j.number.handlers.compositionstart();
+ j.type('２');j.number.handlers.compositionend({data:''});
+ assert(j.accept.disabled&&get('match-last').disabled);j.accept.click();get('match-last').click();
+ assert(j.press('Escape'));j.press('Enter');assert(j.dialog.open);assert.equal(j.status(),'1 / 3');
+ j.number.value='３';j.number.handlers.input({isComposing:false});j.number.handlers.keyup({});
+ assert(!j.accept.disabled);assert(j.press('Enter'));assert.equal(j.status(),'3 / 3');
+ j.open();j.number.handlers.compositionstart();j.number.handlers.compositionend({data:''});
+ get('hide').click();t.mock.timers.tick(250);
+ assert(!j.dialog.open);assert.equal(j.number.value,'');assert.equal(j.preview.textContent,'');
+ assert.equal(get('find').value,'ok');
+});

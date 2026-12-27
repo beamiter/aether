@@ -200,6 +200,31 @@ EXERCISE = r"""
           document.activeElement === query, 'clipped results or lost focus ' + JSON.stringify([row.top,bounds.top,bounds.height,document.activeElement.id]));
   };
   checkResult('#1 · Reply · 1/190');
+  const number = get('match-number'), matchDialog = get('match-dialog'), destination = get('match-preview');
+  const typeNumber = value => { number.value = value; number.dispatchEvent(new Event('input')); };
+  const numberKey = key => !number.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+  check(findKey('g',{ctrlKey:true}) && matchDialog.open && document.activeElement === number &&
+        number.value === '1' && number.selectionEnd === 1, 'Ctrl+G lost the selected match number');
+  typeNumber('15201');
+  check(get('match-accept').disabled && numberKey('Enter') && matchDialog.open &&
+        !destination.textContent && number.getAttribute('aria-invalid') === 'true', 'invalid number activated');
+  typeNumber('１５１９９');
+  check(destination.querySelector('small').textContent === '#80 · Reply · 189/190' &&
+        destination.querySelector('mark').textContent === 'Long reply body' &&
+        matchDialog.scrollWidth <= matchDialog.clientWidth + 1 && get('match-accept').getBoundingClientRect().right <= innerWidth,
+        'wrong match preview or overflow');
+  check(numberKey('Enter') && !matchDialog.open && get('find-status').textContent === '15199 / 15200',
+        'direct match activation lost its ordinal');
+  checkResult('#80 · Reply · 189/190');
+  get('find-jump').click();
+  check(number.value === '15199', 'counter did not reopen on current number');
+  typeNumber('8');
+  check(numberKey('Escape') && !matchDialog.open && !results.hidden && input.value === draftAtSearch,
+        'cancel lost the list or draft');
+  checkResult('#80 · Reply · 189/190');
+  get('find-jump').click();
+  get('match-first').click();
+  checkResult('#1 · Reply · 1/190');
   check(findKey('PageDown') && findKey('Enter'), 'result paging or match navigation was ignored');
   checkResult('#21 · Reply · 2/190');
   check(findKey('ArrowUp'), 'previous matching message unavailable');

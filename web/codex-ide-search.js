@@ -1,6 +1,7 @@
 import {firstIndex, readingPosition, readingTop} from './codex-ide-navigation.js';
 import {conversationQuery} from './codex-ide-find-query.js';
 import {installConversationResults} from './codex-ide-results.js';
+import {installMatchJump} from './codex-ide-match-jump.js';
 import {bindFilterInput} from './filter-input.js';
 
 // Search displayed text, including syntax tokens and inline Markdown, without
@@ -92,13 +93,19 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   let questionStarts = null, hits = [];
   let selected = null, autoOpened = null, origin = null, pressed = null;
   let message = 0;
-  let matchCase = false, wholeWord = false;
+  let matchCase = false, wholeWord = false, justJumped = false;
   const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
+  const picker = installMatchJump(document, get, at => containing(hits, at), at => {
+    justJumped = true;
+    index = at;
+    show(true);
+    onNavigate();
+  });
   const input = bindFilterInput(query, find, () => { pressed = null; updateControls(); });
   query.title = (query.title ? query.title + '\n' : '') +
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
     'Types include question, reply, plan, activity, command, group, change and notice.\n' +
-    'Alt+C matches case. Alt+W matches whole words. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
+    'Ctrl+G jumps to a match number. Alt+C matches case. Alt+W matches whole words. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
   scope.value = 'all';
   go.disabled = true;
   bar.hidden = true;
@@ -143,6 +150,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (status.textContent !== label) status.textContent = label;
     previous.disabled = next.disabled = !total || input.composing;
     results.controls(!!total && !input.composing);
+    picker.refresh(index, total, !!total && !input.composing, !label);
     go.disabled = input.composing || !(selected?.row.id > 0);
     clear.disabled = !term && scope.value === 'all' && !matchCase && !wholeWord;
     if (sensitive.disabled !== input.composing) sensitive.disabled = word.disabled = input.composing;
@@ -259,6 +267,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     show(reveal, moved);
   }
   function clearQuery() {
+    picker.close(false);
+    justJumped = false;
     hideResults();
     release();
     for (const row of rows) row.matches = null;
@@ -324,6 +334,13 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   function keydown(event) {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+    // A held Enter that accepted a number must not immediately advance
+    // again when focus returns to the search field.
+    if (!event.repeat) justJumped = false;
+    if (justJumped && event.target === query && event.key === 'Enter') {
+      event.preventDefault();
+      return true;
+    }
     if (input.composing) {
       // An unmarked Escape can arrive after GTK's empty compositionend.
       // Keep it from clearing the field or closing the entire panel.
@@ -345,7 +362,14 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       event.preventDefault();
       if (!event.repeat) locate();
     } else if (event.ctrlKey || event.metaKey) {
-      if (query.disabled || event.shiftKey || event.key.toLowerCase() !== 'f') return false;
+      if (query.disabled || event.shiftKey) return false;
+      if (event.key.toLowerCase() === 'g' && !bar.hidden && total &&
+          (event.target === query || results.isCurrent(event.target))) {
+        event.preventDefault();
+        if (!event.repeat) picker.open();
+        return true;
+      }
+      if (event.key.toLowerCase() !== 'f') return false;
       event.preventDefault();
       open();
     } else if ((event.key === 'Enter' && event.target === query) || (event.key === 'F3' && term)) {
@@ -390,7 +414,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   get('find-close').addEventListener('click', close);
   setOptions(false, false);
   updateControls();
-  return {refresh, reset, keydown, visibleHit, keepVisible, hideResults, get active() { return !!term; },
+  return {refresh, reset, keydown, picker, visibleHit, keepVisible, hideResults, get active() { return !!term; },
     autoExpanded(node) { return autoOpened === node; },
     shift(delta) { if (origin) origin.top += delta; }};
 }

@@ -2200,6 +2200,21 @@ select:not([multiple]) {
 #codex-ide-latest {min-width:6.5em}
 #codex-ide-latest[data-unread] {background:var(--accent);color:var(--accent-ink)}
 #codex-ide-find-status {font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#codex-ide-find-jump {padding-inline:5px;color:var(--accent);border-color:var(--accent-border)}
+#codex-ide-find-jump:enabled::before {content:"# ";opacity:.8}
+#codex-ide-find-jump:disabled {opacity:1;color:var(--muted);background:none;border-color:transparent}
+#codex-ide-match-dialog {width:min(26rem,95vw);padding:12px;max-height:90vh}
+#codex-ide-match-dialog[open] {display:flex;flex-direction:column;gap:8px;animation:none}
+#codex-ide-match-dialog::backdrop {backdrop-filter:none;background:rgba(4,8,14,.55)}
+#codex-ide-match-dialog :is(header,div) {display:flex;align-items:center;gap:5px}
+#codex-ide-match-dialog button {padding-inline:8px}
+#codex-ide-match-cancel {margin-left:auto}
+#codex-ide-match-hint {color:var(--muted);font-size:12px}
+#codex-ide-match-number {min-width:0;flex:1;font-variant-numeric:tabular-nums}
+#codex-ide-match-number[aria-invalid=true] {border-color:var(--failure)}
+#codex-ide-match-accept:enabled, #codex-ide-match-preview mark {background:var(--accent);color:var(--accent-ink)}
+#codex-ide-match-preview {font:12px/1.5 var(--mono-font,monospace);overflow-wrap:anywhere;max-height:30vh;overflow:auto}
+#codex-ide-match-preview small {display:block;color:var(--muted);font:12px/1.7 system-ui}
 #codex-ide-find-results-toggle[aria-expanded=true] {border-color:var(--accent);color:var(--accent)}
 #codex-ide-find-results:not([hidden]) {
   display:flex;flex-direction:column;flex:0 1 36%;min-width:270px;

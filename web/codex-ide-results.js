@@ -3,7 +3,7 @@ import {setLabel, syncElements} from './codex-ide-render.js';
 
 const PAGE = 20;
 
-function label(row) {
+export function label(row) {
   if (!(row.id > 0)) return 'Pending';
   if (row.kind === 'user') return 'Question';
   if (row.kind === 'assistant') return row.itemType === 'plan' ? 'Plan' : 'Reply';
@@ -15,7 +15,7 @@ function label(row) {
 
 // Keep snippets independent from the source DOM, including selections and
 // syntax tokens. Slice before normalizing even when the block is very large.
-function excerpt(document, matches, ordinal) {
+export function excerpt(document, matches, ordinal) {
   const block = matches.blocks[firstIndex(matches.blocks, part => part.offset > ordinal) - 1];
   const text = block.block.textContent;
   const start = block.starts[ordinal - block.offset], end = start + matches.length;
