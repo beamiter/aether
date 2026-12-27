@@ -2169,6 +2169,13 @@ controls. Print mode (`-p`, `--print`, `--prompt`), `--hub`, management
 commands, SSH and safe mode skip this reader. Start Aether with
 `JTERM_AGENT_SCROLLBACK=0` to turn it off.
 
+When reading inline Codex or agy output, switch local tabs or panes and
+come back to the same line, even if more output has arrived. Resizing the
+terminal keeps that line in view. Each shell remembers its own position in
+memory. Switching or resizing clears the selection. Type or click **Live**
+to follow the program again. If the line has left scrollback, Aether
+returns to live output.
+
 Choose an absolute
 shell executable path to use it for new local terminals, or leave the path
 blank for the default shell. Scrollback capacity accepts 0–65,536 rows and

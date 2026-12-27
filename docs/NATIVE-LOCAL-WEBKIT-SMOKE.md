@@ -473,6 +473,25 @@ python3 scripts/check-core-pin.py
 cargo build --locked --manifest-path src-tauri/Cargo.toml --bin tauri-terminal-lab
 ```
 
+Use `--inline-history-only` for two real PTYs with 4,096 numbered rows each.
+The fixture uses a private copy of `/bin/cat` as the foreground agy process
+and feeds it from a FIFO. It checks the first visible row in each pane after
+background output, switching tabs and resizing. Typing and clearing the
+archive must release the reader. No agent account or network is needed.
+
+```sh
+xvfb-run -a -s '-screen 0 1600x1200x24 -nolisten tcp' \
+  dbus-run-session -- /usr/bin/python3 -B scripts/test-two-local-webkit.py \
+  "$desktop" --inline-history-only
+```
+
+In a private Wayland compositor use the same Python command with
+`--backend wayland`. To cover the Codex CLI too, run
+`scripts/test-workbench-webkit.py "$desktop" --jsh "$jsh" --codex-history "$codex"`
+in Xvfb with `xclip`. This opens the CLI in an isolated home, switches
+away and back, and checks 16 clipboard selections in four views without
+submitting a prompt.
+
 Add `--notebook` to select an actual local `.jtnb.md` input through the
 WebKit file control and verify its exact SHA-256. Before any cell runs,
 the journey tests case-sensitive Find and jumps between matching cells.
