@@ -223,6 +223,7 @@ export function installCodexIde(document, invoke) {
           busy = false;
           polling = null;
           closeReview();
+          search.excerpts.close(false);
           clearPreview(); files.reset();
           controls();
           drafts.retire(snapshot.threads);

@@ -3965,8 +3965,8 @@ test('Bookmark shortcuts respect GTK composition and preserve scope and options 
  assert.equal(get('find-status').textContent,'');
 });
 
-function excerptSearch(entries,term){
- const h=transcriptHarness(),{api,get}=h;
+function excerptSearch(entries,term,invoke){
+ const h=transcriptHarness(invoke),{api,get}=h;
  const render=(revision,records,extra={})=>api.render(view({thread_id:'thread',revision,entries:records,...extra}));
  get('open').click();render(1,entries);get('find-toggle').click();find(h,term);
  const field=get('find'),dialog=get('excerpts'),preview=get('excerpts-preview');
@@ -4053,3 +4053,24 @@ test('Preview respects preedit and suppresses stale clipboard results after canc
  h.render(2,entries,{thread_id:'other'});assert(!dialog.open&&!preview.value&&!h.summary());
  pending.shift()();await switched;assert.equal(h.feedback(),'');
 });
+
+for(const [press,reason] of [['pointer','The Codex workspace changed.'],['Space','Select a Codex workspace']]){
+ test(`An expired workspace retires an excerpt ${press} press but keeps the transcript readable`,async t=>{
+  const writes=[];clipboard(t,async text=>writes.push(text));
+  const h=excerptSearch([message(1,'retained reply')],'reply',async name=>{
+   assert.equal(name,'codex_ide_snapshot');
+   throw Error(reason);
+  });
+  const {copy,dialog,preview,get}=h;
+  h.open();assert.equal(preview.value,'Reply\n> retained reply');
+  if(press==='pointer')copy.handlers.pointerdown();
+  else copy.handlers.keydown({key:' '});
+  t.mock.timers.tick(100);await settle();
+  assert(get('input').readOnly);
+  assert(!dialog.open&&!preview.value&&!h.summary()&&copy.disabled);
+  assert(h.open());assert.equal(preview.value,'Reply\n> retained reply');
+  await copy.handlers.click({detail:press==='pointer'?1:0});
+  assert.deepEqual(writes,[]);
+  await copy.click();assert.deepEqual(writes,[preview.value]);
+ });
+}
