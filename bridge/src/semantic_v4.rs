@@ -648,6 +648,17 @@ fn project_update<'a>(
         }
     }
     let cell_spans = dense && binary.cells && binary.cell_spans;
+    // Stop probing after consecutive misses, so complex screens pay a
+    // bounded cost whether we're encoding a snapshot or a scrolling delta.
+    let mut misses = 0;
+    let mut try_pack = |index, projection: &mut Projection<'a>| {
+        if !dense || !binary.cells || misses >= 4 {
+            return Ok::<_, String>(None);
+        }
+        let row = try_scalar_packed_row(frame, index, projection)?;
+        misses = if row.is_some() { 0 } else { misses + 1 };
+        Ok(row)
+    };
     // Oversized combinations of independent graphics protocols can exhaust
     // the poster budget. Rebuild their resource table as a snapshot instead
     // of issuing deltas that reference images omitted in the previous frame.
@@ -683,19 +694,20 @@ fn project_update<'a>(
                     } else {
                         None
                     };
-                    if let Some(span) = &span {
-                        if span.len() * (DENSE_CELL_BYTES + 1) + 32
-                            <= frame.rows()[index].cells.len()
-                        {
-                            if let Some(row) =
-                                try_plain_dense_span(frame, index, span, &mut projection, cells)?
-                            {
-                                return Ok(wire::ChangedRowWith {
-                                    index: index as u16,
-                                    row,
-                                });
-                            }
-                        }
+                    // Short edits may use binary spans even on a packable row.
+                    // Let the existing cell-level checks decide those cases.
+                    let direct = if let Some(short) = span.as_ref().filter(|part| {
+                        part.len() * (DENSE_CELL_BYTES + 1) + 32 <= frame.rows()[index].cells.len()
+                    }) {
+                        try_plain_dense_span(frame, index, short, &mut projection, cells)?
+                    } else {
+                        try_pack(index, &mut projection)?
+                    };
+                    if let Some(row) = direct {
+                        return Ok(wire::ChangedRowWith {
+                            index: index as u16,
+                            row,
+                        });
                     }
                     let row = wire_row(frame, index, &mut projection)?;
                     let row = if span
@@ -749,27 +761,11 @@ fn project_update<'a>(
     };
     // Prepare the row encodings once. The exact base may still be cheaper
     // even when every row changed, for example when only one column changed.
-    // Stop probing once several consecutive rows need the general
-    // projector. Long runs of mixed pens should only pay a bounded cost.
-    let mut probe_uniform = dense && binary.cells;
-
-    let mut uniform_misses = 0;
     let rows: Vec<_> = (0..frame.rows().len())
         .map(|index| {
-            let row = if probe_uniform {
-                match try_uniform_ascii_packed_row(frame, index, &mut projection)? {
-                    Some(row) => {
-                        uniform_misses = 0;
-                        row
-                    }
-                    None => {
-                        uniform_misses += 1;
-                        probe_uniform = uniform_misses < 4;
-                        prepare_row(wire_row(frame, index, &mut projection)?)
-                    }
-                }
-            } else {
-                prepare_row(wire_row(frame, index, &mut projection)?)
+            let row = match try_pack(index, &mut projection)? {
+                Some(row) => row,
+                None => prepare_row(wire_row(frame, index, &mut projection)?),
             };
             Ok::<_, String>(if full_delta_base.is_some() {
                 row
@@ -1202,26 +1198,16 @@ fn encode_dense_row<'a>(
 }
 
 #[inline(never)]
-fn try_uniform_ascii_packed_row<'a>(
+fn try_scalar_packed_row<'a>(
     frame: &'a CellFrame,
     index: usize,
     projection: &mut Projection<'a>,
 ) -> Result<Option<EncodedRow<'a>>, String> {
     let row = &frame.rows()[index];
-    let [first, middle @ .., last] = row.cells.as_ref() else {
-        return Ok(None);
-    };
-    let same_colors = |cell: &jterm_engine::grid::TerminalCell| {
-        cell.foreground == first.foreground && cell.background == first.background
-    };
-    // Colored output commonly leaves default padding at the far edge.
-    // Reject visibly mixed pens before inspecting metadata or scanning text.
-    if !same_colors(last)
-        || middle
-            .get(middle.len() / 2)
-            .is_some_and(|cell| !same_colors(cell))
-        || first.flags.wide()
-        || first.flags.wide_continuation()
+    let columns = row.cells.len();
+    if columns < 2
+        || row.cells[0].flags.wide()
+        || row.cells[0].flags.wide_continuation()
         || !frame.underline_color_runs(index).is_empty()
         || (frame.has_annotations()
             && (frame.row_clusters(index).next().is_some()
@@ -1245,40 +1231,98 @@ fn try_uniform_ascii_packed_row<'a>(
             flags.inverse(),
         )
     };
-    let first_pen = pen(first.flags);
-    if !row.cells.iter().all(|cell| {
-        matches!(cell.character, ' '..='~')
-            && cell.hyperlink_id.is_none()
-            && same_colors(cell)
-            && (cell.flags == first.flags
-                || (!cell.flags.wide()
-                    && !cell.flags.wide_continuation()
-                    && pen(cell.flags) == first_pen))
-    }) {
+    // Common log lines alternate a status prefix, its text and padding.
+    // Stay within pack_row's palette and below the number of probes in
+    // row_styles_repeat. At least one sampled style must then repeat.
+    let mut starts = [0; 6];
+    // A truecolor gradient can exhaust the run budget in its first cells.
+    if columns > starts.len()
+        && row.cells[..=starts.len()].windows(2).all(|pair| {
+            pair[0].foreground != pair[1].foreground || pair[0].background != pair[1].background
+        })
+    {
         return Ok(None);
     }
-    let text_bytes = projection.text_bytes + row.cells.len();
+    let samples = columns.div_ceil(columns.div_ceil(STYLE_SAMPLES));
+    let limit = (columns / 4).clamp(1, starts.len()).min(samples - 1);
+    let mut count = 1;
+    let mut head = &row.cells[0];
+    for (column, cell) in row.cells.iter().enumerate() {
+        if !cell.hyperlink_id.is_none() {
+            return Ok(None);
+        }
+        // A run head is always narrow. Identical flags prove the same width.
+        let same_flags = if cell.flags == head.flags {
+            true
+        } else if cell.flags.wide() || cell.flags.wide_continuation() {
+            return Ok(None);
+        } else {
+            pen(cell.flags) == pen(head.flags)
+        };
+        if cell.foreground != head.foreground || cell.background != head.background || !same_flags {
+            if count == limit {
+                return Ok(None);
+            }
+            starts[count] = column;
+            count += 1;
+            head = cell;
+        }
+    }
+
+    // Only project the run heads. Distinct terminal pens can resolve to
+    // identical RGB values, in which case adjacent runs must coalesce.
+    let style_at = |column: usize| {
+        let cell = &row.cells[column];
+        packed_style(&projection.paint_cell(
+            cell,
+            EncodedText::Scalar(cell.character),
+            1,
+            None,
+            None,
+            None,
+        ))
+    };
+    let mut styles = Vec::with_capacity(count);
+    let mut runs = Vec::with_capacity(count);
+    styles.push(style_at(0));
+    let (mut start, mut style) = (0, 0);
+    let mut text_bytes = projection.text_bytes;
+    const _: () = assert!(wire::MAX_CLUSTER_BYTES >= 4);
+    for end in starts[1..count].iter().copied().chain([columns]) {
+        let next = (end < columns).then(|| style_at(end));
+        if next == Some(styles[style]) {
+            continue;
+        }
+        let run = if end == start + 1 {
+            let ch = row.cells[start].character;
+            text_bytes += ch.len_utf8();
+            wire::PackedRun::Cell(style as u16, EncodedText::Scalar(ch), 1)
+        } else {
+            let mut text = String::with_capacity(end - start);
+            for cell in &row.cells[start..end] {
+                text.push(cell.character);
+            }
+            text_bytes += text.len();
+            wire::PackedRun::Scalars(style as u16, text)
+        };
+        runs.push(run);
+        if let Some(next) = next {
+            style = styles.iter().position(|&s| s == next).unwrap_or_else(|| {
+                styles.push(next);
+                styles.len() - 1
+            });
+            start = end;
+        }
+    }
     if text_bytes > wire::MAX_TEXT_BYTES {
         return Err("terminal frame exceeds text limit".into());
     }
     projection.text_bytes = text_bytes;
-    let style = packed_style(&projection.paint_cell(
-        first,
-        EncodedText::Scalar(first.character),
-        1,
-        None,
-        None,
-        None,
-    ));
-    let mut text = String::with_capacity(row.cells.len());
-    for cell in row.cells.iter() {
-        text.push(cell.character);
-    }
     Ok(Some(EncodedRow::Packed(wire::PackedRow {
         wrapped: row.wrapped,
-        columns: row.cells.len() as u16,
-        styles: vec![style],
-        runs: vec![wire::PackedRun::Scalars(0, text)],
+        columns: columns as u16,
+        styles,
+        runs,
         image_slices: Vec::new(),
     })))
 }
@@ -1294,8 +1338,10 @@ fn packed_style(cell: &EncodedCell<'_>) -> wire::PackedStyle<RgbColor> {
     }
 }
 
+const STYLE_SAMPLES: usize = 8;
+
 fn row_styles_repeat(cells: &[EncodedCell<'_>]) -> bool {
-    let mut sample = [None; 8];
+    let mut sample = [None; STYLE_SAMPLES];
     let stride = cells.len().div_ceil(sample.len()).max(1);
     for (index, cell) in cells.iter().step_by(stride).enumerate() {
         let style = Some(packed_style(cell));
@@ -1961,8 +2007,7 @@ mod tests {
                     extended_rendition: true,
                     ..Projection::default()
                 };
-                let direct =
-                    try_uniform_ascii_packed_row(&frame, 0, &mut direct_projection).unwrap();
+                let direct = try_scalar_packed_row(&frame, 0, &mut direct_projection).unwrap();
                 if columns == 1 {
                     assert!(direct.is_none());
                     continue;
@@ -1982,7 +2027,7 @@ mod tests {
                     ..Projection::default()
                 };
                 assert_eq!(
-                    try_uniform_ascii_packed_row(&frame, 0, &mut limited)
+                    try_scalar_packed_row(&frame, 0, &mut limited)
                         .err()
                         .as_deref(),
                     Some("terminal frame exceeds text limit")
@@ -1990,24 +2035,134 @@ mod tests {
             }
         }
         for text in [
-            "é",
             "中",
             "e\u{301}",
-            "\x1b[31mB",
+            "\x1b[31mB\x1b[32mC\x1b[33mD\x1b[34mE\x1b[35mF",
+            "\x1b[4;58;2;17;34;51mB",
             "\x1b]8;;https://example.test\x07L\x1b]8;;\x07",
         ] {
             let mut t = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
             t.enable_grapheme_clusters();
+            t.enable_underline_colors();
             t.enable_hyperlinks(|_, _| true);
             t.feed("A".repeat(120).as_bytes()).unwrap();
             t.feed(format!("\x1b[1;60H{text}").as_bytes()).unwrap();
             let frame = t.frame().unwrap();
             let mut projection = Projection::default();
-            assert!(try_uniform_ascii_packed_row(&frame, 0, &mut projection)
+            assert!(try_scalar_packed_row(&frame, 0, &mut projection)
                 .unwrap()
                 .is_none());
             assert_eq!(projection.text_bytes, 0);
         }
+    }
+
+    #[test]
+    fn scalar_runs_match_general_projection_for_short_rows_aliases_and_utf8() {
+        for (columns, text, admitted) in [
+            (16, "中", false),
+            (
+                16,
+                "\x1b[31mA\x1b[32mB\x1b[33mC\x1b[34mD\x1b[35mE\x1b[36mF",
+                false,
+            ),
+            (7, "\x1b[31mB", false),
+            (8, "\x1b[31mB", true),
+            (9, "\x1b[31mB\x1b[32mC", false),
+            (12, "\x1b[31mB\x1b[32mC", true),
+            (16, "a\x1b[7mB\x1b[27mC\x1b[31mé", false),
+            (16, "a\x1b[7mB\x1b[27mC\x1b[31mé123456789012", true),
+            (24, "a\x1b[1mB\x1b[0mC\x1b[31mD\x1b[32mE", true),
+            (120, "é", true),
+            (120, "abc\x1b[31mB", true),
+            (256, "é\x1b[1;4:3;8;53mRésumé\t\"\\\x1b[0m!", true),
+            // Palette red and the following explicit RGB are one wire run.
+            (120, "\x1b[38;5;196mA\x1b[38;2;255;0;0mB", true),
+        ] {
+            let mut t = jterm_engine::terminal::Terminal::new(2, columns).unwrap();
+            t.enable_grapheme_clusters();
+            t.feed(text.as_bytes()).unwrap();
+            let frame = t.frame().unwrap();
+            let projection = || Projection {
+                colors: frame.paint_colors(),
+                extended_rendition: true,
+                ..Projection::default()
+            };
+            let mut direct = projection();
+            let packed = try_scalar_packed_row(&frame, 0, &mut direct).unwrap();
+            assert_eq!(packed.is_some(), admitted, "{columns} columns: {text:?}");
+            let Some(packed) = packed else {
+                assert_eq!(direct.text_bytes, 0);
+                continue;
+            };
+            let mut reference = projection();
+            let old = pack_row(wire_row(&frame, 0, &mut reference).unwrap());
+            if text.starts_with("\x1b[38;5;196m") {
+                let EncodedRow::Packed(row) = &packed else {
+                    unreachable!()
+                };
+                assert!(matches!(&row.runs[0], wire::PackedRun::Scalars(0, text) if text == "AB"));
+            }
+            assert_eq!(
+                serde_json::to_vec(&packed).unwrap(),
+                serde_json::to_vec(&old).unwrap()
+            );
+            assert_eq!(direct.text_bytes, reference.text_bytes);
+            let mut limited = projection();
+            limited.text_bytes = wire::MAX_TEXT_BYTES - reference.text_bytes + 1;
+            assert_eq!(
+                try_scalar_packed_row(&frame, 0, &mut limited)
+                    .err()
+                    .as_deref(),
+                Some("terminal frame exceeds text limit")
+            );
+        }
+    }
+
+    #[test]
+    fn scrolling_ansi_lines_pack_directly_and_preserve_the_legacy_delta() {
+        let mut terminal = jterm_engine::terminal::Terminal::new(8, 100).unwrap();
+        for number in 0..8 {
+            terminal
+                .feed(format!("old log {number}\r\n").as_bytes())
+                .unwrap();
+        }
+        let base = terminal.frame().unwrap();
+        terminal
+            .feed(
+                "\x1b[32mOK\x1b[m loaded file résumé.txt\r\n\x1b[1mwarn\x1b[m compiler output\r\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let frame = terminal.frame().unwrap();
+        let binary = BinaryChannelParts {
+            cells: true,
+            cell_spans: true,
+            rasters: true,
+        };
+        let mut cells = Vec::new();
+        let direct = project_update(
+            Some(&base),
+            &frame,
+            "scroll",
+            DENSE_FRAME_VERSION,
+            binary,
+            &mut cells,
+            |_| panic!("simple scrolling rows should bypass the cell vector"),
+        )
+        .unwrap();
+        let wire::UpdateRows::Delta { rows, moves, .. } = &direct.update else {
+            panic!("expected a scrolling delta")
+        };
+        assert!(!moves.is_empty());
+        assert_eq!(rows.len(), 2);
+        assert!(cells.is_empty());
+        let (_, packed) = encode_update(direct, cells).unwrap();
+        let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
+        let scratch = FrameScratch::reserve_from(&budget).unwrap();
+        let (_, reference) = scratch
+            .encode(Some(&base), &frame, "scroll", DENSE_FRAME_VERSION)
+            .unwrap();
+        assert_eq!(packed.as_json(), reference);
     }
 
     #[test]
