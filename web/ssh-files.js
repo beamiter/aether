@@ -4,6 +4,7 @@ const MAX_TRANSFER = 1024 * 1024;
 const MAX_SELECTION = 64;
 const NAVIGATION_LIMIT = 32;
 const FOLLOW_INTERVAL = 1250;
+const byName = new Intl.Collator(undefined, {numeric: true, sensitivity: 'accent'});
 const navigationKeys = {ArrowLeft: 'back', ArrowRight: 'forward', ArrowUp: 'parent', Home: 'home'};
 const sameProject = (a, b) => a && b && a.view === b.view && a.host === b.host && a.root === b.root;
 const join = (dir, name) => dir ? dir + '/' + name : name;
@@ -38,11 +39,14 @@ export function matchesFile(reference, project, path) {
 export function installSshFiles(document, invoke, {getTerminal = () => null, canLaunchFolder = () => true} = {}) {
   const el = name => document.getElementById('files-' + name);
   const entries = el('entries'), picker = el('local'), status = el('status');
+  const query = el('filter'), hidden = el('hidden'), type = el('kind'), sort = el('sort'), count = el('count');
   const panel = document.getElementById('ssh-files'), tools = document.getElementById('terminal-tools');
   const followControl = el('follow-terminal');
   let folder = null, snapshot = null, intent = 0, busy = false, closing = false;
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
   let followTimer = null, lastOwner = null, syncingDirectory = null, folderAllowed = true;
+  let page = [], ordered = [], order = null, term = '';
+  let composing = false, compositionTimer = null;
   const navigationByView = new Map();
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
@@ -51,14 +55,15 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('snapshot').hidden = true;
     el('text').textContent = el('version').textContent = '';
   }
-  function selected() {
-    const selection = names();
+  function selected(selection = names()) {
     return selection.length === 1 ? folder?.directory.entries.find(item => item.name === selection[0]) : null;
   }
   function controls() {
     const locked = busy || !folder;
     const browsingLocked = !folder || (busy && syncingDirectory !== 'follow');
-    const entry = selected();
+    // During IME preedit the list still represents the last committed filter.
+    const selectionLocked = locked || composing;
+    const chosen = names(), entry = selected(chosen);
     el('connect').hidden = !!folder && !adding;
     el('add-cancel').hidden = !folder || !adding;
     el('project-controls').hidden = !folder;
@@ -73,7 +78,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('add-cancel').disabled = busy;
     el('projects').disabled = busy || !folder || !folder.projects || folder.projects.length < 2;
     if (folder) el('projects').value = folder.project.view;
-    entries.disabled = browsingLocked || !entries.options.length;
+    entries.disabled = browsingLocked || composing || !entries.options.length;
     el('refresh').disabled = locked;
     el('parent').disabled = locked || !folder.directory.path;
     el('next').disabled = locked || !folder.directory.next;
@@ -81,10 +86,10 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('back').disabled = locked || historyIndex <= 0;
     el('forward').disabled = locked || historyIndex >= history.length - 1;
     el('path').disabled = el('go-button').disabled = locked;
-    el('filter').disabled = el('hidden').disabled = browsingLocked;
-    el('enter').disabled = locked || entry?.kind !== 'directory';
-    el('preview').disabled = el('download').disabled = locked || entry?.kind !== 'file';
-    el('download-folder').disabled = locked || !folder?.directory_transfers || entry?.kind !== 'directory';
+    query.disabled = hidden.disabled = type.disabled = sort.disabled = browsingLocked;
+    el('enter').disabled = selectionLocked || entry?.kind !== 'directory';
+    el('preview').disabled = el('download').disabled = selectionLocked || entry?.kind !== 'file';
+    el('download-folder').disabled = selectionLocked || !folder?.directory_transfers || entry?.kind !== 'directory';
     el('upload-folder').disabled = locked || !folder?.directory_transfers;
     el('name').disabled = picker.disabled = locked;
     el('mkdir').disabled = locked || !el('name').value;
@@ -92,46 +97,80 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('close').disabled = !folder || closing || !!transfer || !!syncingDirectory;
     el('terminal-here').hidden = folder?.location !== 'local';
     el('terminal-here').disabled = locked || !folder?.directory.folder_stamp || !canLaunchFolder();
-    const size = names().length;
+    const size = chosen.length;
+    const summary = folder ? entries.options.length + ' of ' + page.length + ' on this page · ' +
+      size + ' selected' + (folder.directory.next ? ' · More available' : '') : '';
+    if (count.textContent !== summary) count.textContent = summary;
     const managed = !!folder?.directory.folder_stamp;
-    el('copy-path').disabled = locked || size === 0 || size > MAX_SELECTION;
+    el('copy-path').disabled = selectionLocked || size === 0 || size > MAX_SELECTION;
     el('copy').disabled = el('cut').disabled = el('delete').disabled = !managed || el('copy-path').disabled;
-    el('rename').disabled = locked || !managed || !entry;
+    el('rename').disabled = selectionLocked || !managed || !entry;
     el('paste').disabled = locked || !managed || clipboardCount === 0;
     el('new-file').disabled = locked || !managed || !el('name').value;
   }
+  // Only sort the displayed page. Keep the host's order and continuation
+  // token intact and reuse the option nodes as the name filter changes.
   function renderEntries(keep, chooseFirst) {
-    entries.replaceChildren();
-    const query = el('filter').value.toLowerCase();
-    for (const entry of folder?.directory.entries ?? []) {
-      if ((!el('hidden').checked && entry.name.startsWith('.')) || !entry.name.toLowerCase().includes(query)) continue;
-      const option = document.createElement('option');
-      option.textContent = safeLabel(entry.name) + (entry.kind === 'directory' ? '/' : '');
-      option.value = entry.name;
-      option.selected = keep.includes(entry.name);
-      entries.append(option);
+    if (order !== sort.value) {
+      order = sort.value;
+      ordered = order === 'original' ? page : page.slice().sort(({entry: a}, {entry: b}) => {
+        if (order === 'folders' && a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+        return (order === 'descending' ? -1 : 1) * byName.compare(a.name, b.name);
+      });
     }
+    const needle = term.toLowerCase();
+    const visible = ordered.filter(({entry, search}) => (type.value === 'all' || entry.kind === type.value) &&
+      (hidden.checked || !entry.name.startsWith('.')) && search.includes(needle));
+    if (visible.length === entries.options.length && visible.every((item, i) => entries.options[i] === item.option)) return;
+    for (const {entry, option} of visible) option.selected = keep.has(entry.name);
+    entries.replaceChildren(...visible.map(item => item.option));
     if (chooseFirst && !entries.selectedOptions.length && entries.options.length) entries.selectedIndex = 0;
   }
   function display(next) {
     const sameView = folder && next && sameProject(folder.project, next.project);
     const sameFolder = sameView && folder.directory.path === next.directory.path;
-    const keep = sameFolder ? names() : [];
+    const keep = new Set();
+    // A refresh can replace a selected entry in place. Do not arm the
+    // replacement for file operations on the strength of its name alone.
+    if (sameFolder && folder.directory.folder_stamp === next.directory.folder_stamp) {
+      const fresh = new Map(next.directory.entries.map(entry => [entry.name, entry]));
+      const chosen = new Set(names());
+      for (const {entry} of page) {
+        const item = fresh.get(entry.name);
+        if (chosen.has(entry.name) && item?.kind === entry.kind && item.stamp === entry.stamp) keep.add(entry.name);
+      }
+    }
     if (folder && !sameView) navigationByView.set(folder.project.view, {
-      history, historyIndex, filter: el('filter').value, hidden: el('hidden').checked,
+      project: folder.project, history, historyIndex, filter: term, hidden: hidden.checked,
+      kind: type.value, sort: sort.value,
     });
     folder = next; clearSnapshot();
+    if (!sameView) {
+      composing = false;
+      clearTimeout(compositionTimer);
+      compositionTimer = null;
+    }
+    order = null;
+    page = (folder?.directory.entries ?? []).map(entry => {
+      const option = document.createElement('option');
+      option.textContent = safeLabel(entry.name) + (entry.kind === 'directory' ? '/' : '');
+      option.value = entry.name;
+      return {entry, option, search: entry.name.toLowerCase()};
+    });
     el('browser').hidden = !folder;
     el('source').textContent = '';
     el('projects').replaceChildren();
     if (!folder) {
-      picker.value = el('name').value = el('filter').value = el('path').value = '';
+      picker.value = el('name').value = term = query.value = el('path').value = '';
+      type.value = 'all';
+      sort.value = 'original';
+      hidden.checked = true;
       clipboardCount = 0;
       history = [];
       historyIndex = -1;
       adding = false;
       navigationByView.clear();
-      renderEntries([], false);
+      renderEntries(keep, false);
       return;
     }
     const {project, directory} = folder;
@@ -147,11 +186,14 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       for (const view of navigationByView.keys()) if (!live.has(view)) navigationByView.delete(view);
     }
     if (!sameView) {
-      const saved = navigationByView.get(project.view);
+      const previous = navigationByView.get(project.view);
+      const saved = sameProject(previous?.project, project) ? previous : null;
       history = saved?.history ?? [];
       historyIndex = saved?.historyIndex ?? -1;
-      el('filter').value = saved?.filter ?? '';
-      el('hidden').checked = saved?.hidden ?? true;
+      term = query.value = saved?.filter ?? '';
+      hidden.checked = saved?.hidden ?? true;
+      type.value = saved?.kind ?? 'all';
+      sort.value = saved?.sort ?? 'original';
     }
     clipboardCount = folder.clipboard_count ?? 0;
     el('transfer-limit').textContent = folder.streamed_transfers === true ? '512 MiB' : '1 MiB';
@@ -266,16 +308,42 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   document.addEventListener('visibilitychange', () => scheduleFollow(0));
   el('terminal-directory').addEventListener('click', () => syncTerminalDirectory(true));
   followControl.addEventListener('change', () => scheduleFollow(0));
-  panel.addEventListener('keydown', event => {
-    if (!panel.open || event.defaultPrevented || event.isComposing || edit ||
-        event.ctrlKey || event.metaKey || event.shiftKey) return;
+  function focusFilter() {
+    query.focus({preventScroll: true});
+    // Keep both the query and the top of the list in view on short screens.
+    el('filters').scrollIntoView({block: 'start', inline: 'nearest'});
+  }
+  function keydown(event) {
+    if (!panel.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        composing || edit || event.metaKey || event.shiftKey) return;
     const target = event.target;
+    if (event.ctrlKey) {
+      if (!event.altKey && !adding && !query.disabled && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        focusFilter();
+        query.select();
+      }
+      return;
+    }
+    if (target === query && !event.altKey && event.key === 'ArrowDown' && !entries.disabled) {
+      event.preventDefault();
+      if (!entries.selectedOptions.length) {
+        entries.selectedIndex = 0;
+        controls();
+      }
+      entries.focus();
+      return;
+    }
     const editing = target?.isContentEditable || target?.matches?.('input, textarea:not([readonly])');
     const control = event.altKey ? !editing && navigationKeys[event.key] : event.key === 'F5' && 'refresh';
     if (!control) return;
     event.preventDefault();
     event.stopPropagation();
     if (!el(control).disabled) el(control).click();
+  }
+  panel.addEventListener('keydown', keydown);
+  document.getElementById('center-heading').addEventListener('keydown', event => {
+    if (tools.dataset.center === 'ssh-files') keydown(event);
   });
 
   el('connect').addEventListener('submit', event => {
@@ -378,13 +446,41 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     void run(async current => browseManually(current, {kind: 'go', path: projectRelative(folder.project.root, el('path').value)}));
   });
   function filterEntries() {
-    const keep = names();
-    renderEntries(keep, false);
-    if (!names().includes(snapshot?.path?.split('/').at(-1))) clearSnapshot();
+    if (!composing) term = query.value;
+    renderEntries(new Set(names()), false);
+    if (snapshot && !names().includes(snapshot.path.split('/').at(-1))) clearSnapshot();
     controls();
   }
-  el('filter').addEventListener('input', filterEntries);
-  el('hidden').addEventListener('change', filterEntries);
+  function startComposition() {
+    clearTimeout(compositionTimer);
+    compositionTimer = null;
+    if (composing) return;
+    composing = true;
+    controls();
+  }
+  function finishComposition() {
+    clearTimeout(compositionTimer);
+    compositionTimer = null;
+    composing = false;
+    filterEntries();
+  }
+  query.addEventListener('compositionstart', startComposition);
+  query.addEventListener('input', event => {
+    if (event?.isComposing) startComposition();
+    else if (!composing) filterEntries();
+  });
+  query.addEventListener('compositionend', event => {
+    if (!composing) return;
+    // GTK can remove preedit before delivering the final input event.
+    // An interim non-match would permanently discard the user's selection.
+    if (event?.data !== '') return finishComposition();
+    clearTimeout(compositionTimer);
+    compositionTimer = setTimeout(finishComposition, 180);
+  });
+  query.addEventListener('keyup', event => {
+    if (compositionTimer !== null && !event.isComposing) finishComposition();
+  });
+  for (const control of [type, sort, hidden]) control.addEventListener('change', filterEntries);
   entries.addEventListener('change', () => { clearSnapshot(); status.textContent = ''; controls(); });
   function activateEntry(event) {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
@@ -645,13 +741,13 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     if (current()) display(reply.kind === 'folder' ? reply.folder : null);
   });
   function canFilter() {
-    return !!folder && !busy && !adding && !edit;
+    return !!folder && !busy && !adding && !edit && !composing;
   }
-  function filter(term) {
+  function filter(value) {
     if (!canFilter() || !visible()) return;
-    el('filter').value = term;
+    query.value = value;
     filterEntries();
-    el('filter').focus();
+    focusFilter();
   }
   // Opening the Files rail explicitly requests the local terminal's folder.
   // Never connect a remote host, discard an edit or replace a chosen project.

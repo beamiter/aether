@@ -1018,8 +1018,11 @@ a changed version.
 Linux virtual files that report a zero size use a snapshot capped at 1 MiB.
 
 Use **Back**, **Forward**, **Project root**, or the absolute path field to move
-within the project. The name filter and hidden-entry toggle apply to the
-current page. Use Ctrl or Shift with the entry list to select multiple items.
+within the project. Press `Ctrl+F` to filter the current page by name and
+Down to move to the entry list. Show just files or folders, toggle hidden
+entries, or sort by name with numbers in natural order. **Folders first**
+sorts each group by name. Each open project keeps its own filters and order.
+Use Ctrl or Shift with the entry list to select multiple items.
 **Copy paths** copies the selected absolute paths.
 
 Use **Add project** to open another location and **Open projects** to switch

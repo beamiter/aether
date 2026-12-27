@@ -1688,6 +1688,9 @@ select:not([multiple]) {
 #terminal-tools[data-center="ssh-files"] .workspace-controls {gap: 5px; margin-block: 6px;}
 #terminal-tools[data-center="ssh-files"] .workspace-controls button {padding: 5px 8px;}
 #terminal-tools[data-center="ssh-files"] #files-source {color: var(--muted); margin: 10px 0;}
+#files-filters label:first-child {flex: 1 1 15rem; min-width: 0;}
+#files-filter {flex: 1; min-width: 0;}
+#files-count {color: var(--muted); font-variant-numeric: tabular-nums;}
 #terminal-tools[data-center="ssh-files"] :is(#files-go,#files-project-controls,#files-new-directory) label {flex: 1 1 16rem;}
 #terminal-tools[data-center="ssh-files"] :is(#files-projects,#files-path,#files-name) {flex: 1; min-width: 8rem; max-width: 100%;}
 #terminal-tools[data-center="ssh-files"] :is(#files-terminal-directory,#files-go-button,#files-enter:enabled,#files-preview:enabled) {

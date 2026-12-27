@@ -1774,9 +1774,21 @@
       <label>Folder path <input id="files-path" maxlength="4096" autocomplete="off" spellcheck="false" required></label>
       <button id="files-go-button" type="submit">Go to path</button>
     </form>
-    <div class="workspace-controls">
-      <label>Filter names <input id="files-filter" type="search" maxlength="255" autocomplete="off"></label>
+    <div id="files-filters" class="workspace-controls">
+      <label>Filter names <input id="files-filter" type="search" maxlength="255" autocomplete="off" aria-controls="files-entries" aria-keyshortcuts="Control+F" title="Filter this page (Ctrl+F) · Down to focus entries" spellcheck="false"></label>
+      <select id="files-kind" aria-label="Entry type" aria-controls="files-entries">
+        <option value="all">All entries</option>
+        <option value="directory">Folders</option>
+        <option value="file">Files</option>
+      </select>
+      <select id="files-sort" aria-label="Entry order" aria-controls="files-entries">
+        <option value="original">Original order</option>
+        <option value="ascending">Name A–Z</option>
+        <option value="descending">Name Z–A</option>
+        <option value="folders">Folders first</option>
+      </select>
       <label><input id="files-hidden" type="checkbox" checked> Show hidden entries</label>
+      <output id="files-count" for="files-filter files-kind files-hidden files-entries"></output>
     </div>
     <label>Entries <select id="files-entries" size="8" multiple></select></label>
     <div class="workspace-controls">
