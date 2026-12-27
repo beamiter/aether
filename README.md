@@ -144,6 +144,21 @@ available tabs or `Page Up` and `Page Down` to move a page at a time.
 Press Enter to switch. With a result focused, `Home` and `End` select the
 first or last available tab. In the search field they move the text cursor.
 
+Combine tab filters with words or quoted phrases. For example,
+`type:local mode:unified -is:current` finds other local Unified tabs.
+Use commas for alternatives within a filter, spaces to combine filters
+and a leading minus sign to exclude matches.
+
+| Filter | Accepted values |
+|---|---|
+| `type:` | `local`, `ssh`, `docker`, `remote` |
+| `mode:` | `shell`, `block`, `unified`, `chat` for local tabs |
+| `is:` | `pinned`, `marked`, `current`, `available`, `unavailable` |
+| `dir:` | Exact visible local directory, case sensitive, e.g. `dir:"/work/Client A"` |
+
+Chinese filters work too. Try `类型：本地、SSH 状态：置顶`, `模式：统一` or
+`目录：「/项目 甲」`. Use `"type:ssh"` to find the literal phrase in a label.
+
 The palette matches command names, shortcuts and visible tab titles. Use
 `>` for actions, `#` for tabs, `@` for command history, `:` for workflows,
 `?` for conversations, `/` for entries in the current Files folder,

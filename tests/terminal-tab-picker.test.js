@@ -195,3 +195,104 @@ test('native result and close buttons retain their first Enter and own its repea
    assert(!h.key('Enter',{code:'Enter',repeat:true},false).defaultPrevented);
  }
 });
+
+test('typed filters and Chinese lists intersect without matching similarly named titles',async()=>{
+ const h=setup([
+  descriptor('local','SSH deploy','local',{presentation:'unified',current:true,pinned:true,marked:true}),
+  descriptor('ssh','Unified deploy','ssh',{presentation:'unified',marked:true}),
+  descriptor('docker','Docker deploy','docker',{available:false}),
+  descriptor('remote','SSH local','remote',{pinned:true}),
+  descriptor('shell','Shell','local',{presentation:'shell'}),
+  descriptor('chat','Chat','local',{presentation:'chat'}),
+  descriptor('block','Block','local',{presentation:'block'}),
+ ]);
+ h.picker.open();
+ const ids=()=>h.buttons().map(button=>button.dataset.tabId);
+ assert.match(h.buttons()[0].textContent,/Current · Pinned · Marked/);
+ for(const [query,expected] of [
+   ['TYPE:local,SSH deploy -is:current',['ssh']],
+   ['类型：本地、ssh　模式：统一，聊天',['local','chat']],
+   ['类型：远程、容器 -状态：不可用',['remote']],
+   ['is:marked,pinned -类型：远程',['local','ssh']],
+   ['状态：置顶 状态:标记',['local']],
+   ['type:local -mode:unified,chat 模式：终端,块',['shell','block']],
+   ['is:available type:docker',[]],
+   ['状态：不可用',['docker']],
+   ['type:local type:ssh',[]],
+   ['SSH deploy',['local','ssh']],
+ ]){
+   h.query(query);assert.deepEqual(ids(),expected,query);
+ }
+ h.query('is:unavailable');h.key('Enter');assert.deepEqual(h.selected,[]);
+ h.query('type:docker,remote');h.key('Enter');await tick();
+ assert.equal(h.selected[0].id,'remote');
+});
+
+test('dir matches only a complete visible local path, preserving case, whitespace and filter-like text',()=>{
+ const directory='/work/Client A/type:ssh';
+ const h=setup([
+   descriptor(1,'Client','local',{directory}),
+   descriptor(2,directory,'ssh'),
+   descriptor(3,'Client','local',{directory:directory+'/sub'}),
+   descriptor(4,'Client','local',{directory:directory.toLowerCase()}),
+   descriptor(5,'Private tab 5','local',{target:{directory,presentation:'chat',session:'secret',localNumber:5}}),
+ ]);
+ h.picker.open();
+ for(const query of ['dir:"'+directory+'"','目录：「'+directory+'」 类型:本地','目录：『'+directory+'』']){
+   h.query(query);assert.deepEqual(h.buttons().map(button=>button.dataset.tabId),['1'],query);
+ }
+ h.query('-dir:“'+directory+'”');assert.equal(h.buttons().length,4);
+ h.query('"type:ssh" type:ssh');assert.equal(h.buttons().length,1);
+ for(const q of ['secret','mode:chat','local shell 5','Private dir:"'+directory+'"']){
+   h.query(q);assert.equal(h.buttons().length,0,q);
+ }
+ h.query('Private');assert.equal(h.buttons()[0].textContent,'Private tab 5 · Local');
+});
+
+test('incomplete filters and exclusions retire old choices and never expand the roster',async()=>{
+ const h=setup([descriptor('a','type:ssh'),descriptor('b','unknown','ssh')]);
+ h.picker.open();
+ for(const query of ['type:','type:local,bad','-类型：容器、','-MODE:typo','is:constructor','-状态：当前、、标记',
+   '-dir:','-dir:relative','dir:/work”','目录：「/项目 甲','"unclosed','“ ”','"x"y',' '.repeat(512)+'x']){
+   h.query('type:ssh');const stale=h.buttons()[0];
+   h.query(query);assert.equal(h.buttons().length,0,query);
+   assert.match(h.control('status').textContent,/Invalid|absolute|quotes|limited/);
+   h.key('Enter');await stale.handlers.click();assert.deepEqual(h.selected,[]);
+ }
+ h.query('“type:ssh”');h.key('Enter');await tick();assert.equal(h.selected[0].id,'a');
+});
+
+test('a live directory, presentation, flag or privacy change invalidates a pending choice',async()=>{
+ const original=descriptor(1,'Project','local',{target:{},presentation:'unified',directory:'/dev',marked:true});
+ for(const [query,change] of [['dir:/dev',{directory:'/prod'}],['mode:unified',{presentation:'shell'}],
+   ['is:marked',{marked:false}],['Project',{title:'Private tab 1',directory:'',presentation:null}]]){
+   const h=setup([original]);h.picker.open();h.query(query);
+   const button=h.buttons()[0];button.focus();
+   h.rows([{...original,...change}]);
+   await button.handlers.click();
+   assert.deepEqual(h.selected,[]);assert.equal(h.buttons().length,0);
+   assert.equal(h.focused(),h.control('query'));assert.match(h.control('status').textContent,/changed/);
+ }
+ const h=setup([original]);h.picker.open();
+ const button=h.buttons()[0];button.focus();h.rows([{...original,pinned:true}]);h.picker.refresh();
+ assert.equal(h.focused(),h.buttons()[0]);assert.match(h.buttons()[0].textContent,/Pinned/);
+ await button.handlers.click();assert.deepEqual(h.selected,[]);
+});
+
+test('IME candidates never switch a tab and a canceled preedit preserves the keyboard choice',async()=>{
+ const h=setup([descriptor('a','A'),descriptor('b','B','ssh')]);h.picker.open();
+ const input=h.control('query');h.key('ArrowDown');
+ input.handlers.compositionstart();h.query('类型：本地');
+ assert(h.buttons().every(button=>button.disabled));
+ input.value='';input.handlers.compositionend({data:''});
+ h.key('Enter');await h.buttons()[0].handlers.click();assert.deepEqual(h.selected,[]);
+ input.handlers.keyup({isComposing:false});input.handlers.input();
+ assert.equal(h.buttons()[1].dataset.selected,'true');
+ input.value='类';input.handlers.input({isComposing:true});h.picker.refresh();
+ input.value='';input.handlers.compositionend({data:''});
+ input.value='类型：本地';input.handlers.input({isComposing:true});h.key('Enter');
+ assert.deepEqual(h.selected,[]);
+ input.handlers.compositionend({data:'本地'});
+ assert.equal(h.buttons().length,1);
+ h.key('Enter');await tick();assert.equal(h.selected[0].id,'a');
+});
