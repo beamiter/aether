@@ -827,3 +827,201 @@ test('a shortcut reload preserves exact lookup through config errors and reappli
     assert.deepEqual(ui.ids, [id]);
   }
 });
+
+function configure(ui, id) {
+  const row = ui.get('settings-list').children.find(item => item.children[1].textContent === id);
+  row.children[2].click();
+}
+
+test('a shortcut draft shows the effective owner and copies a line without applying it', async () => {
+  const calls = [];
+  const ui = shortcutPanel({invoke: async (command,args) => {
+    calls.push([command,args]);
+    return {bindings:[], diagnostics:[]};
+  }});
+  await ui.reload();
+  configure(ui, 'session:new');
+  const record = ui.get('record'), copy = ui.get('copy');
+  assert.equal(copy.disabled,true);
+  record.click();
+  assert.equal(record.send('keydown',{key:'Tab',code:'Tab',ctrlKey:true}).defaultPrevented,true);
+  assert.equal(ui.get('preview').textContent,'"ctrl+tab" = "session:new"');
+  assert.match(ui.get('conflict').textContent,/Next tab/);
+  assert.equal(ui.get('unbind').disabled,true);
+  await copy.send('click');
+  assert.deepEqual(calls,[['read_shortcut_settings',undefined],['copy_terminal_text',{text:'"ctrl+tab" = "session:new"'}]]);
+  assert.match(ui.get('feedback').textContent,/copied/i);
+  assert.deepEqual(ui.shell.shortcuts().find(row=>row.id==='session:new').keys,[]);
+  ui.get('back').click();
+  assert.equal(ui.get('editor').hidden,true);
+  assert.equal(ui.get('preview').textContent,'');
+});
+
+test('removed and displaced default keys can be restored using their canonical storage names', () => {
+  const ui = shortcutPanel({bindings:[
+    {key:'ctrl+shift+return',display:'Ctrl+Shift+Return',action:null},
+    {key:'ctrl+tab',display:'Ctrl+Tab',action:'session:new'},
+  ]});
+  ui.select('changed');
+  configure(ui,'pane:zoom');
+  assert.equal(ui.get('preview').textContent,'"ctrl+shift+return" = "pane:zoom"');
+  assert.equal(ui.get('unbind').disabled,true);
+  ui.get('back').click();
+  configure(ui,'session:next');
+  assert.equal(ui.get('key').children.length,2);
+  ui.get('key').value='ctrl+tab';ui.get('key').send('change');
+  assert.match(ui.get('conflict').textContent,/New tab/);
+  assert.equal(ui.get('preview').textContent,'"ctrl+tab" = "session:next"');
+  ui.get('key').value='ctrl+pagedown';ui.get('key').send('change');
+  ui.get('unbind').checked=true;ui.get('unbind').send('change');
+  assert.equal(ui.get('preview').textContent,'"ctrl+pagedown" = "none"');
+  ui.get('back').click();
+  assert.equal(ui.scope.value,'changed');
+});
+
+test('recording rejects reserved paste keys, unsafe text and unsupported keys and quotes valid TOML keys', () => {
+  const ui=shortcutPanel();
+  configure(ui,'session:new');
+  const record=ui.get('record');
+  const capture=(key,other={})=>{
+    record.click();
+    record.send('keydown',{key,ctrlKey:true,...other});
+    record.send('keyup',{key});
+  };
+  for(const [key,modifiers] of [['v',{}],['V',{shiftKey:true}],['Insert',{ctrlKey:false,shiftKey:true}],
+    ['v',{ctrlKey:false,metaKey:true}],['F25',{}],['CapsLock',{}],['\u202e',{}],['İ',{}]]){
+    capture(key,modifiers);
+    assert.equal(ui.get('preview').textContent,'');
+    assert.equal(ui.get('copy').disabled,true);
+    assert.match(ui.get('conflict').textContent,/clipboard|supported/i);
+  }
+  for(const [key,chord] of [['+', 'ctrl++'],['\\','ctrl+backslash'],['"','ctrl+"'],['ArrowDown','ctrl+down'],['F24','ctrl+f24']]){
+    capture(key);
+    assert.equal(ui.get('preview').textContent,JSON.stringify(chord)+' = "session:new"');
+  }
+  capture('Escape');assert.equal(ui.get('preview').textContent,'"ctrl+f24" = "session:new"');
+});
+
+test('an updated owner invalidates an unbind draft and a delayed copy cannot overwrite the new preview', async () => {
+  let finish, bindings = [];
+  const ui=shortcutPanel({invoke:async command=>command==='read_shortcut_settings'
+    ?{bindings, diagnostics:[]}:new Promise(done=>{finish=done;})});
+  await ui.reload();
+  configure(ui,'session:next');
+  const unbind=ui.get('unbind');
+  unbind.checked=true;unbind.send('change');
+  const copy=ui.get('copy').send('click');
+  bindings=[{key:'ctrl+tab',display:'Ctrl+Tab',action:'session:new'}];
+  await ui.reload();
+  assert.equal(unbind.checked,false);
+  assert.equal(unbind.disabled,true);
+  assert.match(ui.get('conflict').textContent,/binding changed/);
+  assert.equal(ui.get('preview').textContent,'');
+  assert.equal(ui.get('copy').disabled,true);
+  finish();await copy;await new Promise(setImmediate);
+  assert.doesNotMatch(ui.get('feedback').textContent,/copied/i);
+  ui.get('key').value='ctrl+tab';
+  ui.get('key').send('change');
+  assert.match(ui.get('conflict').textContent,/New tab/);
+  assert.equal(ui.get('preview').textContent,'"ctrl+tab" = "session:next"');
+});
+
+test('shortcut IME preedit keeps the prior results inert and commits once across GTK empty end', () => {
+  const ui=shortcutPanel();
+  ui.search('tab');
+  ui.filter.send('compositionstart');ui.search('max');
+  assert.deepEqual(ui.ids,['session:next','session:new']);
+  ui.filter.send('compositionend',{data:''});ui.search('pane');
+  assert.deepEqual(ui.ids,['session:next','session:new']);
+  configure(ui,'session:new');
+  assert.equal(ui.get('editor').hidden,true);
+  ui.filter.send('keyup',{key:'Enter'});
+  assert.deepEqual(ui.ids,['pane:zoom']);
+});
+
+test('lookup cannot re-arm on a held Enter after GTK loses the repeat flag', () => {
+  const ui=shortcutPanel();
+  ui.lookup.click();
+  ui.press('Enter',{code:'Enter',shiftKey:true});
+  assert.equal(ui.press('Enter',{code:'Enter',repeat:false}).defaultPrevented,true);
+  ui.lookup.send('keyup',{key:'Enter',code:'Enter'});
+  assert.equal(ui.press('Enter',{code:'Enter'}).defaultPrevented,undefined);
+});
+
+test('shortcut results page by visible height and returning from a draft restores focus', () => {
+  const ui = shortcutPanel(), dialog = ui.get('settings'), list = ui.get('settings-list');
+  const buttons = list.children.map(row => row.children[2]);
+  const navigate = (target, key, extra = {}) => dialog.send('keydown', {target, key, ...extra});
+  list.clientHeight = 64;
+  list.children.forEach((row, i) => { row.offsetTop = [0, 24, 60, 120, 168][i]; });
+  assert.deepEqual(buttons.map(b => b.tabIndex), [0, -1, -1, -1, -1]);
+  assert.equal(navigate(ui.filter, 'Home').defaultPrevented, undefined);
+  navigate(ui.filter, 'ArrowDown');
+  assert.equal(ui.doc.activeElement, buttons[0]);
+  navigate(buttons[0], 'PageDown');
+  assert.equal(ui.doc.activeElement, buttons[2]);
+  buttons[2].send('focus');
+  assert.deepEqual(buttons.map(b => b.tabIndex), [-1, -1, 0, -1, -1]);
+  navigate(buttons[2], 'End');
+  assert.equal(ui.doc.activeElement, buttons.at(-1));
+  ui.search('new tab');
+  assert.equal(list.children[0].children[2], buttons[2]);
+  buttons[0].click();
+  assert.equal(ui.get('editor').hidden, true);
+  navigate(ui.filter, 'Enter', {code:'Enter'});
+  assert.equal(ui.doc.activeElement, ui.get('record'));
+  assert.equal(navigate(ui.get('record'), 'Enter', {code:'Enter'}).defaultPrevented, true);
+  dialog.send('keyup', {code:'Enter'});
+  assert.equal(dialog.send('cancel').defaultPrevented, true);
+  assert.equal(ui.doc.activeElement, list.children[0].children[2]);
+  assert.equal(ui.filter.value, 'new tab');
+  let selected = false;
+  ui.filter.select = () => { selected = true; };
+  navigate(ui.doc.activeElement, 'f', {ctrlKey:true});
+  assert.ok(selected);
+  assert.equal(ui.doc.activeElement, ui.filter);
+});
+
+test('GTK can identify a modified Tab by code while plain Shift+Tab keeps native navigation', () => {
+  const ui = shortcutPanel({bindings:[{key:'ctrl+shift+tab', display:'Ctrl+Shift+Tab', action:'session:next'}]});
+  const tab = {code:'Tab', shiftKey:true};
+  ui.lookup.click();
+  assert.equal(ui.press('Unidentified', tab).defaultPrevented, undefined);
+  ui.lookup.click();
+  assert.equal(ui.press('Unidentified', {...tab, ctrlKey:true}).defaultPrevented, true);
+  assert.deepEqual(ui.ids, ['session:next']);
+  configure(ui, 'session:next');
+  const record = ui.get('record');
+  record.click();
+  record.send('keydown', {key:'Unidentified', ...tab, ctrlKey:true});
+  assert.equal(ui.get('preview').textContent, '"ctrl+shift+tab" = "session:next"');
+});
+
+test('removing the last binding during Unbind requires a new choice before copying', async () => {
+  let bindings = [{key:'f1', display:'F1', action:'session:new'}], copies = 0;
+  const ui = shortcutPanel({invoke:async command => {
+    if (command === 'read_shortcut_settings') return {bindings, diagnostics:[]};
+    copies++;
+    throw Error('clipboard busy');
+  }});
+  await ui.reload();
+  configure(ui, 'session:new');
+  ui.get('unbind').checked = true;
+  ui.get('unbind').send('change');
+  bindings = [];
+  await ui.reload();
+  ui.get('copy').click();
+  assert.equal(copies, 0);
+  assert.equal(ui.get('preview').textContent, '');
+  assert.equal(ui.get('key').disabled, true);
+  const record = ui.get('record');
+  record.click();
+  record.send('keydown', {key:'a'});
+  assert.match(ui.get('conflict').textContent, /typing/);
+  ui.get('copy').click();
+  ui.get('copy').click();
+  await new Promise(setImmediate);
+  assert.equal(copies, 1);
+  assert.match(ui.get('feedback').textContent, /manually/);
+  assert.equal(ui.get('copy').disabled, false);
+});

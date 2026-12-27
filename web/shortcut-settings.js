@@ -1,3 +1,7 @@
+import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
+import {installShortcutDraft} from './shortcut-draft.js';
+
 const namedKeys = new Map([
   ['ISOLeftTab', 'tab'], ['Enter', 'return'], [' ', 'space'], ['\\', 'backslash'],
   ['ArrowUp', 'up'], ['ArrowDown', 'down'], ['ArrowLeft', 'left'], ['ArrowRight', 'right'],
@@ -38,47 +42,97 @@ export function installShortcutSettings(document, invoke, commandPalette) {
   const path = document.querySelector('#shortcut-settings-path');
   const status = document.querySelector('#shortcut-settings-status');
   const win = document.defaultView;
-  let pending = null, revision = '', rows = [], exact = '', listening = false, held = null;
+  let pending = null, revision = '', rows = [], matches = [], term = '', exact = '';
+  const draft = installShortcutDraft(document, invoke, {capture, reserved:clipboardChords, onBack:focusAction});
+  const input = bindFilterInput(filter, () => {
+    if (!dialog.open || draft.active) return;
+    exact = '';
+    term = filter.value;
+    render();
+  }, () => { lookup.disabled = list.inert = true; });
+  const finder = capture(lookup, chord => {
+    filter.value = term = exact = chord;
+    scope.value = 'all';
+    render();
+  }, describe);
+
+  function focusAction(id) {
+    const item = matches.find(match => match.row.id === id);
+    (item?.button ?? filter).focus();
+  }
+
+  let currentButton;
+  function tabStop(button) {
+    if (currentButton === button) return;
+    if (currentButton) currentButton.tabIndex = -1;
+    currentButton = button;
+    if (button) button.tabIndex = 0;
+  }
+
+  // Reuse controls while filtering. A settings reload supplies fresh rows,
+  // retiring both the old labels and the handlers tied to their bindings.
+  const controls = new WeakMap();
+  function resultFor(row) {
+    if (controls.has(row)) return controls.get(row);
+    const entry = document.createElement('li'), name = document.createElement('span');
+    name.textContent = row.label + ' (' + (row.keys.join(', ') || 'Unbound') + ')';
+    if (row.changed) {
+      const original = document.createElement('small');
+      original.textContent = 'Default · ' + (row.defaults.join(', ') || 'Unbound');
+      name.append(original);
+    }
+    const action = document.createElement('code');
+    action.textContent = row.id;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.tabIndex = -1;
+    button.textContent = 'Configure';
+    button.setAttribute('aria-label', 'Configure ' + row.label);
+    button.addEventListener('focus', () => tabStop(button));
+    button.addEventListener('click', () => {
+      if (dialog.open && !draft.active && !input.composing && matches.some(item => item.button === button)) {
+        draft.show(row, rows);
+      }
+    });
+    entry.append(name, action, button);
+    const item = {entry, button, row};
+    controls.set(row, item);
+    return item;
+  }
 
   function render(refresh = false) {
+    const focused = matches.find(item => item.button === document.activeElement);
+    const scroll = list.scrollTop;
     if (refresh) {
-      rows = commandPalette.shortcuts({details: true});
+      rows = commandPalette.shortcuts({details:true});
       for (const row of rows) {
-        row.search = [row.id, row.label, ...row.keys, ...row.chords, ...row.defaults].join(' ').toLowerCase();
+        row.search = [row.id, row.label, ...row.keys, ...row.chords, ...row.defaults, ...row.defaultChords]
+          .join(' ').normalize('NFC').toLowerCase();
       }
     }
-    const terms = filter.value.trim().toLowerCase().split(/\s+/);
-    const matches = rows.filter(({keys, chords, changed, search}) => {
+    lookup.disabled = list.inert = input.composing;
+    const terms = term.normalize('NFC').trim().toLowerCase().split(/\s+/);
+    matches = rows.filter(({keys, chords, changed, search}) => {
       if (scope.value === 'bound' && !keys.length || scope.value === 'unbound' && keys.length ||
           scope.value === 'changed' && !changed) return false;
       if (exact) return chords.includes(exact);
-      return terms.every(term => search.includes(term));
-    });
-    list.replaceChildren(...matches.map(({id, label, keys, defaults, changed}) => {
-      const row = document.createElement('li');
-      const name = document.createElement('span');
-      const action = document.createElement('code');
-      name.textContent = `${label} (${keys.join(', ') || 'Unbound'})`;
-      if (changed) {
-        const original = document.createElement('small');
-        original.textContent = 'Default · ' + (defaults.join(', ') || 'Unbound');
-        name.append(original);
-      }
-      action.textContent = id;
-      row.append(name, action);
-      return row;
-    }));
-    list.scrollTop = 0;
+      return terms.every(word => search.includes(word));
+    }).map(resultFor);
+    tabStop(matches[0]?.button);
+    list.replaceChildren(...matches.map(item => item.entry));
+    list.scrollTop = refresh ? scroll : 0;
+    if (focused) focusAction(focused.row.id);
+    if (refresh) draft.refresh(rows);
     describe();
   }
 
   function describe() {
-    const count = list.children.length;
-    if (listening) results.textContent = 'Press a shortcut · Esc to cancel';
+    const count = matches.length;
+    if (finder.active) results.textContent = 'Press a shortcut · Esc to cancel';
     else if (clipboardChords.has(exact)) results.textContent = exact + ' belongs to the terminal clipboard.';
     else if (exact && scope.value === 'all' && !count) results.textContent = 'No action is bound to ' + exact + '.';
     else if (exact && count) results.textContent = 'Exact key match · Edit to search by text.';
-    else results.textContent = count ? `${count} of ${rows.length} actions` : 'No matching actions.';
+    else results.textContent = count ? count + ' of ' + rows.length + ' actions' : 'No matching actions.';
   }
 
   async function readSettings() {
@@ -103,62 +157,120 @@ export function installShortcutSettings(document, invoke, commandPalette) {
     if (invoke) return pending ??= readSettings().finally(() => { pending = null; });
   }
 
-  // Only the explicitly armed, focused button sees the next chord. No
-  // document-wide key capture, clipboard access or configuration writes.
-  function listen(value) {
-    if (listening === value) return;
-    listening = value;
-    lookup.setAttribute('aria-pressed', String(value));
-    if (dialog.open) describe();
+  // Capture only on the focused, explicitly armed button. GTK may reset
+  // repeat before the last modifier and the main key have both gone up.
+  function capture(button, accept, describe) {
+    let armed = false, held = null;
+    function listen(value) {
+      if (armed === value) return;
+      armed = value;
+      button.setAttribute('aria-pressed', String(value));
+      if (dialog.open) describe();
+    }
+    function cancel() {
+      held = null;
+      listen(false);
+    }
+    button.addEventListener('click', () => {
+      if (!dialog.open || button.disabled || input.composing) return;
+      button.focus();
+      if (document.activeElement === button) listen(!armed);
+    });
+    button.addEventListener('blur', cancel);
+    button.addEventListener('compositionstart', cancel);
+    button.addEventListener('keyup', event => {
+      if ((event.code || event.key) === held) held = null;
+    });
+    button.addEventListener('keydown', event => {
+      if (!dialog.open || document.activeElement !== button) return;
+      const physical = event.code || event.key;
+      if (held === physical && (event.repeat || event.code)) return event.preventDefault();
+      if (!armed) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.getModifierState?.('AltGraph') || (event.key === 'Unidentified' && event.code !== 'Tab') ||
+          ['Dead', 'Process', 'AltGraph'].includes(event.key)) return cancel();
+      if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
+      if ((event.code === 'Tab' || event.key === 'Tab' || event.key === 'ISOLeftTab') &&
+          !event.ctrlKey && !event.altKey && !event.metaKey) return cancel();
+      event.preventDefault();
+      if (event.repeat) return;
+      held = physical;
+      listen(false);
+      if (event.key !== 'Escape') accept(keyboardChord(event));
+    });
+    return {cancel, get active() { return armed; }};
   }
-  function cancel() {
-    held = null;
-    listen(false);
-  }
-  const physical = event => event.code || event.key;
-  lookup.addEventListener('click', () => {
-    if (!dialog.open) return;
-    lookup.focus();
-    if (document.activeElement === lookup) listen(!listening);
-  });
-  lookup.addEventListener('blur', cancel);
-  lookup.addEventListener('compositionstart', cancel);
-  win.addEventListener('blur', cancel);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });
-  lookup.addEventListener('keyup', event => {
-    if (physical(event) === held) held = null;
-  });
-  lookup.addEventListener('keydown', event => {
-    if (!dialog.open || document.activeElement !== lookup) return;
-    if (!listening && !(event.repeat && held === physical(event))) return;
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        event.getModifierState?.('AltGraph') || ['Dead', 'Process', 'Unidentified', 'AltGraph'].includes(event.key)) return cancel();
-    if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-    if ((event.code === 'Tab' || event.key === 'Tab' || event.key === 'ISOLeftTab') &&
-        !event.ctrlKey && !event.altKey && !event.metaKey) return cancel();
-    event.preventDefault();
-    if (event.repeat) return;
-    held = physical(event);
-    listen(false);
-    if (event.key === 'Escape') return;
-    filter.value = exact = keyboardChord(event);
-    scope.value = 'all';
-    render();
-  });
-  filter.addEventListener('input', () => { exact = ''; render(); });
+
   scope.addEventListener('change', () => render());
-  dialog.addEventListener('close', () => {
-    if (dialog.open) return;
-    cancel();
-    rows = [];
-    filter.value = exact = '';
+  // Activating Configure may focus Record. Keep one physical Return from
+  // both opening an editor and recording a new shortcut on a repeat.
+  let activation = '';
+  dialog.addEventListener('keyup', event => {
+    if (event.code === activation) activation = '';
+  });
+  function cancelCapture() {
+    activation = '';
+    finder.cancel();
+    draft.cancelRecording();
+  }
+  win.addEventListener('blur', cancelCapture);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelCapture(); });
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && event.code) {
+      if (activation === event.code || event.repeat) return event.preventDefault();
+      activation = event.code;
+    }
+    if (draft.active || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        input.composing || event.altKey || event.metaKey || event.shiftKey || finder.active) return;
+    const {key, ctrlKey, target} = event;
+    if (ctrlKey && key.toLowerCase() === 'f') {
+      event.preventDefault();
+      filter.focus();
+      filter.select();
+      return;
+    }
+    const index = matches.findIndex(row => row.button === target), last = matches.length - 1;
+    if (last < 0 || (index < 0 && target !== filter)) return;
+    let next;
+    if (ctrlKey ? key.toLowerCase() === 'n' : key === 'ArrowDown') next = Math.min(index + 1, last);
+    else if (ctrlKey ? key.toLowerCase() === 'p' : key === 'ArrowUp') next = index < 0 ? last : index - 1;
+    else if ((ctrlKey || index >= 0) && (key === 'Home' || key === 'End')) next = key === 'Home' ? 0 : last;
+    else if (!ctrlKey && (key === 'PageUp' || key === 'PageDown')) {
+      next = index < 0 ? (key === 'PageUp' ? last : 0) :
+        pageIndex(matches, index, key === 'PageUp' ? -1 : 1, list.clientHeight, item => item.entry);
+    } else if (!ctrlKey && key === 'Enter' && target === filter) {
+      event.preventDefault();
+      if (!event.repeat) matches[0].button.click();
+      return;
+    } else return;
+    event.preventDefault();
+    if (next < 0) return filter.focus();
+    const {button, entry} = matches[next];
+    button.focus({preventScroll:true});
+    (entry.offsetHeight > list.clientHeight ? button : entry).scrollIntoView?.({block:'nearest'});
+  }, true);
+  function reset() {
+    activation = '';
+    finder.cancel();
+    draft.close(false);
+    input.reset();
+    tabStop(null);
+    rows = matches = [];
+    filter.value = term = exact = '';
+    scope.value = 'all';
     results.textContent = '';
     list.replaceChildren();
+  }
+  dialog.addEventListener('cancel', event => {
+    if (draft.active) {
+      event.preventDefault();
+      draft.close();
+    }
   });
+  dialog.addEventListener('close', () => { if (!dialog.open) reset(); });
   open.addEventListener('click', () => {
-    cancel();
-    scope.value = 'all';
-    filter.value = exact = '';
+    if (dialog.open) return;
+    reset();
     render(true);
     dialog.showModal();
     void reload();

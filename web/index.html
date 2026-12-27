@@ -2474,23 +2474,43 @@
   <p id="command-palette-empty" role="status" hidden>No matching commands</p>
 </dialog>
 <dialog id="shortcut-settings" aria-labelledby="shortcut-settings-title">
-  <h2 id="shortcut-settings-title">Keyboard shortcuts</h2>
-  <p>Aether reloads this file when it changes. <code id="shortcut-settings-path">~/.config/aether/keybindings.toml</code></p>
-  <p>Bind a shortcut with <code>"ctrl+alt+t" = "session:new"</code>. Set the action to <code>"none"</code> to remove a binding.</p>
+  <header class="shortcut-heading">
+    <h2 id="shortcut-settings-title">Keyboard shortcuts</h2>
+    <form method="dialog"><button type="submit">Close</button></form>
+  </header>
+  <p><code id="shortcut-settings-path">~/.config/aether/keybindings.toml</code></p>
   <p id="shortcut-settings-status" role="status"></p>
-  <div id="shortcut-tools">
-    <input id="shortcut-filter" type="search" aria-label="Filter shortcuts" aria-controls="shortcut-settings-list" placeholder="Filter by action or key…" maxlength="512" autofocus autocomplete="off" spellcheck="false">
-    <select id="shortcut-scope" aria-label="Shortcut state" aria-controls="shortcut-settings-list">
-      <option value="all">All actions</option>
-      <option value="bound">Bound</option>
-      <option value="unbound">Unbound</option>
-      <option value="changed">Changed</option>
-    </select>
-    <button type="button" id="shortcut-lookup" aria-pressed="false" aria-controls="shortcut-settings-list" title="Press a shortcut to find its action. Escape cancels.">Find by key</button>
+  <div id="shortcut-browser">
+    <div id="shortcut-tools">
+      <input id="shortcut-filter" type="search" aria-label="Filter shortcuts" aria-controls="shortcut-settings-list" aria-keyshortcuts="Control+F Control+N Control+P" placeholder="Filter by action or key…" maxlength="512" autofocus autocomplete="off" spellcheck="false">
+      <select id="shortcut-scope" aria-label="Shortcut state" aria-controls="shortcut-settings-list">
+        <option value="all">All actions</option>
+        <option value="bound">Bound</option>
+        <option value="unbound">Unbound</option>
+        <option value="changed">Changed</option>
+      </select>
+      <button type="button" id="shortcut-lookup" aria-pressed="false" aria-controls="shortcut-settings-list" title="Press a shortcut to find its action. Escape cancels.">Find by key</button>
+    </div>
+    <p id="shortcut-results" role="status"></p>
+    <ul id="shortcut-settings-list" aria-label="Actions and active shortcuts"></ul>
   </div>
-  <p id="shortcut-results" role="status"></p>
-  <ul id="shortcut-settings-list" aria-label="Actions and active shortcuts" tabindex="0"></ul>
-  <form method="dialog"><button type="submit">Close</button></form>
+  <section id="shortcut-editor" aria-labelledby="shortcut-action" hidden>
+    <button id="shortcut-back" type="button" aria-keyshortcuts="Escape">← All shortcuts</button>
+    <h3 id="shortcut-action"></h3>
+    <p id="shortcut-bindings"></p>
+    <div class="shortcut-controls">
+      <select id="shortcut-key" aria-label="Current, default or recorded shortcut"></select>
+      <button type="button" id="shortcut-record" aria-pressed="false" title="Press a key combination. Escape cancels.">Record key</button>
+      <label><input type="checkbox" id="shortcut-unbind"> Unbind</label>
+    </div>
+    <p id="shortcut-conflict" role="status"></p>
+    <div class="shortcut-controls">
+      <code id="shortcut-preview" aria-label="TOML entry"></code>
+      <button type="button" id="shortcut-copy" disabled>Copy entry</button>
+    </div>
+    <p id="shortcut-feedback" role="status"></p>
+    <p>Add this line to your file, replacing any entry for the same key. Aether reloads saved changes automatically.</p>
+  </section>
 </dialog>
 <script type="module" src="app.js"></script>
 <script type="module" src="workspace-chat.js"></script>

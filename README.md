@@ -174,7 +174,18 @@ an explicit insertion and a separate Enter at the shell.
 In **Shortcuts**, choose **Find by key** and press a combination to see
 its current action. Escape cancels key lookup. Filter by **Bound**,
 **Unbound** or **Changed** to check overrides and see the original defaults.
-Key lookup leaves the configuration file unchanged.
+Use ↑ and ↓ or `Ctrl+P` and `Ctrl+N` to browse results. Press `Page Up` or
+`Page Down` to move by the visible list height and `Ctrl+F` to edit the filter.
+
+Choose **Configure** or press Enter on a result. Pick an active or default
+key, or choose **Record key** and press a new combination. The preview
+identifies any action that would lose the key. Check **Unbind** to remove
+an active binding. If that binding changes during a reload, select a key
+again before copying. Escape cancels recording or returns to the results.
+
+**Copy entry** copies one TOML line. Paste it into your configuration file,
+replacing any existing entry for the same key, including alternate spellings.
+The dialog leaves the file untouched.
 
 Use **Shortcuts** to see the current bindings and their action names. Add
 overrides to `$XDG_CONFIG_HOME/aether/keybindings.toml` (usually

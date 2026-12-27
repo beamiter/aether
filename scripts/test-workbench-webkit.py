@@ -1307,6 +1307,16 @@ def exercise_shortcuts(driver, env):
         Array.from(document.querySelectorAll('#shortcut-settings-list li')).some(row =>
           row.querySelector('code').textContent === 'ui:command_palette' && row.textContent.includes('F8'))
     """, "invalid entries disabled the valid palette alias or went undiagnosed")
+    driver.type("#shortcut-filter", "ui:command_palette")
+    driver.click("#shortcut-settings-list li button")
+    driver.click("#shortcut-record")
+    driver.type("#shortcut-record", "\ue037")  # F7 is already owned by connect_remote_1.
+    check(driver, """
+        document.querySelector('#shortcut-preview').textContent === '"f7" = "ui:command_palette"' &&
+        document.querySelector('#shortcut-conflict').textContent.includes('Connect to remote host 1') &&
+        document.querySelector('#shortcut-unbind').disabled &&
+        !document.querySelector('#command-palette').open
+    """, "recording F7 did not preview its existing owner and the proposed shortcut")
     driver.click("#shortcut-settings form button")
     driver.type("#ime-input", "\ue038")  # F8
     check(driver, "document.querySelector('#command-palette').open", "the palette alias did not run")

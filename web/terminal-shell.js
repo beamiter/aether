@@ -124,7 +124,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     for (const action of bindable) {
       if (!action.id) continue;
       const row = {id: action.id, label: action.label, keys: [...keysFor(action)]};
-      if (details) Object.assign(row, {chords: [], defaults: [], changed: false});
+      if (details) Object.assign(row, {chords: [], defaults: [], defaultChords: [], changed: false});
       rows.set(action, row);
     }
     if (details) {
@@ -135,6 +135,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         const row = rows.get(action);
         if (!row) continue;
         row.defaults.push(display);
+        row.defaultChords.push(key);
         if (bindings.get(key)?.action !== action) row.changed = true;
       }
       for (const row of rows.values()) row.changed ||= row.chords.length !== row.defaults.length;
