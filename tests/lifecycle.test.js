@@ -21,7 +21,7 @@ import {admittedRows,rowCell,DenseChannelRow} from '../web/channel-rows.js';
 import {paneInputIntent} from '../web/pane-input-intent.js';
 import {followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret} from '../web/ime-geometry.js';
 import {installTerminalKeys,modifierKey,physicalStamp,terminalKeyName} from '../web/terminal-keys.js';
-import {directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from '../web/pane-geometry.js';
+import {arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from '../web/pane-geometry.js';
 import {makePassiveSurfaces} from '../web/passive-surfaces.js';
 import {acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from '../web/ssh-reload.js';
 import {createSshPollController} from '../web/ssh-poll-controller.js';
@@ -103,7 +103,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
- const context={noteWallpaperActivity,createArtifactHitTest,installCodexScroll,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={noteWallpaperActivity,createArtifactHitTest,installCodexScroll,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
@@ -7005,4 +7005,203 @@ test('only a fitted first plain startup hints the PTY grid and still refits a ch
   await tick();
   if(mode==='fit'||mode==='hidden')assert.deepEqual(resizes,[[20,59]],mode);
  }
+});
+
+test('pane layout presets keep the writer, restore exact shares and stay local to a tab',async()=>{
+ const {h,press,palette,switches}=await workspaceNavigation();
+ const root=h.el('#terminal-panes'),menu=h.el('#pane-menu'),balance=h.el('#split-balance');
+ const controls=()=>{menu.open=true;menu.handlers.toggle();};
+ const layout=id=>h.click('#pane-layout-'+id);
+ const registry=fs.readFileSync(new URL('../src-tauri/src/shortcut_actions.txt',import.meta.url),'utf8').split('\n');
+ for(const preset of ['grid','columns','rows','main_left','main_top','previous']){
+   assert(registry.includes('pane:layout_'+preset));
+   assert(palette.shortcuts().some(action=>action.id==='pane:layout_'+preset));
+ }
+ assert(h.el('#pane-layouts').hidden);
+ await h.click('#new-local-tab');await h.click('#split-local');
+ balance.value='63';balance.handlers.input();balance.handlers.change();
+ h.el('#input').value='draft A';
+ controls();
+ assert(!h.el('#pane-layouts').hidden);
+ assert(h.el('#pane-layout-previous').disabled);
+ assert(!h.el('#pane-layout-rows').disabled);
+ const original=root.dataset.split;
+ await layout('rows');
+ assert(!menu.open);
+ assert.equal(root.dataset.split,'bottom');
+ assert.equal(balance.value,'50');
+ assert.equal(h.el('#input').value,'draft A');
+ controls();
+ assert.equal(h.el('#pane-layout-rows').getAttribute('aria-pressed'),'true');
+ assert(h.el('#pane-layout-rows').disabled);
+ assert(!h.el('#pane-layout-previous').disabled);
+ await layout('previous');
+ assert.equal(root.dataset.split,original);
+ assert.equal(balance.value,'63');
+ assert.deepEqual(switches,[2]);
+ palette.setShortcuts([{key:'f8',display:'F8',action:'pane:layout_previous'}]);
+ assert.equal(h.el('#pane-layout-previous').getAttribute('aria-keyshortcuts'),'F8');
+ await press('F8','F8',{});
+ assert.equal(root.dataset.split,'bottom');
+ await h.click('#new-local-tab');await h.click('#new-local-tab');await h.click('#split-local');
+ controls();assert(h.el('#pane-layout-previous').disabled);
+ await layout('main_top');
+ assert.equal(root.dataset.split,'top');
+ assert.equal(balance.value,'60');
+ await press('1','Digit1',{ctrlKey:true});
+ assert.equal(root.dataset.split,'bottom');
+ await press('F8','F8',{});
+ assert.equal(root.dataset.split,original);
+ assert.equal(balance.value,'63');
+ assert.deepEqual(switches,[2,3,4,2]);
+});
+
+test('fixed three-pane preview can change to nested rows and return with the original two ratios',async()=>{
+ const {h,switches}=await workspaceNavigation({localStorage:{getItem:key=>key==='aether.preview-three-panes'?'1':null}});
+ await h.click('#new-local-tab');await h.click('#new-local-tab');await h.click('#split-three-local');
+ const root=h.el('#terminal-panes'),balance=h.el('#split-balance'),stack=h.el('#split-stack-balance');
+ assert.equal(root.dataset.triple,'true');
+ balance.value='61';balance.handlers.input();
+ stack.value='37';stack.handlers.input();
+ await h.click('#pane-layout-rows');
+ assert.equal(root.dataset.triple,'');
+ assert.equal(root.dataset.nested,'true');
+ assert.equal(h.el('#split-stack-control').hidden,true);
+ assert.equal(h.el('#active-pane').style['--pane-width'],'100%');
+ await h.click('#pane-layout-previous');
+ assert.equal(root.dataset.triple,'true');
+ assert.equal(root.dataset.nested,'');
+ assert.equal(balance.value,'61');
+ assert.equal(stack.value,'37');
+ assert.deepEqual(switches,[2,3]);
+});
+
+test('failed observer sync rolls back the axis and does not replace the last successful layout',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const own=epoch=>({epoch,session:String(epoch).repeat(32),generation:1});
+ let refuse=false;
+ const h=harness(async(name,args)=>{
+   if(name==='open_shell')return own(1);
+   if(name==='activate_local_tab')return {Ok:{owner:own(2),frame:channelSnapshot({...raw,session:own(2).session,epoch:2}),input_allowed:true}};
+   if(name==='set_local_observer'&&refuse){refuse=false;throw Error('observer refused');}
+   return null;
+ },undefined,undefined,undefined,{},testChannel());
+ await h.click('#open');await h.click('#new-local-tab');await h.click('#split-local');
+ const root=h.el('#terminal-panes'),before=root.dataset.split;
+ await h.click('#pane-layout-rows');
+ assert.equal(root.dataset.split,'bottom');
+ refuse=true;
+ await h.click('#pane-layout-main_left');
+ assert.equal(root.dataset.split,'bottom');
+ assert.equal(h.el('#split-balance').value,'50');
+ assert.match(h.el('#status').textContent,/observer refused/);
+ await h.click('#pane-layout-previous');
+ assert.equal(root.dataset.split,before);
+});
+
+test('changing membership retires Previous and maximized panes reject layout actions',async()=>{
+ const {h,switches}=await workspaceNavigation();
+ await h.click('#split-focused-columns');
+ await h.click('#split-focused-rows');
+ await h.click('#pane-layout-main_left');
+ const active=h.el('#active-pane'),root=h.el('#terminal-panes');
+ assert.equal(active.style['--pane-width'],'60%');
+ await h.click('#maximize-active-pane');
+ assert.equal(root.dataset.maximized,'true');
+ assert(h.el('#pane-layouts').hidden);
+ await h.click('#pane-layout-main_top');
+ await h.click('#maximize-active-pane');
+ assert.equal(active.style['--pane-width'],'60%');
+ await h.click('#split-focused-columns');
+ const menu=h.el('#pane-menu');menu.open=true;menu.handlers.toggle();
+ assert(h.el('#pane-layout-previous').disabled);
+ await h.click('#pane-layout-grid');
+ assert.equal(active.style['--pane-width'],'50%');
+ assert.equal(active.style['--pane-height'],'50%');
+ assert.deepEqual(switches,[2,3,4]);
+});
+
+async function threePanePresetHarness(parkSsh=false){
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const local=epoch=>({session:String(epoch).repeat(32),epoch,generation:1});
+ const remote={session:'a'.repeat(32),epoch:1,generation:1},viewId='b'.repeat(32);
+ const calls=[];
+ let next=1,generation=1,refuse=false;
+ const h=harness(async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='open_shell')return local(1);
+  if(name==='activate_local_tab'){
+   const owner={...local(args.targetEpoch??++next),generation:++generation};
+   return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch:owner.epoch}),input_allowed:true}};
+  }
+  if(name==='set_local_observers'&&refuse){refuse=false;throw Error('preview update refused');}
+  if(name==='ssh_terminal'){
+   const {action}=args;
+   if(action.operation==='open_view')return {view_id:viewId,response:{owner:remote}};
+   if(action.operation==='view')return {view_id:viewId,response:null};
+   if(action.command?.kind==='status')return channelHealth(remote.epoch);
+  }
+  return null;
+ },undefined,undefined,undefined,{},testChannel(),{
+  localStorage:{getItem:key=>key==='aether.preview-three-panes'?'1':null},
+ });
+ await h.click('#open');
+ if(parkSsh){
+  h.el('#ssh-terminal-host').value='parked-host';
+  await h.submitSsh();await tick();
+  await h.click('#return-to-local-view');await tick();
+ }
+ await h.click('#new-local-tab');await h.click('#new-local-tab');
+ return {h,calls,viewId,remote,refuseNext(){refuse=true;}};
+}
+
+for(const reason of ['Previous','observer rollback']){
+ test('three-pane '+reason+' keeps the original split after leaving preview',async()=>{
+  const {h,calls,refuseNext}=await threePanePresetHarness();
+  const root=h.el('#terminal-panes'),balance=h.el('#split-balance');
+  await h.click('#split-local');
+  balance.value='63';balance.handlers.input();balance.handlers.change();
+  const split=root.dataset.split;
+  const lastPeer=()=>calls.findLast(([name])=>name==='set_local_observer')?.[1].observer?.epoch;
+  const peer=lastPeer();
+  assert(split&&peer);
+  await h.click('#split-three-local');
+  assert.equal(root.dataset.triple,'true');
+  if(reason==='observer rollback')refuseNext();
+  await h.click('#pane-layout-rows');
+  if(reason==='Previous'){
+   assert.equal(root.dataset.nested,'true');
+   await h.click('#pane-layout-previous');
+  }else assert.match(h.el('#status').textContent,/preview update refused/);
+  assert.equal(root.dataset.triple,'true');
+  await h.click('#split-three-local');
+  assert.equal(root.dataset.triple,'');
+  assert.equal(root.dataset.split,split);
+  assert.equal(balance.value,'63');
+  assert.equal(lastPeer(),peer);
+  assert.equal(calls.filter(([name])=>name==='activate_local_tab').length,2);
+ });
+}
+
+test('adding a parked SSH pane retires the fixed three-pane controls without switching writers',async()=>{
+ const {h,calls,viewId,remote}=await threePanePresetHarness(true);
+ const root=h.el('#terminal-panes'),toggle=h.el('#split-three-local');
+ await h.click('#split-three-local');
+ assert.equal(root.dataset.triple,'true');
+ assert.equal(toggle.getAttribute('aria-pressed'),'true');
+ const select=h.el('#split-pane-source');
+ const ssh=select.options.find(option=>Number(option.value)>0xffffffff);
+ assert(ssh&&!select.disabled);
+ select.value=ssh.value;
+ calls.length=0;
+ await h.click('#split-tab-columns');await tick();
+ assert.equal(root.dataset.nested,'true');
+ assert.equal(root.dataset.triple,'');
+ assert.equal(h.el('#active-pane').dataset.slot,'');
+ assert(toggle.hidden&&toggle.disabled);
+ assert.equal(toggle.getAttribute('aria-pressed'),'false');
+ const observed=calls.find(([name,args])=>name==='ssh_terminal'&&args.action.operation==='observe_view');
+ assert.equal(observed?.[1].action.view_id,viewId);
+ assert.deepEqual(observed[1].action.owner,remote);
+ assert(!calls.some(([name,args])=>name==='activate_local_tab'||name==='ssh_terminal'&&args.action.operation==='view'));
 });

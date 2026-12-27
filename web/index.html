@@ -18,6 +18,9 @@
   <symbol id="icon-keyboard" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h.01M10 9h.01M14 9h.01M17 9h.01M7 12h.01M10 12h.01M14 12h.01M17 12h.01M8 15h8"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10 3h4l.7 2.6 1.6.9 2.6-.7 2 3.4-1.9 1.9v1.8l1.9 1.9-2 3.4-2.6-.7-1.6.9L14 21h-4l-.7-2.6-1.6-.9-2.6.7-2-3.4L5 12.9v-1.8L3.1 9.2l2-3.4 2.6.7 1.6-.9L10 3Z"/></symbol>
   <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="icon-main-left" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M14 3v18m0-9h8"/></symbol>
+  <symbol id="icon-main-top" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 14h20m-10 0v7"/></symbol>
+  <symbol id="icon-layout-back" viewBox="0 0 24 24"><path d="M8 4 3 9l5 5M3 9h12a5 5 0 0 1 0 10H9"/></symbol>
   <symbol id="icon-columns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
   <symbol id="icon-rows" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></symbol>
   <symbol id="icon-pin" viewBox="0 0 24 24"><path d="m16 3 5 5-4 2-2 4v2l-2 2-7-7 2-2h2l4-2 2-4ZM9.5 14.5 3 21"/></symbol>
@@ -594,6 +597,14 @@
         <button id="shell-agent-open" type="button" aria-haspopup="dialog" aria-controls="shell-agent" disabled>Shell Agent</button>
         <button id="split-local" type="button" aria-pressed="false" aria-keyshortcuts="Control+Shift+E" disabled>Split</button>
         <button id="maximize-active-pane" type="button" aria-label="Maximize active pane" aria-pressed="false" hidden disabled>Maximize pane</button>
+        <div id="pane-layouts" role="group" aria-label="Arrange panes in this tab" hidden>
+          <button type="button" id="pane-layout-grid" title="Arrange panes in a grid" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"></use></svg>Grid</button>
+          <button type="button" id="pane-layout-columns" title="Arrange panes in equal columns" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg>Columns</button>
+          <button type="button" id="pane-layout-rows" title="Arrange panes in equal rows" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-rows"></use></svg>Rows</button>
+          <button type="button" id="pane-layout-main_left" title="Place the active pane on the left at 60% width" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-main-left"></use></svg>Main left</button>
+          <button type="button" id="pane-layout-main_top" title="Place the active pane at the top at 60% height" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-main-top"></use></svg>Main top</button>
+          <button type="button" id="pane-layout-previous" title="Switch to the previous layout of this tab" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-layout-back"></use></svg>Previous</button>
+        </div>
         <label id="split-balance-control" hidden><span id="split-balance-label">Left pane width</span>
           <input id="split-balance" type="range" min="10" max="90" step="1" value="50" disabled>
         </label>

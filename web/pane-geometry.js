@@ -167,3 +167,47 @@ export function resizePaneTree(tree, active, direction, step = 50) {
   }
   return tree;
 }
+
+// Divide by leaf count instead of repeatedly halving the remaining space.
+// Use the same integer thousandths as the persisted layout. Keeping the
+// tree shallow also limits the rounding error on odd counts.
+function balanced(nodes,arrangement){
+  if(nodes.length===1)return nodes[0];
+  const mid=Math.ceil(nodes.length/2);
+  return split(arrangement,balanced(nodes.slice(0,mid),arrangement),
+    balanced(nodes.slice(mid),arrangement),Math.round(1000*mid/nodes.length));
+}
+
+function sameLayout(a,b){
+  if(Object.hasOwn(a,'epoch'))return a.epoch===b.epoch;
+  return a.arrangement===b.arrangement&&a.share===b.share&&
+    sameLayout(a.first,b.first)&&sameLayout(a.second,b.second);
+}
+
+// Presets only rearrange an existing roster. In particular Previous must
+// never reintroduce a closed pane or pull a pane back from another tab.
+export function arrangePaneTree(tree,active,preset,previous=null){
+  const panes=paneRectangles(tree);
+  if(!panes?.has(active)||panes.size<2)return null;
+  const keys=[...panes.keys()];
+  let next;
+  if(preset==='previous'){
+    const saved=paneRectangles(previous);
+    if(saved?.size!==keys.length||keys.some(key=>!saved.has(key)))return null;
+    next=previous;
+  }else if(preset==='columns'||preset==='rows'){
+    next=balanced(keys.map(leaf),preset);
+  }else if(preset==='main_left'||preset==='main_top'){
+    const left=preset==='main_left';
+    const others=keys.filter(key=>key!==active).map(leaf);
+    next=split(left?'columns':'rows',leaf(active),balanced(others,left?'rows':'columns'),600);
+  }else if(preset==='grid'){
+    const count=Math.round(Math.sqrt(keys.length)),rows=[];
+    for(let i=0;i<count;i++){
+      const width=Math.ceil(keys.length/(count-i));
+      rows.push(balanced(keys.splice(0,width).map(leaf),'columns'));
+    }
+    next=balanced(rows,'rows');
+  }else return null;
+  return sameLayout(tree,next)?tree:next;
+}

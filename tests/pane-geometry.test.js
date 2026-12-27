@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directionalPaneNeighbor as neighbor, paneRectangles, nestedPaneGeometry, retainedPaneTree,swapPaneWithNext,equalizePaneTree,resizePaneTree} from '../web/pane-geometry.js';
+import {arrangePaneTree,splitPaneTree,directionalPaneNeighbor as neighbor, paneRectangles, nestedPaneGeometry, retainedPaneTree,swapPaneWithNext,equalizePaneTree,resizePaneTree} from '../web/pane-geometry.js';
 
 test('legacy pairs translate by arrangement and keep epoch order, even out of roster order',()=>{
   const rows=retainedPaneTree([9,3],'vertical');
@@ -156,4 +156,51 @@ test('new transforms fail closed for malformed trees or arguments and retain sin
  assert.equal(swapPaneWithNext(tree,99),null);assert.equal(resizePaneTree(tree,99,'left'),null);
  assert.equal(resizePaneTree(tree,1,'diagonal'),null);
  for(const step of [0,-1,801,1.5,NaN,Infinity])assert.equal(resizePaneTree(tree,1,'right',step),null);
+});
+
+test('presets tile two to eight panes without gaps, overlap, reordered peers or accumulating rounding',()=>{
+  let tree=retainedPaneTree([1,2],'horizontal');
+  for(let n=2;n<=8;n++){
+    if(n>2)tree=splitPaneTree(tree,n-1,n,'rows');
+    const keys=[...paneRectangles(tree).keys()];
+    for(const active of keys){
+      for(const preset of ['columns','rows','grid','main_left','main_top']){
+        const next=arrangePaneTree(freezeTree(tree),active,preset);
+        const rectangles=paneRectangles(next),boxes=[...rectangles.values()];
+        const main=preset.startsWith('main_');
+        assert.deepEqual([...rectangles.keys()],main?[active,...keys.filter(k=>k!==active)]:keys);
+        assert.equal(arrangePaneTree(next,active,preset),next,'a repeated preset does no work');
+        assert.deepEqual(arrangePaneTree(next,active,'previous',tree),tree);
+        assert(Math.abs(boxes.reduce((area,r)=>area+r.width*r.height,0)-1)<1e-9);
+        for(const [index,box] of boxes.entries()){
+          assert(box.width>0&&box.height>0);
+          for(const other of boxes.slice(index+1)){
+            const overlap=axis=>Math.min(box[axis]+box[axis==='x'?'width':'height'],other[axis]+other[axis==='x'?'width':'height'])-Math.max(box[axis],other[axis]);
+            assert(overlap('x')<1e-9||overlap('y')<1e-9);
+          }
+          if(preset==='columns')assert(Math.abs(box.width-1/n)<.001&&box.height===1);
+          if(preset==='rows')assert(Math.abs(box.height-1/n)<.001&&box.width===1);
+        }
+        if(main)assert.equal(rectangles.get(active)[preset==='main_left'?'width':'height'],.6);
+        if(preset==='grid'){
+          const counts=Array.from(new Set(boxes.map(r=>r.y)),y=>boxes.filter(r=>r.y===y).length);
+          assert.equal(counts.length,Math.round(Math.sqrt(n)));
+          assert(Math.max(...counts)-Math.min(...counts)<=1);
+        }
+      }
+    }
+  }
+});
+
+test('Previous requires exactly the retained local and SSH identities and a valid layout',()=>{
+  const tree=freezeTree(mixedFixture());
+  const top=arrangePaneTree(tree,0x100000001,'main_top');
+  assert.equal(top.first.epoch,0x100000001);
+  assert.equal(arrangePaneTree(top,1,'previous',tree),tree);
+  for(const other of [null,{epoch:1},retainedPaneTree([1,2],'horizontal'),retainedPaneTree([1,2,3],'horizontal',true),
+      {...tree,share:90},{...tree,second:{epoch:1}}])
+    assert.equal(arrangePaneTree(top,1,'previous',other),null);
+  assert.equal(arrangePaneTree(tree,7,'columns'),null);
+  assert.equal(arrangePaneTree(tree,1,'other'),null);
+  assert.equal(arrangePaneTree({epoch:2},2,'rows'),null);
 });

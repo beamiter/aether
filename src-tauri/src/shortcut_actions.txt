@@ -78,6 +78,12 @@ pane:focus_down
 pane:focus_left
 pane:focus_right
 pane:focus_up
+pane:layout_columns
+pane:layout_grid
+pane:layout_main_left
+pane:layout_main_top
+pane:layout_previous
+pane:layout_rows
 pane:next
 pane:prev
 pane:recent

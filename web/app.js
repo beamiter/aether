@@ -31,7 +31,7 @@ import {installSidebarTabs,setTabLabel,distinguishTabs} from './sidebar-tabs.js'
 import {admittedRows,rowCell} from './channel-rows.js';
 import { installTerminalKeys, modifierKey, physicalStamp, terminalKeyName } from './terminal-keys.js';
 import {paneInputIntent} from './pane-input-intent.js';
-import {directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from './pane-geometry.js';
+import {arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from './pane-geometry.js';
 import {makePassiveSurfaces} from './passive-surfaces.js';
 import {installTerminalMouse} from './terminal-mouse.js';
 import {installTerminalFocus} from './terminal-focus.js';
@@ -191,6 +191,16 @@ const nestedDividers=[];
 let maximizedPane=null;
 let splitEnabled=false,splitEpochs=[],splitLayout=1,layoutSerial=1,settingSplit=false,peerState=null;
 let tripleEpochs=[],passiveTargets=[null,null],nestedTree=null;
+const paneLayouts=document.querySelector('#pane-layouts');
+const previousLayouts=new Map();
+const panePresets=[
+  ['grid','Arrange panes in a grid'],
+  ['columns','Arrange panes in equal columns'],
+  ['rows','Arrange panes in equal rows'],
+  ['main_left','Place active pane on the left'],
+  ['main_top','Place active pane at the top'],
+  ['previous','Switch to previous pane layout'],
+].map(([preset,label])=>({preset,label,button:document.querySelector('#pane-layout-'+preset)}));
 const workspacePaneKeys=mixedPaneKeys();
 const newWorkspaceId=()=>crypto.randomUUID().replaceAll('-','');
 const paneGroups=createTerminalPaneGroups({createId:newWorkspaceId});
@@ -806,7 +816,11 @@ function captureVisibleGroup(){
   const mode=nestedTree?'nested':tripleIsVisible()?'triple':observerTarget()?'pair':undefined;
   const group=paneGroups.adopt(tree,{selected,id:displayedPaneGroup??paneGroups.groupOf(selected)??undefined,
     shares:{mode,splitShares,tripleShares}});
-  if(group)displayedPaneGroup=group.id;
+  if(group){
+    displayedPaneGroup=group.id;
+    const saved=previousLayouts.get(group.id);
+    if(saved&&saved.keys.length!==group.panes.length)previousLayouts.delete(group.id);
+  }
 }
 function showPaneGroup(key,force=false){
   if(!paneBinding(key))return;
@@ -1027,7 +1041,14 @@ function tripleCandidates(){
 }
 function renderTriple(disabled){
   const visible=tripleIsVisible();
-  if(nestedTree){tripleToggle.hidden=true;return;}
+  if(nestedTree){
+    tripleToggle.hidden=tripleToggle.disabled=true;
+    tripleToggle.setAttribute('aria-pressed','false');
+    tripleToggle.textContent='Three panes';
+    panes.dataset.triple=activePane.dataset.slot='';
+    for(const {section} of passivePanes)section.dataset.slot='';
+    return;
+  }
   tripleToggle.hidden=!threePanePreview||sshSession!==null||!visible&&tripleCandidates().length<3;
   tripleToggle.disabled=disabled||tripleToggle.hidden||!localStream?.ready;
   tripleToggle.setAttribute('aria-pressed',String(visible));
@@ -1098,7 +1119,7 @@ function renderSplit(){
   const target=observerTarget();
   splitToggle.disabled=!owner||sshSession!==null&&!isMixedTree()||!!changingTab||!!recovery||restoringLocalLayout||settingSplit;
   for(const id of ['#split-focused-columns','#split-focused-rows'])document.querySelector(id).disabled=splitToggle.disabled;
-  if(!isMixedTree())renderTriple(splitToggle.disabled);
+  renderTriple(splitToggle.disabled);
   splitToggle.setAttribute('aria-pressed',String(!!target||tripleIsVisible()||nestedIsVisible()));
   splitToggle.textContent=(target||tripleIsVisible()||nestedIsVisible())?'Single pane':'Split';
   const first=splitEpochs[0]===epoch;
@@ -1115,6 +1136,8 @@ function renderSplit(){
   if(dividerDrag&&!dividerCurrent(dividerDrag))finishDivider();
   if(target||triple)renderSplitBalance(triple);
   renderNested();
+  paneLayouts.hidden=maximizePane.hidden||!!maximizedPane;
+  refreshPaneLayouts();
   const heading=document.querySelector('#active-pane-heading');
   heading.hidden=!owner||!(target||triple||nestedIsVisible());heading.disabled=splitToggle.disabled;
   heading.textContent=owner?(paneBinding(activePaneKey())?.label??`Shell ${epoch}`):'Active shell';heading.dataset.paneDragSource=String(activePaneKey());heading.dataset.paneDragKind='pane';
@@ -1220,7 +1243,7 @@ splitBalance.addEventListener('input',()=>{
     if(branch&&share!==null&&!splitBalance.disabled){
       finishDivider();
       branch.share=share*10;
-      renderNested();
+      renderNested();refreshPaneLayouts();
       requestFit();
     }
     return;
@@ -1232,7 +1255,7 @@ splitBalance.addEventListener('input',()=>{
   finishDivider();
   if(triple)tripleShares.columns=share;
   else splitShares[splitAxis]=share;
-  renderSplitBalance(triple);
+  renderSplitBalance(triple);refreshPaneLayouts();
 });
 splitStackBalance.addEventListener('input',()=>{
   if(splitStackBalance.disabled||!tripleIsVisible())return;
@@ -1240,7 +1263,7 @@ splitStackBalance.addEventListener('input',()=>{
   if(share===null)return;
   finishDivider();
   tripleShares.rows=share;
-  renderSplitBalance(true);
+  renderSplitBalance(true);refreshPaneLayouts();
   // Update geometry but do not recreate observers or switch the input owner.
 });
 splitBalance.addEventListener('change',()=>{
@@ -4577,6 +4600,9 @@ function terminalRoster(allPanes){
   return distinguishTabs(rows);
 }
 function renderWorkspaceGroupTabs(entries=terminalTabs()){
+  for(const [id,{keys}] of previousLayouts){
+    if(keys.some(key=>paneGroups.groupOf(key)!==id))previousLayouts.delete(id);
+  }
   groupTabs.hidden=!entries.length;
   if(workspaceGroupButtons.length!==entries.length||entries.some((entry,index)=>workspaceGroupButtons[index].dataset.groupId!==entry.id)){
     workspaceGroupButtons=entries.map(entry=>{
@@ -5068,42 +5094,86 @@ const directionalPaneActions=['left','right','up','down'].map(direction=>({
     if(target!==null)return selectWorkspacePane(target);
   },
 }));
+function refreshPaneLayouts(){
+  if(!paneMenu.open||paneLayouts.hidden)return;
+  const tree=currentPaneTree(),saved=previousLayouts.get(displayedPaneGroup);
+  for(const {preset,button} of panePresets){
+    const next=arrangePaneTree(tree,activePaneKey(),preset,saved?.tree);
+    button.disabled=splitToggle.disabled||!next||tree===next;
+    if(preset!=='previous')button.setAttribute('aria-pressed',String(tree===next));
+  }
+}
+paneMenu.addEventListener('toggle',refreshPaneLayouts);
 function paneAdjustment(change){
   if(splitToggle.disabled||maximizedPane||dividerDrag||pendingTerminalClose||ime.isComposing()||
      (!keyQueue.locked&&input.disabled))return null;
   const surface=nestedIsVisible()?'nested':tripleIsVisible()?'triple':observerTarget()?'split':null;
   if(!surface)return null;
-  const tree=currentPaneTree(),next=change(tree);
-  return next&&next!==tree?{surface,tree,next}:null;
+  const tree=currentPaneTree();
+  if(typeof change==='function'){
+    const next=change(tree);
+    return next&&next!==tree?{surface,tree,next,nextSurface:surface}:null;
+  }
+  const group=displayedPaneGroup;
+  if(!group||!canNavigateTabs())return null;
+  const saved=previousLayouts.get(group);
+  const next=arrangePaneTree(tree,activePaneKey(),change,saved?.tree);
+  if(!next||tree===next)return null;
+  // A fixed three-pane preview can only draw the left-spanning L.
+  // Other shapes need nested dividers until Previous restores that view.
+  const nextSurface=change==='previous'?saved.surface:surface==='triple'?'nested':surface;
+  return {surface,tree,next,nextSurface,group,previousPair:saved?.pair};
 }
 async function adjustPanes(change){
   const adjustment=paneAdjustment(change);
   if(!adjustment)return;
   if(deferPaneIntent(()=>!!paneAdjustment(change),()=>adjustPanes(change),
     ()=>{status.textContent='Input is still finishing. Try adjusting the panes again.';}))return;
-  const {surface,tree,next}=adjustment,attachment=owner;
+  const {surface,tree,next,nextSurface,group}=adjustment,attachment=owner;
   const layout=splitLayout=allocateLayoutToken();
-  const apply=topology=>{
-    if(surface==='nested'){nestedTree=topology;return;}
+  const oldShares=group&&{...splitShares};
+  // Three panes can temporarily cover a pair. Leaving the preview must
+  // still uncover that pair after Previous or a failed observer change.
+  const pair=surface==='triple'&&splitEnabled
+    ?{epochs:[...splitEpochs],axis:splitAxis,shares:{...splitShares}}:null;
+  const apply=(topology,mode,backing)=>{
+    nestedTree=mode==='nested'?topology:null;
+    if(mode==='nested'){
+      tripleEpochs=[];splitEnabled=false;splitEpochs=[];
+      return;
+    }
     const order=[...paneRectangles(topology).keys()];
-    if(surface==='triple'){
+    if(mode==='triple'){
       tripleEpochs=order;tripleShares.columns=topology.share/10;tripleShares.rows=topology.second.share/10;
+      splitEnabled=!!backing&&backing.epochs.every(key=>order.includes(key));
+      splitEpochs=splitEnabled?backing.epochs:[];
+      if(splitEnabled){
+        splitAxis=backing.axis;
+        Object.assign(splitShares,backing.shares);
+      }
     }else{
+      splitEnabled=true;tripleEpochs=[];
+      splitAxis=topology.arrangement==='rows'?'vertical':'horizontal';
       splitEpochs=order;splitShares[splitAxis]=topology.share/10;
     }
   };
   settingSplit=true;
-  apply(next);renderSplit();
+  apply(next,nextSurface,change==='previous'?adjustment.previousPair:pair);renderSplit();
   try{
     if(localStream)await syncObserver(localStream);
     if(owner!==attachment||splitLayout!==layout)return;
-    if(surface==='triple'){
+    if(group){
+      if(displayedPaneGroup===group)previousLayouts.set(group,{tree,surface,pair,keys:[...paneRectangles(tree).keys()]});
+    }else if(nextSurface==='triple'){
       writePreference(tripleShareKeys.columns,String(tripleShares.columns));
       writePreference(tripleShareKeys.rows,String(tripleShares.rows));
-    }else if(surface==='split')writePreference(splitShareKey(splitAxis),String(splitShares[splitAxis]));
+    }else if(nextSurface==='split'){
+      writePreference(splitShareKey(splitAxis),String(splitShares[splitAxis]));
+    }
   }catch(error){
     if(owner!==attachment||splitLayout!==layout)return;
-    apply(tree);splitLayout=allocateLayoutToken();
+    if(oldShares)Object.assign(splitShares,oldShares);
+    apply(tree,surface,pair);splitLayout=allocateLayoutToken();
     status.textContent=`Pane layout unavailable: ${String(error?.message??error)}`;
     renderSplit();
     if(localStream)await syncObserver(localStream).catch(()=>{});
@@ -5112,6 +5182,17 @@ async function adjustPanes(change){
     commitPaneLayout();requestFit();
   }
 }
+const paneLayoutActions=panePresets.map(({preset,label,button})=>{
+  button.addEventListener('click',()=>{
+    if(!paneAdjustment(preset))return;
+    paneMenu.open=false;
+    focusTerminal();
+    return adjustPanes(preset);
+  });
+  return {id:'pane:layout_'+preset,label,shortcutTargets:[button],
+    enabled:()=>!!paneAdjustment(preset),run:()=>adjustPanes(preset),
+    unavailableReason:()=>preset==='previous'?'Apply a layout in this tab first.':'Requires a visible split with a different layout.'};
+});
 const paneAdjustmentActions=[
   ['pane:swap','Swap active pane with next',[['ctrl+shift+x','Ctrl+Shift+X']],tree=>swapPaneWithNext(tree,activePaneKey())],
   ['pane:equalize','Equalize pane sizes',[],equalizePaneTree],
@@ -5300,6 +5381,7 @@ const actions=[
   ...splitNavigationActions,
   ...directionalPaneActions,
   ...paneAdjustmentActions,
+  ...paneLayoutActions,
   {id:'font:zoom_in',label:'Increase terminal font size',shortcuts:[['ctrl+=','Ctrl+='],['ctrl+shift++','Ctrl+Shift++']],enabled:()=>!!invoke,run:()=>appearance.zoomIn()},
   {id:'font:zoom_out',label:'Decrease terminal font size',shortcuts:[['ctrl+-','Ctrl+-']],enabled:()=>!!invoke,run:()=>appearance.zoomOut()},
   {id:'font:zoom_reset',label:'Reset terminal font size',shortcuts:[['ctrl+0','Ctrl+0']],enabled:()=>!!invoke,run:()=>appearance.resetZoom()},

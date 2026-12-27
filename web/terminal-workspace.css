@@ -87,6 +87,30 @@
   inset-inline-start: auto;
   inset-inline-end: clamp(10px, 20%, calc(100% - 450px));
 }
+#pane-layouts:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 5px;
+  flex: 1 1 100%;
+  padding-block: 8px;
+  border-block: 1px solid var(--border-subtle);
+}
+#pane-layouts button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  font-size: .93rem;
+  text-align: left;
+}
+#pane-layouts button .ui-icon {width: 17px; height: 17px; flex-shrink: 0;}
+#pane-layouts button[aria-pressed=true] {
+  opacity: 1;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+#pane-layouts button:enabled:hover .ui-icon {color: var(--accent);}
 .command-block-git {color: var(--muted);margin: 4px 10px;font-size: .94rem;}
 .command-block-git button {color: var(--accent);border-color: var(--accent-border);background: var(--accent-soft);}
 .command-block-git button:hover:enabled {background: var(--accent-mid);}
