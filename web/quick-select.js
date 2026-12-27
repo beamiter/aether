@@ -2,6 +2,7 @@ import {admittedRows,rowCell} from './channel-rows.js';
 import {CELL_CONCEALED} from './frames-v4.js';
 import {wrappedCopyEnd} from './terminal-selection.js';
 import {keyboardChord} from './shortcut-settings.js';
+import {pageIndex} from './list-page.js';
 
 const bytes=new TextEncoder();
 const budget=128*1024;
@@ -259,19 +260,21 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const marked=new Set();
   let bulk=[],markedOnly=false,summary='';
   let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,composing=false,loading=false;
-  let appliedQuery=null,appliedType=null,compositionTimer=null,followEnd=false;
+  let appliedQuery='',appliedType='',compositionTimer=null,implicit=false,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
+  const committed=()=>!composing&&appliedQuery===query.value&&appliedType===type.value;
+  const canSelect=()=>!copying&&!!snapshot&&committed()&&current(generation);
   const element=(tag,text)=>{
     const node=document.createElement(tag);
     node.textContent=text;
     return node;
   };
   function syncButtons(){
-    refresh.disabled=copying||loading||composing;
+    refresh.disabled=copying||loading||!committed();
     review.hidden=clear.hidden=!marked.size;
     review.disabled=clear.disabled=refresh.disabled||!marked.size;
     all.disabled=json.disabled=refresh.disabled||!bulk.length;
-    list.setAttribute('aria-busy',String(loading||composing));
+    list.setAttribute('aria-busy',String(loading||!committed()));
   }
   function clearCompositionTimer(){
     clearTimeout(compositionTimer);
@@ -280,8 +283,8 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   function reset(){
     generation++;
     clearCompositionTimer();
-    appliedQuery=appliedType=null;
-    copying=loading=composing=false;snapshot=null;
+    appliedQuery=query.value;appliedType=type.value;
+    copying=loading=composing=implicit=false;snapshot=null;
     items=[];rows=[];bulk=[];index=-1;
     marked.clear();markedOnly=false;summary='';
     list.replaceChildren();detail.textContent='';
@@ -343,12 +346,13 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     json.title=marked.size?'Copy marked values as a JSON array':'Copy filtered values as a JSON array';
     syncButtons();
   }
-  function filter(position=0){
-    if(!snapshot||composing)return;
+  function filter(position=0,force=false){
+    if(!dialog.open||composing)return;
     // Canceling the IME or receiving a trailing input for the same commit
     // must not move the selection that Enter is about to copy.
-    if(appliedQuery===query.value&&appliedType===type.value)return;
+    if(!force&&committed())return;
     appliedQuery=query.value;appliedType=type.value;
+    if(!snapshot)return syncButtons();
     const {matches:next,error,markedOnly:only}=matchingItems(items,query.value,type.value,marked);
     markedOnly=only;
     // A different spelling can leave the frozen results unchanged. Keep
@@ -365,12 +369,11 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     choose(position);
   }
   function toggleMark(){
-    if(index<0||copying||composing||!current(generation))return;
+    if(index<0||!canSelect())return;
     const item=rows[index];
     if(!marked.delete(item))marked.add(item);
     if(markedOnly){
-      appliedQuery=null;
-      filter(index);
+      filter(index,true);
     }else{
       list.children[index].setAttribute('aria-selected',String(marked.has(item)));
       updateBulk();
@@ -391,7 +394,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       row.append(kind,valueLabel(item),
         element('small',item.sequence?'#'+item.sequence:'Grid'),element('kbd',i<9?'Alt+'+(i+1):''));
       row.addEventListener('click',event=>{
-        if(composing||copying||!current(id)||item!==rows[i]||row!==list.children[i])return;
+        if(id!==generation||!canSelect()||item!==rows[i]||row!==list.children[i])return;
         choose(i);
         if(event?.target===box||event?.shiftKey)toggleMark();
         else void copyMatches();
@@ -411,7 +414,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       if(!current(id))return;
       items=quickSelectItems(result,!!request.owner);
       snapshot=result;
-      filter();
+      // The native reply can arrive after WebKit changed the field but
+      // before it sent input. Only committed edits may populate the list.
+      if(committed())filter(0,true);
+      else appliedQuery=null;
     }catch(error){
       if(current(id))status.textContent=String(error?.message??error);
     }finally{
@@ -420,7 +426,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     }
   }
   async function copyMatches(format='selected'){
-    if(composing||copying||!current(generation)||index<0)return;
+    if(index<0||!canSelect())return;
     const selected=format==='selected'?[rows[index]]:bulk,id=generation;
     if(!selected.length)return;
     const action=document.activeElement;
@@ -446,48 +452,62 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   }
   // Composition can outlive a scan. Never confirm the previous match or
   // a partial candidate via a pointer shortcut while the IME owns input.
-  function beginComposition(){
+  function beginComposition(inferred=false){
     if(!dialog.open)return;
     clearCompositionTimer();
+    if(!inferred||!composing)implicit=inferred;
     if(composing)return;
     composing=true;syncButtons();
   }
   function finishComposition(){
     if(!composing)return;
     clearCompositionTimer();
-    composing=false;filter();syncButtons();
+    composing=implicit=false;filter();syncButtons();
   }
-  query.addEventListener('compositionstart',beginComposition);
+  function deferComposition(){
+    if(composing&&compositionTimer===null)compositionTimer=setTimeout(finishComposition,180);
+  }
+  query.addEventListener('compositionstart',()=>beginComposition());
+  query.addEventListener('blur',deferComposition);
   query.addEventListener('compositionend',event=>{
     if(!composing)return;
     // GTK ends the deleted preedit with empty data before delivering the
     // committed text. Wait for that commit or keyup. Pointer cancels may
     // have no keyup, so let an idle cancellation settle too.
     if(event?.data!=='')return finishComposition();
-    clearCompositionTimer();
-    compositionTimer=setTimeout(finishComposition,180);
+    deferComposition();
   });
   query.addEventListener('keyup',event=>{
     if(compositionTimer!==null&&!event.isComposing)finishComposition();
   });
-  query.addEventListener('input',event=>event?.isComposing?beginComposition():filter());
+  query.addEventListener('input',event=>{
+    // Some keyboards send just a pair of input events. An explicit
+    // composition still owns the field until its own end or cancellation.
+    if(event?.isComposing){
+      // GTK may flag the final insert after an empty end as composing.
+      // Keep its keyup fallback, but cancel it for a renewed preedit.
+      if(compositionTimer===null||event.inputType!=='insertFromComposition')beginComposition(true);
+    }
+    else if(implicit&&compositionTimer===null)finishComposition();
+    else filter();
+  });
   type.addEventListener('change',()=>{filter();query.focus();});
   function refreshSnapshot(){
-    if(refresh.disabled||!current(generation))return;
+    if(refresh.disabled||!committed()||!current(generation))return;
     // Disabling a focused button can strand WebKit focus on the document.
     query.focus();void load();
   }
   refresh.addEventListener('click',refreshSnapshot);
   review.addEventListener('click',()=>{
-    if(review.disabled||!current(generation))return;
+    if(review.disabled||!canSelect())return;
     type.value='';query.value='is:marked';filter();query.focus();
   });
   clear.addEventListener('click',()=>{
-    if(clear.disabled||!current(generation))return;
+    if(clear.disabled||!canSelect())return;
     query.focus();
     marked.clear();
     if(markedOnly){
-      appliedQuery=null;filter();
+      filter(0,true);
     }else{
       for(const row of list.children)row.setAttribute('aria-selected','false');
       updateBulk();
@@ -501,7 +521,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
     const same=owner===getOwner();
-    reset();owner=null;query.value=type.value='';
+    query.value=type.value='';reset();owner=null;
     if(same)restore();
   });
   // Closing the picker restores PTY focus before Enter is necessarily up.
@@ -558,7 +578,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     if(event.altKey&&!event.ctrlKey&&!event.shiftKey&&/^[1-9]$/.test(event.key)){
       event.preventDefault();
       const next=Number(event.key)-1;
-      if(!event.repeat&&next<rows.length){choose(next);void copyMatches();}
+      if(!event.repeat&&next<rows.length&&canSelect()){choose(next);void copyMatches();}
       return;
     }
     if(event.key==='Enter'&&buttons.includes(event.target)){
@@ -572,14 +592,25 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       if(!event.repeat){holdEnter(event);void copyMatches(event.shiftKey?'json':event.ctrlKey?'lines':'selected');}
       return;
     }
-    if(event.ctrlKey||event.shiftKey)return;
-    if(event.key==='Insert'){
+    if(event.shiftKey)return;
+    let key=event.key;
+    if(event.ctrlKey){
+      if(key.toLowerCase()==='n')key='ArrowDown';
+      else if(key.toLowerCase()==='p')key='ArrowUp';
+      else if(key!=='Home'&&key!=='End')return;
+    }else if(key==='Home'||key==='End')return;
+    if(key==='Insert'){
       event.preventDefault();
       if(!event.repeat)toggleMark();
       return;
     }
-    const step={ArrowUp:-1,ArrowDown:1,PageUp:-8,PageDown:8}[event.key];
-    if(step){event.preventDefault();choose(index+step);}
+    if(!['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(key))return;
+    event.preventDefault();
+    if(index<0||!canSelect())return;
+    const step=key==='ArrowDown'||key==='PageDown'?1:-1;
+    if(key==='Home'||key==='End')choose(key==='Home'?0:rows.length-1);
+    else if(key.startsWith('Page'))choose(pageIndex(list.children,index,step,list.clientHeight,row=>row));
+    else choose(index+step);
   });
   function open(){
     if(dialog.open||!getOwner())return;

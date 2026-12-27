@@ -317,6 +317,125 @@ test('a renewed composing input cancels the fallback for an earlier empty end',a
   assert.deepEqual(h.writes,['./中 文']);
 });
 
+test('an input-only preedit unlocks on the final input without copying the interim selection',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  query.value='zh';query.events.input({isComposing:true});
+  query.value='zhong';query.events.input({isComposing:true});
+  h.key('Enter');h.get('-all').click();
+  assert.deepEqual(h.writes,[]);
+  query.value='中';query.events.input({isComposing:false});
+  assert.equal(h.get('-items').attributes['aria-busy'],'false');
+  assert.equal(h.get('-all').disabled,false);
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,['./中 文']);
+});
+
+test('GTK can finish with insertFromComposition and keyup instead of a second compositionend',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  query.events.compositionstart();
+  query.events.compositionend({data:''});
+  query.value='中';
+  query.events.input({inputType:'insertFromComposition',isComposing:true});
+  h.key('Enter');assert.deepEqual(h.writes,[]);
+  query.events.keyup({key:'Enter',isComposing:false});
+  assert.equal(h.get('-all').disabled,false);
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,['./中 文']);
+});
+
+test('blur without compositionend settles the current filter after a scan and retires on close',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();
+  query.events.compositionstart();
+  h.filter('中');query.events.blur?.();
+  h.reads[0](results);await tick();
+  h.get('-all').click();assert.deepEqual(h.writes,[]);
+  await new Promise(resolve=>setTimeout(resolve,220));
+  assert.equal(h.get('-items').children.length,1);
+  assert.equal(h.get('-all').disabled,false);
+  query.events.compositionstart();h.filter('other');query.events.blur?.();
+  h.retire();h.picker.open();h.reads[1](results);await tick();
+  h.key('ArrowDown');
+  query.events.compositionstart();
+  await new Promise(resolve=>setTimeout(resolve,220));
+  assert.equal(h.get('-all').disabled,true);
+  query.events.compositionend({data:'ok'});
+  h.key('Enter');await tick();
+  assert.deepEqual(h.writes,[results.items[1].value]);
+});
+
+test('an unapplied query or type change blocks marking, shortcuts and copies until the filter catches up',async()=>{
+  for(const field of ['-query','-type']){
+    const h=harness();
+    h.picker.open();h.reads[0](results);await tick();
+    h.get(field).value='URL';
+    h.key('Insert');h.key('2',{altKey:true});
+    h.get('-items').children[0].click();
+    h.get('-json').click();h.get('-all').click();h.key('Enter');
+    assert.deepEqual(h.writes,[]);
+    assert.equal(h.get('-review').hidden,true);
+    assert.equal(h.get('-detail').textContent,results.items[0].value);
+    if(field==='-type')h.get(field).events.change();else h.get(field).events.input();
+    h.key('Enter',{ctrlKey:true});await tick();
+    assert.deepEqual(h.writes,[results.items[1].value]);
+  }
+});
+
+test('late scan results cannot treat an uncommitted field edit as an approved filter',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();
+  query.value='URL';
+  h.reads[0](results);await tick();
+  h.key('Enter',{ctrlKey:true});h.get('-json').click();
+  assert.deepEqual(h.writes,[]);
+  query.events.input();
+  h.key('Enter');await tick();
+  assert.deepEqual(h.writes,[results.items[1].value]);
+});
+
+test('Quick Select pages by row positions, including partial rows, and remeasures after resize',async()=>{
+  const h=harness(),list=h.get('-items'),query=h.get('-query');
+  const items=Array.from({length:8},(_,i)=>({kind:'Path',value:'./project/'+i,sequence:null}));
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  function check(key,index){
+    assert.equal(h.key(key).defaultPrevented,true);
+    assert.equal(query.attributes['aria-activedescendant'],'quick-select-option-'+index);
+    assert.equal(h.get('-detail').textContent,items[index].value);
+    assert.equal(h.focus(),query);
+  }
+  list.children.forEach((row,i)=>row.offsetTop=[0,25,62,89,144,263,289,315][i]);
+  list.clientHeight=84;
+  check('PageDown',2);check('PageDown',4);check('PageDown',5);
+  list.clientHeight=48;
+  check('PageDown',6);check('PageUp',5);check('PageUp',4);
+  list.clientHeight=150;
+  check('PageUp',0);
+  assert.equal(h.reads.length,1);
+  assert.deepEqual(h.writes,[]);
+});
+
+test('Ctrl+N/P and Ctrl+Home/End navigate Quick Select without remapping ordinary field edits or marks',async()=>{
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  for(const key of ['Home','End','n','p'])assert.equal(h.key(key).defaultPrevented,undefined);
+  for(const mod of [{shiftKey:true},{altKey:true},{metaKey:true},{keyCode:229},{target:h.get('-type')},
+      {getModifierState:()=>true},{isComposing:true}]){
+    assert.equal(h.key('n',{ctrlKey:true,...mod}).defaultPrevented,undefined);
+  }
+  const move=(key,index)=>{
+    assert.equal(h.key(key,{ctrlKey:true}).defaultPrevented,true);
+    assert.equal(query.attributes['aria-activedescendant'],'quick-select-option-'+index);
+    assert.equal(h.focus(),query);
+  };
+  move('p',0);move('N',1);h.key('Insert');
+  move('End',2);move('n',2);h.key('Insert');
+  move('Home',0);move('n',1);move('P',0);
+  h.key('Enter',{shiftKey:true});await tick();
+  assert.deepEqual(h.writes,[JSON.stringify(results.items.slice(1).map(item=>item.value))]);
+});
+
 test('JSON copy is unavailable while loading, with no matches, invalid filters or a retired snapshot',async()=>{
   const h=harness(),json=h.get('-json');
   const blocked=()=>{

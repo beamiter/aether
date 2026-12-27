@@ -562,8 +562,10 @@ item, or Ctrl+Enter to copy the filtered list. It sends nothing to the shell.
 The list stays fixed as new text arrives. Press `F5` to refresh this pane,
 keep the filter and select the first match. Refresh clears old results.
 Finish or cancel any input-method composition before copying or refreshing.
-After a refresh, the query field regains focus so you can navigate with
-the arrow keys.
+The search field keeps focus after a refresh. Use ↑ / ↓ or `Ctrl+P` /
+`Ctrl+N` to move one item at a time. `Page Up` and `Page Down` move by
+the visible list height, including wrapped rows. `Ctrl+Home` and `Ctrl+End`
+select the first and last result. Plain `Home` and `End` move the cursor.
 If the pane is temporarily unavailable, press `F5` to retry.
 
 To collect several values, click their checkboxes, Shift+click a row or
