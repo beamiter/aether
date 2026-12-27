@@ -211,6 +211,13 @@ For Wayland, start the command at `dbus-run-session` with `--backend wayland`
 and another output directory. The script starts its own headless Sway
 session with Xwayland disabled and uses `wtype` for the function keys.
 
+For rapid key presses, add `--sparse-keys` with a fresh output directory.
+The PTY writes 65,536 colored lines with one match every 4,096 lines.
+After a terminal status reply confirms the output was processed, the driver
+presses F3 eight times without waiting between matches, then retraces those
+steps with Shift+F3. It checks all 16 trusted key presses, the exact reply
+order and the selected line numbers at both ends.
+
 The workbench restart journey also edits a palette under a new Unicode name.
 It checks the 19 colors, invalid hex rejection, cancellation, private file mode,
 duplicate refusal and that live Canvas pixels change only on explicit Apply.

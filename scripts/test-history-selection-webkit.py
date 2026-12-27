@@ -40,9 +40,34 @@ def publish(replies):
     update.write_text(json.dumps(dict(pid=pid, birth=birth, tty=device, rows=rows, columns=columns, replies=replies)))
     update.replace(root / 'producer.json')
 
+def read_status():
+    reply = b''
+    until = time.monotonic() + 3
+    while len(reply) < 4:
+        readable, _, _ = select.select([0], [], [], max(0, until - time.monotonic()))
+        if not readable:
+            raise TimeoutError('terminal status query')
+        reply += os.read(0, 4 - len(reply))
+    if reply != b'\x1b[0n':
+        raise ValueError(f'wrong DSR: {reply!r}')
+
 try:
     tty.setraw(0)
     os.write(1, b'\x1b[3J\x1b[2J\x1b[H')
+    if (root / 'sparse-keys').is_file():
+        for start in range(0, 65536, 256):
+            batch = []
+            for number in range(start, start + 256):
+                tag = f'aether-archive-{number // 4096:04}' if number % 4096 == 0 else f'stream-row-{number:05}'
+                batch.append(('\x1b[32m' + tag + ' 中文 sample record\x1b[0m\r\n').encode())
+            data = b''.join(batch)
+            while data:
+                data = data[os.write(1, data):]
+        # Wait until the PTY has processed the complete burst.
+        os.write(1, b'\x1b[5n')
+        read_status()
+        publish(1)
+        raise SystemExit(0)
     for number in range(278):
         line = f'aether-archive-{number:04}'
         if number in (152, 154):
@@ -64,15 +89,7 @@ try:
         if time.monotonic() > bound:
             raise TimeoutError('finish-live')
         os.write(1, f'\x1b[?2026hAETHER_LIVE_UPDATE_{replies:04}\r\n\x1b[5n\x1b[?2026l'.encode())
-        reply = b''
-        until = time.monotonic() + 3
-        while len(reply) < 4:
-            readable, _, _ = select.select([0], [], [], max(0, until - time.monotonic()))
-            if not readable:
-                raise TimeoutError('terminal status query')
-            reply += os.read(0, 4 - len(reply))
-        if reply != b'\x1b[0n':
-            raise ValueError(f'wrong DSR: {reply!r}')
+        read_status()
         replies += 1
         publish(replies)
         time.sleep(.06)
@@ -153,7 +170,7 @@ def narrow_find(driver, wait):
     wait(lambda: inspector() == 'docked', 'wide inspector did not re-open')
 
 
-def search_same_page(driver, wait, env):
+def observe_matches(driver):
     """Measure the JS representation of Tauri replies, without recording the archive."""
     driver.execute("""
         const callbacks=window.__TAURI_INTERNALS__.callbacks, register=callbacks.set;
@@ -170,6 +187,66 @@ def search_same_page(driver, wait, env):
             });
         };
     """)
+
+
+def press_f3(driver, env, newer, count=1):
+    if env['GDK_BACKEND'] == 'wayland':
+        # Deliver the physical modifier through the private Wayland seat.
+        keys = ['-k', 'F3'] * count
+        if newer:
+            keys = ['-M', 'shift', *keys, '-m', 'shift']
+        subprocess.run(['wtype', *keys], env=env, check=True, timeout=5)
+    else:
+        keys = [{'type': phase, 'value': '\ue033'} for phase in ('keyDown', 'keyUp')] * count
+        if newer:
+            keys = [{'type': 'keyDown', 'value': '\ue008'}, *keys, {'type': 'keyUp', 'value': '\ue008'}]
+        driver.command('POST', '/actions', {'actions': [{'type': 'key', 'id': 'shell-shortcuts', 'actions': keys}]})
+
+
+def search_sparse_keys(driver, wait, env):
+    """Deliver consecutive physical taps without a WebDriver round trip per hit."""
+    observe_matches(driver)
+    driver.execute("""
+        window.historyKeys = [];
+        window.recordHistoryKey = event => {
+            if (event.isTrusted && event.key === 'F3' && !event.repeat)
+                window.historyKeys.push(event.shiftKey);
+        };
+        document.addEventListener('keydown', window.recordHistoryKey, true);
+    """)
+
+    def selected(position):
+        return driver.execute("""
+            const output = document.querySelector('#history-output');
+            const hit = window.historySearchSamples.at(-1);
+            return hit?.position === arguments[0] && !document.querySelector('#history-find').disabled &&
+                output.value.slice(output.selectionStart,output.selectionEnd) === 'aether-archive-' &&
+                output.value.slice(output.selectionEnd,output.selectionEnd + 4) === arguments[1];
+        """, [position, f'{16-position:04}'])
+
+    try:
+        driver.type('#history-find-query', 'aether-archive-')
+        driver.click('#history-find')
+        wait(lambda: selected(1), 'first sparse match')
+        for newer, position in [(False, 9), (True, 1)]:
+            press_f3(driver, env, newer, count=8)
+            wait(lambda: selected(position), f'sparse navigation did not reach match {position}')
+        taps, positions = driver.execute('return [window.historyKeys, window.historySearchSamples.map(hit=>hit.position)];')
+        assert taps == [False]*8 + [True]*8, taps
+        assert positions == [*range(1, 10), *range(8, 0, -1)], positions
+        return {'trusted_steps': len(taps), 'match_positions': positions, 'output_rows': 65536, 'rows_between_hits': 4096}
+    finally:
+        driver.execute("""
+            document.removeEventListener('keydown', window.recordHistoryKey, true);
+            delete window.recordHistoryKey;
+            delete window.historyKeys;
+            delete window.__TAURI_INTERNALS__.callbacks.set;
+            delete window.historySearchSamples;
+        """)
+
+
+def search_same_page(driver, wait, env):
+    observe_matches(driver)
 
     def selected(position):
         return driver.execute("""
@@ -201,13 +278,7 @@ def search_same_page(driver, wait, env):
         for i, position in enumerate(positions):
             if i:
                 # F3 and Shift+F3 keep navigating from the selected match.
-                newer = position < positions[i-1]
-                if env['GDK_BACKEND'] == 'wayland':
-                    # The physical modifier must reach the private Wayland seat.
-                    keys = ['-M', 'shift', '-k', 'F3', '-m', 'shift'] if newer else ['-k', 'F3']
-                    subprocess.run(['wtype', *keys], env=env, check=True, timeout=5)
-                else:
-                    driver.keys(*(['\ue008'] if newer else []), '\ue033')
+                press_f3(driver, env, position < positions[i-1])
 
             number = wait(lambda: selected(position), f'archive match {position} was not selected')
             assert number.isdecimal()
@@ -298,6 +369,13 @@ def run(args):
             directory = owned / name
             directory.mkdir(mode=0o700)
             env[name] = str(directory)
+        if args.sparse_keys:
+            (owned / 'sparse-keys').touch()
+            settings = Path(env['XDG_CONFIG_HOME']) / 'aether/appearance.json'
+            settings.parent.mkdir(mode=0o700)
+            settings.write_text(json.dumps({'theme': 'aether-default', 'preferences': {
+                'font_family': 'monospace', 'font_size': 18, 'local_shell': None, 'scrollback_rows': 65536}}))
+            settings.chmod(0o600)
 
         def spawn(command, name, environment=env, stdin=None):
             log = cleanup.enter_context((out / name).open('wb'))
@@ -405,6 +483,17 @@ def run(args):
             driver.click('#send')
             initial = wait(producer, 'real PTY producer did not finish archive setup')
             assert initial['tty'].startswith('/dev/pts/')
+            if args.sparse_keys:
+                assert initial['replies'] == 1
+                steps = search_sparse_keys(driver, wait, env)
+                driver.close_terminal()
+                wait(lambda: driver.execute(NATIVE['READ'])['status'].startswith('Terminal closed'), 'terminal did not close')
+                assert digest(binary) == args.sha256
+                result = {'case_id': 'PRODUCT.HISTORY.SPARSE.KEYS', 'result': 'passed', 'backend': args.backend,
+                          'binary_sha256': args.sha256, 'fixture_sha256': digest(Path(__file__).resolve()), **steps}
+                (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+                print(json.dumps(result))
+                return
             if args.backend == 'x11':
                 narrow_find(driver, wait)
             search = search_same_page(driver, wait, env)
@@ -567,4 +656,5 @@ if __name__ == '__main__':
     parser.add_argument('--sha256', required=True)
     parser.add_argument('--backend', required=True, choices=('x11', 'wayland'))
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--sparse-keys', action='store_true', help='check rapid F3 steps in 65,536 colored output rows')
     run(parser.parse_args())
