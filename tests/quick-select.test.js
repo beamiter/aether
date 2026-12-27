@@ -752,3 +752,123 @@ test('malformed locations and unrelated URL numbers never supply source lines',a
   h.filter('line:1-4294967295');h.key('Enter',{ctrlKey:true});await tick();
   assert.deepEqual(h.writes,['./ok.rs:7:1']);
 });
+
+test('marks across filters require review before bulk copy and keep the original snapshot order',async()=>{
+  for(const json of [false,true]){
+    const h=harness(),list=h.get('-items'),query=h.get('-query'),type=h.get('-type');
+    h.picker.open();h.reads[0](results);await tick();
+    h.filter('line:42');
+    assert.equal(h.key('Insert').defaultPrevented,true);
+    const stale=list.children[0];
+    assert.equal(stale.attributes['aria-selected'],'true');
+    h.filter('');
+    type.value='URL';type.events.change();
+    stale.events.click({shiftKey:true});
+    const url=list.children[0];
+    url.events.click({target:url.children[0].children[0]});
+    assert.equal(h.focus(),query);
+    assert.match(h.get('-status').textContent,/2 marked \(1 hidden\)/);
+    for(const name of ['-all','-json']){
+      assert.equal(h.get(name).disabled,true);
+      h.get(name).click();
+    }
+    h.key('Enter',{ctrlKey:true});h.key('Enter',{shiftKey:true});
+    assert.deepEqual(h.writes,[]);
+    h.get('-review').click();
+    assert.equal(type.value,'');assert.equal(query.value,'is:marked');
+    assert.equal(h.focus(),query);
+    assert.deepEqual(list.children.map(row=>row.attributes['aria-selected']),['true','true']);
+    assert.equal(h.get('-all-label').textContent,'Copy marked');
+    assert.equal(h.get('-json-label').textContent,'Marked JSON');
+    h.key('Enter',json?{shiftKey:true}:{ctrlKey:true});await tick();
+    const values=results.items.slice(1).map(item=>item.value);
+    assert.deepEqual(h.writes,[json?JSON.stringify(values):values.join('\n')]);
+    assert.equal(h.reads.length,1);
+  }
+});
+
+test('marking preserves active navigation and a plain Enter still copies only the current row',async()=>{
+  const h=harness(),list=h.get('-items');
+  h.picker.open();h.reads[0](results);await tick();
+  list.children[0].events.click({shiftKey:true});
+  h.key('ArrowDown');
+  assert.equal(list.children[0].attributes['aria-selected'],'true');
+  assert.equal(list.children[1].attributes['aria-selected'],'false');
+  assert.equal(list.children[1].attributes['data-active'],'true');
+  h.key('Enter');await tick();
+  assert.deepEqual(h.writes,[results.items[1].value]);
+});
+
+test('removing marks in a review never widens the copy, even when no marks remain',async()=>{
+  const h=harness(),list=h.get('-items');
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('Insert');h.key('ArrowDown');h.key('Insert');h.key('ArrowDown');h.key('Insert');
+  h.filter('IS:marked type:path');
+  assert.equal(list.children.length,2);
+  h.key('Enter',{ctrlKey:true});
+  h.get('-review').click();h.key('ArrowDown');h.key('Insert');
+  assert.equal(h.get('-detail').textContent,results.items[2].value);
+  assert.equal(list.children.length,2);
+  h.get('-clear').click();
+  assert.equal(list.children.length,0);
+  assert.match(h.get('-status').textContent,/Remove is:marked/);
+  assert.equal(h.get('-review').hidden,true);
+  h.key('Enter',{shiftKey:true});h.key('Enter',{ctrlKey:true});
+  assert.deepEqual(h.writes,[]);
+  h.filter('');
+  assert.equal(h.get('-all-label').textContent,'Copy all');
+  assert.equal(h.get('-all').disabled,false);
+});
+
+test('Insert ignores modifiers, repeats, IME and retired snapshots, and refresh drops all marks',async()=>{
+  const h=harness(),query=h.get('-query'),review=h.get('-review'),list=h.get('-items');
+  h.picker.open();h.reads[0](results);await tick();
+  const stale=list.children[0];
+  for(const extra of [{ctrlKey:true},{shiftKey:true},{altKey:true},{metaKey:true},{isComposing:true},
+        {keyCode:229},{target:h.get('-type')},{repeat:true},{getModifierState:()=>true}])h.key('Insert',extra);
+  assert.equal(review.hidden,true);
+  h.key('Insert');
+  h.key('Tab',{target:h.get('-all')});assert.equal(h.focus(),review);
+  h.key('Tab',{target:review,shiftKey:true});assert.equal(h.focus(),h.get('-all'));
+  query.events.compositionstart();
+  h.key('Insert');review.click();h.get('-clear').click();
+  list.children[1].events.click({shiftKey:true});
+  query.events.compositionend({data:'中'});
+  assert.equal(query.value,'');
+  assert.match(h.get('-status').textContent,/1 marked/);
+  h.key('F5',{target:review});h.reads[1](results);await tick();
+  stale.events.click({shiftKey:true});
+  assert.equal(review.hidden,true);
+  h.key('Insert');h.retire();h.picker.open();
+  h.reads[2](results);await tick();
+  assert.equal(review.hidden,true);
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[results.items.map(item=>item.value).join('\n')]);
+});
+
+test('a failed marked write keeps the exact subset for retry and unlocks clear marks',async()=>{
+  let fail;
+  const h=harness(()=>h.writes.length===1?new Promise((_,reject)=>{fail=reject;}):undefined);
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('Insert');h.key('PageDown');h.key('Insert');
+  h.key('Enter',{shiftKey:true});
+  h.key('Insert');h.get('-clear').click();h.get('-review').click();
+  assert.equal(h.get('-clear').disabled,true);
+  fail(Error('busy'));await tick();
+  assert.equal(h.get('-clear').disabled,false);
+  h.get('-json').click();await tick();
+  const payload=JSON.stringify([results.items[0].value,results.items[2].value]);
+  assert.deepEqual(h.writes,[payload,payload]);
+});
+
+test('a failed refresh clears stale copy labels along with the marks',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('Insert');h.key('F5');
+  h.reads[1](null);await tick();
+  assert.equal(h.get('-all-label').textContent,'Copy all');
+  assert.equal(h.get('-json-label').textContent,'Copy JSON');
+  assert.equal(h.get('-review').hidden,true);
+  assert.equal(h.get('-all').disabled,true);
+  assert.match(h.get('-status').textContent,/invalid/);
+});

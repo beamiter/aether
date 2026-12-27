@@ -509,6 +509,16 @@ Finish or cancel any input-method composition before copying or refreshing.
 After a refresh, the query field regains focus so you can navigate with
 the arrow keys.
 If the pane is temporarily unavailable, press `F5` to retry.
+
+To collect several values, click their checkboxes, Shift+click a row or
+press `Insert` on the highlighted result. Marks persist as you change filters.
+Choose **Show marked** to replace the current filters with `is:marked` and
+review the list. With marks, `Ctrl+Enter` copies just those values as lines
+and `Shift+Enter` copies them as JSON, both in snapshot order. Both actions
+pause while any marks are hidden. Plain Enter still copies only the highlighted
+value. **Clear marks**, refresh and closing the picker discard all marks.
+Remove `is:marked` from the query to browse unmarked items again.
+
 Use space-separated keywords in any order. For example, `type:path src .rs`
 matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
 `address`, `hash` and `uuid`. Line anchors such as `lib.rs#L7-L9` and visible
@@ -568,7 +578,7 @@ or lines 12 through 20 and exclude any span that covers line 15.
 Only positive line numbers count. Columns, ports and URL query values
 are ignored. Incomplete or reversed ranges disable copying.
 
-Press `Shift+Enter` or choose **Copy JSON** to copy all filtered values
+With no marks, press `Shift+Enter` or choose **Copy JSON** to copy all filtered values
 as a JSON array of strings in display order. Even a single match keeps
 its brackets, for example `["./src/main.rs:7:2"]`. Empty results and
 invalid filters leave the clipboard unchanged.

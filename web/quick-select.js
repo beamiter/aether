@@ -115,7 +115,7 @@ function filenameMatches(leaf,parts){
 
 // Apply exclusions to the dropdown's current scope. Validate every label
 // before removing anything so a partial exclusion cannot widen a bulk copy.
-function matchingItems(items,query,selectedType){
+function matchingItems(items,query,selectedType,marked){
   let allowed=selectedType?[selectedType]:kinds,origins=['grid','history'];
   const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[];
   const text=query.toLowerCase();
@@ -173,8 +173,10 @@ function matchingItems(items,query,selectedType){
     if(source)origins=origins.filter(keep);
     else allowed=allowed.filter(keep);
   }
+  const markedOnly=words.delete('is:marked');
   const tokens=[...words],literal=[...phrases];
   const matches=items.filter(item=>{
+    if(markedOnly&&!marked.has(item))return false;
     if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
     if(extensions.length||names.length||lines.length){
       // Search keys stay fixed until a fresh snapshot replaces the items.
@@ -188,7 +190,7 @@ function matchingItems(items,query,selectedType){
     return tokens.every(word=>item.search.includes(word))&&
       literal.every(phrase=>item.search.includes(phrase,item.kind.length+1));
   });
-  return {matches};
+  return {matches,markedOnly};
 }
 
 // Only whole logical lines are candidates. A suffix of a clipped path, a
@@ -253,6 +255,9 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const get=id=>document.querySelector('#quick-select'+id);
   const dialog=get(''),query=get('-query'),type=get('-type'),status=get('-status');
   const list=get('-items'),all=get('-all'),json=get('-json'),refresh=get('-refresh'),detail=get('-detail');
+  const review=get('-review'),clear=get('-clear'),allLabel=get('-all-label'),jsonLabel=get('-json-label');
+  const marked=new Set();
+  let bulk=[],markedOnly=false,summary='';
   let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,composing=false,loading=false;
   let appliedQuery=null,appliedType=null,compositionTimer=null,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
@@ -263,7 +268,9 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   };
   function syncButtons(){
     refresh.disabled=copying||loading||composing;
-    all.disabled=json.disabled=refresh.disabled||!rows.length;
+    review.hidden=clear.hidden=!marked.size;
+    review.disabled=clear.disabled=refresh.disabled||!marked.size;
+    all.disabled=json.disabled=refresh.disabled||!bulk.length;
     list.setAttribute('aria-busy',String(loading||composing));
   }
   function clearCompositionTimer(){
@@ -275,10 +282,11 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     clearCompositionTimer();
     appliedQuery=appliedType=null;
     copying=loading=composing=false;snapshot=null;
-    items=[];rows=[];index=-1;
-    list.replaceChildren();detail.textContent=status.textContent='';
+    items=[];rows=[];bulk=[];index=-1;
+    marked.clear();markedOnly=false;summary='';
+    list.replaceChildren();detail.textContent='';
     query.removeAttribute('aria-activedescendant');
-    syncButtons();
+    updateBulk();
   }
   function updateOwner(){
     if(dialog.open&&getOwner()!==owner)dialog.close();
@@ -309,37 +317,65 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     if(detail.scrollTop+detail.clientHeight<detail.scrollHeight-1)followEnd=false;
   });
   function choose(next){
-    if(index>=0)list.children[index].setAttribute('aria-selected','false');
+    if(index>=0)list.children[index].removeAttribute('data-active');
     index=rows.length?Math.max(0,Math.min(rows.length-1,next)):-1;
     if(index<0){
       detail.textContent='';query.removeAttribute('aria-activedescendant');return;
     }
     const node=list.children[index];
-    node.setAttribute('aria-selected','true');
+    node.setAttribute('data-active','true');
     query.setAttribute('aria-activedescendant',node.id);
     detail.textContent=rows[index].value;
     followEnd=showFileEnd(rows[index]);
     if(!followEnd)detail.scrollTop=0;
     revealChoice();
   }
-  function filter(){
+  function updateBulk(){
+    // Never silently copy hidden marks or fall back to copying every match.
+    // Keep the snapshot order even when marks span several different queries.
+    const visible=marked.size?rows.filter(item=>marked.has(item)):rows;
+    const hidden=marked.size?marked.size-visible.length:0;
+    bulk=hidden?[]:visible;
+    status.textContent=summary+(marked.size?' · '+marked.size+' marked':'')+
+      (hidden?' ('+hidden+' hidden) · Show marked to copy':'');
+    allLabel.textContent=marked.size?'Copy marked':'Copy all';
+    jsonLabel.textContent=marked.size?'Marked JSON':'Copy JSON';
+    json.title=marked.size?'Copy marked values as a JSON array':'Copy filtered values as a JSON array';
+    syncButtons();
+  }
+  function filter(position=0){
     if(!snapshot||composing)return;
     // Canceling the IME or receiving a trailing input for the same commit
     // must not move the selection that Enter is about to copy.
     if(appliedQuery===query.value&&appliedType===type.value)return;
     appliedQuery=query.value;appliedType=type.value;
-    const {matches:next,error}=matchingItems(items,query.value,type.value);
+    const {matches:next,error,markedOnly:only}=matchingItems(items,query.value,type.value,marked);
+    markedOnly=only;
     // A different spelling can leave the frozen results unchanged. Keep
     // existing nodes only when every slot still refers to the same item.
     if(next.length!==rows.length||next.some((item,i)=>item!==rows[i])){
       rows=next;
       renderRows();
     }
-    status.textContent=(error??(rows.length?rows.length+' of '+items.length:'No matches'))+
+    const empty=markedOnly&&!marked.size?'No marks · Remove is:marked to browse':'No matches';
+    summary=(error??(rows.length?rows.length+' of '+items.length:empty))+
       (snapshot.scanned?' · Grid + '+snapshot.scanned+' recent outputs':' · Current grid')+
       (snapshot.limited?' · Limited snapshot':'');
-    syncButtons();
-    choose(0);
+    updateBulk();
+    choose(position);
+  }
+  function toggleMark(){
+    if(index<0||copying||composing||!current(generation))return;
+    const item=rows[index];
+    if(!marked.delete(item))marked.add(item);
+    if(markedOnly){
+      appliedQuery=null;
+      filter(index);
+    }else{
+      list.children[index].setAttribute('aria-selected',String(marked.has(item)));
+      updateBulk();
+    }
+    query.focus();
   }
   function renderRows(){
     index=-1;
@@ -347,12 +383,18 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     list.replaceChildren(...rows.map((item,i)=>{
       const row=document.createElement('li');
       row.id='quick-select-option-'+i;
-      row.setAttribute('role','option');row.setAttribute('aria-selected','false');
-      row.append(element('span',item.kind),valueLabel(item),
+      row.setAttribute('role','option');row.setAttribute('aria-selected',String(marked.has(item)));
+      const kind=element('span',''),box=element('i','');
+      box.setAttribute('aria-hidden','true');
+      box.title='Toggle mark (Insert or Shift+click)';
+      kind.append(box,element('bdi',item.kind));
+      row.append(kind,valueLabel(item),
         element('small',item.sequence?'#'+item.sequence:'Grid'),element('kbd',i<9?'Alt+'+(i+1):''));
-      row.addEventListener('click',()=>{
-        if(composing||!current(id)||item!==rows[i]||row!==list.children[i])return;
-        choose(i);void copyMatches();
+      row.addEventListener('click',event=>{
+        if(composing||copying||!current(id)||item!==rows[i]||row!==list.children[i])return;
+        choose(i);
+        if(event?.target===box||event?.shiftKey)toggleMark();
+        else void copyMatches();
       });
       return row;
     }));
@@ -379,7 +421,8 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   }
   async function copyMatches(format='selected'){
     if(composing||copying||!current(generation)||index<0)return;
-    const selected=format==='selected'?[rows[index]]:rows,id=generation;
+    const selected=format==='selected'?[rows[index]]:bulk,id=generation;
+    if(!selected.length)return;
     const action=document.activeElement;
     // Keep host shortcuts out of an in-flight copy and make Enter retry
     // the same action on failure unless focus has moved elsewhere.
@@ -435,9 +478,25 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     query.focus();void load();
   }
   refresh.addEventListener('click',refreshSnapshot);
+  review.addEventListener('click',()=>{
+    if(review.disabled||!current(generation))return;
+    type.value='';query.value='is:marked';filter();query.focus();
+  });
+  clear.addEventListener('click',()=>{
+    if(clear.disabled||!current(generation))return;
+    query.focus();
+    marked.clear();
+    if(markedOnly){
+      appliedQuery=null;filter();
+    }else{
+      for(const row of list.children)row.setAttribute('aria-selected','false');
+      updateBulk();
+    }
+  });
   all.addEventListener('click',()=>void copyMatches('lines'));
   json.addEventListener('click',()=>void copyMatches('json'));
   const close=get('-close');
+  const buttons=[close,review,clear,refresh,json,all];
   close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
@@ -473,17 +532,18 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   dialog.addEventListener('keydown',event=>{
     if(event.defaultPrevented||composing||event.isComposing||event.keyCode===229||event.metaKey||
         event.getModifierState?.('AltGraph'))return;
-    if(event.key===' '&&event.ctrlKey&&event.shiftKey&&!event.altKey&&[close,refresh,json,all].includes(event.target)){
+    if(event.key===' '&&event.ctrlKey&&event.shiftKey&&!event.altKey&&buttons.includes(event.target)){
       // Repeating the picker shortcut must not activate a focused button.
       event.preventDefault();return;
     }
     if((event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
       // WebKit can tab out to the document body while the modal stays open.
       const last=[all,json,refresh,type].find(control=>!control.disabled);
-      if(event.shiftKey&&(event.target===close||event.target===dialog)){
+      const first=review.disabled?close:review;
+      if(event.shiftKey&&(event.target===first||event.target===dialog)){
         event.preventDefault();last.focus();
       }else if(!event.shiftKey&&event.target===last){
-        event.preventDefault();close.focus();
+        event.preventDefault();first.focus();
       }
       return;
     }
@@ -501,7 +561,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       if(!event.repeat&&next<rows.length){choose(next);void copyMatches();}
       return;
     }
-    if(event.key==='Enter'&&[json,all,refresh,close].includes(event.target)){
+    if(event.key==='Enter'&&buttons.includes(event.target)){
       if(event.repeat)event.preventDefault();
       else holdEnter(event); // Leave the initial activation to the native button.
       return;
@@ -513,6 +573,11 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       return;
     }
     if(event.ctrlKey||event.shiftKey)return;
+    if(event.key==='Insert'){
+      event.preventDefault();
+      if(!event.repeat)toggleMark();
+      return;
+    }
     const step={ArrowUp:-1,ArrowDown:1,PageUp:-8,PageDown:8}[event.key];
     if(step){event.preventDefault();choose(index+step);}
   });

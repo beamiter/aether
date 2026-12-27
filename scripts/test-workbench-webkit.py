@@ -616,6 +616,13 @@ def exercise_quick_select(driver):
     check(driver, """document.querySelectorAll('#quick-select-items li').length === 1 &&
           document.querySelector('#quick-select-detail').textContent === 'https://example.test/a_(b)?v=1'""",
           "the local URL filter changed the matched value")
+    driver.click("#quick-select-items li i")
+    check(driver, """document.activeElement.id === 'quick-select-query' &&
+          document.querySelector('#quick-select-items li').getAttribute('aria-selected') === 'true' &&
+          !document.querySelector('#quick-select-review').hidden""", "marking a URL copied it or lost focus")
+    driver.click("#quick-select-review")
+    check(driver, """document.querySelector('#quick-select-query').value === 'is:marked' &&
+          document.querySelectorAll('#quick-select-items li').length === 1""", "marked review widened the result")
     driver.type("#quick-select-query", "\ue00a1\ue000")
     check(driver, """!document.querySelector('#quick-select').open && document.activeElement.id === 'ime-input' &&
           document.querySelectorAll('#command-block-list .command-block').length === arguments[0] &&
