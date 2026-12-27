@@ -1708,6 +1708,19 @@ mod tests {
         }
     }
 
+    // The jsh prompt marker can arrive in a different PTY read from the
+    // bracketed-paste enable sequence. Wait for both before editing.
+    fn wait_agent_prompt(bridge: &mut LiveBridge, owner: &Attachment) -> (Counter, u64) {
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match bridge.agent_prompt(owner) {
+                Ok(lease) => return lease,
+                Err(reason) => assert!(Instant::now() < until, "{reason}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_refresh_reuses_only_exact_visible_revisions_and_avoids_retransmitting_output() {
         let mut bridge = LiveBridge::local_desktop();
@@ -1832,7 +1845,7 @@ mod tests {
         wait_prompt(&mut bridge, epoch, 0);
         let frame = bridge.recover_frame(epoch).unwrap();
         bridge.acknowledge(epoch, frame.revision).unwrap();
-        let (prompt, revision) = bridge.agent_prompt(&owner).unwrap();
+        let (prompt, revision) = wait_agent_prompt(&mut bridge, &owner);
         let line = "echo 确认_once";
         for invalid in ["", "false\ntrue", "one\ttwo", "\u{202e}echo", "a\x1b[201~"] {
             assert!(bridge
@@ -1885,17 +1898,7 @@ mod tests {
         assert!(bridge.agent_prompt(&owner).is_err(), "unacknowledged view");
         let frame = bridge.recover_frame(epoch).unwrap();
         bridge.acknowledge(epoch, frame.revision).unwrap();
-        let ready = |bridge: &mut LiveBridge| {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                match bridge.agent_prompt(&owner) {
-                    Ok(lease) => return lease,
-                    Err(reason) => assert!(std::time::Instant::now() < until, "{reason}"),
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
-        let (prompt, revision) = ready(&mut bridge);
+        let (prompt, revision) = wait_agent_prompt(&mut bridge, &owner);
         let line = "echo AETHER_EDITABLE";
         let mut stale = owner.clone();
         stale.generation += 1;
@@ -1932,7 +1935,7 @@ mod tests {
         // Cancel the edit without executing it. Even the current edit revision
         // cannot make the previous prompt a valid insertion target.
         bridge.key(epoch, "c", false, false, true).unwrap();
-        let (next, revision) = ready(&mut bridge);
+        let (next, revision) = wait_agent_prompt(&mut bridge, &owner);
         assert_ne!(prompt, next);
         assert!(bridge
             .insert_agent_command(&owner, prompt, revision, line)
