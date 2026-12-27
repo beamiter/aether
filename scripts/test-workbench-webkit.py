@@ -553,11 +553,15 @@ def exercise_line_filter(driver):
     expected = "9\n10\n11\n12\n13\n"
     check(driver, """document.querySelector('#block-lines-result').textContent === arguments[0] &&
         !document.querySelector('#block-lines-copy').disabled""", "line context was duplicated", expected)
+    driver.click("#block-lines-numbers")
+    check(driver, """document.querySelector('#block-lines-result').textContent === arguments[0]""",
+          "line numbers lost the original offsets or context", " 9- 9\n10: 10\n11: 11\n12: 12\n13- 13\n")
     driver.click("#block-lines-copy")
     check(driver, """document.querySelector('#block-lines-status').textContent === 'Copied 5 lines.'""",
           "the filtered clipboard write did not finish")
     if shutil.which("xclip"):
         assert subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=4) == expected.encode()
+    driver.click("#block-lines-numbers")
     driver.type("#block-lines-query", "\ue00c")
     check(driver, """document.activeElement.id === 'ime-input' &&
         document.querySelector('#block-lines-form').hidden &&

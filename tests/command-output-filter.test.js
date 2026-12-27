@@ -38,7 +38,7 @@ test('filtering and inverting every combination of nearby ranges preserves exact
   }
 });
 
-function fixture(){
+function fixture(text='one\ntwo\nthree'){
   const nodes=new Map();
   const make=()=>({
     events:{},hidden:false,value:'',dataset:{},open:false,isConnected:true,
@@ -47,7 +47,7 @@ function fixture(){
   });
   const node=key=>{if(!nodes.has(key))nodes.set(key,make());return nodes.get(key);};
   const document={querySelector:id=>node(id.slice('#block-lines-'.length))};
-  const identity={sequence:'41',revision:'a'.repeat(64)},record={...identity,output:{text:'one\ntwo\nthree'}};
+  const identity={sequence:'41',revision:'a'.repeat(64)},record={...identity,output:{text}};
   let owner={},retained=true;
   const card=make(),output=make(),pending=[],copies=[];
   card.querySelector=()=>output;
@@ -57,10 +57,76 @@ function fixture(){
   });
   const reply=(ranges=[[1,2]],id=identity)=>pending.shift().resolve({ranges,record:id});
   const submit=query=>{node('query').value=query;node('form').events.submit({preventDefault(){}});};
-  return {node,pending,copies,identity,reply,submit,output,open:()=>filter.open(record,card),
+  function change(key,value){
+    const field=node(key);
+    if(key==='context')field.value=String(value);else field.checked=value;
+    field.events.change();
+  }
+  return {node,pending,copies,identity,reply,submit,change,output,open:()=>filter.open(record,card),
     close:filter.close,expire:()=>{retained=false;filter.sync();},switch:()=>{owner={};filter.sync();}};
 }
 const tick=()=>new Promise(resolve=>setTimeout(resolve,7));
+
+test('numbered filtering keeps source positions and marks shared context without rescanning',async()=>{
+  const h=fixture('a\n文\n\n🧪\ne\nf\ng\nh\ni\n終');
+  h.open();h.submit('文|🧪|終');h.change('regex',true);await tick();
+  h.change('context',1);h.change('numbers',true);await tick();
+  assert.equal(h.pending.length,1);
+  const ranges=[[1,2],[3,4],[9,10]];
+  h.reply(ranges);await tick();
+  const result=h.node('result');
+  assert.equal(result.textContent,' 1- a\n 2: 文\n 3- \n 4: 🧪\n 5- e\n 9- i\n10: 終');
+  h.change('context',0);
+  assert.equal(result.textContent,' 2: 文\n 4: 🧪\n10: 終');
+  h.change('drop',true);
+  assert.equal(result.textContent,' 1: a\n 3: \n 5: e\n 6: f\n 7: g\n 8: h\n 9: i\n');
+  h.change('context',1);
+  assert.equal(result.textContent,' 1: a\n 2- 文\n 3: \n 4- 🧪\n 5: e\n 6: f\n 7: g\n 8: h\n 9: i\n10- 終');
+  h.change('numbers',false);await tick();
+  assert.equal(result.textContent,'a\n文\n\n🧪\ne\nf\ng\nh\ni\n終');
+  assert.equal(h.pending.length,0);
+  h.change('case',true);await tick();
+  assert.equal(h.pending.length,1);
+  assert.equal(h.node('copy').disabled,true);
+  h.reply([]);await tick();
+  assert.match(h.node('status').textContent,/0 matched/);
+});
+
+test('copy rechecks source rows, ignores obsolete projections and omits number prefixes',async()=>{
+  const h=fixture('文\n文\n🧪');
+  h.open();h.submit('文');await tick();h.reply();await tick();
+  h.change('numbers',true);
+  assert.equal(h.node('result').textContent,'2: 文\n');
+  h.node('copy').events.click();h.reply([[0,1]]);await tick();
+  assert.deepEqual(h.copies,[]);
+  assert.match(h.node('status').textContent,/changed/);
+  h.change('numbers',false);
+  assert.equal(h.node('result').textContent,'');
+  assert.equal(h.node('copy').disabled,true);
+  await tick();h.reply();await tick();
+  h.change('numbers',true);
+  h.node('copy').events.click();h.change('context',1);h.reply();await tick();
+  assert.deepEqual(h.copies,[]);
+  h.node('copy').events.click();h.reply();await tick();
+  assert.deepEqual(h.copies,['文\n文\n🧪']);
+  h.close();h.open();await tick();
+  assert.equal(h.node('numbers').checked,true);
+  assert.equal(h.node('result').textContent,'');
+  assert.equal(h.pending.length,1);
+  h.reply();await tick();
+  assert.equal(h.node('result').textContent,'1- 文\n2: 文\n3- 🧪');
+});
+
+test('dense blank lines keep their numbers across batches without a phantom final row',async()=>{
+  const h=fixture('\n'.repeat(262144));
+  h.open();await tick();h.reply([[0,262144]]);await tick();
+  h.change('numbers',true);
+  const result=h.node('result').textContent;
+  assert.equal(result.length,9*262144);
+  assert.ok(result.startsWith('     1: \n'));
+  assert.ok(result.includes('  1024: \n  1025: \n'));
+  assert.ok(result.endsWith('262144: \n'));
+});
 
 test('a late filter response never replaces a newer query or survives a pane switch',async()=>{
   const h=fixture();

@@ -483,8 +483,11 @@ result and have separate labels.
 
 Press `Alt+Shift+F` to keep or invert matching lines in a single output.
 Case, whole words, regular expressions and up to ten lines of context are
-supported. **Copy lines** rechecks the original capture. Escape restores
-the full text. In command search, press `Ctrl+P` to inspect a frozen preview
+supported. Turn on **Line numbers** to see positions in the retained output,
+starting at 1. A colon marks lines kept by the filter and a dash marks
+context. **Copy lines** rechecks the source positions and copies the original
+text without these prefixes. Escape restores the full text.
+In command search, press `Ctrl+P` to inspect a frozen preview
 and `F3` or `Shift+F3` to step between exact occurrences. Workspace search
 returns one match per record, up to 200 hits. Choosing a match rechecks
 its pane and revision before selecting text.

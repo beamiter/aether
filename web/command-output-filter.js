@@ -1,17 +1,38 @@
 import {MAX_OUTPUT_BYTES} from './command-block-limits.js';
 import {outputLineOffsets} from './command-output-lines.js';
 
+function indexOutput(text){
+  if(typeof text!=='string'||text.length>MAX_OUTPUT_BYTES)throw Error('Invalid output filter.');
+  return {text,offsets:outputLineOffsets(text)};
+}
+
 // A filtered projection never becomes a new command capture. Keep line endings
 // from the original output, including a final line without a trailing LF.
 export function projectLines(text,ranges,drop=false,context=0){
-  if(typeof text!=='string'||text.length>MAX_OUTPUT_BYTES||!Array.isArray(ranges)||
-     !Number.isInteger(context)||context<0||context>10)throw Error('Invalid output filter.');
-  const offsets=outputLineOffsets(text),total=offsets.length-1,parts=[];
+  return projectIndexed(indexOutput(text),ranges,drop,context);
+}
+
+function projectIndexed({text,offsets},ranges,drop,context,numbers=false){
+  if(!Array.isArray(ranges)||!Number.isInteger(context)||context<0||context>10)throw Error('Invalid output filter.');
+  const total=offsets.length-1,parts=[];
+  const labels=[],batch=[],width=numbers?String(total).length:0;
+  let cursor=0;
   let end=-1,matched=0,shown=0,from=0,to=0;
   // Merge expanded ranges before slicing. A dense log needs just one slice
   // even when retaining every blank line with ten lines of context.
   function flush(){
-    if(to>from){parts.push(text.slice(offsets[from],offsets[to]));shown+=to-from;}
+    if(to<=from)return;
+    parts.push(text.slice(offsets[from],offsets[to]));
+    shown+=to-from;
+    // Keep one text node even for dense logs. Walk the sorted matches once
+    // so context shared by adjacent hits is labelled only once.
+    if(numbers)for(let i=from;i<to;i++){
+      while(cursor<ranges.length&&ranges[cursor][1]<=i)cursor++;
+      const hit=cursor<ranges.length&&ranges[cursor][0]<=i;
+      batch.push(String(i+1).padStart(width),hit!==drop?': ':'- ',text.slice(offsets[i],offsets[i+1]));
+      // Release temporary prefixes every 1024 lines, including blank ones.
+      if(batch.length===3*1024){labels.push(batch.join(''));batch.length=0;}
+    }
   }
   function include(first,last){
     if(first>=last)return;
@@ -30,14 +51,16 @@ export function projectLines(text,ranges,drop=false,context=0){
   }
   if(drop)include(Math.max(0,end),total);
   flush();
-  return {text:parts.join(''),matched,total,shown};
+  const value={text:parts.join(''),matched,total,shown};
+  if(numbers){labels.push(batch.join(''));value.numbered=labels.join('');}
+  return value;
 }
 
 export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,returnToTerminal}){
   const get=id=>document.querySelector('#block-lines-'+id);
   const form=get('form'),query=get('query'),status=get('status'),result=get('result');
   const matchCase=get('case'),regex=get('regex'),word=get('word'),drop=get('drop'),context=get('context');
-  const copyButton=get('copy'),dismiss=get('close');
+  const numbers=get('numbers'),copyButton=get('copy'),dismiss=get('close');
   const drafts=new WeakMap();
   let active=null,version=0,applying=false,pending=false,timer=null,projection=null;
 
@@ -59,7 +82,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     if(!active)return;
     const {card,output,composing,committed}=active;
     drafts.set(card,{query:composing?committed:query.value,matchCase:matchCase.checked,regex:regex.checked,
-      word:word.checked,drop:drop.checked,context:context.value});
+      word:word.checked,drop:drop.checked,context:context.value,numbers:numbers.checked});
     active=null;
     invalidate();
     form.hidden=true;
@@ -76,37 +99,54 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     const {sequence,revision}=view.record;
     return scan(view.owner,{sequence,revision},opts.query,opts.options);
   }
-  function project(view,opts,reply){
-    if(reply?.record?.sequence!==view.record.sequence||reply.record.revision!==view.record.revision)
+  function project(view,opts,reply,numbered=false){
+    if(reply?.record?.sequence!==view.record.sequence||reply.record.revision!==view.record.revision||
+        view.index&&view.index.text!==view.record.output.text)
       throw Error('The retained command changed. Reopen its filter.');
-    return projectLines(view.record.output.text,reply.ranges,opts.drop,opts.context);
+    view.index??=indexOutput(view.record.output.text);
+    return projectIndexed(view.index,reply.ranges,opts.drop,opts.context,numbered);
+  }
+  // These controls change only the projection. Read them after the native
+  // scan finishes so changes during a scan never issue another request.
+  function render(view,scanOptions,reply){
+    const opts={...scanOptions,drop:drop.checked&&!!scanOptions.query,context:Number(context.value)};
+    const value=project(view,opts,reply,numbers.checked);
+    projection={view,opts,reply,text:value.text};
+    result.textContent=value.numbered??value.text;
+    result.hidden=!value.shown;
+    status.textContent=value.shown+' of '+value.total+' lines'+(opts.query?' · '+value.matched+' matched':'');
+    copyButton.disabled=!copy||!value.text;
+    // Replacing a long output near the bottom can leave all matching
+    // lines below the prompt. Scroll this list only, and keep the query
+    // controls visible even when the remaining text is taller than it.
+    const list=form.closest?.('#command-block-list');
+    if(list&&form.contains(document.activeElement)){
+      const bounds=list.getBoundingClientRect(),box=form.getBoundingClientRect();
+      const maxTop=box.top-bounds.top-6;
+      if(maxTop<0)list.scrollTop+=maxTop;
+      else if(box.bottom>bounds.bottom)list.scrollTop+=Math.min(maxTop,box.bottom-bounds.bottom+6);
+    }
+  }
+  function redisplay(){
+    if(!projection||!current(projection.view))return;
+    if(projection.stale)return schedule();
+    try{
+      render(projection.view,projection.opts,projection.reply);
+    }catch(error){
+      invalidate();
+      status.textContent=String(error?.message??error);
+    }
   }
   async function apply(){
     if(!current()||active.composing)return;
     if(applying){pending=true;return;}
     applying=true;
     const view=active,token=version;
-    const opts={query:query.value,options:{matchCase:matchCase.checked,regex:regex.checked,wholeWord:word.checked},
-      drop:drop.checked&&!!query.value,context:Number(context.value)};
+    const opts={query:query.value,options:{matchCase:matchCase.checked,regex:regex.checked,wholeWord:word.checked}};
     try{
       const reply=await request(view,opts);
       if(!current(view)||version!==token)return;
-      const value=project(view,opts,reply);
-      projection={view,opts,value};
-      result.textContent=value.text;
-      result.hidden=!value.shown;
-      status.textContent=value.shown+' of '+value.total+' lines'+(opts.query?' · '+value.matched+' matched':'');
-      copyButton.disabled=!copy||!value.text;
-      // Replacing a long output near the bottom can leave all matching
-      // lines below the prompt. Scroll this list only, and keep the query
-      // controls visible even when the remaining text is taller than it.
-      const list=form.closest?.('#command-block-list');
-      if(list&&form.contains(document.activeElement)){
-        const bounds=list.getBoundingClientRect(),box=form.getBoundingClientRect();
-        const maxTop=box.top-bounds.top-6;
-        if(maxTop<0)list.scrollTop+=maxTop;
-        else if(box.bottom>bounds.bottom)list.scrollTop+=Math.min(maxTop,box.bottom-bounds.bottom+6);
-      }
+      render(view,opts,reply);
     }catch(error){
       if(current(view)&&version===token)status.textContent=String(error?.message??error);
     }finally{
@@ -125,16 +165,28 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     const source=projection;
     if(copyButton.disabled||!copy||!source||!current(source.view))return;
     const valid=()=>projection===source&&current(source.view);
+    let verifiedSource=false;
     copyButton.disabled=true;
     try{
       const reply=await request(source.view,source.opts);
       if(!valid())return;
       const verified=project(source.view,source.opts,reply);
-      if(!verified.text||verified.text!==source.value.text)throw Error('The filtered output changed.');
+      // Repeated lines or overlapping context can produce identical text
+      // for different matches. Verify the source positions as well.
+      const ranges=source.reply.ranges;
+      if(!verified.text||verified.text!==source.text||ranges.length!==reply.ranges.length||
+          ranges.some(([start,end],i)=>start!==reply.ranges[i][0]||end!==reply.ranges[i][1]))
+        throw Error('The filtered output changed.');
+      verifiedSource=true;
       await copy(verified.text);
       if(valid())status.textContent='Copied '+verified.shown+(verified.shown===1?' line.':' lines.');
     }catch(error){
-      if(valid())status.textContent=String(error?.message??error);
+      if(valid()){
+        // A clipboard failure can reuse the verified scan. A failed recheck
+        // must not replace its warning with another view of stale ranges.
+        source.stale=!verifiedSource;
+        status.textContent=String(error?.message??error);
+      }
     }finally{if(valid())copyButton.disabled=false;}
   }
   function open(record,card){
@@ -147,6 +199,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     regex.checked=!!saved?.regex;
     word.checked=!!saved?.word;
     drop.checked=!!saved?.drop;
+    numbers.checked=!!saved?.numbers;
     context.value=saved?.context??'0';
     active={record,card,owner:getOwner(),output,composing:false,committed:query.value};
     card.open=true;
@@ -183,7 +236,8 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     active.composing=false;
     schedule(85);
   });
-  for(const field of [matchCase,regex,word,drop,context])field.addEventListener('change',()=>schedule());
+  for(const field of [matchCase,regex,word])field.addEventListener('change',()=>schedule());
+  for(const field of [drop,context,numbers])field.addEventListener('change',redisplay);
   copyButton.addEventListener('click',()=>void copyLines());
   dismiss.addEventListener('click',()=>close(true));
   return {open,close,sync,isOpen:()=>!!active,contains:target=>!!active&&form.contains(target)};
