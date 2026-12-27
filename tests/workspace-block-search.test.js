@@ -306,6 +306,113 @@ function refine(h,value){
   return h.control('results').children.map(row=>row.children[0].children[1].textContent);
 }
 
+test('navigation starts a debounced workspace scan immediately and chooses once from its actual results',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=harness(),query=h.control('query'),list=h.control('results');
+  const hits=panes.flatMap(pane=>[3,2,1].map(n=>numbered(pane,n)));
+  h.search.open();
+  h.scans[0].resolve(reply());await tick();
+  query.value='needle';query.events.input();
+  assert.equal(h.scans.length,1);
+  for(const key of ['ArrowDown','ArrowDown','ArrowDown'])assert.ok(h.key(key).defaultPrevented);
+  assert.equal(h.scans.length,2);
+  assert.equal(h.scans[1].query,'needle');
+  assert.equal(list.children.length,0);
+  t.mock.timers.tick(150);
+  h.scans[1].resolve(reply(hits));await tick();
+  assert.equal(selected(h),3);
+  assert.equal(h.control('pane-position').textContent,'2 / 2');
+  assert.equal(h.document.activeElement,query);
+  assert.equal(query.getAttribute('aria-activedescendant'),'workspace-match-3');
+  assert.equal(h.scans.length,2);
+  assert.equal(h.jumps.length,0);
+  h.key('F5');
+  h.key('n',{ctrlKey:true});
+  h.scans[2].resolve(reply([numbered(panes[0],4),...hits]));await tick();
+  assert.equal(selected(h),5,'move from the retained revision after newer records arrive');
+  h.key('Enter');await tick();
+  assert.equal(h.jumps[0].pane,panes[1]);
+  assert.equal(h.jumps[0].hit.record.sequence,'2');
+});
+
+test('queued workspace navigation uses the committed filter, rendered page height and matching pane groups',async()=>{
+  const h=harness(),field=h.control('filter'),list=h.control('results');
+  const create=h.document.createElement,offsets=[0,45,105,320,380,445];
+  h.document.createElement=tag=>{
+    const node=create(tag);
+    if(tag==='li')node.offsetTop=offsets.shift();
+    return node;
+  };
+  list.clientHeight=120;
+  const hits=panes.flatMap(pane=>[3,2,1].map(n=>numbered(pane,n)));
+  h.search.open();
+  h.key('l',{ctrlKey:true});
+  refine(h,'exit:0');
+  h.key('ArrowDown',{ctrlKey:true,target:field});
+  h.key('PageDown',{target:field});
+  h.scans[0].resolve(reply([{...numbered(panes[0],4),exit:1},...hits]));await tick();
+  assert.equal(selected(h),4);
+  assert.equal(h.document.activeElement,field);
+  assert.equal(h.control('pane-position').textContent,'2 / 2');
+  assert.equal(h.scans.length,1);
+  assert.equal(h.jumps.length,0);
+});
+
+test('an edit, Enter, IME session, blur or field change retires pending workspace movement',async()=>{
+  for(const cancel of [
+    h=>h.key('Enter'),
+    h=>h.key('l',{ctrlKey:true}),
+    h=>h.control('search').events.focusout(),
+    h=>h.document.defaultView.events.blur(),
+    h=>refine(h,'exit:0'),
+    h=>{
+      const field=h.control('filter');
+      field.events.compositionstart();
+      field.events.compositionend({data:'文'});
+    },
+  ]){
+    const h=harness();
+    h.search.open('ok');
+    assert.ok(h.key('ArrowDown',{ctrlKey:true}).defaultPrevented);
+    cancel(h);
+    h.scans[0].resolve(reply());await tick();
+    assert.equal(selected(h),0);
+    assert.equal(h.jumps.length,0);
+    assert.ok(h.control('search').open);
+  }
+});
+
+test('only the newest pending workspace request can apply keys, and a private pane retires them',async()=>{
+  const h=harness(),query=h.control('query');
+  h.search.open('first');
+  for(const value of ['second','latest']){
+    query.value=value;query.events.input();
+    h.key('ArrowUp');
+  }
+  h.scans[0].resolve(reply());await tick();
+  assert.deepEqual(h.scans.map(scan=>scan.query),['first','latest']);
+  h.scans[1].resolve(reply());await tick();
+  assert.equal(selected(h),1);
+  h.key('F5');h.key('Home',{ctrlKey:true});
+  h.change([panes[0]]);
+  h.scans[2].resolve(reply());await tick();
+  assert.equal(selected(h),-1);
+  assert.match(h.control('status').textContent,/pane list changed/i);
+  h.key('Enter');await tick();
+  assert.equal(h.jumps.length,0);
+});
+
+test('workspace key repeats during loading are bounded by the maximum result count',async()=>{
+  const h=harness();
+  h.search.open();
+  for(let i=0;i<200;i++)h.key('ArrowDown',{repeat:true});
+  for(let i=0;i<200;i++)h.key('ArrowUp',{repeat:true});
+  h.scans[0].resolve(reply([hit(),hit(1),numbered(panes[1],2)]));await tick();
+  assert.equal(selected(h),2);
+  assert.equal(h.scans.length,1);
+  assert.equal(h.jumps.length,0);
+});
+
 test('local workspace filters combine bilingual labels, outcomes and exits without altering the native search',async()=>{
   const h=harness();
   const live=[{...panes[0],label:'Build A'},{...panes[1],label:'服务器 二'}];

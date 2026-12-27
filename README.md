@@ -973,6 +973,13 @@ pane. This leaves the search scope unchanged. Press Enter to open the
 selected command. `F5` refreshes the results and keeps the selected command
 when its original revision is still present.
 
+You can start navigating as soon as you type. The first movement key
+starts the search immediately. Aether applies up to 200 pending moves
+to the results in the current field, including pane and page jumps.
+Changing fields, editing a filter or starting IME composition cancels
+the previous moves. Wait for a visible match before pressing Enter.
+An earlier Enter cannot switch panes when the search finishes.
+
 Choose a pane from **All panes** to give that pane the full search budget.
 This runs a new search even if the previous results reached the limit.
 If the selected pane closes or becomes private, choose another pane or

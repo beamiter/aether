@@ -7,6 +7,7 @@ import {pageIndex} from './list-page.js';
 const samePane=(a,b)=>a?.session===b?.session&&a?.epoch===b?.epoch;
 const samePanes=(a,b)=>a.length===b.length&&a.every((pane,i)=>samePane(pane,b[i])&&pane.label===b[i].label);
 const options=['matchCase','wholeWord','regex','failed','bookmarked'];
+const resultLimit=200;
 const count=(n,max)=>Number.isInteger(n)&&n>=0&&n<=max;
 const snippet=(text,max)=>typeof text==='string'&&text.length<=max&&!/[\ud800-\udfff]/u.test(text);
 const inline=text=>text.replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/gu,' ');
@@ -87,7 +88,7 @@ function resultFilter(text){
 }
 
 export function workspaceResults(value,panes){
-  if(!Array.isArray(value?.hits)||value.hits.length>200||!count(value.scannedPanes,panes.length)||
+  if(!Array.isArray(value?.hits)||value.hits.length>resultLimit||!count(value.scannedPanes,panes.length)||
      !count(value.unavailableOutputs,panes.length*64)||typeof value.scanLimited!=='boolean'||typeof value.capped!=='boolean'||
      (!value.scanLimited&&!value.capped&&value.scannedPanes!==panes.length)){
     throw Error('Invalid workspace command results.');
@@ -124,9 +125,10 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     if(!request||!matchesFields(request))schedule(120);
   },reset);
   const filterInput=bindFilterInput(refine,()=>{
+    cancelMoves();
     filterText=refine.value;
     render();
-  },hideRows);
+  },()=>{cancelMoves();hideRows();});
   const element=(tag,cls,text)=>{
     const node=document.createElement(tag);
     if(cls)node.className=cls;
@@ -184,7 +186,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   }
   function reset(){
     generation++;
-    clearTimeout(timer);
+    clearTimeout(timer);timer=null;
     request=queued=null;
     status.textContent='';
     list.setAttribute('aria-busy','false');
@@ -230,11 +232,38 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     if(firstRows.length>1)panePosition.textContent=(group+1)+' / '+firstRows.length;
     revealSelection();
   }
+  function destination(from,step){
+    if(step==='home')return 0;
+    if(step==='end')return rows.length-1;
+    if(step==='paneUp'||step==='paneDown'){
+      if(firstRows.length<2)return from;
+      const group=(rows[from].group+(step==='paneDown'?1:-1)+firstRows.length)%firstRows.length;
+      return firstRows[group];
+    }
+    if(step==='PageUp'||step==='PageDown')
+      return pageIndex(rows,from,step==='PageDown'?1:-1,list.clientHeight,row=>row.node);
+    return (from+(step==='ArrowDown'?1:-1)+rows.length)%rows.length;
+  }
+  function cancelMoves(){
+    if(request?.steps)request.steps.length=0;
+  }
+  // Hold directions only for this exact scan and input field. Explicit
+  // navigation can start the scan now instead of waiting for the debounce.
+  function move(field,step){
+    if(rows.length){
+      if(currentRows())choose(destination(index,step));
+      return;
+    }
+    if(!request?.steps||!valid(request)||filterText!==refine.value)return;
+    if(request.field!==field)cancelMoves();
+    request.field=field;
+    if(request.steps.length<resultLimit)request.steps.push(step);
+    if(timer!==null)begin(request);
+  }
   function stepPane(step){
     if(firstRows.length<2||!currentRows())return;
-    const group=(rows[index].group+step+firstRows.length)%firstRows.length;
     if(document.activeElement!==refine)query.focus({preventScroll:true});
-    choose(firstRows[group]);
+    choose(destination(index,step));
   }
   function jump(row){
     if(!rows.includes(row)||!currentRows())return;
@@ -296,7 +325,11 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       list.replaceChildren(...rows.map(build));
       const retained=anchor?rows.findIndex(({pane,hit})=>samePane(pane,anchor)&&
         hit.record.sequence===anchor.sequence&&hit.record.revision===anchor.revision):-1;
-      choose(Math.max(0,retained));
+      let nextIndex=Math.max(0,retained);
+      if(rows.length&&request.steps?.length&&document.activeElement===request.field&&document.hasFocus?.()!==false){
+        for(const step of request.steps)nextIndex=destination(nextIndex,step);
+      }
+      choose(nextIndex);
     }
     const n=source.length;
     const found=filterText.trim()?rows.length+' of '+n+' returned '+(n===1?'command':'commands'):
@@ -322,6 +355,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     }catch(error){
       if(valid(job))status.textContent=String(error?.message??error);
     }finally{
+      job.steps=job.field=null;
       running=false;
       if(request===job)list.setAttribute('aria-busy','false');
       void drain();
@@ -332,6 +366,11 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     // identity, never an old title, command, output snippet or DOM node.
     if(request&&!matchesFields(request))return reset();
     schedule(0,request?.anchor);
+  }
+  function begin(job){
+    if(request!==job||!dialog.open)return;
+    clearTimeout(timer);timer=null;
+    queued=job;void drain();
   }
   function schedule(delay=0,anchor=null){
     reset();
@@ -350,12 +389,8 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     settings.scope=scope.value;
     status.textContent='Searching local panes…';
     list.setAttribute('aria-busy','true');
-    const job=request={panes,term,settings,anchor};
-    const begin=()=>{
-      if(request!==job||!dialog.open)return;
-      queued=job;void drain();
-    };
-    if(delay)timer=setTimeout(begin,delay);else begin();
+    const job=request={panes,term,settings,anchor,steps:[]};
+    if(delay)timer=setTimeout(()=>begin(job),delay);else begin(job);
   }
   function open(term=''){
     if(dialog.open)return;
@@ -371,8 +406,8 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     schedule();
   }
   action.addEventListener('click',()=>open());
-  previousPane.addEventListener('click',()=>stepPane(-1));
-  nextPane.addEventListener('click',()=>stepPane(1));
+  previousPane.addEventListener('click',()=>stepPane('paneUp'));
+  nextPane.addEventListener('click',()=>stepPane('paneDown'));
   scope.addEventListener('change',()=>schedule());
   panePicker.addEventListener('change',()=>{
     if(!dialog.open)return;
@@ -400,6 +435,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     status.textContent='';
   });
   document.addEventListener('aether-tab-privacy-changed',()=>{if(dialog.open)schedule();});
+  dialog.addEventListener('focusout',cancelMoves);
   dialog.addEventListener('keydown',event=>{
     if(event.defaultPrevented||input.composing||filterInput.composing||event.isComposing||event.keyCode===229||
         event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
@@ -410,6 +446,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       if(key==='f'||key==='l'){
         event.preventDefault();
         if(!event.repeat){
+          cancelMoves();
           const field=key==='f'?query:refine;
           field.focus();field.select();
         }
@@ -418,25 +455,22 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       if(!inField)return;
       if(key==='arrowdown'||key==='arrowup'){
         event.preventDefault();
-        stepPane(key==='arrowdown'?1:-1);
+        move(event.target,key==='arrowdown'?'paneDown':'paneUp');
       }else if(['n','p','home','end'].includes(key)){
         event.preventDefault();
-        if(!rows.length||!currentRows())return;
-        if(key==='home'||key==='end')choose(key==='home'?0:rows.length-1);
-        else choose(index+(key==='n'?1:-1));
+        move(event.target,key==='n'?'ArrowDown':key==='p'?'ArrowUp':key);
       }
       return;
     }
     if(event.key==='Escape'){event.preventDefault();dialog.close();return;}
     if(event.key==='F5'){event.preventDefault();if(!event.repeat)refresh();return;}
     if(!inField)return;
-    const delta={ArrowDown:1,ArrowUp:-1,PageDown:1,PageUp:-1}[event.key];
-    if(delta){
+    if(['ArrowDown','ArrowUp','PageDown','PageUp'].includes(event.key)){
       event.preventDefault();
-      if(!rows.length||!currentRows())return;
-      choose(event.key.startsWith('Page')?pageIndex(rows,index,delta,list.clientHeight,row=>row.node):index+delta);
+      move(event.target,event.key);
     }else if(event.key==='Enter'){
       event.preventDefault();
+      cancelMoves();
       if(!event.repeat&&rows[index]){enterHeld=true;jump(rows[index]);}
     }
   });
@@ -445,6 +479,6 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     if(enterHeld&&event.key==='Enter'&&event.repeat)event.preventDefault();
   },true);
   document.addEventListener('keyup',event=>{if(event.key==='Enter')enterHeld=false;},true);
-  document.defaultView?.addEventListener('blur',()=>{enterHeld=false;});
+  document.defaultView?.addEventListener('blur',()=>{enterHeld=false;cancelMoves();});
   return {open,available};
 }
