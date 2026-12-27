@@ -1075,8 +1075,12 @@ Escape in Find clears the query and returns to your last jump. Searching
 and jumping work locally even for SSH and Docker snapshots.
 
 Use **Back**, **Forward**, **Project root**, or the absolute path field to move
-within the project. Outside the preview, press `Ctrl+F` to filter the current page by name and
-Down to move to the entry list. Show just files or folders, toggle hidden
+within the project. Outside the preview, press `Ctrl+F` to filter the current page
+by name. Down or Up moves to the list and keeps any selection. With nothing
+selected, Down chooses the first match and Up chooses the last. Switching
+projects or following the terminal to a different folder leaves the list
+unselected. Choose the upload file and enter any new name again if the
+destination changes. Show just files or folders, toggle hidden
 entries, or sort by name with numbers in natural order. **Folders first**
 sorts each group by name. Each open project keeps its own filters and order.
 Use Ctrl or Shift with the entry list to select multiple items.

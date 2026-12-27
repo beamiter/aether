@@ -82,6 +82,20 @@ test('passive terminal follow keeps the current Files page available for filteri
   assert.deepEqual(entries.selectedOptions.map(option => option.value), ['scope.txt']);
   assert.equal(get('refresh').disabled, false);
 
+  const moving = scheduled();
+  filter.fire('compositionstart');
+  filter.value = 'cope';
+  filter.fire('input', {isComposing: true});
+  finish({kind: 'folder', folder: {...folder, page_id: 'child', directory: {...folder.directory, path: 'child'}}});
+  await moving;
+  assert.equal(entries.disabled, true);
+  filter.fire('compositionend', {data: 'cope'});
+  assert.equal(get('path').value, '/project/child');
+  assert.deepEqual(entries.options.map(option => option.value), ['scope.txt']);
+  assert.deepEqual(entries.selectedOptions, []);
+  assert.equal(get('preview').disabled, true);
+  assert.equal(get('download').disabled, true);
+
   const manual = get('terminal-directory').fire('click');
   assert.equal(actions.at(-1).force, true);
   assert.equal(filter.disabled, true);
@@ -224,6 +238,27 @@ test('preview follows exact selection through sort and retires when filtered out
   assert.equal(get('text').textContent, '');
   assert.equal(get('version').textContent, '');
   assert.deepEqual(actions.map(action => action.operation), ['inspect', 'read']);
+});
+
+test('refresh keeps the preview and download pin only for the same stamped file', async () => {
+  const same = page(local, rows.slice().reverse());
+  same.folder.page_id = 'refreshed';
+  const replaced = page(local, [{...rows[0], stamp: 'replacement'}]);
+  const {get, actions, selected} = await files(page(), previewReceipt('one'), same, downloadReceipt('two'), replaced);
+  await get('preview').click();
+  await get('refresh').click();
+  assert.deepEqual(selected(), ['file10.txt']);
+  assert.equal(get('snapshot').hidden, false);
+  assert.equal(get('text').textContent, 'one');
+  await get('download').click();
+  assert.deepEqual(actions.at(-1).expected, fileReference('one').version);
+  assert.equal(actions.at(-1).selection.page_id, 'refreshed');
+  assert.match(get('status').textContent, /version changed/);
+  await get('refresh').click();
+  assert.deepEqual(selected(), []);
+  assert.equal(get('snapshot').hidden, true);
+  assert.equal(get('text').textContent, '');
+  assert.equal(get('download').disabled, true);
 });
 
 test('preview validates the selected project, path, version and bounded UTF-8 contents before display', async () => {
@@ -399,7 +434,92 @@ test('refresh drops a file selection if a same-name entry changes stamp or kind,
   assert.equal(get('delete').disabled, true);
 });
 
-test('Files Ctrl+F and Down preserve IME and multiple selection and never activate an entry', async () => {
+test('a staged upload and creation name belong only to the original verified folder', async () => {
+  const child = page(local, rows, {path: 'src10'});
+  const replacement = page(local, rows, {path: 'src10', folder_stamp: 'replaced'});
+  const {get, choose, change, selected, actions} = await files(page(), page(remote), page(), child, replacement, page(remote));
+  const picker = get('local'), name = get('name');
+  Object.defineProperty(picker, 'files', {get: () => picker.value ? [{name: picker.value}] : []});
+  function stage() {
+    name.value = 'new';
+    picker.value = 'private.txt';
+    picker.fire('change');
+    check(true);
+  }
+  function check(staged) {
+    assert.equal(picker.value, staged ? 'private.txt' : '');
+    assert.equal(name.value, staged ? 'new' : '');
+    for (const id of ['upload', 'mkdir', 'new-file']) assert.equal(get(id).disabled, !staged, id);
+  }
+  stage();
+  await get('refresh').click();
+  assert.match(get('status').textContent, /different folder/);
+  check(true);
+  await get('refresh').click();
+  check(true);
+  choose('src10');
+  await get('enter').click();
+  check(false);
+  stage();
+  await get('refresh').click();
+  check(false);
+  stage();
+  picker.click();
+  change('projects', remote.view);
+  await settle();
+  check(false);
+  // A chooser opened on the previous page can complete after display().
+  picker.value = 'late.txt';
+  picker.fire('change');
+  check(false);
+  assert.match(get('status').textContent, /Choose the local file again/);
+  picker.click();
+  stage();
+  assert.equal(get('status').textContent, '');
+  assert.deepEqual(selected(), []);
+  assert.equal(get('delete').disabled, true);
+  assert.deepEqual(actions.map(a => a.operation), ['inspect', 'browse', 'browse', 'browse', 'browse', 'select_project']);
+});
+
+test('legacy pages cannot identify a replacement by name alone', async () => {
+  const legacy = () => page(remote, [{name: 'file.txt', kind: 'file'}], {folder_stamp: null});
+  const {get, selected} = await files(legacy(), legacy());
+  get('name').value = 'pending';
+  assert.deepEqual(selected(), ['file.txt']);
+  await get('refresh').click();
+  assert.equal(get('name').value, '');
+  assert.deepEqual(selected(), []);
+  assert.equal(get('download').disabled, true);
+});
+
+test('Files navigation restores keyboard focus only while the list still owns it', async () => {
+  const child = page(local, rows, {path: 'src10'});
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const {get, entries, choose, document, key} = await files(page(), child, pending, page(local, []));
+  document.body = {};
+  choose('src10');
+  entries.focus();
+  entries.fire('keydown', {key: 'Enter', preventDefault() {}});
+  document.activeElement = document.body;
+  await settle();
+  assert.equal(get('path').value, '/work/src10');
+  assert.equal(document.activeElement, entries);
+  assert.equal(key('entries', 'ArrowUp', {altKey: true}), true);
+  get('close').focus();
+  finish(page());
+  await settle();
+  assert.equal(get('path').value, '/work');
+  assert.equal(document.activeElement, get('close'));
+  entries.focus();
+  assert.equal(key('entries', 'F5'), true);
+  document.activeElement = document.body;
+  await settle();
+  assert.equal(entries.disabled, true);
+  assert.equal(document.activeElement, get('filter'));
+});
+
+test('Files Ctrl+F and arrow keys preserve IME and multiple selection and never activate an entry', async () => {
   const {get, key, document, change, choose, entries, selected, actions, api} = await files();
   const tools = document.getElementById('terminal-tools');
   tools.dataset.center = 'local-notebook';
@@ -414,15 +534,22 @@ test('Files Ctrl+F and Down preserve IME and multiple selection and never activa
   change('filter', 'uncommitted');
   assert.equal(api.canFilter(), false);
   assert.equal(key('filter', 'ArrowDown'), false);
+  assert.equal(key('filter', 'ArrowUp'), false);
   assert.deepEqual(selected(), ['src10', 'src2']);
   get('filter').value = 'src';
   get('filter').fire('compositionend');
   assert.equal(key('filter', 'ArrowDown', {keyCode: 229}), false);
   assert.equal(key('filter', 'ArrowDown'), true);
   assert.equal(document.activeElement, entries);
+  assert.equal(key('filter', 'ArrowUp'), true);
   assert.deepEqual(selected(), ['src10', 'src2']);
   api.filter('absent');
   assert.equal(key('filter', 'ArrowDown'), false);
+  assert.equal(key('filter', 'ArrowUp'), false);
+  api.filter('src');
+  assert.equal(key('filter', 'ArrowUp', {shiftKey: true}), false);
+  assert.equal(key('filter', 'ArrowUp'), true);
+  assert.deepEqual(selected(), ['src2']);
   api.filter('file2');
   assert.equal(key('filter', 'ArrowDown'), true);
   assert.deepEqual(selected(), ['file2.txt']);

@@ -64,6 +64,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   const panel = document.getElementById('ssh-files'), tools = document.getElementById('terminal-tools');
   const followControl = el('follow-terminal');
   let folder = null, snapshot = null, intent = 0, busy = false, closing = false;
+  let destination = 0, pickerDestination = null;
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
   let followTimer = null, lastOwner = null, syncingDirectory = null, folderAllowed = true;
   let page = [], ordered = [], order = null, term = '';
@@ -150,24 +151,32 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     if (chooseFirst && !entries.selectedOptions.length && entries.options.length) entries.selectedIndex = 0;
   }
   function display(next) {
-    const sameView = folder && next && sameProject(folder.project, next.project);
+    const sameView = folder && next && folder.location === next.location && sameProject(folder.project, next.project);
     const sameFolder = sameView && folder.directory.path === next.directory.path;
+    // Preselect on first open or explicit navigation within a project.
+    // A terminal update can land while the user is selecting the old page.
+    const chooseFirst = syncingDirectory !== 'follow' && (!folder || (sameView && !sameFolder));
     const keep = new Set();
-    // A refresh can replace a selected entry in place. Do not arm the
-    // replacement for file operations on the strength of its name alone.
-    if (sameFolder && folder.directory.folder_stamp === next.directory.folder_stamp) {
+    // Both the selected entries and the destination of a staged upload or
+    // creation must still be identifiable. Legacy pages lack these stamps.
+    if (sameFolder && next.directory.folder_stamp && folder.directory.folder_stamp === next.directory.folder_stamp) {
       const fresh = new Map(next.directory.entries.map(entry => [entry.name, entry]));
       const chosen = new Set(names());
       for (const {entry} of page) {
         const item = fresh.get(entry.name);
-        if (chosen.has(entry.name) && item?.kind === entry.kind && item.stamp === entry.stamp) keep.add(entry.name);
+        if (chosen.has(entry.name) && entry.stamp && item?.kind === entry.kind && item.stamp === entry.stamp) keep.add(entry.name);
       }
+    } else {
+      destination++;
+      picker.value = el('name').value = '';
     }
     if (folder && !sameView) navigationByView.set(folder.project.view, {
       project: folder.project, history, historyIndex, filter: term, hidden: hidden.checked,
       kind: type.value, sort: sort.value,
     });
-    folder = next; clearSnapshot();
+    folder = next;
+    // Preserve the visible snapshot and its download version together.
+    if (!snapshot || keep.size !== 1 || !keep.has(snapshot.path.split('/').at(-1))) clearSnapshot();
     if (!sameView) input.reset();
     order = null;
     page = (folder?.directory.entries ?? []).map(entry => {
@@ -180,7 +189,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('source').textContent = '';
     el('projects').replaceChildren();
     if (!folder) {
-      picker.value = el('name').value = term = query.value = el('path').value = '';
+      term = query.value = el('path').value = '';
       type.value = 'all';
       sort.value = 'original';
       hidden.checked = true;
@@ -222,20 +231,30 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     }
     el('path').value = absolute(project, directory.path);
     el('source').textContent = projectLabel(folder) + ' · ' + safeLabel(el('path').value);
-    renderEntries(keep, !sameFolder);
+    renderEntries(keep, chooseFirst);
   }
   const call = action => invoke('ssh_files', {action});
   const selection = () => ({view: folder.project.view, page_id: folder.page_id});
   function run(operation, interrupt = false, quiet = false) {
     if (busy && !interrupt) return;
     const ticket = ++intent;
+    const opener = document.activeElement;
+    const restore = !syncingDirectory && (opener === entries || opener === query);
     busy = true; closing = interrupt; controls();
     if (!quiet) status.textContent = '';
     const current = () => ticket === intent;
     return operation(current).catch(error => {
       const message = String(error?.message ?? error);
       if (current() && status.textContent !== message) status.textContent = message;
-    }).finally(() => { if (current()) { busy = closing = false; controls(); } });
+    }).finally(() => {
+      if (!current()) return;
+      busy = closing = false;
+      controls();
+      if (restore && folder && canRestoreFocus(opener)) {
+        if (opener === entries && !entries.disabled) entries.focus();
+        else focusFilter();
+      }
+    });
   }
   function setFolder(reply, project, path) {
     const next = reply?.folder;
@@ -267,6 +286,12 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     const center = tools.dataset?.center;
     return panel.open && tools.open && !tools.hidden && !document.hidden &&
       (!center || center === 'all' || center === 'ssh-files');
+  }
+  // Disabling a busy list can move keyboard focus to the document.
+  // Never pull it back from another control or a different tool.
+  function canRestoreFocus(opener) {
+    return visible() && document.hasFocus?.() !== false &&
+      (document.activeElement === opener || document.activeElement === document.body);
   }
   function scheduleFollow(delay = FOLLOW_INTERVAL) {
     if (followTimer !== null) clearTimeout(followTimer);
@@ -344,10 +369,10 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       }
       return;
     }
-    if (target === query && !event.altKey && event.key === 'ArrowDown' && !entries.disabled) {
+    if (target === query && !event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !entries.disabled) {
       event.preventDefault();
       if (!entries.selectedOptions.length) {
-        entries.selectedIndex = 0;
+        entries.selectedIndex = event.key === 'ArrowUp' ? entries.options.length - 1 : 0;
         controls();
       }
       entries.focus();
@@ -518,10 +543,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       el('version').textContent = safeLabel(project.host + ' · ' + absolute(project, path)) + ' · SHA-256 ' + ref.version.sha256;
       el('snapshot').hidden = false;
       previewSearch.show(text);
-      // Disabling a busy list can move keyboard focus to the document.
-      // Never pull it back from another control or a different tool.
-      if (visible() && document.hasFocus?.() !== false &&
-          (document.activeElement === opener || document.activeElement === document.body)) {
+      if (canRestoreFocus(opener)) {
         el('text').focus({preventScroll: true});
         el('text').scrollIntoView({block: 'nearest', inline: 'nearest'});
       }
@@ -538,7 +560,19 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   el('preview').addEventListener('click', () => run(current => read(current, true)));
   el('download').addEventListener('click', () => run(current => read(current, false)));
   el('name').addEventListener('input', controls);
-  picker.addEventListener('change', controls);
+  // Follow can change the destination while the system chooser is open,
+  // before there is a file in the input for display() to clear.
+  picker.addEventListener('click', () => { pickerDestination = destination; });
+  picker.addEventListener('cancel', () => { pickerDestination = null; });
+  picker.addEventListener('change', () => {
+    const warning = 'The folder changed. Choose the local file again.';
+    if (pickerDestination !== null && pickerDestination !== destination) {
+      picker.value = '';
+      status.textContent = warning;
+    } else if (status.textContent === warning) status.textContent = '';
+    pickerDestination = null;
+    controls();
+  });
   function showTransfer() {
     const panel = el('transfer');
     panel.hidden = !transfer;
