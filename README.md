@@ -257,8 +257,9 @@ Drag a tab to reorder its pinned or unpinned group. To move a pane, drag
 its handle over another tab and pause briefly to preview that tab’s panes.
 Drop at an edge to split. Escape cancels the gesture. Previewing a tab
 leaves focus and PTY ownership in place. A tab with hidden title details
-cannot be merged into a public tab. When a public split automatically
-chooses a parked pane, it skips panes with hidden title details.
+cannot be merged into a public tab. Automatic splits skip named, marked and
+pinned tabs. A public split also skips panes with hidden title details.
+Use **Tab to split** to choose a specific tab.
 
 Press `Ctrl+Alt+P` to alternate between the two most recently used workspace
 tabs, even after pinning or reordering them. Aether skips closed or unavailable
@@ -355,6 +356,12 @@ number, or choose **Swap** and click a target, to exchange positions while
 keeping the active shell and draft. Arrow keys move the selection, Enter
 confirms it and Esc cancels. A narrow split uses a list. You can rebind
 `pane:map` in Keyboard shortcuts.
+
+Choose **Pane → Move pane to new tab** to give the active local or SSH pane
+its own tab. The same shell keeps keyboard focus and its unsent draft. The
+other panes stay together in the original tab, which retains its name and
+mark. Both tabs keep the original pin and title privacy settings. Restore a
+maximized split first. To assign a shortcut, use `pane:move_to_tab`.
 
 Open **Pane** in a split tab to arrange its panes. Choose **Grid** to
 balance them across rows, **Columns** for equal widths or **Rows** for
@@ -498,9 +505,11 @@ keep the full-line fallback.
 
 Edits on the active text grid can also mix cached plain text with new
 glyphs. At 1×, edited spans may be separated by unchanged rows or by
-unchanged text on the same row. At 2×, each consecutive row needs one
-continuous span. Each span needs at least 16 cells and three cache hits per
-miss. The update can cover at most 511 cells and include up to 16 misses.
+unchanged text on the same row. Short spans such as counters draw directly
+without affecting cache reuse for longer spans. At 2×, mixing new and
+cached glyphs requires consecutive rows with one continuous span per row.
+Each cached span needs at least 16 cells and three cache hits per miss.
+The update can cover at most 511 cells with up to 16 misses across cached spans.
 To keep antialiasing consistent in WebKit, the glyph atlas and canvas must
 each exceed 16,384 physical pixels when mixing the two drawing methods.
 At 1× this size check also applies to fully cached edits.
@@ -1816,11 +1825,12 @@ remain loaded in this conversation. Switching projects or conversations
 clears them.
 
 Press Alt+Y in Find or choose **Copy…** in Results to preview excerpts
-from the current message, this page or all matching messages. **Copy
-preview** copies exactly the text in that preview. To collect excerpts from
-several messages, bookmark them first and turn on **Saved**. The preview
-accepts up to 100 matching messages and 64 KiB of text. If results change,
-refresh the preview before copying.
+from the current message, this page or all matching messages. Use **Choose**
+to pick individual messages across pages. Move with ↑ and ↓, toggle with
+Space and change pages with Page Up or Page Down. The preview follows
+conversation order and skips unconfirmed input. **Copy preview** copies
+exactly the text shown, up to 100 messages and 64 KiB. If the selection
+becomes stale, refresh and review the excerpts again before copying.
 
 Use **Files** to filter project paths mentioned in this conversation,
 preview a file or find its last mention.
