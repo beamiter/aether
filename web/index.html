@@ -2427,6 +2427,17 @@
     </div>
     <p>Save messages, provider notes and original proposals on this device. Replies may quote shared output. Drafts, terminal output attachments and run permissions stay out of the saved task.</p>
     <p id="shell-agent-saved-hint" role="status"></p>
+    <div id="shell-agent-saved-filters" hidden>
+      <input id="shell-agent-saved-query" type="search" maxlength="160" autocomplete="off" spellcheck="false" placeholder="Search saved titles" aria-label="Search saved task titles" aria-controls="shell-agent-saved-items">
+      <select id="shell-agent-saved-state" aria-label="Filter saved tasks" aria-controls="shell-agent-saved-items">
+        <option value="all">All tasks</option>
+        <option value="remaining">Turns left</option>
+        <option value="limit">Turn limit reached</option>
+        <option value="partial">Partial history</option>
+      </select>
+      <button id="shell-agent-saved-clear" type="button" hidden>Clear filters</button>
+    </div>
+    <p id="shell-agent-saved-count" role="status"></p>
     <ul id="shell-agent-saved-items" aria-label="Resume or remove a saved task"></ul>
   </section>
   <div id="shell-agent-turns" tabindex="0" role="log" aria-label="Shell Agent conversation" aria-live="polite" hidden></div>

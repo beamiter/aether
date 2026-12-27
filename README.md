@@ -1098,7 +1098,12 @@ work and parks the task. Unsent edits stay out of parked tasks. Use
 **Saved tasks → Save for later** for explicit cross-restart storage. Up to
 eight private local files in `$XDG_STATE_HOME/aether/shell-agent` contain
 the messages, provider notes and original proposals. Saving starts an
-empty task. Resuming moves a saved conversation into an empty task and
+empty task.
+
+In **Saved tasks**, search the displayed titles or filter by turns left,
+turn limit reached or partial history. Enter focuses a result. Press Tab
+to reach its actions. Escape cancels a pending removal, clears filters,
+then closes the list. Resuming moves a saved conversation into an empty task and
 consumes the saved file. Old approvals, output attachments and prompt
 leases never transfer. Review prior suggestions as text or request a new
 one. **Stop** and closing the panel cancel pending requests. **Retry** is
