@@ -34,7 +34,8 @@ def run(args):
     require(binary.is_file() and not binary.is_symlink() and os.access(binary, os.X_OK), "regular executable required")
     require(digest(binary) == args.sha256, "unexpected native executable")
     before_sources = {name: digest(HERE.parent / name) for name in
-                      ["web/app.js", "web/local-layout.js", "scripts/test-two-local-webkit.py", "scripts/test-nested-panes-webkit.py"]}
+                      ["web/app.js", "web/local-layout.js", "web/pane-map.js", "web/pane-geometry.js",
+                       "scripts/test-two-local-webkit.py", "scripts/test-nested-panes-webkit.py"]}
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
     last_state = None
@@ -143,6 +144,36 @@ def run(args):
                     f"{preset} restarted a PTY")
             return view
 
+        def pane_map(expected, shortcut=False):
+            if not shortcut:
+                driver.click("#pane-map-open")
+            elif args.backend == "wayland":
+                subprocess.run(["wtype", "-s", "100", "-M", "ctrl", "-M", "alt", "-k", "m",
+                                "-m", "alt", "-m", "ctrl"], env=env, check=True, timeout=5)
+            else:
+                driver.keys("\ue009", "\ue00a", "m")
+            wait(lambda: driver.execute("return document.querySelector('#pane-map').open"), "pane map did not open")
+            info = driver.execute("""
+                const rows = Array.from(document.querySelectorAll('#pane-map-grid button'));
+                const index = rows.findIndex(row => row.matches('[aria-current=true]'));
+                const active = document.getElementById('active-pane').getBoundingClientRect();
+                const badge = rows[index]?.getBoundingClientRect();
+                return {count:rows.length, current:index+1, aligned:!!badge &&
+                    ['top','left','height','width'].every(key => Math.abs(badge[key]-active[key]) < 1)};
+            """)
+            require(info == {"count": 8, "current": expected, "aligned": True}, f"incorrect pane map {info}")
+
+        def pick(number, swap=False):
+            if swap:
+                driver.click("#pane-map-swap")
+                driver.click(f"#pane-map-grid button:nth-child({number})")
+            elif args.backend == "wayland":
+                subprocess.run(["wtype", "-s", "100", "-k", str(number)], env=env, check=True, timeout=5)
+            else:
+                driver.keys(str(number))
+            wait(lambda: driver.execute("return !document.querySelector('#pane-map').open && !document.querySelector('#split-local').disabled"),
+                 "pane choice did not settle")
+
         try:
             wait(lambda: F["opened_page"](driver), "native page not loaded")
             driver.command("POST", "/window/rect", {"width": 1380, "height": 1000})
@@ -225,6 +256,20 @@ def run(args):
             rows = sorted({p["y"] for p in grid})
             require([len({p["x"] for p in grid if p["y"] == y}) for y in rows] == [3, 3, 2],
                     "eight-pane grid did not form three balanced rows")
+            pane_map(8)
+            pick(1, swap=True)
+            require(state()["current_tab"] == epochs[-1] and state()["draft"] == "UNSENT_NESTED_DRAFT",
+                    "pane swap changed the writer or draft")
+            pane_map(1, shortcut=True)
+            pick(8, swap=True)
+            require(nested()["saved"]["tree"] == geometry["saved"]["tree"], "second swap changed the grid")
+            pane_map(8)
+            pick(1)
+            wait(lambda: state()["current_tab"] == epochs[0] and state()["writable"], "wrong pane selected")
+            pane_map(1)
+            pick(8)
+            wait(lambda: state()["current_tab"] == epochs[-1] and state()["writable"], "could not return to original pane")
+            require(state()["draft"] == "UNSENT_NESTED_DRAFT", "number selection lost the draft")
             driver.clear("#input")
             driver.click("#split-focused-rows")
             wait(lambda: "Eight panes" in state()["status"], "eight-pane limit not explained")
@@ -260,6 +305,7 @@ def run(args):
                     "binary_sha256":args.sha256,"eight_distinct_live_ptys":True,"all_observers_painted":True,
                     "normal_ui_recursive_splits":True,"explicit_restart_restores_eight_fresh_ptys":True,"zoom_preserves_draft":True,"nested_layout_saved":True,
                     "layout_presets_preserve_draft_and_ptys":True,"previous_restores_original_tree":True,"grid_restored_after_restart":True,
+                    "map_matches_visible_panes":True,"targeted_swap_preserves_writer":True,"number_selection_restores_draft":True,
                     "immediate_split_close_and_all_children_reaped":True,"before_restore":before_restore,"identities":identities,"geometry":geometry}
             (output/"result.json").write_text(json.dumps(result,indent=2)+"\n")
             print(json.dumps(result),flush=True)
