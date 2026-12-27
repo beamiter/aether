@@ -18,10 +18,11 @@ import {compatibleLocalPresentation,migrateWorkspaceTabGroupMetadata,migrateWork
 import {createTerminalPaneGroups,validPaneGroupMetadata} from '../web/terminal-pane-groups.js';
 import {installTerminalCursor} from '../web/terminal-cursor.js';
 import {admittedRows,rowCell,DenseChannelRow} from '../web/channel-rows.js';
+import {installPaneMap} from '../web/pane-map.js';
 import {paneInputIntent} from '../web/pane-input-intent.js';
 import {followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret} from '../web/ime-geometry.js';
 import {installTerminalKeys,modifierKey,physicalStamp,terminalKeyName} from '../web/terminal-keys.js';
-import {arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from '../web/pane-geometry.js';
+import {arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,swapPanes,removePaneTree} from '../web/pane-geometry.js';
 import {makePassiveSurfaces} from '../web/passive-surfaces.js';
 import {acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from '../web/ssh-reload.js';
 import {createSshPollController} from '../web/ssh-poll-controller.js';
@@ -103,7 +104,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
- const context={noteWallpaperActivity,createArtifactHitTest,installCodexScroll,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={installPaneMap,swapPanes,noteWallpaperActivity,createArtifactHitTest,installCodexScroll,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
@@ -7204,4 +7205,135 @@ test('adding a parked SSH pane retires the fixed three-pane controls without swi
  assert.equal(observed?.[1].action.view_id,viewId);
  assert.deepEqual(observed[1].action.owner,remote);
  assert(!calls.some(([name,args])=>name==='activate_local_tab'||name==='ssh_terminal'&&args.action.operation==='view'));
+});
+
+function paneMapControls(h){
+ const dialog=h.el('#pane-map'),rows=()=>h.el('#pane-map-grid').options;
+ return {dialog,rows,open:()=>h.click('#pane-map-open'),
+  key:(key,code,extra={})=>dialog.handlers.keydown({key,code,preventDefault(){this.defaultPrevented=true;},...extra})};
+}
+
+test('pane map takes a number only from a visible split and holds repeats away from the destination',async()=>{
+ const {h,press,switches,palette}=await workspaceNavigation();
+ const map=paneMapControls(h);
+ const open=()=>press('m','KeyM',{ctrlKey:true,altKey:true});
+ assert.equal(await open(),undefined);
+ assert(!map.dialog.open);
+ await h.click('#new-local-tab');await h.click('#split-local');
+ assert(await open());
+ assert(map.dialog.open);
+ assert.equal(map.rows().length,2);
+ assert.equal(map.rows()[1].getAttribute('aria-current'),'true');
+ map.key('3','Digit3');
+ map.key('1','Digit1',{isComposing:true});
+ assert(map.dialog.open);
+ await map.key('1','Digit1');
+ assert(!map.dialog.open);
+ assert.deepEqual(switches,[2,1]);
+ assert(await press('1','Digit1',{repeat:true}));
+ h.keyup({key:'1',code:'Digit1'});
+ assert(!await press('1','Digit1',{}));
+ palette.setShortcuts([{action:'pane:map',key:'f8',display:'F8'}]);
+ assert(await press('F8','F8',{}));
+ assert(map.dialog.open);
+ map.key('Escape','Escape');
+ assert(!map.dialog.open);
+ assert.deepEqual(switches,[2,1]);
+});
+
+test('pane map swaps a chosen nonadjacent pane in a three-pane preview, preserving draft and ratios',async()=>{
+ const {h,calls,refuseNext}=await threePanePresetHarness();
+ await h.click('#split-three-local');
+ const heading=h.el('#active-pane'),balance=h.el('#split-balance'),stack=h.el('#split-stack-balance');
+ balance.value='61';balance.handlers.input();
+ stack.value='37';stack.handlers.input();
+ h.el('#input').value='not submitted';
+ const map=paneMapControls(h);
+ calls.length=0;
+ await map.open();
+ assert.equal(heading.dataset.slot,'2');
+ assert.equal(map.rows().length,3);
+ await map.key('@','Digit2',{shiftKey:true});
+ assert(!map.dialog.open);
+ assert.equal(heading.dataset.slot,'1');
+ assert.equal(balance.value,'61');
+ assert.equal(stack.value,'37');
+ assert.equal(h.el('#input').value,'not submitted');
+ await map.open();
+ await h.click('#pane-map-swap');
+ assert.equal(map.dialog.dataset.swap,'true');
+ refuseNext();
+ await map.rows()[0].handlers.click({});
+ assert.equal(heading.dataset.slot,'1');
+ assert.match(h.el('#status').textContent,/preview update refused/);
+ assert(!calls.some(([name])=>name==='activate_local_tab'||name==='key_event_shell'));
+});
+
+test('pane map discards stale nodes on layout, visibility and membership changes',async()=>{
+ const {h,switches}=await workspaceNavigation();
+ await h.click('#new-local-tab');await h.click('#split-local');
+ const map=paneMapControls(h);
+ await map.open();
+ const stale=map.rows()[0];
+ await h.click('#pane-layout-rows');
+ assert(!map.dialog.open);
+ await map.open();
+ stale.handlers.click({});
+ assert(map.dialog.open);
+ h.visibility(true);
+ assert(!map.dialog.open);
+ assert.equal(map.rows().length,0);
+ h.visibility(false);
+ await map.open();
+ await h.click('#split-focused-columns');
+ assert(!map.dialog.open);
+ await map.open();
+ assert.equal(map.rows().length,3);
+ stale.handlers.click({});
+ assert.deepEqual(switches,[2,3]);
+ map.key('Escape','Escape');
+ await h.click('#maximize-active-pane');
+ await map.open();
+ assert(!map.dialog.open);
+});
+
+test('pane map honors private labels and can swap a mixed SSH peer without switching writers',async()=>{
+ const {h,calls}=await threePanePresetHarness(true);
+ await h.click('#split-three-local');
+ const select=h.el('#split-pane-source');
+ select.value=select.options.find(option=>Number(option.value)>0xffffffff).value;
+ await h.click('#split-tab-columns');await tick();
+ await h.click('#workspace-group-private-title');
+ const map=paneMapControls(h);
+ await map.open();
+ assert.equal(map.rows().length,4);
+ assert.deepEqual(map.rows().map(button=>button.title).join(','),'Private pane 1,Private pane 2,Private pane 3,Private pane 4');
+ calls.length=0;
+ await map.rows()[3].handlers.click({shiftKey:true});
+ assert(!map.dialog.open);
+ await map.open();
+ assert.equal(map.rows()[3].getAttribute('aria-current'),'true');
+ assert(!calls.some(([name,args])=>name==='activate_local_tab'||name==='ssh_terminal'&&args.action.operation==='view'));
+});
+
+test('pane map arrow navigation follows geometry and falls back to a list for tiny panes',async()=>{
+ const {h,switches}=await workspaceNavigation();
+ await h.click('#new-local-tab');await h.click('#split-local');
+ const map=paneMapControls(h);
+ h.el('#peer-pane').getBoundingClientRect=()=>({left:0,top:80,width:42,height:100});
+ await map.open();
+ assert.equal(map.dialog.dataset.compact,'true');
+ let selected;
+ const [first,second]=map.rows();
+ for(const button of [first,second])button.focus=()=>{selected=button;};
+ map.key('ArrowLeft','ArrowLeft',{target:second});
+ assert.equal(selected,first);
+ map.key('End','Numpad1',{target:first});
+ assert.equal(selected,second);
+ map.key('Home','Home',{target:second});
+ assert.equal(selected,first);
+ assert(map.dialog.open);
+ await map.key('Enter','Enter',{target:first});
+ assert.deepEqual(switches,[2,1]);
+ assert(!map.dialog.open);
 });

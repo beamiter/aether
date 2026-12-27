@@ -121,7 +121,14 @@ export function swapPaneWithNext(tree, active) {
   const ordered=[...rectangles.keys()];
   if(ordered.length<2)return tree;
   const next=ordered[(ordered.indexOf(active)+1)%ordered.length];
-  return mapPaneTree(tree,value=>value===active?next:value===next?active:value);
+  return swapPanes(tree,active,next);
+}
+
+export function swapPanes(tree, active, target) {
+  const rectangles=paneRectangles(tree);
+  if(!rectangles?.has(active)||!rectangles.has(target))return null;
+  if(active===target)return tree;
+  return mapPaneTree(tree,value=>value===active?target:value===target?active:value);
 }
 
 export function equalizePaneTree(tree) {

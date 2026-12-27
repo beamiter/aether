@@ -422,3 +422,114 @@
   #git-find :is(input,select,button) {font-size: .87rem; padding-inline: 3px;}
   #git-find-count {font-size: .82rem;}
 }
+
+/* Keep the real terminal output legible beneath numbered hit targets. */
+#pane-map-open .ui-icon {width: 15px; height: 15px; vertical-align: middle; margin-right: 5px;}
+#pane-map {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+#pane-map::backdrop {background: rgba(4, 8, 14, .48); backdrop-filter: none;}
+#pane-map-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 8px auto;
+  padding: 6px 8px 6px 16px;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+#pane-map-bar [role=group] {display: flex; padding: 3px; border-radius: 8px; background: var(--surface-input);}
+#pane-map-bar button {padding: 5px 11px; background: transparent; border-color: transparent;}
+#pane-map-bar button:enabled:hover {background: var(--surface-control-hover);}
+#pane-map-bar button[aria-pressed=true] {background: var(--active-bg); color: var(--active-text);}
+#pane-map-hint {color: var(--muted); font-size: .94rem;}
+#pane-map #pane-map-close {display: flex; padding: 7px; color: var(--muted);}
+#pane-map-grid button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  box-sizing: border-box;
+  gap: 8px;
+  padding: 4px;
+  border-radius: 9px;
+  border: 2px solid transparent;
+  overflow: hidden;
+  color: var(--ui-text);
+  background: transparent;
+  --highlight: var(--accent);
+}
+#pane-map[data-compact=false] #pane-map-grid button {position: absolute;}
+#pane-map[data-swap=true] #pane-map-grid button:not([aria-current]) {--highlight: var(--warning);}
+#pane-map-grid button[aria-current] {border-color: var(--accent-border);}
+#pane-map-grid button:enabled:is(:hover,:focus-visible) {
+  border-color: var(--highlight);
+  background: color-mix(in srgb, var(--highlight) 13%, transparent);
+  outline: none;
+}
+#pane-map-grid kbd {
+  display: grid;
+  place-items: center;
+  width: 1.65em;
+  height: 1.65em;
+  font: 700 clamp(20px, 2.6vw, 38px)/1 system-ui, sans-serif;
+  border-radius: .36em;
+  color: var(--highlight);
+  background: var(--panel);
+  border: 1px solid var(--highlight);
+  box-shadow: var(--shadow-md);
+}
+#pane-map-grid button[aria-current] kbd {color: var(--active-text); background: var(--active-bg);}
+#pane-map-grid span {
+  box-sizing: border-box;
+  max-width: min(95%, 30rem);
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#pane-map[data-compact=false] button[data-small=true] span {display: none;}
+#pane-map-grid button[data-small=true] kbd {font-size: 18px;}
+#pane-map[data-compact=true] #pane-map-grid {
+  margin: 8px auto;
+  padding: 6px;
+  width: min(32rem, calc(100% - 28px));
+  background: var(--panel);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+#pane-map[data-compact=true] #pane-map-grid button {
+  position: static;
+  flex-direction: row;
+  width: 100% !important;
+  height: auto !important;
+  justify-content: start;
+}
+#pane-map[data-compact=true] #pane-map-grid kbd {font-size: 18px; flex: none; box-shadow: none;}
+#pane-map[data-compact=true] #pane-map-grid span {background: transparent; box-shadow: none;}
+@media (max-width: 600px) {
+  #pane-map-bar {gap: 6px; padding-left: 8px;}
+  #pane-map-hint {display: none;}
+}
+@media (max-width: 340px) {
+  #pane-map-title {display: none;}
+}

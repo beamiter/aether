@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangePaneTree,splitPaneTree,directionalPaneNeighbor as neighbor, paneRectangles, nestedPaneGeometry, retainedPaneTree,swapPaneWithNext,equalizePaneTree,resizePaneTree} from '../web/pane-geometry.js';
+import {arrangePaneTree,splitPaneTree,directionalPaneNeighbor as neighbor, paneRectangles, nestedPaneGeometry, retainedPaneTree,swapPanes,swapPaneWithNext,equalizePaneTree,resizePaneTree} from '../web/pane-geometry.js';
 
 test('legacy pairs translate by arrangement and keep epoch order, even out of roster order',()=>{
   const rows=retainedPaneTree([9,3],'vertical');
@@ -203,4 +203,19 @@ test('Previous requires exactly the retained local and SSH identities and a vali
   assert.equal(arrangePaneTree(tree,7,'columns'),null);
   assert.equal(arrangePaneTree(tree,1,'other'),null);
   assert.equal(arrangePaneTree({epoch:2},2,'rows'),null);
+});
+
+test('explicit swaps move only the two requested identities and keep all split boundaries',()=>{
+  const source=freezeTree(mixedFixture());
+  const before=paneRectangles(source);
+  for(const left of before.keys())for(const right of before.keys()){
+    const next=swapPanes(source,left,right);
+    if(left===right)assert.equal(next,source);
+    const after=paneRectangles(next);
+    for(const [key,box] of before)assert.deepEqual(after.get(key===left?right:key===right?left:key),box);
+    assert.deepEqual(swapPanes(next,right,left),source);
+  }
+  assert.equal(swapPanes(source,1,999),null);
+  assert.equal(swapPanes(source,999,1),null);
+  assert.equal(swapPanes(null,1,1),null);
 });

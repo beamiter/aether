@@ -30,8 +30,9 @@ import {installGitReview} from './git-review.js';
 import {installSidebarTabs,setTabLabel,distinguishTabs} from './sidebar-tabs.js';
 import {admittedRows,rowCell} from './channel-rows.js';
 import { installTerminalKeys, modifierKey, physicalStamp, terminalKeyName } from './terminal-keys.js';
+import {installPaneMap} from './pane-map.js';
 import {paneInputIntent} from './pane-input-intent.js';
-import {arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree} from './pane-geometry.js';
+import {arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,swapPanes,removePaneTree} from './pane-geometry.js';
 import {makePassiveSurfaces} from './passive-surfaces.js';
 import {installTerminalMouse} from './terminal-mouse.js';
 import {installTerminalFocus} from './terminal-focus.js';
@@ -192,6 +193,8 @@ let maximizedPane=null;
 let splitEnabled=false,splitEpochs=[],splitLayout=1,layoutSerial=1,settingSplit=false,peerState=null;
 let tripleEpochs=[],passiveTargets=[null,null],nestedTree=null;
 const paneLayouts=document.querySelector('#pane-layouts');
+const paneMapButton=document.querySelector('#pane-map-open');
+let paneMap;
 const previousLayouts=new Map();
 const panePresets=[
   ['grid','Arrange panes in a grid'],
@@ -1137,6 +1140,9 @@ function renderSplit(){
   if(target||triple)renderSplitBalance(triple);
   renderNested();
   paneLayouts.hidden=maximizePane.hidden||!!maximizedPane;
+  paneMapButton.hidden=paneLayouts.hidden;
+  paneMapButton.disabled=paneMapButton.hidden||splitToggle.disabled;
+  paneMap?.check();
   refreshPaneLayouts();
   const heading=document.querySelector('#active-pane-heading');
   heading.hidden=!owner||!(target||triple||nestedIsVisible());heading.disabled=splitToggle.disabled;
@@ -4991,6 +4997,49 @@ function splitPanes(){
   }
   return rows;
 }
+function visiblePaneTargets(){
+  const peer=observerTarget();
+  return [
+    {element:activePane,epoch:activePaneKey()},
+    ...(peer?[{element:peerPane,epoch:peer.epoch}]:[]),
+    ...passivePanes.map(({section},index)=>({element:section,epoch:passiveTargets[index]?.epoch})),
+  ].filter(target=>!target.element.hidden&&Number.isInteger(target.epoch));
+}
+function canMapPanes(){
+  return !paneMapButton.hidden&&!paneMapButton.disabled&&!dividerDrag&&canNavigateTabs()&&!lineInputPending();
+}
+function capturePaneMap(){
+  if(!canMapPanes())return null;
+  const tree=currentPaneTree(),rects=paneRectangles(tree),active=activePaneKey();
+  const group=paneGroups.snapshot(displayedPaneGroup);
+  if(!group||group.selected!==active||!rects?.has(active)||rects.size<2)return null;
+  const surfaces=new Map(visiblePaneTargets().map(({epoch,element})=>[epoch,element]));
+  const rows=[];
+  for(const key of rects.keys()){
+    const element=surfaces.get(key),binding=paneBinding(key,group);
+    if(!element||!binding||!group.panes.includes(key))return null;
+    const available=!binding.viewId||!sshTabsById.get(binding.viewId)?.disconnected;
+    rows.push({key,id:key,element,available,current:key===active,target:binding.owner,
+      label:binding.viewId?binding.label:paneTitle(key,group),shell:binding.label});
+  }
+  // Several shells often share a directory. Use the same public or
+  // anonymized label as their headings to disambiguate repeated titles.
+  const labels=rows.map(row=>row.label);
+  for(const row of rows){
+    if(row.shell!==row.label&&labels.indexOf(row.label)!==labels.lastIndexOf(row.label))
+      row.label=row.shell+' · '+row.label;
+  }
+  if(rows.filter(row=>row.available).length<2||!rows.some(row=>row.current&&row.available&&row.target===owner))return null;
+  return {tree,active,rows,group:group.id,layout:splitLayout};
+}
+function openPaneMap(){
+  if(!canMapPanes())return;
+  paneMenu.open=false;
+  if(!paneMap.open()){
+    status.textContent='Pane map requires two available panes in this tab.';
+    focusTerminal();
+  }
+}
 function splitTarget(step,pass={}){
   const rows=pass.splitPanes??=splitPanes();
   const index=rows.findIndex(row=>row.current&&row.target===owner);
@@ -5378,6 +5427,9 @@ const actions=[
     shortcutTargets:[maximizePane],enabled:()=>!maximizePane.hidden&&!maximizePane.disabled,
     unavailableReason:()=> 'Requires a visible split layout.',run:togglePaneMaximize},
   {label:'Restore split layout',enabled:()=>!!maximizedPane&&!maximizePane.disabled,run:togglePaneMaximize},
+  {id:'pane:map',label:'Pane map · focus or swap numbered panes',shortcuts:[['ctrl+alt+m','Ctrl+Alt+M']],
+    shortcutTargets:[paneMapButton],enabled:canMapPanes,shortcutEnabled:canMapPanes,
+    unavailableReason:()=> 'Requires a visible split layout.',run:openPaneMap},
   ...splitNavigationActions,
   ...directionalPaneActions,
   ...paneAdjustmentActions,
@@ -5679,6 +5731,16 @@ const commandPalette=installTerminalShell(document,{
     return inTerminal||inBlocks;
   },
 });
+paneMap=installPaneMap(document,{
+  capture:capturePaneMap,restore:focusTerminal,holdKey:commandPalette.holdKey,
+  activate:(view,row,swap)=>{
+    if(!swap)return selectTerminalTab(row,splitPanes);
+    return adjustPanes(tree=>view.layout===splitLayout&&view.group===displayedPaneGroup&&
+      activePaneKey()===view.active&&paneBinding(row.key)?.owner===row.target
+      ?swapPanes(tree,view.active,row.key):null);
+  },
+});
+paneMapButton.addEventListener('click',openPaneMap);
 const shortcutSettings=installShortcutSettings(document,invoke,commandPalette);
 terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,listPanes:terminalPanes,onSelected:focusTerminal,selectTab:async (tab,panes)=>{
   if(localTabInputPending())return false;
@@ -5831,11 +5893,7 @@ const paneDrag=installPaneDrag(document,{
       recordLocalLayout();renderLocalTabs();
     }
   },
-  targets:()=>[
-    {element:activePane,epoch:activePaneKey()},
-    ...(observerTarget()?[{element:peerPane,epoch:observerTarget().epoch}]:[]),
-    ...passivePanes.flatMap(({section},index)=>section.hidden?[]:[{element:section,epoch:passiveTargets[index]?.epoch}]),
-  ].filter(target=>!target.element.hidden&&Number.isInteger(target.epoch)),
+  targets:visiblePaneTargets,
   move:(snapshot,target,edge,destination)=>{
     const tree=destination?.tree??currentPaneTree();
     if(!paneRectangles(tree)?.has(target)||snapshot.epoch===target)return;

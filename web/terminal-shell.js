@@ -22,6 +22,7 @@ const terminalAliases = new Map([
   ['pane:recent', '最近窗格', '最近分屏', '切回窗格'],
   ['terminal:split_vertical', '左右分屏', '左右拆分', '左右分栏'],
   ['terminal:split_horizontal', '上下分屏', '上下拆分', '上下分栏'],
+  ['pane:map', '窗格地图', '窗格编号', '选择窗格', '交换窗格'],
   ['pane:layout_grid', '网格布局', '平铺窗格', '网格分屏'],
   ['pane:layout_columns', '等宽列', '窗格等宽', '等宽分栏'],
   ['pane:layout_rows', '等高行', '窗格等高', '等高分屏'],
@@ -455,6 +456,6 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }, true);
   document.defaultView?.addEventListener('blur', () => heldKeys.clear());
   setShortcuts([]);
-  return {refreshAvailability, isOpen: () => dialog.open, setShortcuts, shortcuts,
+  return {refreshAvailability, holdKey, isOpen: () => dialog.open, setShortcuts, shortcuts,
     matchesShortcut: (id, event) => bindings.get(keyboardChord(event))?.action.id === id};
 }
