@@ -402,8 +402,12 @@ whole number of device pixels but the column width is fractional. For
 example, 10 × 20 cells become 12.5 × 25 pixels at 125% scale. It repairs
 cursor and curved underline pixels on whole glyph boundaries. On the v9
 binary channel, Rust packs simple rows with up to six style runs directly
-when their palette fits. Wide cells, grapheme clusters, hyperlinks, images
-and colored underlines retain the general encoding path.
+when their palette fits. This includes wide characters, with the lead and
+continuation cells retaining their own styling. Multi-character grapheme
+clusters, hyperlinks, images and colored underlines use the general path.
+When scrolling at 1×, the active grid can reuse glyphs already drawn into
+its cache. Adjacent cached tiles can share one draw across wide and narrow
+characters.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until

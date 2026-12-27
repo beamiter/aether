@@ -1,6 +1,7 @@
 import {createTruecolorPainter} from '../web/truecolor-raster.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {acceptFull,acceptUpdate,clearPaint,configureTerminalFont,paint,setTerminalPaper} from '../web/frames.js';
+import {acceptChannelFrame} from '../web/frames-v4.js';
 import {cursorTarget} from '../web/viewport.js';
 const demo=()=>JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
 test('accept actual Rust engine fixture and isolate external mutation',()=>{const raw=demo(),f=acceptFull(null,raw);raw.rows[0][0].text='X';assert.notEqual(f.rows[0][0].text,'X');assert.equal(f.cols,64);});
@@ -1084,8 +1085,7 @@ test('admitted sparse backgrounds reuse fillStyle across spans and preserve inte
  assert.equal(interleaved.fill,a,'the final caller-visible style remains the last background');
 });
 
-test('owned neutral atlas blits join only adjacent width-one tiles with identical opaque pixels',()=>{
- function model(){
+function atlasModel(){
   let textureInk=0;
   const document={fonts:{status:'loaded',addEventListener(){}},createElement:()=>surface(false).canvas};
   function surface(main){
@@ -1098,6 +1098,7 @@ test('owned neutral atlas blits join only adjacent width-one tiles with identica
       if(!clip||(column>=clip[0]&&column<clip[0]+clip[2]&&row>=clip[1]&&row<clip[1]+clip[3]))data[row*width+column]=value;
    };
    const g={globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
+    lineWidth:1,getContextAttributes:()=>({willReadFrequently:false}),
     get globalAlpha(){return alpha;},set globalAlpha(value){alpha=value;},
     get fillStyle(){return fill;},set fillStyle(value){fill=value;},
     get font(){return font;},set font(value){font=value;},
@@ -1112,7 +1113,7 @@ test('owned neutral atlas blits join only adjacent width-one tiles with identica
      assert.equal(sw,dw*scale);assert.equal(sh,dh*scale);
      assert.ok(sx>=0&&sy>=0&&sx+sw<=source.width&&sy+sh<=source.height);
      draws.push([sx,sy,sw,sh,dx,dy,dw,dh]);
-     const pixels=source.words();
+     const pixels=source===canvas?source.words().slice():source.words();
      for(let row=0;row<sh;row++)for(let column=0;column<sw;column++)
       rect(dx*scale+column,dy*scale+row,1,1,pixels[(sy+row)*source.width+sx+column]);
     }};
@@ -1122,7 +1123,10 @@ test('owned neutral atlas blits join only adjacent width-one tiles with identica
    return {canvas,g,draws,words:()=>data,ink:()=>nativeInk};
   }
   return {...surface(true),textureInk:()=>textureInk};
- }
+}
+
+test('owned neutral atlas blits join adjacent narrow and wide tiles without crossing source rows',()=>{
+ const model=atlasModel;
  function admitted(text,wide=false){
   const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
   const rows=raw.rows.map(row=>row.map((cell,index)=>({...cell,text:text[index]})));
@@ -1148,7 +1152,7 @@ test('owned neutral atlas blits join only adjacent width-one tiles with identica
  const wide=admitted(pattern,true),wideShared=model(),wideOwned=model();
  paint(wideShared.canvas,wide,1);paint(wideOwned.canvas,wide,1,undefined,options);
  assert.deepEqual(wideOwned.words(),wideShared.words());
- assert.ok(wideOwned.draws.some(draw=>draw[4]===60&&draw[2]===24&&draw[6]===24),'wide glyph keeps its standalone original blit');
+ assert.deepEqual(wideOwned.draws[0],[0,0,192,24,0,0,192,24],'one strip includes both sides of the wide glyph');
  for(const [label,configure,scale]of [
   ['fractional',()=>{},1.25],['filter',g=>{g.filter='blur(1px)';},1],
   ['shadow',g=>{g.shadowOffsetX=1;},1],['alpha',g=>{g.globalAlpha=.75;},1],
@@ -1169,6 +1173,46 @@ test('owned neutral atlas blits join only adjacent width-one tiles with identica
  const tiny=smallPaintFrame({cols:8,rows:1,cursor_visible:false}),tinyCanvas=model();
  paint(tinyCanvas.canvas,tiny,1,undefined,options);
  assert.equal(tinyCanvas.draws.length,0);assert.equal(tinyCanvas.ink(),8);
+});
+
+test('active 1x scroll reuses complete mixed-width rows only from a matching default atlas',()=>{
+ const owner={session:'warm',epoch:1};
+ const stamp={version:9,session:'warm',epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
+  cursor_col:0,cursor_row:7,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
+ const row=shift=>({wrapped:false,cells:Array.from({length:80},(_,x)=>{
+  const text='ABCD界 文 EFGHIJKL'[(x+shift)%16];
+  return {text,width:text===' '?0:/[界文]/.test(text)?2:1,style:0,foreground:'#ffffff',
+   background:text===' '?'#aabbcc':'#112233'};
+ })});
+ const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:80,rows:Array(8).fill(row(0))}),owner);
+ const moved=exposed=>acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
+  base_revision:'1',moves:[{from:1,to:0,count:7}],rows:[{index:7,row:exposed}]}),owner);
+ const after=moved(row(8)),options={ownedOpaqueContext:true,cursorLayer:true};
+ function scroll(setup=()=>{},frame=after,opts=options){
+  const h=atlasModel();
+  paint(h.canvas,base,1,undefined,opts);
+  h.draws.length=0;
+  setup(h.g,h.canvas.ownerDocument);
+  paint(h.canvas,frame,1,undefined,opts);
+  assert.equal(h.textureInk(),14,'small paints never grow the atlas');
+  return h;
+ }
+ const fast=scroll();
+ assert.equal(fast.ink(),0);
+ assert.deepEqual(fast.draws.map(draw=>draw[2]),[960,96,192,192,192,192,96]);
+ for(const [setup,opts] of [
+  [g=>{g.getContextAttributes=()=>({willReadFrequently:true});}],[g=>{delete g.getContextAttributes;}],
+  [g=>{g.shadowBlur=1;}],[g=>{g.filter='blur(1px)';}],[(g,doc)=>{doc.fonts.status='loading';}],
+  [(g,doc)=>{doc.documentElement={lang:'ja'};}],[()=>{},{ownedOpaqueContext:true}],[()=>{},{cursorLayer:true}],
+ ]){
+  const fallback=scroll(setup,after,opts);
+  assert.equal(fallback.draws.length,1);
+  assert.equal(fallback.ink(),70);
+  assert.deepEqual(fast.words(),fallback.words());
+ }
+ const missing=row(8);
+ missing.cells[79].background='#efabcd';
+ assert.equal(scroll(undefined,moved(missing)).ink(),70,'an unfamiliar trailing background rejects the entire warm row');
 });
 
 test('owned neutral background bands merge only adjacent complete uniform dirty spans',()=>{

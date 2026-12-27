@@ -425,7 +425,7 @@ function glyphTileStart(used, span, columns) {
 function glyphKey(row,x,limit) {
   const cell = row[x];
   const {width:span,style,foreground,background,text} = cell;
-  if (!span || (style & CELL_CONCEALED)) return;
+  if ((span !== 1 && span !== 2) || (style & CELL_CONCEALED)) return;
   const underline = underlineKind(cell);
   if (text === ' ' && !underline && !(style & (8 | CELL_OVERLINE))) return;
   let trailing;
@@ -541,15 +541,19 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper) {
     columns:GLYPH_ATLAS_COLUMNS,atlasRows:Math.floor(GLYPH_ATLAS_COLUMNS*4/(scale*scale)),cacheOnly:true} : null;
 }
 
-function planGlyphAtlas(canvas, g, frame, damage, scale, paper) {
+function planGlyphAtlas(canvas, g, frame, damage, scale, paper, ownedScroll) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
       g.globalAlpha !== 1 || g.globalCompositeOperation !== 'source-over') return null;
   let damagedCells = 0;
   for (const {first,last} of damage) damagedCells += last - first;
   if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
-    // At 2x, copying already-rasterized tiles avoids reshaping the row.
-    return scale === 2 && damagedCells >= WARM_GLYPH_ATLAS_MIN_DAMAGE
+    // A new line on the active 1x grid can also reuse fully warmed tiles.
+    // WebKit's readback-optimized surface uses different font antialiasing
+    // from the default atlas surface, so leave it on native text.
+    return damagedCells >= WARM_GLYPH_ATLAS_MIN_DAMAGE && (scale === 2 ||
+      (scale === 1 && ownedScroll && cellBoundedCursorContext(g) &&
+       g.getContextAttributes?.()?.willReadFrequently === false))
       ? warmGlyphPlan(canvas,g,frame,damage,scale,paper) : null;
   }
 
@@ -1081,7 +1085,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // its own offscreen contexts, and each styled glyph restores this state.
   g.font = TERMINAL_FONT; g.textBaseline = 'top';
   // Integer backing pixels allow a pixel-for-pixel copy of a glyph tile.
-  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper) : null;
+  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper,
+    copy && cursorLayer && options?.ownedOpaqueContext === true) : null;
   const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan,paper));
   const batched = plan && !plan.cacheOnly && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles,paper);
   const canvasAtlas = plan && !batched && drawTiles(plan.tiles);
@@ -1149,18 +1154,20 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
             const left = pos % columns * width;
             const top = Math.floor(pos / columns) * height;
             let columnsToDraw = span;
-            if (stripBlits && span === 1) {
+            if (stripBlits) {
               const sourceEnd = (Math.floor(pos/columns)+1)*columns;
               while (x+columnsToDraw < limit && pos+columnsToDraw < sourceEnd) {
                 const next = slots[y*frame.cols+x+columnsToDraw];
-                if (!next || row[x+columnsToDraw].width !== 1 || positions[next-1] !== pos+columnsToDraw) break;
-                columnsToDraw++;
+                if (!next || positions[next-1] !== pos+columnsToDraw) break;
+                // Every admitted wide tile includes its continuation and
+                // both backgrounds within the same atlas row and damage span.
+                columnsToDraw += row[x+columnsToDraw].width;
               }
             }
             // Neutral, pixel-aligned adjacent tiles share the same 1:1 sampling.
-            // Never cross an atlas row, dirty interval, missing slot or wide glyph.
+            // Never cross an atlas row, dirty interval or missing slot.
             g.drawImage(source,left,top,width*columnsToDraw,height,x*cw,y*ch,cw*columnsToDraw,ch);
-            x += columnsToDraw-span;
+            x += columnsToDraw-1;
           } else if (!rasterized || !canRasterizeInk(row[x])) {
             paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered,foregroundReady);
           }
