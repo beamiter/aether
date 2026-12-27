@@ -260,6 +260,42 @@ selected text and checks that the search retains the same shell and attachment.
 Pass the desktop, its helper, `--sha256`, `--jsh`, and `--output`. Use
 `--backend wayland` to test the same journey in a private Wayland session.
 
+`scripts/test-command-history-load-webkit.py` uses the same launcher and
+arguments. It seeds the disposable profile with 2,000 long commands in
+distinct directories, then runs five commands in jsh. Four produce 1,250
+lines each. The test opens history with `Ctrl+Shift+H`, checks that both
+ends of the page stay visible on keyboard jumps, and narrows the list to
+one exact record. It checks the complete command and path in the F4
+preview and selects the last directory in the native menu.
+
+The same session opens completed-command search with `Ctrl+Shift+G`.
+It checks the 500-result limit, selects 24 matches, wraps back to the last
+one and verifies the output text, line, column and query focus. The shell
+completion cursor and empty draft must stay unchanged.
+
+Run on an isolated Linux test machine with WebKitWebDriver, a private
+loopback interface and the local SSH fixture dependencies. Point `bin` to
+the directory containing both built binaries, and put jsh on PATH.
+
+```bash
+app="$bin/tauri-terminal-lab"
+helper="$bin/aether-terminal-host"
+digest=$(sha256sum "$app" | cut -d' ' -f1)
+evidence=$(mktemp -d)
+args=("$app" "$helper" --sha256 "$digest" --jsh "$(command -v jsh)")
+xvfb-run -a -s '-screen 0 1600x1200x24 -nolisten tcp' dbus-run-session -- \
+  python3 -B scripts/test-command-history-load-webkit.py "${args[@]}" --output "$evidence/x11"
+dbus-run-session -- python3 -B scripts/test-command-history-load-webkit.py \
+  "${args[@]}" --backend wayland --output "$evidence/wayland"
+```
+
+In `result.json`, `lastChangeMs` runs from the first trusted key event to the
+last list or status mutation. `maxFrameGapMs` measures animation frame gaps.
+`scans`, `inserted` and `blockAttributes` count native block searches, list rows
+added and attribute changes in the command panel. Compare repeated runs of
+the same backend and build profile under similar load. Timings include
+WebDriver input pacing and have no pass threshold.
+
 `scripts/test-command-block-navigation-webkit.py` uses two real jsh PTYs to
 verify completed command order, failed command boundaries, bookmark wrapping,
 and the selected block's output edges. The test checks that each pane keeps

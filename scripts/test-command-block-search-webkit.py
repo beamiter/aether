@@ -208,17 +208,21 @@ def exercise(driver,owned,args):
     args.output.mkdir(parents=True,exist_ok=True);(args.output/'result.json').write_text(json.dumps(evidence,ensure_ascii=False,indent=2)+'\n');print(json.dumps(evidence,ensure_ascii=False),flush=True)
 
 
-if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('aether',type=Path);parser.add_argument('helper',type=Path)
+def run_test(flow,description):
+    parser=argparse.ArgumentParser(description=description);parser.add_argument('aether',type=Path);parser.add_argument('helper',type=Path)
     parser.add_argument('--sha256',required=True);parser.add_argument('--jsh',type=Path,required=True);parser.add_argument('--backend',choices=['x11','wayland'],default='x11');parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--compositor-libraries',type=Path);parser.add_argument('--runner-ssh-config',action='store_true');args=parser.parse_args()
     args.aether=args.aether.resolve(strict=True);args.helper=args.helper.resolve(strict=True);args.jsh=args.jsh.resolve(strict=True);assert BASE['digest'](args.aether)==args.sha256 and os.access(args.jsh,os.X_OK)
     with tempfile.TemporaryDirectory(prefix='aether-block-search-jsh-') as temporary:
         bin_dir=Path(temporary);(bin_dir/'jsh').symlink_to(args.jsh);previous={key:os.environ.get(key) for key in ['PATH','JSH_EXECUTION_JOURNAL']}
         os.environ['PATH']=str(bin_dir)+':'+os.environ.get('PATH','/usr/bin:/bin');os.environ['JSH_EXECUTION_JOURNAL']='1'
-        try:shared['exercise'](args.aether,args.helper,args.backend,args.compositor_libraries,use_runner_config=args.runner_ssh_config,terminal_flow=lambda driver,owned:exercise(driver,owned,args))
+        try:shared['exercise'](args.aether,args.helper,args.backend,args.compositor_libraries,use_runner_config=args.runner_ssh_config,terminal_flow=lambda driver,owned:flow(driver,owned,args))
         finally:
             for key,value in previous.items():
                 if value is None:os.environ.pop(key,None)
                 else:os.environ[key]=value
     assert BASE['digest'](args.aether)==args.sha256
+
+
+if __name__=='__main__':
+    run_test(exercise,__doc__)
