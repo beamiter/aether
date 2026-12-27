@@ -147,3 +147,57 @@ test('renderMarkdownPreview handles ordered lists, blockquotes, rules, tables, t
   assert.ok(made.includes('code'));
   assert.ok(!made.includes('a') && !made.includes('img'));
 });
+
+test('source whole words respect astral letters, combining marks and punctuation', () => {
+  const matches = (text, term) => {
+    const doc = sourceDocument(text);
+    return doc.find(term, false, true).hits.map(hit => doc.text.slice(hit.start, hit.end));
+  };
+  assert.deepEqual(matches('𠮷 a𠮷 𠮷b 𠮷𠮷 (𠮷) _𠮷 𠮷_', '𠮷'), ['𠮷', '𠮷']);
+  assert.deepEqual(matches('𐐀 𐐨# 𐐨_ a𐐨', '𐐀'), ['𐐀', '𐐨']);
+  assert.deepEqual(matches('cafe cafe\u0301 café', 'cafe'), ['cafe']);
+  assert.deepEqual(matches('e\u0301 e\u0301s', 'e\u0301'), ['e\u0301']);
+  assert.deepEqual(matches('xa.a.a', 'a.a'), ['a.a']);
+  assert.deepEqual(matches('value.𠮷 .𠮷name', '.𠮷'), ['.𠮷']);
+});
+
+test('source columns count displayed code points and line offsets include empty lines and EOF', () => {
+  const doc = sourceDocument('行🙂e\u0301\tX\r\n\n\u202e!\n');
+  assert.equal(doc.line(3), '\\u{202e}!');
+  for (let line = 1; line <= doc.lineCount; line++) {
+    const span = doc.lineRange(line);
+    assert.equal(doc.lineAt(span.start), line);
+    assert.equal(doc.lineAt(span.end), line);
+    let column = 1;
+    for (const character of doc.line(line)) {
+      const {start, end} = doc.columnRange(line, column++);
+      assert.equal(doc.text.slice(start, end), character);
+      assert.equal(doc.lineAt(start), line);
+    }
+    assert.equal(doc.columnRange(line, column), null);
+  }
+  for (const n of [0, -1, null, Infinity, 1.5, 99]) {
+    assert.equal(doc.columnRange(1, n), null);
+    assert.equal(doc.columnRange(n, 1), null);
+    if (n !== 0) assert.equal(doc.lineAt(n), null);
+  }
+  const long = sourceDocument('match' + '\n'.repeat(200000) + 'match\nmatch');
+  assert.deepEqual(long.find('match', true).hits.map(hit => hit.line), [1, 200001, 200002]);
+});
+
+test('whole-word search reuses adjacent delimiters and preserves exact UTF-16 hit offsets', () => {
+  const source = sourceDocument('x🙂x🙂\r\nx🙂\n𠮷');
+  assert.deepEqual(source.find('x🙂', true, true).hits, [
+    {line: 1, start: 0, end: 3}, {line: 1, start: 3, end: 6}, {line: 2, start: 7, end: 10},
+  ]);
+  assert.deepEqual(source.find('𠮷', true, true).hits, [{line: 3, start: 11, end: 13}]);
+});
+
+test('whole-word search skips long embedded repeats and bounds dense results', () => {
+  const source = sourceDocument('a'.repeat(262144));
+  assert.deepEqual(source.find('a'.repeat(2048), false, true), {hits: [], truncated: false});
+  const dense = sourceDocument('x.'.repeat(4097)).find('x.', true, true);
+  assert.equal(dense.hits.length, 4096);
+  assert.equal(dense.truncated, true);
+  assert.equal(dense.hits.at(-1).start, 8190);
+});

@@ -2025,7 +2025,7 @@
       </div>
       <div class="preview-nav-meta-row">
         <div class="preview-goto-wrap">
-          <input id="preview-goto-line" type="text" inputmode="numeric" placeholder="Line #" aria-label="Go to line" maxlength="10">
+          <input id="preview-goto-line" type="text" inputmode="text" placeholder="Line:col" aria-label="Go to line or line and column" maxlength="21" title="Go to line or line:column (Ctrl+G). Columns count displayed Unicode code points from 1.">
           <button id="preview-goto-btn" type="button">Go</button>
         </div>
         <span id="preview-source-find-status" role="status"></span>

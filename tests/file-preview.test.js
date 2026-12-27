@@ -1030,3 +1030,87 @@ test('copy-end caps omit only certified padding and never override resized refer
  const joined={version:9,cols:12,rows:[genuine,frame('md" tail    ').rows[0]],wrap_copy_ends:[9]};
  assert.equal(selectedPathAtCell(joined,0,6,['Read Me.md']),'Read Me.md','genuine interior spaces remain filename text');
 });
+
+test('Go to line:column selects a complete code point and anchors Find without retargeting Vim',async()=>{
+ const opened=[],h=panelHarness({openInVim:(...args)=>{opened.push(args);return true;}});
+ const jump=h.el('#preview-goto-line'),body=h.el('#preview-source'),query=h.el('#preview-source-query');
+ const status=h.el('#preview-source-find-status');
+ const raw='hit\r\nhit中🙂hit hit\r\nhit';
+ h.setFrame({...frame('src/App.tsx:1:2'),session:'pty-demo',epoch:1});
+ h.el('#preview-folder').files=[file('root/src/App.tsx',raw)];
+ h.el('#preview-folder').handlers.change();h.click();await h.el('#preview-confirm-local').handlers.click();
+ const go=value=>{jump.value=value; jump.handlers.keydown({key:'Enter',preventDefault(){}});};
+ const mark=()=>body.children[1].textContent;
+ go('2：5');
+ assert.equal(jump.value,'2:5');
+ assert.equal(mark(),'🙂');
+ assert.equal(status.textContent,'Line 2, column 5');
+ query.value='hit';query.handlers.input();
+ h.el('#preview-source-next').handlers.click();
+ assert.equal(body.children[0],'hit\nhit中🙂');
+ assert.equal(status.textContent,'Match 3 of 5');
+ go('2:5');h.el('#preview-source-prev').handlers.click();
+ assert.equal(status.textContent,'Match 2 of 5');
+ for (const name of ['prev','next']) {
+  go('2:7');h.el('#preview-source-'+name).handlers.click();
+  assert.equal(status.textContent,'Match 3 of 5');
+ }
+ query.value='';query.handlers.input();
+ assert.equal(mark(),'i');
+ assert.equal(jump.value,'2:7');
+ go('2');
+ assert.equal(mark(),'hit中🙂hit hit');
+ query.value='hit';query.handlers.input();
+ h.el('#preview-source-prev').handlers.click();
+ assert.equal(status.textContent,'Match 4 of 5');
+ await h.el('#preview-vim9').handlers.click();
+ assert.deepEqual(opened[0].slice(1),[1,2]);
+});
+
+test('invalid locations leave the reading position intact and valid columns reveal horizontal clipping',async()=>{
+ const {el}=panelHarness(),body=el('#preview-source'),code=el('#preview-code-frame');
+ const jump=el('#preview-goto-line'),status=el('#preview-source-find-status'),single=el('#preview-single');
+ const raw='\n'+ 'x'.repeat(32769)+'🙂';
+ single.files=[{name:'plain.txt',size:bytes(raw).byteLength,arrayBuffer:async()=>bytes(raw)}];
+ single.handlers.change();el('#preview-files').value='plain.txt';await el('#preview-show').handlers.click();
+ Object.assign(code,{clientWidth:160,scrollLeft:0});
+ body.markBounds={left:240,right:260};
+ jump.value='2:32770';
+ el('#preview-goto-btn').handlers.click();
+ assert.equal(body.children[1].textContent,'🙂');
+ assert.equal(code.scrollLeft,100);
+ const mark=body.children[1];
+ for (const location of ['2:','2.5','2:1z','+2','1:1','0','2:0','2:32771','3:1','2:1:3','2e2']){
+  jump.value=location;el('#preview-goto-btn').handlers.click();
+  assert.equal(body.children[1],mark);
+  assert.match(status.textContent,/Use line|No column|Choose line/);
+ }
+ jump.value='2:1';
+ jump.handlers.keydown({key:'Enter',keyCode:229});
+ assert.equal(body.children[1],mark);
+});
+
+test('source Find defers preedit, preserves the active hit on cancellation and deduplicates input',async()=>{
+ const {el}=panelHarness(),body=el('#preview-source'),query=el('#preview-source-query'),single=el('#preview-single');
+ const underlay=el('#preview-source-highlight'),next=el('#preview-source-next'),status=el('#preview-source-find-status');
+ body.classList={add(){},remove(){}};
+ const raw='first hit\nsecond hit\n结束';
+ single.files=[{name:'sample.ts',size:bytes(raw).byteLength,arrayBuffer:async()=>bytes(raw)}];
+ single.handlers.change();el('#preview-files').value='sample.ts';await el('#preview-show').handlers.click();
+ query.focus();query.value='hit';query.handlers.input();next.handlers.click();next.handlers.click();
+ const nodes=underlay.children;
+ query.handlers.compositionstart();query.value='zhong';query.handlers.input({isComposing:true});
+ next.handlers.click();query.handlers.keydown({key:'Enter'});
+ el('#file-preview').handlers.keydown({key:'F3'});
+ assert.equal(next.disabled,true);
+ assert.equal(underlay.children,nodes);
+ query.value='hit';query.handlers.compositionend();query.handlers.input();
+ query.handlers.keydown({key:'Enter',keyCode:229});
+ assert.equal(next.disabled,false);
+ assert.equal(underlay.children,nodes);
+ assert.equal(status.textContent,'Match 2 of 2');
+ query.handlers.compositionstart();query.value='结束';query.handlers.compositionend();
+ assert.notEqual(underlay.children,nodes);next.handlers.click();query.handlers.input();
+ assert.equal(status.textContent,'Match 1 of 1');
+ assert.equal(body.children[1].textContent,'结束');
+});

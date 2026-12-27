@@ -2228,6 +2228,12 @@ are excluded. The option starts off.
 
 ## Experimental local source preview
 
+Press `Ctrl+G` in the preview and enter a line or a position such as
+`12:3` or `12：3`. Columns start at 1 and count Unicode code points in the
+displayed line. A tab counts as one. Find starts from your jump and
+clearing the search returns to it. Manual jumps leave the original terminal
+reference and its byte column for Vim unchanged.
+
 Use `F3` and `Shift+F3` to move between search results in a source preview.
 In Markdown reading mode these keys return to the source to show the match.
 If any line exceeds 32,768 UTF-16 code units, **Long lines · wrap off**

@@ -409,8 +409,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    }
    setMarkdownFormat(false);
   }
-  activeMatch = -1;
-  selectLine(line, `Line ${line} of ${source.lineCount}`);
+  selectLine(line);
  });
 
  function updateCopyControls(){
@@ -422,7 +421,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(fontIncBtn) fontIncBtn.hidden = !hasSource;
   if(copyLineBtn){
    copyLineBtn.hidden = !hasSource;
-   copyLineBtn.disabled = !hasSource || selectedLine === null || source.line(selectedLine) === null;
+   copyLineBtn.disabled = !hasSource || selectedLine === null || source.lineRange(selectedLine) === null;
   }
   if(wrapToggle) wrapToggle.hidden = !hasSource || formatted;
  }
@@ -588,7 +587,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   // Keep sidebar keyboard shortcuts available after changing the mode.
   if (markdown && !panel.hidden) markdownToggle.focus({preventScroll:true});
  });
- let source = null, hits = [], activeMatch = -1, truncated = false, referenceLine = null;
+ let source = null, hits = [], activeMatch = -1, truncated = false;
+ let anchor = null, findOptions = null, composing = false;
 
  function markRange(start, end, revealColumns = false, kind = 'line') {
   const mark = document.createElement('mark');
@@ -612,59 +612,57 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   }
  }
 
- function selectLine(lineNumber, statusText = null) {
-  if (!source) return false;
-  const range = source.lineRange(lineNumber);
-  if (!range) {
-   if (findStatus) findStatus.textContent = `Line 1–${source.lineCount} only.`;
-   return false;
+ // Keep the last explicit jump separate from transient search hits. Clearing
+ // Find restores the jump without changing the editor handoff location.
+ function showAnchor() {
+  activeMatch = -1;
+  selectedLine = anchor?.line ?? null;
+  if (gotoInput) gotoInput.value = anchor?.label ?? '';
+  if (anchor) {
+   const {range, column, status} = anchor;
+   markRange(range.start, range.end, column !== null, column === null ? 'line' : 'column');
+   if (findStatus) findStatus.textContent = status;
   }
-  selectedLine = lineNumber;
-  if (gotoInput) gotoInput.value = String(lineNumber);
-  markRange(range.start, range.end, false, 'line');
   updateGutter();
   updateCopyControls();
-  if (findStatus && statusText !== null) findStatus.textContent = statusText;
-  return true;
  }
 
- function showReferenceLine() {
-  const range = source?.lineRange(referenceLine);
-  if (range) {
-   selectedLine = referenceLine;
-   if (gotoInput) gotoInput.value = String(referenceLine);
-   markRange(range.start, range.end, false, 'line');
-   updateGutter();
-   updateCopyControls();
+ function selectLine(line, column = null, referenced = false) {
+  if (!source) return;
+  const range = column === null ? source.lineRange(line) : source.columnRange(line, column);
+  if (!range) {
+   if (!findStatus) return;
+   if (referenced) findStatus.textContent = 'Referenced line is outside this snapshot.';
+   else if (column !== null && source.lineRange(line)) findStatus.textContent = `No column ${column} on line ${line}.`;
+   else findStatus.textContent = `Choose line 1–${source.lineCount}.`;
+   return;
   }
-  if (referenceLine !== null && findStatus) {
-   findStatus.textContent = range ? `Referenced line ${referenceLine}` : 'Referenced line is outside this snapshot.';
-  }
+  const label = column === null ? String(line) : `${line}:${column}`;
+  const status = referenced ? `Referenced line ${line}` : column === null
+    ? `Line ${line} of ${source.lineCount}` : `Line ${line}, column ${column}`;
+  anchor = {line, column, range, label, status};
+  showAnchor();
  }
 
  function jumpFromInput() {
   if (!source || !gotoInput) return;
-  const line = Number.parseInt(gotoInput.value.trim(), 10);
-  if (!Number.isSafeInteger(line) || line < 1 || line > source.lineCount) {
-   if (findStatus) findStatus.textContent = `Choose line 1–${source.lineCount}.`;
+  const position = /^(\d{1,10})(?:[:：](\d{1,10}))?$/u.exec(gotoInput.value.trim());
+  if (!position) {
+   if (findStatus) findStatus.textContent = 'Use line or line:column.';
    return;
   }
-  activeMatch = -1;
-  selectLine(line, `Line ${line} of ${source.lineCount}`);
+  selectLine(Number(position[1]), position[2] ? Number(position[2]) : null);
  }
 
  gotoBtn?.addEventListener?.('click', jumpFromInput);
  gotoInput?.addEventListener?.('keydown', event => {
-  if (event.key !== 'Enter' || event.isComposing) return;
+  if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
   jumpFromInput();
  });
  gutterEl?.addEventListener?.('click', event => {
-  const line = Number.parseInt(event.target?.dataset?.line || '', 10);
-  if (Number.isSafeInteger(line)) {
-   activeMatch = -1;
-   selectLine(line, `Line ${line} of ${source.lineCount}`);
-  }
+  const line = Number(event.target?.dataset?.line);
+  if (Number.isSafeInteger(line)) selectLine(line);
  });
  // Clicking a line inside source text (without dragging a selection) selects it so Copy line works directly.
  body?.addEventListener?.('click', () => {
@@ -676,28 +674,31 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    if (!range) return;
    range.selectNodeContents(body);
    range.setEnd(sel.anchorNode, sel.anchorOffset);
-   const prefix = range.toString();
-   let line = 1;
-   for (let k = 0; k < prefix.length; k++) if (prefix[k] === '\n') line++;
-   if (line >= 1 && line <= source.lineCount && line !== selectedLine) {
-    activeMatch = -1;
-    selectLine(line, `Line ${line} of ${source.lineCount}`);
-   }
+   const line = source.lineAt(range.toString().length);
+   if (line !== null && (line !== selectedLine || activeMatch !== -1 || anchor?.column != null)) selectLine(line);
   } catch {}
  });
 
  function findResults() {
-  if (!source || !query) return;
-  ({hits, truncated} = source.find(query.value, matchCase.checked, !!wholeWord?.checked));
-  activeMatch = -1;
+  if (!source || !query || composing) return;
+  const value = query.value, sensitive = !!matchCase.checked, word = !!wholeWord?.checked;
+  // A canceled composition or duplicate input must preserve the active
+  // occurrence and the existing syntax nodes.
+  if (!findOptions || findOptions.value !== value || findOptions.sensitive !== sensitive || findOptions.word !== word) {
+   findOptions = {value, sensitive, word};
+   ({hits, truncated} = source.find(value, sensitive, word));
+   activeMatch = -1;
+   findStatus.textContent = value ? sourceMatchStatus(hits, activeMatch, truncated) : '';
+   body.textContent = source.text;
+   updateSyntaxUnderlay();
+   if (!value) showAnchor();
+  }
   previous.disabled = next.disabled = hits.length === 0;
-  findStatus.textContent = query.value ? sourceMatchStatus(hits, activeMatch, truncated) : '';
-  body.textContent = source.text;
-  updateSyntaxUnderlay();
-  if (!query.value) showReferenceLine();
  }
  function revealMatch(backwards) {
-  activeMatch = nextSourceMatch(hits, activeMatch, referenceLine, backwards);
+  if (composing) return;
+  const offset = anchor?.column != null ? anchor.range.start : null;
+  activeMatch = nextSourceMatch(hits, activeMatch, anchor?.line ?? null, backwards, offset);
   if (activeMatch < 0) return;
   const {start, end, line} = hits[activeMatch];
   selectedLine = line;
@@ -707,13 +708,26 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   updateCopyControls();
   findStatus.textContent = sourceMatchStatus(hits, activeMatch, truncated);
  }
- query?.addEventListener('input', findResults);
+ query?.addEventListener('compositionstart', () => {
+  if (!source) return;
+  composing = true;
+  previous.disabled = next.disabled = true;
+ });
+ query?.addEventListener('compositionend', () => {
+  if (!composing) return;
+  composing = false;
+  findResults();
+ });
+ query?.addEventListener('input', event => {
+  if (!event?.isComposing) findResults();
+ });
  matchCase?.addEventListener('change', findResults);
  wholeWord?.addEventListener?.('change', findResults);
  previous?.addEventListener('click', () => revealMatch(true));
  next?.addEventListener('click', () => revealMatch(false));
  query?.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !event.isComposing && query.value) {
+  if (composing || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'Escape' && query.value) {
    event.preventDefault();
    event.stopPropagation();
    query.value = '';
@@ -721,7 +735,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    body.focus({preventScroll:true});
    return;
   }
-  if (event.key !== 'Enter' || event.isComposing || !hits.length) return;
+  if (event.key !== 'Enter' || !hits.length) return;
   event.preventDefault();
   revealMatch(event.shiftKey);
  });
@@ -763,7 +777,9 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    markdownToggle.hidden = !markdown;
    markdownToggle.setAttribute?.('aria-pressed', 'false');
   }
-  referenceLine = source && origin !== null && origin === getOwner() && item.path === location?.path ? location.line : null;
+  anchor = findOptions = null;
+  composing = false;
+  const referenceLine = source && origin !== null && origin === getOwner() && item.path === location?.path ? location.line : null;
   body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : item?.text ?? '');
   if (tools && query && matchCase && previous && next && findStatus) {
    tools.hidden = !source;
@@ -783,7 +799,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   updateSyntaxUnderlay();
   updateCopyControls();
   if(moveFocus)(item?body:showButton).focus({preventScroll:true});
-  if (source) showReferenceLine();
+  if (referenceLine != null) selectLine(referenceLine, null, true);
  },onError(message){selectionError=true;notice.textContent=message;setInlineError(message);}});
  const single=document.querySelector('#preview-single');
  function populate(selected){
@@ -895,7 +911,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   finally{opening=false;editControl();}
  });
  panel.addEventListener('keydown',event=>{
-  if(panel.hidden||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+  if(panel.hidden||composing||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
   if(event.key==='F3'&&!event.ctrlKey&&source&&hits.length){
    event.preventDefault();event.stopPropagation();
    if(formatted)setMarkdownFormat(false);
