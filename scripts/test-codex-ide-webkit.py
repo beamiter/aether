@@ -140,6 +140,49 @@ EXERCISE = r"""
   check(get('find-status').textContent === '1 / 570' && selection.toString() === first.textContent,
         'message filters lost a selection or a Markdown block '+JSON.stringify([get('find-status').textContent,selection.toString(),first.textContent]));
   selection.removeAllRanges();
+  const findKey = (key, options={}) => !query.dispatchEvent(
+    new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true, ...options}));
+  const results = get('find-results'), resultList = get('find-list');
+  query.value = 'in:reply has:Review long reply body';
+  query.dispatchEvent(new Event('input'));
+  selection.selectAllChildren(first);
+  check(findKey('ArrowDown') && !results.hidden && resultList.children.length === 20 &&
+        get('find-status').textContent === '1 / 15200', 'search results not bounded by message');
+  check(selection.toString() === first.textContent, 'opening results replaced a text selection');
+  selection.removeAllRanges();
+  const checkResult = label => {
+    const active = resultList.querySelector('[aria-current=true]');
+    const bounds = resultList.getBoundingClientRect(), row = active.getBoundingClientRect();
+    check(active.querySelector('small').textContent === label &&
+          active.querySelector('mark').textContent === 'Long reply body', 'wrong snippet ' + active.textContent);
+    check(row.top >= bounds.top - 1 && row.top < bounds.bottom - 5 && bounds.height > 35 &&
+          results.scrollWidth <= results.clientWidth+1 && resultList.scrollWidth <= resultList.clientWidth+1 &&
+          document.activeElement === query, 'clipped results or lost focus ' + JSON.stringify([row.top,bounds.top,bounds.height,document.activeElement.id]));
+  };
+  checkResult('#1 · Reply · 1/190');
+  check(findKey('PageDown') && findKey('Enter'), 'result paging or match navigation was ignored');
+  checkResult('#21 · Reply · 2/190');
+  check(findKey('ArrowUp'), 'previous matching message unavailable');
+  checkResult('#20 · Reply · 1/190');
+  check(findKey('Escape') && results.hidden && !get('find-bar').hidden &&
+        get('find-status').textContent === '3611 / 15200', 'Esc lost the message');
+  get('find-results-toggle').click();
+  const resultKey = key => !document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}));
+  resultList.querySelector('[aria-current=true]').focus({preventScroll:true});
+  check(resultKey('End') && document.activeElement === resultList.lastElementChild &&
+        get('find-status').textContent === '15011 / 15200', 'End lost focus when changing pages');
+  check(resultKey('Home') && document.activeElement === resultList.firstElementChild &&
+        get('find-status').textContent === '1 / 15200', 'Home lost focus when changing pages');
+  get('find-later').focus({preventScroll:true});
+  get('find-later').click();
+  checkResult('#21 · Reply · 1/190');
+  get('find-earlier').focus({preventScroll:true});
+  get('find-earlier').click();
+  checkResult('#1 · Reply · 1/190');
+  resultList.children[2].click();
+  check(results.hidden && items.children[5].dataset.findCurrent === 'true' &&
+        document.activeElement === query && input.value === draftAtSearch, 'result click lost the query or draft');
   query.value = '#last 类型：命令 含：「Check output」 -含：before needle';
   query.dispatchEvent(new Event('input'));
   check(get('find-status').textContent === 'No matches' && get('find-go').disabled,

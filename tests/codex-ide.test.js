@@ -3559,3 +3559,109 @@ test('Find waits for GTK commit before changing filters, jumping, or closing, an
  render(3,'b');t.mock.timers.tick(200);
  assert.equal(field.value,'');assert.equal(status.textContent,'');assert(go.disabled);
 });
+
+test('Results pages matching messages, keeps occurrence navigation distinct and restores the reader on Esc',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const rows=Array.from({length:43},(_,i)=>[message(2*i+1,'question '+i,'user'),
+  message(2*i+2,'Hit before '+i+' HIT after')]).flat();
+ get('open').click();api.render(view({entries:rows}));
+ get('question-prev').click();
+ const original=items.scrollTop,question=get('questions').value;
+ get('find-toggle').click();
+ const results=get('find-results'),toggle=get('find-results-toggle'),list=get('find-list');
+ const field=get('find'),status=get('find-status');
+ const current=()=>list.children.find(button=>button.attributes['aria-current']==='true');
+ assert(results.hidden&&toggle.disabled);
+ find(h,'#2..last in:reply hit');
+ assert(!toggle.disabled&&results.hidden);
+ assert(key(h,'ArrowDown'));assert.equal(toggle.attributes['aria-expanded'],'true');
+ assert.equal(status.textContent,'1 / 84');assert.equal(get('find-page').textContent,'1–20 of 42 messages');
+ assert.equal(list.children.length,20);assert.equal(current().children[0].textContent,'#2 · Reply · 1/2');
+ assert(key(h,'Enter'));assert.equal(current().querySelectorAll('mark')[0].textContent,'HIT');
+ assert.equal(status.textContent,'2 / 84');assert.equal(current().children[0].textContent,'#2 · Reply · 2/2');
+ assert(key(h,'PageDown'));assert.equal(status.textContent,'41 / 84');
+ assert.equal(get('find-page').textContent,'21–40 of 42 messages');
+ assert.equal(current().children[0].textContent,'#22 · Reply · 1/2');
+ get('find-later').click();assert.equal(list.children.length,2);assert(get('find-later').disabled);
+ assert.equal(current().children[0].textContent,'#42 · Reply · 1/2');
+ assert(!key(h,'End'));assert(key(h,'End',current()));assert.equal(status.textContent,'83 / 84');
+ assert(key(h,'ArrowDown'));assert.equal(status.textContent,'1 / 84');
+ assert(key(h,'ArrowUp'));assert.equal(status.textContent,'83 / 84');
+ get('find-earlier').click();assert.equal(status.textContent,'41 / 84');
+ assert(key(h,'PageUp'));assert.equal(status.textContent,'1 / 84');
+ assert(key(h,'ArrowDown'));assert.equal(status.textContent,'3 / 84');
+ assert(key(h,'Escape'));assert(results.hidden&&!get('find-bar').hidden);
+ assert.equal(list.children.length,0);assert.equal(status.textContent,'3 / 84');
+ assert.equal(field.value,'#2..last in:reply hit');
+ assert(key(h,'Escape'));assert(get('find-bar').hidden);
+ assert.equal(items.scrollTop,original);assert.equal(get('questions').value,question);
+});
+
+test('Results render a safe snippet across tokens and only build buttons for a bounded page',()=>{
+ const h=transcriptHarness(),{get,api}=h;
+ const dense='x'.repeat(150000);
+ const sample='## Heading\n\n🧪'+'y'.repeat(17)+'Alpha **beta** 📚 <script>bad</script>\u202eend';
+ api.render(view({entries:[message(1,'Review','user'),message(2,dense),message(3,sample)]}));
+ get('find-toggle').click();find(h,'x');
+ const list=get('find-list'),toggle=get('find-results-toggle');
+ assert.equal(list.children.length,0);
+ toggle.click();
+ assert.equal(list.children.length,1);assert.equal(get('find-status').textContent,'1 / 150000');
+ assert(list.textContent.length<120);
+ find(h,'has:Heading alpha beta');
+ assert.equal(list.children.length,1);
+ assert.equal(list.querySelectorAll('mark')[0].textContent,'Alpha beta');
+ assert(list.textContent.includes('<script>bad</script>'));
+ assert.equal(list.querySelectorAll('script').length,0);
+ assert(!list.textContent.includes('\u202e')&&list.textContent.isWellFormed());
+ const old=list.children[0];
+ find(h,'has:');assert(get('find-results').hidden&&toggle.disabled);
+ old.click();assert.equal(get('find').value,'has:');
+});
+
+test('Results preserve untouched previews, retire changed rows on streaming, and clear on thread switches',()=>{
+ const h=transcriptHarness(),{get,api,items}=h;
+ const render=(revision,entries,thread_id='a')=>api.render(view({revision,entries,thread_id,running:true}));
+ const rows=[message(1,'first','user'),message(2,'alpha body'),message(3,'alpha second')];
+ render(1,rows);get('find-toggle').click();find(h,'alpha');get('find-results-toggle').click();
+ const list=get('find-list'),panel=get('find-results'),query=get('find');
+ const [first,retired]=list.children;
+ const body=items.children[1].querySelectorAll('pre')[0],text=body.textContent;
+ items.children[1].testHeight=100;
+ let reads=0;
+ Object.defineProperty(body,'textContent',{get(){reads++;return text;}});
+ render(2,[rows[0],rows[1],message(3,'alpha modified')]);
+ assert.equal(list.children[0],first);assert.equal(reads,0);
+ assert.notEqual(list.children[1],retired);retired.click();assert(!panel.hidden&&items.children[1].dataset.findCurrent);
+ render(3,[message(7,'old','user'),message(8,'alpha oldest'),...rows]);
+ assert.equal(get('find-status').textContent,'2 / 3');assert.equal(list.children[1],first);
+ assert.equal(first.children[0].textContent,'#2 · Reply');
+ query.handlers.compositionstart();
+ assert(!key(h,'ArrowUp'));list.children[0].click();
+ assert(!panel.hidden);assert.equal(get('find-status').textContent,'2 / 3');
+ query.handlers.compositionend();list.children[0].click();
+ assert(panel.hidden&&query.focused);assert.equal(get('find-status').textContent,'1 / 3');
+ get('find-results-toggle').click();
+ render(4,rows,'b');assert(panel.hidden);assert.equal(list.textContent,'');
+ first.click();assert.equal(get('find').value,'');
+});
+
+test('Results coordinate with Files, preserve unsent text and leave search on the exact folded match',()=>{
+ const h=transcriptHarness(),{get,api,items}=h;
+ const entries=[message(1,'new','user'),message(2,'test lib.rs'),
+  {...message(3,'Action','activity'),details:'test abc\ntest xyz',item_type:'commandExecution'}];
+ get('open').click();api.render(view({entries}));
+ get('input').value='unsent';get('find-toggle').click();find(h,'test');
+ const results=get('find-results'),toggle=get('find-results-toggle'),files=get('files-pane');
+ toggle.click();assert(!results.hidden);
+ get('files-toggle').click();assert(results.hidden&&!files.hidden);
+ toggle.click();assert(!results.hidden&&files.hidden);
+ assert(key(h,'ArrowDown'));assert(key(h,'Enter'));
+ const current=get('find-list').children[1];
+ assert.equal(current.children[0].textContent,'#1 · Command · 2/2');
+ assert(!key(h,'Enter',current,{altKey:true,ctrlKey:true}));
+ assert(key(h,'Enter',current,{altKey:true}));
+ assert(results.hidden&&get('find-bar').hidden);
+ assert(items.children[2].open&&items.children[2].dataset.contextCurrent);
+ assert.equal(get('input').value,'unsent');
+});

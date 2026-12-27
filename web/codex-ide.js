@@ -54,11 +54,11 @@ export function installCodexIde(document, invoke) {
     setProgress(false);
     if (target?.isActivity) expanded.add(target.id);
     transcript.searchChanged(target);
-  }, change => resizeTranscript(() => {
+  }, (change, showingResults) => resizeTranscript(() => {
     setProgress(false);
     if (files.visible) files.show(false);
     files.endReview();
-    if (!preview.hidden && document.defaultView?.matchMedia?.('(max-width:720px)').matches) clearPreview();
+    if (!preview.hidden && (showingResults || document.defaultView?.matchMedia?.('(max-width:720px)').matches)) clearPreview();
     change();
   }));
   const transcript = installConversationNavigation(document, get, search, entryCache, () => files.endReview());
@@ -187,6 +187,7 @@ export function installCodexIde(document, invoke) {
   function toggleFiles(visible) {
     setProgress(false);
     resizeTranscript(() => {
+      if (visible) search.hideResults();
       clearPreview();
       files.show(visible);
     });
@@ -279,7 +280,12 @@ export function installCodexIde(document, invoke) {
     setProgress(progress.hidden);
     if (!progress.hidden) progress.focus({preventScroll:true});
   });
-  items.addEventListener('focusin', () => setProgress(false));
+  items.addEventListener('focusin', () => {
+    setProgress(false);
+    // On narrow screens the results cover the transcript. Reveal a link or
+    // action reached by Tab before the reader can activate it.
+    if (document.defaultView?.matchMedia?.('(max-width:720px)').matches) search.hideResults();
+  });
   function renderAssistantBody(target, text, key) {
     renderReply(document, target, text, drafts.editable, key.startsWith('id:') ? (code, lang) => {
       if (panel.hidden || discard.open || entryCache.get(key)?.bodyBox !== target) return;
@@ -291,6 +297,7 @@ export function installCodexIde(document, invoke) {
     setProgress(false);
     const at = ++previewTicket, session = lease;
     resizeTranscript(() => {
+      search.hideResults();
       files.endReview();
       files.show(false);
       previewFromFiles = fromFiles;

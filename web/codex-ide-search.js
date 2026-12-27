@@ -1,5 +1,6 @@
 import {firstIndex, readingPosition, readingTop} from './codex-ide-navigation.js';
 import {conversationQuery} from './codex-ide-find-query.js';
+import {installConversationResults} from './codex-ide-results.js';
 import {bindFilterInput} from './filter-input.js';
 
 // Search displayed text, including syntax tokens and inline Markdown, without
@@ -78,10 +79,13 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   let rows = [], term = '', compiled = null, total = 0, index = 0;
   let questionStarts = null, hits = [];
   let selected = null, autoOpened = null, origin = null, pressed = null;
+  let message = 0;
+  const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
   const input = bindFilterInput(query, find, () => { pressed = null; updateControls(); });
   query.title = (query.title ? query.title + '\n' : '') +
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
-    'Types include question, reply, plan, activity, command, group, change and notice.';
+    'Types include question, reply, plan, activity, command, group, change and notice.\n' +
+    'Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
   scope.value = 'all';
   go.disabled = true;
   bar.hidden = true;
@@ -99,6 +103,22 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     reset(true);
     toggle.focus();
   }
+  function hideResults() {
+    if (results.visible) results.display(false);
+  }
+  function toggleResults(visible) {
+    if (visible && (!total || input.composing)) return;
+    resize(() => results.display(visible), visible);
+    if (visible) results.render(hits, message, selected.ordinal, true);
+    query.focus({preventScroll:true});
+  }
+  function jumpMessage(target, back = false) {
+    if (!results.visible || !hits[target] || input.composing) return;
+    if (back) toggleResults(false);
+    if (target !== message) index = hits[target].offset;
+    show(true);
+    onNavigate();
+  }
 
   function inScope(row) {
     if (scope.value === 'changes') return row.kind === 'activity' && row.itemType === 'fileChange';
@@ -109,6 +129,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     const label = compiled?.error ?? (!term ? '' : total ? `${index + 1} / ${total}` : 'No matches');
     if (status.textContent !== label) status.textContent = label;
     previous.disabled = next.disabled = !total || input.composing;
+    results.controls(!!total && !input.composing);
     go.disabled = input.composing || !(selected?.row.id > 0);
     clear.disabled = !term && scope.value === 'all';
   }
@@ -142,10 +163,12 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   function show(reveal, moved = false) {
     updateControls();
-    if (!total) { release(); return; }
+    if (!total) { release(); hideResults(); return; }
     // Binary search both levels without walking all preceding messages.
-    const {row, offset} = containing(hits, index);
+    message = firstIndex(hits, hit => hit.offset > index) - 1;
+    const {row, offset} = hits[message];
     const matches = row.matches, ordinal = index - offset;
+    results.render(hits, message, ordinal, reveal);
     // Reattaching nodes invalidates a live Range even if their text is unchanged.
     if (!reveal && !moved && selected?.matches === matches && selected.ordinal === ordinal) return;
     const {block, starts, offset:blockOffset} = containing(matches.blocks, ordinal);
@@ -168,7 +191,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (!term) return;
     hits.length = total = 0;
     const {bounds, pattern, error} = compiled;
-    let start = 0, end = error ? 0 : rows.length;
+    let start = 0, end = error ? 0 : rows.length, question = 0;
     if (bounds) {
       // Use loaded document order, just like Questions. Streaming changes
       // text in place but replaces the row array when the order or kind changes.
@@ -182,24 +205,27 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       if (!range) end = 0;
       else {
         start = questionStarts[range.from - 1];
+        question = range.from - 1;
         end = questionStarts[range.to] ?? rows.length;
       }
     }
     for (let i = start; i < end; i++) {
       const row = rows[i];
+      if (row.id > 0 && row.kind === 'user') question++;
       if ((bounds && !(row.id > 0)) || !inScope(row)) continue;
       if (row.matches?.pattern !== pattern) row.matches = scan(row, compiled);
       if (!row.matches.count) continue;
       // Older turns can be prepended and the server can evict old messages.
       if (row.key === selected?.row.key && selected.ordinal < row.matches.count)
         index = total + selected.ordinal;
-      hits.push({row, offset:total});
+      hits.push({row, offset:total, question});
       total += row.matches.count;
     }
     index = Math.max(0, Math.min(index, total - 1));
     show(reveal, moved);
   }
   function clearQuery() {
+    hideResults();
     release();
     for (const row of rows) row.matches = null;
     scope.value = 'all';
@@ -270,8 +296,9 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       event.preventDefault();
       return true;
     }
+    if (results.keydown(event)) return true;
     if (event.altKey) {
-      if (event.target !== query || event.key !== 'Enter' || event.ctrlKey || event.metaKey ||
+      if ((event.target !== query && !results.isCurrent(event.target)) || event.key !== 'Enter' || event.ctrlKey || event.metaKey ||
           event.shiftKey || go.disabled) return false;
       event.preventDefault();
       if (!event.repeat) locate();
@@ -284,7 +311,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       move(event.shiftKey ? -1 : 1);
     } else if (event.key === 'Escape' && (!bar.hidden || term || scope.value !== 'all')) {
       event.preventDefault();
-      close();
+      if (results.visible) toggleResults(false);
+      else close();
     } else return false;
     return true;
   }
@@ -317,7 +345,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   toggle.addEventListener('click', () => bar.hidden ? open() : close());
   get('find-close').addEventListener('click', close);
   updateControls();
-  return {refresh, reset, keydown, visibleHit, keepVisible, get active() { return !!term; },
+  return {refresh, reset, keydown, visibleHit, keepVisible, hideResults, get active() { return !!term; },
     autoExpanded(node) { return autoOpened === node; },
     shift(delta) { if (origin) origin.top += delta; }};
 }

@@ -109,6 +109,14 @@ Use up to 16 leading filters. Once ordinary text starts, the rest of
 the query is one literal phrase. To search for a filter prefix itself,
 start with a backslash, as in `\in:reply` or `\-has:retry`.
 
+Choose **Results** or press ↑ or ↓ in the search field to preview up to
+20 matching messages at a time. Each snippet highlights the first match
+in its message or the current occurrence in the selected message. Press
+↑ or ↓ again to move between messages, Page Up or Page Down to skip 20,
+or Enter and Shift+Enter in the search field to step through individual
+matches. Select a snippet to read it in the conversation and keep the
+query. Esc closes the list first, then returns to your previous position.
+
 Choose **Go to match** or press Alt+Enter in the search field to leave
 search and keep reading there. The selected activity stays open and new
 output waits until you resume following. Pending prompts cannot be jump

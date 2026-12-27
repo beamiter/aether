@@ -2198,6 +2198,24 @@ select:not([multiple]) {
 #codex-ide-latest {min-width:6.5em}
 #codex-ide-latest[data-unread] {background:var(--accent);color:var(--accent-ink)}
 #codex-ide-find-status {font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#codex-ide-find-results-toggle[aria-expanded=true] {border-color:var(--accent);color:var(--accent)}
+#codex-ide-find-results:not([hidden]) {
+  display:flex;flex-direction:column;flex:0 1 36%;min-width:270px;
+  gap:4px;border-left:1px solid var(--border);padding-left:10px;
+}
+#codex-ide-find-results header {display:flex;align-items:center;gap:4px}
+#codex-ide-find-results header button {padding:3px 7px}
+#codex-ide-find-page {margin-right:auto;font-size:12px;font-variant-numeric:tabular-nums}
+#codex-ide-find-list {overflow:auto;overscroll-behavior:contain;flex:1}
+#codex-ide-find-list button {
+  display:block;width:100%;text-align:start;white-space:normal;
+  background:transparent;border:1px solid transparent;padding:6px 8px;
+}
+#codex-ide-find-list button:hover {background:var(--surface-ghost-hover)}
+#codex-ide-find-list button[aria-current=true] {border-color:var(--accent-border);background:var(--accent-soft)}
+#codex-ide-find-list small {display:block;font-size:11px;color:var(--muted);margin-bottom:3px}
+#codex-ide-find-list span {display:block;overflow-wrap:anywhere;font:12px/1.4 var(--mono-font,monospace)}
+#codex-ide-find-list mark {background:var(--accent);color:var(--accent-ink)}
 #codex-ide-entries {overflow-anchor:none}
 #codex-ide-entries :is([data-question-current],[data-find-current],[data-context-current]) {box-shadow:-6px 0 0 -2px var(--accent)}
 /* WebKit needs the highlight on the text's own element, including nested code tokens. */
@@ -2241,7 +2259,7 @@ select:not([multiple]) {
   #codex-ide-status{flex-basis:4rem}
 }
 @media (max-width:720px) {
-  #codex-ide-files-pane:not([hidden]),#codex-ide-preview:not([hidden]) {
+  #codex-ide-files-pane:not([hidden]),#codex-ide-preview:not([hidden]),#codex-ide-find-results:not([hidden]) {
     position:absolute;inset:0;min-width:0;max-width:100%;max-height:100%;border:0;
     background:var(--panel,var(--surface-1,#111d2a));padding:0 4px;
   }
