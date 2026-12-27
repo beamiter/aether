@@ -8,12 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{byte_at_utf16, SearchWindows};
 use jterm_engine::history_search::{HistoryMatch, HistorySearchProgress};
-use jterm_engine::terminal::Terminal;
+use jterm_engine::terminal::{HistoryPage, Terminal};
 use regex::Regex;
 
 // Capture rows, bytes, wall time and regex automata have independent bounds.
-// Pages stay within the core128-row guard; offsets retain only row starts.
+// Pages stay within the core 128-row guard. All scan offsets are UTF-8 bytes.
 const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CAPTURE_ROWS: usize = crate::protocol_v4::MAX_PROJECTED_HISTORY_ROWS;
 const MAX_MATCHES: usize = 65_536;
@@ -41,16 +42,59 @@ impl Drop for ScanPermit {
     }
 }
 
-fn capture(terminal: &Terminal, rows: usize) -> Result<(u64, String, Vec<usize>), String> {
-    let until = Instant::now() + SCAN_BUDGET;
+fn append_row_starts(
+    page: &HistoryPage,
+    base: usize,
+    offsets: &mut Vec<usize>,
+) -> Result<(), String> {
+    // Hard lines have one separator per row boundary. Skip constructing a
+    // full cell offset table for the usual case of unwrapped terminal logs.
+    if (0..page.row_count).all(|i| page.row(i).is_some_and(|row| !row.wrapped)) {
+        let before = offsets.len();
+        offsets.push(base);
+        offsets.extend(
+            page.text
+                .match_indices('\n')
+                .take(page.row_count)
+                .map(|(i, _)| base + i + 1),
+        );
+        if offsets.len() - before == page.row_count {
+            return Ok(());
+        }
+        offsets.truncate(before);
+    }
+
+    // Wrapped rows can have trimmed padding, wide glyphs and synthetic gaps.
+    // Use the engine's copy boundaries, advancing once through the page.
+    let (mut units, mut bytes) = (0, 0);
+    let invalid = "Invalid history row offset.";
+    for row in page.copy_offsets_utf16()? {
+        let start = *row.first().ok_or(invalid)? as usize;
+        let delta = start.checked_sub(units).ok_or(invalid)?;
+        bytes += byte_at_utf16(&page.text[bytes..], delta).ok_or(invalid)?;
+        offsets.push(base + bytes);
+        units = start;
+    }
+    Ok(())
+}
+
+fn capture(
+    terminal: &Terminal,
+    rows: usize,
+    mut now: impl FnMut() -> Instant,
+) -> Result<(u64, String, Vec<usize>), String> {
+    let until = now() + SCAN_BUDGET;
     let mut text = String::new();
     let mut offsets = Vec::with_capacity(rows);
-    let mut units = 0usize;
     let mut revision = 0;
     let mut first = 0;
-    while first < rows {
-        if Instant::now() >= until {
+    loop {
+        // Check after the last page too, before handing the capture to a worker.
+        if now() >= until {
             return Err("History capture exceeded its time budget.".into());
+        }
+        if first == rows {
+            break;
         }
         let mut count = (rows - first).min(128);
         let mut page = terminal
@@ -60,8 +104,13 @@ fn capture(terminal: &Terminal, rows: usize) -> Result<(u64, String, Vec<usize>)
         // synthetic gaps. End batches only at a hard break so no soft-wrap
         // suffix is independently trimmed or assigned the wrong row offset.
         if first + count < rows && page.row(count - 1).is_some_and(|row| row.wrapped) {
-            count=(0..count).rev().find(|index|page.row(*index).is_some_and(|row|!row.wrapped))
-                .map(|index|index+1).ok_or("History pattern capture reached a logical line longer than 128 physical rows. Use literal search.")?;
+            count = (0..count)
+                .rfind(|&index| page.row(index).is_some_and(|row| !row.wrapped))
+                .map(|index| index + 1)
+                .ok_or(concat!(
+                    "History pattern capture reached a logical line longer than ",
+                    "128 physical rows. Use literal search."
+                ))?;
             page = terminal
                 .history_page_with_text_limit(rows - first - count, count, MAX_CAPTURE_BYTES)?
                 .ok_or("History search exceeds its 8 MiB capture limit.")?;
@@ -69,32 +118,25 @@ fn capture(terminal: &Terminal, rows: usize) -> Result<(u64, String, Vec<usize>)
         if text
             .len()
             .checked_add(page.text.len())
-            .and_then(|size| size.checked_add(1))
+            .and_then(|size| size.checked_add(usize::from(first + count < rows)))
             .is_none_or(|size| size > MAX_CAPTURE_BYTES)
         {
             return Err("History search exceeds its 8 MiB capture limit.".into());
         }
-        offsets.extend(
-            page.copy_offsets_utf16()?
-                .iter()
-                .map(|row| units + row.first().copied().unwrap_or(0) as usize),
-        );
-        units += page.text.encode_utf16().count();
+        append_row_starts(&page, text.len(), &mut offsets)?;
         text.push_str(&page.text);
         revision = page.revision;
         first += count;
         if first < rows {
             text.push('\n');
-            units += 1;
         }
     }
     Ok((revision, text, offsets))
 }
 
-struct CachedMatch {
-    bytes: Range<u32>,
-    units: Range<u32>,
-}
+// The capture limit is below u32::MAX. Keep only the regex engine's byte
+// range and convert to browser coordinates for the selected window.
+type CachedMatch = Range<u32>;
 
 type ScanResult = Result<Vec<CachedMatch>, String>;
 
@@ -107,8 +149,6 @@ fn scan(
     let deadline = Instant::now() + SCAN_BUDGET;
     let mut matches = Vec::new();
     let mut cursor = 0;
-    let mut previous_start = 0;
-    let mut start_units = 0;
     while cursor <= text.len() {
         if canceled.load(Ordering::Relaxed) {
             return Err("History search canceled.".into());
@@ -127,13 +167,7 @@ fn scan(
                     "History pattern exceeds its 65,536-match limit. Refine the expression.".into(),
                 );
             }
-            start_units += text[previous_start..hit.start()].encode_utf16().count();
-            let end_units = start_units + text[hit.range()].encode_utf16().count();
-            matches.push(CachedMatch {
-                bytes: hit.start() as u32..hit.end() as u32,
-                units: start_units as u32..end_units as u32,
-            });
-            previous_start = hit.start();
+            matches.push(hit.start() as u32..hit.end() as u32);
         }
         if overlapping || hit.is_empty() {
             let Some(next) = text[hit.start()..].chars().next() else {
@@ -183,7 +217,11 @@ impl HistorySearch {
         })
     }
 
-    pub fn step(&mut self, terminal: &Terminal) -> Result<HistorySearchProgress, String> {
+    pub fn step(
+        &mut self,
+        terminal: &Terminal,
+        windows: &SearchWindows,
+    ) -> Result<HistorySearchProgress, String> {
         let extent = terminal.history_extent();
         if self.source.is_none() {
             let rows = terminal.history_rows();
@@ -194,7 +232,7 @@ impl HistorySearch {
                 return Err("History search exceeds its retained-row limit.".into());
             }
             let permit = ScanPermit::acquire()?;
-            let (revision, text, row_offsets) = capture(terminal, rows)?;
+            let (revision, text, row_offsets) = capture(terminal, rows, Instant::now)?;
             let text: Arc<str> = Arc::from(text);
             let canceled = Arc::new(AtomicBool::new(false));
             let (sender, result) = mpsc::sync_channel(1);
@@ -235,18 +273,21 @@ impl HistorySearch {
         let Some(found) = source.matches.as_mut().unwrap().pop() else {
             return Ok(HistorySearchProgress::End);
         };
-        let range = found.bytes.start as usize..found.bytes.end as usize;
-        let start_units = found.units.start as usize;
-        let end_units = found.units.end as usize;
+        let range = found.start as usize..found.end as usize;
         let first = source
             .row_offsets
-            .partition_point(|offset| *offset <= start_units)
+            .partition_point(|offset| *offset <= range.start)
             .saturating_sub(1);
-        let last = source
+        let mut last = source
             .row_offsets
-            .partition_point(|offset| *offset < end_units)
+            .partition_point(|offset| *offset < range.end)
             .saturating_sub(1)
             .max(first);
+        // The engine only emits a hard newline *between* captured rows.
+        // Include its following row, but never extend a soft-wrap match.
+        if source.text[..range.end].ends_with('\n') && last + 1 < source.row_offsets.len() {
+            last += 1;
+        }
         let row_count = last - first + 1;
         if row_count > 128 {
             return Err(
@@ -255,35 +296,27 @@ impl HistorySearch {
         }
         let newer_rows = (extent.end - source.extent.end) as usize;
         let offset = source.row_offsets.len() - last - 1 + newer_rows;
-        let page = terminal
-            .history_page_with_text_limit(offset, row_count, self.max_window_bytes)?
-            .ok_or("History match exceeds its display byte limit.")?;
-        let start = start_units - source.row_offsets[first];
-        let end = end_units - source.row_offsets[first];
-        let units: Vec<_> = page.text.encode_utf16().collect();
-        if units
-            .get(start..end)
-            .and_then(|matched| String::from_utf16(matched).ok())
-            .as_deref()
-            != Some(&source.text[range])
-        {
+        let key = (source.extent.start + first as u64, row_count);
+        let text = if let Some(text) = windows.get(&key) {
+            Arc::clone(text)
+        } else {
+            let page = terminal
+                .history_page_with_text_limit(offset, row_count, self.max_window_bytes)?
+                .ok_or("History match exceeds its display byte limit.")?;
+            Arc::from(page.text)
+        };
+        let base = source.row_offsets[first];
+        let local = range.start - base..range.end - base;
+        if text.get(local.clone()) != Some(&source.text[range]) {
             return Err("History match changed. Start a new search.".into());
         }
-        // Transport byte ranges are converted to UTF-16 by the adapter.
-        let byte_start = String::from_utf16(&units[..start])
-            .map_err(|_| "invalid history match")?
-            .len();
-        let byte_end = byte_start
-            + String::from_utf16(&units[start..end])
-                .map_err(|_| "invalid history match")?
-                .len();
         Ok(HistorySearchProgress::Match(HistoryMatch {
             revision: source.revision,
             offset,
             total_rows: source.row_offsets.len() + newer_rows,
             row_count,
-            text: Arc::from(page.text),
-            range: byte_start..byte_end,
+            text,
+            range: local,
         }))
     }
 }
@@ -291,6 +324,19 @@ impl HistorySearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_checks_its_deadline_after_the_final_page() {
+        let mut terminal = Terminal::new(2, 8).unwrap();
+        terminal.feed(b"log\r\n\r\n").unwrap();
+        assert_eq!(terminal.history_rows(), 1);
+        let start = Instant::now();
+        let mut clock = [start, start, start + SCAN_BUDGET].into_iter();
+        assert_eq!(
+            capture(&terminal, 1, || clock.next().unwrap()).unwrap_err(),
+            "History capture exceeded its time budget."
+        );
+    }
 
     #[test]
     fn bounded_batch_capture_matches_core_copy_with_tabs_clusters_and_wrapped_padding() {
@@ -301,10 +347,13 @@ mod tests {
             .unwrap();
         let rows = terminal.history_rows();
         let core = terminal.history_page(0, rows).unwrap();
-        let (_, text, offsets) = capture(&terminal, rows).unwrap();
+        let (_, text, offsets) = capture(&terminal, rows, Instant::now).unwrap();
         assert_eq!(text, core.text);
         assert_eq!(
-            offsets,
+            offsets
+                .iter()
+                .map(|&byte| text[..byte].encode_utf16().count())
+                .collect::<Vec<_>>(),
             core.copy_offsets_utf16()
                 .unwrap()
                 .iter()
@@ -338,13 +387,37 @@ mod tests {
 
     fn ready(search: &mut HistorySearch, terminal: &Terminal) -> HistorySearchProgress {
         for _ in 0..1000 {
-            let progress = search.step(terminal).unwrap();
+            let progress = search.step(terminal, &SearchWindows::new()).unwrap();
             if !matches!(progress, HistorySearchProgress::More) {
                 return progress;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         panic!("worker deadline");
+    }
+
+    #[test]
+    fn same_row_hits_reuse_the_cached_text_after_append_and_expire_on_clear() {
+        let mut terminal = Terminal::new(2, 9).unwrap();
+        terminal.feed("🙂雪ab雪cd尾\r\n\r\n".as_bytes()).unwrap();
+        let mut search = HistorySearch::new(Regex::new("雪.").unwrap(), false, 65536).unwrap();
+        let HistorySearchProgress::Match(newer) = ready(&mut search, &terminal) else {
+            panic!("missing newer hit");
+        };
+        assert_eq!(&newer.text[newer.range], "雪c");
+        // A match ending exactly at a soft wrap needs just the original row.
+        assert_eq!(newer.row_count, 1);
+        let key = (terminal.history_extent().start, 1);
+        let windows = SearchWindows::from([(key, Arc::clone(&newer.text))]);
+        terminal.feed(b"added\r\n").unwrap();
+        let HistorySearchProgress::Match(older) = search.step(&terminal, &windows).unwrap() else {
+            panic!("missing older hit");
+        };
+        assert_eq!(older.offset, newer.offset + 1);
+        assert_eq!(&older.text[older.range], "雪a");
+        assert!(Arc::ptr_eq(&older.text, &newer.text));
+        terminal.feed(b"\x1b[3J").unwrap();
+        assert!(search.step(&terminal, &windows).is_err());
     }
 
     #[test]
@@ -405,7 +478,7 @@ mod tests {
             canceled.clone(),
         )
         .unwrap();
-        assert_eq!(matches[0].bytes, 0..10);
+        assert_eq!(matches[0], 0..10);
         let result = scan(
             Regex::new("a").unwrap(),
             false,

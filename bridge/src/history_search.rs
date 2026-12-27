@@ -9,6 +9,7 @@ use jterm_engine::{
     },
     terminal::Terminal,
 };
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,6 +76,9 @@ pub enum HistorySearchResponse {
     },
 }
 
+// Keyed by absolute physical row and row count, stable across output appends.
+type SearchWindows = BTreeMap<(u64, usize), Arc<str>>;
+
 pub(crate) struct HistorySearch {
     pub(crate) id: u32,
     query: String,
@@ -82,16 +86,28 @@ pub(crate) struct HistorySearch {
     regex: bool,
     search: SearchCursor,
     matches: Vec<(HistoryMatch, u64)>,
-    windows: std::collections::BTreeMap<(u64, usize), std::sync::Arc<str>>,
+    windows: SearchWindows,
     retained_bytes: usize,
     source: Option<std::ops::Range<u64>>,
     selected: Option<usize>,
-    complete: bool,
 }
 
 enum SearchCursor {
     Literal(EngineSearch),
     Pattern(pattern::HistorySearch),
+    Complete,
+}
+
+/// Resolve a browser offset without materializing UTF-16 or splitting a scalar.
+fn byte_at_utf16(text: &str, mut units: usize) -> Option<usize> {
+    if text.as_bytes().get(..units)?.is_ascii() {
+        return Some(units);
+    }
+    let mut chars = text.char_indices();
+    while units != 0 {
+        units = units.checked_sub(chars.next()?.1.len_utf16())?;
+    }
+    Some(chars.offset())
 }
 
 fn compile_pattern(query: &str, match_case: bool, regex: bool) -> Result<regex::Regex, String> {
@@ -140,11 +156,10 @@ impl HistorySearch {
             regex,
             search,
             matches: Vec::new(),
-            windows: std::collections::BTreeMap::new(),
+            windows: SearchWindows::new(),
             retained_bytes: 0,
             source: None,
             selected: None,
-            complete: false,
         })
     }
 
@@ -174,19 +189,15 @@ impl HistorySearch {
             .matches
             .get((position - 1) as usize)
             .ok_or("History search selection expired.")?;
-        if found.revision != revision
-            || start >= end
-            || end as usize > found.text.encode_utf16().count()
-        {
+        if found.revision != revision || start >= end || end as usize > found.text.len() {
             return Err("History search selection changed. Refresh its current text.".into());
         }
-        let units: Vec<u16> = found
-            .text
-            .encode_utf16()
-            .skip(start as usize)
-            .take((end - start) as usize)
-            .collect();
-        String::from_utf16(&units).map_err(|_| "Select complete history characters.".into())
+        let length = (end - start) as usize;
+        let invalid = "Select complete history characters.";
+        let start = byte_at_utf16(&found.text, start as usize).ok_or(invalid)?;
+        let selected = &found.text[start..];
+        let bytes = byte_at_utf16(selected, length).ok_or(invalid)?;
+        Ok(selected[..bytes].to_owned())
     }
 
     pub(crate) fn matches(&self, request: &HistorySearchRequest) -> bool {
@@ -235,12 +246,13 @@ impl HistorySearch {
                 text: found.text.clone(),
                 range: found.range.clone(),
             })
-        } else if matches!(direction, SearchDirection::Newer) || self.complete {
+        } else if matches!(direction, SearchDirection::Newer) {
             HistorySearchProgress::End
         } else {
             let progress = match &mut self.search {
                 SearchCursor::Literal(search) => search.step(terminal)?,
-                SearchCursor::Pattern(search) => search.step(terminal)?,
+                SearchCursor::Pattern(search) => search.step(terminal, &self.windows)?,
+                SearchCursor::Complete => HistorySearchProgress::End,
             };
             match progress {
                 HistorySearchProgress::Match(mut found) => {
@@ -255,7 +267,7 @@ impl HistorySearch {
                         found.row_count,
                     );
                     if let Some(text) = self.windows.get(&key) {
-                        if **text != *found.text {
+                        if !Arc::ptr_eq(text, &found.text) && **text != *found.text {
                             return Err("History match changed. Start a new search.".into());
                         }
                         found.text = text.clone();
@@ -279,12 +291,15 @@ impl HistorySearch {
                     HistorySearchProgress::Match(found)
                 }
                 HistorySearchProgress::End => {
-                    self.complete = true;
+                    // Navigation and copy need only the selected windows. Drop
+                    // the scan's capture, worker state and match buffer now.
+                    self.search = SearchCursor::Complete;
                     HistorySearchProgress::End
                 }
                 more => more,
             }
         };
+        let complete = matches!(self.search, SearchCursor::Complete);
         Ok(match progress {
             HistorySearchProgress::Match(found) => {
                 let projection = projection
@@ -330,7 +345,7 @@ impl HistorySearch {
                     end,
                     position: self.selected.unwrap() + 1,
                     found: self.matches.len(),
-                    complete: self.complete,
+                    complete,
                 }
             }
             HistorySearchProgress::More => HistorySearchResponse::More {
@@ -342,7 +357,7 @@ impl HistorySearch {
                 id,
                 epoch,
                 found: self.matches.len(),
-                complete: self.complete,
+                complete,
             },
         })
     }
@@ -353,8 +368,16 @@ mod tests {
     use super::*;
 
     fn ready(search: &mut HistorySearch, terminal: &Terminal) -> HistorySearchResponse {
+        ready_with_projection(search, terminal, None)
+    }
+
+    fn ready_with_projection(
+        search: &mut HistorySearch,
+        terminal: &Terminal,
+        projection: Option<(Attachment, u8, bool)>,
+    ) -> HistorySearchResponse {
         for _ in 0..1000 {
-            let response = search.step(terminal, 1, None).unwrap();
+            let response = search.step(terminal, 1, projection.clone()).unwrap();
             if !matches!(response, HistorySearchResponse::More { .. }) {
                 return response;
             }
@@ -539,6 +562,15 @@ mod tests {
             .copy_window(&terminal, 9, position as u32, revision, 1, 2)
             .is_err());
         assert!(search
+            .copy_window(&terminal, 9, position as u32, revision, 0, 1)
+            .is_err());
+        assert!(search
+            .copy_window(&terminal, 9, position as u32, revision, 2, 10)
+            .is_err());
+        assert!(search
+            .copy_window(&terminal, 9, position as u32, revision, 0, u32::MAX)
+            .is_err());
+        assert!(search
             .copy_window(&terminal, 9, position as u32 + 1, revision, 0, 2)
             .is_err());
         terminal.feed(b"appended\r\n\r\n").unwrap();
@@ -649,6 +681,55 @@ mod tests {
         assert_eq!(&snapshot.text[start..end], "CDWX");
         terminal.feed(b"\x1b[3J").unwrap();
         assert!(search.step(&terminal, 1, None).is_err());
+    }
+
+    #[test]
+    fn regex_ending_in_hard_break_can_be_projected_and_copied_across_capture_batches() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.feed(&b"filler\r\n".repeat(127)).unwrap();
+        terminal
+            .feed("🙂雪\r\n\r\ntail\r\n\r\n".as_bytes())
+            .unwrap();
+        let owner = Attachment {
+            session: "regex".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let mut search = HistorySearch::with_options(1, r"雪\n\n".into(), true, true).unwrap();
+        let response = ready_with_projection(
+            &mut search,
+            &terminal,
+            Some((owner, crate::protocol_v4::IMAGE_VERSION, true)),
+        );
+        let HistorySearchResponse::Match {
+            snapshot,
+            projection: Some(projection),
+            start,
+            end,
+            ..
+        } = response
+        else {
+            panic!("missing trailing newline match");
+        };
+        assert_eq!(snapshot.row_count, Some(3));
+        assert_eq!(snapshot.text, "🙂雪\n\ntail");
+        assert_eq!((start, end), (2, 5));
+        let view: serde_json::Value = serde_json::from_str(&projection).unwrap();
+        assert_eq!(view["text"], snapshot.text);
+        assert_eq!(view["rows"].as_array().unwrap().len(), 3);
+        let revision = snapshot.revision.parse().unwrap();
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchResponse::End { complete: true, .. }
+        ));
+        assert!(matches!(search.search, SearchCursor::Complete));
+        terminal.feed(b"more\r\n").unwrap();
+        assert_eq!(
+            search
+                .copy_window(&terminal, 1, 1, revision, start as u32, end as u32)
+                .unwrap(),
+            "雪\n\n"
+        );
     }
 
     fn history_with_boundary(first_rows: &[u8]) -> Terminal {
