@@ -1508,6 +1508,17 @@ WebKitGTK window. Opening the source pane alone does not run scripts.
 Press `Ctrl+R` or `F5` to reload and `Esc` or `Ctrl+W` to close the window.
 The original Codex session and source stay open.
 
+**Live** is on by default. Saving the page or a loaded local asset reloads the
+preview. Nearby saves are combined, with up to 128 files watched per page.
+If the visible section has a stable HTML `id`, the viewer keeps it at the same
+screen position even when content above it changes. Otherwise it restores the
+scroll offset. Older WebKit versions use their built-in scroll restoration.
+
+Reloading runs scripts again and may reset form inputs. Click **Live** or press
+`Ctrl+Shift+R` to pause or resume updates. Use `Alt+Left` and `Alt+Right` to
+navigate between local pages. The header shows the current file, while **Open in browser**
+always opens the original file.
+
 The preview runs JavaScript and loads supported local resources from the
 page directory and its subdirectories (no symlinks, up to 64 MiB per file).
 For sites using a CDN or assets outside that tree, choose **Open in browser**
