@@ -108,6 +108,7 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Alt+PageDown` / `Ctrl+Alt+PageUp` | Next / previous pane in the current tab |
 | `Ctrl+Shift+Alt+P` | Return to the last used pane in the current tab |
 | `Ctrl+Shift+L` | Find a terminal tab or pane |
+| `Ctrl+Shift+Alt+L` | Focus the terminal filter in the sidebar |
 | `Ctrl+1`–`Ctrl+8` / `Ctrl+9` | Select a numbered terminal tab / the last tab |
 | `Ctrl+Shift+E` / `Ctrl+Shift+D` | Split left/right / top/bottom |
 | `Ctrl+Shift+X` | Swap the active pane with the next visible pane |
@@ -173,6 +174,17 @@ and a leading minus sign to exclude matches.
 
 Chinese filters work too. Try `类型：本地、SSH 状态：置顶`, `模式：统一` or
 `目录：「/项目 甲」`. Use `"type:ssh"` to find the literal phrase in a label.
+
+The sidebar's **Filter tabs** field accepts the same filters. Press
+`Ctrl+Shift+Alt+L` to reveal it and select the query. Use ↑ / ↓ or
+`Ctrl+P` / `Ctrl+N` to highlight an available row in the expanded sections,
+then press Enter to switch. `Ctrl+Home` and `Ctrl+End` jump to the first and
+last available rows. Escape clears the filter. With the field empty, Escape
+returns focus to the workspace. Remap the shortcut with `ui:filter_tabs`.
+
+A tab row represents its selected pane. To find a background pane without
+expanding **Local panes**, choose **Search all panes** or press `Ctrl+Enter`.
+This opens **Panes** with the sidebar query, even when no sidebar row matches.
 
 The palette matches command names, shortcuts and visible tab titles. Use
 `>` for actions, `#` for tabs, `@` for command history, `:` for workflows,
@@ -245,7 +257,8 @@ Drag a tab to reorder its pinned or unpinned group. To move a pane, drag
 its handle over another tab and pause briefly to preview that tab’s panes.
 Drop at an edge to split. Escape cancels the gesture. Previewing a tab
 leaves focus and PTY ownership in place. A tab with hidden title details
-cannot be merged into a public tab.
+cannot be merged into a public tab. When a public split automatically
+chooses a parked pane, it skips panes with hidden title details.
 
 Press `Ctrl+Alt+P` to alternate between the two most recently used workspace
 tabs, even after pinning or reordering them. Aether skips closed or unavailable

@@ -130,6 +130,7 @@ terminal:split_horizontal
 terminal:split_vertical
 terminal:unified_mode
 ui:command_palette toggle_command_palette open_palette
+ui:filter_tabs
 ui:reload_shortcuts
 ui:settings
 ui:shortcuts

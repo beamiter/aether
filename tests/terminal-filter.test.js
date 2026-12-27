@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {installTerminalFilter} from '../web/terminal-filter.js';
+import {setTabLabel} from '../web/sidebar-tabs.js';
+
+function setup() {
+  let notify;
+  const nodes = new Map(), clicks = [], transfers = [];
+  const element = () => ({
+    handlers:{}, attributes:{}, children:[], dataset:{}, hidden:false, value:'', open:true,
+    addEventListener(name, fn){this.handlers[name]=fn;},
+    getAttribute(name){return this.attributes[name] ?? null;},
+    setAttribute(name, value){this.attributes[name]=value;},
+    focus(){this.focused=true;}, select(){this.selection=this.value;},
+    scrollIntoView(){this.scrolled=true;}, click(){clicks.push(this.textContent);},
+  });
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id,element());
+    return nodes.get(id);
+  };
+  const document = {...element(), getElementById:get, defaultView:{...element(),
+    MutationObserver:class {constructor(handler){notify=handler;} observe(){}},
+  }};
+  const field=get('terminal-filter'), status=get('terminal-filter-empty');
+  const lists=['workspace-group-tab-list','local-tab-list','ssh-view-tab-list'].map(get);
+  lists.forEach((node,i)=>{node.parentElement=get(['workspace-group-tabs','local-tabs','ssh-view-tabs'][i]);});
+  const focus=installTerminalFilter(document,{findPanes:q=>transfers.push(q),leave:()=>clicks.push('leave')});
+  function add(list,label,fields={},directory='') {
+    const button=element();
+    setTabLabel(button,label,directory,{kind:'local',...fields});
+    lists[list].children.push(button);
+    return button;
+  }
+  function key(key,props={}) {
+    const event={key,preventDefault(){this.defaultPrevented=true;},...props};
+    document.handlers.keydown(event);
+    if (!event.defaultPrevented) field.handlers.keydown(event);
+    return !!event.defaultPrevented;
+  }
+  const query=value=>{field.value=value;field.handlers.input();};
+  return {add,get,query,focus,key,notify,clicks,transfers,status,field,document,lists};
+}
+
+test('sidebar filters combine public fields and retire private paths, modes and shell numbers',()=>{
+  const h=setup(), row=h.add(0,'Build server',{localNumber:9,split:true,pinned:true,presentation:'unified'},'/项目 甲');
+  h.add(0,'Another server',{kind:'ssh'});
+  h.query('类型：本地 模式：统一 状态：分屏 is:pinned 目录：「/项目 甲」 server');
+  assert(!row.hidden);
+  assert(h.lists[0].children[1].hidden);
+  h.key('ArrowDown');
+  assert.equal(h.get('terminal-filter-selection').textContent,'Build server');
+  row.dataset.paneDragSource='9';
+  setTabLabel(row,'Private tab 1','',{kind:'local',split:true,pinned:true});
+  h.notify();
+  assert(row.hidden);
+  assert.equal(h.get('terminal-filter-selection').textContent,'');
+  for(const term of ['local shell 9','dir:"/项目 甲"','mode:unified','Build']){
+    h.query(term); assert(row.hidden,term);
+  }
+  h.query('Private is:split');
+  assert(!row.hidden);
+  h.focus();
+  assert.equal(h.field.selection,'Private is:split');
+});
+
+test('navigation skips folded lists, disabled panes and SSH recovery buttons, then rechecks live visibility',()=>{
+  const h=setup();
+  const current=h.add(0,'Here');
+  current.setAttribute('aria-current','true');
+  h.add(0,'Busy').disabled=true;
+  const first=h.add(0,'One');
+  h.add(1,'Two');
+  h.add(2,'Dismiss failed connection',{kind:'ssh',unavailable:true});
+  h.add(2,'Three',{kind:'ssh'});
+  h.get('local-tabs').open=false;
+  h.get('sidebar-remote').open=false;
+  h.query('-is:current');
+  h.key('ArrowUp');
+  assert(first.scrolled);
+  h.key('Enter');
+  assert.deepEqual(h.clicks,['One']);
+  h.get('local-tabs').open=true;
+  h.get('sidebar-remote').open=true;
+  h.key('n',{ctrlKey:true});
+  assert.equal(h.get('terminal-filter-selection').textContent,'Two');
+  h.key('End',{ctrlKey:true});
+  h.key('Enter');
+  assert.deepEqual(h.clicks,['One','Three']);
+  h.get('sidebar-remote').open=false;
+  h.key('Enter');
+  assert.match(h.status.textContent,/selection changed/i);
+  h.key('Home',{ctrlKey:true});h.key('Enter');
+  assert.deepEqual(h.clicks,['One','Three','One']);
+  h.query('is:unavailable');
+  h.key('Enter');
+  assert.match(h.status.textContent,/No available/);
+  assert.equal(h.clicks.length,3);
+});
+
+test('Enter cannot switch to a replacement after a selected result is retired',()=>{
+  const h=setup();
+  h.add(0,'first');h.add(0,'second');
+  h.query('type:local');
+  h.key('ArrowDown');
+  h.lists[0].children.shift();
+  h.notify();
+  h.key('Enter');
+  assert.deepEqual(h.clicks,[]);
+  h.key('ArrowDown');h.key('Enter');
+  assert.deepEqual(h.clicks,['second']);
+  h.query('is:wrong');
+  h.key('Enter');h.key('Enter',{ctrlKey:true});
+  assert.equal(h.field.getAttribute('aria-invalid'),'true');
+  assert.equal(h.transfers.length,0);
+  assert.equal(h.clicks.length,1);
+});
+
+test('an empty query cannot redirect to a new pane on the same button or leave stale feedback after blur',()=>{
+  const h=setup();
+  const tab=h.add(0,'Same tab');
+  tab.dataset.paneKey='1';
+  h.key('ArrowDown');
+  tab.dataset.paneKey='2';
+  h.notify();
+  h.key('Enter');
+  assert.deepEqual(h.clicks,[]);
+  assert.match(h.status.textContent,/selection changed/i);
+  h.field.handlers.blur();
+  assert(h.status.hidden);
+  assert.equal(h.status.textContent,'');
+});
+
+test('a committed query transfers to all panes, with no partial IME query, stale click or held Enter',()=>{
+  const h=setup(), more=h.get('terminal-filter-panes');
+  h.add(0,'public');
+  h.query('tag');
+  assert(!more.hidden);
+  h.field.handlers.compositionstart();
+  h.query('类型：本');
+  h.key('Enter',{ctrlKey:true});
+  more.handlers.click();
+  assert(more.disabled);
+  h.field.handlers.compositionend({data:''});
+  h.query('类型：本地');
+  h.key('Enter');
+  assert.deepEqual(h.clicks,[]);
+  assert.deepEqual(h.transfers,[]);
+  h.field.handlers.keyup({key:'Enter'});
+  h.key('Enter',{ctrlKey:true});
+  assert(h.key('Enter',{repeat:true}));
+  const releasedCtrl={key:'Enter',repeat:false,preventDefault(){this.captured=true;}};
+  h.document.handlers.keydown(releasedCtrl);
+  assert(releasedCtrl.captured);
+  h.document.handlers.keyup({key:'Enter'});
+  assert.deepEqual(h.transfers,['类型：本地']);
+  h.query('local shell 7');
+  more.handlers.click();
+  assert.equal(h.transfers.at(-1),'local shell 7','a hidden peer can be searched even with no sidebar match');
+  assert.equal(h.key('Home'),false);
+  h.key('Escape');
+  assert(more.hidden);
+  assert.equal(h.field.value,'');
+  assert.deepEqual(h.clicks,[]);
+  h.key('Escape');
+  assert.deepEqual(h.clicks,['leave']);
+  const repeat={key:'Escape',repeat:true,preventDefault(){this.captured=true;}};
+  h.document.handlers.keydown(repeat);
+  assert(repeat.captured);
+});

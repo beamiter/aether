@@ -5871,6 +5871,44 @@ def exercise_pane_shortcuts(driver, owned, tabs, identities):
     driver.keys(ctrl, alt, page_down)
     verify(2, "next")
 
+    # The sidebar shows the selected pane of a tab. Carry a search for
+    # another pane straight into the picker, keeping this split intact.
+    def focus_filter():
+        driver.keys(ctrl, shift, alt, "L")
+        wait_for(lambda: driver.execute("return document.activeElement.id === 'terminal-filter'"),
+                 "sidebar filter did not take keyboard focus")
+
+    focus_filter()
+    query = f"local shell {tabs[1]}"
+    driver.type("#terminal-filter", query)
+    wait_for(lambda: driver.execute("""
+        return !document.querySelector('#workspace-group-tab-list button:not([hidden])') &&
+            !document.querySelector('#terminal-filter-panes').hidden;
+    """), "search for an inactive peer did not offer all panes")
+    driver.keys(ctrl, "\ue007")
+    wait_for(lambda: driver.execute("""
+        return document.activeElement.id === 'terminal-tab-picker-query' &&
+            document.activeElement.value === arguments[0] &&
+            document.querySelector('#terminal-tab-picker-panes').getAttribute('aria-pressed') === 'true' &&
+            document.querySelectorAll('#terminal-tab-picker-results button').length === 1;
+    """, [query]), "the pane picker lost the sidebar filter")
+    driver.keys("\ue007")
+    verify(1, "sidebar-picker")
+    focus_filter()
+    driver.keys("\ue00c")
+    driver.type("#terminal-filter", "type:local is:split")
+    driver.keys("\ue015")
+    wait_for(lambda: driver.execute("""
+        const rows = document.querySelectorAll('#workspace-group-tab-list button:not([hidden])');
+        return rows.length === 1 && rows[0].dataset.filterSelected === 'true';
+    """), "the split filter did not exclude the parked tab")
+    driver.keys("\ue00c")
+    driver.keys("\ue00c")
+    wait_for(lambda: driver.execute("return document.activeElement.id === 'ime-input'"),
+             "Escape did not return to the live terminal")
+    driver.keys(ctrl, alt, page_down)
+    verify(2, "sidebar-return")
+
 
 def exercise_three_shells(driver, owned, backend, binary, *, data_home):
     """Three real PTYs, two independently updated passive canvases and one writer."""

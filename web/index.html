@@ -534,10 +534,13 @@
     <details id="sidebar-terminals" open>
       <summary>Terminals <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
       <div class="terminal-filter-tools">
-        <label class="sidebar-search" id="terminal-filter-row"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="terminal-filter" placeholder="Filter tabs" aria-label="Filter terminal tabs" maxlength="128" autocomplete="off" spellcheck="false"></label>
+        <label class="sidebar-search" id="terminal-filter-row"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="terminal-filter" placeholder="Filter tabs" aria-label="Filter terminal tabs" maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="terminal-filter-help" aria-controls="workspace-group-tab-list local-tab-list ssh-view-tab-list" title="Try type:ssh or is:split · ↑ ↓ to choose · Ctrl+Enter to find panes"></label>
         <button id="tab-list-open" type="button" aria-label="Find terminal tab or pane" aria-haspopup="dialog" aria-controls="terminal-tab-picker" title="Find terminal tab or pane (Ctrl+Shift+L)" hidden><span></span><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>
       </div>
-      <p id="terminal-filter-empty" hidden>No matching terminals</p>
+      <span id="terminal-filter-help" class="sr-only">Filter by title, type, mode, directory or status. Use the arrow keys to choose, Enter to switch, Ctrl+Enter to search all panes.</span>
+      <span id="terminal-filter-selection" class="sr-only" role="status" aria-atomic="true"></span>
+      <p id="terminal-filter-empty" role="status" hidden></p>
+      <button id="terminal-filter-panes" type="button" aria-keyshortcuts="Control+Enter" aria-haspopup="dialog" aria-controls="terminal-tab-picker" title="Search all panes with this filter (Ctrl+Enter)" hidden>Search all panes <kbd>Ctrl+↵</kbd></button>
       <nav id="workspace-group-tabs" hidden aria-label="Workspace tabs">
         <div id="workspace-group-tab-list"></div>
       </nav>

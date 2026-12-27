@@ -12,13 +12,22 @@ export function distinguishTabs(tabs) {
   return tabs;
 }
 
-export function setTabLabel(button, label, directory) {
+export function setTabLabel(button, label, directory, fields={}) {
   if(button.textContent!==label)button.textContent=label;
   if(directory){
     if(button.dataset.directory!==directory)button.dataset.directory=directory;
   }else if(button.dataset.directory)delete button.dataset.directory;
   const title=directory&&!label.includes(directory)?label+'\n'+directory:label;
   if(button.title!==title)button.title=title;
+  // The filter can see only these public fields. Clear stale mode and
+  // number hints as soon as a tab becomes private, even in a hidden list.
+  const data=button.dataset;
+  for(const name of ['kind','presentation','localNumber','pinned','marked','split','unavailable']){
+    const value=fields[name];
+    if(value==null){
+      if(data[name]!==undefined)delete data[name];
+    }else if(data[name]!==String(value))data[name]=String(value);
+  }
 }
 
 export function installSidebarTabs(document, openPicker, groupOf) {

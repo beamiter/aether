@@ -5628,9 +5628,22 @@ test('hiding a tab masks every pane title, mode and shell number including inact
  await h.click('#new-local-tab');await h.click('#split-local');
  h.click('#tab-list-open');filter('雪');
  assert.equal(rows().length,1);
+ const sidebar=[...h.el('#workspace-group-tab-list').options,...h.el('#local-tab-list').options];
+ assert.equal(sidebar.length,3);
+ for(const button of sidebar){
+   assert.equal(button.dataset.presentation,'shell');
+   assert.match(button.dataset.localNumber,/^[12]$/);
+   assert.equal(button.dataset.split,'true');
+ }
  const stale=rows()[0];
  h.click('#workspace-group-private-title');
  assert.equal(rows().length,0);
+ for(const button of sidebar){
+   assert.equal(button.dataset.presentation,undefined);
+   assert.equal(button.dataset.localNumber,undefined);
+   assert.equal(button.dataset.directory,undefined);
+   assert.doesNotMatch(button.title,/雪/);
+ }
  await stale.click();assert.deepEqual(switches,[2]);
  for(const term of ['local shell 1','mode:shell','雪']){
    filter(term);assert.equal(rows().length,0,term);
@@ -5638,6 +5651,44 @@ test('hiding a tab masks every pane title, mode and shell number including inact
  filter('Private');assert.equal(rows().length,2);
  for(const button of rows())assert.match(button.getAttribute('aria-label'),/Private tab 1 · Private pane [12] · Local/);
  assert(get('').open);
+});
+
+test('automatic splits skip private parked panes and keep sidebar fields current on collapse',async()=>{
+ const {h}=await workspaceNavigation({localStorage:{getItem:key=>key==='aether.preview-three-panes'?'1':null}});
+ h.click('#workspace-group-private-title');
+ await h.click('#new-local-tab');await h.click('#new-local-tab');
+ assert(h.el('#split-three-local').disabled);
+ await h.click('#split-local');
+ const tabs=()=>h.el('#workspace-group-tab-list').options;
+ const locals=()=>h.el('#local-tab-list').options;
+ assert.equal(tabs().length,2);
+ assert.match(tabs()[0].textContent,/Private tab/);
+ assert.equal(locals()[0].dataset.localNumber,undefined);
+ assert.deepEqual(Array.from(locals(),row=>row.dataset.split),['false','true','true']);
+ await h.click('#split-local');
+ assert.equal(tabs().length,3);
+ assert(locals().every(row=>row.dataset.split==='false'));
+ await h.click('#new-local-tab');
+ assert(!h.el('#split-three-local').disabled);
+ await h.click('#split-three-local');
+ assert.deepEqual(Array.from(locals(),row=>row.dataset.split),['false','true','true','true']);
+ assert.match(tabs()[0].textContent,/Private tab/);
+});
+
+test('a public peer adopted into a private split immediately drops its public sidebar fields',async()=>{
+ const {h}=await workspaceNavigation();
+ await h.click('#new-local-tab');
+ h.click('#workspace-group-private-title');
+ const rows=()=>h.el('#local-tab-list').options;
+ assert.equal(rows()[0].dataset.localNumber,'1');
+ await h.click('#split-focused-columns');
+ assert.equal(h.el('#workspace-group-tab-list').options.length,1);
+ for(const row of rows()){
+  assert.equal(row.dataset.split,'true');
+  assert.equal(row.dataset.localNumber,undefined);
+  assert.equal(row.dataset.presentation,undefined);
+  assert.match(row.title,/Private pane/);
+ }
 });
 
 test('palette tab and split shortcuts share one lookup per refresh and recheck on activation',async()=>{

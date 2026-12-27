@@ -28,6 +28,20 @@ function setup(initial,selectTab,onSelected,listPanes){
   release(key,code){document.handlers.keyup({key,code});},blur(){document.defaultView.handlers.blur();}};
 }
 
+test('a sidebar query starts in panes and is discarded on close',async()=>{
+ const tab=descriptor('tab','Build','local',{current:true,split:true});
+ const peer=descriptor('peer','Build · Pane 2/2','ssh',{split:true});
+ const h=setup([tab],undefined,undefined,()=>[tab,peer]);
+ h.picker.open(true,'类型：SSH 状态：分屏');
+ assert.equal(h.control('query').value,'类型：SSH 状态：分屏');
+ assert.equal(h.buttons().length,1);
+ h.key('Enter');await tick();
+ assert.deepEqual(h.selected,[peer]);
+ h.picker.open();
+ assert.equal(h.control('query').value,'');
+ assert.equal(h.control('tabs').attributes['aria-pressed'],'true');
+});
+
 test('switching between tabs and panes keeps filters and retires the previous scope',async()=>{
  const tab=descriptor('build','Build','local',{target:{},current:true,split:true});
  const peer=descriptor('peer','Build · Pane 2/2','ssh',{target:{},split:true});

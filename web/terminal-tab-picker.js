@@ -17,7 +17,7 @@ function modeLabel(row){
   return row.presentation[0].toUpperCase()+row.presentation.slice(1);
 }
 
-function tabQuery(text){
+export function tabQuery(text){
   if(text.length>512)return {error:'Search is limited to 512 characters.'};
   // The local shell number stays searchable after the title becomes a
   // directory or process name. Never derive it from a private title.
@@ -240,13 +240,13 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     view.selected=null;view.error=null;
     render(view);
   }
-  function open(expand=false){
+  function open(expand=false,initialQuery=''){
     // Native close events are queued. Reopening in the same turn must
     // still start a fresh view and retire outstanding preedit callbacks.
     if(!dialog.open)retire();
     if(!active){
-      active={selected:null,entries:[],busy:selecting!==null,error:null,text:'',filter:tabQuery('')};
-      query.value='';
+      query.value=initialQuery;
+      active={selected:null,entries:[],busy:selecting!==null,error:null,text:query.value,filter:tabQuery(query.value)};
       setScope(active,expand);
     }
     if(!dialog.open)dialog.showModal();

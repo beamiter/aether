@@ -658,6 +658,21 @@ function directoryForTab(key,group=paneGroup(key)){
   if(!key||remoteShellTabs.has(key)||workspacePaneKeys.remoteKey(key)||privateGroup(group))return '';
   return (localTabDirectories.get(key)??'').replace(/[\p{Cc}\p{Cf}]/gu,'�');
 }
+function publicPaneMode(key,group){
+  if(privateGroup(group)||remoteShellTabs.has(key))return {};
+  const attachment=localTabOwners.get(key);
+  if(!attachment)return {};
+  const mode=terminalChat.modeFor(attachment.session);
+  return {presentation:mode==='terminal'?'shell':mode,localNumber:key};
+}
+function setTabState(button,current,disabled){
+  // These attributes drive the sidebar filter. Avoid rescheduling a full
+  // list scan when background output leaves availability unchanged.
+  if(button.disabled!==disabled)button.disabled=disabled;
+  if(current){
+    if(button.getAttribute('aria-current')!=='true')button.setAttribute('aria-current','true');
+  }else if(button.getAttribute('aria-current')!==null)button.removeAttribute('aria-current');
+}
 function paneTitle(number,group=paneGroup(number)){
   if(privateGroup(group))return privacyPaneLabel(number,group);
   const title=localTabMetadata.get(number)?.title||remoteLabel(number)||localTabTitles.get(number);
@@ -840,6 +855,12 @@ function recordLocalLayout(openingGrid,{renderGroups=true}={}){
   }
   return persistLocalLayout(false);
 }
+function commitPaneLayout(){
+  // Adopt the new group before deriving privacy, labels and split flags
+  // for the sidebar. renderLocalTabs also refreshes the group buttons.
+  recordLocalLayout(undefined,{renderGroups:false});
+  renderLocalTabs();
+}
 function persistLocalLayout(deliberate){
   if(restoringLocalLayout||mixedRestoreInProgress||changingTab||settingSplit)return false;
   if([...sshTabsById.values()].some(record=>!record.catalogId))return false;
@@ -999,10 +1020,15 @@ function tripleIsVisible(){
 function knownLocalEpochs(){
   return [...localTabEpochs].filter(value=>localTabOwners.has(value)).sort((a,b)=>a-b);
 }
+function tripleCandidates(){
+  const hidden=privatePane(epoch);
+  return knownLocalEpochs().filter(key=>paneGroups.groupOf(key)===displayedPaneGroup||
+    canMergeSingleton(key,hidden));
+}
 function renderTriple(disabled){
   const visible=tripleIsVisible();
   if(nestedTree){tripleToggle.hidden=true;return;}
-  tripleToggle.hidden=!threePanePreview||sshSession!==null||knownLocalEpochs().length<3;
+  tripleToggle.hidden=!threePanePreview||sshSession!==null||!visible&&tripleCandidates().length<3;
   tripleToggle.disabled=disabled||tripleToggle.hidden||!localStream?.ready;
   tripleToggle.setAttribute('aria-pressed',String(visible));
   tripleToggle.textContent=visible?'Leave three panes':'Three panes';
@@ -1257,13 +1283,11 @@ function renderLocalTabs(focusActive=false) {
   newIntegrated.disabled=owner?newJshTab.disabled:openIntegrated.disabled;
   document.querySelector('#local-tab-actions').hidden=tabs.hidden;
   retryTab.hidden=!changingTab||changingTab.busy||restoringLocalLayout;
-  for(const tab of localTabButtons){
-    const number=Number(tab.dataset.epoch);
-    if(privatePane(number)){
-      setTabLabel(tab,privacyPaneLabel(number),'');
-    }
-  }
   if(tabs.hidden){
+    for(const tab of localTabButtons){
+      const number=Number(tab.dataset.epoch),group=paneGroup(number);
+      if(privateGroup(group))setTabLabel(tab,privacyPaneLabel(number,group),'');
+    }
     if(!localTabEpochs.size&&localTabButtons.length){
       localTabButtons=[];
       tabList.replaceChildren();
@@ -1292,11 +1316,14 @@ function renderLocalTabs(focusActive=false) {
   localTabButtons.forEach((tab,index)=>{
     const number=numbers[index];
     const meta=localTabMetadata.get(number)??{};
-    const label=(meta.pinned?'📌 ':'')+(meta.marked?'★ ':'')+paneTitle(number);
-    setTabLabel(tab,label,directoryForTab(number));
-    if(number===epoch){tab.setAttribute('aria-current','true');activeButton=tab;}
-    else tab.removeAttribute('aria-current');
-    tab.disabled=disabled;
+    const group=paneGroup(number);
+    const label=(meta.pinned?'📌 ':'')+(meta.marked?'★ ':'')+paneTitle(number,group);
+    setTabLabel(tab,label,directoryForTab(number,group),{
+      ...publicPaneMode(number,group),kind:remoteShellTabs.get(number)||'local',
+      pinned:!!meta.pinned,marked:!!meta.marked,split:group?.panes.length>1,
+    });
+    setTabState(tab,number===epoch,disabled);
+    if(number===epoch)activeButton=tab;
   });
   for(const control of document.querySelectorAll('#local-tab-actions button'))control.disabled=disabled||!owner;
   closeMarkedButton.disabled=!canCloseMarkedTabs();
@@ -1352,8 +1379,7 @@ async function syncObserver(stream){
 async function toggleTriple(){
   if(tripleToggle.disabled)return;
   const attachment=owner,stream=localStream;
-  const known=knownLocalEpochs().filter(key=>paneGroups.groupOf(key)===displayedPaneGroup||
-    paneGroups.snapshot(paneGroups.groupOf(key))?.panes.length===1);
+  const known=tripleCandidates();
   if(!stream?.ready||!known.includes(epoch)||known.length<3)return;
   const old=tripleEpochs,previous=currentPaneTree();
   splitLayout=allocateLayoutToken();
@@ -1368,7 +1394,7 @@ async function toggleTriple(){
       try{await syncObserver(stream);}catch{ /* Output authority is unchanged. */ }
       if(owner===attachment)status.textContent=`Three panes unavailable: ${String(error?.message??error)}`;
     }
-  }finally{settingSplit=false;renderLocalTabs();recordLocalLayout();}
+  }finally{settingSplit=false;commitPaneLayout();}
 }
 tripleToggle.addEventListener('click',toggleTriple);
 passivePanes.forEach(({focus,canvas:surface},index)=>{
@@ -1418,13 +1444,18 @@ async function splitFocused(arrangement,{legacyFirst=false}={}){
   displayedPaneGroup=originGroup;
   nestedTree=next;splitEnabled=false;splitEpochs=[];tripleEpochs=[];splitLayout=allocateLayoutToken();
   renderSplit();
-  try{if(localStream)await syncObserver(localStream);recordLocalLayout();}
+  try{if(localStream)await syncObserver(localStream);commitPaneLayout();}
   catch(error){status.textContent=`Split output unavailable: ${String(error?.message??error)}`;}
 }
 document.querySelector('#split-focused-columns').addEventListener('click',()=>splitFocused('columns'));
 document.querySelector('#split-focused-rows').addEventListener('click',()=>splitFocused('rows'));
+function canMergeSingleton(key,privateDestination){
+  const group=paneGroup(key);
+  return group?.panes.length===1&&(privateDestination||!privateGroup(group));
+}
 function parkedSingleton(current){
-  return orderedLocalTabs().find(key=>!current?.has(key)&&paneGroups.snapshot(paneGroups.groupOf(key))?.panes.length===1);
+  const hidden=privatePane(activePaneKey());
+  return orderedLocalTabs().find(key=>!current?.has(key)&&canMergeSingleton(key,hidden));
 }
 async function setSplit(axis,seed=null){
   if(pendingTerminalClose)return;
@@ -1467,7 +1498,7 @@ async function setSplit(axis,seed=null){
     if(!axis&&owner===attachment)promoteDissolvedPanes(previous);
   }
   catch(error){if(owner===attachment)status.textContent=`Split pane unavailable: ${String(error?.message??error)}`;}
-  finally{settingSplit=false;renderLocalTabs();recordLocalLayout();}
+  finally{settingSplit=false;commitPaneLayout();}
 }
 splitToggle.addEventListener('click',()=>setSplit(nestedTree||splitEnabled||tripleIsVisible()?null:'horizontal'));
 function peerPreviewPoint(event){
@@ -2253,12 +2284,13 @@ function renderSshTabs(known=terminalTabs()){
   }
   for(const record of sshTabsById.values()){
     const key=workspacePaneKeys.remote(record.id);
-    const label=privatePane(key)?privacyPaneLabel(key):record.destination;
+    const group=paneGroup(key);
+    const label=privateGroup(group)?privacyPaneLabel(key,group):record.destination;
     const text=record.disconnected?'Saved SSH terminal · Disconnected':record.attachment?label:`Dismiss failed connection to ${label}`;
-    if(record.button.textContent!==text)record.button.textContent=text;
-    record.button.disabled=record.attachment?!canSwitchSshView():switchingSshView;
-    if(record.id===activeSshView&&owner)record.button.setAttribute('aria-current','true');
-    else record.button.removeAttribute('aria-current');
+    setTabLabel(record.button,text,'',{kind:'ssh',split:group?.panes.length>1,
+      unavailable:!!record.disconnected||!record.attachment});
+    setTabState(record.button,record.id===activeSshView&&!!owner,
+      record.attachment?!canSwitchSshView():switchingSshView);
   }
   renderSavedSshTitles();
   findTabButton.hidden=known.length<2&&!known[0]?.split;
@@ -4525,9 +4557,7 @@ function terminalRoster(allPanes){
       const binding=key===group.selected?selected:paneBinding(key,group);
       if(!binding)continue;
       const record=binding.viewId?sshTabsById.get(binding.viewId):null;
-      const local=!binding.viewId&&!remoteShellTabs.has(key)&&!hidden;
       const directory=directoryForTab(key,group);
-      const mode=local?terminalChat.modeFor(binding.owner.session):null;
       let title=split?`${name} · ${group.panes.length} panes`:name;
       if(allPanes){
         const tab=hidden?name:group.metadata.title||`Tab ${order+1}`;
@@ -4537,7 +4567,7 @@ function terminalRoster(allPanes){
       }
       rows.push({id:allPanes?`${group.id}/${index}`:group.id,title,directory,
         kind:binding.viewId?'ssh':remoteShellTabs.get(key)||'local',key,target:binding.owner,split,
-        presentation:mode==='terminal'?'shell':mode,localNumber:local?key:null,
+        ...(!binding.viewId&&publicPaneMode(key,group)),
         pinned:!!group.metadata.pinned,marked:!!group.metadata.marked,
         current:displayedPaneGroup===group.id&&key===group.selected&&!!owner,
         available:ready&&(record?!record.disconnected:!!owner||!showLocal.disabled)});
@@ -4576,19 +4606,13 @@ function renderWorkspaceGroupTabs(entries=terminalTabs()){
   entries.forEach((entry,index)=>{
     const button=workspaceGroupButtons[index];
     const title=`${entry.pinned?'📌 ':''}${entry.marked?'★ ':''}${entry.title}`;
-    setTabLabel(button,title,entry.directory);
-    const data=button.dataset,key=String(entry.key),disabled=!entry.available;
-    if(data.pinned!==String(entry.pinned))data.pinned=String(entry.pinned);
-    if(data.marked!==String(entry.marked))data.marked=String(entry.marked);
-    if(data.kind!==entry.kind)data.kind=entry.kind;
+    setTabLabel(button,title,entry.directory,entry);
+    const data=button.dataset,key=String(entry.key);
     if(data.paneKey!==key)data.paneKey=key;
-    if(button.disabled!==disabled)button.disabled=disabled;
+    setTabState(button,entry.current,!entry.available);
     if(data.paneDragSource!==key)data.paneDragSource=key;
     if(data.paneDragKind!=='tab')data.paneDragKind='tab';
-    if(entry.current){
-      if(button.getAttribute('aria-current')!=='true')button.setAttribute('aria-current','true');
-      currentButton=button;
-    }else if(button.getAttribute('aria-current')!==null)button.removeAttribute('aria-current');
+    if(entry.current)currentButton=button;
   });
   sidebarTabs?.update(currentButton,entries,canNavigateTabs());
   if(titlePrivacyMenuTarget&&!workspaceGroupButtons.includes(titlePrivacyMenuTarget.button))closeTitlePrivacyMenu();
@@ -4807,6 +4831,7 @@ function launchTabMode(type){
 }
 const workbench=installWorkbench(document,{
   invoke,read:readPreference,write:writePreference,requestFit,focusTerminal,showHistory,toolPanelFocus,
+  findPanes:query=>terminalTabPicker.open(true,query),
   openFiles:()=>{if(!privatePane(activePaneKey()))return terminalFiles?.openLocalDirectory();},
   composing:()=>ime.isComposing(),
   zoom:step=>step>0?appearance.zoomIn():appearance.zoomOut(),
@@ -5083,7 +5108,7 @@ async function adjustPanes(change){
     if(localStream)await syncObserver(localStream).catch(()=>{});
   }finally{
     settingSplit=false;
-    renderLocalTabs();requestFit();recordLocalLayout();
+    commitPaneLayout();requestFit();
   }
 }
 const paneAdjustmentActions=[
@@ -5444,6 +5469,8 @@ availableActions.push(
   {id:'ui:toggle_sidebar',shortcuts:[['ctrl+backslash','Ctrl+\\']],shortcutTargets:[document.querySelector('#terminal-sidebar-toggle')],
     ...clickAction('Toggle session sidebar','#terminal-sidebar-toggle')},
   {id:'ui:toggle_tabs',label:'Toggle terminal list in sidebar',shortcuts:[['ctrl+alt+b','Ctrl+Alt+B']],run:workbench.toggleTabs},
+  {id:'ui:filter_tabs',label:'Filter terminals in sidebar',shortcuts:[['ctrl+shift+alt+l','Ctrl+Shift+Alt+L']],
+    enabled:()=>!groupTabs.hidden,run:workbench.filterTabs},
   {id:'ui:settings',shortcuts:[['ctrl+shift+o','Ctrl+Shift+O']],shortcutTargets:[document.querySelector('#settings-open')],
     ...clickAction('Appearance and terminal settings','#settings-open')},
   {id:'ai:settings',label:'AI provider and model settings',enabled:()=>!document.querySelector('#settings-ai').disabled,
@@ -5707,7 +5734,7 @@ async function applyDraggedTree(snapshot,next,parked=false,destination=null){
       if(localStream)await syncObserver(localStream).catch(()=>{});
       status.textContent=`Pane move unavailable: ${String(error?.message??error)}`;
     }
-  }finally{settingSplit=false;renderLocalTabs();recordLocalLayout();}
+  }finally{settingSplit=false;commitPaneLayout();}
 }
 const paneDrag=installPaneDrag(document,{
   capture:paneDragCapture,valid:paneDragValid,tabBars:[groupTabs,tabList,sshTabList],
@@ -5975,7 +6002,7 @@ async function splitWorkspaceTab(arrangement){
   const next=splitPaneTree(tree,active,added,arrangement);
   if(!next)return;
   nestedTree=next;splitEnabled=false;splitEpochs=[];tripleEpochs=[];splitLayout=allocateLayoutToken();
-  renderSplit();if(localStream)await syncObserver(localStream);recordLocalLayout();
+  renderSplit();if(localStream)await syncObserver(localStream);commitPaneLayout();
 }
 document.querySelector('#split-tab-columns').addEventListener('click',()=>splitWorkspaceTab('columns'));
 document.querySelector('#split-tab-rows').addEventListener('click',()=>splitWorkspaceTab('rows'));

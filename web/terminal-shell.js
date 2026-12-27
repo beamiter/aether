@@ -15,6 +15,7 @@ const terminalAliases = new Map([
   ['session:next', '下一个标签', '下一个标签页', '下一标签页'],
   ['session:recent', '最近标签', '最近标签页', '切回标签页'],
   ['session:find_tab', '查找标签', '查找标签页', '搜索标签'],
+  ['ui:filter_tabs', '筛选标签', '筛选终端', '过滤标签'],
   ['session:find_pane', '查找窗格', '查找分屏', '搜索窗格'],
   ['pane:next', '下一个窗格', '下一个分屏'],
   ['pane:prev', '上一个窗格', '上一个分屏'],

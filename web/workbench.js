@@ -2,6 +2,7 @@ import {installWorkbenchLayout, setPixelVariable} from './workbench-layout.js';
 import {installWorkspaceNavigation} from './workspace-navigation.js';
 import {installChatDock} from './chat-dock.js';
 import {installWallpapers} from './wallpaper.js';
+import {installTerminalFilter} from './terminal-filter.js';
 import {setTerminalPaper} from './frames.js';
 
 const tools = {
@@ -312,41 +313,15 @@ export function installWorkbench(document, options) {
     });
   }
 
-  // Only match already rendered labels. Private title mode must not reveal a
-  // match for an underlying path, hostname or user-assigned private title.
-  const filter = get('terminal-filter'), groups = get('workspace-group-tab-list');
-  const local = get('local-tab-list'), remote = get('ssh-view-tab-list');
-  const lists = [groups,local,remote];
-  function filterTerminals() {
-    const term = filter.value.trim().toLowerCase();
-    let matches = 0;
-    for (const node of lists) {
-      for (const button of node.children) {
-        button.hidden = !!term && !(button.textContent+' '+(button.dataset.directory??'')).toLowerCase().includes(term);
-        if (!button.hidden && !node.parentElement.hidden && (node!==local || node.parentElement.open)) matches++;
-      }
-    }
-    get('terminal-filter-empty').hidden = !term || matches > 0;
-  }
-  filter.addEventListener('input',filterTerminals);
-  filter.addEventListener('keydown',event => {
-    if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Escape') {
-      event.preventDefault(); filter.value = ''; filterTerminals();
-    } else if (event.key === 'Enter' && !event.repeat) {
-      event.preventDefault();
-      for (const node of lists) {
-        if (node.parentElement.hidden || (node===local && !node.parentElement.open)) continue;
-        const match = node.querySelector('button:enabled:not([hidden])');
-        if (match) { match.click(); return; }
-      }
-    }
+  const focusFilter = installTerminalFilter(document, {
+    findPanes(query) {
+      closeCenter(false);
+      dock.dismissOverlay();
+      layout.dismissDrawer();
+      options.findPanes(query);
+    },
+    leave() { layout.dismissDrawer(); focusWorkspace(); },
   });
-  const roster = new win.MutationObserver(filterTerminals);
-  for (const node of lists) {
-    roster.observe(node,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-directory']});
-    roster.observe(node.parentElement,{attributes:true,attributeFilter:['hidden','open']});
-  }
 
   const startup = get('startup-view');
   const setWallpaperPalette = installWelcomeThemes(document, options);
@@ -442,6 +417,12 @@ export function installWorkbench(document, options) {
     setAlternateScreen:layout.setAlternateScreen,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
     toggleTabs,
+    filterTabs() {
+      exitRemote();
+      layout.show(true);
+      get('sidebar-terminals').open = true;
+      focusFilter();
+    },
     search:(query,options) => {exitRemote(); layout.show(true); navigation.find(query,options);},
     newApi:() => navigation.open('Api'), newTask:() => navigation.open('Task'),
     askBlock:target => navigation.open('Api',null,target)};
