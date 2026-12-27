@@ -1181,8 +1181,13 @@ Returning to the main screen or widening the window restores your preference.
 
 The sidebar lists CLI conversations, API chats and native tasks from the
 shared local host. Filter by project, type, archive, pin, activity or a query
-such as `provider:codex`. Open the row menu to rename, pin, archive or restore
-an entry. The menu protects attached views and running sessions from archiving.
+such as `provider:codex`. Press `Enter` in search to open the first available
+match, or `↓` to browse the list. `Page Up` and `Page Down` move by the
+visible list height within the current set of 32 entries. The sidebar sends
+search text to the host after the input method commits it.
+
+Open the row menu to rename, pin, archive or restore an entry. The menu
+protects attached views and running sessions from archiving.
 Clicking a CLI row resumes its terminal. Use `Ctrl+]` in the workspace input
 to detach. **Files** on the rail opens the active local directory when no
 project is open and the pane allows directory display.

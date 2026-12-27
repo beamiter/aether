@@ -1,4 +1,6 @@
 import {workspaceView} from './workspace-views.js';
+import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 
 const pageSize = 32;
 const panels = new Map([['Api','workspace-api'], ['Cli','agent-workspace'], ['Task','workspace-native']]);
@@ -93,10 +95,19 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   let entryNumber = 0;
   const visible = () => ready && !library.hidden;
   const active = row => workspaceView(document,row.kind)?.current() === row.id;
-  const filters = () => ({query:query.value, project:project.value || null, kind:kind.value || null,
+  // A debounced filter or catalog sync can run in the middle of preedit.
+  // Only a completed input can change the text sent to the shared host.
+  let committedQuery = query.value;
+  const input = bindFilterInput(query,() => {
+    if (!visible() || query.value === committedQuery) return;
+    committedQuery = query.value;
+    filter(140);
+  },cancelChoice);
+  const canChoose = () => visible() && !input.composing && query.value === committedQuery;
+  const filters = () => ({query:committedQuery, project:project.value || null, kind:kind.value || null,
     ...(kindBeforeCodex !== null && {codex_cli:true}),
     library:archive.value, pinned:onlyPinned, activity, offset});
-  const filtered = () => !!(query.value || project.value || kind.value || onlyPinned ||
+  const filtered = () => !!(committedQuery || project.value || kind.value || onlyPinned ||
     archive.value !== 'active' || activity !== 'all');
 
   function updateButtons() {
@@ -148,6 +159,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   // Enter can arrive before the debounce timer or an in-flight filter ends.
   // A click during a sync follows its exact ID even if the host reorders rows.
   function whenSettled(callback) {
+    if (!canChoose()) return;
     if (!busy && !operation) { callback(); return; }
     afterResults = callback;
     win.clearTimeout(timer);
@@ -219,6 +231,11 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     const focused = document.activeElement;
     const previouslyFocused = items.find(({item}) => item.contains(focused));
     const previousOffset = list.scrollTop;
+    // Sync can move a focused conversation between distant positions. Keep
+    // its visible row anchored, unless the user already scrolled away.
+    const rowTop = entry => entry.item.offsetTop - items[0].item.offsetTop;
+    const anchor = previouslyFocused && rowTop(previouslyFocused) - previousOffset;
+    const anchored = previouslyFocused && anchor < list.clientHeight && anchor + previouslyFocused.item.offsetHeight > 0;
     const projects = page.projects.slice();
     if (project.value && !projects.includes(project.value)) projects.unshift(project.value);
     // A search or scope change normally leaves all project choices intact.
@@ -281,10 +298,10 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     });
     while (entries.size > pageSize*4) entries.delete(entries.keys().next().value);
     list.replaceChildren(...items.map(entry => entry.item));
-    list.scrollTop = previousOffset;
+    const next = previouslyFocused && items.find(({row}) => sameSource(row,previouslyFocused.row));
+    list.scrollTop = anchored && next ? rowTop(next) - anchor : previousOffset;
     markActive();
     if (previouslyFocused) {
-      const next = items.find(({row}) => sameSource(row,previouslyFocused.row));
       const manage = previouslyFocused.more === focused;
       (next ? manage || next.button.disabled ? next.more : next.button : query).focus({preventScroll:true});
     }
@@ -322,10 +339,10 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       busy = false;
       updateButtons();
       if (operation) void drain();
-      else if (afterResults && visible()) {
+      else if (afterResults) {
         const choice = afterResults;
         cancelChoice();
-        choice();
+        if (canChoose()) choice();
       }
     }
   }
@@ -342,6 +359,8 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   }
 
   function setVisible(on, save = false, deferRefresh = false) {
+    // Discard preedit and any final input delivered while hidden.
+    if (!on || library.hidden) setQuery(committedQuery);
     library.hidden = !on;
     toggle.setAttribute('aria-expanded',String(on));
     enabled.checked = on;
@@ -415,9 +434,6 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     filter();
   }
   codex.addEventListener('click',() => setCodexScope(kindBeforeCodex === null));
-  query.addEventListener('compositionstart',cancelChoice);
-  query.addEventListener('input',event => { if (!event.isComposing) filter(140); });
-  query.addEventListener('compositionend',() => filter(140));
   pinned.addEventListener('click',() => {onlyPinned = !onlyPinned; filter();});
   for (const button of activities) button.addEventListener('click',() => {
     activity = button.dataset.activity;
@@ -425,10 +441,15 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   });
   get('library-previous').addEventListener('click',() => filter(0,offset-pageSize));
   get('library-next').addEventListener('click',() => filter(0,offset+pageSize));
+  function setQuery(value) {
+    input.reset();
+    query.value = value;
+    committedQuery = query.value;
+  }
   function resetFilters(search) {
     project.value = kind.value = '';
     kindBeforeCodex = null;
-    query.value = search;
+    setQuery(search);
     activity = 'all';
     archive.value = 'active';
     onlyPinned = false;
@@ -440,12 +461,12 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     query.focus();
   });
   library.addEventListener('keydown',event => {
-    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+    if (!canChoose() || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const search = event.target === query;
     if (search && event.key === 'Escape' && query.value) {
       event.preventDefault();
-      query.value = '';
+      setQuery('');
       filter();
       return;
     }
@@ -467,8 +488,9 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       choose(items[index].row,true);
     } else if (['ArrowDown','ArrowUp','Home','End','PageUp','PageDown'].includes(event.key)) {
       event.preventDefault();
-      const target = {Home:0,End:items.length-1,PageUp:Math.max(0,index-8),PageDown:Math.min(items.length-1,index+8),
-        ArrowDown:index+1,ArrowUp:index-1}[event.key];
+      const target = event.key === 'PageUp' || event.key === 'PageDown'
+        ? pageIndex(items,index,event.key === 'PageDown' ? 1 : -1,list.clientHeight,entry => entry.item)
+        : {Home:0,End:items.length-1,ArrowDown:index+1,ArrowUp:index-1}[event.key];
       const entry = items[target];
       if (entry) (entry.button.disabled ? entry.more : entry.button).focus();
       else if (event.key === 'ArrowUp') query.focus();

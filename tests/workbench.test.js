@@ -226,6 +226,140 @@ test('IME, subsequent typing, blur, focus changes and a hidden sidebar cancel de
   assert.deepEqual(h.list.children,[]);
 });
 
+test('queued sidebar filters and catalog sync only send committed text while the IME owns input',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page([row('initial')]));
+  h.input('title:');
+  h.search.emit('compositionstart');
+  h.input('title:zhong',true);
+  h.flush();
+  assert.equal(h.calls[1].filters.query,'title:');
+  await h.calls[1].reply(page([row('old')]));
+  h.document.emit('aether-workspace-catalog-changed');
+  h.flush();
+  assert.equal(h.calls[2].filters.query,'title:');
+  await h.calls[2].reply(page([row('sync')],2));
+  h.key('ArrowDown');
+  h.key('Enter');
+  h.entry().click();
+  h.more().click();
+  assert.ok(h.document.activeElement === h.search);
+  assert.ok(!h.get('conversation-actions').open);
+  assert.deepEqual(h.opens,[]);
+  h.search.value = 'title:中';
+  h.search.emit('compositionend',{data:'中'});
+  h.key('Enter');
+  h.input('title:中'); // duplicate final input must not cancel a fresh selection
+  assert.equal(h.calls[3].filters.query,'title:中');
+  await h.calls[3].reply(page([row('target')],2));
+  h.flush();
+  assert.equal(h.calls.length,4);
+  assert.equal(h.opens[0].id,'jterm:api:target');
+});
+
+test('empty GTK preedit end defers selection and filtering until release or blur fallback',async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h = sidebar();
+  await h.calls[0].reply(page([row('old')]));
+  h.search.emit('compositionstart');
+  h.input('n',true);
+  h.search.value = '';
+  h.search.emit('compositionend',{data:''});
+  h.key('Enter');
+  h.input('你',true);
+  h.flush();
+  assert.equal(h.calls.length,1);
+  assert.deepEqual(h.opens,[]);
+  h.search.emit('keyup',{key:'Enter'});
+  h.flush();
+  assert.equal(h.calls[1].filters.query,'你');
+  await h.calls[1].reply(page([row('match')]));
+  assert.deepEqual(h.opens,[]);
+  h.input('你好',true); // implicit composition without start or end
+  h.search.emit('blur');
+  t.mock.timers.tick(179);
+  h.flush();
+  assert.equal(h.calls.length,2);
+  t.mock.timers.tick(1);
+  h.flush();
+  assert.equal(h.calls[2].filters.query,'你好');
+  await h.calls[2].reply(page([row('new')]));
+  h.key('Enter');
+  assert.equal(h.opens[0].id,'jterm:api:new');
+});
+
+test('hidden or replaced sidebar searches retire incomplete preedit and delayed choices',async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h = sidebar();
+  await h.calls[0].reply(page([row('old')]));
+  h.input('committed');
+  h.key('Enter');
+  h.input('pending',true);
+  h.input('committed');
+  await h.calls[1].reply(page([row('ignored')]));
+  assert.deepEqual(h.opens,[]);
+  h.search.emit('compositionstart');
+  h.input('uncommitted',true);
+  h.search.emit('blur');
+  h.get('toggle-agent').click();
+  h.input('late input while hidden');
+  h.get('toggle-agent').click();
+  assert.equal(h.calls[2].filters.query,'committed');
+  assert.equal(h.search.value,'committed');
+  await h.calls[2].reply(page([row('restored')],2));
+  h.search.emit('compositionstart');
+  h.input('pending',true);
+  h.search.emit('blur');
+  h.navigation.find('kind:api');
+  assert.equal(h.calls[3].filters.query,'kind:api');
+  await h.calls[3].reply(page([row('wanted')],2));
+  t.mock.timers.tick(250);
+  h.flush();
+  assert.equal(h.calls.length,4);
+  h.key('Enter');
+  assert.equal(h.opens[0].id,'jterm:api:wanted');
+});
+
+test('a sidebar click before the next input event cannot open a stale match after sync',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page([row('old')]));
+  h.document.emit('aether-workspace-catalog-changed');
+  h.entry().click();
+  h.search.value = 'new';
+  await h.calls[1].reply(page([row('old')],2));
+  h.entry().click();
+  assert.deepEqual(h.opens,[]);
+  h.input('new');
+  h.key('Enter');
+  await h.calls[2].reply(page([row('wanted')],2));
+  assert.equal(h.opens[0].id,'jterm:api:wanted');
+});
+
+test('a sidebar sync keeps a visible focused conversation in place but respects manual scrolling',async () => {
+  const h = sidebar();
+  const rows = Array.from({length:32},(_,i) => row(i));
+  h.list.clientHeight = 140;
+  h.list.replaceChildren = (...items) => {
+    h.list.children = items;
+    items.forEach((item,i) => { item.offsetTop = 220+i*40; item.offsetHeight = 38; });
+  };
+  await h.calls[0].reply(page(rows));
+  h.list.scrollTop = 108;
+  h.more(4).focus();
+  h.document.emit('aether-workspace-catalog-changed');
+  h.flush();
+  await h.calls[1].reply(page([...rows].reverse(),2));
+  assert.ok(h.document.activeElement === h.more(27));
+  assert.equal(h.list.scrollTop,27*40-52);
+  h.list.scrollTop = 12;
+  h.document.emit('aether-workspace-catalog-changed');
+  h.flush();
+  await h.calls[2].reply(page(rows,3));
+  assert.ok(h.document.activeElement === h.more(4));
+  assert.equal(h.list.scrollTop,12);
+  assert.deepEqual(h.opens,[]);
+});
+
 test('a sync during a click preserves exact CLI identity, duplicate labels and source privacy',async () => {
   const h = sidebar();
   const source = home => row('',{kind:'Cli',provider:'Codex',id:'jterm:cli:v1:'+JSON.stringify(['Codex','host',home,'same-id'])});
@@ -294,6 +428,28 @@ test('workspace supports keyboard navigation to first, last and the exact row me
   h.key('ContextMenu',{target:h.entry(2)});
   assert.equal(h.get('conversation-name').value,'Last');
   assert.equal(h.get('conversation-actions').open,true);
+});
+
+test('sidebar paging measures the current list and includes unavailable rows without activating them',async () => {
+  const h = sidebar();
+  const offsets = [0,47,99,154,324,389,442,500,563,610,677,740];
+  await h.calls[0].reply(page(offsets.map((_,i) => row(i,{available:i!==2}))));
+  h.list.children.forEach((item,index) => { item.offsetTop = offsets[index]; });
+  h.list.clientHeight = 111;
+  const step = (key,target,expected) => {
+    assert.equal(h.key(key,{target}).defaultPrevented,true);
+    assert.ok(h.document.activeElement === expected);
+  };
+  step('PageDown',h.entry(),h.more(2));
+  step('PageDown',h.more(2),h.entry(3));
+  step('PageDown',h.entry(3),h.entry(4));
+  h.list.clientHeight = 230;
+  step('PageDown',h.entry(4),h.entry(7));
+  step('PageUp',h.entry(7),h.entry(4));
+  step('PageUp',h.entry(4),h.more(2));
+  step('PageUp',h.more(2),h.entry());
+  assert.equal(h.calls.length,1);
+  assert.deepEqual(h.opens,[]);
 });
 
 test('pin and rename use exact IDs and archive is blocked while a session is attached',async () => {
