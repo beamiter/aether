@@ -199,20 +199,25 @@ const MAX_INLINE_TOKENS = 4096;
 export function tokenizeSource(text, lang) {
   const tokens = sourceTokens(text, lang);
   if (tokens.length <= MAX_INLINE_TOKENS) return tokens;
-  const bounded = [];
-  let offset = 0;
+  // Most large files contain many ordinary lines. Reuse the token list
+  // until a dense run actually needs to be collapsed.
+  let bounded = null, offset = 0;
   for (let i = 0; i < tokens.length;) {
     const start = i, from = offset;
     while (i < tokens.length && !tokens[i].text.includes('\n')) offset += tokens[i++].text.length;
-    if (i - start > MAX_INLINE_TOKENS) bounded.push({kind: null, text: text.slice(from, offset)});
-    else for (let j = start; j < i; j++) bounded.push(tokens[j]);
+    if (i - start > MAX_INLINE_TOKENS) {
+      bounded ??= tokens.slice(0, start);
+      bounded.push({kind: null, text: text.slice(from, offset)});
+    } else if (bounded) {
+      for (let j = start; j < i; j++) bounded.push(tokens[j]);
+    }
     if (i < tokens.length) {
       const multiline = tokens[i++];
-      bounded.push(multiline);
+      bounded?.push(multiline);
       offset += multiline.text.length;
     }
   }
-  return bounded;
+  return bounded ?? tokens;
 }
 
 // The outline and source view must agree on both edges of a fenced block.
@@ -238,7 +243,8 @@ function markdownTokens(text) {
     }
     // Scan the full body once. A comment or string can extend across lines,
     // but no unfinished construct can escape its closing Markdown fence.
-    for (const token of tokenizeSource(body, lang)) tokens.push(token);
+    // The outer tokenizer applies the dense-line bound to the whole document.
+    appendCodeTokens(body, lang, tokens);
   }
 
   for (let start = 0, next; start < text.length; start = next) {
@@ -246,6 +252,7 @@ function markdownTokens(text) {
     next = lf < 0 ? text.length : lf + 1;
     let end = lf < 0 ? next : lf;
     if (end > start && text[end - 1] === '\r') end--;
+    if (fence && text[start] !== fence.char && text[start] !== ' ') continue;
     const line = text.slice(start, end);
     const marker = markdownFence(line);
     if (fence) {
@@ -286,8 +293,14 @@ function sourceTokens(text, lang) {
   if (text.length > 300_000) {
     return [{ kind: null, text }];
   }
+  if (lang.id === 'markdown') return markdownTokens(text);
+  const tokens = [];
+  appendCodeTokens(text, lang, tokens);
+  return tokens;
+}
+
+function appendCodeTokens(text, lang, tokens) {
   if (lang.id === 'diff') {
-    const tokens = [];
     for (const part of text.split(/(\n)/)) {
       if (part === '\n' || part === '') {
         if (part) tokens.push({ kind: null, text: part });
@@ -303,20 +316,18 @@ function sourceTokens(text, lang) {
         tokens.push({ kind: null, text: part });
       }
     }
-    return tokens;
-  }
-  if (lang.id === 'markdown') return markdownTokens(text);
-  if (lang.id === 'markup') {
-    return tokenizeMarkup(text);
+    return;
   }
 
-  const tokens = [];
+  // Never merge the first code span into a preceding Markdown token.
+  const start = tokens.length;
   const push = (kind, slice) => {
     if (!slice) return;
-    const prev = tokens[tokens.length - 1];
+    const prev = tokens.length > start ? tokens[tokens.length - 1] : null;
     if (prev && prev.kind === kind) prev.text += slice;
     else tokens.push({ kind, text: slice });
   };
+  if (lang.id === 'markup') return tokenizeMarkup(text, push);
   const kw = KEYWORDS[lang.id] || null;
   const lineComment = lang.lineComment;
   const blockStart = lang.blockComment?.[0] || null;
@@ -527,17 +538,9 @@ function sourceTokens(text, lang) {
     push(null, ch);
     i++;
   }
-  return tokens;
 }
 
-function tokenizeMarkup(text) {
-  const tokens = [];
-  const push = (kind, slice) => {
-    if (!slice) return;
-    const prev = tokens[tokens.length - 1];
-    if (prev && prev.kind === kind) prev.text += slice;
-    else tokens.push({ kind, text: slice });
-  };
+function tokenizeMarkup(text, push) {
   const n = text.length;
   let i = 0;
   while (i < n) {
@@ -601,7 +604,6 @@ function tokenizeMarkup(text) {
     push(null, text.slice(i, next));
     i = next;
   }
-  return tokens;
 }
 
 const MAX_OUTLINE_ITEMS = 160;

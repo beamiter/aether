@@ -244,3 +244,14 @@ test('whole-word search skips long embedded repeats and bounds dense results', (
   assert.equal(dense.truncated, true);
   assert.equal(dense.hits.at(-1).start, 8190);
 });
+
+test('dense code inside Markdown collapses once and keeps both neighboring lines', () => {
+  const dense = '1;'.repeat(6500);
+  const source = ['# 文本', '~~~ts', 'export function first() {}', dense, 'return 1;', '~~~', '# Last'].join('\r\n');
+  const tokens = tokenizeSource(source, detectLanguage('code.md'));
+  assert.equal(tokens.map(t => t.text).join(''), source);
+  assert.ok(tokens.length < 50);
+  assert.ok(tokens.some(t => t.kind === 'keyword' && t.text === 'export'));
+  assert.ok(tokens.some(t => t.kind === 'keyword' && t.text === 'return'));
+  assert.equal(tokens.at(-1).text, '# Last');
+});
