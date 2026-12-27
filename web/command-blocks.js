@@ -1914,7 +1914,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   removeSelected.addEventListener('click',()=>askClear(true));
   list.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.metaKey||
-        event.shiftKey||event.altKey||event.key!=='Delete'||!canRemove())return;
+        event.shiftKey||event.altKey||event.key!=='Delete'||lines?.contains(event.target)||!canRemove())return;
     const card=event.target?.closest?.('.command-block');
     if(!card||!batchRecords().some(record=>searchCard(record)===card))return;
     event.preventDefault();

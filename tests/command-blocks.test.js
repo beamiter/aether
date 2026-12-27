@@ -1014,6 +1014,44 @@ test('output copy and command copy target the selected retained revision only',a
   assert.equal(copies.length,2);
 });
 
+test('Delete edits the inline output filter but still reviews removal from its selected card',async()=>{
+  const {get,document,focused}=commandBlockDom(),changes=[];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,visibility_revision:'1',can_undo_clear:false}),
+    filterOutput:async()=>({record:block,ranges:[[0,1]]}),
+    changeVisibility:async(...args)=>{
+      changes.push(args);
+      return {...snapshot,blocks:[],visibility_revision:'2',can_undo_clear:true};
+    },returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  const list=get('#command-block-list'),card=list.children[0],summary=card.querySelector('summary');
+  const form=get('#block-lines-form'),query=get('#block-lines-query'),result=get('#block-lines-result');
+  const dialog=get('#block-clear-review'),lookup=card.querySelector.bind(card);
+  card.querySelector=selector=>lookup(selector==='[data-copy-region="output"]'?'textarea':selector);
+  form.append(document.createElement('label'),query,result);
+  form.contains=target=>form.children.includes(target);
+  query.select=()=>{};
+  blocks.toggleOutputFilter();
+  assert.equal(focused(),query);
+  assert.ok(blocks.canRemove());
+  function pressDelete(target){
+    target.closest=selector=>selector==='.command-block'?card:null;
+    const event={key:'Delete',target,preventDefault(){this.defaultPrevented=true;}};
+    if(form.contains(target))form.events.keydown(event);
+    list.events.keydown(event);
+    return !!event.defaultPrevented;
+  }
+  assert.equal(pressDelete(query),false);
+  assert.equal(pressDelete(result),false);
+  assert.equal(dialog.open,false);
+  assert.equal(pressDelete(summary),true);
+  assert.equal(dialog.open,true);
+  assert.equal(changes.length,0);
+  get('#block-clear-confirm').click();await new Promise(setImmediate);
+  assert.deepEqual(changes,[[owner,'remove',[{sequence:block.sequence,revision:block.revision}]]]);
+});
+
 test('remove requires the reviewed cards in their original pane and leaves unrelated records visible',async()=>{
   const {get,document}=commandBlockDom();
   const next={...block,sequence:'5',revision:'b'.repeat(64),command:'keep'};
