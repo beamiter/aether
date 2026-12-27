@@ -424,9 +424,15 @@ binary channel, Rust packs simple rows with up to six style runs directly
 when their palette fits. This includes wide characters, with the lead and
 continuation cells retaining their own styling. Multi-character grapheme
 clusters, hyperlinks, images and colored underlines use the general path.
-When scrolling at 1×, the active grid can reuse glyphs already drawn into
-its cache. Adjacent cached tiles can share one draw across wide and narrow
-characters.
+For rows with many different colors, such as truecolor gradients, Rust
+can write simple cells straight to the v9 binary buffer. It retains
+the original text budget even when only a changed span is sent.
+
+When scrolling at 1× or 2×, the active grid can reuse glyphs already drawn
+into its cache. Adjacent cached tiles can share one draw across wide and
+narrow characters. When a new row contains just a few unfamiliar glyphs,
+the default canvas can draw those directly and reuse the cached plain text
+around them. Small surfaces and styled runs keep the full-line fallback.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
@@ -1725,6 +1731,11 @@ or use Ctrl+F to search all messages, questions, replies or activities.
 Try `#2..5 error` to search questions 2 through 5 and their responses.
 In **Files → Changes by question**, `#3..last src/` shows matching paths
 from question 3 through the latest loaded question.
+Try `#2..last glob:src/**/*.rs,!**/vendor/**` to find Rust files below
+`src/` from question 2 onward, excluding vendor trees. In **Files**, use
+`路径：*.md，！草稿*` to exclude Markdown drafts whose names start with
+`草稿`. These filters use the loaded conversation index. Use ↑ and ↓ or
+Page Up and Page Down to browse, then press Enter to open a result.
 Press Alt+Enter in the search field to keep reading at the match, or Esc
 to return to your previous position. Use **Files** to filter the project
 paths mentioned in this conversation, preview a file or find its last
