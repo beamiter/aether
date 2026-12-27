@@ -321,7 +321,10 @@ fn encode_bounded_json(value: &impl serde::Serialize, limit: usize) -> Result<St
         bytes: Vec::with_capacity(limit.min(4096)),
         limit,
     };
-    serde_json::to_writer(&mut data, value).map_err(|error| error.to_string())?;
+    let mut writer = serde_json::Serializer::with_formatter(&mut data, FrameFormatter);
+    value
+        .serialize(&mut writer)
+        .map_err(|error| error.to_string())?;
     String::from_utf8(data.bytes).map_err(|_| "invalid frame encoding".into())
 }
 
@@ -560,14 +563,18 @@ fn hard_copy_end(frame: &CellFrame, index: usize) -> Option<u16> {
         .cells
         .iter()
         .rposition(|cell| {
-            cell.character != ' '
-                || cell.is_written_space()
-                || cell.flags.wide()
-                || cell.flags.wide_continuation()
-                || cell.flags.underline() != UnderlineStyle::None
-                || cell.flags.strikethrough()
-                || cell.flags.overline()
-                || !cell.hyperlink_id.is_none()
+            if cell.character != ' ' || !cell.hyperlink_id.is_none() {
+                return true;
+            }
+            // Untouched padding has neither explicit occupancy nor decorations.
+            // Background color alone has no effect on copy extent.
+            cell.flags != Default::default()
+                && (cell.is_written_space()
+                    || cell.flags.wide()
+                    || cell.flags.wide_continuation()
+                    || cell.flags.underline() != UnderlineStyle::None
+                    || cell.flags.strikethrough()
+                    || cell.flags.overline())
         })
         .map_or(0, |column| column + 1);
     let cluster_end = if frame.has_annotations() {
@@ -1978,6 +1985,30 @@ fn counter(value: u64) -> Result<wire::Counter, String> {
     wire::Counter::new(value).ok_or_else(|| "invalid terminal frame counter".into())
 }
 
+// Each wide head and continuation writes a palette index (u16) and a
+// width (u8). The common one-digit values need no decimal conversion.
+struct FrameFormatter;
+
+impl serde_json::ser::Formatter for FrameFormatter {
+    #[inline]
+    fn write_u8<W: ?Sized + Write>(&mut self, writer: &mut W, value: u8) -> io::Result<()> {
+        if value < 10 {
+            writer.write_all(&[b'0' + value])
+        } else {
+            serde_json::ser::CompactFormatter.write_u8(writer, value)
+        }
+    }
+
+    #[inline]
+    fn write_u16<W: ?Sized + Write>(&mut self, writer: &mut W, value: u16) -> io::Result<()> {
+        if value < 10 {
+            writer.write_all(&[b'0' + value as u8])
+        } else {
+            serde_json::ser::CompactFormatter.write_u16(writer, value)
+        }
+    }
+}
+
 struct BoundedJson {
     bytes: Vec<u8>,
     limit: usize,
@@ -2518,6 +2549,23 @@ mod tests {
             .encode(None, &moved, "copy", wire::RENDITION_VERSION)
             .unwrap();
         assert!(!legacy.contains("hard_copy_ends"));
+    }
+
+    #[test]
+    fn hard_copy_ends_skip_erased_color_but_keep_drawn_or_linked_spaces() {
+        let mut terminal = jterm_engine::terminal::Terminal::new(3, 160).unwrap();
+        // Background erase paints the remainder without drawing text.
+        terminal
+            .feed("中\x1b[44m\x1b[K\x1b[m\r\n".as_bytes())
+            .unwrap();
+        terminal.feed(b"\x1b[4m  \x1b[m\r\n").unwrap();
+        terminal
+            .feed(b"\x1b]8;;https://example.com\x07   \x1b]8;;\x07")
+            .unwrap();
+        let frame = terminal.frame().unwrap();
+        assert_eq!(hard_copy_end(&frame, 0), Some(2));
+        assert_eq!(hard_copy_end(&frame, 1), Some(2));
+        assert_eq!(hard_copy_end(&frame, 2), Some(3));
     }
 
     #[test]
@@ -3145,6 +3193,17 @@ mod tests {
     }
 
     #[test]
+    fn bounded_json_matches_compact_decimal_encoding_across_digit_boundaries() {
+        let values: Vec<_> = (0..=u16::MAX).map(|n| (n, n as u8)).collect();
+        let expected = serde_json::to_string(&values).unwrap();
+        assert_eq!(
+            encode_bounded_json(&values, expected.len()).unwrap(),
+            expected
+        );
+        assert!(encode_bounded_json(&values, expected.len() - 1).is_err());
+    }
+
+    #[test]
     fn bounded_json_honors_exact_limits_for_spare_capacity_and_escaped_runs() {
         // Allocator capacity can exceed the logical budget.
         let mut writer = BoundedJson {
@@ -3158,7 +3217,7 @@ mod tests {
         assert!(writer.write_all(b"d").is_err());
         assert_eq!(writer.bytes, b"abc");
 
-        let runs = [(0, "中", 2), (0, " ", 0), (1, "🙂\"\\\n", 1)].repeat(256);
+        let runs = [(0u16, "中", 2u8), (0, " ", 0), (1, "🙂\"\\\n", 1)].repeat(256);
         let expected = serde_json::to_string(&runs).unwrap();
         assert!(expected.len() > 4096);
         assert_eq!(
