@@ -526,10 +526,16 @@ supported. Turn on **Line numbers** to see positions in the retained output,
 starting at 1. A colon marks lines kept by the filter and a dash marks
 context. **Copy lines** rechecks the source positions and copies the original
 text without these prefixes. Escape restores the full text.
-In command search, press `Ctrl+P` to inspect a frozen preview
-and `F3` or `Shift+F3` to step between exact occurrences. Workspace search
-returns one match per record, up to 200 hits. Choosing a match rechecks
-its pane and revision before selecting text.
+
+In command search, press `Ctrl+P` to inspect a frozen preview.
+Use `F3` or `Shift+F3` to step between occurrences and `Home` or `End`
+to jump to the first or last match. Each command and its output form
+separate groups. With multiple groups, `Page Up` and `Page Down` jump to
+the first match in the previous or next group. Press `Enter` in the
+preview text to show the current match in history.
+
+Workspace search returns one match per record, up to 200 hits. Choosing a
+match rechecks its pane and revision before selecting text.
 
 Open the command palette with `Ctrl+Shift+P` and type `查找文本` (Find),
 `跨块搜索` (cross-block search), `命令历史` (command history) or `快速提取`
@@ -2069,8 +2075,13 @@ Select terminal text, a range in History, or a command and its output.
 Press `Ctrl+Alt+R` or choose **Replace…** in the region toolbar. The two
 columns show a frozen original and the proposed result. Toggle case,
 whole-word, regex or replace-all matching. In regex mode use `$1`,
-`$name` or `$$` for a literal dollar sign. F3 and Shift+F3 step through
-the first 200 highlighted changes. Replacement covers the full selection.
+`$name` or `$$` for a literal dollar sign. Use `F3` and `Shift+F3` to step
+through highlighted changes. With up to 200 matches, **Skip change**
+(`Alt+S`) keeps the original text at the current match. Press it again to
+include the change, or choose **Include all** to restore every change.
+Editing either field or changing a matching option clears these choices.
+For larger results, the preview highlights the first 200 changes and
+applies the entire result. Narrow the search to review changes individually.
 
 `Ctrl+Enter` copies the result. **Insert for editing** pastes one visible
 line of at most 16 KiB at the original clean local jsh prompt and leaves

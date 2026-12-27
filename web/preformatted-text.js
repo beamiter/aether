@@ -2,6 +2,20 @@ import {needsHorizontalScroll} from './file-preview-source.js';
 
 const TEXT_CHUNK = 16384;
 
+// Reveal a mark or DOM Range without scrolling its dialog, changing the
+// current selection or moving focus. Keep the start of oversized hits visible.
+export function revealTextRange(container, range) {
+  if (!range?.getBoundingClientRect) return;
+  const box = container.getBoundingClientRect(), rect = range.getBoundingClientRect();
+  const x = rect.left - box.left, y = rect.top - box.top;
+  if (y < 0 || y + rect.height > container.clientHeight) {
+    container.scrollTop += y - Math.max(0, (container.clientHeight - rect.height) / 3);
+  }
+  if (x < 0 || x + rect.width > container.clientWidth) {
+    container.scrollLeft += x - Math.max(0, (container.clientWidth - rect.width) / 2);
+  }
+}
+
 export function setPreText(pre, text, long = needsHorizontalScroll(text)) {
   pre.toggleAttribute?.('data-long-line', long);
   if (!long) {

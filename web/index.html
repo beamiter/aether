@@ -2253,14 +2253,21 @@
 <dialog id="block-preview" aria-labelledby="block-preview-title">
   <div class="workspace-search-head">
     <h2 id="block-preview-title">Search preview</h2>
+    <div id="block-preview-groups" role="group" aria-label="Matching commands and outputs">
+      <button id="block-preview-group-previous" type="button" aria-keyshortcuts="PageUp" aria-label="Previous group" title="Previous command or output (Page Up)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-left"></use></svg></button>
+      <output id="block-preview-group-count" aria-label="Current command or output group"></output>
+      <button id="block-preview-group-next" type="button" aria-keyshortcuts="PageDown" aria-label="Next group" title="Next command or output (Page Down)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-right"></use></svg></button>
+    </div>
     <button id="block-preview-close" type="button" aria-label="Close preview" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </div>
   <code id="block-preview-caption" dir="auto"></code>
   <pre id="block-preview-text" tabindex="0" aria-label="Frozen text with highlighted matches" aria-describedby="block-preview-status"></pre>
   <p id="block-preview-status" role="status"></p>
   <footer>
+    <button id="block-preview-first" type="button" aria-keyshortcuts="Home" title="First match (Home)">First</button>
     <button id="block-preview-previous" type="button" aria-keyshortcuts="Shift+F3" title="Previous match (Shift+F3)">← Previous</button>
     <button id="block-preview-next" type="button" aria-keyshortcuts="F3" title="Next match (F3)">Next →</button>
+    <button id="block-preview-last" type="button" aria-keyshortcuts="End" title="Last match (End)">Last</button>
     <button id="block-preview-copy" type="button">Copy match</button>
     <button id="block-preview-show" type="button" title="Select this result in the command history (Enter)">Show in history</button>
   </footer>
@@ -2279,8 +2286,12 @@
     <label><input id="replace-word" type="checkbox"> Whole word</label>
     <label><input id="replace-regex" type="checkbox"> Regex</label>
     <label><input id="replace-all" type="checkbox" checked> Replace all</label>
-    <button id="replace-prev" type="button" aria-label="Previous change" title="Previous change (Shift+F3)" disabled>↑</button>
-    <button id="replace-next" type="button" aria-label="Next change" title="Next change (F3)" disabled>↓</button>
+    <div class="replace-review" role="group" aria-label="Review changes">
+      <button id="replace-prev" type="button" aria-label="Previous change" aria-keyshortcuts="Shift+F3" title="Previous change (Shift+F3)" disabled>↑</button>
+      <button id="replace-next" type="button" aria-label="Next change" aria-keyshortcuts="F3" title="Next change (F3)" disabled>↓</button>
+      <button id="replace-skip" type="button" aria-keyshortcuts="Alt+S" title="Skip or include the current change (Alt+S)" disabled>Skip change</button>
+      <button id="replace-reset" type="button" title="Include every skipped change" disabled>Include all</button>
+    </div>
   </div>
   <div class="replace-preview">
     <section><h3>Original selection</h3><pre id="replace-original" tabindex="0" aria-label="Original selection"></pre></section>
@@ -2288,7 +2299,7 @@
   </div>
   <p id="replace-help"></p>
   <div class="replace-actions">
-    <span id="replace-status" role="status"></span>
+    <span id="replace-status" role="status" tabindex="-1"></span>
     <button id="replace-insert" type="button" disabled>Insert for editing</button>
     <button id="replace-copy" type="button" class="primary-action" aria-keyshortcuts="Control+Enter" disabled>Copy result <kbd>Ctrl+Enter</kbd></button>
   </div>

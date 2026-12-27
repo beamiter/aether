@@ -600,6 +600,11 @@ def exercise_match_preview(driver):
             document.querySelector('#block-preview-status').textContent.includes('Column '+arguments[1]) &&
             document.getSelection().isCollapsed
         """, "preview did not isolate the exact occurrence", word, 4 + 7*i)
+    for key, word in (("\ue011", "Needle"), ("\ue010", "NEEDLE")):
+        driver.type("#block-preview-text", key)
+        check(driver, """document.querySelector('#block-preview-text mark[aria-current]')?.textContent === arguments[0] &&
+              document.querySelector('#block-preview-group-next').disabled &&
+              document.getSelection().isCollapsed""", "Home or End lost the frozen output", word)
     driver.click("#block-preview-show")
     check(driver, """!document.querySelector('#block-preview').open &&
           document.getSelection().toString() === 'NEEDLE'""", "revealing a preview selected the wrong occurrence")
@@ -729,6 +734,16 @@ def exercise_replace_selection(driver):
     driver.click("#replace-next")
     check(driver, "document.querySelector('#replace-status').textContent.includes('2 / 4')",
           "change navigation did not advance")
+    driver.type("#replace-skip", ENTER)
+    partial = "echo 中文-5\nretention-5\necho 中文-6\n中文-6\n"
+    check(driver, """document.querySelector('#replace-original').textContent === arguments[0] &&
+        document.querySelector('#replace-result').textContent === arguments[1] &&
+        document.querySelector('#replace-result mark[aria-current][data-skipped]')?.textContent === 'retention-5' &&
+        document.querySelector('#replace-insert').disabled""",
+        "skipping one capture changed the wrong occurrence", original, partial)
+    driver.type("#replace-reset", ENTER)
+    check(driver, """document.querySelector('#replace-result').textContent === arguments[0] &&
+        document.querySelector('#replace-reset').disabled""", "could not restore skipped changes", expected)
     driver.click("#replace-copy")
     check(driver, "document.querySelector('#replace-status').textContent.includes('copied')", "no copy receipt")
     if shutil.which("xclip"):
