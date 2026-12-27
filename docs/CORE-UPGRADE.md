@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 4f08793 · 2026-12-27
+
+The session, bridge and desktop use `4f087938b35a458e3f09e122d86df0bd7b5a40fd` for terminal job control, native reader projection and the five-frontend Wayland checks.
+
 ## a8184aa · 2026-12-27
 
 The session, bridge and desktop use `a8184aa1274a2749fab1b06729316fbd5d12f073` for local filtering of live terminal lists and numbered reattachment menus.

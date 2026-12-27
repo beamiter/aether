@@ -8,10 +8,10 @@ default-run = "tauri-terminal-frame-bridge"
 pty-fixtures = []
 
 [dependencies]
-jterm_media = { features = ["ffmpeg"], git = "https://github.com/beamiter/jterm_core", rev = "a8184aa1274a2749fab1b06729316fbd5d12f073" }
+jterm_media = { features = ["ffmpeg"], git = "https://github.com/beamiter/jterm_core", rev = "4f087938b35a458e3f09e122d86df0bd7b5a40fd" }
 base64 = "0.22"
-jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "a8184aa1274a2749fab1b06729316fbd5d12f073" }
-jterm_protocol = { git = "https://github.com/beamiter/jterm_core", rev = "a8184aa1274a2749fab1b06729316fbd5d12f073", features = ["engine-projection"] }
+jterm_engine = { git = "https://github.com/beamiter/jterm_core", rev = "4f087938b35a458e3f09e122d86df0bd7b5a40fd" }
+jterm_protocol = { git = "https://github.com/beamiter/jterm_core", rev = "4f087938b35a458e3f09e122d86df0bd7b5a40fd", features = ["engine-projection"] }
 getrandom = "0.4"
 libc = "0.2"
 png = "0.18.1"
