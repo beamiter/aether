@@ -26,7 +26,7 @@ use std::{
 
 const JSON_WORKSPACE_BYTES: usize = wire::MAX_ENCODED_FRAME_BYTES + wire::MAX_ENCODED_IMAGE_BYTES;
 const PROCESS_JSON_WORKSPACE_BYTES: usize = 4 * JSON_WORKSPACE_BYTES;
-const ENCODERS_BUSY: &str = "terminal channel encoders are temporarily busy";
+pub(crate) const ENCODERS_BUSY: &str = "terminal channel encoders are temporarily busy";
 const DENSE_CELL_BYTES: usize = 9;
 
 /// Parts the native Channel can carry outside a frame's JSON.

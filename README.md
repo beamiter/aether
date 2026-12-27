@@ -522,7 +522,10 @@ The status shows the selected position and known match
 count, with `+` while older rows remain unsearched. Reaching the oldest match
 establishes the exact total. **Find** starts a fresh search, and **Cancel** stops
 between history windows. Navigation retains shared immutable text with an
-8 MiB text limit and 65,536-match limit; exceeding either shows an error.
+8 MiB text limit and a 65,536-match limit. Exceeding either shows an error.
+When several matches share a page, Aether can reuse up to 256 KiB of encoded
+page data within the same 8 MiB budget. New search text takes priority over
+the cached page.
 
 With jsh installed on the application's PATH, **New session → jsh with blocks**
 starts an integrated local shell. **Block** shows completed commands with

@@ -1,7 +1,9 @@
 #[path = "history_search_pattern.rs"]
 mod pattern;
 // Aether transport for shared retained-history search.
-use crate::{live::HistorySnapshot, protocol::MAX_HISTORY_SNAPSHOT_BYTES, semantic::Attachment};
+use crate::{
+    live::HistorySnapshot, protocol::MAX_HISTORY_SNAPSHOT_BYTES, semantic::Attachment, semantic_v4,
+};
 use jterm_engine::{
     history_reflow::HistoryAnchor,
     history_search::{
@@ -79,6 +81,22 @@ pub enum HistorySearchResponse {
 // Keyed by absolute physical row and row count, stable across output appends.
 type SearchWindows = BTreeMap<(u64, usize), Arc<str>>;
 
+const MAX_NAVIGATION_BYTES: usize = 8 * 1024 * 1024;
+// Use only spare navigation space. Larger projections bypass the cache.
+const MAX_CACHED_PROJECTION_BYTES: usize = 256 * 1024;
+
+#[derive(PartialEq)]
+struct ProjectionKey {
+    owner: Attachment,
+    version: u8,
+    compact_offsets: bool,
+    search_revision: u64,
+    paint_revision: u64,
+    offset: usize,
+    row_count: usize,
+    total_rows: usize,
+}
+
 pub(crate) struct HistorySearch {
     pub(crate) id: u32,
     query: String,
@@ -87,6 +105,7 @@ pub(crate) struct HistorySearch {
     search: SearchCursor,
     matches: Vec<(HistoryMatch, u64)>,
     windows: SearchWindows,
+    projection: Option<(ProjectionKey, Arc<str>)>,
     retained_bytes: usize,
     source: Option<std::ops::Range<u64>>,
     selected: Option<usize>,
@@ -157,6 +176,7 @@ impl HistorySearch {
             search,
             matches: Vec::new(),
             windows: SearchWindows::new(),
+            projection: None,
             retained_bytes: 0,
             source: None,
             selected: None,
@@ -207,6 +227,57 @@ impl HistorySearch {
             && self.regex == request.regex
     }
 
+    fn project_match(
+        &mut self,
+        terminal: &Terminal,
+        found: &HistoryMatch,
+        (owner, version, compact_offsets): (Attachment, u8, bool),
+    ) -> Result<String, String> {
+        // Raw rows retain their widths across resize. Read their current paint
+        // revision as well: a palette change can leave search offsets intact.
+        let page = terminal.history_page(found.offset, found.row_count)?;
+        let key = ProjectionKey {
+            owner,
+            version,
+            compact_offsets,
+            search_revision: found.revision,
+            paint_revision: page.revision,
+            offset: page.offset,
+            row_count: page.row_count,
+            total_rows: page.total_rows,
+        };
+        if let Some((_, json)) = self
+            .projection
+            .as_ref()
+            .filter(|(stored, _)| *stored == key)
+        {
+            let _scratch =
+                semantic_v4::FrameScratch::acquire().ok_or(semantic_v4::ENCODERS_BUSY)?;
+            return Ok(json.to_string());
+        }
+        self.projection = None;
+        let first = terminal.history_extent().end - (found.offset + found.row_count) as u64;
+        let json = semantic_v4::encode_history(
+            key.owner.clone(),
+            &page,
+            semantic_v4::history_columns(&page, 1),
+            found.revision,
+            &found.text,
+            |index| {
+                Some(HistoryAnchor {
+                    row: first + index as u64,
+                    column: 0,
+                })
+            },
+            (version, compact_offsets),
+        )?;
+        let remaining = MAX_NAVIGATION_BYTES - self.retained_bytes;
+        if json.len() + key.owner.session.capacity() <= remaining.min(MAX_CACHED_PROJECTION_BYTES) {
+            self.projection = Some((key, Arc::from(json.as_str())));
+        }
+        Ok(json)
+    }
+
     #[cfg(test)]
     pub(crate) fn step(
         &mut self,
@@ -228,6 +299,7 @@ impl HistorySearch {
         let extent = terminal.history_extent();
         let source = self.source.get_or_insert_with(|| extent.clone());
         if source.start != extent.start || extent.end < source.end {
+            self.projection = None;
             return Err("History changed. Start a new search.".into());
         }
         let target = match direction {
@@ -272,7 +344,9 @@ impl HistorySearch {
                         }
                         found.text = text.clone();
                     } else {
-                        if self.retained_bytes + found.text.len() > 8 * 1024 * 1024 {
+                        // A new window always takes priority over cached paint.
+                        self.projection = None;
+                        if self.retained_bytes + found.text.len() > MAX_NAVIGATION_BYTES {
                             return Err("History navigation exceeds its 8 MiB text limit. Refine the query.".into());
                         }
                         self.retained_bytes += found.text.len();
@@ -303,29 +377,7 @@ impl HistorySearch {
         Ok(match progress {
             HistorySearchProgress::Match(found) => {
                 let projection = projection
-                    .map(|(owner, version, compact_offsets)| {
-                        // The search cursor already checked that its original raw
-                        // extent survived. Read the same owned rows at their
-                        // original widths so a resize cannot shift match offsets.
-                        let page = terminal.history_page(found.offset, found.row_count)?;
-                        let first =
-                            terminal.history_extent().end - (found.offset + found.row_count) as u64;
-                        let cols = crate::semantic_v4::history_columns(&page, 1);
-                        crate::semantic_v4::encode_history(
-                            owner,
-                            &page,
-                            cols,
-                            found.revision,
-                            &found.text,
-                            |index| {
-                                Some(HistoryAnchor {
-                                    row: first + index as u64,
-                                    column: 0,
-                                })
-                            },
-                            (version, compact_offsets),
-                        )
-                    })
+                    .map(|request| self.project_match(terminal, &found, request))
                     .transpose()?;
                 let start = found.text[..found.range.start].encode_utf16().count();
                 let end = start + found.text[found.range].encode_utf16().count();
@@ -966,5 +1018,101 @@ mod tests {
             }
         }
         assert!(starts[1] < starts[0]);
+    }
+
+    #[test]
+    fn same_window_reuses_only_matching_paint_revision_owner_and_format() {
+        let mut terminal = Terminal::new(2, 128).unwrap();
+        terminal
+            .feed(format!("🙂 {}\r\n\r\n", "needle ".repeat(6)).as_bytes())
+            .unwrap();
+        let mut search = HistorySearch::with_options(1, "needle".into(), true, true).unwrap();
+        let mut owner = Attachment {
+            session: "projected".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let next =
+            |search: &mut HistorySearch, terminal: &Terminal, owner: &Attachment, version| {
+                let HistorySearchResponse::Match {
+                    start,
+                    projection: Some(json),
+                    ..
+                } = ready_with_projection(search, terminal, Some((owner.clone(), version, true)))
+                else {
+                    panic!("missing projected match");
+                };
+                (
+                    start,
+                    serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+                )
+            };
+        let version = crate::protocol_v4::RENDITION_VERSION;
+        let (first_start, first) = next(&mut search, &terminal, &owner, version);
+        let cached = Arc::clone(&search.projection.as_ref().unwrap().1);
+        let (second_start, second) = next(&mut search, &terminal, &owner, version);
+        assert!(second_start < first_start);
+        assert_eq!(first, second);
+        assert!(Arc::ptr_eq(&cached, &search.projection.as_ref().unwrap().1));
+
+        terminal.set_color_defaults(jterm_engine::colors::TerminalDefaultColors {
+            foreground: (1, 2, 3),
+            background: (4, 5, 6),
+            cursor: (7, 8, 9),
+            ansi: [(10, 11, 12); 16],
+        });
+        let (_, themed) = next(&mut search, &terminal, &owner, version);
+        assert_eq!(themed["revision"], first["revision"]);
+        assert_eq!(themed["default_background"], "#040506");
+        owner.generation += 1;
+        let (_, rebound) = next(&mut search, &terminal, &owner, version);
+        assert_eq!(rebound["owner"]["generation"], 2);
+        let version = crate::protocol_v4::PACKED_VERSION;
+        let (_, packed) = next(&mut search, &terminal, &owner, version);
+        assert_eq!(packed["version"], version);
+        terminal.feed(b"appended\r\n").unwrap();
+        terminal.resize(2, 32).unwrap();
+        let (_, appended) = next(&mut search, &terminal, &owner, version);
+        assert_eq!(appended["cols"], 128);
+        assert_eq!(appended["offset"], 1);
+        assert_eq!(appended["rows"], packed["rows"]);
+        terminal.feed(b"\x1b[3J").unwrap();
+        assert!(search.step(&terminal, 1, None).is_err());
+        assert!(search.projection.is_none());
+    }
+
+    #[test]
+    fn projection_cache_never_reduces_navigation_space_or_limits_delivery() {
+        let owner = Attachment {
+            session: "budget".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let format = Some((owner, crate::protocol_v4::IMAGE_VERSION, false));
+        let mut terminal = Terminal::new(2, 128).unwrap();
+        terminal.feed(b"needle\r\n\r\n").unwrap();
+        let mut search = HistorySearch::new(1, "needle".into()).unwrap();
+        search.retained_bytes = MAX_NAVIGATION_BYTES - "needle".len();
+        assert!(matches!(
+            ready_with_projection(&mut search, &terminal, format.clone()),
+            HistorySearchResponse::Match {
+                projection: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(search.retained_bytes, MAX_NAVIGATION_BYTES);
+        assert!(search.projection.is_none());
+
+        terminal.feed(&b"needle\r\n".repeat(64)).unwrap();
+        let mut search = HistorySearch::new(2, "needle".into()).unwrap();
+        let HistorySearchResponse::Match {
+            projection: Some(json),
+            ..
+        } = ready_with_projection(&mut search, &terminal, format)
+        else {
+            panic!("missing large projection");
+        };
+        assert!(json.len() > MAX_CACHED_PROJECTION_BYTES);
+        assert!(search.projection.is_none());
     }
 }
