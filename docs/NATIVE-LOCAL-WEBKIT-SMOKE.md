@@ -327,6 +327,16 @@ added and attribute changes in the command panel. Compare repeated runs of
 the same backend and build profile under similar load. Timings include
 WebDriver input pacing and have no pass threshold.
 
+`scripts/test-workspace-block-search-webkit.py` takes the same arguments
+and a fresh output directory. It creates five commands in each of two
+local jsh tabs. Each match occurs only in output. The test types a query
+and three Down keys together, then holds real refresh replies to test
+`Ctrl+Down`, an early Enter and two Down keys in the result filter.
+The four selections must reach positions 4, 6, 6 and 3. The first three
+lists contain ten rows, and the filtered list contains five. Only a
+fresh Enter may switch to the other tab and select the exact output.
+Both shells must retain their original completion counts.
+
 `scripts/test-command-output-position-webkit.py` takes the same arguments
 and uses two local jsh panes. It scrolls a plain Block output and a colored
 Chat output with Page Down, switches panes and checks the pixel positions.
