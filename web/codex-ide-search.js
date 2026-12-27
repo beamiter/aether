@@ -481,7 +481,9 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     button.addEventListener('pointerdown', arm);
     button.addEventListener('pointercancel', () => { pressed = null; });
     button.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') arm();
+      // Enter activates on keydown. Space waits for release, so its repeats
+      // must preserve the initial target even if that message was evicted.
+      if (event.key === 'Enter' || (event.key === ' ' && !event.repeat)) arm();
     });
     button.addEventListener('click', event => {
       const target = pressed;

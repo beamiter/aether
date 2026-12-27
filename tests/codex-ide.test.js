@@ -3929,6 +3929,25 @@ test('Bookmarks follow streaming IDs, reject stale presses and retire on evictio
  get('find-toggle').click();find(h,'needle');star.click();
  await get('close').click();assert.equal(saved.textContent,'Saved 0');
 });
+for(const id of ['find-bookmark','find-go'])test(`${id} keeps the initial Space target through auto-repeat and eviction`,()=>{
+ const h=harness(()=>assert.fail()),{api,get}=h;
+ const first=message(1,'needle'),next=message(2,'needle'),button=get(id);
+ api.render(view({entries:[first,next]}));
+ get('find-toggle').click();find(h,'needle');button.focus();
+ button.handlers.keydown({key:' '});
+ api.render(view({revision:2,entries:[next]}));
+ assert(!button.disabled);
+ button.handlers.keydown({key:' ',repeat:true});
+ button.handlers.click({detail:0});
+ assert.equal(get('find-saved').textContent,'Saved 0');
+ assert.equal(get('find-bar').hidden,false);
+ // A fresh press on the surviving message still activates once on release.
+ button.handlers.keydown({key:' '});
+ button.handlers.keydown({key:' ',repeat:true});
+ button.handlers.click({detail:0});
+ assert.equal(get('find-saved').textContent,id==='find-bookmark'?'Saved 1':'Saved 0');
+ assert.equal(get('find-bar').hidden,id==='find-go');
+});
 test('Bookmark shortcuts respect GTK composition and preserve scope and options when browsing without a query',t=>{
  const h=harness(()=>assert.fail()),{get,api}=h;
  const field=get('find'),star=get('find-bookmark'),saved=get('find-saved');
