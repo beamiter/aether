@@ -711,6 +711,12 @@ Fill in its arguments and press Enter in an argument field or choose **Insert at
 cursor** to put the rendered line into the original jsh editor. Review the line
 there and press Enter to run it.
 
+**Back to workflows** keeps the most recent edited set of arguments in
+memory for this picker, up to 65,536 UTF-16 code units across all fields.
+Reopen the same workflow to resume editing.
+**Reset arguments** restores its defaults. Closing the picker, reloading
+the library or inserting the command clears the draft.
+
 The Debian package and desktop installer include the six shared YAML examples.
 `scripts/install.sh` preserves existing example files and skips examples with
 `--no-desktop`. A binary launched from its original Cargo build directory also

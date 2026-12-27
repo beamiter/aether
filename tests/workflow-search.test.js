@@ -77,7 +77,7 @@ test('an unchanged workflow title is not selectable until the current query rend
   assert.equal(element('#workflow-fields').hidden, false);
 });
 
-function setup(invoke) {
+function setup(invoke, confirm = receipt => receipt(null)) {
   const elements = new Map(), insertions = [], requests = [];
   const makeElement = () => ({
     dataset: {}, attributes: {}, children: [], listeners: {}, parentElement: {},
@@ -107,7 +107,7 @@ function setup(invoke) {
     context: () => context,
     retained: target => target === owner,
     invoke: request => { requests.push(request); return invoke(request); },
-    insert: async (request, target, receipt) => { insertions.push({request, target}); receipt(null); },
+    insert: async (request, target, receipt) => { insertions.push({request, target}); return confirm(receipt); },
     returnToTerminal() {}, announce() {},
   });
   const search = get('search');
@@ -378,4 +378,188 @@ test('workflow reload can recover an empty or failed library without switching p
   await turn();
   assert.equal(h.button(0).textContent, 'Discovered');
   assert.equal(h.insertions.length, 0);
+});
+
+test('workflow preedit cancels pending Enter and locks old rows through the WebKitGTK commit gap', async () => {
+  const searches = [];
+  const h = setup(request => request.action === 'search'
+    ? new Promise(resolve => searches.push({query: request.query, resolve})) : list('Initial'));
+  h.workflows.toggle();
+  await turn();
+  h.type('old');
+  h.key('Enter');
+  h.search.listeners.compositionstart();
+  h.search.value = 'zhong';
+  h.search.listeners.input({isComposing: true});
+  searches[0].resolve(list('Old'));
+  await turn();
+  assert.equal(h.button(0).textContent, 'Initial');
+  assert.equal(h.workflows.canSearch(), false);
+  h.search.value = '';
+  h.search.listeners.compositionend({data: ''});
+  h.key('Enter');
+  h.key('Escape');
+  h.get('reload').listeners.click();
+  h.workflows.toggle('another');
+  assert(h.get('reload').disabled && h.button(0).disabled && h.sidebar.children[0].disabled);
+  await h.button(0).listeners.click();
+  await h.sidebar.children[0].listeners.click();
+  assert.equal(h.requests.length, 2);
+  h.type('中');
+  assert.equal(searches.length, 1);
+  h.search.listeners.compositionend({data: '中'});
+  h.search.listeners.input();
+  assert.deepEqual(searches.map(item => item.query), ['old', '中']);
+  searches[1].resolve(list('中文'));
+  await turn();
+  assert.equal(h.requests.length, 3, 'no pending Enter carried into the new results');
+  assert.equal(h.button(0).textContent, '中文');
+  assert(!h.button(0).disabled && !h.sidebar.children[0].disabled);
+  assert.equal(h.workflows.canSearch(), true);
+});
+
+test('a canceled preedit revokes an in-flight preview even when the query returns to its old value', async () => {
+  let resolve;
+  const h = setup(request => request.action === 'select'
+    ? new Promise(done => { resolve = done; }) : list('Report'));
+  h.workflows.toggle();
+  h.search.listeners.input({isComposing: true});
+  await turn();
+  assert(h.button(0).disabled);
+  h.search.listeners.compositionend({data: ''});
+  h.search.listeners.keyup({isComposing: false});
+  h.key('Enter');
+  h.search.listeners.compositionstart();
+  h.search.listeners.compositionend({data: ''});
+  h.search.listeners.keyup({isComposing: false});
+  resolve(fields('Report'));
+  await turn();
+  assert.equal(h.requests.length, 2);
+  assert(h.get('fields').hidden);
+  assert(!h.button(0).disabled);
+  assert.equal(h.focus(), h.search);
+});
+
+test('argument preedit cannot be reset, saved or inserted until composition settles', async () => {
+  const h = setup(async request => request.action === 'select' ? fields(request.name) : list('Report'));
+  h.workflows.toggle();
+  await turn();
+  await h.button(0).listeners.click();
+  const input = h.focus();
+  input.listeners.compositionstart();
+  input.value = 'ni';
+  input.listeners.compositionend({data: ''});
+  assert(h.get('insert').disabled && h.get('back').disabled);
+  h.get('args').children[2].listeners.click();
+  assert.equal(input.value, 'ni');
+  h.get('back').listeners.click();
+  assert(h.key('Enter'));
+  await h.get('insert').listeners.click();
+  assert(!h.get('fields').hidden);
+  assert.equal(h.insertions.length, 0);
+  input.value = '你好';
+  input.listeners.compositionend({data: '你好'});
+  assert(!h.get('insert').disabled && !h.get('back').disabled);
+  assert(h.key('Enter'));
+  assert.equal(h.insertions.length, 1);
+  assert.deepEqual(h.insertions[0].request.values, {value: '你好', suffix: 'csv'});
+});
+
+test('pending insertion freezes the submitted arguments and rejection resumes the same preview', async () => {
+  let reject;
+  const h = setup(async request => request.action === 'select' ? fields(request.name) : list('Report'),
+    receipt => new Promise(resolve => { reject = () => { receipt('Original shell unavailable.'); resolve(); }; }));
+  h.workflows.toggle();
+  await turn();
+  await h.button(0).listeners.click();
+  const input = h.focus();
+  input.value = 'report';
+  h.key('Enter');
+  assert(input.readOnly && h.get('back').disabled && h.get('args').children[2].disabled);
+  h.key('Enter');
+  h.get('back').listeners.click();
+  assert.equal(h.insertions.length, 1);
+  reject();
+  await turn();
+  assert(!input.readOnly && !h.get('back').disabled && !h.get('args').children[2].disabled);
+  assert.equal(input.value, 'report');
+  assert.match(h.get('status').textContent, /unavailable/);
+});
+
+test('Back keeps only the last edited argument draft, independently of filtering and untouched previews', async () => {
+  const h = setup(async request => request.action === 'select' ? fields(request.name) : list('One', 'Two'));
+  const back = () => h.get('back').listeners.click();
+  h.workflows.toggle();
+  await turn();
+  await h.button(0).listeners.click();
+  const old = h.focus();
+  old.value = '示例';
+  h.get('args').children[1].children[1].value = '';
+  back();
+  assert.match(h.get('status').textContent, /draft kept/);
+  assert.equal(h.get('command').textContent, '');
+  h.search.focus();
+  h.type('other');
+  await turn();
+  await h.button(1).listeners.click();
+  assert.equal(h.focus().value, '');
+  back();
+  await h.button(0).listeners.click();
+  old.listeners.compositionstart();
+  assert.equal(h.focus().value, '示例');
+  assert.equal(h.get('args').children[1].children[1].value, '');
+  assert.match(h.get('status').textContent, /draft restored/);
+  back();
+  await h.button(1).listeners.click();
+  h.focus().value = 'two';
+  back();
+  await h.button(0).listeners.click();
+  assert.equal(h.focus().value, '');
+  back();
+  await h.button(1).listeners.click();
+  assert.equal(h.focus().value, 'two');
+  h.get('args').children[2].listeners.click();
+  back();
+  await h.button(1).listeners.click();
+  assert.equal(h.focus().value, '');
+  assert.equal(h.insertions.length, 0);
+});
+
+test('drafts cannot cross a reload, closure, changed template or the size bound', async () => {
+  for (const change of ['reload', 'close', 'command', 'argument', 'default', 'size']) {
+    const template = fields('One');
+    const h = setup(async request => request.action === 'select' ? structuredClone(template) : list('One'));
+    h.workflows.toggle();
+    await turn();
+    await h.button(0).listeners.click();
+    h.focus().value = change === 'size' ? 'x'.repeat(65536) : 'private';
+    h.get('back').listeners.click();
+    if (change === 'reload') h.get('reload').listeners.click();
+    if (change === 'close') { h.get('close').listeners.click(); h.workflows.toggle(); }
+    if (change === 'command') template.command = 'other {value}';
+    if (change === 'argument') template.args[0].name = 'other';
+    if (change === 'default') template.args[1].default = 'json';
+    if (change === 'size') assert.match(h.get('status').textContent, /too long/);
+    await turn();
+    await h.button(0).listeners.click();
+    assert.equal(h.focus().value, '', change);
+    assert.doesNotMatch(h.get('status').textContent, /draft restored/);
+    assert.equal(h.insertions.length, 0);
+  }
+});
+
+test('reopening does not wait for a retired search or let its late response overwrite the new library', async () => {
+  let resolve;
+  const h = setup(request => request.action === 'search'
+    ? new Promise(done => { resolve = done; }) : list('Current'));
+  h.workflows.toggle('old');
+  await turn();
+  h.get('close').listeners.click();
+  h.workflows.toggle();
+  await turn();
+  assert.equal(h.button(0).textContent, 'Current');
+  resolve(list('Expired'));
+  await turn();
+  assert.equal(h.button(0).textContent, 'Current');
+  assert.equal(h.requests.length, 3);
 });
