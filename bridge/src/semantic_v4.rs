@@ -1268,13 +1268,23 @@ fn try_direct_row<'a>(
     // The empty iterator lets the compiler omit all cluster handling
     // for scalar-only rows, even when other rows carry annotations.
     if frame.has_annotations() && frame.row_clusters(index).next().is_some() {
-        try_text_runs(row, projection, || frame.row_clusters(index))
-    } else {
-        try_text_runs(row, projection, std::iter::empty)
+        return try_cluster_row(frame, index, projection);
     }
+    try_text_runs(row, projection, std::iter::empty)
 }
 
 #[inline(never)]
+fn try_cluster_row<'a>(
+    frame: &'a CellFrame,
+    index: usize,
+    projection: &mut Projection<'a>,
+) -> Result<Option<EncodedRow<'a>>, String> {
+    try_text_runs(&frame.rows()[index], projection, || {
+        frame.row_clusters(index)
+    })
+}
+
+#[inline(always)]
 fn try_text_runs<'a, I: Iterator<Item = (usize, &'a str)>>(
     row: &Row,
     projection: &mut Projection<'a>,
