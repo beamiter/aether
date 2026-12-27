@@ -318,6 +318,10 @@ layout. **Single pane** parks the peers while their shells continue to run.
 Local pane headings show the working directory and the Git branch and dirty
 state when available. **Notifications** controls the minimum duration for
 completion alerts from jsh commands in inactive panes or unfocused windows.
+Enter 1 to 86,400 seconds, with up to three decimal places.
+Saving the same settings preserves timers for running commands. If Aether
+cannot save the preferences locally, the dialog reports that the change
+applies to this window only.
 
 Open **Git changes** from the branch button to review local changes.
 Press `Ctrl+F` and enter path fragments separated by spaces. Filter the
