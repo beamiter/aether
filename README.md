@@ -812,6 +812,13 @@ and `Shift+Enter` copies them as JSON, both in snapshot order. Both actions
 pause while any marks are hidden. Plain Enter still copies only the highlighted
 value. **Clear marks**, refresh and closing the picker discard all marks.
 
+Use **Paths** (`Ctrl+Shift+Enter`) to copy paths without validated line and
+column numbers or **Names** (`Alt+N`) to copy just the file names. Both
+actions use the marked values when present and otherwise the filtered list.
+They skip non-paths, remove exact duplicates in snapshot order and preserve
+the original case, spaces and separators. If any marks are hidden or there
+is nothing to copy, the clipboard stays unchanged.
+
 Use space-separated keywords in any order. For example, `type:path src .rs`
 matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
 `address`, `hash` and `uuid`. Line anchors such as `lib.rs#L7-L9` and visible

@@ -307,6 +307,17 @@ export function quickSelectGrid(frame,canvas,viewport){
   return {grid:lines.reverse().join('\n'),limited,exhausted};
 }
 
+// The native scanner supplies UTF-16 offsets into the original value. Never
+// slice the displayed spelling using the case-folded search key's length.
+function validPath(value,path){
+  const boundary=i=>Number.isInteger(i)&&i>=0&&i<=value.length&&
+    !(value.charCodeAt(i)>=0xdc00&&value.charCodeAt(i)<=0xdfff);
+  if(!path||!boundary(path.end)||!path.end)return false;
+  const {name}=path;
+  return name===null||(Array.isArray(name)&&name.length===2&&boundary(name[0])&&
+    boundary(name[1])&&name[0]<name[1]&&name[1]<=path.end);
+}
+
 export function quickSelectItems(snapshot,history){
   const invalid=()=>{throw Error('The Quick Select snapshot is invalid.');};
   if(!Array.isArray(snapshot?.items)||snapshot.items.length>128||
@@ -314,15 +325,16 @@ export function quickSelectItems(snapshot,history){
       snapshot.scanned<0||snapshot.scanned>(history?32:0))invalid();
   const seen=new Set();
   let size=0;
-  return snapshot.items.map(({value,kind,sequence})=>{
+  return snapshot.items.map(({value,kind,sequence,path})=>{
     if(!kinds.includes(kind)||typeof value!=='string'||!value||value.length>2048||
+        (path!==undefined&&(kind!=='Path'||!validPath(value,path)))||
         /[\p{Cc}\u2028-\u202e\u2066-\u2069\ufffd\ud800-\udfff]/u.test(value)||seen.has(value)||
         (sequence!==null&&(!history||!snapshot.scanned||typeof sequence!=='string'||
           !/^[1-9][0-9]{0,19}$/.test(sequence)||BigInt(sequence)>0xffffffffffffffffn)))invalid();
     const length=bytes.encode(value).length;
     if(length>2048||(size+=length)>budget)invalid();
     seen.add(value);
-    return {kind,value,sequence,search:(kind+' '+value).toLowerCase()};
+    return {kind,value,sequence,path,search:(kind+' '+value).toLowerCase()};
   });
 }
 
@@ -330,10 +342,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const get=id=>document.querySelector('#quick-select'+id);
   const dialog=get(''),query=get('-query'),type=get('-type'),status=get('-status');
   const list=get('-items'),all=get('-all'),json=get('-json'),refresh=get('-refresh'),detail=get('-detail');
-  const mark=get('-mark'),back=get('-back');
+  const mark=get('-mark'),back=get('-back'),paths=get('-paths'),names=get('-names');
   const review=get('-review'),clear=get('-clear'),allLabel=get('-all-label'),jsonLabel=get('-json-label');
   const marked=new Set();
-  let bulk=[],markFilter=null,beforeReview=null,summary='';
+  let bulk=[],pathValues=[],nameValues=[],markFilter=null,beforeReview=null,summary='';
   let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,composing=false,loading=false;
   let appliedQuery='',appliedType='',compositionTimer=null,implicit=false,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
@@ -354,6 +366,8 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     clear.disabled=refresh.disabled||clear.hidden;
     mark.disabled=refresh.disabled||!rows.some(item=>!marked.has(item));
     all.disabled=json.disabled=refresh.disabled||!bulk.length;
+    paths.disabled=refresh.disabled||!pathValues.length;
+    names.disabled=refresh.disabled||!nameValues.length;
     list.setAttribute('aria-busy',String(loading||!committed()));
   }
   function clearCompositionTimer(){
@@ -420,6 +434,13 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     const visible=marked.size?rows.filter(item=>marked.has(item)):rows;
     const hidden=marked.size?marked.size-visible.length:0;
     bulk=hidden?[]:visible;
+    const files=new Set(),leaves=new Set();
+    for(const {path,value} of bulk){
+      if(!path)continue;
+      files.add(value.slice(0,path.end));
+      if(path.name)leaves.add(value.slice(...path.name));
+    }
+    pathValues=[...files];nameValues=[...leaves];
     status.textContent=summary+(marked.size?' · '+marked.size+' marked':'')+
       (hidden?' ('+hidden+' hidden) · Show marked to copy':'');
     allLabel.textContent=marked.size?'Copy marked':'Copy all';
@@ -527,25 +548,30 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   async function copyMatches(format='selected'){
     if(index<0||!canSelect())return;
     const selected=format==='selected'?[rows[index]]:bulk,id=generation;
-    if(!selected.length)return;
+    const values=format==='paths'?pathValues:format==='names'?nameValues:selected.map(row=>row.value);
+    if(!values.length)return;
     const action=document.activeElement;
+    const restoreAction=[paths,names,json,all].includes(action);
     // Keep host shortcuts out of an in-flight copy and make Enter retry
     // the same action on failure unless focus has moved elsewhere.
-    if(action===json||action===all)dialog.focus();
+    if(restoreAction)dialog.focus();
     copying=true;syncButtons();
     try{
-      const values=selected.map(row=>row.value);
       await copy(format==='json'?JSON.stringify(values):values.join('\n'));
       if(!current(id))return;
       dialog.close();
       if(format==='json')report('Copied JSON array ('+values.length+').');
+      else if(format==='paths'||format==='names'){
+        const label=format==='paths'?'path':'file name';
+        report('Copied '+values.length+' '+label+(values.length===1?'':'s')+'.');
+      }
       else report(selected.length===1?'Copied '+selected[0].kind.toLowerCase()+'.':selected.length+' values copied.');
     }catch{
       if(current(id))status.textContent='Could not write to the clipboard. Try again.';
     }finally{
       if(current(id)){
         copying=false;syncButtons();
-        if((action===json||action===all)&&document.activeElement===dialog&&!action.disabled)action.focus();
+        if(restoreAction&&document.activeElement===dialog&&!action.disabled)action.focus();
       }
     }
   }
@@ -627,8 +653,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   });
   all.addEventListener('click',()=>void copyMatches('lines'));
   json.addEventListener('click',()=>void copyMatches('json'));
+  paths.addEventListener('click',()=>void copyMatches('paths'));
+  names.addEventListener('click',()=>void copyMatches('names'));
   const close=get('-close');
-  const buttons=[close,back,review,clear,refresh,mark,json,all];
+  const buttons=[close,back,review,clear,refresh,mark,paths,names,json,all];
   close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
@@ -636,28 +664,30 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     query.value=type.value='';reset();owner=null;
     if(same)restore();
   });
-  // Closing the picker restores PTY focus before Enter is necessarily up.
+  // Closing the picker can restore PTY focus before the shortcut key is up.
   // Like the palette, track each physical key across WebKitGTK modifier
   // releases, which can reset repeat even while the key is still down.
   const held=new Map();
-  const enterCode=event=>event.code&&event.code!=='Unidentified'?event.code:'';
-  function holdEnter(event){
-    held.set(enterCode(event),{chord:keyboardChord(event),changed:false});
+  const physical=event=>event.code&&event.code!=='Unidentified';
+  const pressCode=event=>physical(event)?event.code:'soft:'+event.key.toLowerCase();
+  function holdShortcut(event){
+    held.set(pressCode(event),{chord:keyboardChord(event),changed:false});
   }
   document.addEventListener('keyup',event=>{
-    if(event.key==='Enter')held.delete(enterCode(event));
-    else if(held.size&&['Shift','Control','Alt','Meta'].includes(event.key)){
+    if(!held.size)return;
+    held.delete(pressCode(event));
+    if(['Shift','Control','Alt','Meta'].includes(event.key)){
       for(const press of held.values())press.changed=true;
     }
   },true);
   document.addEventListener('keydown',event=>{
-    if(!held.size||event.key!=='Enter')return;
-    const code=enterCode(event),press=held.get(code);
+    if(!held.size)return;
+    const code=pressCode(event),press=held.get(code);
     if(!press)return;
     if(press.chord!==keyboardChord(event))press.changed=true;
     // A fresh press can recover a missed release. Soft keyboards without
     // physical codes only suppress explicit repeats.
-    if(event.repeat||(code&&press.changed))event.preventDefault();
+    if(event.repeat||(physical(event)&&press.changed))event.preventDefault();
     else held.delete(code);
   },true);
   document.defaultView?.addEventListener?.('blur',()=>held.clear());
@@ -682,7 +712,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     }
     if((event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
       // WebKit can tab out to the document body while the modal stays open.
-      const last=[all,json,mark,refresh,type].find(control=>!control.disabled);
+      const last=[all,json,names,paths,mark,refresh,type].find(control=>!control.disabled);
       const first=[back,review,clear,close].find(control=>!control.disabled);
       if(event.shiftKey&&(event.target===first||event.target===dialog)){
         event.preventDefault();last.focus();
@@ -702,18 +732,28 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     if(event.altKey&&!event.ctrlKey&&!event.shiftKey&&/^[1-9]$/.test(event.key)){
       event.preventDefault();
       const next=Number(event.key)-1;
-      if(!event.repeat&&next<rows.length&&canSelect()){choose(next);void copyMatches();}
+      if(!event.repeat&&next<rows.length&&canSelect()){holdShortcut(event);choose(next);void copyMatches();}
+      return;
+    }
+    const pathKey=event.ctrlKey&&event.shiftKey&&!event.altKey&&event.key==='Enter';
+    const nameKey=event.altKey&&!event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='n';
+    if(pathKey||nameKey){
+      event.preventDefault();
+      if(!event.repeat&&canSelect()&&!(pathKey?paths:names).disabled){
+        holdShortcut(event);
+        void copyMatches(pathKey?'paths':'names');
+      }
       return;
     }
     if(event.key==='Enter'&&buttons.includes(event.target)){
       if(event.repeat)event.preventDefault();
-      else holdEnter(event); // Leave the initial activation to the native button.
+      else holdShortcut(event); // Leave the initial activation to the native button.
       return;
     }
     if(event.target!==query||event.altKey||(event.ctrlKey&&event.shiftKey))return;
     if(event.key==='Enter'){
       event.preventDefault();
-      if(!event.repeat){holdEnter(event);void copyMatches(event.shiftKey?'json':event.ctrlKey?'lines':'selected');}
+      if(!event.repeat){holdShortcut(event);void copyMatches(event.shiftKey?'json':event.ctrlKey?'lines':'selected');}
       return;
     }
     if(event.shiftKey)return;

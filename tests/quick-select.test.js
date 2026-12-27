@@ -1220,3 +1220,116 @@ test('parentheses in path stems are distinct from explicit compiler locations',a
   assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),
     [values[0],values[1],values[2],values[4]]);
 });
+
+function pathResults(){
+  const file=(base,name,location='',fragment='')=>({
+    kind:'Path',value:base+name+fragment+location,sequence:null,
+    path:{end:base.length+name.length+fragment.length,name:name?[base.length,base.length+name.length]:null},
+  });
+  return {...results,items:[
+    file('./İ/','🦀中.rs',':5:6'),results.items[1],file('./İ/','🦀中.rs','#L7'),
+    file('C:\\a b\\','🦀中.rs','(10,4)'),file('sandbox:/mnt/data/','图.png','','#ref/other'),
+    file('./folder/',''),file('./','a.rs:0'),
+  ]};
+}
+
+test('copy offsets reject malformed ranges and broken surrogate pairs as one snapshot',()=>{
+  const item=pathResults().items[0],end=item.path.end;
+  const check=patch=>quickSelectItems({...results,items:[results.items[1],{...item,...patch}]},true);
+  assert.equal(check({})[1].value,item.value);
+  for(const path of [null,{},[],{end:0,name:null},{end:-1,name:null},{end:5,name:null},
+    {end:item.value.length+1,name:null},{end:1.5,name:null},{end,name:[]},{end,name:[4,4]},
+    {end,name:[5,end]},{end,name:[4,5]},{end,name:[4,end+1]},{end,name:[0,1,2]},
+    {end,name:[-1,2]},{end,name:['1',3]},{end,name:[end,0]}]){
+    assert.throws(()=>check({path}),/snapshot is invalid/);
+  }
+  assert.throws(()=>check({kind:'URL'}),/snapshot is invalid/);
+});
+
+test('paths and names copy original spellings once in snapshot order, including accented and astral text',async()=>{
+  for(const [id,key,chord,expected] of [
+    ['-paths','Enter',{shiftKey:true,ctrlKey:true},['./İ/🦀中.rs','C:\\a b\\🦀中.rs',
+      'sandbox:/mnt/data/图.png#ref/other','./folder/','./a.rs:0']],
+    ['-names','N',{altKey:true},['🦀中.rs','图.png','a.rs:0']],
+  ]){
+    for(const button of [false,true]){
+      const h=harness();
+      h.picker.open();h.reads[0](pathResults());await tick();
+      assert.equal(h.get(id).disabled,false);
+      if(button)h.get(id).click();
+      else assert.equal(h.key(key,chord).defaultPrevented,true);
+      await tick();
+      assert.deepEqual(h.writes,[expected.join('\n')]);
+      assert.equal(h.get().open,false);
+      assert.match(h.messages[0],new RegExp('Copied '+expected.length+' '));
+    }
+  }
+});
+
+test('path actions require a visible marked set and never fall back to another clipboard format',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](pathResults());await tick();
+  h.filter('type:url');
+  h.key('Enter',{ctrlKey:true,shiftKey:true,target:h.get('-all')});h.key('n',{altKey:true});
+  assert.equal(h.get('-paths').disabled,true);
+  h.filter('folder');
+  assert.equal(h.get('-paths').disabled,false);
+  assert.equal(h.get('-names').disabled,true);
+  h.get('-names').click();
+  h.filter('图.png');h.key('Insert');
+  h.filter('🦀中.rs');h.key('Insert');
+  for(const id of ['-names','-paths']){
+    assert.equal(h.get(id).disabled,true);
+    h.get(id).click();
+  }
+  h.key('n',{altKey:true});
+  assert.deepEqual(h.writes,[]);
+  h.key('m',{ctrlKey:true});
+  h.key('n',{altKey:true});await tick();
+  assert.deepEqual(h.writes,['🦀中.rs\n图.png']);
+});
+
+test('projection buttons preserve focus on retry and respect composition, uncommitted edits and refresh',async()=>{
+  const h=harness(()=>Promise.reject(new Error('clipboard busy')));
+  h.picker.open();h.reads[0](pathResults());await tick();
+  const names=h.get('-names'),query=h.get('-query');
+  query.events.compositionstart();
+  names.click();h.key('n',{altKey:true});
+  assert.equal(names.disabled,true);
+  query.events.compositionend({data:'x'});
+  query.value='./İ';
+  h.get('-paths').click();h.key('Enter',{ctrlKey:true,shiftKey:true});
+  assert.deepEqual(h.writes,[]);
+  query.events.input();
+  names.focus();names.click();names.click();
+  assert.equal(names.disabled,true);await tick();
+  assert.equal(h.focus(),names);
+  assert.equal(names.disabled,false);
+  assert.match(h.get('-status').textContent,/clipboard/);
+  assert.deepEqual(h.writes,['🦀中.rs']);
+  h.key('F5');names.click();
+  h.reads[1](results);await tick();
+  assert.equal(names.disabled,true);
+  h.filter('');h.key('n',{altKey:true});
+  assert.deepEqual(h.writes,['🦀中.rs']);
+});
+
+test('held Alt shortcuts isolate physical keys after focus returns and modifier release resets repeat',async()=>{
+  for(const [key,code,other] of [['1','Digit1','Numpad1'],['1','Numpad1','Digit1'],['n','KeyN','KeyM']]){
+    const h=harness();
+    h.picker.open();h.reads[0](pathResults());await tick();
+    h.key(key,{code,altKey:true,repeat:true});
+    h.key(key,{code,altKey:true,isComposing:true});
+    h.key(key,{code,altKey:true,getModifierState:()=>true});
+    assert.deepEqual(h.writes,[]);
+    h.key(key,{code,altKey:true});await tick();
+    assert.equal(h.get().open,false);
+    h.release('Alt','AltLeft');
+    assert.equal(h.key(key,{code:other,repeat:true}).defaultPrevented,undefined);
+    assert.equal(h.key(key,{code,repeat:false}).defaultPrevented,true);
+    assert.equal(h.key(key,{code,repeat:true}).defaultPrevented,true);
+    h.release(key==='1'?'!':'N',code);
+    assert.equal(h.key(key,{code,repeat:true}).defaultPrevented,undefined);
+    assert.equal(h.writes.length,1);
+  }
+});

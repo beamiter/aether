@@ -1,9 +1,9 @@
 //! Copy-only picker. The WebView supplies visible text, and the shared
 //! scanner freezes it together with eligible output from the attached PTY.
 use super::{require_terminal_window, run_attached, Attachment, LocalSessions};
+use jterm_core::quick_select::{copy_path, path_components, Scanner, MAX_BYTES};
 #[cfg(test)]
 use jterm_core::quick_select::{grep_location, MAX_ITEMS, MAX_VALUE};
-use jterm_core::quick_select::{Scanner, MAX_BYTES};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +14,34 @@ struct Item {
     kind: &'static str,
     value: String,
     sequence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<PathProjection>,
+}
+
+/// Offsets in the original JavaScript string. Keep parsing in the shared
+/// scanner and avoid a second copy of the path or its filename in the IPC.
+#[derive(Debug, PartialEq, Serialize)]
+struct PathProjection {
+    end: usize,
+    name: Option<(usize, usize)>,
+}
+
+impl PathProjection {
+    fn new(kind: &str, value: &str) -> Option<Self> {
+        let path = copy_path(kind, value)?;
+        let end = path.encode_utf16().count();
+        let name = path_components(path).map(|parts| {
+            // Fragments on a sandbox URI can contain additional slashes.
+            let stop = if path.starts_with(jterm_core::artifact_uri::PREFIX) {
+                path.split_once('#')
+                    .map_or(end, |(file, _)| file.encode_utf16().count())
+            } else {
+                end
+            };
+            (stop - parts.name.encode_utf16().count(), stop)
+        });
+        Some(Self { end, name })
+    }
 }
 
 #[derive(Serialize)]
@@ -104,6 +132,7 @@ impl Picker {
                 value: item.value.to_string(),
                 kind: item.kind,
                 sequence: sequence.map(str::to_owned),
+                path: PathProjection::new(item.kind, &item.value),
             });
         });
     }
@@ -112,6 +141,33 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_copy_offsets_preserve_original_utf16_spelling() {
+        for (value, path, name) in [
+            ("./İ/🦀中.rs:5:9", "./İ/🦀中.rs", Some("🦀中.rs")),
+            ("C:\\src\\𐐀.cs(7,2)", "C:\\src\\𐐀.cs", Some("𐐀.cs")),
+            ("./a.rs#L1-L5", "./a.rs", Some("a.rs")),
+            ("./a.rs:0", "./a.rs:0", Some("a.rs:0")),
+            (
+                "sandbox:/mnt/data/a#ref/a",
+                "sandbox:/mnt/data/a#ref/a",
+                Some("a"),
+            ),
+            ("./trailing/", "./trailing/", None),
+            (r"\\server\share", r"\\server\share", None),
+        ] {
+            let projection = PathProjection::new("Path", value).unwrap();
+            let units: Vec<_> = value.encode_utf16().collect();
+            let slice = |(start, end)| String::from_utf16(&units[start..end]).unwrap();
+            assert_eq!(slice((0, projection.end)), path, "{value}");
+            assert_eq!(projection.name.map(slice).as_deref(), name, "{value}");
+            if value.starts_with("sandbox:") {
+                assert_eq!(projection.name.unwrap().0, "sandbox:/mnt/data/".len());
+            }
+        }
+        assert_eq!(PathProjection::new("URL", "https://test.test/a:5"), None);
+    }
 
     #[test]
     fn trace_locations_are_copied_with_their_original_paths() {
