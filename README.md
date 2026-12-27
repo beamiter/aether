@@ -640,6 +640,13 @@ reading as more output arrives. Jump again to see newly archived rows.
 Jumping ends navigation through the current search results and keeps the
 query in its field. **Back to terminal** returns to the live screen.
 
+When you switch local tabs, Aether remembers which archived row you
+were reading. You can change the terminal font or split the workspace
+in another tab. On return, History locates the same source row at the
+new width and scales the partial row and column offsets with the font.
+If that source has left scrollback, use **Refresh** to read the retained
+rows.
+
 Press `Ctrl+Shift+F` in the terminal to search inside the active pane.
 The query and results appear above the archive tools. If session controls
 would cover the query in a narrow pane, Aether dismisses the overlay.

@@ -860,6 +860,21 @@ test('archive font changes keep the top row and left column, including a deferre
   assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[0,0]);
   panel.open=true;panel.handlers.toggle();
   assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[63,102]);
+
+  ui.park();
+  resize(24);
+  await ui.restoreParked();
+  assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[84,136],
+    'zooming another tab preserves the source and fractions of both cells');
+  assert.equal(output.value.slice(output.selectionStart,output.selectionEnd),'789 ');
+
+  viewport.scrollLeft=5*CELL_WIDTH-1;
+  viewport.scrollTop=5*CELL_HEIGHT-1;
+  ui.park();
+  resize(8);
+  await ui.restoreParked();
+  assert.deepEqual([viewport.scrollLeft,viewport.scrollTop],[5*CELL_WIDTH-1,5*CELL_HEIGHT-1],
+    'rounding must not skip the leading row or column when shrinking a large font');
  }finally{configureTerminalFont(null,{font_family:'monospace',font_size:18});}
 });
 
@@ -1037,10 +1052,18 @@ test('automatic history reflow keeps the visible source after a scroll during th
  requests[1].resolve(reflowed);await resize;
  assert.equal(viewport.scrollTop,5*24+7,'the latest viewport follows the new row containing the old source');
 
+ ui.park();
+ const returning=ui.restoreParked();
+ assert.deepEqual(requests[2].args.anchor,{row:'22',column:2});
+ assert.equal(requests[2].args.shift,-5);
+ requests[2].resolve(projection('3',[[20,0],[21,0],[21,4],[22,0],[22,4],[22,8],[23,0]],4,1));
+ await returning;
+ assert.equal(viewport.scrollTop,3*24+7,'the visible source now lies inside a different wrapped row');
+
  const navigating=older.handlers.click();
  assert.equal(ui.refreshProjection(),undefined,'automatic reflow does not replace pending user navigation');
- requests[2].resolve(reflowed);await navigating;
- assert.equal(requests.length,3);
+ requests[3].resolve(reflowed);await navigating;
+ assert.equal(requests.length,4);
  assert.equal(viewport.scrollTop,0,'explicit navigation still starts at the top of its page');
 });
 
@@ -1131,7 +1154,10 @@ test('a restored history viewport keeps both reading coordinates through closed 
  owner={session:'B',epoch:2,generation:1};
  assert.equal(ui.restoreParked(),undefined);
  owner={session:'A',epoch:1,generation:2};
- const returning=ui.restoreParked();requests[1].resolve(snapshot());await returning;
+ const returning=ui.restoreParked();
+ assert.deepEqual(requests[1].args.anchor,{row:'21',column:0});
+ assert.equal(requests[1].args.shift,-11);
+ requests[1].resolve(snapshot());await returning;
  assert.deepEqual([viewport.scrollTop,viewport.scrollLeft],[0,0],'closed details cannot apply its scroll positions yet');
  panel.open=true;panel.handlers.toggle?.();
  assert.deepEqual([viewport.scrollTop,viewport.scrollLeft],[readingTop,readingLeft]);

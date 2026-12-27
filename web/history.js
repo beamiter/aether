@@ -107,6 +107,12 @@ function reflowedScrollTop(previous,next,scrollTop){
   return index<0?0:index*CELL_HEIGHT+scrollTop%CELL_HEIGHT;
 }
 
+// Keep the same leading cell when a smaller font rounds a partial row
+// or column up to the next boundary.
+function cellPixels(position,size){
+  return Math.min(Math.round(position*size),(Math.floor(position)+1)*size-1);
+}
+
 // Validated UTF-16 boundaries are sorted, with repeats for wide tails and
 // padding. Find the first boundary at or beyond the requested offset.
 function offsetColumn(bounds, offset) {
@@ -187,7 +193,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       viewport.scrollTop = top;
     }
     if (pendingColumn !== null && viewport.clientWidth > 0) {
-      const left = Math.round(pendingColumn*CELL_WIDTH);
+      const left = cellPixels(pendingColumn,CELL_WIDTH);
       pendingColumn = null;
       viewport.scrollLeft = left;
     }
@@ -429,7 +435,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       tile = null;
       spacer.style.width = `${page.cols*CELL_WIDTH}px`;
       spacer.style.height = `${page.rows.length*CELL_HEIGHT}px`;
-      pendingScrollTop = Math.round(row*CELL_HEIGHT);
+      pendingScrollTop = cellPixels(row,CELL_HEIGHT);
       pendingColumn = column;
       render();
     },
@@ -870,7 +876,11 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
           const bookmark=current.bookmark;
           const select=output.selectionEnd>output.selectionStart;
           const anchored=!boundary&&options.frameVersion&&source&&(bookmark||requested>0||current.offset===0&&select);
-          const viewRow=keepViewport?Math.floor(grid.scrollTop()/CELL_HEIGHT):-1;
+          // A different tab can change the font or pane width. Revalidate
+          // the row the reader saw, even when its old page has rewrapped.
+          const restoring=!boundary&&bookmark&&requested===bookmark.offset;
+          const viewRow=restoring?Math.floor(bookmark.scrollRow):
+            keepViewport?Math.floor(grid.scrollTop()/CELL_HEIGHT):-1;
           const viewSource=current.projection?.sources[viewRow];
           const position=viewSource?{anchor:viewSource,shift:-viewRow}:
             anchored?{anchor:source,shift:current.offset-requested}:{};
@@ -911,9 +921,9 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
           const hit=keepViewport&&current.context;
           const context=hit&&(unchanged?[hit.start,hit.end]:remapSelection(current.projection,projection,hit.start,hit.end));
           const direction=selection[2];
-          const sameLayout=!boundary&&bookmark&&samePage&&projection?.cols===bookmark.columns;
-          const scrollTop=keepViewport?reflowedScrollTop(current.projection,projection,grid.scrollTop()):
-            sameLayout?bookmark.scrollTop:null;
+          const sameLayout=restoring&&samePage&&projection?.cols===bookmark.columns;
+          const scrollTop=restoring||keepViewport?reflowedScrollTop(current.projection,projection,
+            restoring?cellPixels(bookmark.scrollRow,CELL_HEIGHT):grid.scrollTop()):null;
           const rectangle=bookmark?.rectangle;
           const sameRectangleRows=sameLayout&&rectangle&&
             current.projection.sources.slice(rectangle.range.top,rectangle.range.bottom+1)
@@ -934,7 +944,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
             [first,latest,visual?.viewport,output].includes(focus)&&
             (document.activeElement===focus||focus===visual?.viewport&&focus?.hidden&&document.activeElement===document.body);
           grid?.show(projection,{center:centerSelection&&selected?output.selectionStart:null,scrollTop,
-            column:boundary?0:sameLayout?bookmark.scrollColumn:null,latest:boundary==='latest'});
+            column:boundary?0:restoring?bookmark.scrollColumn:null,latest:boundary==='latest'});
           if(boundary){
             const target=focus!==output&&projection?.rows.length?visual.viewport:output;
             if(returnFocus)target.focus();
@@ -1123,7 +1133,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
           projection:{text:page.text,sources:page.sources,offsets:page.offsets.map(([start])=>[start])},
           selection:[output.selectionStart,output.selectionEnd,output.selectionDirection],
           rectangle:grid?.rectangleBookmark(),
-          scrollTop:grid?.scrollTop()??0,
+          scrollRow:(grid?.scrollTop()??0)/CELL_HEIGHT,
           scrollColumn:grid?.scrollColumn()??0,
         });
         if(parkedPages.size>MAX_LOCAL_SHELLS)parkedPages.delete(parkedPages.keys().next().value);
