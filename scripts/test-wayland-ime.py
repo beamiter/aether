@@ -234,10 +234,37 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
     wait_for(lambda: state()["pixel"] == [173, 25, 63, 255],
              "the first PTY did not present its distinct fixture pixels")
 
+    def peer_ready():
+        # Tab activation enables input before the new output subscription
+        # has delivered jsh's first prompt. Workflows requires that prompt.
+        current = state()
+        tab = current["current_tab"]
+        if (tab and tab != first and current["writable"] and current["split_enabled"]
+                and driver.execute("return !document.querySelector('#workflows').disabled")):
+            return tab
+        return None
+
     driver.click("#new-jsh-tab")
-    second = wait_for(lambda: (tab if (tab := current_writable()) and tab != first else None), "the peer shell did not activate")
-    driver.click("#split-local")
-    wait_for(lambda: state()["split"] and label("Eva ready"), "the split peer inherited the first shell's feedback")
+    second = wait_for(peer_ready, "the peer shell did not reach a prompt with Split available")
+    # Activate the menu button once, independent of its position as the
+    # toolbar reflows around the new shell's controls.
+    driver.type("#split-local", "\ue007")
+
+    def split_peer_ready():
+        current = state()
+        return current["current_tab"] == second and current["split"] and label("Eva ready")
+
+    try:
+        wait_for(split_peer_ready, "the split peer did not present with Eva ready")
+    except AssertionError:
+        current = state()
+        print(json.dumps({"case": "AETHER.EVA.SPLIT_FEEDBACK",
+                          "peer_active": current["current_tab"] == second,
+                          "split": current["split"], "split_enabled": current["split_enabled"],
+                          "peer_painted": bool(current["peer_geometry"]),
+                          "eva_ready": bool(label("Eva ready")),
+                          "old_feedback": bool(label("Command succeeded"))}), flush=True)
+        raise
     assert not label("Command succeeded")
     peer_pid_file = profile / 'peer-owned-shell.pid'
     peer_paint = r"printf '\033[2J\033[H\033[48;2;31;47;191m%20s\033[0m\r\n' ''; "
