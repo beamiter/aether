@@ -90,6 +90,8 @@ const FENCE_ALIASES = {
   shell: EXT_LANG.sh,
   shellscript: EXT_LANG.sh,
   console: EXT_LANG.sh,
+  dockerfile: EXT_LANG.sh,
+  makefile: EXT_LANG.sh,
   'c++': EXT_LANG.cpp,
   cxx: EXT_LANG.cpp,
   kotlin: EXT_LANG.kt,
@@ -108,9 +110,10 @@ export function isMarkdownPath(path) {
 }
 
 export function detectLanguageByFence(info) {
-  const tag = String(info || '').trim().split(/[\s{]/)[0].toLowerCase();
+  const tag = String(info || '').trim().split(/[\s{,]/, 1)[0].toLowerCase();
   if (!tag) return null;
-  return EXT_LANG[tag] || FENCE_ALIASES[tag] || null;
+  if (Object.hasOwn(EXT_LANG, tag)) return EXT_LANG[tag];
+  return Object.hasOwn(FENCE_ALIASES, tag) ? FENCE_ALIASES[tag] : null;
 }
 
 export function detectLanguage(path) {
@@ -127,7 +130,7 @@ export function detectLanguage(path) {
   const dot = base.lastIndexOf('.');
   if (dot > 0 && dot < base.length - 1) {
     const ext = base.slice(dot + 1).toLowerCase();
-    if (EXT_LANG[ext]) return EXT_LANG[ext];
+    if (Object.hasOwn(EXT_LANG, ext)) return EXT_LANG[ext];
     return { id: 'plain', label: ext.toUpperCase(), lineComment: null, blockComment: null };
   }
   return { id: 'plain', label: 'Plain Text', lineComment: null, blockComment: null };
@@ -212,6 +215,68 @@ export function tokenizeSource(text, lang) {
   return bounded;
 }
 
+// The outline and source view must agree on both edges of a fenced block.
+function markdownFence(line) {
+  const match = /^ {0,3}(\x60{3,}|~{3,})/.exec(line);
+  return match && {char: match[1][0], length: match[1].length, info: line.slice(match[0].length).trim()};
+}
+
+function closesFence(open, candidate) {
+  return candidate && !candidate.info && candidate.char === open.char && candidate.length >= open.length;
+}
+
+function markdownTokens(text) {
+  const tokens = [];
+  let fence = null, bodyStart = 0;
+  function codeUntil(end) {
+    if (end === bodyStart) return;
+    const body = text.slice(bodyStart, end);
+    const lang = detectLanguageByFence(fence.info);
+    if (!lang || lang.id === 'markdown' || lang.id === 'plain') {
+      tokens.push({kind: 'string', text: body});
+      return;
+    }
+    // Scan the full body once. A comment or string can extend across lines,
+    // but no unfinished construct can escape its closing Markdown fence.
+    for (const token of tokenizeSource(body, lang)) tokens.push(token);
+  }
+
+  for (let start = 0, next; start < text.length; start = next) {
+    const lf = text.indexOf('\n', start);
+    next = lf < 0 ? text.length : lf + 1;
+    let end = lf < 0 ? next : lf;
+    if (end > start && text[end - 1] === '\r') end--;
+    const line = text.slice(start, end);
+    const marker = markdownFence(line);
+    if (fence) {
+      if (!closesFence(fence, marker)) continue;
+      codeUntil(start);
+      fence = null;
+      tokens.push({kind: 'meta', text: line});
+    } else if (marker) {
+      fence = marker;
+      bodyStart = next;
+      tokens.push({kind: 'meta', text: line});
+    } else if (line) {
+      if (/^ {0,3}#{1,6}[ \t]/.test(line)) {
+        tokens.push({kind: 'keyword', text: line});
+      } else if (/^ {0,3}>/.test(line)) {
+        tokens.push({kind: 'comment', text: line});
+      } else if (/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line)) {
+        tokens.push({kind: 'meta', text: line});
+      } else {
+        const list = /^ {0,3}(?:[-+*][ \t]+\[[ xX]\][ \t]+|(?:[-+*]|\d+[.)])[ \t]+)/.exec(line);
+        if (list) tokens.push({kind: 'number', text: list[0]});
+        const rest = list ? line.slice(list[0].length) : line;
+        if (rest) tokens.push({kind: null, text: rest});
+      }
+    }
+    if (end < next) tokens.push({kind: null, text: text.slice(end, next)});
+  }
+  if (fence) codeUntil(text.length);
+  return tokens;
+}
+
 // Tokenize source into [{kind, text}] preserving every character verbatim.
 function sourceTokens(text, lang) {
   if (!text || !lang || lang.id === 'plain') {
@@ -240,50 +305,7 @@ function sourceTokens(text, lang) {
     }
     return tokens;
   }
-  if (lang.id === 'markdown') {
-    const tokens = [];
-    let inFence = false;
-    let fenceChar = '';
-    let fenceLen = 0;
-    let fenceLang = null;
-    for (const part of text.split(/(\n)/)) {
-      if (part === '\n') {
-        tokens.push({ kind: null, text: part });
-      } else if (!part) {
-        continue;
-      } else if (!inFence && /^\s{0,3}(`{3,}|~{3,})/.test(part)) {
-        const m = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(part);
-        inFence = true;
-        fenceChar = m[1][0];
-        fenceLen = m[1].length;
-        fenceLang = detectLanguageByFence(m[2]);
-        tokens.push({ kind: 'meta', text: part });
-      } else if (inFence && new RegExp(`^\\s{0,3}${fenceChar === '`' ? '`' : '~'}{${fenceLen},}\\s*$`).test(part)) {
-        inFence = false;
-        fenceLang = null;
-        tokens.push({ kind: 'meta', text: part });
-      } else if (inFence) {
-        if (fenceLang && fenceLang.id !== 'markdown' && fenceLang.id !== 'plain') {
-          for (const sub of tokenizeSource(part, fenceLang)) tokens.push(sub);
-        } else {
-          tokens.push({ kind: 'string', text: part });
-        }
-      } else if (/^\s{0,3}#{1,6}\s/.test(part)) {
-        tokens.push({ kind: 'keyword', text: part });
-      } else if (/^\s{0,3}>/.test(part)) {
-        tokens.push({ kind: 'comment', text: part });
-      } else if (/^\s{0,3}(?:[-*_][ \t]*){3,}$/.test(part)) {
-        tokens.push({ kind: 'meta', text: part });
-      } else if (/^\s{0,3}(?:[-+*]\s+\[[ xX]\]\s+|(?:[-+*]|\d+[.)])\s+)/.test(part)) {
-        const m = /^(\s{0,3}(?:[-+*]\s+\[[ xX]\]\s+|(?:[-+*]|\d+[.)])\s+))(.*)$/.exec(part);
-        tokens.push({ kind: 'number', text: m[1] });
-        if (m[2]) tokens.push({ kind: null, text: m[2] });
-      } else {
-        tokens.push({ kind: null, text: part });
-      }
-    }
-    return tokens;
-  }
+  if (lang.id === 'markdown') return markdownTokens(text);
   if (lang.id === 'markup') {
     return tokenizeMarkup(text);
   }
@@ -587,22 +609,20 @@ const MAX_OUTLINE_ITEMS = 160;
 // Extract headings (Markdown) or top-level symbols/sections (code/config) with 1-based line numbers.
 export function extractOutline(text, lang) {
   if (!text || !lang) return [];
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   const items = [];
   if (lang.id === 'markdown') {
-    let inFence = false;
-    let fenceChar = '';
-    let fenceLen = 0;
+    let fence = null;
     for (let i = 0; i < lines.length && items.length < MAX_OUTLINE_ITEMS; i++) {
       const line = lines[i];
-      if (!inFence) {
-        const fm = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-        if (fm) { inFence = true; fenceChar = fm[1][0]; fenceLen = fm[1].length; continue; }
-        const hm = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
-        if (hm) items.push({ line: i + 1, level: hm[1].length, label: hm[2].trim(), kind: 'heading' });
+      const marker = markdownFence(line);
+      if (fence) {
+        if (closesFence(fence, marker)) fence = null;
+      } else if (marker) {
+        fence = marker;
       } else {
-        const cm = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-        if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) inFence = false;
+        const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
+        if (heading) items.push({line: i + 1, level: heading[1].length, label: heading[2].trim(), kind: 'heading'});
       }
     }
     return items;

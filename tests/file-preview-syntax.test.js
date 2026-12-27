@@ -82,6 +82,49 @@ test('tokenizeSource preserves exact source text verbatim across languages', () 
   assert.ok(mdTokens.some(t => t.kind === 'keyword' && t.text === 'pub'));
 });
 
+test('Markdown keeps CRLF, task lists, closing fence width and source positions', () => {
+  const lang = detectLanguage('guide.mdx:2:4');
+  const source = ['# 前言', '- [x] 保留', '1. 完成', '~~~~RuSt,ignore', '/* outer', '~~~',
+    '# Hidden', '/* inner */ fn hidden() {}', '*/ pub fn shown() {}', '~~~~  ', '## 结论 ##', ''].join('\r\n');
+  const tokens = tokenizeSource(source, lang);
+  assert.equal(tokens.map(t => t.text).join(''), source);
+  assert.deepEqual(tokens.filter(t => t.kind === 'number').map(t => t.text), ['- [x] ', '1. ']);
+  assert.deepEqual(tokens.filter(t => t.kind === 'keyword').map(t => t.text), ['# 前言', 'pub', 'fn', '## 结论 ##']);
+  assert.ok(tokens.some(t => t.kind === 'comment' && t.text.includes('fn hidden')));
+  assert.deepEqual(extractOutline(source, lang).map(({line, label}) => [line, label]), [[1, '前言'], [11, '结论']]);
+});
+
+test('fenced source keeps multiline syntax and stops an unfinished comment at its own boundary', () => {
+  const lang = detectLanguage('test.md');
+  const cases = [
+    ['RuSt {no_run}', 'let path = r##"开头\nfn example() {}\n"##; pub fn run() {}', 'fn example', 'pub'],
+    ['Python', '"""中文\nclass Hidden:\n"""\nclass Shown:', 'class Hidden', 'class'],
+    ['TS,ignore', 'const s = \x60text\nreturn x;\n\x60;\nexport const v = 2;', 'return x', 'export'],
+  ];
+  for (const [info, code, literal, keyword] of cases) {
+    const source = ['~~~' + info, code, '~~~', '~~~rust', '/* unfinished', '~~~', '# 外部'].join('\n');
+    const tokens = tokenizeSource(source, lang);
+    assert.equal(tokens.map(t => t.text).join(''), source);
+    assert.ok(tokens.some(t => t.kind === 'string' && t.text.includes(literal)), info);
+    assert.ok(tokens.some(t => t.kind === 'keyword' && t.text === keyword), info);
+    assert.equal(tokens.at(-1).kind, 'keyword');
+    assert.equal(tokens.at(-1).text, '# 外部');
+  }
+});
+
+test('unknown, indented and unclosed fences never drop source or hide later headings', () => {
+  const lang = detectLanguage('README.md');
+  const mark = '~'.repeat(320);
+  const source = ['    ~~~', '# Before', mark + 'unknown', '~'.repeat(256), '# Hidden', mark + 'more',
+    '# Hidden again', mark, '# After', '~~~rust', '/* 开始', 'let text = 1;'].join('\n');
+  const tokens = tokenizeSource(source, lang);
+  assert.equal(tokens.map(t => t.text).join(''), source);
+  assert.deepEqual(tokens.filter(t => t.kind === 'keyword').map(t => t.text), ['# Before', '# After']);
+  assert.deepEqual(extractOutline(source, lang).map(t => t.line), [2, 9]);
+  assert.equal(tokens.at(-1).kind, 'comment');
+  assert.ok(tokens.at(-1).text.includes('let text'));
+});
+
 test('extractOutline finds Markdown headings and code symbols accurately', () => {
   const mdOutline = extractOutline('# Intro\n```sh\n# not a heading\n```\n## Details\n### Deep', detectLanguage('README.md'));
   assert.deepEqual(mdOutline.map(x => [x.line, x.level, x.label]), [
