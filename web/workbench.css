@@ -2296,11 +2296,16 @@ select:not([multiple]) {
   #codex-ide-approval:not([hidden]){max-height:106px}
   #codex-ide-panel[data-working=true] #codex-ide-input{min-height:46px;height:52px}
 }
-@media (max-height:540px) and (min-width:601px) and (max-width:800px) {
-  /* Keep Find on one row alongside an active approval on short screens. */
+@media (max-height:540px) and (max-width:960px), (max-width:600px) {
+  /* Wide system fonts wrap Find. Leave room for an extra row alongside
+     an approval by tightening the toolbar padding and composer gaps. */
+  .codex-ide-toolbar :is(button,select),.codex-ide-find :is(input,select){padding-block:4px}
   .codex-ide-find:not([hidden]),.codex-ide-find-actions{gap:3px}
-  .codex-ide-find button{font-size:12px;padding-inline:3px}
-  #codex-ide-find-bookmark{min-width:25px}
+  .codex-ide-find button{font-size:12px;min-width:24px;padding-block:4px}
+  #codex-ide-form{gap:4px}
+}
+@media (max-height:540px) and (min-width:601px) and (max-width:960px) {
+  #codex-ide-panel{bottom:6px}
   #codex-ide-questions{width:16vw}
   #codex-ide-status{flex-basis:4rem}
 }
@@ -2312,6 +2317,10 @@ select:not([multiple]) {
 }
 @media (max-width:600px) {
   #codex-ide-panel{padding-inline:6px;gap:4px}
+  /* Let the match counter and arrows share a line with the search options. */
+  .codex-ide-find-actions{display:contents}
+  #codex-ide-form button{padding-inline:6px}
+  #codex-ide-compose-hint{line-height:1.2;overflow-wrap:anywhere}
   #codex-ide-progress-toggle{max-width:48%}
   #codex-ide-root{flex-basis:40%}
   #codex-ide-panel #codex-ide-meta{max-width:29%}

@@ -355,6 +355,23 @@ EXERCISE = r"""
     checkPanel();
     hint.style.removeProperty('letter-spacing');
   }
+  if (window.innerHeight <= 540 || window.innerWidth <= 600) {
+    // Wide Linux fonts can wrap the action group even when the hint fits.
+    // Reserve space for a non-overlay scrollbar on hosts with overlay scrolling.
+    panel.style.fontFamily = '"DejaVu Sans", sans-serif';
+    panel.style.paddingInlineEnd = (parseFloat(getComputedStyle(panel).paddingInlineEnd) + 16) + 'px';
+    checkPanel();
+    const bounds = panel.getBoundingClientRect();
+    for (const control of panel.querySelectorAll('#codex-ide-find-bar :is(button,input,select), #codex-ide-approval button, #codex-ide-form button:not([hidden])')) {
+      const rect = control.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      check(rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top &&
+            rect.bottom <= bounds.bottom && control.contains(hit), 'unreachable control ' + control.id);
+    }
+    check(document.activeElement === query, 'wrapped Find actions moved focus');
+    panel.style.removeProperty('padding-inline-end');
+    panel.style.removeProperty('font-family');
+  }
   items.scrollTop += 280;
   const top = items.scrollTop;
   tail.text += 'growing';
