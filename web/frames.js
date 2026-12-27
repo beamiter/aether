@@ -523,16 +523,26 @@ function canMixInk(canvas, source) {
     canvas.width*canvas.height > SMALL_SURFACE_MAX_PIXELS;
 }
 
-function warmGlyphPlan(canvas, g, frame, damage, scale, paper, allowMisses, edit) {
+function canMixEditedInk(g, frame, damage) {
+  // Consecutive rows may cover different columns, but each must have
+  // one substantial text span. Exclude scattered and image repairs.
+  return !frame.selection && damage.every(({y,first,last},i)=>
+    y === damage[0].y+i && last-first >= WARM_GLYPH_ATLAS_MIN_DAMAGE &&
+    !frame.rows[y].imageSlices?.length) && defaultInkContext(g);
+}
+
+function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit) {
+  const edit1x = activeEdit && scale === 1;
+  if (edit1x && !canMixEditedInk(g,frame,damage)) return null;
   const cache = glyphCanvases.get(canvas.ownerDocument);
   const layout = matchingGlyphLayout(cache, canvas, g, scale, paper);
   if (!layout) return null;
   const {source} = cache;
   const width = CELL_WIDTH*scale, height = CELL_HEIGHT*scale, columns = GLYPH_ATLAS_COLUMNS;
   if (source.width !== width*columns || layout.used > source.height/height*columns) return null;
-  // An edit can sit directly beside text painted without the atlas. Keep
-  // the same antialiasing guards even when every edited glyph was cached.
-  if (edit && !canMixInk(canvas,source)) return null;
+  // Keep the 1× edit guards even on complete hits. The existing 2× path
+  // can draw a fully cached span without testing for mixed native ink.
+  if (edit1x && !canMixInk(canvas,source)) return null;
   // The layout already maps keys to final texture positions. Put those
   // positions (+1 for the empty sentinel) straight into the scratch grid.
   // Never repack tiles or append misses while drawing a small update.
@@ -545,12 +555,13 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, allowMisses, edit
       if (key === undefined) continue;
       const pos = layout.byKey.get(key);
       if (pos === undefined) {
-        if (!allowMisses || ++totalMisses > 16) return null;
-        if (totalMisses === 1 && !edit) {
+        if (++totalMisses > 16) return null;
+        if (totalMisses === 1 && !edit1x) {
+          if (!defaultScroll && (!activeEdit || !canMixEditedInk(g,frame,damage))) return null;
           if (!canMixInk(canvas,source)) return null;
           // Multi-line scrolls may mix ink only in a contiguous band of
           // complete rows. Never include scattered cursor or stroke repairs.
-          if (damage.length > 1 && !damage.every((span,i)=>span.y === damage[0].y+i &&
+          if (defaultScroll && damage.length > 1 && !damage.every((span,i)=>span.y === damage[0].y+i &&
               span.first === 0 && span.last === frame.cols)) return null;
         }
         misses++;
@@ -563,7 +574,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, allowMisses, edit
     }
     // Require enough hits on every row. Styled glyphs and curved
     // underlines can differ at the atlas and destination coordinates.
-    if (hits < 3*misses || (styled && (edit || totalMisses))) return null;
+    if (hits < 3*misses || (styled && (edit1x || totalMisses))) return null;
   }
   if (!slots || cache.layout !== layout) return null;
   const texture = source.getContext('2d');
@@ -586,14 +597,8 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll, a
   for (const {first,last} of damage) damagedCells += last - first;
   if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
     if (damagedCells < WARM_GLYPH_ATLAS_MIN_DAMAGE) return null;
-    // Edits may cover different columns on consecutive rows. Only consider
-    // one substantial span per row, never scattered or image repairs.
-    const edit = activeEdit && scale === 1 && !frame.selection && damage.every(({y,first,last},i)=>
-      y === damage[0].y+i && last-first >= WARM_GLYPH_ATLAS_MIN_DAMAGE &&
-      !frame.rows[y].imageSlices?.length) && defaultInkContext(g);
-    const allowMisses = defaultScroll || edit;
-    return scale === 2 || (scale === 1 && allowMisses)
-      ? warmGlyphPlan(canvas,g,frame,damage,scale,paper,allowMisses,edit) : null;
+    return scale === 2 || (scale === 1 && (defaultScroll || activeEdit))
+      ? warmGlyphPlan(canvas,g,frame,damage,scale,paper,defaultScroll,activeEdit) : null;
   }
 
   // Limit the raster to the size of a 16 by 16 atlas at 2x DPR.
