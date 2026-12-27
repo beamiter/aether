@@ -175,6 +175,32 @@ Leaving or clearing search turns off both modes, resets the scope to
 **All** and keeps your draft.
 Use **Load earlier turns** to search more of the conversation.
 
+### Copy search excerpts
+
+Open **Results** and choose **Copy…**, or press Alt+Y in Find or on the
+selected result. The preview starts with **Current**, a short excerpt
+around the selected occurrence. Choose **This page** for the current
+page of up to 20 messages, or **All results** for every matching message
+in the current search. To collect excerpts from a few messages, bookmark
+them with Alt+B and enable **Saved** before opening the preview.
+
+Each entry shows the question number when available, the message type,
+and the occurrence number if there are multiple matches. The selected
+message uses its current occurrence. Others use their first match.
+Pending prompts and unconfirmed sends are skipped. An excerpt can include
+nearby text from the same block, including command output. Check the
+preview for anything sensitive.
+
+Only **Copy preview** writes the displayed plain text to the clipboard.
+It includes the entire preview, including lines below the scroll area.
+If clipboard access fails, select the text in the preview and use the
+system copy command. Esc returns to Find without changing the draft.
+
+The preview accepts up to 100 matching messages and 64 KiB of UTF-8
+text. If either limit is exceeded, choose a smaller scope or narrow the
+search. If a result changes, choose **Refresh preview** and review the
+new text before copying.
+
 ## Find a project conversation
 
 Use **Filter conversations** to match a title or conversation ID. Enter

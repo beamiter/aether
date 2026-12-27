@@ -216,6 +216,33 @@ EXERCISE = r"""
   check(numberKey('Enter') && !matchDialog.open && get('find-status').textContent === '15199 / 15200',
         'direct match activation lost its ordinal');
   checkResult('#80 · Reply · 189/190');
+  const excerpts = get('excerpts'), clipboardText = get('excerpts-preview');
+  const copyExcerpts = get('excerpts-copy'), writes = [];
+  Object.defineProperty(navigator, 'clipboard', {configurable:true,
+    value:{async writeText(value) { writes.push(value); }}});
+  const excerptKey = key => !document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+  get('find-copy').click();
+  check(excerpts.open && document.activeElement === get('excerpts-current') && clipboardText.readOnly &&
+        clipboardText.value.startsWith('#80 · Reply · 189/190') && !writes.length, 'opening preview copied or lost current hit');
+  get('excerpts-page').click();
+  check(clipboardText.value.startsWith('#61 · Reply') && clipboardText.value.split('\n\n').length === 20 &&
+        !writes.length, 'page preview crossed page boundaries');
+  get('excerpts-all').click();
+  check(clipboardText.value.split('\n\n').length === 80 && clipboardText.value.includes('#80 · Reply · 189/190') &&
+        clipboardText.scrollWidth <= clipboardText.clientWidth + 1 &&
+        excerpts.scrollWidth <= excerpts.clientWidth + 1 && excerpts.scrollHeight <= excerpts.clientHeight + 1 &&
+        copyExcerpts.getBoundingClientRect().bottom <= innerHeight && !writes.length, 'clipped or wrong filtered preview');
+  check(excerptKey('F3') && get('find-status').textContent === '15199 / 15200', 'F3 moved the underlying result');
+  copyExcerpts.click();
+  check(writes.length === 1 && writes[0] === clipboardText.value && !writes[0].includes('/work/demo'),
+        'clipboard differed from the preview');
+  check(excerptKey('Escape') && !excerpts.open && !clipboardText.value && !results.hidden &&
+        input.value === draftAtSearch, 'closing preview lost results, retained text or changed draft');
+  checkResult('#80 · Reply · 189/190');
+  check(findKey('y',{altKey:true}) && excerpts.open && clipboardText.value.split('\n\n').length === 1,
+        'Alt+Y did not reopen a single excerpt');
+  get('excerpts-cancel').click();
   get('find-jump').click();
   check(number.value === '15199', 'counter did not reopen on current number');
   typeNumber('8');
@@ -289,7 +316,7 @@ EXERCISE = r"""
   query.value = '#last 类型：';
   query.dispatchEvent(new InputEvent('input', {isComposing:true}));
   query.dispatchEvent(new CompositionEvent('compositionend', {data:''}));
-  check(get('find-go').disabled && word.disabled && sensitive.disabled && star.disabled && saved.disabled && get('find-status').textContent === '1 / 1' &&
+  check(get('find-go').disabled && word.disabled && sensitive.disabled && star.disabled && saved.disabled && get('find-copy').disabled && get('find-status').textContent === '1 / 1' &&
         !query.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})),
         'GTK preedit changed the active search or dismissed Find');
   query.value = '#last in:command has:needle';

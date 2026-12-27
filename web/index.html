@@ -759,6 +759,7 @@
     <aside id="codex-ide-find-results" aria-label="Matching messages" hidden>
       <header>
         <span id="codex-ide-find-page" role="status"></span>
+        <button type="button" id="codex-ide-find-copy" aria-label="Preview and copy search excerpts" aria-keyshortcuts="Alt+Y" aria-haspopup="dialog" aria-controls="codex-ide-excerpts" title="Preview and copy search excerpts (Alt+Y)" disabled>Copy…</button>
         <button type="button" id="codex-ide-find-earlier" aria-label="Previous page of messages" title="Previous page (Page Up)">↑</button>
         <button type="button" id="codex-ide-find-later" aria-label="Next page of messages" title="Next page (Page Down)">↓</button>
         <button type="button" id="codex-ide-find-back" aria-label="Close results" title="Back to Find (Esc)">×</button>
@@ -851,6 +852,23 @@
       <span id="codex-ide-compose-hint">Ctrl+Enter sends · Ctrl+F finds · Esc hides</span>
     </div>
   </form>
+  <dialog id="codex-ide-excerpts" aria-labelledby="codex-ide-excerpts-title" aria-describedby="codex-ide-excerpts-description">
+    <strong id="codex-ide-excerpts-title">Copy search excerpts</strong>
+    <p id="codex-ide-excerpts-description">One excerpt per confirmed message. Review the text before copying.</p>
+    <div role="group" aria-label="Messages to include">
+      <button id="codex-ide-excerpts-current" type="button" aria-pressed="true" autofocus>Current</button>
+      <button id="codex-ide-excerpts-page" type="button" aria-pressed="false">This page</button>
+      <button id="codex-ide-excerpts-all" type="button" aria-pressed="false">All results</button>
+    </div>
+    <textarea id="codex-ide-excerpts-preview" aria-label="Exact clipboard text" aria-describedby="codex-ide-excerpts-summary" rows="7" readonly spellcheck="false" autocomplete="off"></textarea>
+    <span id="codex-ide-excerpts-summary" role="status"></span>
+    <div>
+      <span id="codex-ide-excerpts-status" role="status"></span>
+      <button id="codex-ide-excerpts-cancel" type="button" title="Return to Find (Esc)">Close</button>
+      <button id="codex-ide-excerpts-refresh" type="button" hidden>Refresh preview</button>
+      <button id="codex-ide-excerpts-copy" type="button" disabled>Copy preview</button>
+    </div>
+  </dialog>
   <dialog id="codex-ide-match-dialog" aria-labelledby="codex-ide-match-title">
     <header>
       <strong id="codex-ide-match-title">Jump to match number</strong>
@@ -2328,7 +2346,7 @@
 </dialog>
 <dialog id="terminal-close-review" aria-labelledby="terminal-close-title" aria-describedby="terminal-close-detail">
   <h2 id="terminal-close-title">Close terminal with running work?</h2>
-  <p id="terminal-close-detail"></p>
+  <div id="terminal-close-detail"></div>
   <div class="buttons">
     <button id="terminal-close-cancel" type="button" autofocus>Cancel</button>
     <button id="terminal-close-confirm" type="button">Close terminal</button>

@@ -3964,3 +3964,92 @@ test('Bookmark shortcuts respect GTK composition and preserve scope and options 
  assert.equal(get('find-scope').value,'assistant');assert.equal(get('find-word').getAttribute('aria-pressed'),'true');
  assert.equal(get('find-status').textContent,'');
 });
+
+function excerptSearch(entries,term){
+ const h=transcriptHarness(),{api,get}=h;
+ const render=(revision,records,extra={})=>api.render(view({thread_id:'thread',revision,entries:records,...extra}));
+ get('open').click();render(1,entries);get('find-toggle').click();find(h,term);
+ const field=get('find'),dialog=get('excerpts'),preview=get('excerpts-preview');
+ return {...h,field,dialog,preview,render,copy:get('excerpts-copy'),open:()=>key(h,'y',field,{altKey:true}),
+  summary:()=>get('excerpts-summary').textContent,feedback:()=>get('excerpts-status').textContent};
+}
+
+test('Alt+Y copies exactly the reviewed excerpts and no unconfirmed input, draft, query or additional blocks',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const h=excerptSearch([
+  message(1,'Private question','user'),
+  {...message(2,'**Cache** #2\n\nsecond Cache 🙂 example\n\nDo not share this paragraph'),paths:['hidden-file']},
+  {...message(3,'Tool title','activity'),item_type:'commandExecution',details:'Cache\u202E\u0007\nresult'},
+  {...message(4,'unconfirmed Cache','status'),item_type:'unconfirmedInput'},
+  message(0,'pending Cache','user'),
+ ],'#1 Cache');
+ const {get,items,copy,preview,dialog,field}=h;
+ get('input').value='Draft remains private';get('find-results-toggle').click();
+ key(h,'Enter');const top=items.scrollTop;
+ assert(h.open());assert(dialog.open);assert.equal(preview.value,'#1 · Reply · 2/2\n> second Cache 🙂 example');
+ get('excerpts-all').click();assert.deepEqual(writes,[]);
+ assert.equal(preview.value,'#1 · Reply · 2/2\n> second Cache 🙂 example\n\n#1 · Command\n> Cache result');
+ assert.match(h.summary(),/2 excerpts .* 1 unconfirmed omitted/);
+ const expected=preview.value;await copy.click();assert.deepEqual(writes,[expected]);assert.equal(h.feedback(),'Copied');
+ assert(key(h,'F3',preview));assert.equal(get('find-status').textContent,'2 / 4');
+ assert(key(h,'Escape',preview));assert(!dialog.open&&field.focused);assert.equal(preview.value,'');
+ assert.equal(items.scrollTop,top);assert.equal(get('input').value,'Draft remains private');
+ assert(!get('find-results').hidden);assert.equal(field.value,'#1 Cache');
+ find(h,'Cache');get('find-prev').click();h.open();
+ assert(copy.disabled);assert.equal(preview.value,'');assert.match(h.summary(),/confirmed/);
+ get('excerpts-all').click();assert.match(h.summary(),/2 unconfirmed omitted/);assert.equal(preview.value,expected.replace('2/2\n> second Cache 🙂 example','1/2\n> Cache #2'));
+});
+test('Excerpt scopes follow the selected page and bookmarks, with hard message and UTF-8 limits',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:101},(_,i)=>message(i+1,'Hit '+(i+1)));
+ const h=excerptSearch(entries,'Hit'),{get,copy,preview}=h;
+ get('find-results-toggle').click();get('find-bookmark').click();key(h,'PageDown');get('find-bookmark').click();
+ get('find-copy').click();assert.equal(preview.value,'Reply\n> Hit 21');
+ get('excerpts-page').click();assert.equal(preview.value.split('\n\n').length,20);
+ assert(preview.value.endsWith('Hit 40'));get('excerpts-all').click();
+ assert(copy.disabled&&!preview.value);assert.match(h.summary(),/Over 100/);await copy.click();assert.deepEqual(writes,[]);
+ get('excerpts-cancel').click();get('find-saved').click();h.open();get('excerpts-all').click();
+ assert.equal(preview.value,'Reply\n> Hit 1\n\nReply\n> Hit 21');await copy.click();
+ assert.deepEqual(writes,[preview.value]);
+ get('excerpts-cancel').click();get('find-saved').click();h.render(2,entries.slice(0,100));
+ h.open();get('excerpts-all').click();assert.match(h.summary(),/^100 excerpts/);assert(!copy.disabled);
+ get('excerpts-cancel').click();const long='界'.repeat(512);
+ h.render(3,Array.from({length:44},(_,i)=>message(i+1,long)));find(h,long);
+ h.open();get('excerpts-all').click();assert(copy.disabled&&!preview.value);assert.match(h.summary(),/64 KiB/);
+ await copy.click();assert.equal(writes.length,1);get('excerpts-page').click();
+ assert(!copy.disabled);assert.match(h.summary(),/^20 excerpts/);
+ assert(h.summary().includes(String(Buffer.byteLength(preview.value))));
+});
+test('An updated source invalidates the clipboard preview and stale Space, pointer and scope activations',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const first=message(1,'term A'),next=message(2,'term B');
+ const h=excerptSearch([first,next],'term'),{get,copy,preview}=h;
+ const refresh=get('excerpts-refresh'),all=get('excerpts-all');
+ h.open();copy.handlers.pointerdown();h.render(2,[first,message(2,'term C')]);
+ assert(refresh.hidden&&!copy.disabled);await copy.handlers.click({detail:1});assert.equal(writes.length,1);
+ all.click();copy.handlers.pointerdown();h.render(3,[first,next]);
+ assert(!refresh.hidden&&copy.disabled&&!preview.value);refresh.click();assert(preview.value.includes('term B'));
+ await copy.handlers.click({detail:1});assert.equal(writes.length,1);
+ copy.handlers.keydown({key:' '});h.render(4,[next]);refresh.click();copy.handlers.keydown({key:' ',repeat:true});
+ await copy.handlers.click({detail:0});assert.equal(writes.length,1);
+ preview.value='tampered';await copy.click();assert.equal(writes.length,1);assert(!refresh.hidden&&!preview.value);
+ refresh.click();await copy.click();assert.equal(writes[1],'Reply\n> term B');
+ h.render(5,[]);assert(!h.dialog.open&&!preview.value);assert.equal(h.feedback(),'');
+});
+test('Preview respects preedit and suppresses stale clipboard results after cancellation, hiding or switching sessions',async t=>{
+ clipboard(t,null);
+ const entries=[message(1,'literal')];
+ const h=excerptSearch(entries,'literal'),{get,field,dialog,copy,preview}=h;
+ assert(!key(h,'y',field,{altKey:true,isComposing:true}));assert(!key(h,'y',get('input'),{altKey:true}));
+ field.handlers.compositionstart();field.handlers.compositionend({data:''});assert(!h.open());
+ get('find-copy').click();assert(!dialog.open);t.mock.timers.tick(200);assert(h.open());
+ await copy.click();assert.match(h.feedback(),/Copy failed/);assert.equal(preview.value,'Reply\n> literal');
+ const pending=[];globalThis.navigator.clipboard={writeText:()=>new Promise(resolve=>pending.push(resolve))};
+ const prior=copy.click();await copy.click();assert.equal(pending.length,1);
+ get('excerpts-cancel').click();h.open();pending.shift()();await prior;assert.equal(h.feedback(),'');
+ const hidden=copy.click();get('hide').click();assert(!dialog.open&&!preview.value);
+ pending.shift()();await hidden;assert.equal(h.feedback(),'');
+ get('open').click();h.open();const switched=copy.click();
+ h.render(2,entries,{thread_id:'other'});assert(!dialog.open&&!preview.value&&!h.summary());
+ pending.shift()();await switched;assert.equal(h.feedback(),'');
+});

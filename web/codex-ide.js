@@ -732,6 +732,7 @@ export function installCodexIde(document, invoke) {
   }
   function hidePanel() {
     search.picker.close(false);
+    search.excerpts.close(false);
     closeReview();
     transcript.hide();
     panel.hidden = true;
@@ -741,7 +742,7 @@ export function installCodexIde(document, invoke) {
     open.focus();
   }
   function show() {
-    if (discard.open || review.open || search.picker.visible) return;
+    if (discard.open || review.open || search.picker.visible || search.excerpts.visible) return;
     if (panel.hidden) {
       panel.hidden = false;
       transcript.show();
@@ -765,6 +766,7 @@ export function installCodexIde(document, invoke) {
   panel.addEventListener('keydown', event => {
     if (event.key === 'Enter' && event.target !== input) heldEnter.set(event.code || event.key, false);
     if (search.picker.visible) return search.picker.keydown(event);
+    if (search.excerpts.visible) return search.excerpts.keydown(event);
     if (discard.open || review.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
         (event.target === input && drafts.composing) || files.composing(event.target)) return;
     // Only a fresh, unmodified Escape may cancel an unsaved review note.
