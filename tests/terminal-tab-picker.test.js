@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {installTerminalTabPicker} from '../web/terminal-tab-picker.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const descriptor=(id,title,kind='local',extra={})=>({id,title,kind,current:false,available:true,...extra});
-function setup(initial,selectTab,onSelected){
+function setup(initial,selectTab,onSelected,listPanes){
  let rows=initial;const nodes=new Map(),selected=[];
  const element=()=>({value:'',open:false,disabled:false,dataset:{},children:[],handlers:{},attributes:{},
   addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(name,value){this.attributes[name]=value;},
@@ -12,11 +12,11 @@ function setup(initial,selectTab,onSelected){
     this.children=[];
   },showModal(){this.open=true;},
   close(){this.open=false;this.handlers.close?.();},focus(){this.focused=true;document.activeElement=this;this.handlers.focus?.();},
-  scrollIntoView(options){this.scrolled=options;},
+  scrollIntoView(options){this.scrolled=options;},select(){this.selection=[0,this.value.length];},
  });
  const document={...element(),defaultView:element(),createElement:element,querySelector(selector){if(!nodes.has(selector))nodes.set(selector,element());return nodes.get(selector);}};
  const control=name=>document.querySelector(`#terminal-tab-picker${name?'-'+name:''}`);
- const picker=installTerminalTabPicker(document,{listTabs:()=>rows,onSelected,selectTab:async row=>{selected.push(row);return selectTab?.(row);}});
+ const picker=installTerminalTabPicker(document,{listTabs:()=>rows,listPanes,onSelected,selectTab:async (row,panes)=>{selected.push(row);return selectTab?.(row,panes);}});
  const buttons=()=>control('results').children.map(item=>item.children[0]);
  return {picker,selected,control,buttons,focused:()=>document.activeElement,rows(next){rows=next;},query(value){control('query').value=value;control('query').handlers.input();},
   key(key,extra={},inPicker=true){
@@ -28,12 +28,77 @@ function setup(initial,selectTab,onSelected){
   release(key,code){document.handlers.keyup({key,code});},blur(){document.defaultView.handlers.blur();}};
 }
 
+test('switching between tabs and panes keeps filters and retires the previous scope',async()=>{
+ const tab=descriptor('build','Build','local',{target:{},current:true,split:true});
+ const peer=descriptor('peer','Build · Pane 2/2','ssh',{target:{},split:true});
+ const other=descriptor('other','Build alone','local',{target:{}});
+ const chosen=[];
+ const h=setup([tab,other],(row,panes)=>chosen.push([row,panes]),undefined,()=>[tab,peer,other]);
+ h.picker.open();
+ const query=h.control('query'),scope=h.control('panes');
+ h.query('build 状态：分屏');
+ const [stale]=h.buttons();
+ assert.equal(h.buttons().length,1);
+ assert(h.key('Tab',{ctrlKey:true}).defaultPrevented);
+ assert.equal(scope.attributes['aria-pressed'],'true');
+ assert.equal(h.buttons().length,2);
+ assert.equal(query.value,'build 状态：分屏');
+ await stale.handlers.click();
+ assert.deepEqual(h.selected,[]);
+ h.key('Tab',{ctrlKey:true,repeat:true});
+ assert.equal(scope.attributes['aria-pressed'],'true');
+ h.query('is:split -is:current type:ssh');
+ assert.equal(h.buttons().length,1);
+ const [button]=h.buttons();button.focus();
+ assert(h.key('f',{target:button,ctrlKey:true}).defaultPrevented);
+ assert.equal(h.focused(),query);
+ assert.deepEqual(query.selection,[0,query.value.length]);
+ h.key('Enter');await tick();
+ assert.deepEqual(chosen,[[peer,true]]);
+ assert.equal(query.value,'');
+ h.picker.open();
+ assert.equal(h.control('tabs').attributes['aria-pressed'],'true');
+ assert.equal(h.buttons().length,2);
+ assert(h.key('Tab',{ctrlKey:true,shiftKey:true}).defaultPrevented);
+ assert.equal(h.buttons().length,3);
+ h.control('tabs').handlers.click();
+ assert.equal(h.buttons().length,2);
+});
+
+test('pane scope rejects replaced attachments and cannot change during IME or pending activation',async()=>{
+ const row=descriptor(1,'SSH','ssh',{target:{},split:true});
+ let panes=[row],release;
+ const h=setup([],()=>new Promise(resolve=>release=resolve),undefined,()=>panes);
+ h.picker.open(true);
+ const query=h.control('query'),tabs=h.control('tabs');
+ query.handlers.compositionstart();
+ h.query('类型：SSH');
+ assert(tabs.disabled);
+ tabs.handlers.click();h.key('Tab',{ctrlKey:true});
+ assert.equal(h.control('panes').attributes['aria-pressed'],'true');
+ query.handlers.compositionend({data:'SSH'});
+ const [button]=h.buttons();
+ panes=[{...row,target:{}}];
+ await button.handlers.click();
+ assert.deepEqual(h.selected,[]);
+ assert.match(h.control('status').textContent,/pane changed/);
+ const choosing=h.buttons()[0].handlers.click();
+ assert(tabs.disabled);tabs.handlers.click();
+ assert.equal(h.control('panes').attributes['aria-pressed'],'true');
+ release(false);await choosing;
+ assert.match(h.control('status').textContent,/pane could not be selected/);
+ assert(!tabs.disabled);
+});
+
 test('picker filters case-insensitive title and kind words and labels current/unavailable rows safely',()=>{
  const h=setup([descriptor('local','Build Café','local',{current:true}),descriptor('ssh','Production Café','ssh'),descriptor('gone','<script>offline</script>','ssh',{available:false})]);
  h.picker.open();assert(h.control('').open);assert(h.control('query').focused);
- assert.match(h.buttons()[0].textContent,/Local · Current/);assert.match(h.buttons()[2].textContent,/<script>offline<\/script> · SSH · Unavailable/);
+ assert.match(h.buttons()[0].attributes['aria-label'],/Local · Current/);assert.match(h.buttons()[2].attributes['aria-label'],/<script>offline<\/script> · SSH · Unavailable/);
+ assert.equal(h.buttons()[2].children[0].textContent,'<script>offline</script>');
+ assert.equal(h.buttons()[2].children[1].textContent,'SSH');
+ assert.equal(h.buttons()[2].children[1].children[0].textContent,'Unavailable');
  assert(h.buttons()[2].disabled);
- h.query('SSH CAFÉ');assert.equal(h.buttons().length,1);assert.match(h.buttons()[0].textContent,/Production/);
+ h.query('SSH CAFÉ');assert.equal(h.buttons().length,1);assert.match(h.buttons()[0].attributes['aria-label'],/Production/);
  h.query('unknown');assert.equal(h.buttons().length,0);assert.match(h.control('status').textContent,/No matching tabs/);
 });
 test('picker finds the local shell number and current presentation after a title change',()=>{
@@ -44,22 +109,24 @@ test('picker finds the local shell number and current presentation after a title
  h.picker.open();
  for(const query of ['local shell 1','UNIFIED projects']){
    h.query(query);assert.equal(h.buttons().length,1);
-   assert.match(h.buttons()[0].textContent,/projects · Unified · Local/);
+   assert.match(h.buttons()[0].attributes['aria-label'],/projects · Unified · Local/);
  }
  h.query('local shell 2');assert.equal(h.buttons().length,0);
  h.query('');tab.presentation='block';h.picker.refresh();
- assert.match(h.buttons()[0].textContent,/projects · Block · Local/);
+ assert.match(h.buttons()[0].attributes['aria-label'],/projects · Block · Local/);
 });
 test('arrows skip unavailable rows, wrap, and Enter activates once while repeat is ignored',async()=>{
  const a=descriptor('a','A','local',{current:true}),b=descriptor('b','B','ssh',{available:false}),c=descriptor('c','C','ssh');
  let release,closedWhenFocused=false;
  const h=setup([a,b,c],()=>new Promise(resolve=>release=resolve),()=>{closedWhenFocused=!h.control('').open;});h.picker.open();
  h.key('ArrowDown');assert.equal(h.buttons()[2].dataset.selected,'true');
+ assert.equal(h.control('selection').textContent,'C · SSH');
  h.key('ArrowDown');assert.equal(h.buttons()[0].dataset.selected,'true');
  h.key('ArrowUp');assert.equal(h.buttons()[2].dataset.selected,'true');
  h.key('Enter',{repeat:true});assert.equal(h.selected.length,0);
  h.key('Enter');h.key('Enter');assert.deepEqual(h.selected,[c]);assert(h.control('query').disabled);
  release(true);await tick();assert.equal(h.control('').open,false);assert.equal(closedWhenFocused,true);
+ assert.equal(h.control('selection').textContent,'');
 });
 test('stale clicks cannot select removed, unavailable, replaced or ambiguously duplicated targets',async()=>{
  for(const change of [()=>[],()=>[descriptor('a','replacement')],a=>[{...a,available:false}],a=>[a,a]]){
@@ -208,7 +275,7 @@ test('typed filters and Chinese lists intersect without matching similarly named
  ]);
  h.picker.open();
  const ids=()=>h.buttons().map(button=>button.dataset.tabId);
- assert.match(h.buttons()[0].textContent,/Current · Pinned · Marked/);
+ assert.match(h.buttons()[0].attributes['aria-label'],/Current · Pinned · Marked/);
  for(const [query,expected] of [
    ['TYPE:local,SSH deploy -is:current',['ssh']],
    ['类型：本地、ssh　模式：统一，聊天',['local','chat']],
@@ -246,7 +313,7 @@ test('dir matches only a complete visible local path, preserving case, whitespac
  for(const q of ['secret','mode:chat','local shell 5','Private dir:"'+directory+'"']){
    h.query(q);assert.equal(h.buttons().length,0,q);
  }
- h.query('Private');assert.equal(h.buttons()[0].textContent,'Private tab 5 · Local');
+ h.query('Private');assert.equal(h.buttons()[0].attributes['aria-label'],'Private tab 5 · Local');
 });
 
 test('incomplete filters and exclusions retire old choices and never expand the roster',async()=>{
@@ -275,7 +342,7 @@ test('a live directory, presentation, flag or privacy change invalidates a pendi
  }
  const h=setup([original]);h.picker.open();
  const button=h.buttons()[0];button.focus();h.rows([{...original,pinned:true}]);h.picker.refresh();
- assert.equal(h.focused(),h.buttons()[0]);assert.match(h.buttons()[0].textContent,/Pinned/);
+ assert.equal(h.focused(),h.buttons()[0]);assert.match(h.buttons()[0].attributes['aria-label'],/Pinned/);
  await button.handlers.click();assert.deepEqual(h.selected,[]);
 });
 

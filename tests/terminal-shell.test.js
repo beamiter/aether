@@ -501,6 +501,8 @@ test('Chinese terminal phrases select the matching action without running on inp
     ['上一个标签页', 'session:prev'],
     ['下一个标签', 'session:next'],
     ['最近标签', 'session:recent'],
+    ['查找标签', 'session:find_tab'],
+    ['查找窗格', 'session:find_pane'],
     ['左右分屏', 'terminal:split_vertical'],
     ['上下　分屏', 'terminal:split_horizontal'],
     ['缩放窗格', 'pane:zoom'],

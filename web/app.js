@@ -202,8 +202,8 @@ const isMixedTree=()=>mixedTree(nestedTree,workspacePaneKeys);
 const paneGroup=key=>paneGroups.snapshot(paneGroups.groupOf(key));
 const privateGroup=group=>!!group&&(restoringPrivateTitles||group.metadata?.privateTitle===true);
 const privatePane=key=>privateGroup(paneGroup(key));
-function privacyPaneLabel(key){
-  const index=paneGroup(key)?.panes.indexOf(key)??-1;
+function privacyPaneLabel(key,group=paneGroup(key)){
+  const index=group?.panes.indexOf(key)??-1;
   return index>=0?`Private pane ${index+1}`:'Private pane';
 }
 function privateChromeStatus(value){
@@ -226,11 +226,11 @@ function privateChromeStatus(value){
   }).join('|');
   return text.replace(new RegExp(pattern,'giu'),'Private');
 }
-function paneBinding(key){
+function paneBinding(key,group=paneGroup(key)){
   const viewId=workspacePaneKeys.view(key);
-  if(viewId){const record=sshTabsById.get(viewId);return record?.attachment?{key,viewId,owner:record.attachment,label:privatePane(key)?privacyPaneLabel(key):record.destination}:null;}
+  if(viewId){const record=sshTabsById.get(viewId);return record?.attachment?{key,viewId,owner:record.attachment,label:privateGroup(group)?privacyPaneLabel(key,group):record.destination}:null;}
   const attachment=localTabOwners.get(key);
-  return attachment?{key,owner:attachment,label:privatePane(key)?privacyPaneLabel(key):`Shell ${key}`}:null;
+  return attachment?{key,owner:attachment,label:privateGroup(group)?privacyPaneLabel(key,group):`Shell ${key}`}:null;
 }
 const mixedFrames=passiveMixedFrames({
   onError:(error,binding)=>{if(!binding.reportedError){binding.reportedError=true;status.textContent=`Pane output unavailable: ${String(error?.message??error)}`;}},
@@ -654,14 +654,18 @@ function renderSavedLayout(){
   restoreLayout.disabled=retainedLayoutBlocked||open.disabled||restoringLocalLayout;
 }
 const ownerPhaseLabel={live:'Live','read-only':'Read only',exited:'Exited'};
-function directoryForTab(key){
-  if(!key||remoteShellTabs.has(key)||workspacePaneKeys.remoteKey(key)||privatePane(key))return '';
+function directoryForTab(key,group=paneGroup(key)){
+  if(!key||remoteShellTabs.has(key)||workspacePaneKeys.remoteKey(key)||privateGroup(group))return '';
   return (localTabDirectories.get(key)??'').replace(/[\p{Cc}\p{Cf}]/gu,'�');
 }
-function paneTitle(number){
-  if(privatePane(number))return privacyPaneLabel(number);
-  const meta=localTabMetadata.get(number);
-  return meta?.title||remoteLabel(number)||localTabTitles.get(number)||directoryForTab(number)||('Terminal '+number);
+function paneTitle(number,group=paneGroup(number)){
+  if(privateGroup(group))return privacyPaneLabel(number,group);
+  const title=localTabMetadata.get(number)?.title||remoteLabel(number)||localTabTitles.get(number);
+  if(title)return title;
+  // A valid cwd can exceed the picker's title bound. Keep the full path in
+  // the directory field and leave room for the tab and split labels.
+  const directory=directoryForTab(number,group);
+  return directory&&directory.length<=512?directory:'Terminal '+number;
 }
 // Only decorate the foreground local editor. Never use OSC text to infer a
 // working directory, select a session or change the input path.
@@ -2251,8 +2255,8 @@ function renderSshTabs(known=terminalTabs()){
     else record.button.removeAttribute('aria-current');
   }
   renderSavedSshTitles();
-  findTabButton.hidden=known.length<2;
-  findTabButton.disabled=!canNavigateTabs()||!known.some(tab=>tab.available&&!tab.current);
+  findTabButton.hidden=known.length<2&&!known[0]?.split;
+  findTabButton.disabled=!canFindTerminal(known);
   terminalTabPicker?.refresh();
 }
 function rememberSshView(id,destination,attachment,catalogId=null,{select=true}={}){
@@ -4484,30 +4488,56 @@ function canNavigateTabs(){
   return !!invoke&&!document.hidden&&!terminalPanel.hidden&&!pendingTerminalClose&&!changingTab&&!recovery&&
     !settingSplit&&!switchingSshView&&!restoringLocalLayout&&!ime.isComposing()&&(!sshSession||!!owner&&activeSshView!==null);
 }
-function workspaceGroupName(group){
+function workspaceGroupName(group,order,selected){
   if(privateGroup(group)){
-    const order=paneGroups.list().findIndex(entry=>entry.id===group.id);
+    order??=paneGroups.list().findIndex(entry=>entry.id===group.id);
     return order>=0?`Private tab ${order+1}`:'Private tab';
   }
-  const selected=paneBinding(group.selected);
-  return group.metadata.title||(selected?.viewId?selected.label:paneTitle(group.selected));
+  selected??=paneBinding(group.selected,group);
+  return group.metadata.title||(selected?.viewId?selected.label:paneTitle(group.selected,group));
 }
-function terminalTabs(){
+function terminalTabs(){return terminalRoster(false);}
+function terminalPanes(){return terminalRoster(true);}
+function canFindTerminal(tabs){
+  return tabs.some(tab=>tab.available&&(!tab.current||tab.split));
+}
+function openTerminalPicker(){
+  const tabs=terminalTabs();
+  if(canFindTerminal(tabs))terminalTabPicker.open(tabs.length===1);
+}
+// The sidebar and tab shortcuts keep one row per group. Expand the trees
+// only for the pane picker, using each pane's own public fields and owner.
+function terminalRoster(allPanes){
   const ready=canNavigateTabs();
-  return distinguishTabs(paneGroups.list().flatMap(group=>{
-    const selected=paneBinding(group.selected),first=paneBinding(group.panes[0]);
-    if(!selected||!first)return [];
-    const record=selected.viewId?sshTabsById.get(selected.viewId):null;
-    const name=workspaceGroupName(group);
-    const directory=directoryForTab(group.selected);
-    const title=group.panes.length>1?`${name} · ${group.panes.length} panes`:name;
-    const local=!selected.viewId&&!remoteShellTabs.has(selected.key)&&!privateGroup(group);
-    const mode=local&&selected.owner?terminalChat.modeFor(selected.owner.session):null;
-    return [{id:group.id,title,directory,kind:selected.viewId?'ssh':remoteShellTabs.get(selected.key)||'local',key:group.selected,target:selected.owner,
-      presentation:mode==='terminal'?'shell':mode,localNumber:local?group.selected:null,
-      pinned:!!group.metadata.pinned,marked:!!group.metadata.marked,
-      current:displayedPaneGroup===group.id&&!!owner,available:ready&&(record?!record.disconnected:!!owner||!showLocal.disabled)}];
-  }));
+  const rows=[];
+  for(const [order,group] of paneGroups.list().entries()){
+    const selected=paneBinding(group.selected,group);
+    if(!selected||group.panes[0]!==group.selected&&!paneBinding(group.panes[0],group))continue;
+    const split=group.panes.length>1,hidden=privateGroup(group);
+    const name=workspaceGroupName(group,order,selected);
+    for(const [index,key] of (allPanes?group.panes:[group.selected]).entries()){
+      const binding=key===group.selected?selected:paneBinding(key,group);
+      if(!binding)continue;
+      const record=binding.viewId?sshTabsById.get(binding.viewId):null;
+      const local=!binding.viewId&&!remoteShellTabs.has(key)&&!hidden;
+      const directory=directoryForTab(key,group);
+      const mode=local?terminalChat.modeFor(binding.owner.session):null;
+      let title=split?`${name} · ${group.panes.length} panes`:name;
+      if(allPanes){
+        const tab=hidden?name:group.metadata.title||`Tab ${order+1}`;
+        const label=binding.viewId?binding.label:paneTitle(key,group);
+        const position=split&&!hidden?`Pane ${index+1}/${group.panes.length}`:'';
+        title=[tab,position,label===tab||label===directory?'':label].filter(Boolean).join(' · ');
+      }
+      rows.push({id:allPanes?`${group.id}/${index}`:group.id,title,directory,
+        kind:binding.viewId?'ssh':remoteShellTabs.get(key)||'local',key,target:binding.owner,split,
+        presentation:mode==='terminal'?'shell':mode,localNumber:local?key:null,
+        pinned:!!group.metadata.pinned,marked:!!group.metadata.marked,
+        current:displayedPaneGroup===group.id&&key===group.selected&&!!owner,
+        available:ready&&(record?!record.disconnected:!!owner||!showLocal.disabled)});
+    }
+  }
+  return distinguishTabs(rows);
 }
 function renderWorkspaceGroupTabs(entries=terminalTabs()){
   groupTabs.hidden=!entries.length;
@@ -4854,8 +4884,8 @@ document.querySelector('#workspace-group-right').addEventListener('click',()=>mo
 document.querySelector('#workspace-group-close').addEventListener('click',()=>closeWorkspaceGroups('active'));
 document.querySelector('#workspace-group-close-marked').addEventListener('click',()=>closeWorkspaceGroups('marked'));
 document.querySelector('#workspace-group-private-title').addEventListener('click',()=>toggleWorkspaceTitlePrivacy(displayedPaneGroup));
-function selectTerminalTab(tab){
-  const lookup=()=>terminalTabs().find(current=>current.id===tab.id&&current.target===tab.target&&current.available);
+function selectTerminalTab(tab,roster=terminalTabs){
+  const lookup=()=>roster().find(current=>current.id===tab.id&&current.target===tab.target&&current.available);
   if(!lookup())return;
   const start=()=>{
     const current=lookup();
@@ -5180,7 +5210,9 @@ const actions=[
       id:`session:${id}`,label,enabled:()=>canCloseWorkspaceGroup(mode),run:()=>closeWorkspaceGroups(mode),
     })),
   {id:'session:find_tab',label:'Find terminal tab',shortcuts:[['ctrl+shift+l','Ctrl+Shift+L']],shortcutTargets:[findTabButton],
-    enabled:canCycleTabs,run:()=>terminalTabPicker?.open()},
+    enabled:()=>canFindTerminal(terminalTabs()),run:openTerminalPicker},
+  {id:'session:find_pane',label:'Find terminal pane',enabled:()=>canFindTerminal(terminalTabs()),
+    run:()=>terminalTabPicker.open(true)},
   {id:'session:recent',label:'Switch to last used tab',shortcuts:[['ctrl+alt+p','Ctrl+Alt+P']],
     enabled:()=>!!recentTab(),unavailableReason:()=> 'Visit another terminal tab first.',
     run:()=>{const tab=recentTab();if(tab)return selectTerminalTab(tab);}},
@@ -5496,12 +5528,12 @@ const commandPalette=installTerminalShell(document,{
   },
 });
 const shortcutSettings=installShortcutSettings(document,invoke,commandPalette);
-terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,onSelected:focusTerminal,selectTab:async tab=>{
+terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,listPanes:terminalPanes,onSelected:focusTerminal,selectTab:async (tab,panes)=>{
   if(localTabInputPending())return false;
-  await selectTerminalTab(tab);
+  await selectTerminalTab(tab,panes?terminalPanes:terminalTabs);
   return !!owner&&owner.session===tab.target?.session&&owner.epoch===tab.target?.epoch;
 }});
-findTabButton.addEventListener('click',()=>{if(!findTabButton.disabled)terminalTabPicker.open();});
+findTabButton.addEventListener('click',openTerminalPicker);
 function applyTerminalAppearance(preferences,backend,refreshRate){
   nativeWindowBackend=backend;
   setLocalRefreshRate(refreshRate);
@@ -5576,7 +5608,7 @@ function previewDragGroup(snapshot,id){
   const group=paneGroups.snapshot(id),rectangles=paneRectangles(group?.tree);
   if(!group||!rectangles||rectangles.size>=8||id===displayedPaneGroup||id===snapshot.sourceId||
      snapshot.privateTitle&&!privateGroup(group))return null;
-  const stamp=paneDragStamp(group),bindings=group.panes.map(paneBinding);
+  const stamp=paneDragStamp(group),bindings=group.panes.map(key=>paneBinding(key,group));
   if(bindings.some(binding=>!binding||binding.viewId&&sshTabsById.get(binding.viewId)?.disconnected))return null;
   const valid=(activated=false)=>paneDragStamp(paneGroups.snapshot(id))===stamp&&bindings.every(binding=>{
     const current=paneBinding(binding.key);
@@ -5704,7 +5736,7 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
   report:message=>{status.textContent=message;},
 })).finally(()=>emptyTerminal.removeAttribute('data-startup-pending'));
 
-sidebarTabs=installSidebarTabs(document,()=>terminalTabPicker.open());
+sidebarTabs=installSidebarTabs(document,openTerminalPicker);
 const gitOwner=()=>invoke&&localView()&&!startupSettings?.safeMode&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey())?owner:null;
 gitReview=installGitReview(document,{invoke,getOwner:gitOwner,focusTerminal});
 installPaneGit(document, {

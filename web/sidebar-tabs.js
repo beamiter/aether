@@ -68,7 +68,7 @@ export function installSidebarTabs(document, openPicker) {
     update(current, entries, ready) {
       if(ready)remember(entries);
       const total=entries.length;
-      picker.hidden=total<2;
+      picker.hidden=total<2&&!entries[0]?.split;
       picker.disabled=!ready;
       if(count.textContent!==String(total))count.textContent=String(total);
       if(selected!==current){

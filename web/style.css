@@ -2417,9 +2417,62 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
 }
 #command-palette-results small {display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted);}
 #command-palette-empty {margin: 12px 0 4px; text-align: center; font-size: 1rem;}
-#terminal-tab-picker-status:empty {display: none;}
-#terminal-tab-picker-status {margin: 8px 0 0; font-size: .93rem;}
-#command-palette-close, #terminal-tab-picker-close {margin-top: 12px;}
+#command-palette-close {margin-top: 12px;}
+#terminal-tab-picker[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.terminal-picker-head, .terminal-picker-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+#terminal-tab-picker h2, #terminal-tab-picker-status, #terminal-tab-picker-results {margin: 0;}
+#terminal-tab-picker-scope:not([hidden]) {
+  display: flex;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+}
+#terminal-tab-picker-scope button {
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 4px 12px;
+  color: var(--muted);
+}
+#terminal-tab-picker-scope button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: inherit;
+}
+#terminal-tab-picker-scope button:hover:enabled {color: var(--accent);}
+#terminal-tab-picker-results {overscroll-behavior: contain;}
+#terminal-tab-picker-results button {overflow-wrap: anywhere;}
+#terminal-tab-picker-results span {min-width: 0; unicode-bidi: isolate;}
+#terminal-tab-picker-results span:first-child {font-weight: 600;}
+#terminal-tab-picker-results span:last-child {
+  flex: 0 0 auto;
+  max-width: 44%;
+  color: var(--muted);
+  font-size: .92rem;
+  text-align: end;
+}
+#terminal-tab-picker-results small {display: block; margin-top: 3px; font-size: .88rem; font-weight: 400; line-height: 1.35; color: var(--muted);}
+#terminal-tab-picker-results span:first-child small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+#terminal-tab-picker-results button[aria-current="true"] span:last-child small {color: var(--accent);}
+#terminal-tab-picker-status {flex: 1 1 9rem; font-size: .93rem; overflow-wrap: anywhere;}
+.terminal-picker-foot span {color: var(--muted); font-size: .86rem;}
+@media (max-width: 480px) {
+  .terminal-picker-foot span {display: none;}
+}
 
 #command-block-batch-review {
   width: min(48rem, calc(100vw - 32px));

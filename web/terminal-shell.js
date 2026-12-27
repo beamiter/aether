@@ -14,6 +14,8 @@ const terminalAliases = new Map([
   ['session:prev', '上一个标签', '上一个标签页', '上一标签页'],
   ['session:next', '下一个标签', '下一个标签页', '下一标签页'],
   ['session:recent', '最近标签', '最近标签页', '切回标签页'],
+  ['session:find_tab', '查找标签', '查找标签页', '搜索标签'],
+  ['session:find_pane', '查找窗格', '查找分屏', '搜索窗格'],
   ['terminal:split_vertical', '左右分屏', '左右拆分', '左右分栏'],
   ['terminal:split_horizontal', '上下分屏', '上下拆分', '上下分栏'],
   ['pane:zoom', '缩放窗格', '缩放分屏', '最大化窗格'],

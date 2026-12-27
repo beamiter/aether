@@ -91,6 +91,7 @@ session:close_marked
 session:close_others
 session:close_right
 session:duplicate
+session:find_pane
 session:find_tab
 session:jump:0
 session:jump:1

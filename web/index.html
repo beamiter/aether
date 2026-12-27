@@ -528,7 +528,7 @@
       <summary>Terminals <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
       <div class="terminal-filter-tools">
         <label class="sidebar-search" id="terminal-filter-row"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="terminal-filter" placeholder="Filter tabs" aria-label="Filter terminal tabs" maxlength="128" autocomplete="off" spellcheck="false"></label>
-        <button id="tab-list-open" type="button" aria-label="Find terminal tab" aria-haspopup="dialog" aria-controls="terminal-tab-picker" title="Find terminal tab (Ctrl+Shift+L)" hidden><span></span><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>
+        <button id="tab-list-open" type="button" aria-label="Find terminal tab or pane" aria-haspopup="dialog" aria-controls="terminal-tab-picker" title="Find terminal tab or pane (Ctrl+Shift+L)" hidden><span></span><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>
       </div>
       <p id="terminal-filter-empty" hidden>No matching terminals</p>
       <nav id="workspace-group-tabs" hidden aria-label="Workspace tabs">
@@ -2329,11 +2329,21 @@
   <footer id="git-scope"></footer>
 </dialog>
 <dialog id="terminal-tab-picker" aria-labelledby="terminal-tab-picker-title">
-  <h2 id="terminal-tab-picker-title">Switch terminal tab</h2>
-  <input id="terminal-tab-picker-query" type="search" aria-label="Find a terminal tab" placeholder="Search tabs, type:ssh or is:pinned…" title="Try mode:unified -is:current or dir:&quot;/work/Client A&quot;" maxlength="512" autocomplete="off" spellcheck="false" autofocus>
+  <div class="terminal-picker-head">
+    <h2 id="terminal-tab-picker-title">Switch terminal</h2>
+    <div id="terminal-tab-picker-scope" role="group" aria-label="Search scope" aria-keyshortcuts="Control+Tab" title="Switch between tabs and panes (Ctrl+Tab)">
+      <button id="terminal-tab-picker-tabs" type="button" aria-pressed="true">Tabs</button>
+      <button id="terminal-tab-picker-panes" type="button" aria-pressed="false">Panes</button>
+    </div>
+  </div>
+  <input id="terminal-tab-picker-query" type="search" aria-label="Find a terminal tab" aria-controls="terminal-tab-picker-results" aria-keyshortcuts="Control+F" placeholder="Search tabs, type:ssh or is:pinned…" title="Try mode:unified -is:current or dir:&quot;/work/Client A&quot;" maxlength="512" autocomplete="off" spellcheck="false" autofocus>
   <ul id="terminal-tab-picker-results" aria-label="Matching tabs"></ul>
-  <p id="terminal-tab-picker-status" role="status"></p>
-  <button id="terminal-tab-picker-close" type="button">Close</button>
+  <span id="terminal-tab-picker-selection" class="sr-only" role="status" aria-atomic="true"></span>
+  <div class="terminal-picker-foot">
+    <p id="terminal-tab-picker-status" role="status"></p>
+    <span>Ctrl+Tab · Switch scope</span>
+    <button id="terminal-tab-picker-close" type="button">Close</button>
+  </div>
 </dialog>
 <dialog id="block-clear-review" aria-labelledby="block-clear-title">
   <h2 id="block-clear-title">Clear completed commands?</h2>

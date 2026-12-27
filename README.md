@@ -105,7 +105,7 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous workspace tab |
 | `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous workspace tab |
 | `Ctrl+Alt+P` | Switch to the last used workspace tab |
-| `Ctrl+Shift+L` | Find a local or SSH terminal tab |
+| `Ctrl+Shift+L` | Find a terminal tab or pane |
 | `Ctrl+1`–`Ctrl+8` / `Ctrl+9` | Select a numbered terminal tab / the last tab |
 | `Ctrl+Shift+E` / `Ctrl+Shift+D` | Split left/right / top/bottom |
 | `Ctrl+Shift+X` | Swap the active pane with the next visible pane |
@@ -139,12 +139,23 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Alt+E` / `Ctrl+Alt+X` | Review a failure in chat / review a suggested correction |
 | `Ctrl+Shift+K` | Review clearing the current transcript, with Undo available |
 
-In **Find tab** (`Ctrl+Shift+L`), use the up and down arrows or `Ctrl+P` and
-`Ctrl+N` to cycle through available tabs. Use `Page Up` and `Page Down` to
-move a page at a time. Press Enter to switch. In the search field,
-`Ctrl+Home` and `Ctrl+End` select the first or last available tab while
-plain `Home` and `End` move the text cursor. With a result focused, plain
-`Home` and `End` also select the first or last available tab.
+In **Find tab** (`Ctrl+Shift+L`), choose **Panes** to search individual
+terminals across all tabs. With one split tab, the picker opens in **Panes**.
+Inside the picker, `Ctrl+Tab` switches between **Tabs** and **Panes** without
+clearing the query. `Ctrl+F` selects the query for editing. The command palette
+also offers **Find terminal pane** (`session:find_pane` in shortcut settings).
+
+Try `is:split -is:current` in **Panes** to find another pane in a split.
+Each result uses that pane's own title, directory, type and mode. Pinned
+and marked flags belong to its tab. Private panes hide their titles,
+directories, modes and shell numbers. Switching preserves the split layout.
+
+Use the up and down arrows or `Ctrl+P` and `Ctrl+N` to cycle through available
+results. Use `Page Up` and `Page Down` to move a page at a time. Press Enter
+to switch. In the search field, `Ctrl+Home` and `Ctrl+End` select the first
+or last available result while plain `Home` and `End` move the text cursor.
+With a result focused, plain `Home` and `End` also select the first or last
+available result.
 
 Combine tab filters with words or quoted phrases. For example,
 `type:local mode:unified -is:current` finds other local Unified tabs.
@@ -155,7 +166,7 @@ and a leading minus sign to exclude matches.
 |---|---|
 | `type:` | `local`, `ssh`, `docker`, `remote` |
 | `mode:` | `shell`, `block`, `unified`, `chat` for local tabs |
-| `is:` | `pinned`, `marked`, `current`, `available`, `unavailable` |
+| `is:` | `pinned`, `marked`, `current`, `split`, `available`, `unavailable` |
 | `dir:` | Exact visible local directory, case sensitive, e.g. `dir:"/work/Client A"` |
 
 Chinese filters work too. Try `类型：本地、SSH 状态：置顶`, `模式：统一` or

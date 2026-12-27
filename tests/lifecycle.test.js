@@ -109,7 +109,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  CELL_CONCEALED,CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
- Object.assign(context,{followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret});
+ Object.assign(context,{Event,followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret});
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=selector==='body'?document.body:el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
@@ -5465,7 +5465,7 @@ test('tab rename, marking and pinning preserve shell identity and pinned close i
  assert.equal(closes,1);
 });
 
-async function workspaceNavigation(){
+async function workspaceNavigation(options={}){
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const attachment=(epoch,generation)=>({session:String(epoch).repeat(32),epoch,generation});
  let total=1,generation=1,refuse=false,palette;
@@ -5479,6 +5479,7 @@ async function workspaceNavigation(){
   const owner=attachment(epoch,++generation);
   return {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch}),input_allowed:true}};
  },undefined,undefined,undefined,{},testChannel(),{
+  ...options,
   installShortcutSettings(_document,_invoke,shell){palette=shell;}
  });
  h.el('#paste-review').hidden=true;
@@ -5492,6 +5493,100 @@ async function workspaceNavigation(){
  };
  return {h,press,palette,switches,refuseOnce(){refuse=true;}};
 }
+
+function tabPickerControls(h){
+ const get=name=>h.el('#terminal-tab-picker'+(name?'-'+name:''));
+ const results=get('results'),query=get('query');
+ results.replaceChildren=()=>{results.children=[];};
+ return {
+  get,query,
+  rows:()=>results.children.map(item=>item.children[0]),
+  filter(value){query.value=value;query.handlers.input();},
+  key(key,extra={}){get('').handlers.keydown({target:query,key,...extra,preventDefault(){this.defaultPrevented=true;}});},
+ };
+}
+
+test('pane picker opens the only split and switches directly to a parked peer without dissolving it',async()=>{
+ const {h,press,switches,palette}=await workspaceNavigation();
+ const {get,rows,filter,key}=tabPickerControls(h);
+ assert.equal(h.el('#tab-list-open').hidden,true);
+ await h.click('#new-local-tab');await h.click('#split-local');
+ assert.equal(h.el('#workspace-group-tab-list').options.length,1);
+ assert.equal(h.el('#tab-list-open').hidden,false);
+ await press('L','KeyL',{ctrlKey:true,shiftKey:true});
+ assert(get('').open);
+ assert.equal(get('panes').getAttribute('aria-pressed'),'true');
+ assert.equal(rows().length,2);
+ filter('状态：分屏 -is:current');
+ assert.equal(rows().length,1);
+ key('Escape');
+ await h.click('#new-local-tab');
+ h.click('#tab-list-open');
+ assert.equal(get('tabs').getAttribute('aria-pressed'),'true');
+ assert.equal(rows().length,2);
+ filter('local shell 1');
+ assert.equal(rows().length,0);
+ key('Tab',{ctrlKey:true});
+ assert.equal(rows().length,1);
+ assert.match(rows()[0].children[0].textContent,/Pane 1\/2/);
+ key('Enter');await tick();await tick();
+ assert.equal(get('').open,false);
+ assert.deepEqual(switches,[2,3,1]);
+ assert.equal(h.el('#workspace-group-tab-list').options.length,2);
+ assert.equal(h.el('#peer-pane').hidden,false);
+ palette.setShortcuts([{key:'f8',display:'F8',action:'session:find_pane'}]);
+ await press('F8','F8',{});
+ assert(get('').open);
+ assert.equal(get('panes').getAttribute('aria-pressed'),'true');
+ assert.equal(rows().length,3);
+ filter('is:split is:current');assert.equal(rows().length,1);
+ assert.match(rows()[0].children[0].textContent,/Pane 1\/2/);
+});
+
+test('a long public working directory stays searchable in both scopes and retires on a privacy change',async()=>{
+ let directories;
+ const {h}=await workspaceNavigation({
+  installLayoutDirectories({onDirectories}){directories=onDirectories;return {request(){},refresh:async()=>{}};},
+ });
+ const {get,rows,filter,key}=tabPickerControls(h);
+ await h.click('#new-local-tab');
+ const cwd='/work'+'/project'.repeat(190)+'/needle';
+ directories([{session:'2'.repeat(32),epoch:2,cwd}]);
+ h.click('#tab-list-open');
+ filter('needle');
+ assert.equal(rows().length,1);
+ assert.equal(rows()[0].title,cwd);
+ key('Tab',{ctrlKey:true});
+ assert.equal(rows().length,1);
+ assert.equal(rows()[0].children[0].children[0].textContent,cwd);
+ h.click('#workspace-group-private-title');
+ assert.equal(rows().length,0);
+ filter('Private');
+ assert.equal(rows().length,1);
+ assert(!rows()[0].title);
+ assert.doesNotMatch(rows()[0].getAttribute('aria-label'),/needle/);
+ assert.equal(get('selection').textContent,'');
+});
+
+test('hiding a tab masks every pane title, mode and shell number including inactive peers',async()=>{
+ const {h,switches}=await workspaceNavigation(),{get,rows,filter}=tabPickerControls(h);
+ const form=h.el('#local-tab-rename');form.elements={title:{value:'',focus(){}}};
+ h.click('#local-tab-rename-open');
+ form.elements.title.value='Private project 雪';form.handlers.submit({preventDefault(){}});
+ await h.click('#new-local-tab');await h.click('#split-local');
+ h.click('#tab-list-open');filter('雪');
+ assert.equal(rows().length,1);
+ const stale=rows()[0];
+ h.click('#workspace-group-private-title');
+ assert.equal(rows().length,0);
+ await stale.click();assert.deepEqual(switches,[2]);
+ for(const term of ['local shell 1','mode:shell','雪']){
+   filter(term);assert.equal(rows().length,0,term);
+ }
+ filter('Private');assert.equal(rows().length,2);
+ for(const button of rows())assert.match(button.getAttribute('aria-label'),/Private tab 1 · Private pane [12] · Local/);
+ assert(get('').open);
+});
 
 test('recent tab toggles actual visits across pinning, repeated frames and a refused activation',async()=>{
  const {h,palette,press,switches,refuseOnce}=await workspaceNavigation();
@@ -5843,6 +5938,16 @@ test('a local and equal-epoch SSH tab share one mixed split and passive frames c
  assert.equal(h.el('#terminal-panes').dataset.nested,'true');
  const observation=calls.find(([name])=>name==='observe_local_pane');
  assert(observation);assert.deepEqual(observation[1].owner,local);
+ const picker=tabPickerControls(h);
+ h.click('#tab-list-open');
+ assert.equal(picker.rows().length,2);
+ picker.filter('type:ssh is:current');
+ assert.equal(picker.rows().length,1);
+ assert.match(picker.rows()[0].children[0].textContent,/mixed-host/);
+ picker.filter('type:local -is:current');
+ assert.equal(picker.rows().length,1);
+ assert.doesNotMatch(picker.rows()[0].children[0].textContent,/mixed-host/);
+ picker.key('Escape');
  await h.click('#focus-preview-pane-1');await tick();
  assert.equal(h.el('#terminal-panes').dataset.nested,'true');
  const remoteObservation=calls.find(([name,args])=>name==='ssh_terminal'&&args.action.operation==='observe_view');
