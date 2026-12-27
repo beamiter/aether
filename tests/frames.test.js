@@ -1305,6 +1305,53 @@ test('a single active 1x edit reuses plain warm tiles inside the dirty span only
  }
 });
 
+// At 12 px, a 16-column atlas and a 16×8 terminal can both be exactly
+// 128×128. Warm the shared atlas on a larger grid before the small edit.
+function boundaryInk(tileRows,cols,rows,scroll){
+ const h=atlasModel(),owner={session:'edge',epoch:1},options={ownedOpaqueContext:true,cursorLayer:true};
+ const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
+  cursor_col:0,cursor_row:0,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
+ const cell=text=>({text,width:1,style:0,foreground:'#ffffff',background:'#112233'});
+ const line=(length,y)=>({wrapped:false,cells:Array.from({length},(_,x)=>
+  cell(y<0?' ':String.fromCodePoint(0x400+(y%tileRows)*16+x%16)))});
+ const snapshot=(cols,rows)=>acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols,rows}),owner);
+ const draw=h.g.drawImage;
+ let atlas;
+ h.g.drawImage=(source,...args)=>{
+  if(source!==h.canvas)atlas=[source.width,source.height];
+  draw(source,...args);
+ };
+ configureTerminalFont(h.canvas.ownerDocument,{font_family:'monospace',font_size:12});
+ try{
+  const show=frame=>paint(h.canvas,frame,1,undefined,options);
+  show(snapshot(16,Array.from({length:40},(_,y)=>line(16,y))));
+  assert.deepEqual(atlas,[128,(tileRows+1)*16],'one spare atlas row');
+  const base=snapshot(cols,Array.from({length:rows},()=>line(cols,-1)));
+  show(base);
+  assert.equal(h.canvas.width*h.canvas.height,cols*rows*128);
+  const row=line(cols,0);
+  if(scroll)row.cells[0]=cell('?');
+  const before=h.ink();
+  show(acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},base_revision:'1',
+   ...(scroll&&{moves:[{from:1,to:0,count:rows-1}]}),rows:[{index:rows-1,row}]}),owner));
+  return h.ink()-before;
+ }finally{configureTerminalFont(h.canvas.ownerDocument,{font_family:'monospace',font_size:18});}
+}
+
+test('a 128×128 atlas cannot mix its ink with a larger active canvas',()=>{
+ for(const scroll of [false,true]){
+  assert.equal(boundaryInk(7,16,9,scroll),16);
+  assert.equal(boundaryInk(8,16,9,scroll),scroll?1:0);
+ }
+});
+
+test('a 128×128 active canvas cannot mix its ink with a larger atlas',()=>{
+ for(const scroll of [false,true]){
+  assert.equal(boundaryInk(8,16,8,scroll),16);
+  assert.equal(boundaryInk(8,43,3,scroll),scroll?1:0,'129 cells exceed the cutoff by one cell');
+ }
+});
+
 test('active scrolling draws isolated misses natively without joining strips across them',()=>{
  const owner={session:'partial',epoch:1};
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',

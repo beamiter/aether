@@ -168,9 +168,9 @@ const CELL_DECORATIONS = 4 | 8 | CELL_OVERLINE;
 const GLYPH_ATLAS_COLUMNS = 16;
 const GLYPH_ATLAS_MIN_DAMAGE = 512;
 const WARM_GLYPH_ATLAS_MIN_DAMAGE = 16;
-// Small WebKit surfaces can use different text antialiasing below 128²
-// pixels. Never mix their tiles with native text in a changed row.
-const MIXED_INK_MIN_PIXELS = 128 * 128;
+// WebKit can use different text antialiasing on surfaces at or below
+// 128² pixels, including a 128×128 atlas at a 12 px terminal font.
+const SMALL_SURFACE_MAX_PIXELS = 128 * 128;
 const GLYPH_ATLAS_SAMPLE = 768;
 const paintPalette = createPalettePainter();
 let paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
@@ -519,8 +519,8 @@ function matchingGlyphLayout(cache, canvas, g, scale, paper,
 }
 
 function canMixInk(canvas, source) {
-  return source.width*source.height >= MIXED_INK_MIN_PIXELS &&
-    canvas.width*canvas.height >= MIXED_INK_MIN_PIXELS;
+  return source.width*source.height > SMALL_SURFACE_MAX_PIXELS &&
+    canvas.width*canvas.height > SMALL_SURFACE_MAX_PIXELS;
 }
 
 function warmGlyphPlan(canvas, g, frame, damage, scale, paper, allowMisses, edit) {
