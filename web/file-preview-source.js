@@ -22,13 +22,26 @@ export function sourceDocument(raw) {
     if (character === '\n' || character === '\t') return character;
     return '\\u{' + character.codePointAt(0).toString(16) + '}';
   });
+  return indexSourceText(text);
+}
+
+export function parseSourcePosition(value) {
+  const position = /^(\d{1,10})(?:[:：](\d{1,10}))?$/u.exec(value.trim());
+  return position ? {line: Number(position[1]), column: position[2] ? Number(position[2]) : null} : null;
+}
+
+// Files displays the exact snapshot, while the local source panel displays
+// escaped control characters. All offsets refer to the text in that view.
+export function indexSourceText(text) {
   const starts = [0];
   for (let offset = text.indexOf('\n'); offset !== -1; offset = text.indexOf('\n', offset + 1)) {
     starts.push(offset + 1);
   }
   function lineRange(line) {
     if (!Number.isSafeInteger(line) || line < 1 || line > starts.length) return null;
-    return {start: starts[line - 1], end: line < starts.length ? starts[line] - 1 : text.length};
+    let end = line < starts.length ? starts[line] - 1 : text.length;
+    if (line < starts.length && text[end - 1] === '\r') end--;
+    return {start: starts[line - 1], end};
   }
   function lineAt(offset) {
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length) return null;

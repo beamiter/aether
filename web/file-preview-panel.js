@@ -1,6 +1,7 @@
 import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell,selectedReferenceAtCompletedText} from './file-preview.js';
-import {needsHorizontalScroll, nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
+import {needsHorizontalScroll, nextSourceMatch, parseSourcePosition, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
+import {bindFilterInput} from './filter-input.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 import {detectLanguage, extractOutline, formatByteSize, isMarkdownPath, renderHighlightedSource, tokenizeSource} from './file-preview-syntax.js';
 
@@ -577,7 +578,10 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if (markdown && !panel.hidden) markdownToggle.focus({preventScroll:true});
  });
  let source = null, hits = [], activeMatch = -1, truncated = false;
- let anchor = null, findOptions = null, composing = false;
+ let anchor = null, findOptions = null;
+ const findInput = query && bindFilterInput(query, findResults, () => {
+  if (source) previous.disabled = next.disabled = true;
+ });
 
  function markRange(start, end, revealColumns = false, kind = 'line') {
   const mark = document.createElement('mark');
@@ -635,12 +639,12 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
 
  function jumpFromInput() {
   if (!source || !gotoInput) return;
-  const position = /^(\d{1,10})(?:[:：](\d{1,10}))?$/u.exec(gotoInput.value.trim());
+  const position = parseSourcePosition(gotoInput.value);
   if (!position) {
    if (findStatus) findStatus.textContent = 'Use line or line:column.';
    return;
   }
-  selectLine(Number(position[1]), position[2] ? Number(position[2]) : null);
+  selectLine(position.line, position.column);
  }
 
  gotoBtn?.addEventListener?.('click', jumpFromInput);
@@ -669,7 +673,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  });
 
  function findResults() {
-  if (!source || !query || composing) return;
+  if (!source || !query || findInput.composing) return;
   const value = query.value, sensitive = !!matchCase.checked, word = !!wholeWord?.checked;
   // A canceled composition or duplicate input must preserve the active
   // occurrence and the existing syntax nodes.
@@ -685,7 +689,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   previous.disabled = next.disabled = hits.length === 0;
  }
  function revealMatch(backwards) {
-  if (composing) return;
+  if (findInput?.composing) return;
   const offset = anchor?.column != null ? anchor.range.start : null;
   activeMatch = nextSourceMatch(hits, activeMatch, anchor?.line ?? null, backwards, offset);
   if (activeMatch < 0) return;
@@ -697,25 +701,12 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   updateCopyControls();
   findStatus.textContent = sourceMatchStatus(hits, activeMatch, truncated);
  }
- query?.addEventListener('compositionstart', () => {
-  if (!source) return;
-  composing = true;
-  previous.disabled = next.disabled = true;
- });
- query?.addEventListener('compositionend', () => {
-  if (!composing) return;
-  composing = false;
-  findResults();
- });
- query?.addEventListener('input', event => {
-  if (!event?.isComposing) findResults();
- });
  matchCase?.addEventListener('change', findResults);
  wholeWord?.addEventListener?.('change', findResults);
  previous?.addEventListener('click', () => revealMatch(true));
  next?.addEventListener('click', () => revealMatch(false));
  query?.addEventListener('keydown', event => {
-  if (composing || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (findInput.composing || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape' && query.value) {
    event.preventDefault();
    event.stopPropagation();
@@ -767,7 +758,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    markdownToggle.setAttribute?.('aria-pressed', 'false');
   }
   anchor = findOptions = null;
-  composing = false;
+  findInput?.reset();
   const referenceLine = source && origin !== null && origin === getOwner() && item.path === location?.path ? location.line : null;
   body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : item?.text ?? '');
   if (tools && query && matchCase && previous && next && findStatus) {
@@ -900,7 +891,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   finally{opening=false;editControl();}
  });
  panel.addEventListener('keydown',event=>{
-  if(panel.hidden||composing||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+  if(panel.hidden||findInput?.composing||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
   if(event.key==='F3'&&!event.ctrlKey&&source&&hits.length){
    event.preventDefault();event.stopPropagation();
    if(formatted)setMarkdownFormat(false);

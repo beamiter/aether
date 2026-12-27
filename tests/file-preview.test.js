@@ -1114,3 +1114,29 @@ test('source Find defers preedit, preserves the active hit on cancellation and d
  assert.equal(status.textContent,'Match 1 of 1');
  assert.equal(body.children[1].textContent,'结束');
 });
+
+test('source Find recovers on blur without compositionend, and replacing a file retires pending input',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const {el}=panelHarness(),query=el('#preview-source-query'),single=el('#preview-single');
+ const next=el('#preview-source-next'),status=el('#preview-source-find-status');
+ async function show(name,raw){
+  single.files=[{name,size:bytes(raw).byteLength,arrayBuffer:async()=>bytes(raw)}];
+  single.handlers.change();el('#preview-files').value=name;await el('#preview-show').handlers.click();
+ }
+ await show('a.txt','中文\n中文');
+ query.handlers.compositionstart();query.value='zhong';query.handlers.blur();
+ query.value='中文';query.handlers.input({isComposing:false});
+ t.mock.timers.tick(179);
+ assert.equal(next.disabled,true);
+ t.mock.timers.tick(1);
+ next.handlers.click();
+ assert.equal(status.textContent,'Match 1 of 2');
+ query.handlers.compositionstart();query.value='draft';query.handlers.compositionend({data:''});
+ await show('b.txt','draft');
+ t.mock.timers.tick(200);
+ assert.equal(query.value,'');
+ assert.equal(status.textContent,'');
+ assert.equal(next.disabled,true);
+ query.value='draft';query.handlers.input();
+ assert.equal(status.textContent,'1 match');
+});
