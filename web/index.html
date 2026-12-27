@@ -2417,12 +2417,13 @@
 <dialog id="quick-select" aria-labelledby="quick-select-title">
   <div class="workspace-search-head">
     <h2 id="quick-select-title">Quick Select</h2>
-    <button id="quick-select-review" type="button" title="Replace filters with is:marked to review all marked values" hidden>Show marked</button>
+    <button id="quick-select-back" type="button" aria-keyshortcuts="Control+M" title="Restore filters and highlighted value (Ctrl+M)" hidden>Back to filters</button>
+    <button id="quick-select-review" type="button" aria-keyshortcuts="Control+M" title="Review all marked values (Ctrl+M)" hidden>Show marked</button>
     <button id="quick-select-clear" type="button" aria-label="Clear marks" title="Unmark all values, including hidden ones" hidden>Clear<span> marks</span></button>
     <button id="quick-select-close" type="button" aria-label="Close Quick Select" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </div>
   <div class="workspace-search-fields">
-    <input id="quick-select-query" type="search" role="combobox" aria-controls="quick-select-items" aria-describedby="quick-select-help" aria-keyshortcuts="Insert" aria-expanded="true" aria-autocomplete="list" aria-label="Filter values" placeholder="Filter, e.g. ext:rs line:7-20…" maxlength="2048" spellcheck="false" autocomplete="off" autofocus>
+    <input id="quick-select-query" type="search" role="combobox" aria-controls="quick-select-items" aria-describedby="quick-select-help" aria-keyshortcuts="Insert Control+F" aria-expanded="true" aria-autocomplete="list" aria-label="Filter values" placeholder="Filter, e.g. ext:rs is:unmarked…" title="Ctrl+F to edit filters. Try is:marked or 状态：未标记" maxlength="2048" spellcheck="false" autocomplete="off" autofocus>
     <select id="quick-select-type" aria-label="Value type">
       <option value="">All types</option>
       <option value="Path">Paths</option>
@@ -2438,6 +2439,7 @@
   <code id="quick-select-detail" dir="auto"></code>
   <footer>
     <span id="quick-select-help">↑ ↓ Move · Insert Mark · Enter Copy</span>
+    <button id="quick-select-mark" type="button" aria-keyshortcuts="Control+Shift+A" title="Add all filtered values to marks (Ctrl+Shift+A)" disabled>Mark shown</button>
     <button id="quick-select-json" type="button" aria-keyshortcuts="Shift+Enter" title="Copy filtered values as a JSON array" disabled><span id="quick-select-json-label">Copy JSON</span> <kbd>Shift+Enter</kbd></button>
     <button id="quick-select-all" type="button" aria-keyshortcuts="Control+Enter" disabled><span id="quick-select-all-label">Copy all</span> <kbd>Ctrl+Enter</kbd></button>
   </footer>

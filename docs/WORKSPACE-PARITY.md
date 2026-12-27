@@ -131,6 +131,7 @@ Codex CLI 在主屏内运行时（例如 `codex --no-alt-screen`），向上滚�
 | 命令块查询框中的 `Alt+↑`、`Alt+↓` | 连同作用范围、书签、失败等筛选条件召回，↑、↓ 仍定位匹配结果 |
 | `Ctrl+Shift+Alt+F` | 搜索本机已打开的非私密 jsh 分屏，每条记录取一个命中，最多 200 条。用 `Ctrl+↑`、`Ctrl+↓` 在有匹配的分屏间循环定位首条结果。F5 刷新时保留仍在结果中的原版本，Enter 定位并选中原文。 |
 | `Ctrl+Shift+Space` | Quick Select 提取可见终端及可用的近期输出中的路径、链接和标识符。用 ↑、↓ 或 `Ctrl+P`、`Ctrl+N` 浏览，`Page Up`、`Page Down` 按可见高度翻页，`Ctrl+Home`、`Ctrl+End` 跳到首尾。Enter 复制，Alt+1 至 9 快选，Ctrl+Enter 复制过滤后的列表。 |
+| Quick Select 中的 `Ctrl+Shift+A`、`Ctrl+M` | 将当前筛选结果追加到标记中。按 `Ctrl+F` 换一组筛选词继续收集。用 `状态：已标记` 或 `状态：未标记` 筛选。按 `Ctrl+M` 查看全部标记，再按一次恢复原筛选和高亮项。存在隐藏标记时暂停批量复制，查看全部标记后按 `Ctrl+Enter` 逐行复制，或按 `Shift+Enter` 复制 JSON 数组。刷新或关闭后清空标记。 |
 | `Alt+Shift+F` | 筛选一条命令的输出行，可用正则、整词、大小写、反选和上下文。Copy lines 只复制筛选结果，Esc 恢复原文。 |
 | `Ctrl+↑/↓` | 在空闲提示符或卡片标题间逐条浏览，越过最新命令回到输入区。在选中的标题上输入文字会把首字符带回提示符。 |
 | `Ctrl+Shift+N`、`Ctrl+Shift+B` | 定位最早的保留卡片、切换书签 |

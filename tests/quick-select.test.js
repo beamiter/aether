@@ -45,7 +45,8 @@ function harness(onCopy){
       set textContent(value){this.text=value;this.children=[];},
       setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},
       addEventListener(key,fn){this.events[key]=fn;},append(...children){this.children.push(...children);},
-      replaceChildren(...children){this.children=children;},focus(){focused=this;},scrollIntoView(){this.shown=(this.shown??0)+1;},
+      replaceChildren(...children){this.children=children;},focus(){focused=this;},
+      select(){this.selection=[0,this.value.length];},scrollIntoView(){this.shown=(this.shown??0)+1;},
       showModal(){this.open=true;},close(){this.open=false;this.events.close();},click(){this.events.click();}};
   }
   const document={...node(),defaultView:node(),createElement:node,get activeElement(){return focused;},
@@ -916,6 +917,156 @@ test('marking preserves active navigation and a plain Enter still copies only th
   assert.equal(list.children[1].attributes['data-active'],'true');
   h.key('Enter');await tick();
   assert.deepEqual(h.writes,[results.items[1].value]);
+});
+
+test('Mark shown adds the entire filtered set, preserves hidden marks and only copies after review',async()=>{
+  const h=harness(),mark=h.get('-mark'),list=h.get('-items');
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('ArrowDown');h.key('Insert');
+  h.filter('type:path');h.key('ArrowDown');
+  assert.equal(h.get('-all').disabled,true);
+  assert.equal(h.key('A',{ctrlKey:true,shiftKey:true}).defaultPrevented,true);
+  assert.equal(mark.disabled,true);
+  assert.equal(h.get('-detail').textContent,'./a.rs:42');
+  assert.deepEqual(list.children.map(row=>row.attributes['aria-selected']),['true','true']);
+  mark.click();h.key('Enter',{shiftKey:true});h.key('Enter',{ctrlKey:true});
+  assert.deepEqual(h.writes,[]);
+  assert.match(h.get('-status').textContent,/3 marked \(1 hidden\)/);
+  h.key('m',{ctrlKey:true});
+  assert.equal(h.get('-query').value,'is:marked');
+  assert.equal(h.get('-back').hidden,false);
+  assert.equal(h.get('-review').hidden,true);
+  assert.equal(list.children.length,3);
+  h.key('Enter',{shiftKey:true});await tick();
+  assert.deepEqual(h.writes,[JSON.stringify(results.items.map(item=>item.value))]);
+  assert.equal(h.reads.length,1);
+});
+
+test('Back restores dropdown, filter and item identity even after the unmarked list grows',async()=>{
+  const h=harness(),query=h.get('-query'),type=h.get('-type'),detail=h.get('-detail');
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('Insert');h.key('ArrowDown');h.key('Insert');
+  h.filter('状态：未标记');
+  type.value='Path';type.events.change();
+  const stale=h.get('-items').children[0];
+  assert.equal(detail.textContent,'./a.rs:42');
+  h.get('-review').click();
+  assert.equal(detail.textContent,'./中 文');
+  assert.equal(type.value,'');
+  h.key('Insert');
+  h.get('-back').click();
+  assert.equal(query.value,'状态：未标记');
+  assert.equal(type.value,'Path');
+  assert.equal(h.focus(),query);
+  assert.equal(h.get('-items').children.length,2);
+  assert.equal(detail.textContent,'./a.rs:42');
+  assert.equal(query.attributes['aria-activedescendant'],'quick-select-option-1');
+  stale.click();
+  assert.deepEqual(h.writes,[]);
+  h.key('m',{ctrlKey:true});h.get('-clear').click();
+  assert.equal(h.get('-items').children.length,0);
+  assert.equal(h.get('-back').hidden,false);
+  h.key('Enter',{ctrlKey:true});assert.deepEqual(h.writes,[]);
+  h.key('m',{ctrlKey:true});
+  assert.equal(h.get('-back').hidden,true);
+  assert.equal(detail.textContent,'./a.rs:42');
+  assert.equal(h.get('-all-label').textContent,'Copy all');
+});
+
+test('mark filters update immediately, including negation, literal text and invalid states',async()=>{
+  const h=harness(),list=h.get('-items'),mark=h.get('-mark');
+  const literal={kind:'Path',value:'./is:unmarked',sequence:null};
+  h.picker.open();h.reads[0]({...results,items:[...results.items,literal]});await tick();
+  h.filter('"is:unmarked"');assert.equal(list.children.length,1);
+  h.filter('类型：路径 -状态：已标记');h.key('Insert');
+  assert.equal(list.children.length,2);
+  assert.equal(h.get('-detail').textContent,'./a.rs:42');
+  mark.click();assert.equal(list.children.length,0);
+  assert.match(h.get('-status').textContent,/3 marked \(3 hidden\)/);
+  for(const query of ['IS:MARKED','状态:已标记','-is:unmarked','-状态：未标记']){
+    h.filter(query);assert.equal(list.children.length,3);
+    assert.equal(mark.disabled,true);
+    assert.equal(h.get('-all').disabled,false);
+    assert.equal(h.get('-review').hidden,true);
+    h.key('m',{ctrlKey:true});assert.equal(h.get('-query').value,query);
+  }
+  h.filter('is:unmarked');
+  assert.equal(h.get('-detail').textContent,results.items[1].value);
+  const stale=list.children[0];
+  for(const query of ['is:', '-状态：', 'is:marked,unknown', '状态：已', 'is:unmarked 状态：已标记', 'x'.repeat(2049)]){
+    h.filter(query);
+    assert.equal(h.get('-query').attributes['aria-invalid'],'true');
+    assert.equal(list.children.length,0);
+    assert.equal(mark.disabled,true);
+    stale.click();mark.click();h.key('1',{altKey:true});h.key('Enter',{ctrlKey:true});
+    assert.deepEqual(h.writes,[]);
+  }
+  h.filter('-is:marked');
+  assert.equal(h.get('-query').attributes['aria-invalid'],'false');
+  h.get('-clear').click();
+  assert.equal(list.children.length,4);
+  assert.equal(h.get('-review').hidden,true);
+  h.filter('状态：已标记');
+  assert.match(h.get('-status').textContent,/Remove the mark filter/);
+});
+
+test('review return point survives canceled composition and expires on edit, refresh or owner change',async()=>{
+  const h=harness(),query=h.get('-query'),back=h.get('-back');
+  h.picker.open();h.reads[0](results);await tick();
+  h.filter('line:42');h.key('Insert');h.get('-review').click();
+  query.events.compositionstart();h.filter('zhong');
+  h.key('m',{ctrlKey:true});back.click();
+  query.value='is:marked';query.events.compositionend({data:''});
+  query.events.keyup({key:'Escape'});
+  assert.equal(back.hidden,false);
+  h.filter('type:url');back.click();
+  assert.equal(query.value,'type:url');
+  assert.equal(back.hidden,true);
+  h.get('-review').click();h.key('F5');
+  h.reads[1](results);await tick();
+  back.click();assert.equal(query.value,'is:marked');
+  assert.equal(h.get('-items').children.length,0);
+  h.filter('type:path');h.get('-mark').click();h.get('-review').click();
+  h.retire();h.picker.open();h.reads[2](results);await tick();
+  back.click();assert.equal(query.value,'');
+  assert.equal(h.get('-items').children.length,3);
+  assert.deepEqual(h.writes,[]);
+});
+
+test('mark and review shortcuts respect IME, held keys, pending copies and uncommitted filters',async()=>{
+  let release;
+  const h=harness(()=>new Promise(resolve=>release=resolve));
+  const query=h.get('-query'),mark=h.get('-mark');
+  h.picker.open();mark.click();h.reads[0](results);await tick();
+  h.key('Insert');
+  for(const extra of [{isComposing:true},{keyCode:229},{metaKey:true},{altKey:true},
+      {defaultPrevented:true},{repeat:true},{getModifierState:()=>true}]){
+    h.key('a',{ctrlKey:true,shiftKey:true,...extra});h.key('m',{ctrlKey:true,...extra});
+  }
+  assert.equal(h.key('a',{ctrlKey:true}).defaultPrevented,undefined,'plain Ctrl+A selects query text');
+  query.value='draft';mark.click();h.key('m',{ctrlKey:true});assert.equal(query.value,'draft');
+  query.value='';query.events.compositionstart();mark.click();h.get('-review').click();
+  query.events.compositionend({data:'ok'});
+  assert.equal(query.value,'');
+  assert.match(h.get('-status').textContent,/1 marked/);
+  h.key('Enter');mark.click();h.key('m',{ctrlKey:true});
+  assert.equal(query.value,'');
+  assert.equal(mark.disabled,true);
+  release();await tick();
+  assert.deepEqual(h.writes,['./中 文']);
+});
+
+test('Quick Select keyboard focus wraps through the available mark and review actions',async()=>{
+  const h=harness(),query=h.get('-query'),mark=h.get('-mark'),back=h.get('-back');
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('Insert');h.filter('type:url');
+  h.key('Tab',{target:mark});assert.equal(h.focus(),h.get('-review'));
+  h.key('Tab',{target:h.focus(),shiftKey:true});assert.equal(h.focus(),mark);
+  h.key('f',{ctrlKey:true,target:mark});assert.equal(h.focus(),query);
+  assert.deepEqual(query.selection,[0,8]);
+  h.key('m',{ctrlKey:true});
+  h.key('Tab',{target:h.get('-all')});assert.equal(h.focus(),back);
+  h.key('Tab',{target:back,shiftKey:true});assert.equal(h.focus(),h.get('-all'));
 });
 
 test('removing marks in a review never widens the copy, even when no marks remain',async()=>{

@@ -15,6 +15,7 @@ const typeNames=new Map([
   ...kinds.map(kind=>[kind.toLowerCase(),kind]),
   ['路径','Path'],['网址','URL'],['链接','URL'],['地址','Address'],['哈希','Hash'],['标识符','UUID'],
 ]);
+const markNames=new Map([['marked',true],['已标记',true],['unmarked',false],['未标记',false]]);
 const phraseEnds=new Map([['"','"'],['“','”'],['「','」'],['『','』']]);
 
 function extensionGroup(list,exclude){
@@ -117,7 +118,9 @@ function filenameMatches(leaf,parts){
 // Apply exclusions to the dropdown's current scope. Validate every label
 // before removing anything so a partial exclusion cannot widen a bulk copy.
 function matchingItems(items,query,selectedType,marked){
+  if(query.length>2048)return {matches:[],error:'Filter is limited to 2,048 characters'};
   let allowed=selectedType?[selectedType]:kinds,origins=['grid','history'];
+  let markFilter=null;
   const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
@@ -126,7 +129,7 @@ function matchingItems(items,query,selectedType,marked){
   let match;
   while((match=terms.exec(text))){
     const token=match[0];
-    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号)[:：](.*)$/u.exec(token);
+    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号|is|状态)[:：](.*)$/u.exec(token);
     const name=term&&(term[2]==='name'||term[2]==='文件名');
     let value=name?term[3]:token;
     const close=phraseEnds.get(value[0]);
@@ -149,6 +152,15 @@ function matchingItems(items,query,selectedType,marked){
       continue;
     }
     if(!term){words.add(token);continue;}
+    if(term[2]==='is'||term[2]==='状态'){
+      const state=markNames.get(term[3]);
+      if(state===undefined)return {matches:[],error:'Invalid mark filter · Try is:marked or 状态：未标记'};
+      const expected=state!==Boolean(term[1]);
+      if(markFilter!==null&&markFilter!==expected)
+        return {matches:[],error:'Choose either marked or unmarked values'};
+      markFilter=expected;
+      continue;
+    }
     if(term[2]==='line'||term[2]==='行号'){
       const group=lineGroup(term[3],Boolean(term[1]));
       if(!group)return {matches:[],error:'Invalid line · Try line:7,12-20 or -行号：8-10'};
@@ -174,10 +186,9 @@ function matchingItems(items,query,selectedType,marked){
     if(source)origins=origins.filter(keep);
     else allowed=allowed.filter(keep);
   }
-  const markedOnly=words.delete('is:marked');
   const tokens=[...words],literal=[...phrases];
   const matches=items.filter(item=>{
-    if(markedOnly&&!marked.has(item))return false;
+    if(markFilter!==null&&marked.has(item)!==markFilter)return false;
     if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
     if(extensions.length||names.length||lines.length){
       // Search keys stay fixed until a fresh snapshot replaces the items.
@@ -191,7 +202,7 @@ function matchingItems(items,query,selectedType,marked){
     return tokens.every(word=>item.search.includes(word))&&
       literal.every(phrase=>item.search.includes(phrase,item.kind.length+1));
   });
-  return {matches,markedOnly};
+  return {matches,markFilter};
 }
 
 // Only whole logical lines are candidates. A suffix of a clipped path, a
@@ -256,9 +267,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const get=id=>document.querySelector('#quick-select'+id);
   const dialog=get(''),query=get('-query'),type=get('-type'),status=get('-status');
   const list=get('-items'),all=get('-all'),json=get('-json'),refresh=get('-refresh'),detail=get('-detail');
+  const mark=get('-mark'),back=get('-back');
   const review=get('-review'),clear=get('-clear'),allLabel=get('-all-label'),jsonLabel=get('-json-label');
   const marked=new Set();
-  let bulk=[],markedOnly=false,summary='';
+  let bulk=[],markFilter=null,beforeReview=null,summary='';
   let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,composing=false,loading=false;
   let appliedQuery='',appliedType='',compositionTimer=null,implicit=false,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
@@ -271,8 +283,13 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   };
   function syncButtons(){
     refresh.disabled=copying||loading||!committed();
-    review.hidden=clear.hidden=!marked.size;
-    review.disabled=clear.disabled=refresh.disabled||!marked.size;
+    back.hidden=!beforeReview;
+    review.hidden=!!beforeReview||!marked.size||(markFilter===true&&bulk.length===marked.size);
+    clear.hidden=!marked.size;
+    back.disabled=refresh.disabled||back.hidden;
+    review.disabled=refresh.disabled||review.hidden;
+    clear.disabled=refresh.disabled||clear.hidden;
+    mark.disabled=refresh.disabled||!rows.some(item=>!marked.has(item));
     all.disabled=json.disabled=refresh.disabled||!bulk.length;
     list.setAttribute('aria-busy',String(loading||!committed()));
   }
@@ -286,9 +303,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     appliedQuery=query.value;appliedType=type.value;
     copying=loading=composing=implicit=false;snapshot=null;
     items=[];rows=[];bulk=[];index=-1;
-    marked.clear();markedOnly=false;summary='';
+    marked.clear();markFilter=beforeReview=null;summary='';
     list.replaceChildren();detail.textContent='';
     query.removeAttribute('aria-activedescendant');
+    query.removeAttribute('aria-invalid');
     updateBulk();
   }
   function updateOwner(){
@@ -346,39 +364,57 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     json.title=marked.size?'Copy marked values as a JSON array':'Copy filtered values as a JSON array';
     syncButtons();
   }
-  function filter(position=0,force=false){
+  function filter(position=0,force=false,preferred){
     if(!dialog.open||composing)return;
     // Canceling the IME or receiving a trailing input for the same commit
     // must not move the selection that Enter is about to copy.
     if(!force&&committed())return;
     appliedQuery=query.value;appliedType=type.value;
+    // A new committed filter supersedes a review, but IME cancellation,
+    // mark changes and trailing input events must keep its return point.
+    if(appliedQuery!=='is:marked'||appliedType)beforeReview=null;
     if(!snapshot)return syncButtons();
-    const {matches:next,error,markedOnly:only}=matchingItems(items,query.value,type.value,marked);
-    markedOnly=only;
+    const {matches:next,error,markFilter:state}=matchingItems(items,query.value,type.value,marked);
+    markFilter=state??null;
+    query.setAttribute('aria-invalid',String(!!error));
     // A different spelling can leave the frozen results unchanged. Keep
     // existing nodes only when every slot still refers to the same item.
     if(next.length!==rows.length||next.some((item,i)=>item!==rows[i])){
       rows=next;
       renderRows();
     }
-    const empty=markedOnly&&!marked.size?'No marks · Remove is:marked to browse':'No matches';
+    const remove=appliedQuery==='is:marked'?'is:marked':'the mark filter';
+    const empty=markFilter&&!marked.size?'No marks · Remove '+remove+' to browse':'No matches';
     summary=(error??(rows.length?rows.length+' of '+items.length:empty))+
       (snapshot.scanned?' · Grid + '+snapshot.scanned+' recent outputs':' · Current grid')+
       (snapshot.limited?' · Limited snapshot':'');
     updateBulk();
-    choose(position);
+    const restored=preferred?rows.indexOf(preferred):-1;
+    choose(restored<0?position:restored);
   }
   function toggleMark(){
     if(index<0||!canSelect())return;
     const item=rows[index];
     if(!marked.delete(item))marked.add(item);
-    if(markedOnly){
+    if(markFilter!==null){
       filter(index,true);
     }else{
       list.children[index].setAttribute('aria-selected',String(marked.has(item)));
       updateBulk();
     }
     query.focus();
+  }
+  function markShown(){
+    if(mark.disabled||!canSelect())return;
+    query.focus();
+    // Add the whole filtered set before an unmarked-only view removes
+    // those rows. Marks outside this filter still block bulk copy.
+    for(const item of rows)marked.add(item);
+    if(markFilter!==null)filter(index,true);
+    else{
+      for(const row of list.children)row.setAttribute('aria-selected','true');
+      updateBulk();
+    }
   }
   function renderRows(){
     index=-1;
@@ -498,15 +534,28 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     query.focus();void load();
   }
   refresh.addEventListener('click',refreshSnapshot);
-  review.addEventListener('click',()=>{
+  mark.addEventListener('click',markShown);
+  function showMarked(){
     if(review.disabled||!canSelect())return;
-    type.value='';query.value='is:marked';filter();query.focus();
-  });
+    query.focus();
+    beforeReview={text:appliedQuery,type:appliedType,index,item:rows[index]};
+    type.value='';query.value='is:marked';filter(0,true);
+  }
+  function restoreFilters(){
+    if(!beforeReview||!canSelect())return;
+    const saved=beforeReview;
+    beforeReview=null;
+    query.focus();
+    type.value=saved.type;query.value=saved.text;
+    filter(saved.index,true,saved.item);
+  }
+  review.addEventListener('click',showMarked);
+  back.addEventListener('click',restoreFilters);
   clear.addEventListener('click',()=>{
     if(clear.disabled||!canSelect())return;
     query.focus();
     marked.clear();
-    if(markedOnly){
+    if(markFilter!==null){
       filter(0,true);
     }else{
       for(const row of list.children)row.setAttribute('aria-selected','false');
@@ -516,7 +565,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   all.addEventListener('click',()=>void copyMatches('lines'));
   json.addEventListener('click',()=>void copyMatches('json'));
   const close=get('-close');
-  const buttons=[close,review,clear,refresh,json,all];
+  const buttons=[close,back,review,clear,refresh,mark,json,all];
   close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
@@ -556,10 +605,22 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       // Repeating the picker shortcut must not activate a focused button.
       event.preventDefault();return;
     }
+    if(event.ctrlKey&&!event.altKey){
+      const key=event.key.toLowerCase();
+      if(event.shiftKey?key==='a':key==='m'||key==='f'){
+        event.preventDefault();
+        if(event.repeat||copying||!current(generation))return;
+        if(key==='a')markShown();
+        else if(key==='f'){query.focus();query.select();}
+        else if(beforeReview)restoreFilters();
+        else showMarked();
+        return;
+      }
+    }
     if((event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
       // WebKit can tab out to the document body while the modal stays open.
-      const last=[all,json,refresh,type].find(control=>!control.disabled);
-      const first=review.disabled?close:review;
+      const last=[all,json,mark,refresh,type].find(control=>!control.disabled);
+      const first=[back,review,clear,close].find(control=>!control.disabled);
       if(event.shiftKey&&(event.target===first||event.target===dialog)){
         event.preventDefault();last.focus();
       }else if(!event.shiftKey&&event.target===last){

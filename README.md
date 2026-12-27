@@ -609,13 +609,20 @@ select the first and last result. Plain `Home` and `End` move the cursor.
 If the pane is temporarily unavailable, press `F5` to retry.
 
 To collect several values, click their checkboxes, Shift+click a row or
-press `Insert` on the highlighted result. Marks persist as you change filters.
-Choose **Show marked** to replace the current filters with `is:marked` and
-review the list. With marks, `Ctrl+Enter` copies just those values as lines
+press `Insert` on the highlighted result. **Mark shown** (`Ctrl+Shift+A`)
+adds all matching values to the current marks. Press `Ctrl+F` to select the
+filter and try another search. For example, mark `type:path ext:rs`, then
+mark `type:url` to collect both sets.
+
+Press `Ctrl+M` or choose **Show marked** to review the entire collection.
+`Ctrl+M` again or **Back to filters** restores the previous type, search
+text and highlighted item if still present. Editing the filters during
+review starts a new search. Use `is:marked` or `is:unmarked` to filter
+directly, including `状态：已标记` and `状态：未标记` in Chinese.
+With marks, `Ctrl+Enter` copies just those values as lines
 and `Shift+Enter` copies them as JSON, both in snapshot order. Both actions
 pause while any marks are hidden. Plain Enter still copies only the highlighted
 value. **Clear marks**, refresh and closing the picker discard all marks.
-Remove `is:marked` from the query to browse unmarked items again.
 
 Use space-separated keywords in any order. For example, `type:path src .rs`
 matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
