@@ -338,8 +338,12 @@ fresh Enter may switch to the other tab and select the exact output.
 Both shells must retain their original completion counts.
 
 `scripts/test-command-output-position-webkit.py` takes the same arguments
-and uses two local jsh panes. It scrolls a plain Block output and a colored
-Chat output with Page Down, switches panes and checks the pixel positions.
+and uses two local jsh panes. With the command list at its end, Page Up
+inside a long output must change the toolbar to History. The test returns
+to the final line with Live in Block and Ctrl+End at the prompt in Chat.
+The Wayland run uses wtype in the private compositor for the shortcut.
+It then scrolls a plain Block output and a colored Chat output with Page
+Down, switches panes and checks the pixel positions.
 Splitting the window changes the line breaks in both outputs. A mix of
 short and long lines lets the test verify which source row is visible
 without using Aether's own position calculation. The test also finishes
