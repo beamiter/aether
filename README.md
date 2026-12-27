@@ -1771,7 +1771,10 @@ applies to new local terminals. A shared byte budget can limit actual retention.
 The defaults are an 18 px monospace font, the automatic shell, and 1,024 rows.
 
 **Window opacity** uses native GTK and accepts 5–100%. It defaults to 100%.
-Changes save immediately and preserve unsaved theme and terminal edits.
+Drag the slider to preview the percentage and release it to save. Arrow keys
+adjust the value in 2.5 percentage point steps. If a save fails, the slider
+returns to the last confirmed value unless you have already moved it again.
+Opacity changes preserve unsaved theme and terminal edits.
 Transparency requires a compositing
 manager on X11. Aether reports the backend limitation in **Appearance** when
 the current native surface cannot apply it.

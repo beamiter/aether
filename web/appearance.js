@@ -73,45 +73,65 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   }
 
   const opacityPercent=value=>`${Math.round(value*1000)/10}%`;
-  function acceptOpacity(settings){
+  let opacityEdit=null,opacityDrag=null;
+  function showPercent(){
+    if(opacityValue)opacityValue.textContent=opacityPercent(Number(opacity.value)/100);
+  }
+  function acceptOpacity(settings,edit=null){
     const value=Number.isFinite(settings?.opacity)&&settings.opacity>=.05&&settings.opacity<=1?settings.opacity:1;
+    // Writes are serialized, so even a superseded receipt is the newest
+    // rollback point. Only the latest edit may move the live range control.
     lastOpacitySettings={opacity:value,opacity_status:settings?.opacity_status?{...settings.opacity_status}:undefined};
+    if(opacityEdit!==edit)return false;
+    opacityEdit=null;
+    if(opacityDrag)return false;
     if(opacity){opacity.value=String(Math.round(value*1000)/10);opacity.disabled=settings?.opacity_status?.supported!==true;}
     if(opacityValue)opacityValue.textContent=opacityPercent(value);
     if(opacityMessage)opacityMessage.textContent=settings?.opacity_status?.message??'';
+    return true;
   }
   function adjustOpacity(delta,absolute){
     if(delta===undefined&&absolute===undefined||absolute!==undefined&&(typeof absolute!=='number'||!Number.isFinite(absolute)||absolute<.05||absolute>1)){
       if(lastOpacitySettings)acceptOpacity(lastOpacitySettings);
       zoomStatus('Window opacity must be between 5% and 100%.');return Promise.resolve(false);
     }
+    const edit={percent:opacity?.value};
+    opacityEdit=edit;
+    function finish(settings,success,message,warning){
+      if(acceptOpacity(settings,edit)){
+        if(warning&&opacityMessage)opacityMessage.textContent=warning.message??'';
+        if(opacity&&warning?.supported===false)opacity.disabled=true;
+        zoomStatus(message);
+      }
+      return success;
+    }
     return serialize(async()=>{
       let previous=lastOpacitySettings;
       try{
         const settings=await invoke('read_appearance'),native=settings?.opacity_status;
         if(!Number.isFinite(settings?.opacity)||settings.opacity<.05||settings.opacity>1||!native){
-          acceptOpacity(settings);zoomStatus(native?.message||'Window opacity controls are unavailable in this native build.');return false;
+          return finish(settings,false,native?.message||'Window opacity controls are unavailable in this native build.');
         }
         previous={opacity:settings.opacity,opacity_status:{...native}};
         const value=absolute??(delta===null?1:Math.max(.05,Math.min(1,Math.round((settings.opacity+delta)*1000)/1000)));
         if(value<1&&native.supported!==true){
-          acceptOpacity(settings);zoomStatus(native.message||'Window transparency is unavailable in this native build.');return false;
+          return finish(settings,false,native.message||'Window transparency is unavailable in this native build.');
         }
         if(value===settings.opacity&&native.applied===true){
-          acceptOpacity(settings);zoomStatus(`Window opacity is already ${opacityPercent(value)}.`);return true;
+          return finish(settings,true,`Window opacity is already ${opacityPercent(value)}.`);
         }
         const saved=await invoke('set_window_opacity',{opacity:value});
         if(!Number.isFinite(saved?.opacity)||Math.abs(saved.opacity-value)>1e-9||
             saved.opacity_status?.applied!==true||(value<1&&saved.opacity_status.supported!==true)){
-          acceptOpacity(previous);
-          if(opacityMessage)opacityMessage.textContent=saved?.opacity_status?.message??'';
-          if(opacity&&saved?.opacity_status?.supported===false)opacity.disabled=true;
-          zoomStatus(saved?.opacity_status?.message||'Window opacity was not confirmed by the native backend.');return false;
+          return finish(previous,false,saved?.opacity_status?.message||
+            'Window opacity was not confirmed by the native backend.',saved?.opacity_status);
         }
         // Only opacity was saved. Reloading the whole form would discard
         // pending edits and force every pane to repaint on each slider step.
-        acceptOpacity(saved);zoomStatus(`Window opacity saved: ${opacityPercent(saved.opacity)}.`);return true;
-      }catch(error){if(previous)acceptOpacity(previous);zoomStatus(`Window opacity was not confirmed: ${String(error?.message??error)}`);return false;}
+        return finish(saved,true,`Window opacity saved: ${opacityPercent(saved.opacity)}.`);
+      }catch(error){
+        return finish(previous,false,`Window opacity was not confirmed: ${String(error?.message??error)}`);
+      }
     });
   }
 
@@ -206,10 +226,26 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     });
   }
 
+  function discardDrag(){
+    if(!opacityDrag)return;
+    opacityDrag=null;
+    if(opacityEdit){
+      opacity.value=opacityEdit.percent;
+      showPercent();
+    }else if(lastOpacitySettings)acceptOpacity(lastOpacitySettings);
+  }
+  function finishDrag(){
+    // Releasing at the starting value can omit change. Allow the browser
+    // to dispatch it first, without cancelling a later gesture.
+    const drag=opacityDrag;
+    if(drag)setTimeout(()=>{if(opacityDrag===drag)discardDrag();},0);
+  }
   document.querySelector('#appearance-open').addEventListener('click', () => {
-    if (!dialog.open) dialog.showModal();
+    // Reopening can precede delivery of the previous native close event.
+    if (!dialog.open) {discardDrag();dialog.showModal();}
     void load();
   });
+  dialog.addEventListener('close',()=>{if(!dialog.open)discardDrag();});
   document.querySelector('#appearance-close').addEventListener('click', () => dialog.close());
   companion('settings').addEventListener('toggle', event => {
     // Reveal the controls below the disclosure without moving keyboard focus.
@@ -257,7 +293,19 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
       } catch (error) { status.textContent = String(error?.message ?? error); }
     });
   });
-  opacity?.addEventListener('change',()=>adjustOpacity(undefined,Number(opacity.value)/100));
+  // An input event precedes change for keyboard steps and may precede it
+  // by an entire drag. Show the live percentage without issuing writes.
+  opacity?.addEventListener('input',()=>{
+    opacityDrag=Symbol('opacity drag');
+    showPercent();
+  });
+  for(const event of ['pointerup','pointercancel','blur'])opacity?.addEventListener(event,finishDrag);
+  opacity?.addEventListener('change',()=>{
+    // Chromium can send change after Escape has dismissed the dialog.
+    if(!dialog.open){discardDrag();return;}
+    opacityDrag=null;
+    return adjustOpacity(undefined,Number(opacity.value)/100);
+  });
   function toggleCare(){
     return serialize(async()=>{
       const current=await invoke('read_appearance');

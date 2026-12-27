@@ -271,6 +271,137 @@ test('failed or mismatched font saves never apply an optimistic size or poison l
 
 const opaqueSettings=(opacity=.8)=>({...defaultSettings,selected:'dracula',theme,preferences:preferences(),opacity,
  opacity_status:{backend:'x11',supported:true,applied:true,message:'Native X11 opacity applied.'}});
+
+async function delayedOpacity(){
+ let saved=.8,offline=false;
+ const writes=[],gates=[];
+ const h=setup(async(command,args)=>{
+  if(command==='read_appearance'){
+   if(offline)throw Error('native settings unavailable');
+   return opaqueSettings(saved);
+  }
+  assert.equal(command,'set_window_opacity');
+  const gate=deferred();gates.push(gate);writes.push(args.opacity);
+  const result=await gate.promise;
+  if(result==='reject')throw Error('persist failed');
+  if(result==='unsupported')return {...opaqueSettings(saved),
+    opacity_status:{supported:false,applied:false,message:'Compositor unavailable.'}};
+  saved=args.opacity;
+  return opaqueSettings(saved);
+ });
+ await h.appearance.ready;
+ const slider=h.document.querySelector('#window-opacity'),label=h.document.querySelector('#window-opacity-value');
+ h.document.querySelector('#appearance').showModal();
+ function drag(percent){
+  slider.value=String(percent);
+  slider.handlers.input?.({target:slider});
+ }
+ function check(percent){
+  assert.equal(slider.value,String(percent));
+  assert.equal(label.textContent,percent+'%');
+  assert.equal(slider.disabled,false);
+ }
+ function release(){
+  slider.handlers.pointerup?.({target:slider});
+  return new Promise(resolve=>setTimeout(resolve,0));
+ }
+ return {writes,drag,check,release,change:()=>slider.handlers.change(),finish:result=>gates.shift().resolve(result),
+  refresh(value){saved=value;return h.control('refresh').handlers.click();},disconnect(){offline=true;}};
+}
+
+test('older opacity saves and errors leave newer slider changes visible until the final receipt',async()=>{
+ const h=await delayedOpacity();
+ h.drag(12.5);const first=h.change();await tick();
+ h.drag(15);const second=h.change();await tick();
+ assert.deepEqual(h.writes,[.125]);
+ h.finish();assert.equal(await first,true);await tick();
+ h.check(15);assert.deepEqual(h.writes,[.125,.15]);
+ h.drag(17.5);const third=h.change();
+ h.finish('reject');assert.equal(await second,false);await tick();
+ h.check(17.5);assert.deepEqual(h.writes,[.125,.15,.175]);
+ h.finish();assert.equal(await third,true);h.check(17.5);
+});
+
+test('a pending opacity save cannot rewind a live drag and a failed release restores its confirmed predecessor',async()=>{
+ const h=await delayedOpacity();
+ h.drag(12.5);const first=h.change();await tick();
+ h.drag(15);
+ h.finish();assert.equal(await first,true);await tick();
+ h.check(15);assert.deepEqual(h.writes,[.125]);
+ const released=h.change();await tick();
+ assert.deepEqual(h.writes,[.125,.15]);
+ h.finish('reject');assert.equal(await released,false);
+ h.check(12.5);assert.deepEqual(h.writes,[.125,.15]);
+});
+
+test('an obsolete unsupported receipt cannot disable a newer supported opacity change',async()=>{
+ const h=await delayedOpacity();
+ h.drag(12.5);const first=h.change();await tick();
+ h.drag(15);const second=h.change();
+ h.finish('unsupported');assert.equal(await first,false);await tick();
+ h.check(15);assert.deepEqual(h.writes,[.125,.15]);
+ h.finish();assert.equal(await second,true);h.check(15);
+});
+
+test('a save hidden by a newer drag still updates the rollback value when the next native read fails',async()=>{
+ const h=await delayedOpacity();
+ h.drag(12.5);const first=h.change();await tick();
+ h.drag(15);
+ h.finish();assert.equal(await first,true);h.check(15);
+ h.disconnect();
+ assert.equal(await h.change(),false);
+ h.check(12.5);assert.deepEqual(h.writes,[.125]);
+});
+
+test('returning the slider to its starting value without change allows a later native refresh',async()=>{
+ const h=await delayedOpacity();
+ h.drag(65);h.drag(80);
+ await h.release();
+ h.check(80);
+ await h.refresh(.6);
+ h.check(60);assert.deepEqual(h.writes,[]);
+});
+
+test('pointerup without change preserves an earlier pending save until its success or rollback',async()=>{
+ for(const outcome of ['success','reject']){
+  const h=await delayedOpacity();
+  h.drag(12.5);const pending=h.change();await tick();
+  h.drag(15);h.drag(12.5);
+  await h.release();
+  h.check(12.5);assert.deepEqual(h.writes,[.125]);
+  h.finish(outcome);
+  assert.equal(await pending,outcome==='success');
+  h.check(outcome==='success'?12.5:80);assert.deepEqual(h.writes,[.125]);
+ }
+});
+
+test('closing and immediately reopening discards an unfinished drag without saving or resetting a new one',async()=>{
+ const writes=[];
+ const h=setup(async command=>{
+  if(command!=='read_appearance')writes.push(command);
+  return opaqueSettings();
+ });
+ await h.appearance.ready;
+ const dialog=h.document.querySelector('#appearance');
+ const slider=h.document.querySelector('#window-opacity');
+ const label=h.document.querySelector('#window-opacity-value');
+ dialog.showModal();
+ slider.value='12.5';slider.handlers.input();
+ dialog.close();
+ // Chromium may dispatch change after Escape has already closed the dialog.
+ const late=slider.handlers.change();
+ h.control('open').handlers.click();
+ await late;await tick();
+ assert.equal(slider.value,'80');
+ assert.equal(label.textContent,'80%');
+ slider.value='45';slider.handlers.input();
+ dialog.handlers.close();
+ assert.equal(label.textContent,'45%');
+ dialog.close();dialog.handlers.close();
+ assert.equal(slider.value,'80');
+ assert.deepEqual(writes,[]);
+});
+
 test('opacity steps preserve unsaved preferences and do not rebuild the theme list or reapply pane fonts',async()=>{
  let stored=opaqueSettings();const writes=[],fonts=[];
  const h=setup(async(command,args)=>{
@@ -340,7 +471,8 @@ test('reset clears a saved transparency value when the current desktop has no co
 test('opacity percentage UI and bounds keep exact native values and skip confirmed no-ops',async()=>{
  let stored=opaqueSettings(1);const writes=[];
  const h=setup(async(command,args)=>{if(command==='set_window_opacity'){writes.push(args.opacity);stored={...stored,opacity:args.opacity};}return structuredClone(stored);});
- await h.appearance.ready;assert.equal(await h.appearance.opacityIncrease(),true);assert.deepEqual(writes,[]);
+ await h.appearance.ready;h.document.querySelector('#appearance').showModal();
+ assert.equal(await h.appearance.opacityIncrease(),true);assert.deepEqual(writes,[]);
  stored.opacity=.05;assert.equal(await h.appearance.opacityDecrease(),true);assert.deepEqual(writes,[]);
  const control=h.document.querySelector('#window-opacity');control.value='37.5';assert.equal(await control.handlers.change(),true);assert.deepEqual(writes,[.375]);
  for(const value of [undefined,null,'0.5',0,1.1,NaN,Infinity])assert.equal(await h.appearance.setOpacity(value),false);
@@ -350,7 +482,8 @@ test('a failed slider change restores the last native-confirmed percentage witho
  const calls=[];const h=setup(async(command,args)=>{
   calls.push([command,args]);if(command==='set_window_opacity')throw Error('persist failed');return opaqueSettings(.8);
  });
- await h.appearance.ready;const control=h.document.querySelector('#window-opacity');control.value='37.5';
+ await h.appearance.ready;h.document.querySelector('#appearance').showModal();
+ const control=h.document.querySelector('#window-opacity');control.value='37.5';
  assert.equal(await control.handlers.change(),false);assert.equal(control.value,'80');assert.equal(h.document.querySelector('#window-opacity-value').textContent,'80%');
  assert.deepEqual(calls.filter(([name])=>name==='set_window_opacity'),[['set_window_opacity',{opacity:.375}]]);
 });

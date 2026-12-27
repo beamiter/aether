@@ -45,22 +45,35 @@ def exercise(driver,owned,args):
     def applied(value):
         status=read()['opacity_status']
         return abs(status['native_opacity']-value)<.006
+    def slider_step(key,percent):
+        # Persistence can precede GTK application and WebKit's save receipt.
+        # Each Right key starts from the value rendered by the previous step.
+        step=evidence['slider_step']={'target_percent':percent}
+        driver.type('#window-opacity',key)
+        def settled():
+            control=driver.execute("""
+                const dialog=document.querySelector('#appearance');
+                return {open:dialog.open, pending:document.querySelector('#appearance-apply').disabled,
+                        percent:document.querySelector('#window-opacity').valueAsNumber,
+                        label:document.querySelector('#window-opacity-value').textContent,
+                        animating:dialog.getAnimations({subtree:true}).some(a=>a.playState==='running')};
+            """)
+            step['control']=control
+            if (not control['open'] or control['pending'] or control['animating'] or
+                    control['percent']!=percent or control['label']!=f'{percent:g}%'):
+                return False
+            snapshot=read()
+            return (abs(snapshot['opacity']-percent/100)<.001 and
+                    abs(snapshot['opacity_status']['native_opacity']-percent/100)<.006)
+        wait(settled,f'opacity {percent:g}% did not settle in WebKit, storage and GTK')
+        del evidence['slider_step']
     def slider(percent):
         # Standard native WebDriver range-control keyboard events, no JS state injection.
-        driver.type('#window-opacity','\ue011')
-        wait(lambda:requested(.05),'range Home persisted')
-        for index in range(round((percent-5)/2.5)):
-            driver.type('#window-opacity','\ue014')
-            wait(lambda expected=(5+(index+1)*2.5)/100:requested(expected),'range step persisted')
-        wait(lambda:requested(percent/100),'opacity slider saved');wait(lambda:applied(percent/100),'GTK opacity property applied')
-        # GTK readback can precede the WebKit save receipt and relayout,
-        # particularly at 100% when the Wayland explanation disappears.
-        wait(lambda:driver.execute("""
-            const dialog=document.querySelector('#appearance');
-            return dialog.open && !document.querySelector('#appearance-apply').disabled &&
-                document.querySelector('#window-opacity-value').textContent===arguments[0] &&
-                !dialog.getAnimations({subtree:true}).some(animation=>animation.playState==='running');
-        """,[f'{percent}%']),'opacity control did not finish rendering its saved value')
+        steps=round((percent-5)/2.5)
+        assert steps>=0 and 5+steps*2.5==percent
+        slider_step('\ue011',5)
+        for index in range(1,steps+1):
+            slider_step('\ue014',5+index*2.5)
     def shortcut(key):
         driver.execute("document.querySelector('#ime-input').focus()")
         if args.backend=='wayland':
@@ -75,7 +88,10 @@ def exercise(driver,owned,args):
         runtime=owned/'runtime';env.update(XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY=next(p.name for p in runtime.glob('wayland-*') if p.is_socket()))
         env['SWAYSOCK']=str(next(runtime.glob('sway-ipc.*.sock')))
     try:
-        driver.type('#appearance-open','\ue007');wait(lambda:driver.execute("return document.querySelector('#appearance').open"),'native opacity preference ready')
+        driver.type('#appearance-open','\ue007')
+        wait(lambda:driver.execute("""
+            return document.querySelector('#appearance').open && !document.querySelector('#appearance-apply').disabled;
+        """),'native opacity preference ready')
         initial=read();assert initial['opacity']==1 and applied(1),initial
         assert initial['opacity_status']['backend']==args.backend,initial
         if not initial['opacity_status']['supported']:
