@@ -296,3 +296,127 @@ test('IME candidates never switch a tab and a canceled preedit preserves the key
  assert.equal(h.buttons().length,1);
  h.key('Enter');await tick();assert.equal(h.selected[0].id,'a');
 });
+
+test('Ctrl+N/P and Ctrl+Home/End navigate available tabs while preserving query focus and editing',async()=>{
+ const rows=Array.from({length:7},(_,i)=>descriptor(i,'Tab '+i,'local',{current:i===3,available:i%2===1}));
+ const h=setup(rows);h.picker.open();h.query('tab');
+ const query=h.control('query'),buttons=h.buttons();
+ for(const [key,selected] of [['n',5],['n',1],['p',5],['Home',1],['End',5],['P',3]]){
+   assert(h.key(key,{ctrlKey:true}).defaultPrevented);
+   assert.equal(h.focused(),query);
+   assert.equal(buttons[selected].dataset.selected,'true');
+   assert.equal(query.value,'tab');
+ }
+ for(const extra of [{isComposing:true},{keyCode:229},{shiftKey:true},{altKey:true},{metaKey:true},
+   {target:h.control('close')},{getModifierState:name=>name==='AltGraph'}]){
+   assert(!h.key('n',{ctrlKey:true,...extra}).defaultPrevented);
+ }
+ assert(!h.key('Home').defaultPrevented);
+ assert(!h.key('End').defaultPrevented);
+ buttons[3].focus();
+ h.key('p',{ctrlKey:true,target:buttons[3]});
+ assert.equal(h.focused(),buttons[1]);
+ await buttons[1].handlers.click();
+ assert.deepEqual(h.selected,[rows[1]]);
+});
+
+test('a refresh before input cannot commit an intermediate query or activate the old selection',async()=>{
+ const rows=[descriptor(1,'Build one'),descriptor(2,'Build two','ssh')];
+ const h=setup(rows);h.picker.open();h.query('Build');
+ const first=h.buttons()[0],field=h.control('query');
+ field.value='two';
+ h.picker.refresh();
+ assert.equal(h.buttons()[0],first);
+ assert.equal(h.buttons().length,2);
+ h.key('ArrowDown');h.key('Enter');
+ await first.handlers.click();
+ assert.deepEqual(h.selected,[]);
+ field.handlers.input();
+ assert.equal(h.buttons().length,1);
+ await first.handlers.click();
+ assert.deepEqual(h.selected,[]);
+ h.key('Enter');await tick();
+ assert.deepEqual(h.selected,[rows[1]]);
+ assert.equal(field.value,'');assert.equal(h.buttons().length,0);
+ assert.equal(h.control('status').textContent,'');
+});
+
+test('lost compositionend recovers on blur and an implicit commit does not require keyup',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const rows=[descriptor(1,'本地'),descriptor(2,'远程','ssh')];
+ const h=setup(rows);h.picker.open();
+ const field=h.control('query');
+ field.handlers.compositionstart();
+ h.query('yuan');field.handlers.blur();h.query('远程');
+ t.mock.timers.tick(179);
+ h.control('').handlers.cancel({preventDefault(){}});
+ assert(h.control('').open);
+ assert(h.buttons().every(button=>button.disabled));
+ h.key('Enter');assert.deepEqual(h.selected,[]);
+ t.mock.timers.tick(1);
+ assert.equal(h.buttons().length,1);assert(!h.buttons()[0].disabled);
+ field.value='ben';field.handlers.input({isComposing:true});
+ h.picker.refresh();assert(h.buttons()[0].disabled);
+ field.value='本地';field.handlers.input({isComposing:false});
+ assert(!h.buttons()[0].disabled);
+ h.key('Enter');await tick();assert.deepEqual(h.selected,[rows[0]]);
+});
+
+test('canceled preedit and duplicate commits preserve button identity and the active result',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const h=setup([descriptor(1,'Build one'),descriptor(2,'Build two')]);
+ h.picker.open();h.query('Build');h.key('ArrowDown');
+ const button=h.buttons()[1],field=h.control('query');
+ field.handlers.compositionstart();h.query('');
+ field.handlers.compositionend({data:''});
+ field.value='Build';field.handlers.input({isComposing:true});
+ t.mock.timers.tick(180);field.handlers.input();
+ assert.equal(h.buttons()[1],button);
+ assert.equal(button.dataset.selected,'true');
+ assert(!button.disabled);
+ await button.handlers.click();assert.equal(h.selected[0].id,2);
+});
+
+test('canceling preedit rechecks title privacy before re-enabling matching buttons',async()=>{
+ const row=descriptor(1,'Client','local',{target:{},directory:'/work/Client'});
+ const h=setup([row]);h.picker.open();h.query('Client');
+ const old=h.buttons()[0],field=h.control('query');
+ field.handlers.compositionstart();h.query('candidate');
+ h.rows([{...row,title:'Private tab 1',directory:''}]);
+ field.value='Client';field.handlers.compositionend({data:'Client'});
+ assert.equal(h.buttons().length,0);
+ await old.handlers.click();
+ assert.deepEqual(h.selected,[]);
+});
+
+test('a late IME timer and a queued native close cannot affect a newly opened picker',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const h=setup([descriptor(1,'Local'),descriptor(2,'Remote','ssh')]);
+ h.picker.open();h.query('local');
+ const previous=h.buttons()[0],field=h.control('query'),dialog=h.control('');
+ field.handlers.compositionstart();field.handlers.blur();
+ dialog.open=false;
+ h.picker.open();dialog.handlers.close();
+ assert.equal(field.value,'');
+ assert.equal(h.buttons().length,2);
+ h.query('remote');const current=h.buttons()[0];
+ t.mock.timers.tick(250);
+ assert.equal(h.buttons()[0],current);assert(!current.disabled);
+ await previous.handlers.click();assert.deepEqual(h.selected,[]);
+ await current.handlers.click();assert.equal(h.selected[0].id,2);
+});
+
+test('a closed native dialog cannot switch again or redirect focus when a selection resolves',async()=>{
+ let resolve,focused=false;
+ const h=setup([descriptor(1,'One')],()=>new Promise(done=>{resolve=done;}),()=>{focused=true;});
+ h.picker.open();
+ const selection=h.buttons()[0].handlers.click();
+ const dialog=h.control('');dialog.open=false;
+ resolve(true);await selection;
+ assert.equal(focused,false);
+ dialog.handlers.close();
+ assert.equal(h.buttons().length,0);
+ h.picker.open();
+ assert(!h.control('query').disabled);
+ assert.equal(h.selected.length,1);
+});

@@ -139,10 +139,12 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 | `Ctrl+Alt+E` / `Ctrl+Alt+X` | Review a failure in chat / review a suggested correction |
 | `Ctrl+Shift+K` | Review clearing the current transcript, with Undo available |
 
-In **Find tab** (`Ctrl+Shift+L`), use the up and down arrows to cycle through
-available tabs or `Page Up` and `Page Down` to move a page at a time.
-Press Enter to switch. With a result focused, `Home` and `End` select the
-first or last available tab. In the search field they move the text cursor.
+In **Find tab** (`Ctrl+Shift+L`), use the up and down arrows or `Ctrl+P` and
+`Ctrl+N` to cycle through available tabs. Use `Page Up` and `Page Down` to
+move a page at a time. Press Enter to switch. In the search field,
+`Ctrl+Home` and `Ctrl+End` select the first or last available tab while
+plain `Home` and `End` move the text cursor. With a result focused, plain
+`Home` and `End` also select the first or last available tab.
 
 Combine tab filters with words or quoted phrases. For example,
 `type:local mode:unified -is:current` finds other local Unified tabs.
