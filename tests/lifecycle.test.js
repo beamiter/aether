@@ -5063,7 +5063,7 @@ test('workspace tab switches preserve two independent split ratios, selected pan
    prepared=args.targets;
    assert.deepEqual(Array.from(prepared,target=>target.owner.epoch),[1,2]);
    return {token:'aabbccdd-1122-4433-8222-aabbccddeeff',targets:prepared,
-    work:prepared.map(target=>({owner:target.owner,requires_confirmation:true,description:'A foreground job is running.'})),requires_confirmation:true};
+    work:prepared.map(target=>({owner:target.owner,reason:'foreground_job',requires_confirmation:true,description:'A foreground process is still running.'})),requires_confirmation:true};
   }
   if(name==='cancel_workspace_group_close'){cancels++;return null;}
   if(name==='commit_workspace_group_close'){
@@ -6036,7 +6036,10 @@ test('Close Marked uses one review, preserves cancel and keeps a pinned active s
   if(name==='resolve_close_local_panes')return args.owners.map(owner=>({...owner,generation:owner.generation+Number(owner.epoch!==simulatedActive)}));
   if(name==='prepare_close_local_panes'){
    targets=args.owners;
-   return {token,targets:targets.map(owner=>({...owner})),work:targets.map(owner=>({owner,description:'Owned foreground task',requires_confirmation:owner.epoch===2})),requires_confirmation:targets.some(owner=>owner.epoch===2)};
+   return {token,targets:targets.map(owner=>({...owner})),work:targets.map(owner=>({owner,
+    reason:owner.epoch===2?'foreground_job':'idle',requires_confirmation:owner.epoch===2,
+    description:owner.epoch===2?'A foreground process is still running.':'The interactive shell is idle.'})),
+    requires_confirmation:targets.some(owner=>owner.epoch===2)};
   }
   if(name==='commit_close_local_panes')return {closed:targets.map(owner=>({...owner})),failures:[],cleanup_pending:[]};
   if(name==='cancel_close_local_panes'||name==='poll_shell'||name==='ack_shell')return null;
@@ -6053,6 +6056,17 @@ test('Close Marked uses one review, preserves cancel and keeps a pinned active s
  let closing=h.click('#local-tab-close-marked');await tick();
  assert.equal(modal.open,true);
  assert.equal(h.el('#terminal-close-title').textContent,'Close marked panes with running work?');
+ const [summary,list]=h.el('#terminal-close-detail').options;
+ assert.match(summary.textContent,/2 panes.*1 of them/);
+ assert.equal(list.children.length,2);
+ for(const [i,row] of list.children.entries()){
+  const [body]=row.children;
+  assert.equal(body.children[0].textContent,'Local');
+  assert.equal(body.children[1].textContent,'Shell '+(i+1));
+  assert.equal(row.dataset.review,targets[i].epoch===2?'required':'clear');
+  assert.equal(row.children[1].textContent,targets[i].epoch===2?'Review':'Idle');
+  assert.equal(body.children.length,targets[i].epoch===2?3:2);
+ }
  assert.deepEqual(Array.from(targets,owner=>owner.epoch),[1,2]);
  assert.deepEqual(Array.from(targets,owner=>owner.generation),[2,3]);
  h.click('#terminal-close-cancel');await closing;
@@ -7364,7 +7378,7 @@ test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane cou
    if(name===(workspace?'prepare_workspace_group_close':'prepare_close_local_panes')){
     prepared=args.targets??args.owners;
     return {token:'aabbccdd-1122-4433-8222-aabbccddeeff',targets:prepared,
-     work:prepared.map(t=>({owner:t.owner??t,requires_confirmation:false,description:'idle'})),requires_confirmation:false};
+     work:prepared.map(t=>({owner:t.owner??t,reason:'idle',requires_confirmation:false,description:'The interactive shell is idle.'})),requires_confirmation:false};
    }
    if(name===(workspace?'commit_workspace_group_close':'commit_close_local_panes')){
     h.focus(failed===2?focus:'body');
@@ -7410,6 +7424,64 @@ test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane cou
 }
 
 for(const workspace of [false,true]){
+test(`marked ${workspace?'tabs':'panes'} reject unsafe close receipts and distinguish private tabs during review`,async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let epoch=0,cancels=0,commits=0;
+ const owner=()=>({epoch:++epoch,generation:1,session:String(epoch).repeat(32)});
+ const token='aabbccdd-1122-4433-8222-aabbccddeeff';
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner();
+  if(name==='activate_local_tab'){
+   const next=owner();
+   return {Ok:{owner:next,frame:{...raw,epoch:next.epoch,session:next.session},input_allowed:true}};
+  }
+  if(name==='poll_shell'||name==='ack_shell')return null;
+  if(name==='resolve_close_local_panes')return args.owners;
+  if(name===(workspace?'prepare_workspace_group_close':'prepare_close_local_panes')){
+   const targets=args.targets??args.owners;
+   // The first receipt falsely claims that a foreground job needs no confirmation.
+   const requires_confirmation=cancels>0;
+   return {token,targets,requires_confirmation,work:targets.map(t=>({owner:t.owner??t,
+    reason:'foreground_job',description:'A foreground process is still running.',requires_confirmation}))};
+  }
+  if(name===(workspace?'cancel_workspace_group_close':'cancel_close_local_panes')){
+   assert.equal(args.token,token);cancels++;return null;
+  }
+  if(name.startsWith('commit_'))commits++;
+  throw Error(name);
+ });
+ const button=workspace?'#workspace-group-close-marked':'#local-tab-close-marked';
+ for(const i of [1,2]){
+  await h.click(i===1?'#open':'#new-local-tab');
+  h.click(workspace?'#workspace-group-mark':'#local-tab-mark');
+  for(const prefix of ['local-tab','workspace-group']){
+   const rename=h.el('#'+prefix+'-rename');rename.elements={title:{value:'',focus(){}}};
+   h.click('#'+prefix+'-rename-open');rename.elements.title.value='Secret '+prefix+i;rename.handlers.submit({preventDefault(){}});
+  }
+  h.click('#workspace-group-private-title');
+ }
+ h.el('#input').value='Keep this draft';
+ await h.click(button);
+ assert.equal(cancels,1);assert.equal(commits,0);
+ assert.match(h.el('#status').textContent,/No approval was applied/);
+ const pending=h.click(button);await tick();
+ const modal=h.el('#terminal-close-review');assert.equal(modal.open,true);
+ const rows=h.el('#terminal-close-detail').options[1].children;
+ assert.equal(rows.length,2);
+ for(const [i,row] of rows.entries()){
+  const [body,state]=row.children;
+  const [location,label,detail]=body.children;
+  assert.equal(location.textContent,'Local');
+  assert.equal(location.children[0].textContent,' · Private tab '+(i+1));
+  assert.equal(label.textContent,'Private pane 1');
+  assert.equal(detail.textContent,' — A foreground process is still running.');
+  assert.equal(state.textContent,'Review');
+ }
+ h.click('#terminal-close-cancel');await pending;
+ assert.equal(modal.open,false);assert.equal(cancels,2);assert.equal(commits,0);
+ assert.equal(h.el('#input').value,'Keep this draft');assert.equal(h.el(button).disabled,false);
+});
+
 test(`closing marked ${workspace?'tabs':'panes'} preserves counts and conceals private titles even after removal`,async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  let epoch=0,targets;
@@ -7425,7 +7497,7 @@ test(`closing marked ${workspace?'tabs':'panes'} preserves counts and conceals p
   if(name===(workspace?'prepare_workspace_group_close':'prepare_close_local_panes')){
    targets=args.targets??args.owners;
    return {token:'aabbccdd-1122-4433-8222-aabbccddeeff',targets,requires_confirmation:false,
-    work:targets.map(t=>({owner:t.owner??t,requires_confirmation:false,description:'idle'}))};
+    work:targets.map(t=>({owner:t.owner??t,reason:'idle',requires_confirmation:false,description:'The interactive shell is idle.'}))};
   }
   if(name===(workspace?'commit_workspace_group_close':'commit_close_local_panes')){
    const failure=(item,error)=>workspace?{target:item,error}:{owner:item,error};
@@ -7471,7 +7543,7 @@ test('an unconfirmed SSH close never claims the remote shell is still open, incl
   if(name==='prepare_workspace_group_close'){
    targets=args.targets;
    return {token:'aabbccdd-1122-4433-8222-aabbccddeeff',targets,requires_confirmation:false,
-    work:targets.map(t=>({owner:t.owner,requires_confirmation:false,description:'idle'}))};
+    work:targets.map(t=>({owner:t.owner,reason:'idle',requires_confirmation:false,description:'The interactive shell is idle.'}))};
   }
   if(name==='commit_workspace_group_close'){
    const closed=attempt++?targets.filter(t=>t.kind==='local'):[];
