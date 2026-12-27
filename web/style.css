@@ -380,6 +380,62 @@ dialog .buttons {
 }
 #notification-settings-threshold {width: 7rem;}
 #terminal-clipboard-status:empty, #notification-settings-status:empty {display: none;}
+#terminal-close-review[open]:has(.close-panes) {
+  display: flex;
+  flex-direction: column;
+  width: min(36rem, calc(100vw - 24px));
+}
+#terminal-close-detail {overflow-wrap: anywhere;}
+#terminal-close-detail:has(.close-panes) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.close-summary {margin: 0 0 12px;}
+.close-panes {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  max-height: 46vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.close-panes:focus-visible {outline: 2px solid var(--accent); outline-offset: 2px;}
+.close-pane {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.close-pane + .close-pane {border-top: 1px solid var(--border);}
+.close-pane-body {min-width: 0;}
+.close-pane-location {font-size: .9rem; color: var(--muted); margin-bottom: 2px;}
+.close-pane-name {font-weight: 650;}
+.close-pane-reason {color: var(--muted);}
+.close-pane-state {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  font-size: .88rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-control);
+}
+.close-pane[data-review="required"] .close-pane-state {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+@media (max-height: 460px), (max-width: 420px) {
+  #terminal-close-review[open]:has(.close-panes) {padding: 12px; max-height: calc(100vh - 16px);}
+  #terminal-close-review > h2 {padding-bottom: 6px; margin-bottom: 8px;}
+  #terminal-close-review .buttons {margin-top: 8px;}
+  .close-summary {margin-bottom: 8px;}
+  .close-pane {padding: 7px 8px; gap: 6px;}
+}
 #terminal-close-confirm, #files-delete-confirm {
   background: var(--danger-soft);
   border-color: var(--danger-border);

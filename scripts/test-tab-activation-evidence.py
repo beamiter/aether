@@ -122,7 +122,7 @@ class TabCloseEvidence(unittest.TestCase):
             close_tab(self.driver, (4, "added"), (3, "original"))
 
     def test_fresh_refusal_allows_one_new_request_for_same_shell(self):
-        for status in (WORKBENCH["STALE_CLOSE"], WORKBENCH["WORK_CHANGED_CLOSE"]):
+        for status in (WORKBENCH["STALE_CLOSE"], WORKBENCH["WORK_CHANGED_CLOSE"], WORKBENCH["TIMED_OUT_CLOSE"]):
             with self.subTest(status=status):
                 self.driver.reset_mock()
                 refused = dict(self.before, status=status)
@@ -132,7 +132,9 @@ class TabCloseEvidence(unittest.TestCase):
     def test_old_commit_refusal_or_partial_result_never_repeats_close(self):
         refused = dict(self.before, status=WORKBENCH["WORK_CHANGED_CLOSE"])
         partial = dict(self.before, status="Closed 0 workspace tabs. 1 panes could not close. " + refused["status"])
-        for initial, result in [(refused, refused), (self.before, partial)]:
+        timeout = dict(self.before, status=WORKBENCH["TIMED_OUT_CLOSE"])
+        incomplete = dict(self.before, status="Closed 1 of 2 panes. 1 still open. Terminal process inspection timed out. Prepare again.")
+        for initial, result in [(refused, refused), (self.before, partial), (timeout, timeout), (self.before, incomplete)]:
             with self.subTest(status=result["status"]):
                 self.driver.reset_mock()
                 with self.assertRaisesRegex(AssertionError, "tab close did not finish"):

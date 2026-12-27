@@ -34,6 +34,10 @@ def exercise(driver,owned,output=None):
             draft:document.querySelector('#input').value,status:document.querySelector('#status').textContent,
             review:document.querySelector('#terminal-close-review').open,focused:document.activeElement?.id,
             detail:document.querySelector('#terminal-close-detail').textContent,
+            panes:[...document.querySelectorAll('#terminal-close-detail .close-pane')].map(row=>({
+              label:row.querySelector('.close-pane-name').textContent,
+              status:row.querySelector('.close-pane-state').textContent,
+              reviewed:row.dataset.review==='required'})),
             close_enabled:!document.querySelector('#local-tab-close-marked').disabled,
             current:document.querySelector('#local-tab-list [aria-current]')?.dataset.epoch??null,
             tabs:[...document.querySelectorAll('#local-tab-list button[data-epoch]')].map(tab=>({id:tab.dataset.epoch,label:tab.textContent})),
@@ -96,6 +100,10 @@ def exercise(driver,owned,output=None):
         wait(lambda:state()['review'],'grouped running-work review missing')
         review=state()
         assert review['focused']=='terminal-close-cancel',review
+        assert review['panes']==[
+            {'label':f'Shell {idle_tab}','status':'Idle','reviewed':False},
+            {'label':f'Shell {busy_tab}','status':'Review','reviewed':True}
+        ],review
         assert f'Shell {idle_tab}' in review['detail'] and f'Shell {busy_tab}' in review['detail'],review
         assert f'Shell {survivor_tab}' not in review['detail'],review
         assert f'Shell {idle_tab} —' not in review['detail'] and f'Shell {busy_tab} —' in review['detail'],review
@@ -103,6 +111,7 @@ def exercise(driver,owned,output=None):
         driver.type('#terminal-close-cancel','\ue007')
         wait(lambda:not state()['review'] and state()['close_enabled'],'batch cancellation not settled')
         cancelled=state()
+        assert not cancelled['panes'] and not cancelled['detail'],'review labels were retained after cancel'
         assert cancelled['tabs']==before['tabs'] and cancelled['layout']==before['layout'],cancelled
         assert cancelled['draft']==draft and cancelled['current']==survivor_tab and cancelled['writable'],cancelled
         assert all(alive(item) for item in [survivor,idle,busy,job]),'cancel retired a selected identity'

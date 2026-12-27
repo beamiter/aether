@@ -281,11 +281,17 @@ and flags stay with the group through restore. Use **Close tab** or **Close
 marked tabs** to close full groups. The command palette also offers **Close
 other tabs** and **Close tabs to the right**. Pinned tabs and panes are
 protected. One running-work review covers the selected groups, and Cancel
-keeps their panes, marks and drafts. On Linux, local panes share a process
-scan at each stage of the review. Aether verifies each pane separately
-and repeats the checks before closing. If the work changes before the
-group passes review, all panes stay open. If a pane starts a new job while
-other panes are closing, the final check can keep that pane open for review.
+keeps their panes, marks and drafts. The review lists each selected pane,
+its source and whether its work needs review. For long lists, use Shift+Tab
+from **Cancel** to focus the list and the arrow keys to scroll through it.
+
+On Linux, local panes share a process scan at each stage of the review.
+Aether verifies each pane separately and repeats the checks before closing.
+An incomplete scan stops the group review. If it times out, wait for system
+load to settle and start the close action again. Aether never reuses the
+previous approval. If the work changes before the group passes review, all
+panes stay open. If a pane starts a new job while others are closing, the
+final check can keep that pane open for review.
 If only some panes close, the status line reports how many closures were
 confirmed. If the connection to an SSH host was lost, verify the affected
 remote session before retrying. Select a remaining pane if its view did not
@@ -490,13 +496,14 @@ plain text around them. Each row needs at least three cache hits per miss,
 with at most 16 misses across the update. Small surfaces and styled runs
 keep the full-line fallback.
 
-At 1× and 2×, edits on consecutive rows of the active text grid can also
-mix cached plain text with new glyphs. Each row needs one continuous span
-of at least 16 cells, with at most 511 cells across the update. The spans
-can start and end in different columns. To keep antialiasing consistent in
-WebKit, the glyph atlas and canvas must each exceed 16,384 physical pixels
-when mixing the two drawing methods. At 1× this size check also applies to
-fully cached edits.
+Edits on the active text grid can also mix cached plain text with new
+glyphs. At 1×, edited spans may be separated by unchanged rows or by
+unchanged text on the same row. At 2×, each consecutive row needs one
+continuous span. Each span needs at least 16 cells and three cache hits per
+miss. The update can cover at most 511 cells and include up to 16 misses.
+To keep antialiasing consistent in WebKit, the glyph atlas and canvas must
+each exceed 16,384 physical pixels when mixing the two drawing methods.
+At 1× this size check also applies to fully cached edits.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
@@ -1807,6 +1814,13 @@ filter the search to bookmarked messages. Clear the search and choose
 **Saved** to browse them all. Bookmarks stay in memory while their messages
 remain loaded in this conversation. Switching projects or conversations
 clears them.
+
+Press Alt+Y in Find or choose **Copy…** in Results to preview excerpts
+from the current message, this page or all matching messages. **Copy
+preview** copies exactly the text in that preview. To collect excerpts from
+several messages, bookmark them first and turn on **Saved**. The preview
+accepts up to 100 matching messages and 64 KiB of text. If results change,
+refresh the preview before copying.
 
 Use **Files** to filter project paths mentioned in this conversation,
 preview a file or find its last mention.

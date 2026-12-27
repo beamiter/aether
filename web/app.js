@@ -3088,7 +3088,9 @@ function closeReviewCurrent(target){
     return !!current&&!changingTab&&!recovery&&!settingSplit&&!localTabInputPending()&&!ime.isComposing()&&
       current.groups.length===target.workspace.groups.length&&current.groups.every((group,index)=>group.id===target.workspace.groups[index].id)&&
       current.bindings.length===target.workspace.bindings.length&&current.bindings.every((binding,index)=>{
-        const old=target.workspace.bindings[index];return binding.key===old.key&&binding.viewId===old.viewId&&binding.owner===old.owner;
+        const old=target.workspace.bindings[index];
+        return binding.key===old.key&&binding.viewId===old.viewId&&binding.owner===old.owner&&
+          binding.groupId===old.groupId&&binding.privateTitle===old.privateTitle;
       });
   }
   if(!target.owners)return true;
@@ -3108,8 +3110,8 @@ function workspaceCloseSelection(mode){
   });
   if(!selection.length)return null;
   const bindings=selection.flatMap(group=>group.panes.map(key=>{
-    const binding=paneBinding(key);
-    return binding?{...binding,privateTitle:privateGroup(group)}:null;
+    const binding=paneBinding(key,group);
+    return binding?{...binding,groupId:group.id,privateTitle:privateGroup(group)}:null;
   }));
   return bindings.every(Boolean)?{mode,groups:selection,bindings}:null;
 }
@@ -3229,10 +3231,13 @@ async function closeWorkspaceGroups(mode){
     if(!closeReviewCurrent(here))return;
     const confirmed=prepared.requires_confirmation;
     if(confirmed){
-      const names=selection.groups.map(group=>workspaceGroupName(group)).join(', ');
-      const work=prepared.work.flatMap((entry,index)=>entry.requires_confirmation?
-        [`${selection.bindings[index].label} — ${entry.description}`]:[]).join(' ');
-      if(!await terminalCloseReview.request(here,{description:`${names}. ${work}`})||!closeReviewCurrent(here))return;
+      const tabs=new Map(selection.groups.map(group=>[group.id,workspaceGroupName(group)]));
+      const panes=selection.bindings.map((binding,index)=>({
+        label:binding.label,tab:tabs.get(binding.groupId),
+        source:binding.viewId?'SSH':remoteShellTabs.has(binding.key)?'Remote shell':'Local',
+        work:prepared.work[index],
+      }));
+      if(!await terminalCloseReview.request(here,{panes})||!closeReviewCurrent(here))return;
     }
     if(active){
       paused=[input.disabled,send.disabled,resize.disabled];input.disabled=send.disabled=resize.disabled=true;
@@ -3257,11 +3262,14 @@ async function closeWorkspaceGroups(mode){
   }
 }
 function batchCloseQuestion(owners,work){
-  const label=attachment=>privatePane(attachment.epoch)?privacyPaneLabel(attachment.epoch):
-    localTabMetadata.get(attachment.epoch)?.title||`Shell ${attachment.epoch}`;
-  const names=owners.map(label).join(', ');
-  const busy=work.filter(item=>item.requires_confirmation).map(item=>`${label(item.owner)} — ${item.description}`).join(' ');
-  return {description:`${names}. ${busy}`};
+  return {panes:owners.map(({epoch},index)=>{
+    const group=paneGroup(epoch), hidden=privateGroup(group);
+    return {
+      label:hidden?privacyPaneLabel(epoch,group):localTabMetadata.get(epoch)?.title||`Shell ${epoch}`,
+      tab:hidden?workspaceGroupName(group):group?.metadata?.title,
+      source:remoteShellTabs.has(epoch)?'Remote shell':'Local',work:work[index],
+    };
+  })};
 }
 async function reconcileMarkedClose(target,resolved,result){
   const closed=target.owners.filter((attachment,index)=>localTabOwners.get(attachment.epoch)===attachment&&
