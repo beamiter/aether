@@ -1113,6 +1113,9 @@ function atlasModel(){
      rect((x+1)*scale,(y+1)*scale,scale,scale,color()^text.charCodeAt(0));
      if(text==='界')rect((x+14)*scale,(y+1)*scale,scale,scale,color());},
     drawImage(source,sx,sy,sw,sh,dx,dy,dw,dh){
+     if(arguments.length===3){
+      dx=sx;dy=sy;sx=sy=0;sw=dw=source.width;sh=dh=source.height;
+     }
      assert.equal(sw,dw*scale);assert.equal(sh,dh*scale);
      assert.ok(sx>=0&&sy>=0&&sx+sw<=source.width&&sy+sh<=source.height);
      draws.push([sx,sy,sw,sh,dx,dy,dw,dh]);
@@ -1127,6 +1130,46 @@ function atlasModel(){
   }
   return {...surface(true),textureInk:()=>textureInk,loseTexture(){texture.g.isContextLost=()=>true;}};
 }
+
+test('single-row viewport translations clip either edge and replace only the exposed dirty span',()=>{
+ const owner={session:'scroll',epoch:1},options={ownedOpaqueContext:true,cursorLayer:true};
+ const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
+  cursor_col:0,cursor_row:0,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
+ const cell=(text,width=1)=>({text,width,style:0,foreground:'#ffffff',background:'#112233'});
+ const rows=Array.from({length:5},(_,y)=>({wrapped:false,cells:Array.from({length:16},(_,x)=>
+  x===4?cell('界',2):x===5?cell(' ',0):cell(String(y)))}));
+ const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:16,rows}),owner);
+ function scroll({reverse=false,scale=1,software=false,opts=options,paper,short=false,scattered=false}={}){
+  const index=reverse?0:short?3:4, cells=rows[index].cells.slice();
+  cells[4]=cell(' ');cells[5]=cell('X');
+  if(scattered)cells[15]=cell('!');
+  const move={from:reverse?0:1,to:reverse?1:0,count:short?3:4};
+  const frame=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
+   base_revision:'1',moves:[move],rows:[{index,row:{wrapped:false,cells}}]}),owner);
+  const h=atlasModel(),reference=atlasModel(),copies=[],clears=[];
+  for(const view of [h,reference]){
+   view.g.getContextAttributes=()=>({willReadFrequently:software});
+   if(paper)setTerminalPaper(view.canvas,paper);
+  }
+  paint(h.canvas,base,scale,undefined,opts);
+  const {drawImage,clearRect}=h.g;
+  h.g.drawImage=(source,...args)=>{if(source===h.canvas)copies.push(args);drawImage(source,...args);};
+  h.g.clearRect=(...args)=>{clears.push(args);clearRect(...args);};
+  paint(h.canvas,frame,scale,undefined,opts);
+  paint(reference.canvas,frame,scale,undefined,opts);
+  assert.deepEqual(h.words(),reference.words());
+  return {copies,clears};
+ }
+ for(const reverse of [false,true]){
+  assert.deepEqual(scroll({reverse}),{copies:[[0,reverse?24:-24]],clears:[]});
+ }
+ for(const settings of [{short:true},{scattered:true},{software:true},{scale:2},
+   {opts:{cursorLayer:true}},{opts:{ownedOpaqueContext:true}},{paper:'#112233'}]){
+  const {copies,clears}=scroll(settings);
+  assert.equal(copies[0].length,8);
+  assert.equal(clears.length,settings.scattered?2:1);
+ }
+});
 
 test('owned neutral atlas blits join adjacent narrow and wide tiles without crossing source rows',()=>{
  const model=atlasModel;

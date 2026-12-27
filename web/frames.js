@@ -567,18 +567,14 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll) {
   return {slots,warm:{source,width,height,columns}};
 }
 
-function planGlyphAtlas(canvas, g, frame, damage, scale, paper, ownedScroll) {
+function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
       g.globalAlpha !== 1 || g.globalCompositeOperation !== 'source-over') return null;
   let damagedCells = 0;
   for (const {first,last} of damage) damagedCells += last - first;
   if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
-    // Only default active grids may mix native and cached ink. WebKit's
-    // readback-optimized surface uses different font antialiasing.
     if (damagedCells < WARM_GLYPH_ATLAS_MIN_DAMAGE) return null;
-    const defaultScroll = ownedScroll && cellBoundedCursorContext(g) &&
-      g.getContextAttributes?.()?.willReadFrequently === false;
     return scale === 2 || (scale === 1 && defaultScroll)
       ? warmGlyphPlan(canvas,g,frame,damage,scale,paper,defaultScroll) : null;
   }
@@ -1085,7 +1081,20 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   if (canvas.style.height !== `${cssHeight}px`) canvas.style.height = `${cssHeight}px`;
   const g = moveContext ?? canvas.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0);
-  if (copy) {
+  // Default active grids can mix native and cached ink. WebKit's
+  // readback-optimized surface uses different font antialiasing.
+  const defaultScroll = copy && cursorLayer && options?.ownedOpaqueContext === true && mergeBackgrounds &&
+    cellBoundedCursorContext(g) && g.getContextAttributes?.()?.willReadFrequently === false;
+  const singleScroll = defaultScroll && scale === 1 && paper === undefined &&
+    move.count === rows.length-1 && move.from+move.to === 1 && damage.length === 1 &&
+    damage[0].y === (move.to ? 0 : rows.length-1) && damage[0].first >= 0 &&
+    damage[0].last <= frame.cols && rows[damage[0].y].length === frame.cols;
+  if (singleScroll) {
+    // The canvas edge clips exactly the discarded row, avoiding a cropped
+    // source image. Pixels outside the moved band stay in place until the
+    // opaque backgrounds below replace the exposed row's damaged span.
+    g.drawImage(canvas,0,(move.to-move.from)*rowPixels);
+  } else if (copy) {
     // Even opaque backgrounds can have partial alpha where adjacent
     // fractional columns meet. Replace the destination, including seams.
     const replace = paper !== undefined || bandRows === 1;
@@ -1107,8 +1116,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // its own offscreen contexts, and each styled glyph restores this state.
   g.font = TERMINAL_FONT; g.textBaseline = 'top';
   // Integer backing pixels allow a pixel-for-pixel copy of a glyph tile.
-  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper,
-    copy && cursorLayer && options?.ownedOpaqueContext === true) : null;
+  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper,defaultScroll) : null;
   const drawTiles = plan && !plan.warm && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan,paper));
   const batched = drawTiles && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles,paper);
   const canvasAtlas = plan?.warm || (drawTiles && !batched && drawTiles(plan.tiles));
@@ -1123,7 +1131,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     damage.every(({y,first,last}) => first >= 0 && last <= frame.cols && last <= frame.rows[y].length);
   // Raster bands already replace every pixel. Shared Canvas callers keep
   // their arbitrary-clip-compatible clear even with neutral blend properties.
-  if (!rasterized && !batched && !covered) {
+  if (!rasterized && !batched && !covered && !singleScroll) {
     if (damage.length === frame.rows.length && damage.every(span => span.first === 0 && span.last === frame.cols)) {
       g.clearRect(0, 0, width, height);
     } else if (bandRows) {
