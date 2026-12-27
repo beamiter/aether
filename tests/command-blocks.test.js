@@ -228,6 +228,67 @@ test('long blocks show and copy the retained end without warning text or stale s
   assert.equal(latest.querySelector('pre').textContent,text);
 });
 
+function outputReadingFixture(){
+  const {get,document,focused}=commandBlockDom();
+  const list=get('#command-block-list'),create=document.createElement;
+  Object.assign(list,{clientHeight:250,scrollHeight:250,getBoundingClientRect:()=>({top:10})});
+  Object.defineProperty(list,'scrollTop',{get:()=>0,set(){}});
+  document.createElement=tag=>{
+    const node=create(tag);
+    if(tag==='details')node.getBoundingClientRect=()=>({top:10,bottom:260});
+    if(tag==='textarea')Object.assign(node,{scrollHeight:1800,clientHeight:180,
+      getBoundingClientRect:()=>({top:42,bottom:222})});
+    return node;
+  };
+  let current=null,records;
+  const record={...block,output:{kind:'text',text:'line\n'.repeat(100)+'tail'}};
+  const ui=installCommandBlocks(document,{
+    getOwner:()=>current,read:async()=>({...snapshot,owner:current,blocks:records}),returnToTerminal(){},
+  });
+  const fields=()=>list.children.map(card=>card.querySelector('textarea'));
+  async function activate(next,rows=[record]){
+    current=next;records=rows;
+    ui.updateOwner();ui.setChatPresentation(true,true,rows[0].sequence,'block');
+    await new Promise(setImmediate);
+    return fields();
+  }
+  return {ui,activate,focused,record};
+}
+
+test('independent block output positions survive switching panes and a newly completed command',async()=>{
+  const f=outputReadingFixture(),peer={...owner,session:'b'.repeat(32)};
+  const [a]=await f.activate(owner);assert.equal(a.scrollTop,1620);
+  a.scrollTop=370;
+  const [b]=await f.activate(peer);assert.equal(b.scrollTop,1620);
+  b.scrollTop=740;
+  const newer={...f.record,sequence:'5',revision:'5'.repeat(64)};
+  const [restored,latest]=await f.activate({...owner,generation:3},[newer,f.record]);
+  assert.equal(restored.scrollTop,370);
+  assert.equal(latest.scrollTop,1620);
+  restored.scrollTop=0;
+  latest.scrollTop=900;
+  assert.equal((await f.activate(peer))[0].scrollTop,740);
+  assert.deepEqual((await f.activate(owner,[newer,f.record])).map(node=>node.scrollTop),[0,900]);
+  assert.equal(f.focused(),null);
+});
+
+test('block output positions expire on close, replacement, epoch changes and leaving the retained panes',async()=>{
+  for(const reason of ['close','revision','epoch','capacity','live']){
+    const f=outputReadingFixture(),[area]=await f.activate(owner);
+    area.scrollTop=380;
+    if(reason==='live')area.scrollTop=1620;
+    for(let i=0;i<(reason==='capacity'?8:1);i++){
+      const [other]=await f.activate({...owner,session:String(i).repeat(32)});
+      other.scrollTop=140;
+    }
+    if(reason==='close')f.ui.forget(owner);
+    const target=reason==='epoch'?{...owner,epoch:owner.epoch+1}:owner;
+    const record=reason==='revision'?{...f.record,revision:'c'.repeat(64)}:f.record;
+    const [current]=await f.activate(target,[record]);
+    assert.equal(current.scrollTop,1620,reason);
+  }
+});
+
 test('Unified has selectable continuous output and filters only allow visible records in a batch',async()=>{
   const {get,document}=commandBlockDom();
   const records=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),

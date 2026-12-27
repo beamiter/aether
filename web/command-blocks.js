@@ -6,9 +6,12 @@ import {installCommandBlockBatchReview,validBatchText} from './command-block-bat
 import {installCommandTimeline} from './command-timeline.js';
 import {installCommandRegions} from './command-regions.js';
 import {installOutputFilter} from './command-output-filter.js';
+import {outputPosition,restoreOutputPosition} from './command-output-lines.js';
+import {watchOutputResize} from './command-output-resize.js';
 import {commandDuration,blockNavTarget,commandBlockRange,MAX_COMMAND_BLOCKS as MAX_BLOCKS} from './command-block-navigation.js';
 import {annotatedOutput,decodeOutputAnnotations} from './command-output-annotations.js';
 import {completedReferenceRanges} from './file-preview.js';
+import {MAX_LOCAL_SHELLS} from './local-layout.js';
 
 export {commandDuration};
 
@@ -602,6 +605,24 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(!atBottom()||currentCommandBlock()||selectedRecords.size||unread)goLive();
   }
   const positions=new Map();
+  const positionKey=({session,epoch})=>JSON.stringify([session,epoch]);
+  function forget(attachment){
+    search.forget(attachment);
+    if(!attachment)return;
+    positions.delete(positionKey(attachment));
+    if(owner?.session!==attachment.session||owner?.epoch===attachment.epoch){
+      navigationAnchors.delete(attachment.session);
+      sessionFilters.delete(attachment.session);
+    }
+  }
+  const cardOutput=card=>card.querySelector('textarea')??card.querySelector('.command-block-annotated-output');
+  const outputResize=watchOutputResize(document,list,record=>{
+    if(!chat||unified||!chatVisible||controls.hidden||panel.hidden||owner!==getOwner())return;
+    const card=searchCard(record);
+    if(!card?.open||card.hidden||card.dataset.filtering)return;
+    const field=cardOutput(card);
+    if(field?.clientHeight&&!field.dataset.searchHit)return field;
+  });
   const atBottom=()=>!list.clientHeight||list.scrollHeight-list.clientHeight-list.scrollTop<4;
   const followsLive=()=>atBottom()&&!(unified&&(currentCommandBlock()||selectedRecords.size));
   function releaseNavigation(){
@@ -622,26 +643,46 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(direction<0)return (placed.findLast(item=>item.y<top-1)??placed[0])?.row;
     return placed.find(item=>item.y>top+1)?.row;
   }
-  // Keep only the identity and offset of a visible record. A full-screen
-  // application temporarily takes all the space and WebKit resets scrollTop.
+  // Remember nested scroll positions separately from the outer card. Even
+  // at the live end of the list a reader can be halfway through an output.
+  // Keep layout metrics and record identities, never nodes or captured text.
   function rememberPosition(){
-    if(!chat||!owner||!list.clientHeight||!cards.size||filter!=='all')return;
-    const top=list.getBoundingClientRect().top;
-    const anchor=!followsLive()&&[...list.children].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>top);
-    positions.delete(owner.session);
-    if(!anchor)return;
-    positions.set(owner.session,{sequence:anchor.dataset.sequence,revision:anchor.dataset.revision,
-      offset:anchor.getBoundingClientRect().top-top, latest:displayedSequence, unread});
-    if(positions.size>32)positions.delete(positions.keys().next().value);
+    if(!chat||!owner||!list.clientHeight||!cards.size||unified&&filter!=='all')return;
+    const key=positionKey(owner),outputs=new Map();
+    const top=list.getBoundingClientRect().top,bottom=top+list.clientHeight;
+    let anchor=!followsLive()&&[...list.children].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>top);
+    let output;
+    if(!unified)for(const card of list.children){
+      if(card.hidden||!card.open||card.dataset.filtering)continue;
+      const field=cardOutput(card);
+      if(!field?.clientHeight||field.scrollHeight-field.clientHeight-field.scrollTop<2||!outputEnd(field))continue;
+      if(!output){
+        const bounds=field.getBoundingClientRect();
+        if(bounds.bottom>top&&bounds.top<bottom){
+          anchor=card;output=field;
+        }
+      }
+      outputs.set(card.dataset.sequence,{revision:card.dataset.revision,...outputPosition(document,field,field===output)});
+    }
+    positions.delete(key);
+    if(!anchor&&!outputs.size)return;
+    const saved={outputs,filter};
+    if(anchor)Object.assign(saved,{sequence:anchor.dataset.sequence,revision:anchor.dataset.revision,
+      offset:(output??anchor).getBoundingClientRect().top-top,output:!!output,latest:displayedSequence,unread});
+    positions.set(key,saved);
+    if(positions.size>MAX_LOCAL_SHELLS)positions.delete(positions.keys().next().value);
   }
   function restorePosition(){
-    if(!chat||!owner||!list.clientHeight||!cards.size||filter!=='all')return;
-    const saved=positions.get(owner.session);
-    const card=saved&&searchCard(saved);
+    if(!chat||!owner||!list.clientHeight||!cards.size)return;
+    const parked=positions.get(positionKey(owner));
+    const saved=parked?.filter===filter?parked:null;
+    if(filter!=='all'&&!saved?.output)return;
+    const card=saved?.sequence&&searchCard(saved);
     if(card&&!card.hidden){
-      list.scrollTop+=card.getBoundingClientRect().top-list.getBoundingClientRect().top-saved.offset;
-      unread=saved.unread+(saved.latest?navigationRows.filter(row=>BigInt(row.sequence)>BigInt(saved.latest)).length:0);
-    }else if(!saved)list.scrollTop=list.scrollHeight;
+      const target=saved.output&&!unified?cardOutput(card)??card:card;
+      list.scrollTop+=target.getBoundingClientRect().top-list.getBoundingClientRect().top-saved.offset;
+      if(filter==='all')unread=saved.unread+(saved.latest?navigationRows.filter(row=>BigInt(row.sequence)>BigInt(saved.latest)).length:0);
+    }else if(!saved?.sequence)list.scrollTop=list.scrollHeight;
     else list.scrollTop=0;
     showLiveState();
   }
@@ -689,7 +730,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(chat){
       if(filter!=='all')setFilter('all');
       navigationAnchors.delete(owner?.session);
-      positions.delete(owner?.session);
+      if(owner)positions.delete(positionKey(owner));
       selectNavigationRecords([]);
       rangeStart=null;
       tools.open=false;
@@ -798,7 +839,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     const summary=card.querySelector('summary');
     summary.focus({preventScroll:true});
     if(!edge){summary.scrollIntoView?.({block:'nearest'});return;}
-    const output=card.querySelector('textarea')??card.querySelector('.command-block-annotated-output');
+    const output=cardOutput(card);
     if(output)output.scrollTop=edge==='bottom'?output.scrollHeight:0;
     const target=edge==='bottom'?(output??card.lastElementChild??card):summary;
     target.scrollIntoView?.({block:edge==='bottom'?'end':'start'});
@@ -858,7 +899,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
 
   function updateOwner(){
     const next=getOwner();
-    if(next!==owner)rememberPosition();
+    if(next!==owner){rememberPosition();outputResize.clear();}
     controls.hidden=!next||(chat&&!chatVisible);
     toggle.hidden=chat||!next;
     if(next===owner)return;
@@ -926,24 +967,30 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     updateNavigationControls();
   }
 
-  function showOutputEnd(card){
-    const output=card.querySelector('textarea')??card.querySelector('.command-block-annotated-output');
-    if(!output?.clientHeight)return;
+  function outputEnd(output){
+    if(!output?.clientHeight)return 0;
     const overflow=output.scrollHeight-output.clientHeight;
-    if(overflow<=0)return;
+    if(overflow<=0)return 0;
     // A final LF adds an empty row in WebKit textareas. Scrolling a short
     // capture by that one row would hide its first (possibly only) line.
     if(output.value?.endsWith('\n')){
       const lineHeight=parseFloat(document.defaultView.getComputedStyle(output).lineHeight);
-      if(overflow<=Math.ceil(lineHeight))return;
+      if(overflow<=Math.ceil(lineHeight))return 0;
     }
-    output.scrollTop=overflow;
+    return overflow;
+  }
+  function showInitialOutput(card){
+    const output=cardOutput(card),end=outputEnd(output);
+    if(!end)return;
+    const saved=owner&&positions.get(positionKey(owner))?.outputs.get(card.dataset.sequence);
+    if(saved?.revision===card.dataset.revision)restoreOutputPosition(document,output,saved);
+    else output.scrollTop=end;
   }
 
   function setChatPresentation(enabled,visible,newestCompleted,mode){
     const enteringCards=enabled&&mode!=='unified'&&(!chat||unified);
     const changed=unified!==(mode==='unified')||chatVisible!==visible||chat!==enabled;
-    if(changed){lines?.close();regions.invalidate();}
+    if(changed){lines?.close();regions.invalidate();outputResize.clear();}
     if(unified!==(mode==='unified')){
       unified=mode==='unified';
       for(const card of cards.values())renderPlainOutput.get(card)?.();
@@ -976,7 +1023,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     const open=chat||manuallyOpen;
     if(panel.hidden===open)setOpen(open);
     else if(changed)updateNavigationControls();
-    if(enteringCards)for(const card of cards.values())showOutputEnd(card);
+    if(enteringCards)for(const card of cards.values())showInitialOutput(card);
     refreshChat();
     if(wasHidden&&!hide&&!panel.hidden&&!request&&!searchForm.hidden)void search.refresh();
   }
@@ -1775,7 +1822,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       visibility=revision===undefined?null:{revision,enabled:snapshot.enabled,canUndo:snapshot.can_undo_clear};
       if(changed){
         resetRecordActions();
-        positions.delete(attachment.session);
+        outputResize.clear();
+        positions.delete(positionKey(attachment));
         if(action!=='remove'){
           filter='all';
           sessionFilters.delete(attachment.session);
@@ -1824,9 +1872,9 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       }
       bookmarkFilter.hidden=!snapshot.enabled;
       applyFilter();
-      // Show the final result on first display only. Reusing a card must
-      // preserve the user's scroll position and any active search selection.
-      for(const card of newOutputs)showOutputEnd(card);
+      // Only position new nodes. Existing cards may have a selection or
+      // a newer manual reading position from while this request was running.
+      for(const card of newOutputs)showInitialOutput(card);
       if(initial)restorePosition();
       else if(follow)list.scrollTop=list.scrollHeight;
       else if(anchor&&!anchor.hidden)list.scrollTop+=anchor.getBoundingClientRect().top-anchorTop;
@@ -1900,7 +1948,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(card&&!card.hidden)revealBlock(card,'top');
     showReadingContext();
   });
-  list.addEventListener('scroll',showLiveState,{passive:true});
+  list.addEventListener('scroll',event=>{
+    outputResize.scroll(event?.target);
+    if(!event?.target||event.target===list)showLiveState();
+  },{capture:true,passive:true});
   list.addEventListener('wheel',event=>{
     if(event.deltaY&&!event.defaultPrevented&&!event.ctrlKey&&!event.metaKey&&list.scrollHeight>list.clientHeight)
       releaseNavigation();
@@ -1938,7 +1989,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     }
   });
   return {updateOwner,setChatPresentation,openFromCommand,toggleSearch,navigateCommandBlocks,rememberPosition,restorePosition,
-    regions,goLive,followOnSubmit,forget:search.forget,
+    regions,goLive,followOnSubmit,forget,
     canFilterOutput:()=>!!lines?.isOpen()||!!filterTarget(),toggleOutputFilter,
     filterOwns:target=>!!lines?.contains(target),
     filterBy:kind=>{if(canBrowseBlocks())setFilter(kind);},

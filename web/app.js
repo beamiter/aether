@@ -1313,11 +1313,13 @@ function renderLocalTabs(focusActive=false) {
   terminalCloseReview?.refresh();
   terminalClipboard?.updateOwner();
   terminalFiles?.updateOwner();
+  // Capture the old transcript before changing the split or hiding its
+  // controls. WebKit clamps both scroll offsets as the pane geometry changes.
+  blocks.updateOwner();
   renderTerminalStage();
   renderSavedLayout();
   renderSplit();
   history.updateSearchControls();
-  blocks.updateOwner();
   refreshTerminalControls();
   terminalFocus.refresh();
   tabs.hidden=!invoke||sshSession!==null||!localTabEpochs.size||(!owner&&showLocal.disabled&&!changingTab);

@@ -24,6 +24,13 @@ function lineAt(offsets,at){
 const layoutProperties=['fontFamily','fontSize','fontWeight','fontStyle','fontVariantLigatures','fontKerning',
   'paddingLeft','paddingRight','lineHeight','letterSpacing','tabSize','whiteSpace','wordBreak','overflowWrap','unicodeBidi','direction'];
 
+// clientWidth excludes the scrollbar but rounds to whole pixels. At
+// fractional zoom, avoid rounding the layout width down by a full column.
+function outputWidth(field){
+  const fraction=field.getBoundingClientRect().width-field.offsetWidth;
+  return Math.ceil((field.clientWidth+fraction)*1000)/1000;
+}
+
 // WebKit rounds the used line height at fractional zoom. A small error
 // multiplied by 100k rows can look like thousands of soft wraps. Measure
 // two ordinary rows once at this scale instead of laying out the whole log.
@@ -103,6 +110,82 @@ function outputLayout(document,text,offsets,width,style,key,wrapped){
   }};
 }
 
+// Save the metrics of one visible output, not its text, DOM or a live style
+// object. Reconstruct the old layout only if the output reflows on return.
+function outputMetrics(document,field){
+  if(!document.defaultView?.getComputedStyle||!field.clientWidth)return null;
+  const css=document.defaultView.getComputedStyle(field),padding=parseFloat(css.paddingTop);
+  const pitch=linePitch(document,{},css);
+  if(!(pitch>0))return null;
+  return {width:outputWidth(field),pitch,padding,extra:padding+parseFloat(css.paddingBottom),
+    style:Object.fromEntries(layoutProperties.map(key=>[key,css[key]]))};
+}
+
+// Keep the same source character across repeated split/unsplit cycles.
+// Picking a new first character after each soft wrap can drift a row per
+// cycle. A manual scroll discards that character on the next observation.
+const placedRows=new WeakMap();
+export function outputPosition(document,field,visible=true,metrics=null){
+  const top=field.scrollTop,height=field.scrollHeight,prior=placedRows.get(field);
+  if(prior?.top===top&&prior.height===height)return {top,height,source:prior.source};
+  placedRows.delete(field);
+  return {top,height,metrics:visible?metrics??outputMetrics(document,field):null};
+}
+
+function firstVisibleCharacter(document,text,offsets,saved,wrapped){
+  const old=saved.metrics;
+  const row=Math.max(0,Math.floor((saved.top-old.padding)/old.pitch));
+  const within=(saved.top-old.padding)/old.pitch-row;
+  let at=offsets[row];
+  if(wrapped){
+    const mirror=outputLayout(document,text,offsets,old.width,old.style,null,true);
+    try{
+      let low=0,high=offsets[Math.min(row+1,offsets.length-1)];
+      while(low<high){
+        let mid=(low+high)>>>1;
+        if(mid>low&&/[\udc00-\udfff]/.test(text[mid]))mid--;
+        const {top}=mirror.measure(mid,null,lineAt(offsets,mid),old.pitch);
+        if(top>=(row-.5)*old.pitch)high=mid;
+        else low=mid+(text.codePointAt(mid)>0xffff?2:1);
+      }
+      at=low;
+    }finally{mirror.remove();}
+  }
+  return {at,within};
+}
+
+// Equal fractions of differently wrapped logs can refer to unrelated lines.
+// Measure only the previously visible row, and only if the layout changed.
+function outputPlacement(document,field,saved){
+  if(saved.height===field.scrollHeight||!saved.top&&!saved.source)return saved;
+  const now=(saved.source||saved.metrics)&&outputMetrics(document,field);
+  const fraction={top:saved.top*field.scrollHeight/saved.height};
+  if(!now)return fraction;
+  const text=field.value??field.textContent;
+  if(!text)return {top:0};
+  const offsets=outputLineOffsets(text);
+  const lines=offsets.length-1+Number(field.value!=null&&text.endsWith('\n'));
+  const wraps=(m,height)=>Math.abs(height-m.extra-lines*m.pitch)>2;
+  const source=saved.source??firstVisibleCharacter(document,text,offsets,saved,wraps(saved.metrics,saved.height));
+  const {at,within}=source;
+  if(!Number.isInteger(at)||at>=text.length)return fraction;
+  const line=lineAt(offsets,at);
+  let top=line*now.pitch;
+  if(wraps(now,field.scrollHeight)){
+    const mirror=outputLayout(document,text,offsets,now.width,now.style,null,true);
+    try{top=mirror.measure(at,null,line,now.pitch).top;}
+    finally{mirror.remove();}
+  }
+  return {top:Math.max(0,(Math.round(top/now.pitch)+within)*now.pitch+now.padding),source};
+}
+
+export function restoreOutputPosition(document,field,saved){
+  const {top,source}=outputPlacement(document,field,saved);
+  field.scrollTop=Math.min(Math.max(0,field.scrollHeight-field.clientHeight),top);
+  if(source)placedRows.set(field,{top:field.scrollTop,height:field.scrollHeight,source});
+  else placedRows.delete(field);
+}
+
 // WebKit leaves an unfocused textarea scrolled to its previous position and
 // does not paint its selection. Keep the query focused and reveal the hit.
 export function outputMatchView(document){
@@ -160,12 +243,7 @@ export function outputMatchView(document){
     const line=lineAt(offsets,at),wrapped=Math.abs(field.scrollHeight-extra-lines*lineHeight)>2;
     let top=line*lineHeight+padding;
     if(wrapped||mark){
-      // clientWidth excludes the scrollbar but rounds to whole pixels. At
-      // fractional zoom a DOMRect can fall just below its layout unit when
-      // written back as CSS, losing a full column. Round up by < .001px and
-      // let WebKit apply horizontal padding at the same scale as the field.
-      const fraction=field.getBoundingClientRect().width-field.offsetWidth;
-      const width=Math.ceil((field.clientWidth+fraction)*1000)/1000;
+      const width=outputWidth(field);
       const key=[wrapped,width,field.scrollHeight,document.defaultView.devicePixelRatio,
         ...layoutProperties.map(name=>style[name])].join('\0');
       if(mirror?.key!==key){
