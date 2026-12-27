@@ -1761,6 +1761,103 @@ finally:
                       "device_pixel_ratio":driver.execute("return devicePixelRatio")}), flush=True)
 
 
+def exercise_inline_history(driver, owned):
+    """Keep distinct source rows in two active PTYs while their live output advances."""
+    # Match the native bridge fixture. The foreground program is a local cat
+    # reading an owned FIFO. No agent installation, login or network is needed.
+    shutil.copy("/bin/cat", owned / "agy")
+    tool = owned / "history-feed"
+    tool.write_text(r"""#!/usr/bin/python3 -I
+import os
+from pathlib import Path
+import sys
+
+home = Path.home()
+tag = int(sys.argv[1])
+for row in range(4096):
+    print(f"\033[48;2;{row % 256};{row // 256};{tag}m{row:04} line 中文\033[0m")
+print(f"\033[2J\033[H\033[48;2;1;2;{tag}mREADY\033[0m", end="", flush=True)
+with (home / f"rows-{tag}").open("rb") as source:
+    os.dup2(source.fileno(), 0)
+os.execv(str(home / "agy"), ["agy"])
+""")
+    tool.chmod(0o700)
+
+    def state():
+        return driver.execute(READ)
+
+    def reading():
+        return driver.execute("""
+            const canvas = document.querySelector('#inline-history-canvas');
+            if (canvas.hidden) return null;
+            return {pixel:Array.from(canvas.getContext('2d').getImageData(2, 2, 1, 1).data),
+                    width:parseFloat(canvas.style.width)};
+        """)
+
+    def feed(stack, tag):
+        fifo = owned / f"rows-{tag}"
+        os.mkfifo(fifo)
+        fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        stack.callback(os.close, fd)
+        driver.type("#input", f"{shlex.quote(str(tool))} {tag}")
+        driver.type("#send", "\ue007")
+        wait_for(lambda: state()["pixel"] == [1, 2, tag, 255], "foreground fixture did not drain")
+
+        def opened():
+            if view := reading():
+                return view
+            driver.type("#ime-input", "\ue00e")
+            return None
+
+        view = wait_for(opened, "Page Up did not open the inline reader")
+        for _ in range(6):
+            previous = view
+            driver.type("#ime-input", "\ue00e")
+            view = wait_for(lambda: (current := reading()) and current != previous and current,
+                            "Page Up did not move to earlier output")
+        assert view["pixel"][2:] == [tag, 255], view
+        return fd, view
+
+    with contextlib.ExitStack() as stack:
+        driver.type("#open", "\ue007")
+        wait_for(lambda: state()["writable"], "first terminal did not open")
+        a = state()["current_tab"]
+        first, a_view = feed(stack, 123)
+        driver.type("#new-local-tab", "\ue007")
+        wait_for(lambda: (s := state())["writable"] and s["current_tab"] and s["current_tab"] != a,
+                 "second terminal did not open")
+        assert reading() is None, "first reader leaked into the second shell"
+        b = state()["current_tab"]
+        os.write(first, b"\nlate\n" * 48 + b"\033[2J\033[H\033[48;2;11;22;123mLIVE\033[0m")
+        second, b_view = feed(stack, 167)
+        driver.type("#split-local", "\ue007")
+        wait_for(lambda: state()["peer_pixel"] == [11, 22, 123, 255], "new output was missing in the peer pane")
+        assert reading() == b_view
+
+        click_tab(driver, a)
+        wait_for(lambda: reading() == a_view, "appended output displaced the first reading position")
+        assert state()["pixel"] == [11, 22, 123, 255]
+        driver.clear("#cols")
+        driver.type("#cols", "68")
+        driver.type("#resize", "\ue007")
+        wait_for(lambda: reading() == dict(a_view, width=68 * 12), "resize lost the visible source row")
+        driver.type("#ime-input", "x")
+        wait_for(lambda: reading() is None, "typing did not return to live output")
+        click_tab(driver, b)
+        wait_for(lambda: reading() == b_view, "the second pane lost its independent position")
+        click_tab(driver, a)
+        assert reading() is None
+
+        os.write(second, b"\033[3J\033[2J\033[H\033[48;2;33;44;167mCLEARED\033[0m")
+        wait_for(lambda: state()["peer_pixel"] == [33, 44, 167, 255], "peer history clear was not painted")
+        click_tab(driver, b)
+        wait_for(lambda: state()["pixel"] == [33, 44, 167, 255], "cleared pane did not return")
+        assert reading() is None, "the expired reader returned over the live pane"
+        print(json.dumps({"case": "AETHER.INLINE_HISTORY.PANES", "rows_per_shell": 4096,
+                          "source_after_append_and_resize": True, "second_source_preserved": True,
+                          "input_and_history_clear_retire_reader": True}), flush=True)
+
+
 def exercise_height_shrink(driver):
     def state():
         return driver.execute(READ)
@@ -6236,7 +6333,8 @@ def select_vim9(launch, env, explicit=None, caller_path=None):
 def run(binary, jsh, workspace, api, native, notebook=False, output_review=False, vim9=False,
         inline_graphics_only=False, history_graphics_only=False, workspace_only=False, backend="x11",
         vim_binary=None, workflow_only=False, shell_chrome_only=False, three_shells_only=False, family_probe=None,
-        channel_drag_only=False, native_task_only=False, native_device_runner=None, ide_launch=None):
+        channel_drag_only=False, native_task_only=False, native_device_runner=None, ide_launch=None,
+        inline_history_only=False):
     executable = shutil.which("WebKitWebDriver")
     if not executable:
         raise RuntimeError("run with official WebKitWebDriver")
@@ -6366,6 +6464,9 @@ def run(binary, jsh, workspace, api, native, notebook=False, output_review=False
                 if history_graphics_only:
                     exercise_history_graphics(driver, owned)
                     return
+                if inline_history_only:
+                    exercise_inline_history(driver, owned)
+                    return
                 exercise(driver, owned)
                 exercise_hyperlinks(driver, owned)
                 exercise_keyboard(driver, owned)
@@ -6418,6 +6519,7 @@ if __name__ == "__main__":
     parser.add_argument("--vim-binary", type=Path, help="exact Vim executable for an isolated native fixture")
     parser.add_argument("--inline-graphics-only", action="store_true", help="exercise real PTY image rendering and reconnect")
     parser.add_argument("--history-graphics-only", action="store_true", help="exercise projected history rendering and selection")
+    parser.add_argument("--inline-history-only", action="store_true", help="verify inline scrollback across two active PTYs")
     parser.add_argument("--family-probe", nargs=2, type=Path, metavar=("SCRIPT", "REPORT"),
                         help="run the pinned core application probe inside the live Aether PTY")
     parser.add_argument("--channel-drag-only", action="store_true",
@@ -6447,7 +6549,8 @@ if __name__ == "__main__":
     if (args.vim9 or args.ide_only) and (not (args.vim_binary or shutil.which("vim"))
                       or any(not shutil.which(tool) for tool in ("rg", "xdotool"))):
         parser.error("--vim9 requires Vim 9, ripgrep and xdotool")
-    if args.backend == "wayland" and not (args.workspace_only or args.workflow_only or args.three_shells_only or args.native_task_only):
+    if args.backend == "wayland" and not (args.workspace_only or args.workflow_only or args.three_shells_only
+                                          or args.native_task_only or args.inline_history_only):
         parser.error("--backend wayland requires a standalone journey")
     signal.signal(signal.SIGTERM, interrupted)
     if args.ide_only:
@@ -6461,4 +6564,4 @@ if __name__ == "__main__":
         vim_binary=args.vim_binary.resolve() if args.vim_binary else None, workflow_only=args.workflow_only,
         shell_chrome_only=args.shell_chrome_only, three_shells_only=args.three_shells_only, family_probe=args.family_probe,
         channel_drag_only=args.channel_drag_only, native_task_only=args.native_task_only,
-        native_device_runner=args.native_device_runner)
+        native_device_runner=args.native_device_runner, inline_history_only=args.inline_history_only)

@@ -2754,7 +2754,9 @@ def exercise_codex_history(driver, owned, codex):
     )
     tool.chmod(0o700)
     driver.command("POST", "/window/rect", {"width": 1320, "height": 800})
-    check(driver, "document.querySelector('#terminal-size').textContent === '79 × 26'", "initial grid")
+    # Native window decorations vary. Wait for the actual fitted grid before
+    # launching the CLI, including the transcript above the short prompt.
+    fitted_block_grid(driver)
     driver.type("#ime-input", tool.name + ENTER)
     pid_file = owned / "codex-pid"
     wait_for(lambda: pid_file.exists() and pid_file.stat().st_size, "Codex did not start")
@@ -2774,11 +2776,14 @@ def exercise_codex_history(driver, owned, codex):
                 const pane = document.querySelector('#active-pane');
                 const view = pane.querySelector('.viewport');
                 const style = getComputedStyle(view);
+                const cols = Math.floor((view.clientWidth - parseFloat(style.paddingLeft)
+                    - parseFloat(style.paddingRight)) / 12);
                 const rows = Math.floor((view.clientHeight - parseFloat(style.paddingTop)
                     - parseFloat(style.paddingBottom)) / 24);
                 return pane.dataset.presentation === arguments[0] &&
                     (arguments[0] === 'terminal' || pane.dataset.chatSurface === 'running') &&
-                    document.querySelector('#terminal-size').textContent === '79 × ' + rows;
+                    cols >= 40 && rows >= 14 &&
+                    document.querySelector('#terminal-size').textContent === cols + ' × ' + rows;
             })()
         """, "Codex grid did not settle in " + mode, mode)
 
@@ -2789,6 +2794,14 @@ def exercise_codex_history(driver, owned, codex):
             return False
 
         wait_for(open_reader, "Codex inline history did not open", timeout=8)
+        if mode == "block":
+            original = driver.execute(NATIVE["READ"])["current_tab"]
+            driver.type("#new-local-tab", ENTER)
+            wait_for(lambda: (s := driver.execute(NATIVE["READ"]))["writable"] and
+                     s["current_tab"] not in (None, original), "second local tab did not open")
+            assert driver.execute(f"return {canvas}.hidden"), "Codex reader leaked into the other tab"
+            NATIVE["click_tab"](driver, original)
+            check(driver, f"!{canvas}.hidden", "returning to Codex lost the inline reader")
         driver.type("#ime-input", "\ue00e")
         left, top, width, height = driver.execute(f"""
             const r = {canvas}.getBoundingClientRect();
@@ -2846,7 +2859,7 @@ def exercise_codex_history(driver, owned, codex):
                 break
             driver.type("#ime-input", "\ue00f")
         check(driver, f"{canvas}.hidden", "did not return to the live Codex session")
-    print(json.dumps({"codex_history_modes": 4, "verified_copies": len(copied),
+    print(json.dumps({"codex_history_modes": 4, "verified_copies": len(copied), "tab_restored": True,
                       "same_foreground_process": True, "page_change_clears_selection": True}), flush=True)
 
 
