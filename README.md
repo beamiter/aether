@@ -1321,11 +1321,16 @@ The host checks that dependencies have been accepted and the saved
 worktree still matches. A ready draft starts only after you confirm sharing
 and choose **Start queued task**. The queue and draft survive reopening.
 Use **Task queue** to filter by status and search across tasks and dependencies.
-Press Enter to open the first available match. **Show current task** clears
-the filters and returns focus to the selected task. Filtering dependency
-options preserves your selections. Review saved, added and removed
-dependencies, use **Remove** or **Restore** on individual items, or
-choose **Reset changes** to undo unsaved edits. **Save queue plan**
+Press `Enter` in search to open the first available match. Use `↑` / `↓`
+or `Ctrl+P` / `Ctrl+N` to browse available tasks and `Enter` to open the
+focused task. Use `Page Up` / `Page Down` to move a screen at a time or
+`Ctrl+Home` / `Ctrl+End` to jump to the first or last available task.
+`Esc` returns to search, where another `Esc` clears the filters.
+**Show current task** clears the filters and returns focus to the selected
+task. Filtering dependency options preserves your selections. Review
+saved, added and removed dependencies, use **Remove** or **Restore** on
+individual items, or choose **Reset changes** to undo unsaved edits.
+**Save queue plan**
 commits the changes. Editing a plan clears launch confirmation.
 
 ### Workspace in a browser

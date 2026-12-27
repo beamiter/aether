@@ -55,7 +55,7 @@ Vim 开启 Simple 直接查询后，在编辑区按 `Ctrl+Shift+P`，输入 `@ma
 | 连接 CLI | 选择具体条目连接。先断开已有输入视图再切换。工作区输入框中按 Ctrl+] 断开，宿主仍保留运行中的程序。 |
 | 编写 API 消息 | 点击加号新建 API conversation。草稿自动存入本地共享工作区，也可手动保存。发生并发冲突时可核对两个版本。Earlier messages、Newer messages 和 Latest 用来翻页。 |
 | 创建任务 | 加号菜单中的 Native task 打开任务表单。创建并启动、跟进、验证和验收保留各自的确认步骤。 |
-| 查看队列 | Task queue 可按状态和多个关键词筛选任务与依赖。按 Enter 打开首个可用结果。Show current task 清除筛选并定位当前任务。筛选依赖项或刷新列表会保留已选项。 |
+| 查看队列 | Task queue 可按状态和多个关键词筛选任务与依赖。在搜索框按 Enter 打开首个可用结果。用 ↑、↓ 或 `Ctrl+P`、`Ctrl+N` 选任务，按 Enter 打开。`Page Up`、`Page Down` 翻页，`Ctrl+Home`、`Ctrl+End` 跳到首尾。按 Esc 返回搜索框，再按一次清除筛选。Show current task 清除筛选并定位当前任务。筛选依赖项或刷新列表会保留已选项。 |
 | 找回命令 | 历史默认保留重复执行记录。按 `Ctrl+D` 限定当前目录，`Ctrl+O` 切换成功或失败，`Ctrl+U` 在筛选后按命令和目录去重。最多读取最近 4 MiB 内的 2,000 条记录。 |
 | 浏览工作流 | 在搜索框按 Enter 预览工作流，在参数框按 Enter 将结果插入原提示符。历史与工作流均可用 `Ctrl+N`、`Ctrl+P`、Page Up、Page Down、`Ctrl+Home`、`Ctrl+End` 浏览结果。 |
 | 切换工具 | 左侧图标栏提供终端、文件、对话、历史搜索、远程桌面、Vim9、笔记本等入口。中心工具左上角的 Terminal 返回原终端。 |

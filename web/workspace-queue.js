@@ -1,4 +1,5 @@
 import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 import {workspaceView} from './workspace-views.js';
 
 const labels=new Map([
@@ -50,7 +51,14 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   let request=0,busy=false,refreshQueued=false,nativeBusy=false,view=null,selectedIdentity=null,stale=false;
   let filter='all',entries=[],options=[],catalog=new Map();
   let planButtons=[];
-  const taskInput=bindFilterInput(query,applyFilters,controls);
+  // A refresh can rebuild either list while its field contains preedit.
+  // Only a committed input or an explicit reset may change these filters.
+  let taskText='',dependencyText='';
+  const taskInput=bindFilterInput(query,()=>{
+    if(query.value===taskText)return controls();
+    taskText=query.value;
+    applyFilters();
+  },controls);
   const dependencyInput=bindFilterInput(dependencyQuery,updateOptions,controls);
   const composing=()=>taskInput.composing||dependencyInput.composing;
   let serial=0;
@@ -84,7 +92,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   }
 
   function applyFilters(){
-    const words=terms(query.value),counts=new Map();
+    const words=terms(taskText),counts=new Map();
     let matches=0,visible=0;
     for(const entry of entries){
       const match=words.every(word=>entry.search.includes(word));
@@ -103,7 +111,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
       text(button,labels.get(key)+' · '+total);
     }
     filters.hidden=!entries.length;
-    clear.hidden=!query.value&&filter==='all';
+    clear.hidden=!taskText&&filter==='all';
     items.hidden=!visible;
     empty.hidden=!view||visible>0;
     if(!empty.hidden)empty.textContent=entries.length?'No tasks match these filters.':
@@ -114,13 +122,14 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   }
 
   function reset(){
-    query.value='';
+    taskInput.reset();
+    taskText=query.value='';
     filter='all';
     applyFilters();
   }
 
   function filterOptions(){
-    const words=terms(dependencyQuery.value),visible=[];
+    const words=terms(dependencyText),visible=[];
     for(const {option,search} of options){
       // WebKit may still display and select hidden options. Retain the
       // actual nodes, but attach only matches and existing selections.
@@ -205,7 +214,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
       selectedIdentity=next;
       confirm.checked=false;
       dependencyInput.reset();
-      dependencyQuery.value='';
+      dependencyText=dependencyQuery.value='';
       fillDependencies();
     }
     const entry=selectedEntry(),row=entry?.row;
@@ -285,7 +294,8 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   }
 
   async function openTask(entry){
-    if(busy||nativeBusy||entry&&(!entries.includes(entry)||entry.item.hidden||entry.button.disabled))return;
+    if(busy||nativeBusy||entry&&(query.value!==taskText||taskInput.composing||
+       !entries.includes(entry)||entry.item.hidden||entry.button.disabled))return;
     const controller=workspaceView(document,'Task');
     if(!controller){feedback('Native task controls are unavailable.',true);return;}
     const id=entry?.row.id;
@@ -324,6 +334,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     if(row.reason)button.append(node('span',row.reason));
     button.title=task?.available?'Open task controls':'Task controls unavailable';
     button.addEventListener('click',()=>openTask(entry));
+    button.addEventListener('keydown',event=>taskKey(event,entry));
     item.append(button);
     entry.search=normalize([heading,detail,labels.get(row.status),row.reason,...linked].join(' '));
     return entry;
@@ -375,32 +386,60 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     display(next,operation==='save'?'Queue plan saved':'Task removed from queue');
   }
 
-  function bindSearchKeys(field,onEnter,onEscape){
-    field.addEventListener('keydown',event=>{
-      if(event.defaultPrevented||event.isComposing||composing()||event.keyCode===229||
-         event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
-      if(event.key==='Escape'){
-        event.preventDefault();
-        onEscape();
-      }else if(event.key==='Enter'||event.key==='ArrowDown'){
-        event.preventDefault();
-        if(!event.repeat)onEnter(event.key);
-      }
-    });
+  function ignoreSearchKey(event){
+    return event.defaultPrevented||event.isComposing||composing()||event.keyCode===229||
+      event.metaKey||event.shiftKey||event.altKey||event.getModifierState?.('AltGraph');
   }
 
-  bindSearchKeys(query,key=>{
-    const first=entries.find(entry=>!entry.item.hidden&&!entry.button.disabled);
-    if(first){
-      if(key==='Enter')first.button.click();
-      else first.button.focus();
-    }else if(!busy&&!nativeBusy&&entries.some(entry=>!entry.item.hidden)){
-      feedback('No matching task controls are available. Refresh the queue.',true);
+  function taskKey(event,entry){
+    let key=event.key;
+    if(ignoreSearchKey(event)||event.ctrlKey&&key==='Enter'){
+      // A focused button would otherwise activate through its native default.
+      if(entry&&key==='Enter')event.preventDefault();
+      return;
     }
-  },reset);
-  function updateOptions(){filterOptions();controls();}
-  bindSearchKeys(dependencyQuery,()=>dependencies.focus(),()=>{
-    dependencyQuery.value='';updateOptions();
+    if(event.ctrlKey){
+      if(key.toLowerCase()==='n')key='ArrowDown';
+      else if(key.toLowerCase()==='p')key='ArrowUp';
+      else if(key!=='Home'&&key!=='End')return;
+    }else if(!entry&&(key==='Home'||key==='End'))return;
+    if(!['Enter','Escape','ArrowDown','ArrowUp','Home','End','PageUp','PageDown'].includes(key))return;
+    event.preventDefault();
+    if(key==='Escape'&&!entry){if(!event.repeat)reset();return;}
+    if(busy||nativeBusy||query.value!==taskText)return;
+    const matches=entries.filter(({item,button})=>!item.hidden&&!button.disabled);
+    const at=matches.indexOf(entry);
+    if(entry&&at<0)return;
+    if(!matches.length){
+      if(entries.some(({item})=>!item.hidden))feedback('No matching task controls are available. Refresh the queue.',true);
+      return;
+    }
+    if(key==='Escape'){if(!event.repeat)query.focus();return;}
+    if(key==='Enter'){if(!event.repeat)(entry??matches[0]).button.click();return;}
+    const last=matches.length-1;
+    let next;
+    if(key==='Home'||key==='End')next=key==='Home'?0:last;
+    else if(key==='PageDown'||key==='PageUp'){
+      next=pageIndex(matches,Math.max(at,0),key==='PageDown'?1:-1,items.clientHeight,row=>row.button);
+    }else if(key==='ArrowDown')next=at===last?0:at+1;
+    else next=at<=0?last:at-1;
+    const button=matches[next].button;
+    button.focus({preventScroll:true});
+    button.scrollIntoView?.({block:button.offsetHeight>items.clientHeight?'start':'nearest'});
+  }
+
+  query.addEventListener('keydown',event=>taskKey(event));
+  function updateOptions(){
+    dependencyText=dependencyQuery.value;
+    filterOptions();
+    controls();
+  }
+  dependencyQuery.addEventListener('keydown',event=>{
+    if(ignoreSearchKey(event)||event.ctrlKey||!['Escape','Enter','ArrowDown'].includes(event.key))return;
+    event.preventDefault();
+    if(event.repeat)return;
+    if(event.key==='Escape'){dependencyQuery.value='';updateOptions();}
+    else dependencies.focus();
   });
   clear.addEventListener('click',()=>{reset();query.focus();});
   current.addEventListener('click',()=>{reset();selectedEntry()?.button.focus();});

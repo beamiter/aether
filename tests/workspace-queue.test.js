@@ -171,6 +171,155 @@ test('Enter opens only a matching native view, respecting IME, key repeats, fore
   assert.deepEqual(h.launches,[]);
 });
 
+test('task arrows and Ctrl+N/P cycle available results and open the focused identity only',async()=>{
+  const h=await fixture();
+  const [first,second]=h.items().map(item=>item.children[0]);
+  h.query.input('Build');
+  assert(h.query.key('ArrowUp'));
+  assert.equal(h.document.activeElement,second);
+  assert(second.key('n',{ctrlKey:true}));
+  assert.equal(h.document.activeElement,first);
+  assert(first.key('P',{ctrlKey:true}));
+  assert.equal(h.document.activeElement,second);
+  assert(second.key('ArrowDown',{repeat:true}));
+  assert.equal(h.document.activeElement,first);
+  first.key('ArrowDown');
+  for(const event of [{repeat:true},{ctrlKey:true},{metaKey:true},{shiftKey:true},{altKey:true},
+    {keyCode:229},{isComposing:true},{getModifierState:key=>key==='AltGraph'}]){
+    assert(second.key('Enter',event),'prevent native button activation');
+  }
+  assert.deepEqual(h.opened,[]);
+  assert(second.key('Enter'));
+  await flush();
+  assert.deepEqual(h.opened,[taskId('two')]);
+  assert.equal(h.document.activeElement.id,'native-task-title');
+  assert.deepEqual(h.requests,[{operation:'read'}]);
+  assert.deepEqual(h.launches,[]);
+});
+
+test('task edge keys preserve editing, and Escape returns to the query before clearing it',async()=>{
+  const h=await fixture({selected:active});
+  const [first,,third]=h.items().map(item=>item.children[0]);
+  h.query.input('Ready');
+  h.query.focus();
+  for(const key of ['Home','End','p','n'])assert.equal(h.query.key(key),false);
+  for(const extra of [{altKey:true},{shiftKey:true},{metaKey:true},{isComposing:true},{keyCode:229}]){
+    assert.equal(h.query.key('n',{ctrlKey:true,...extra}),false);
+  }
+  assert.equal(h.document.activeElement,h.query);
+  h.query.key('End',{ctrlKey:true});
+  assert.equal(h.document.activeElement,third);
+  assert.equal(first.getAttribute('aria-current'),'true');
+  assert.equal(third.getAttribute('aria-current'),null);
+  third.key('Home');
+  assert.equal(h.document.activeElement,first);
+  first.key('End');
+  assert.equal(h.document.activeElement,third);
+  assert(third.key('Escape'));
+  assert.equal(h.document.activeElement,h.query);
+  h.query.key('Escape',{repeat:true});
+  assert.equal(h.query.value,'Ready');
+  h.query.key('Home',{ctrlKey:true});
+  assert.equal(h.document.activeElement,first);
+  first.key('Escape');
+  h.query.key('Escape');
+  assert.equal(h.query.value,'');
+  assert.deepEqual(h.opened,[]);
+  assert.deepEqual(h.launches,[]);
+  assert.deepEqual(h.requests,[{operation:'read'}]);
+});
+
+test('queue pages measure wrapped rows and unavailable gaps and advance past oversized entries',async()=>{
+  const ids=['one','two','three','four','five','six','seven'];
+  const h=await fixture({data:snapshot({
+    tasks:ids.map(id=>task(id,id,{available:id!=='two'})),rows:ids.map(id=>row(id,'ready')),
+  })});
+  const buttons=h.items().map(item=>item.children[0]),list=h.get('entries');
+  list.clientHeight=160;
+  buttons.forEach((button,i)=>{
+    button.offsetTop=[0,40,130,177,580,630,680][i];
+    button.offsetHeight=i===3?398:35;
+    button.scrollIntoView=options=>{button.alignment=options.block;};
+  });
+  h.query.key('PageDown');
+  assert.equal(h.document.activeElement,buttons[2]);
+  buttons[2].key('PageUp');
+  assert.equal(h.document.activeElement,buttons[0]);
+  list.clientHeight=190;
+  buttons[0].key('PageDown');
+  assert.equal(h.document.activeElement,buttons[3]);
+  assert.equal(buttons[3].alignment,'start');
+  buttons[3].key('PageDown');
+  assert.equal(h.document.activeElement,buttons[4]);
+  buttons[4].key('PageDown');
+  assert.equal(h.document.activeElement,buttons[6]);
+  assert.equal(buttons[6].alignment,'nearest');
+  buttons[6].key('PageDown');
+  assert.equal(h.document.activeElement,buttons[6]);
+  buttons[6].key('ArrowDown');
+  assert.equal(h.document.activeElement,buttons[0]);
+  buttons[0].key('ArrowDown');
+  assert.equal(h.document.activeElement,buttons[2]);
+  assert.deepEqual(h.opened,[]);
+});
+
+test('navigation cannot open retired, hidden or pending rows or operate through native activity',async()=>{
+  let respond;
+  const h=await fixture({call:(_,attempt)=>attempt===1?snapshot():new Promise(resolve=>{respond=resolve;})});
+  const previous=h.items()[0].children[0];
+  h.query.focus();
+  const pending=h.get('refresh').click();
+  h.query.key('End',{ctrlKey:true});
+  previous.key('Enter');
+  assert.equal(h.document.activeElement,h.query);
+  respond(snapshot({revision:'8',rows:snapshot().rows.reverse()}));
+  await pending;
+  previous.key('ArrowDown');
+  previous.key('Enter');
+  previous.fire('click');
+  assert.equal(h.document.activeElement,h.query);
+  const hidden=h.items().at(-1).children[0];
+  h.query.input('Beta');
+  hidden.key('Enter');
+  hidden.key('ArrowUp');
+  h.controller.controls(true);
+  h.query.key('p',{ctrlKey:true});
+  h.query.key('Enter');
+  assert.equal(h.document.activeElement,h.query);
+  assert.deepEqual(h.opened,[]);
+  h.controller.controls(false);
+  h.query.key('n',{ctrlKey:true});
+  assert.equal(h.document.activeElement,h.items()[1].children[0]);
+  assert.deepEqual(h.requests,[{operation:'read'},{operation:'read'}]);
+});
+
+test('a queue refresh and a status change ignore preedit until the search commits',async()=>{
+  const h=await fixture();
+  h.query.input('Build');
+  h.query.fire('compositionstart');
+  h.query.input('Beta',{isComposing:true});
+  await h.get('refresh').click();
+  assert.deepEqual(h.visible(),[taskId('one'),taskId('two')]);
+  h.state('waiting').click();
+  assert.deepEqual(h.visible(),[taskId('two')]);
+  assert.equal(h.query.key('PageDown'),false);
+  h.state('all').click();
+  h.query.fire('compositionend',{data:'Beta'});
+  assert.deepEqual(h.visible(),[taskId('three')]);
+  const list=h.get('entries');
+  list.scrollTop=70;
+  h.query.input('Beta');
+  assert.equal(list.scrollTop,70);
+  h.query.value='Build';
+  h.query.key('Enter');
+  h.items()[2].children[0].click();
+  assert.deepEqual(h.opened,[]);
+  h.query.fire('input');
+  h.query.key('Enter');
+  assert.deepEqual(h.opened,[taskId('one')]);
+  assert.deepEqual(h.requests,[{operation:'read'},{operation:'read'}]);
+});
+
 test('a late native opening cannot take focus back from a new destination',async()=>{
   let finish;
   const h=await fixture({open:(id,choose)=>new Promise(resolve=>{finish=()=>{choose(active);resolve();};})});
@@ -530,11 +679,43 @@ test('leaving the task search cannot end an overlapping dependency composition',
   assert.equal(h.get('launch').disabled,true);
 });
 
-test('changing the active task retires an unfinished dependency filter and its lock',async()=>{
+test('a refresh keeps the committed dependency filter and local edits through pending preedit',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const h=await fixture({selected:active}),filter=h.get('dependency-query');
+  const visible=()=>h.options().map(option=>option.value);
+  h.options()[0].selected=true;
+  h.get('dependencies').fire('change');
+  filter.input('Beta');
+  filter.fire('compositionstart');
   filter.input('等待',{isComposing:true});
+  filter.fire('compositionend',{data:''});
+  await h.get('refresh').click();
+  assert.deepEqual(visible(),[taskId('two'),taskId('three')]);
+  assert.deepEqual(h.selectedIds(),[taskId('two')]);
+  assert.equal(h.get('dependencies').disabled,true);
+  assert.equal(h.get('save').disabled,true);
+  filter.fire('keyup',{key:'Enter'});
+  assert.deepEqual(visible(),[taskId('two'),taskId('four')]);
+  assert.equal(h.get('dependencies').disabled,false);
+  filter.key('Escape');
+  await h.get('refresh').click();
+  t.mock.timers.tick(180);
+  assert.equal(filter.value,'');
+  assert.deepEqual(visible(),[taskId('two'),taskId('three'),taskId('four')]);
+  assert.deepEqual(h.selectedIds(),[taskId('two')]);
+  assert.deepEqual(h.requests.map(request=>request.operation),['read','read','read']);
+  assert.deepEqual(h.launches,[]);
+});
+
+test('changing the active task retires an unfinished dependency filter and its lock',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=await fixture({selected:active}),filter=h.get('dependency-query');
+  filter.input('Beta');
+  filter.input('等待',{isComposing:true});
+  filter.fire('blur');
   assert.equal(h.get('dependencies').disabled,true);
   h.choose({...active,identity:{...identity,task:taskId('three')}});
+  t.mock.timers.tick(180);
   assert.equal(filter.value,'');
   assert.equal(h.get('dependencies').disabled,false);
   assert.equal(h.options().length,3);
