@@ -1,3 +1,6 @@
+import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
+
 const shiftedCommands = new Map([
   ['p','find'],['g','goto'],['f','search'],['b','build'],['s','save_all'],['o','open'],
   ['pageup','previous_buffer'],['pagedown','next_buffer'],['w','close_buffer']
@@ -219,15 +222,32 @@ export function installProjectTools(document, command, focusVim) {
     const target=entry;
     if(await send('job',{job},'Sent to Vim.')&&entry===target&&focus)focusVim();
   }
-  function highlight(index,scroll=true) {
-    if(!items.length)return;
-    const step=index<=0?1:index>=items.length-1?-1:index>selected?1:-1;
-    let next=Math.max(0,Math.min(index,items.length-1));
+  function destination(index,key) {
+    if(!items.length)return -1;
+    if(key==='Home')return items.findIndex(item=>!item.disabled);
+    if(key==='End')return items.findLastIndex(item=>!item.disabled);
+    const step=key==='PageDown'||key==='ArrowDown'?1:-1;
+    if(key.startsWith('Page')){
+      // An expired selection remains the origin until the user moves away.
+      const available=items.filter((item,i)=>i===index||!item.disabled);
+      const start=available.indexOf(items[index]);
+      const target=pageIndex(available,start,step,choices.clientHeight,item=>item);
+      return items.indexOf(available[target]);
+    }
+    let next=index+step;
     while(items[next]?.disabled)next+=step;
-    if(!items[next])return;
-    selected=next;
-    const button=items[selected];
-    for(const node of items)node.setAttribute('aria-selected',String(node===button));
+    return items[next]?next:index;
+  }
+  function highlight(index,scroll=true) {
+    const button=items[index];
+    if(!button||button.disabled)return;
+    if(index===selected){
+      if(scroll)button.scrollIntoView({block:'nearest'});
+      return;
+    }
+    items[selected]?.setAttribute('aria-selected','false');
+    selected=index;
+    button.setAttribute('aria-selected','true');
     query.setAttribute('aria-activedescendant',button.id);
     const preview=directMenu?.previews.get(button);
     const actions=(directMenu?.actions.get(button)??[]).filter(row=>!row.button.disabled);
@@ -257,7 +277,9 @@ export function installProjectTools(document, command, focusVim) {
       }
     }
   }
-  async function lookup(refresh = false, typed = null) {
+  function draft(){return {filter:query.value,moves:[]};}
+  async function lookup(refresh = false, typed = draft()) {
+    if(input.composing||typed.filter!==query.value)return;
     retireMenu();
     if (!entry || !root.open) return;
     const target = entry, ticket = intent, filter = query.value, token=quickSource();
@@ -281,14 +303,14 @@ export function installProjectTools(document, command, focusVim) {
       const result = await command('lookup', {entryId: entry, folder, query: filter, refresh,...(token?{quickSource:token}:{})});
       if (ticket !== intent || entry !== target || query.value !== filter || !root.open) return;
       if (result.kind !== 'choices' || !result.value.id || !Array.isArray(result.value.entries)) throw Error('Invalid Vim project choices.');
-      pendingQuery=null;
       const page = result.value;
       queryMenu=!!page.quick_query;
       if(queryMenu)quickDraft={filter,extended};
       if(queryMenu&&(!token||token!==quickSource())){sourceChanged();return;}
       if (page.scanning) {
-        status.textContent = 'Reading project files…'; scanning = setTimeout(() => void lookup(), 180); return;
+        status.textContent = 'Reading project files…'; scanning = setTimeout(() => void lookup(false,typed), 180); return;
       }
+      pendingQuery=null;
       const matches=queryMenu&&page.entries.some(item=>item.direct);
       if(matches){
         choices.dataset.matches='';
@@ -344,9 +366,9 @@ export function installProjectTools(document, command, focusVim) {
       }));
       choices.scrollTop=0;
       query.setAttribute('aria-expanded',String(!!page.entries.length));
-      // A down-arrow can precede the WebKit debounce and the host reply.
-      // Apply it to this draft only. No hidden result is ever submitted.
-      highlight(typed?.offset??0,!!typed?.offset);
+      // Page height and enabled targets are known only after rendering.
+      // Replay this draft's navigation once, without activating any row.
+      highlight(typed.moves.reduce(destination,0),!!typed.moves.length);
       const quickfixHint=hasQuickfix()&&filter.startsWith('&')?
         (filter.trim()==='&'?'Type to filter quickfix entries. Enter opens the Vim picker.':
           'No local matches. Press Enter to search the full list in Vim.'):'';
@@ -357,9 +379,9 @@ export function installProjectTools(document, command, focusVim) {
       controls();
       // An early Enter can open a lone prefilled picker. Never let it
       // choose an unseen target, even if only one button is enabled.
-      if(typed?.preview){
+      if(typed.preview){
         if(matches&&!peek.hidden)directMenu?.previews.get(items[selected])?.click();
-      }else if(queryMenu&&typed?.confirm&&!matches&&page.entries.length===1)items[0]?.click();
+      }else if(queryMenu&&typed.confirm&&!matches&&page.entries.length===1)items[0]?.click();
     } catch (error) { if (ticket === intent) {
       if(token)quickDraft={filter,extended};
       pendingQuery=null;status.textContent = String(error?.message ?? error);
@@ -371,6 +393,7 @@ export function installProjectTools(document, command, focusVim) {
   }
   function showField(name,prefix='') {
     if(!entry)return;
+    input.reset();
     const opening=!root.open;
     if(opening)root.open=true;
     setPicker(name==='find'||name==='goto');
@@ -403,37 +426,37 @@ export function installProjectTools(document, command, focusVim) {
     else void runJob({kind:name},true);
   }
   function leaveTools(){
-    retireMenu();root.open=false;setPicker(false);focusVim();
+    input.reset();retireMenu();root.open=false;setPicker(false);focusVim();
   }
   root.addEventListener('toggle', () => {
     // Opening <details> queues its toggle event. A quick Enter may have
     // already started the lookup by the time the event reaches us.
-    if (!root.open){setPicker(false);retireMenu();}
-    else if(!pendingQuery&&!queryMenu&&!sending)void lookup();
+    if (!root.open){input.reset();setPicker(false);retireMenu();}
+    else if(!pendingQuery&&!queryMenu&&!sending&&!choices.children.length)void lookup();
   });
   root.addEventListener('keydown',event=>{
-    if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||event.keyCode===229)return;
+    if(event.key!=='Escape'||input.composing||event.defaultPrevented||event.isComposing||event.keyCode===229)return;
     event.preventDefault();event.stopPropagation();
     if(!event.repeat)leaveTools();
   });
   function scheduleLookup(){
-    quickDraft=null;
+    // A second input event can follow the same committed IME text.
+    if(pendingQuery?.filter===query.value)return;
+    if(quickDraft?.filter!==query.value)quickDraft=null;
     retireMenu();status.textContent='';
     if(entry&&root.open){
-      pendingQuery=quickSource()?{confirm:false}:null;
-      if(pendingQuery)quickDraft={filter:query.value,extended:vocabulary()};
-      scanning=setTimeout(()=>void lookup(false,pendingQuery),140);
+      const typed=pendingQuery=draft();
+      if(quickSource()&&!quickDraft)quickDraft={filter:query.value,extended:vocabulary()};
+      scanning=setTimeout(()=>void lookup(false,typed),140);
     }
   }
-  query.addEventListener('input', event=>{
-    if(event.isComposing)retireMenu();else scheduleLookup();
-  });
-  query.addEventListener('compositionend',scheduleLookup);
+  const input=bindFilterInput(query,scheduleLookup,retireMenu);
   query.addEventListener('blur',()=>{
     if(pendingQuery){pendingQuery.confirm=false;pendingQuery.preview=false;}
   });
   query.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.shiftKey)return;
+    if(input.composing||event.defaultPrevented||event.isComposing||event.keyCode===229||
+        event.altKey||event.metaKey||event.shiftKey||event.getModifierState?.('AltGraph'))return;
     const key=event.key;
     const selectedAction=event.ctrlKey&&key.length===1&&!peek.hidden?
       directMenu?.actions.get(items[selected])?.find(row=>row.shortcut===key.toLowerCase()&&!row.button.disabled):null;
@@ -466,18 +489,22 @@ export function installProjectTools(document, command, focusVim) {
       else void lookup();
       return;
     }
-    const destination=event.ctrlKey?
-      ({Home:0,End:items.length-1,n:selected+1,p:selected-1})[key]:
-      ({ArrowUp:selected-1,ArrowDown:selected+1,PageUp:selected-8,PageDown:selected+8})[key];
-    if(Number.isInteger(destination)){
-      event.preventDefault();
-      if(!items.length&&pendingQuery){
-        const delta=({ArrowDown:1,ArrowUp:-1,PageDown:8,PageUp:-8,n:1,p:-1})[key];
-        if(delta)pendingQuery.offset=Math.max(0,Math.min(255,(pendingQuery.offset??0)+delta));
-        return;
-      }
-      highlight(destination);
+    let move=key;
+    if(event.ctrlKey){
+      if(key.toLowerCase()==='n')move='ArrowDown';
+      else if(key.toLowerCase()==='p')move='ArrowUp';
+      else if(key!=='Home'&&key!=='End')return;
+    }else if(!['ArrowUp','ArrowDown','PageUp','PageDown'].includes(key))return;
+    event.preventDefault();
+    if(pendingQuery){
+      // Moving after an early Enter must not retarget a queued preview.
+      pendingQuery.confirm=pendingQuery.preview=false;
+      const {moves}=pendingQuery;
+      if(move==='Home'||move==='End')moves.length=0;
+      if(moves.length<256)moves.push(move);
+      return;
     }
+    highlight(destination(selected,move));
   });
   build.addEventListener('input',controls);
   el('palette').addEventListener('click',()=>{
@@ -496,8 +523,8 @@ export function installProjectTools(document, command, focusVim) {
     el(id).addEventListener('click',()=>shortcut(kind));
   }
   el('lookup').addEventListener('submit', e => { e.preventDefault(); void lookup(); });
-  el('parent').addEventListener('click', () => { folder = folder.split('/').slice(0,-1).join('/'); query.value = ''; describe(); void lookup(); });
-  el('refresh').addEventListener('click', () => { folder = query.value = ''; describe(); void lookup(true); });
+  el('parent').addEventListener('click', () => { input.reset();folder = folder.split('/').slice(0,-1).join('/'); query.value = ''; describe(); void lookup(); });
+  el('refresh').addEventListener('click', () => { input.reset();folder = query.value = ''; describe(); void lookup(true); });
   el('search').addEventListener('submit', e => {
     e.preventDefault();
     if(activity?.value.search.running)return;
@@ -518,6 +545,7 @@ export function installProjectTools(document, command, focusVim) {
       const previousSource=source, previousActivity=activity, previousQuick=quickSource();
       source=target?view.workbenchSource??null:null;
       if (target !== entry) {
+        input.reset();
         retireMenu(); folder = query.value = ''; sending = false; entry = target; activity = null;setPicker(false);
         quickDraft=null;
         el('search-query').value = el('build-command').value = status.textContent = '';

@@ -2235,8 +2235,11 @@ Hover over a disabled command for its reason.
 With Vimrc v15, press **Ctrl+Shift+P** in the editor. Try `%test` to
 switch to another named local buffer or `=warning` to jump to a diagnostic
 in the current file. Aether shows up to eight matches from Vim's latest
-snapshot. A **[+]** marks unsaved changes. Use **↑** or **↓** and **Enter**,
-or click a result. **Ctrl+O** in Vim returns to the previous location.
+snapshot. A **[+]** marks unsaved changes. Use **↑** / **↓** or **Ctrl+P** /
+**Ctrl+N** to select a result. **Page Up** and **Page Down** move by the
+visible list height. **Ctrl+Home** and **Ctrl+End** jump to the first and
+last available entries. Press **Enter** or click a result to open it.
+**Ctrl+O** in Vim returns to the previous location.
 
 If you press **Enter** before matches appear, review the results and
 press it again to confirm. A changed target becomes unavailable in place.

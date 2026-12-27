@@ -245,7 +245,10 @@ function fixture(){
   let focused=null,lookup=null;
   const make=()=>({
     value:'',events:{},attributes:{},dataset:{},children:[],
-    addEventListener(event,fn){this.events[event]=fn;},
+    addEventListener(event,fn){
+      const previous=this.events[event];
+      this.events[event]=previous?e=>{previous(e);return fn(e);}:fn;
+    },
     setAttribute(name,value){this.attributes[name]=value;},removeAttribute(name){delete this.attributes[name];},
     querySelector(){return this.submit??={};},replaceChildren(...nodes){this.children=nodes;},
     append(...items){this.children.push(...items);},
@@ -386,6 +389,128 @@ function typeQuery(h,text){
   h.el('query').value=text;
   h.el('query').events.input({});
 }
+test('Vim paging follows rendered rows, skips unavailable choices and remeasures after resize',async()=>{
+  const h=fixture(),list=h.el('choices'),field=h.el('query');
+  const current=()=>field.attributes['aria-activedescendant'];
+  h.update('one',2,quickSimple,'source');
+  h.defer({kind:'choices',value:{id:'test',quick_query:true,entries:Array.from({length:8},(_,i)=>({
+    title:'row '+i,key:String(i),direct:true,unavailable:i===1?'disabled':''
+  }))}});
+  typeQuery(h,'%main');h.key('Enter');await settle();
+  list.clientHeight=105;
+  [0,30,60,100,220,250,280,310].forEach((top,i)=>{list.children[i].offsetTop=top;});
+  h.key('PageDown');
+  assert.equal(current(),'vproject-choice-3');
+  h.key('PageDown');
+  assert.equal(current(),'vproject-choice-4','a tall result still allows progress');
+  list.clientHeight=65;
+  h.project.update({entryId:'one',connected:true,ptyLive:true,workbenchSource:'source',
+    expiredChoices:{menu:'test',keys:['6']}});
+  h.key('PageDown');
+  assert.equal(current(),'vproject-choice-5');
+  h.key('PageDown');
+  assert.equal(current(),'vproject-choice-7');
+  h.key('PageUp');
+  assert.equal(current(),'vproject-choice-5');
+  h.key('Home');h.key('End');h.key('PageUp',{shiftKey:true});
+  assert.equal(current(),'vproject-choice-5');
+  h.key('Enter');await settle();
+  assert.equal(h.calls.at(-1).body.key,'5');
+});
+test('early navigation resolves against the actual file menu and shares a single lookup',async()=>{
+  for(const quick of [true,false]){
+    const h=fixture(),list=h.el('choices');
+    if(quick)h.update('one',2,quickSimple,'source');
+    let resolve;
+    h.defer(new Promise(done=>{resolve=done;}));
+    list.clientHeight=75;
+    list.replaceChildren=(...rows)=>{
+      list.children=rows;
+      rows.forEach((row,i)=>{row.offsetTop=30*i;});
+    };
+    typeQuery(h,'src');
+    h.key('PageDown');h.key('Home',{ctrlKey:true});
+    h.key('Enter');h.key('Enter');
+    h.key('End',{ctrlKey:true});h.key('PageUp');h.key('p',{ctrlKey:true});
+    resolve({kind:'choices',value:{id:'file',entries:Array.from({length:7},(_,i)=>({title:'src'+i,key:String(i)}))}});
+    await settle();
+    assert.deepEqual(h.calls.map(c=>c.name),['lookup']);
+    assert.equal(h.el('query').attributes['aria-activedescendant'],'vproject-choice-3');
+    assert.deepEqual(list.children[3].scroll,{block:'nearest'});
+    h.key('Enter');await settle();
+    assert.equal(h.calls.at(-1).body.key,'3');
+  }
+});
+test('a project index scan keeps navigation and a queued details toggle cannot replace the file menu',async()=>{
+  const h=fixture(),field=h.el('query');
+  h.root.open=false;
+  h.project.shortcut('find');
+  h.defer({kind:'choices',value:{id:'scanning',scanning:true,entries:[]}});
+  typeQuery(h,'src');h.key('End',{ctrlKey:true});h.key('Enter');await settle();
+  assert.match(h.el('status').textContent,/Reading project files/);
+  h.defer(null);
+  h.key('Enter');await settle();
+  assert.equal(field.attributes['aria-activedescendant'],'vproject-choice-2');
+  const button=h.el('choices').children[2];
+  h.root.events.toggle();await settle();
+  assert.equal(h.el('choices').children[2],button);
+  assert.deepEqual(h.calls.map(c=>c.name),['lookup','lookup']);
+  h.key('Enter');await settle();
+  assert.equal(h.calls.at(-1).body.key,'B');
+});
+test('changing selection while a read-only preview is pending withdraws the activation',async()=>{
+  const h=fixture();
+  h.update('one',2,{...quickSimple,file_picker:true},'source');
+  let resolve;
+  h.defer(new Promise(done=>{resolve=done;}));
+  typeQuery(h,'[test');h.key('Enter',{ctrlKey:true});h.key('ArrowDown');
+  resolve({kind:'choices',value:{id:'tests',quick_query:true,entries:[
+    {title:'alpha',key:'jump-a',preview:'peek-a',direct:true},
+    {title:'beta',key:'jump-b',preview:'peek-b',direct:true},
+  ]}});
+  await settle();
+  assert.deepEqual(h.calls.map(c=>c.name),['lookup']);
+  assert.equal(h.el('query').attributes['aria-activedescendant'],'vproject-choice-1');
+  h.key('Enter',{ctrlKey:true});await settle();
+  assert.equal(h.calls.at(-1).body.key,'peek-b');
+});
+test('Vim preedit retires displayed results and waits for the final WebKit commit',async()=>{
+  const h=fixture(),field=h.el('query');
+  h.update('one',2,quickSimple,'source');
+  h.defer(directRows);
+  typeQuery(h,'%main');h.key('Enter');await settle();
+  const previous=h.el('choices').children[0];
+  field.events.compositionstart();
+  h.key('Enter');previous.click();
+  field.value='%中';
+  field.events.input({isComposing:true});
+  field.events.compositionend({data:''});
+  h.key('Enter');
+  h.el('lookup').events.submit({preventDefault(){}});
+  h.root.events.keydown({key:'Escape',preventDefault(){},stopPropagation(){}});
+  assert.equal(h.root.open,true);assert.equal(h.calls.length,1);
+  typeQuery(h,'%中文');field.events.keyup({key:'Enter'});
+  h.key('ArrowDown');field.events.input({});h.key('Enter');await settle();
+  assert.deepEqual(h.calls.map(c=>c.body.query),['%main','%中文']);
+  const current=h.el('choices').children[1];
+  assert.equal(current.attributes['aria-selected'],'true');
+  h.key('Enter');await settle();
+  assert.equal(h.calls.at(-1).body.key,'second');
+});
+test('a deferred composition cannot submit or replace another Vim entry or reopened picker',async()=>{
+  for(const action of ['entry','close','picker']){
+    const h=fixture(),field=h.el('query');
+    h.update('one',2,quickSimple,'source');
+    field.value='%输入';field.events.input({isComposing:true});
+    field.events.blur();
+    if(action==='entry')h.update('two');
+    if(action==='close'){h.root.open=false;h.root.events.toggle();}
+    if(action==='picker')h.project.shortcut('goto');
+    await settle();
+    field.events.keyup({key:'Enter'});h.key('Enter');await settle();
+    assert.deepEqual(h.calls.map(c=>c.name),action==='picker'?['lookup','choose']:action==='close'?[]:['lookup']);
+  }
+});
 test('extended Simple hints follow the live source and a stale prefix cannot turn into a file',async()=>{
   const h=fixture(),detail=h.el('detail');
   h.update('one',2,quickSimple,'old');
