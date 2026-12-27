@@ -459,6 +459,183 @@ test('frozen run details quote command controls and carry the comparison bounds'
 
 const comparisonHeader='--- Earlier retained output\n+++ Later retained output\n';
 
+// Exercise the single-mark fallback with real text boundaries and colored
+// lines, even on Node where CSS Custom Highlight is not available.
+function comparisonFixture(text,before='',after=''){
+  const {document,get,focused}=commandBlockDom();
+  const review=id=>get('#command-review-'+id);
+  const create=document.createElement;
+  function body(node){
+    Object.defineProperty(node,'textContent',{
+      set(value){this.children=[value];},
+      get(){return this.children.map(child=>typeof child==='string'?child:child.textContent).join('');},
+    });
+    node.replaceChildren=function(...children){this.children=children;};
+    node.nodeType=1;
+    return node;
+  }
+  document.createElement=tag=>body(create(tag));
+  for(const id of ['diff','left','right'])body(review(id));
+  const navigation=installComparisonNavigation(document),query=review('query');
+  const render=(diff,a=before,b=after)=>navigation.render(diff,...[a,b].map(value=>({...block,output:{kind:'text',text:value}})));
+  render(text);
+  query.select=()=>{query.selected=true;};
+  const key=(key,flags={})=>{
+    let prevented=false;
+    navigation.keydown({key,target:query,preventDefault(){prevented=true;},stopPropagation(){},...flags});
+    return prevented;
+  };
+  const search=value=>{query.value=value;query.events.input();};
+  const count=()=>review('matches').textContent;
+  const marks=()=>['diff','left','right'].flatMap(id=>review(id).children.flatMap(node=>
+    node?.tagName==='SPAN'?node.children:node)).filter(node=>node?.tagName==='MARK').map(node=>node.textContent);
+  return {review,navigation,query,key,search,count,marks,render,focused};
+}
+
+test('comparison find respects literal Unicode and preserves colored changes and exact diff text',()=>{
+  const text=comparisonHeader+'@@ -1,2 +1,2 @@\n-🧪.[TEST]\n+文.[test]\n same\n';
+  const h=comparisonFixture(text);
+  assert.equal(h.key('f',{ctrlKey:true,target:h.review('diff')}),true);
+  assert.equal(h.focused(),h.query);
+  assert.equal(h.query.selected,true);
+  h.search('.[test]');
+  assert.equal(h.count(),'1 / 2 · Line 4');
+  assert.deepEqual(h.marks(),['.[TEST]']);
+  h.key('Enter');
+  assert.deepEqual(h.marks(),['.[test]']);
+  h.search('.[test]');
+  h.key('F7');
+  assert.equal(h.count(),'2 / 2 · Line 5');
+  assert.equal(h.review('diff').children[4].dataset.current,'true');
+  assert.deepEqual(h.marks(),['.[test]']);
+  h.key('F3',{shiftKey:true});
+  assert.deepEqual(h.marks(),['.[TEST]']);
+  assert.equal(h.review('diff').textContent,text);
+  h.search('missing');
+  assert.equal(h.count(),'No matches');
+  assert.ok(h.review('find-next').disabled);
+  assert.deepEqual(h.marks(),[]);
+  assert.equal(h.review('diff').textContent,text);
+});
+
+test('Both outputs searches the captures independently and returns focus to the active side on Escape',()=>{
+  const h=comparisonFixture(' identical 文\n','old\n文','文\nnew');
+  assert.equal(h.review('changes').hidden,true);
+  h.search('文');
+  assert.equal(h.count(),'1 / 1 · Line 1');
+  h.review('source').click();
+  assert.equal(h.count(),'1 / 2 · Before 2');
+  h.review('find-prev').click();
+  assert.equal(h.count(),'2 / 2 · After 1');
+  h.review('find-next').click();
+  assert.equal(h.count(),'1 / 2 · Before 2');
+  h.key('Enter',{shiftKey:true});
+  assert.equal(h.key('Escape'),true);
+  assert.equal(h.focused(),h.review('right'));
+  assert.equal(h.count(),'');
+  assert.deepEqual(h.marks(),[]);
+  assert.equal(h.query.value,'');
+  h.search('文文');
+  assert.equal(h.count(),'No matches');
+  h.search(block.command);
+  assert.equal(h.count(),'No matches');
+  assert.equal(h.review('left').textContent,'old\n文');
+  assert.equal(h.review('right').textContent,'文\nnew');
+});
+
+test('dense comparison hits are bounded per view and keep the second capture reachable',()=>{
+  const text='a\n'.repeat(8192),h=comparisonFixture(text,text,'a');
+  h.search('A');
+  assert.equal(h.count(),'1 / 4096+ · Line 1');
+  h.key('F3',{shiftKey:true});
+  assert.equal(h.count(),'4096 / 4096+ · Line 4096');
+  assert.equal(h.review('diff').children.length,3);
+  assert.equal(h.review('diff').textContent,text);
+  h.review('source').click();
+  h.key('F3',{shiftKey:true});
+  assert.equal(h.count(),'4097 / 4097+ · After 1');
+  assert.deepEqual(h.marks(),['a']);
+  assert.equal(h.review('left').textContent,text);
+  h.render('unrelated');
+  assert.equal(h.query.value,'');
+  assert.equal(h.count(),'');
+  assert.deepEqual(h.marks(),[]);
+  assert.equal(h.review('outputs').hidden,true);
+});
+
+test('comparison IME commits on keyup without navigating stale matches or switching views',()=>{
+  const h=comparisonFixture('中中\n文');
+  h.search('中');
+  h.query.events.compositionstart();
+  h.query.value='拼';
+  h.query.events.input({isComposing:true});
+  h.query.events.compositionend({data:''});
+  h.query.value='文';
+  h.query.events.input();
+  for(const key of ['Enter','F3','F7','Escape'])assert.equal(h.key(key),false);
+  h.review('find-next').click();
+  h.review('source').click();
+  assert.ok(h.review('outputs').hidden);
+  assert.ok(h.review('find-prev').disabled);
+  assert.equal(h.count(),'1 / 2 · Line 1');
+  h.query.events.keyup({key:'Enter'});
+  assert.equal(h.count(),'1 / 1 · Line 2');
+  assert.deepEqual(h.marks(),['文']);
+  h.query.value='中';
+  h.key('F3');
+  assert.equal(h.count(),'1 / 1 · Line 2');
+  h.query.events.input();
+  for(const flags of [{repeat:true},{keyCode:229},{ctrlKey:true},{altKey:true},{metaKey:true},{defaultPrevented:true}])h.key('F3',flags);
+  assert.equal(h.count(),'1 / 2 · Line 1');
+});
+
+test('comparison blur fallback and late input cannot restore a retired query',async()=>{
+  const h=comparisonFixture('中中\n文');
+  h.query.value='文';
+  h.query.events.input({isComposing:true});
+  h.query.events.blur();
+  await new Promise(resolve=>setTimeout(resolve,210));
+  assert.equal(h.count(),'1 / 1 · Line 2');
+  h.query.events.compositionstart();
+  h.query.events.compositionend({data:''});
+  h.navigation.reset();
+  h.search('中');
+  await new Promise(resolve=>setTimeout(resolve,210));
+  assert.equal(h.query.value,'');
+  assert.equal(h.count(),'');
+  assert.deepEqual(h.marks(),[]);
+  assert.ok(h.review('find-next').disabled);
+});
+
+test('closing a comparison keeps WebKit preedit private and cancels any delayed navigation',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=[7,6].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64)}));
+  const api=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:rows}),returnToTerminal(){},
+    compare:async()=>({owner,reviewId:'87dea754-7433-48a5-9c44-bcaf5137a207',complete:true,summary:'identical',comparison:'文'}),
+  });
+  api.updateOwner();api.setChatPresentation(true,true,'7','unified');
+  await new Promise(setImmediate);
+  get('#command-block-previous').click();
+  await api.openFromCommand('compare');
+  const tools=get('#command-block-tools'),field=get('#command-review-query'),review=get('#command-review');
+  field.closest=()=>tools.open?null:tools;
+  field.value='private';
+  field.events.input();
+  assert.equal(get('#command-review-matches').textContent,'No matches');
+  field.events.compositionstart();
+  field.events.compositionend({data:''});
+  review.events.keydown({key:'Escape',target:field});
+  assert.equal(tools.open,true);
+  get('#command-review-close').click();
+  assert.equal(tools.open,false);
+  assert.equal(field.value,'');
+  field.value='late private text';
+  field.events.input();
+  assert.equal(field.value,'');
+  assert.equal(get('#command-review-matches').textContent,'');
+});
+
 test('change groups count native rows independently of headings, repeated text and missing newlines',()=>{
   const diff=comparisonHeader+'[Earlier output is partial: capture or comparison input limit reached.]\n'+
     '@@ -1,5 +1,5 @@\n same\n+same\n same\n-same\n same\n--- 文\n\\ No newline at end of compared text\n+++ 文\n';

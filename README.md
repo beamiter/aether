@@ -2166,6 +2166,14 @@ the selected change. Line numbers start at 1 in each retained capture.
 A dash means that side has no lines in the change. Navigation covers the
 displayed part of a clipped comparison and leaves copies and exports intact.
 
+Press `Ctrl+F` in the comparison to find literal text in the current view.
+Use `F3` / `Shift+F3` or `Enter` / `Shift+Enter` in the search field to
+cycle through matches. **Both outputs** searches the earlier capture
+first and then the later one, with a separate limit of 4,096 matches per
+capture. Switching views applies the same query to the new view. Search
+is case-insensitive and keeps its position separate from `F7` navigation.
+Press `Esc` in the search field to clear it and focus the output.
+
 In a local **jsh with Blocks** session, open **Command blocks**, select two
 completed commands under **Before** and **After**, and click **Compare
 captured outputs**. The comparison retains both record IDs, content revisions,

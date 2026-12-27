@@ -1087,6 +1087,12 @@
           <button id="command-review-next" type="button" title="Next change (F7)" aria-label="Next output change" aria-keyshortcuts="F7"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
           <output id="command-review-position" aria-label="Current change and retained line numbers"></output>
         </div>
+        <div id="command-review-find" role="search" aria-label="Find in displayed output">
+          <input id="command-review-query" type="search" maxlength="512" spellcheck="false" autocomplete="off" aria-label="Find in displayed output" aria-controls="command-review-diff command-review-left command-review-right" aria-keyshortcuts="Control+F" placeholder="Find in comparison…" title="Find in displayed output (Ctrl+F)">
+          <button id="command-review-find-prev" type="button" title="Previous match (Shift+F3)" aria-keyshortcuts="Shift+F3" aria-label="Previous match" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+          <button id="command-review-find-next" type="button" title="Next match (F3)" aria-keyshortcuts="F3" aria-label="Next match" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+          <output id="command-review-matches" aria-label="Output comparison search results"></output>
+        </div>
         <pre id="command-review-diff" tabindex="0" aria-label="Frozen output comparison"></pre>
         <div id="command-review-outputs" hidden>
           <div><bdi id="command-review-left-name"></bdi><pre id="command-review-left" tabindex="0" aria-labelledby="command-review-left-name"></pre></div>

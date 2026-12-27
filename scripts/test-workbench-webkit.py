@@ -716,6 +716,15 @@ def exercise_command_timeline(driver):
         document.querySelector('#command-review-left').textContent.trim() === 'retention-5' &&
         document.querySelector('#command-review-right').textContent.trim() === 'retention-6'
     """, "the original retained output pair changed")
+    driver.type("#command-review-query", "retention-")
+    check(driver, "document.querySelector('#command-review-matches').textContent.startsWith('1 / 2 · Before ')",
+          "comparison search did not start in the earlier capture")
+    driver.type("#command-review-query", "\ue033")  # F3
+    check(driver, """
+        document.querySelector('#command-review-matches').textContent.startsWith('2 / 2 · After ') &&
+        document.querySelector('#command-review-position').textContent.startsWith('1 / 1') &&
+        document.querySelector('#command-review-right').textContent.trim() === 'retention-6'
+    """, "comparison search did not reach the later capture with its change intact")
     driver.click("#command-review-close")
     driver.click("#block-remove")
     check(driver, """document.activeElement.id === 'block-clear-cancel' &&

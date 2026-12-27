@@ -1457,12 +1457,15 @@ select:not([multiple]) {
 #command-review-diff .diff-removed {color: var(--failure);}
 #command-review-diff .diff-meta {color: var(--accent);}
 #command-review-diff .diff-context {color: var(--ui-text,inherit);}
-#command-review-changes {display: flex; align-items: center; gap: 5px; margin-top: 6px;}
-#command-review-changes button {display: grid; place-items: center; padding: 4px 7px;}
-#command-review-position {color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;}
+#command-review-changes, #command-review-find {display: flex; align-items: center; gap: 5px; margin-top: 6px;}
+#command-review-changes button, #command-review-find button {display: grid; place-items: center; padding: 4px 7px;}
+#command-review-find {flex-wrap: wrap;}
+#command-review-query {flex: 1 1 10rem; min-width: 0; padding: 4px 7px;}
+#command-review-position, #command-review-matches {color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;}
 #command-review pre[data-long-line] {white-space: pre;}
 #command-review-diff [data-current] {background: var(--accent-mid);}
 #command-review pre::highlight(aether-output-change) {background-color: var(--accent-mid);}
+#command-review pre::highlight(aether-output-match) {background-color: var(--accent); color: var(--terminal-bg);}
 #terminal-chat-transcript #command-block-tools[data-comparison] > :not(#command-review,#command-review-status) {display: none;}
 #command-block-tools[data-comparison] #command-review {margin: 0; padding: 2px; border: 0; background: transparent;}
 #command-block-tools[data-comparison] #command-review :is(pre,p) {margin: 6px 0;}

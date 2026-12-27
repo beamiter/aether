@@ -1,7 +1,8 @@
 import {commandExitLabel} from './command-outcome.js';
 import {outputLineOffsets} from './command-output-lines.js';
-import {needsHorizontalScroll} from './file-preview-source.js';
-import {plainTextRange, setPreText} from './preformatted-text.js';
+import {indexSourceText, needsHorizontalScroll} from './file-preview-source.js';
+import {plainTextRange, revealTextRange, setPreText} from './preformatted-text.js';
+import {bindFilterInput} from './filter-input.js';
 
 const same=(a,b)=>a.sequence===b.sequence&&a.revision===b.revision;
 
@@ -89,12 +90,151 @@ function lineLabel(first,count){
   return count>1?(first+1)+'–'+(first+count):count?String(first+1):'—';
 }
 
+// Search the exact strings behind the currently displayed view. Index each
+// capture lazily and independently so dense earlier output cannot hide later
+// matches. Only the diff text and original outputs are indexed.
+function installComparisonFind(document,get,revealPanel){
+  const query=get('query'),count=get('matches'),previous=get('find-prev'),next=get('find-next');
+  const diff=get('diff'),left=get('left'),right=get('right');
+  const win=document.defaultView,highlight='aether-output-match';
+  const input=bindFilterInput(query,search,controls);
+  let panes=null,hits=[],index=-1,truncated=false,term='',target=null,unmark=null;
+  let resize;
+
+  function controls(){
+    previous.disabled=next.disabled=input.composing||!hits.length;
+  }
+  function removeMark(){
+    resize?.disconnect();
+    unmark?.();
+    target=unmark=null;
+  }
+  function clear(){
+    input.reset();
+    removeMark();
+    hits=[];index=-1;truncated=false;
+    query.value=term=count.textContent='';
+    controls();
+  }
+  function reveal(){
+    if(target)revealTextRange(hits[index].pane.pre,target);
+  }
+  function mark(){
+    const {pane,line,start,end}=hits[index];
+    // Small diffs have one existing span per line. Large diffs and both
+    // original captures use the same chunked text as the source viewer.
+    const body=pane.colored?diff.children[line-1]:pane.pre;
+    const base=pane.colored?pane.source.lineRange(line).start:0;
+    if(win?.CSS?.highlights&&win.Highlight){
+      target=plainTextRange(document,body,start-base,end-base);
+      const current=new win.Highlight(target);
+      current.priority=1;
+      win.CSS.highlights.set(highlight,current);
+      unmark=()=>win.CSS.highlights.delete(highlight);
+    }else{
+      const text=pane.colored?body.textContent:pane.text;
+      target=document.createElement('mark');
+      target.textContent=pane.text.slice(start,end);
+      body.replaceChildren(text.slice(0,start-base),target,text.slice(end-base));
+      unmark=()=>setPreText(body,text);
+    }
+  }
+  function step(direction){
+    if(!hits.length||input.composing||term!==query.value)return;
+    removeMark();
+    index=(index+direction+hits.length)%hits.length;
+    const {pane,line}=hits[index];
+    count.textContent=(index+1)+' / '+hits.length+(truncated?'+':'')+' · '+pane.name+' '+line;
+    mark();
+    reveal();
+    // A tab switch resets the comparison even if Find has never been used.
+    // Observe layout only once there is a match to keep visible.
+    if(win?.ResizeObserver)resize??=new win.ResizeObserver(reveal);
+    resize?.observe(pane.pre);
+    revealPanel(get('find'));
+  }
+  function search(force=false){
+    // A final input can arrive after the originating tool has closed,
+    // even while its frozen review is retained for a later reopening.
+    if(!panes||query.closest?.('details:not([open]), [hidden], #terminal-chat-transcript #command-block-tools[data-search]')){
+      return clear();
+    }
+    if(input.composing)return;
+    if(!force&&term===query.value)return controls();
+    removeMark();
+    term=query.value;
+    hits=[];index=-1;truncated=false;
+    if(term){
+      for(const pane of diff.hidden?[panes.left,panes.right]:[panes.diff]){
+        pane.source??=indexSourceText(pane.text);
+        const result=pane.source.find(term,false);
+        truncated||=result.truncated;
+        for(const hit of result.hits)hits.push({pane,...hit});
+      }
+    }
+    controls();
+    if(hits.length)step(1);
+    else count.textContent=term?'No matches':'';
+  }
+  function keydown(event){
+    if(!panes||event.defaultPrevented)return false;
+    if(input.composing||event.isComposing||event.keyCode===229)return true;
+    if(event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return false;
+    const find=event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='f';
+    const exit=event.key==='Escape'&&!event.shiftKey&&event.target===query;
+    const advance=event.key==='F3'||event.key==='Enter'&&event.target===query;
+    if(!find&&(event.ctrlKey||!exit&&!advance))return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if(event.repeat)return true;
+    if(exit){
+      const pre=hits[index]?.pane.pre??(diff.hidden?left:diff);
+      clear();
+      pre.focus({preventScroll:true});
+    }else if(find||!query.value){
+      query.focus();
+      query.select();
+    }else{
+      query.focus({preventScroll:true});
+      step(event.shiftKey?-1:1);
+    }
+    return true;
+  }
+  previous.addEventListener('click',()=>step(-1));
+  next.addEventListener('click',()=>step(1));
+  return {
+    clear,keydown,
+    reset(){clear();panes=null;},
+    render(text,earlier,later,colored){
+      panes={diff:{pre:diff,text,colored,name:'Line'},
+        left:{pre:left,text:earlier.output.text,name:'Before'},
+        right:{pre:right,text:later.output.text,name:'After'}};
+    },
+    changeView(show){
+      removeMark();
+      show();
+      search(true);
+    },
+    showChange(show){
+      // F7 keeps its own cursor. Restore plain text before seeking by
+      // offset in browsers that needed a fallback mark element.
+      resize?.disconnect();
+      const fallback=target?.nodeType===1;
+      if(fallback)removeMark();
+      show();
+      if(fallback)mark();
+    },
+    get composing(){return input.composing;},
+  };
+}
+
 export function installComparisonNavigation(document){
   const get=id=>document.querySelector('#command-review-'+id);
   const controls=get('changes'),position=get('position'),diff=get('diff');
   const outputs=get('outputs'),source=get('source'),left=get('left'),right=get('right');
   const tools=document.querySelector('#command-block-tools');
   const win=document.defaultView,highlight='aether-output-change';
+  const find=installComparisonFind(document,get,revealPanel);
   let changes=[],index=-1,colored=false,offsets=null;
 
   function clearHighlight(){
@@ -105,6 +245,7 @@ export function installComparisonNavigation(document){
     }
   }
   function reset(){
+    find.reset();
     clearHighlight();
     changes=[];index=-1;offsets=null;
     controls.hidden=true;
@@ -127,13 +268,13 @@ export function installComparisonNavigation(document){
     const y=anchor.getBoundingClientRect().top-pre.getBoundingClientRect().top;
     pre.scrollTop+=y-12;
   }
-  function revealPanel(){
+  function revealPanel(bar=controls){
     // Both the inline toolbar and the standalone command panel can clip
     // the comparison. Keep the arrows and first changed rows together.
     const panel=tools.closest?.('#command-block-home')??tools;
     if(!(panel.scrollHeight>panel.clientHeight))return;
     const box=panel.getBoundingClientRect();
-    const top=controls.getBoundingClientRect().top-box.top-4;
+    const top=bar.getBoundingClientRect().top-box.top-4;
     const bottom=(outputs.hidden?diff:outputs).getBoundingClientRect().bottom-box.bottom+4;
     if(top<0||bottom>0)panel.scrollTop+=Math.min(top,bottom>0?bottom:0);
   }
@@ -160,19 +301,20 @@ export function installComparisonNavigation(document){
     revealPanel();
   }
   function step(direction){
-    if(!changes.length)return;
+    if(!changes.length||find.composing)return;
     clearHighlight();
     index=index<0?(direction>0?0:changes.length-1):(index+direction+changes.length)%changes.length;
-    show();
+    find.showChange(show);
   }
   get('previous').addEventListener('click',()=>step(-1));
   get('next').addEventListener('click',()=>step(1));
   source.addEventListener('click',()=>{
+    if(find.composing)return;
     clearHighlight();
     diff.hidden=outputs.hidden;
     outputs.hidden=!diff.hidden;
     source.setAttribute('aria-pressed',String(diff.hidden));
-    show();
+    find.changeView(show);
   });
 
   function render(text,earlier,later){
@@ -201,13 +343,15 @@ export function installComparisonNavigation(document){
       setPreText(body,record.output.text);
       body.scrollLeft=body.scrollTop=0;
     }
+    find.render(text,earlier,later,colored);
   }
   function keydown(event){
+    if(find.keydown(event))return true;
     if(event.key!=='F7'||!changes.length||event.defaultPrevented||event.isComposing||event.keyCode===229||
       event.ctrlKey||event.metaKey||event.altKey)return;
     event.preventDefault();
     event.stopPropagation();
     if(!event.repeat)step(event.shiftKey?-1:1);
   }
-  return {render,reset,keydown};
+  return {render,reset,keydown,clearSearch:find.clear};
 }

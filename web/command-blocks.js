@@ -1147,6 +1147,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(!attachment||controls.hidden)return;
     lines?.close();
     if(action==='compare'&&canBrowseBlocks()&&(selectedRecords.size||currentCommandBlock()))return comparePair();
+    if(action==='search')comparisonNavigation.clearSearch();
     delete tools.dataset.comparison;
     if(action==='reveal'){
       search.suspend();
@@ -1217,6 +1218,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   }
 
   function closeComparison(){
+    comparisonNavigation.clearSearch();
     if(tools.dataset.comparison){
       delete tools.dataset.comparison;
       tools.open=false;
@@ -1229,9 +1231,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   }
   document.querySelector('#command-review-close').addEventListener('click',closeComparison);
   reviewPanel.addEventListener('keydown',event=>{
-    comparisonNavigation.keydown(event);
+    if(comparisonNavigation.keydown(event))return;
     if(event.key==='Escape'&&!event.isComposing&&!event.defaultPrevented){
-      event.preventDefault();event.stopPropagation();closeComparison();
+      event.preventDefault();event.stopPropagation();
+      if(!event.repeat)closeComparison();
     }
   });
   async function copyReview(report){
@@ -1925,7 +1928,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   });
   tools.addEventListener('toggle',()=>{
     options.setAttribute('aria-expanded',String(tools.open));
-    if(!tools.open){commandSearchOpen=false;delete tools.dataset.search;delete tools.dataset.comparison;}
+    if(!tools.open){
+      comparisonNavigation.clearSearch();
+      commandSearchOpen=false;delete tools.dataset.search;delete tools.dataset.comparison;
+    }
   });
   return {updateOwner,setChatPresentation,openFromCommand,toggleSearch,navigateCommandBlocks,rememberPosition,restorePosition,
     regions,goLive,followOnSubmit,forget:search.forget,
