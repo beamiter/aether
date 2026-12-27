@@ -97,6 +97,13 @@ struct ProjectionKey {
     total_rows: usize,
 }
 
+#[derive(Clone, Copy)]
+struct Selection {
+    index: usize,
+    utf16_start: usize,
+    utf16_end: usize,
+}
+
 pub(crate) struct HistorySearch {
     pub(crate) id: u32,
     query: String,
@@ -108,13 +115,21 @@ pub(crate) struct HistorySearch {
     projection: Option<(ProjectionKey, Arc<str>)>,
     retained_bytes: usize,
     source: Option<std::ops::Range<u64>>,
-    selected: Option<usize>,
+    selected: Option<Selection>,
 }
 
 enum SearchCursor {
     Literal(EngineSearch),
     Pattern(pattern::HistorySearch),
     Complete,
+}
+
+fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
 }
 
 /// Resolve a browser offset without materializing UTF-16 or splitting a scalar.
@@ -183,6 +198,27 @@ impl HistorySearch {
         })
     }
 
+    // Each shared window is immutable. Use the last delivered match as a
+    // checkpoint so dense navigation walks the gaps, not the whole prefix.
+    fn utf16_range(&self, found: &HistoryMatch) -> (usize, usize) {
+        let byte = found.range.start;
+        let (base, units) = self
+            .selected
+            .and_then(|selection| {
+                let old = &self.matches[selection.index].0;
+                let previous = old.range.start;
+                (Arc::ptr_eq(&old.text, &found.text) && previous.abs_diff(byte) < byte)
+                    .then_some((previous, selection.utf16_start))
+            })
+            .unwrap_or((0, 0));
+        let start = if byte >= base {
+            units + utf16_len(&found.text[base..byte])
+        } else {
+            units - utf16_len(&found.text[byte..base])
+        };
+        (start, start + utf16_len(&found.text[found.range.clone()]))
+    }
+
     pub(crate) fn copy_window(
         &self,
         terminal: &Terminal,
@@ -197,9 +233,10 @@ impl HistorySearch {
             .source
             .as_ref()
             .ok_or("History search selection expired.")?;
+        let selection = self.selected.ok_or("History search selection expired.")?;
         if id != self.id
             || position == 0
-            || self.selected != Some((position - 1) as usize)
+            || selection.index != (position - 1) as usize
             || source.start != extent.start
             || extent.end < source.end
         {
@@ -207,10 +244,13 @@ impl HistorySearch {
         }
         let (found, _) = self
             .matches
-            .get((position - 1) as usize)
+            .get(selection.index)
             .ok_or("History search selection expired.")?;
         if found.revision != revision || start >= end || end as usize > found.text.len() {
             return Err("History search selection changed. Refresh its current text.".into());
+        }
+        if (start as usize, end as usize) == (selection.utf16_start, selection.utf16_end) {
+            return Ok(found.text[found.range.clone()].to_owned());
         }
         let length = (end - start) as usize;
         let invalid = "Select complete history characters.";
@@ -303,11 +343,10 @@ impl HistorySearch {
             return Err("History changed. Start a new search.".into());
         }
         let target = match direction {
-            SearchDirection::Older => Some(self.selected.map_or(0, |index| index + 1)),
-            SearchDirection::Newer => self.selected.and_then(|index| index.checked_sub(1)),
+            SearchDirection::Older => Some(self.selected.map_or(0, |s| s.index + 1)),
+            SearchDirection::Newer => self.selected.and_then(|s| s.index.checked_sub(1)),
         };
         let progress = if let Some(index) = target.filter(|index| *index < self.matches.len()) {
-            self.selected = Some(index);
             let (found, captured_end) = &self.matches[index];
             let appended = (extent.end - captured_end) as usize;
             HistorySearchProgress::Match(HistoryMatch {
@@ -361,7 +400,6 @@ impl HistorySearch {
                         range: found.range.clone(),
                     };
                     self.matches.push((cached, extent.end));
-                    self.selected = Some(self.matches.len() - 1);
                     HistorySearchProgress::Match(found)
                 }
                 HistorySearchProgress::End => {
@@ -379,8 +417,15 @@ impl HistorySearch {
                 let projection = projection
                     .map(|request| self.project_match(terminal, &found, request))
                     .transpose()?;
-                let start = found.text[..found.range.start].encode_utf16().count();
-                let end = start + found.text[found.range].encode_utf16().count();
+                // Commit only after projection succeeds. A busy encoder must
+                // leave the previous selection copyable and this hit retryable.
+                let index = target.expect("a match has a navigation target");
+                let (start, end) = self.utf16_range(&found);
+                self.selected = Some(Selection {
+                    index,
+                    utf16_start: start,
+                    utf16_end: end,
+                });
                 HistorySearchResponse::Match {
                     id,
                     epoch,
@@ -395,7 +440,7 @@ impl HistorySearch {
                     projection,
                     start,
                     end,
-                    position: self.selected.unwrap() + 1,
+                    position: index + 1,
                     found: self.matches.len(),
                     complete,
                 }
@@ -524,6 +569,116 @@ mod tests {
         assert!(search
             .navigate(&terminal, 1, None, SearchDirection::Newer)
             .is_err());
+    }
+
+    #[test]
+    fn unicode_selection_tracks_both_directions_across_distinct_windows() {
+        let mut terminal = Terminal::new(2, 64).unwrap();
+        let needle = "🙂雪";
+        terminal.feed("🙂雪 一🙂雪two🙂雪\r\n".as_bytes()).unwrap();
+        terminal.feed(&b"filler\r\n".repeat(130)).unwrap();
+        terminal
+            .feed("🦀longer prefix 🙂雪🙂雪🚀🙂雪\r\n\r\n".as_bytes())
+            .unwrap();
+        for regex in [false, true] {
+            let mut search = HistorySearch::with_options(1, needle.into(), true, regex).unwrap();
+            for step in 1..=11 {
+                let response = if step <= 6 {
+                    ready(&mut search, &terminal)
+                } else {
+                    search
+                        .navigate(&terminal, 1, None, SearchDirection::Newer)
+                        .unwrap()
+                };
+                let HistorySearchResponse::Match {
+                    snapshot,
+                    position,
+                    start,
+                    end,
+                    ..
+                } = response
+                else {
+                    panic!("missing Unicode match")
+                };
+                assert_eq!(position, step.min(12 - step));
+                let (byte, _) = snapshot
+                    .text
+                    .rmatch_indices(needle)
+                    .nth((position - 1) % 3)
+                    .unwrap();
+                assert_eq!(start, snapshot.text[..byte].encode_utf16().count());
+                assert_eq!(end, start + 3);
+                let revision = snapshot.revision.parse().unwrap();
+                assert_eq!(
+                    search
+                        .copy_window(
+                            &terminal,
+                            1,
+                            position as u32,
+                            revision,
+                            start as u32,
+                            end as u32
+                        )
+                        .unwrap(),
+                    needle
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn failed_projection_keeps_the_delivered_selection_and_retries_the_same_match() {
+        let mut terminal = Terminal::new(2, 64).unwrap();
+        terminal.feed("🙂ab 🙂ab\r\n\r\n".as_bytes()).unwrap();
+        let mut search = HistorySearch::new(1, "ab".into()).unwrap();
+        let owner = Attachment {
+            session: "retry".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let unsupported = Some((owner, crate::protocol_v4::VERSION, false));
+        let HistorySearchResponse::Match {
+            snapshot,
+            position: 1,
+            start: 7,
+            end: 9,
+            ..
+        } = ready(&mut search, &terminal)
+        else {
+            panic!("missing newest match")
+        };
+        assert!(search.step(&terminal, 1, unsupported.clone()).is_err());
+        let revision = snapshot.revision.parse().unwrap();
+        assert_eq!(
+            search.copy_window(&terminal, 1, 1, revision, 7, 9).unwrap(),
+            "ab"
+        );
+        assert!(search
+            .copy_window(&terminal, 1, 1, revision + 1, 7, 9)
+            .is_err());
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchResponse::Match {
+                position: 2,
+                start: 2,
+                end: 4,
+                ..
+            }
+        ));
+        assert!(search
+            .navigate(&terminal, 1, unsupported, SearchDirection::Newer)
+            .is_err());
+        assert!(matches!(
+            search
+                .navigate(&terminal, 1, None, SearchDirection::Newer)
+                .unwrap(),
+            HistorySearchResponse::Match {
+                position: 1,
+                start: 7,
+                end: 9,
+                ..
+            }
+        ));
     }
 
     #[test]
