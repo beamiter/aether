@@ -333,6 +333,13 @@ the focused terminal the whole layout. Click another pane or use
 **Ctrl+Alt+Arrow** to transfer keyboard focus. Closing a pane collapses its
 split and retains the remaining shells.
 
+Press `Ctrl+Alt+M` or open **Pane → Pane map** to number the visible panes.
+Press a number or click a pane to focus it. Hold Shift while choosing a
+number, or choose **Swap** and click a target, to exchange positions while
+keeping the active shell and draft. Arrow keys move the selection, Enter
+confirms it and Esc cancels. A narrow split uses a list. You can rebind
+`pane:map` in Keyboard shortcuts.
+
 Open **Pane** in a split tab to arrange its panes. Choose **Grid** to
 balance them across rows, **Columns** for equal widths or **Rows** for
 equal heights. **Main left** gives the active pane 60% of the width and
@@ -436,14 +443,17 @@ cursor and curved underline pixels on whole glyph boundaries. On the v9
 binary channel, Rust packs simple rows with up to six style runs directly
 when their palette fits. The encoder counts runs while checking styles
 so it can reserve space once, including for wide characters. The lead
-and continuation cells retain their own styling. Multi-character grapheme
-clusters, hyperlinks, images and colored underlines use the general path.
+and continuation cells retain their own styling. This also handles
+multi-character grapheme clusters such as accented letters and joined
+emoji. Hyperlinks, images and colored underlines use the general path.
 For rows with many different colors, such as truecolor gradients, Rust
 can write simple cells straight to the v9 binary buffer. It retains
 the original text budget even when only a changed span is sent. The JSON
 writer checks each fragment against the frame's byte limit.
 
-When scrolling at 1× or 2×, the active grid can reuse glyphs already drawn
+For one-row scrolls at 1×, the default opaque terminal can shift its
+canvas directly and paint over the exposed row. Other surfaces keep the
+bounded copy path. At 1× or 2×, the active grid can reuse glyphs already drawn
 into its cache. It looks up tile positions directly and can draw adjacent
 wide and narrow characters together. Across consecutive full rows, the
 default canvas can draw unfamiliar glyphs directly and reuse the cached
@@ -1749,8 +1759,11 @@ Try `#2..5 error` to search questions 2 through 5 and their responses.
 Use `#2..last in:command,change has:"src/" -has:retry error` to find
 `error` in commands and file changes that mention `src/` and omit `retry`.
 Add `group` to the type list to include grouped tool activity. You can
-also use `类型：命令，变更 含：编译 -含：重试 错误`. Press Alt+Enter to keep
-reading at the match or Esc to return to your previous position.
+also use `类型：命令，变更 含：编译 -含：重试 错误`. Select **Results** or press
+↓ to browse highlighted snippets, 20 messages per page. Use ↑ and ↓ to
+move between messages or Enter in the search field to step through each
+match. Esc closes the list first. Press Alt+Enter in the search field to
+keep reading at the match or Esc to return to your previous position.
 
 Use **Files** to filter project paths mentioned in this conversation,
 preview a file or find its last mention.
