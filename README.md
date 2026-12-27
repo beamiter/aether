@@ -416,8 +416,16 @@ Press `Ctrl+G` to browse changes in the open diff. Enter `42` or `+42` for a
 new line, `-42` for an old line, or `#2` for the second change block. Type
 text to find the first matching heading or edited line in each block.
 Use the arrows or Page Up and Page Down to select, Enter to jump, or Esc
-to return without moving. This uses only the displayed rows. A line in a
-gap or beyond the preview limit stays unavailable.
+to return without moving. Typing an address only searches displayed rows.
+If a nearby line is missing, choose **Load ±… lines** to reload this
+diff with more context and jump to the line. Lines beyond the preview
+limits may still be unavailable.
+
+Use **Context** to choose just the edits or 3, 10, 30 or 100 unchanged
+lines on each side. This works for staged and unstaged changes and for
+comparisons with local main. The setting follows the selected files until
+Git review closes. Changing it keeps the filters and looks for the current
+line or search match in the updated preview.
 
 Press `F6` or choose **Side-by-side changes** to align deletions on the
 left and additions on the right. Unchanged lines appear once. Switching
@@ -452,7 +460,8 @@ when their palette fits. The encoder counts runs while checking styles
 so it can reserve space once, including for wide characters. The lead
 and continuation cells retain their own styling. This also handles
 multi-character grapheme clusters such as accented letters and joined
-emoji. Hyperlinks, images and colored underlines use the general path.
+emoji. The first pass records the last wide or clustered cell, so the
+encoder can skip a second width check on the remaining narrow text. Hyperlinks, images and colored underlines use the general path.
 For rows with many different colors, such as truecolor gradients, Rust
 can write simple cells straight to the v9 binary buffer. It retains
 the original text budget even when only a changed span is sent. The JSON
@@ -469,8 +478,10 @@ wide and narrow characters together. Across consecutive full rows, the
 default canvas can draw unfamiliar glyphs directly and reuse the cached
 plain text around them. Each row needs at least three cache hits per miss,
 with at most 16 misses across the update. Small surfaces and styled runs
-keep the full-line fallback. At 1×, one continuous edit of 16–511 cells
-on the active text grid can also reuse the cache. Even when every glyph
+keep the full-line fallback. At 1×, edits on consecutive rows of the active
+text grid can also reuse the cache. Each row needs one continuous span
+of at least 16 cells, with at most 511 cells across the update. The spans
+can start and end in different columns. Even when every glyph
 is cached, the renderer checks both surface sizes to keep text
 antialiasing consistent in WebKit.
 
