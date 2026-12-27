@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 3edab78 · 2026-12-27
+
+The session, bridge and desktop use `3edab7895e2767fc4f2129f284c3d3df8fe5d978` for original filename projection, editable keycaps and the shared native grapheme fast path.
+
 ## 6a157a4 · 2026-12-27
 
 The session, bridge and desktop use `6a157a40c24f9c3052334b75f84e0ea0cf29ad85` for shared diagnostic locations, artifact URI validation, terminal handoff and history rendering.
