@@ -906,9 +906,13 @@ owns one waits for the cleared frame's feedback and the daemon's acceptance.
 ### Remote hosts
 
 Open **Remote hosts** with **Ctrl+Shift+S**, from Settings or from the sidebar
-**+** menu. Search by name, address, login or session. **Quick SSH** opens the
-one-off form. In **Add host**, enter the login and port separately from the
-host. Keep passwords out of profiles. Configure authentication in OpenSSH.
+**+** menu. Press `Ctrl+F` to search by name, address, login or session.
+Combine words with the SSH, Docker, Files compatibility or issue filter.
+Use Up and Down to move between available hosts, or Page Up and Page Down
+to move ten at a time. Enter in the search field chooses the first available
+result. **Quick SSH** opens the one-off form. In **Add host**, enter the login
+and port separately from the host. Keep passwords out of profiles.
+Configure authentication in OpenSSH.
 
 - **SSH · Aether helper** is the default for new profiles. It needs a known
   host key, noninteractive authentication and the helper on the remote PATH.

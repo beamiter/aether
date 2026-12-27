@@ -352,14 +352,21 @@
   <header>
     <svg class="ui-icon" aria-hidden="true"><use href="#icon-monitor"></use></svg>
     <h2 id="remote-host-title">Remote hosts</h2>
-    <span id="remote-host-count"></span>
+    <span id="remote-host-count" role="status" aria-live="polite" aria-atomic="true"></span>
     <button id="remote-host-close" type="button" aria-label="Close remote hosts" title="Close"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </header>
   <div id="remote-host-browse">
     <div class="host-toolbar">
       <label class="host-filter"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
-        <input id="remote-host-search" type="search" aria-label="Search remote hosts" placeholder="Search name, address or user" autocomplete="off" spellcheck="false">
+        <input id="remote-host-search" type="search" aria-label="Search remote hosts" aria-controls="remote-host-list" aria-keyshortcuts="Control+F" placeholder="Search name, address or user" maxlength="512" autocomplete="off" spellcheck="false">
       </label>
+      <select id="remote-host-kind" aria-label="Filter saved hosts" aria-controls="remote-host-list">
+        <option value="all">All hosts</option>
+        <option value="ssh">SSH</option>
+        <option value="docker">Docker</option>
+        <option value="files">Files compatible</option>
+        <option value="issues">With issues</option>
+      </select>
       <button id="remote-host-add" class="primary-action" type="button"><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg>Add host</button>
     </div>
     <ul id="remote-host-list" aria-label="Saved remote hosts"></ul>

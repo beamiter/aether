@@ -1,3 +1,5 @@
+import {bindFilterInput} from './filter-input.js';
+
 // Display stored targets without testing connections or staging a deployment.
 // The native side always resolves a revision + index again before launching.
 export function splitSshArgs(args) {
@@ -21,11 +23,22 @@ function address(p) {
 const protocol = p => p?.docker ? 'Docker' : 'SSH';
 const nameOf = row => row.profile?.name || row.profile?.host || 'Host ' + (row.index + 1);
 
-export function matchingHosts(rows, query) {
-  const terms = query.toLowerCase().trim().split(/\s+/);
+function hostText(row) {
+  const p = row.profile;
+  return [nameOf(row), p ? protocol(p) : 'Invalid', address(p), p?.session, p?.connection,
+    p?.remote_shell, p?.connection === 'aether' ? 'helper' : '', p?.deploy !== 'off' ? p?.deploy : '']
+    .join(' ').normalize().toLowerCase();
+}
+
+export function matchingHosts(rows, query, kind = 'all', textOf = hostText) {
+  const terms = query.normalize().toLowerCase().split(/\s+/).filter(Boolean);
   return rows.filter(row => {
-    const p = row.profile;
-    const text = [nameOf(row), protocol(p), address(p), p?.session, p?.connection, p?.remote_shell].join(' ').toLowerCase();
+    if (kind === 'ssh' && (!row.profile || row.profile.docker)) return false;
+    if (kind === 'docker' && !row.profile?.docker) return false;
+    if (kind === 'files' && (!row.files || row.issue)) return false;
+    if (kind === 'issues' && !row.issue) return false;
+    if (!terms.length) return true;
+    const text = textOf(row);
     return terms.every(t => text.includes(t));
   });
 }
@@ -44,11 +57,14 @@ export function launchReview(p) {
 export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   const get = key => document.querySelector('#remote-host-' + key);
   const dialog = document.querySelector('#remote-hosts');
-  const list = get('list'), search = get('search'), form = get('form'), status = get('status');
+  const list = get('list'), search = get('search'), kind = get('kind'), form = get('form'), status = get('status');
   const call = (operation, fields = {}) => invoke('remote_hosts', {action:{operation, ...fields}});
   const value = key => get(key).value.trim();
   let library = null, page = 'browse', current = null, confirmation = '', initial = '';
   let safeMode = false, busy = false, choosingFiles = false, ticket = 0;
+  const items = new Map();
+  let visible = [], choices = [], term = '', filter = 'all', filterEdited = false;
+  const input = bindFilterInput(search, applyFilter, controls);
 
   let pendingFocus = null;
   function focusAfterUpdate(control) {
@@ -68,11 +84,15 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     message();
   }
   function controls() {
+    const locked = busy || input.composing;
     dialog.setAttribute('aria-busy', String(busy));
-    get('add').disabled = busy || !library || library.total >= library.limit;
-    get('reload').disabled = get('save').disabled = get('manual').disabled = busy;
+    get('add').disabled = locked || !library || library.total >= library.limit;
+    get('reload').disabled = get('manual').disabled = locked;
+    get('save').disabled = busy;
+    search.readOnly = busy && !!library;
+    kind.disabled = locked || !library;
     for (const name of ['delete-confirm','launch-confirm','discard','back','cancel']) get(name).disabled = busy;
-    list.inert = busy;
+    list.inert = locked;
   }
   async function perform(task) {
     if (busy) return;
@@ -88,64 +108,115 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
       if (request === ticket) {
         busy = false;
         controls();
-        pendingFocus?.focus();
+        // Disabling the active button or making its list inert can move
+        // focus to the document body while a native request is pending.
+        if (pendingFocus) pendingFocus.focus();
+        else if (dialog.open && document.activeElement === document.body) {
+          const fallback = page === 'browse' ? search : get(page === 'confirm' ? 'back' : 'name');
+          fallback.focus();
+        }
         pendingFocus = null;
       }
     }
   }
 
+  function filterReady() {
+    return dialog.open && page === 'browse' && library && !input.composing &&
+      term === search.value && filter === kind.value;
+  }
+  function applyFilter() {
+    if (page !== 'browse' || !dialog.open || input.composing) return;
+    filterEdited = true;
+    term = search.value;
+    filter = kind.value;
+    if (library) render();
+    if (list.inert) controls();
+  }
+  function resetFilter() {
+    input.reset();
+    filterEdited = false;
+    term = search.value = '';
+    filter = kind.value = 'all';
+  }
+  function createItem(row) {
+    const item = document.createElement('li'), info = document.createElement('div'), actions = document.createElement('div');
+    item.dataset.index = String(row.index);
+    const p = row.profile;
+    const name = document.createElement('strong'), detail = document.createElement('span');
+    name.textContent = nameOf(row);
+    detail.textContent = p ? [address(p), p.connection === 'aether' ? 'Aether helper' : p.remote_shell,
+      p.session, p.deploy !== 'off' ? p.deploy : ''].filter(Boolean).join(' · ') : '';
+    const tag = document.createElement('span');
+    tag.className = 'host-protocol';
+    tag.textContent = p ? protocol(p) : 'Invalid';
+    info.className = 'host-info';
+    info.append(name, detail);
+    if (row.issue) {
+      const warning = document.createElement('span');
+      warning.className = 'host-error';
+      warning.textContent = row.issue;
+      info.append(warning);
+    }
+    actions.className = 'host-actions';
+    function button(action, label, disabled, callback) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.action = action;
+      b.textContent = label;
+      b.disabled = disabled;
+      b.setAttribute('aria-label', label + ' ' + nameOf(row));
+      if (disabled) b.title = row.issue || 'Files cannot use custom SSH options or a Docker user override.';
+      b.addEventListener('click', () => {
+        if (!busy && !b.disabled && filterReady() && visible.includes(row) && items.get(row)?.item === item) callback();
+      });
+      actions.append(b);
+      return b;
+    }
+    button('edit', 'Edit', false, () => edit(row));
+    button('delete', 'Delete', false, () => review('delete',row));
+    const use = button('files', choosingFiles ? 'Use host' : 'Files', !row.files || !!row.issue, () => resolve(row,true));
+    const primary = choosingFiles ? use : button('connect', 'Connect', !!row.issue || !p, () => resolve(row,false));
+    item.append(tag, info, actions);
+    return {item, primary, text:hostText(row)};
+  }
+
+  // A filtered position is never a native index. Reuse rows and their button
+  // handlers only within a single library snapshot.
   function render() {
-    const rows = matchingHosts(library.entries, search.value);
+    const rows = matchingHosts(library.entries, term, filter, row => items.get(row).text);
     const total = library.total;
-    get('count').textContent = rows.length === total ? String(total) : rows.length + ' / ' + total;
-    get('path').title = get('path').textContent = library.path;
+    const count = rows.length === total ? String(total) : rows.length + ' / ' + total;
+    if (get('count').textContent !== count) get('count').textContent = count;
     get('empty').hidden = !!rows.length;
-    get('empty-title').textContent = total ? 'No matching hosts' : 'No saved hosts yet';
-    get('empty-help').textContent = total ? 'Try another name, address or user.' : 'Add an SSH host or a Docker container to open it again from here.';
-    if (total >= library.limit) message('Only the first ' + library.limit + ' hosts can connect. Remove entries to add more.');
-    list.replaceChildren(...rows.map(row => {
-      const item = document.createElement('li'), info = document.createElement('div'), actions = document.createElement('div');
-      item.dataset.index = String(row.index);
-      const p = row.profile;
-      const name = document.createElement('strong'), detail = document.createElement('span');
-      name.textContent = nameOf(row);
-      detail.textContent = p ? [address(p), p.connection === 'aether' ? 'Aether helper' : p.remote_shell,
-        p.session, p.deploy !== 'off' ? p.deploy : ''].filter(Boolean).join(' · ') : '';
-      const tag = document.createElement('span');
-      tag.className = 'host-protocol';
-      tag.textContent = p ? protocol(p) : 'Invalid';
-      info.className = 'host-info';
-      info.append(name, detail);
-      if (row.issue) {
-        const warning = document.createElement('span');
-        warning.className = 'host-error';
-        warning.textContent = row.issue;
-        info.append(warning);
-      }
-      actions.className = 'host-actions';
-      function button(action, label, disabled, callback) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.dataset.action = action;
-        b.textContent = label;
-        b.disabled = disabled;
-        b.setAttribute('aria-label', label + ' ' + nameOf(row));
-        if (disabled) b.title = row.issue || 'Files cannot use custom SSH options or a Docker user override.';
-        b.addEventListener('click', () => { if (!busy) callback(); });
-        actions.append(b);
-      }
-      button('edit', 'Edit', false, () => edit(row));
-      button('delete', 'Delete', false, () => review('delete',row));
-      button('files', choosingFiles ? 'Use host' : 'Files', !row.files, () => resolve(row,true));
-      if (!choosingFiles) button('connect', 'Connect', !!row.issue, () => resolve(row,false));
-      item.append(tag, info, actions);
-      return item;
-    }));
+    if (rows.length === visible.length && rows.every((row,i) => row === visible[i])) return;
+    visible = rows;
+    const results = rows.map(row => items.get(row));
+    choices = results.map(result => result.primary).filter(button => !button.disabled);
+    list.replaceChildren(...results.map(result => result.item));
+    list.scrollTop = 0;
+  }
+  function clearItems() {
+    items.clear();
+    visible = [];
+    choices = [];
+    list.replaceChildren();
   }
   function browse(snapshot, index = null) {
-    library = snapshot;
+    if (library !== snapshot) {
+      clearItems();
+      library = snapshot;
+      for (const row of library.entries) items.set(row, createItem(row));
+    }
     current = null;
     changePage('browse', choosingFiles ? 'Choose a host for Files' : 'Remote hosts');
+    get('path').title = get('path').textContent = library.path;
+    get('empty-title').textContent = library.total ? 'No matching hosts' : 'No saved hosts yet';
+    get('empty-help').textContent = library.total ? 'Try another search or filter.' : 'Add an SSH host or a Docker container to open it again from here.';
+    if (library.total > library.entries.length) {
+      message('Search covers the first ' + library.entries.length + ' hosts. Only the first ' + library.limit + ' can connect.');
+    } else if (library.total >= library.limit) {
+      message('Only the first ' + library.limit + ' hosts can connect. Remove entries to add more.');
+    }
     render();
     const focus = index == null ? null : list.querySelector('[data-index="' + index + '"] button:enabled');
     focusAfterUpdate(focus || search);
@@ -156,7 +227,8 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     pendingFocus = null;
     dialog.close();
     library = current = null;
-    list.replaceChildren();
+    resetFilter();
+    clearItems();
     form.reset();
     get('details').textContent = get('confirm-name').textContent = get('path').textContent = '';
     get('path').title = '';
@@ -167,9 +239,11 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
       const snapshot = await call('list');
       if (!active()) return;
       browse(snapshot);
-      if (index == null) return;
+      // An edit during the initial read supersedes a shortcut, even if
+      // the user clears the search before the library arrives.
+      if (index == null || choosingFiles || filterEdited || !filterReady()) return;
       const row = snapshot.entries[index];
-      if (!row || row.issue) message(row?.issue || 'Add a host at position ' + (index + 1) + ' to use this shortcut.', true);
+      if (!row?.profile || row.index !== index || row.issue) message(row?.issue || 'Add a host at position ' + (index + 1) + ' to use this shortcut.', true);
       else if (row.profile.connection === 'jsh') review('launch',row);
       else launch(row);
     });
@@ -179,7 +253,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     const settings = document.querySelector('#appearance');
     if (settings.open) settings.close();
     choosingFiles = forFiles;
-    search.value = '';
+    resetFilter();
     get('empty').hidden = true;
     get('count').textContent = '';
     get('manual').hidden = forFiles;
@@ -195,6 +269,13 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     return perform(async active => {
       const target = await call('resolve', {selection:{revision:library.revision,index:row.index}});
       if (!active()) return;
+      if (!reviewed && (!filterReady() || !visible.includes(row))) return;
+      // Both replies come from the same native Profile serializer. Reject a
+      // different endpoint or deployment even if the index still matches.
+      if (target?.index !== row.index || target.issue || target.files !== row.files ||
+          JSON.stringify(target.profile) !== JSON.stringify(row.profile)) {
+        throw Error('Remote host changed. Reload the list and choose the host again.');
+      }
       if (forFiles) files(target, close);
       else if (!reviewed && target.profile.connection === 'jsh') review('launch',target);
       else launch(target);
@@ -288,7 +369,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   }
   get('reload').addEventListener('click', () => reload());
   get('close').addEventListener('click', back);
-  dialog.addEventListener('cancel', e => { e.preventDefault(); back(); });
+  dialog.addEventListener('cancel', e => { e.preventDefault(); if (!input.composing) back(); });
   get('manual').addEventListener('click', () => { close(); manual(); });
   get('type').addEventListener('change', options);
   get('deploy').addEventListener('change', options);
@@ -297,35 +378,54 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   get('back').addEventListener('click', back);
   get('discard').addEventListener('click', () => browse(library, current?.index));
   get('delete-confirm').addEventListener('click', () => perform(async active => {
+    if (page !== 'confirm' || confirmation !== 'delete') return;
     const index = current.index;
     const snapshot = await call('delete',{revision:library.revision,index});
     if (active()) browse(snapshot, Math.min(index, snapshot.entries.length - 1));
   }));
-  get('launch-confirm').addEventListener('click', () => resolve(current,false,true));
+  get('launch-confirm').addEventListener('click', () => {
+    if (page === 'confirm' && confirmation === 'launch') return resolve(current,false,true);
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     return perform(async active => {
       const index = current?.index ?? null;
       const snapshot = await call('save',{revision:library.revision,index,profile:profile()});
       if (!active()) return;
-      search.value = '';
+      resetFilter();
       browse(snapshot, index ?? snapshot.total - 1);
     });
   });
-  search.addEventListener('input', () => { if (library) render(); });
+  kind.addEventListener('change', applyFilter);
   dialog.addEventListener('keydown', event => {
-    if (event.isComposing || busy || page !== 'browse' || !library || event.altKey || event.ctrlKey || event.metaKey) return;
-    const action = choosingFiles ? 'files' : 'connect';
-    const choices = [...list.querySelectorAll('button[data-action="' + action + '"]:enabled')];
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || busy || !filterReady() ||
+        event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.ctrlKey) {
+      if (event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        search.focus();
+        search.select();
+      }
+      return;
+    }
     const index = choices.indexOf(event.target);
     if (event.target !== search && index < 0) return;
-    if (event.key === 'Enter' && index < 0) {
+    if (event.key === 'Enter' && (index < 0 || event.repeat)) {
       event.preventDefault();
       if (!event.repeat) choices[0]?.click();
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      (event.key === 'ArrowUp' ? choices[index - 1] || search : choices[index + 1] || search).focus();
+      return;
     }
+    const last = choices.length - 1;
+    let next;
+    if (event.key === 'ArrowDown') next = index + 1;
+    else if (event.key === 'ArrowUp') next = index < 0 ? last : index - 1;
+    else if (event.key === 'PageDown') next = Math.min(index + 10, last);
+    else if (event.key === 'PageUp') next = index < 0 ? last : Math.max(index - 10, 0);
+    else if (index >= 0 && event.key === 'Home') next = 0;
+    else if (index >= 0 && event.key === 'End') next = last;
+    else return;
+    event.preventDefault();
+    (choices[next] || search).focus();
   });
   return {open,setSafeMode};
 }

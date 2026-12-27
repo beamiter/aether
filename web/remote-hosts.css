@@ -8,14 +8,18 @@
 #remote-hosts header > svg {color: var(--accent); width: 20px; height: 20px;}
 #remote-hosts h2 {margin: 0;}
 #remote-host-count, #remote-host-path, .host-info > span, #remote-host-empty span {color: var(--muted); font-size: .94rem;}
+#remote-host-count {white-space: nowrap; font-variant-numeric: tabular-nums;}
 #remote-host-close {margin-left: auto; padding: 5px; background: transparent; border-color: transparent;}
 .host-filter {position: relative; flex: 1; min-width: 0;}
 .host-filter svg {position: absolute; left: 10px; color: var(--muted); pointer-events: none;}
 #remote-host-add {display: inline-flex; gap: 5px; align-items: center;}
+#remote-host-kind, #remote-host-search {min-width: 0;}
 #remote-host-search {width: 100%; padding-inline-start: 33px;}
 #remote-host-list {margin: 10px 0; padding: 0; list-style: none; max-height: min(44vh, 29rem); overflow: auto;}
+#remote-host-list[inert] {opacity: .65;}
 #remote-host-list li {padding: 13px 9px 13px 3px; border-bottom: 1px solid var(--border-subtle);}
 #remote-host-list li:last-child {border-bottom: 0;}
+#remote-host-list li:focus-within {background: var(--accent-soft);}
 .host-info {flex: 1; min-width: 0;}
 .host-info > * {display: block; overflow-wrap: anywhere;}
 .host-info > strong {margin-bottom: 2px; font-size: 1.03rem;}
@@ -47,6 +51,10 @@
   #remote-host-list li {flex-wrap: wrap; padding: 10px 9px 10px 3px;}
   .host-actions {width: 100%; justify-content: flex-end;}
   #remote-hosts {padding: 14px;}
+}
+@media (max-width: 560px) {
+  .host-toolbar {display: grid; grid-template-columns: minmax(0,1fr) auto;}
+  .host-filter {grid-column: 1 / -1;}
 }
 @media (max-width: 490px) {
   .host-fields {grid-template-columns: minmax(0,1fr);}

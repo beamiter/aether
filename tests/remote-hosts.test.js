@@ -50,6 +50,7 @@ function fixture(...replies) {
       click(){ if (!this.disabled) this.emit('click'); },
       append(...nodes){ this.children.push(...nodes); },replaceChildren(...nodes){ this.children = nodes; },
       setAttribute(k,v){ this[k] = v; },focus(){ document.activeElement = this; },reset(){},
+      select(){ this.selected = true; },
       showModal(){ this.open = true; },close(){ this.open = false; },
     };
   }
@@ -59,7 +60,7 @@ function fixture(...replies) {
     if (!ids.has(id)) ids.set(id,element());
     return ids.get(id);
   }
-  const document = {querySelector,createElement:element};
+  const document = {querySelector,createElement:element,body:element()};
   const get = key => querySelector('#remote-host-'+key);
   const dialog = querySelector('#remote-hosts'), list = get('list'), search = get('search');
   const buttons = item => item.children.flatMap(group => group.children).filter(el => el.dataset.action);
@@ -67,8 +68,6 @@ function fixture(...replies) {
     const item = list.children.find(el => selector.includes('"'+el.dataset.index+'"'));
     return item && buttons(item).find(b => !b.disabled);
   };
-  list.querySelectorAll = selector => list.children.flatMap(buttons)
-    .filter(b => !b.disabled && selector.includes('"'+b.dataset.action+'"'));
   const hosts = installRemoteHosts(document,async (name,{action}) => {
     assert.equal(name,'remote_hosts');
     calls.push(action);
@@ -77,7 +76,10 @@ function fixture(...replies) {
     return reply;
   },{connect:(target,selection) => connections.push({target,selection}),files:target => files.push(target)});
   return {hosts,get,ids,dialog,document,list,search,calls,connections,files,
-    action:name => buttons(list.children[0]).find(b => b.dataset.action === name),
+    action:(name,index=0) => buttons(list.children[index]).find(b => b.dataset.action === name),
+    filter:value => { search.value = value; search.emit('input'); },
+    kind:value => { get('kind').value = value; get('kind').emit('change'); },
+    indices:() => list.children.map(item => item.dataset.index),
     key:(key,extras) => dialog.emit('keydown',{key,target:search,...extras}),
   };
 }
@@ -119,6 +121,204 @@ test('search and Enter choose the first eligible saved index for Files and respe
   assert.deepEqual(h.connections,[]);
 });
 
+test('host filters reuse rows, combine terms and keep the saved index through review and deletion',async () => {
+  const invalid = {index:2,profile:null,issue:'Invalid',files:null};
+  const ssh = {...row,files:null,profile:{...shell,name:'Café 生产',deploy:'persist'}};
+  const h = fixture(library([ssh,container,invalid]),library([ssh,{...invalid,index:1}],'v2'));
+  await h.hosts.open();
+  const [build,box] = h.list.children;
+  const staleDelete = h.action('delete'), staleConnect = h.action('connect');
+  h.kind('ssh');
+  h.filter('cafe\u0301 生产 PERSIST main');
+  assert.deepEqual(h.indices(),['0']);
+  assert.equal(h.list.children[0],build);
+  h.kind('docker');
+  assert.deepEqual(h.indices(),[]);
+  assert.equal(h.get('empty').hidden,false);
+  h.filter('');
+  assert.equal(h.list.children[0],box);
+  const same = h.list.children;
+  h.filter('box');
+  assert.equal(h.list.children,same);
+  staleDelete.click();
+  staleConnect.click();
+  assert.equal(h.get('confirm').hidden,true);
+  h.filter('');
+  h.kind('issues');
+  assert.deepEqual(h.indices(),['2']);
+  h.key('Enter');
+  h.kind('files');
+  assert.equal(h.get('count').textContent,'1 / 3');
+  assert.deepEqual(h.indices(),['1']);
+  const deleted = h.action('delete'), removed = h.action('connect');
+  deleted.click();
+  assert.equal(h.get('confirm-name').textContent,'Lab');
+  h.get('launch-confirm').click();
+  assert.deepEqual(h.calls,[{operation:'list'}]);
+  h.get('delete-confirm').click();
+  await tick();
+  assert.deepEqual(h.calls[1],{operation:'delete',index:1,revision:'v1'});
+  assert.deepEqual(h.indices(),[]);
+  h.kind('all');
+  removed.click();
+  deleted.click();
+  assert.equal(h.calls.length,2);
+  assert.equal(h.get('browse').hidden,false);
+});
+
+test('navigation jumps among enabled results in a full library without invoking an action',async () => {
+  const entries = Array.from({length:256},(_,index) => ({...row,index,
+    profile:{...shell,name:'Build '+index},issue:index%2 || index>=128 ? 'Unavailable' : null}));
+  const h = fixture({...library(entries),total:300});
+  await h.hosts.open();
+  assert.equal(h.get('count').textContent,'256 / 300');
+  assert.match(h.get('status').textContent,/first 256/);
+  assert.equal(h.get('add').disabled,true);
+  const press = key => h.key(key,{target:h.document.activeElement});
+  const focused = index => assert.equal(h.document.activeElement,h.action('connect',index));
+  press('End');
+  assert.equal(h.document.activeElement,h.search);
+  press('ArrowDown'); focused(0);
+  press('PageDown'); focused(20);
+  press('ArrowDown'); focused(22);
+  press('PageUp'); focused(2);
+  press('PageUp'); focused(0);
+  press('End'); focused(126);
+  press('PageDown'); focused(126);
+  press('Home'); focused(0);
+  press('ArrowUp');
+  assert.equal(h.document.activeElement,h.search);
+  press('ArrowUp'); focused(126);
+  h.key('f',{target:h.document.activeElement,ctrlKey:true});
+  assert.equal(h.document.activeElement,h.search);
+  assert.equal(h.search.selected,true);
+  for (const flags of [{isComposing:true},{keyCode:229},{defaultPrevented:true},{repeat:true},{shiftKey:true}]) {
+    h.key('Enter',flags);
+  }
+  assert.deepEqual(h.calls,[{operation:'list'}]);
+});
+
+test('preedit and delayed GTK commits keep stale host actions inert, including clicks and Enter',async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const helper = {...row,profile:{...shell,name:'生产',connection:'aether'}};
+  const h = fixture(library([helper,container]),helper);
+  await h.hosts.open();
+  h.search.emit('compositionstart');
+  h.filter('preedit');
+  h.search.emit('compositionend',{data:''});
+  h.filter('absent');
+  assert.equal(h.list.inert,true);
+  assert.equal(h.search.readOnly,false);
+  assert.equal(h.get('kind').disabled,true);
+  h.key('ArrowDown');
+  h.key('Enter');
+  for (const action of ['edit','delete','files','connect']) h.action(action).click();
+  assert.equal(h.get('browse').hidden,false);
+  assert.deepEqual(h.indices(),['0','1']);
+  assert.equal(h.document.activeElement,h.search);
+  h.search.emit('keyup',{isComposing:false});
+  assert.deepEqual(h.indices(),[]);
+  assert.equal(h.list.inert,false);
+  h.key('Enter');
+  h.search.emit('input',{isComposing:true});
+  h.filter('生产');
+  h.search.emit('blur');
+  t.mock.timers.tick(180);
+  assert.deepEqual(h.indices(),['0']);
+  assert.deepEqual(h.calls,[{operation:'list'}]);
+  h.key('Enter');
+  await tick();
+  assert.deepEqual(h.connections,[{target:helper,selection:{revision:'v1',index:0}}]);
+});
+
+test('closing during composition resets filters and cancels stale work in a new Files picker',async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h = fixture(library(),library([row,container],'v2'),container);
+  await h.hosts.open();
+  h.kind('docker');
+  const old = h.action('connect');
+  h.search.emit('compositionstart');
+  h.search.emit('blur');
+  h.get('close').click();
+  await h.hosts.open({forFiles:true,index:0});
+  assert.equal(h.get('kind').value,'all');
+  assert.equal(h.action('connect'),undefined);
+  old.click();
+  h.search.emit('compositionstart');
+  h.filter('docker');
+  t.mock.timers.tick(180);
+  assert.equal(h.list.inert,true);
+  assert.deepEqual(h.indices(),['0','1']);
+  h.search.emit('compositionend',{data:'docker'});
+  assert.deepEqual(h.indices(),['1']);
+  h.key('ArrowDown');
+  assert.equal(h.document.activeElement,h.action('files'));
+  assert.deepEqual(h.calls,[{operation:'list'},{operation:'list'}]);
+  h.document.activeElement.click();
+  await tick();
+  assert.deepEqual(h.calls.at(-1),{operation:'resolve',selection:{index:1,revision:'v2'}});
+  assert.deepEqual(h.files,[container]);
+  assert.deepEqual(h.connections,[]);
+});
+
+test('mismatched resolution cannot launch, switch the reviewed deployment or stage a different host',async () => {
+  const h = fixture(library(),container,row,{...row,profile:{...shell,deploy:'persist'}},{...row,files:'elsewhere'});
+  await h.hosts.open();
+  h.action('connect').click();
+  await tick();
+  assert.match(h.get('status').textContent,/Reload/);
+  h.action('connect').click();
+  await tick();
+  h.get('launch-confirm').click();
+  await tick();
+  assert.match(h.get('status').textContent,/Reload/);
+  h.get('back').click();
+  h.action('files').click();
+  await tick();
+  assert.match(h.get('status').textContent,/Reload/);
+  assert.deepEqual(h.connections,[]);
+  assert.deepEqual(h.files,[]);
+});
+
+test('a late resolution for a host no longer visible cannot launch a connection',async () => {
+  let finish;
+  const helper = {...row,profile:{...shell,connection:'aether',session:null}};
+  const h = fixture(library([helper,container]),new Promise(resolve => { finish = resolve; }));
+  await h.hosts.open();
+  h.action('connect').click();
+  assert.equal(h.search.readOnly,true);
+  assert.equal(h.get('kind').disabled,true);
+  h.filter('Lab');
+  finish(helper);
+  await tick();
+  assert.deepEqual(h.indices(),['1']);
+  assert.equal(h.search.readOnly,false);
+  assert.equal(h.list.inert,false);
+  assert.deepEqual(h.connections,[]);
+});
+
+test('a failed keyboard resolve restores lost focus without overriding a new focus target',async () => {
+  for (const moved of [false,true]) {
+    let fail;
+    const h = fixture(library(),new Promise((_,reject) => { fail = reject; }));
+    await h.hosts.open();
+    h.filter('Lab');
+    h.key('ArrowDown');
+    assert.equal(h.document.activeElement,h.action('connect'));
+    h.document.activeElement.click();
+    assert.equal(h.list.inert,true);
+    // Native inert removes focus from the result while the request is pending.
+    h.document.body.focus();
+    if (moved) h.get('close').focus();
+    fail(Error('Reload hosts'));
+    await tick();
+    assert.equal(h.document.activeElement,moved ? h.get('close') : h.search);
+    assert.equal(h.search.value,'Lab');
+    assert.equal(h.list.inert,false);
+    assert.deepEqual(h.connections,[]);
+  }
+});
+
 test('back protects a draft, failed save keeps edits and retry uses the original revision',async () => {
   const updated = {...shell,name:'Revised',ssh_args:['-p','2200','-i','/keys/work key']};
   const h = fixture(library(),Error('Save failed'),library([{...row,profile:updated}],'v2'));
@@ -132,7 +332,10 @@ test('back protects a draft, failed save keeps edits and retry uses the original
   assert.equal(h.get('discard').hidden,false);
   h.get('back').click();
   assert.equal(h.get('name').value,updated.name);
-  await h.get('form').emit('submit');
+  const saving = h.get('form').emit('submit');
+  h.document.body.focus();
+  await saving;
+  assert.equal(h.document.activeElement,h.get('name'));
   assert.match(h.get('status').textContent,/Save failed/);
   assert.equal(h.get('form').hidden,false);
   await h.get('form').emit('submit');
@@ -160,13 +363,55 @@ test('review requires explicit approval and a second resolution before connectin
   assert.deepEqual(h.connections,[{target,selection}]);
 });
 
+test('editing search while loading cancels a helper shortcut even if the query is cleared',async () => {
+  const helper = {...row,profile:{...shell,connection:'aether',session:null}};
+  for (const clear of [false,true]) {
+    let finish;
+    const h = fixture(new Promise(resolve => { finish = resolve; }),library([helper,container],'v2'));
+    const opening = h.hosts.open({index:0});
+    h.filter('Lab');
+    if (clear) h.filter('');
+    finish(library([helper,container]));
+    await opening;
+    assert.deepEqual(h.indices(),clear ? ['0','1'] : ['1']);
+    assert.deepEqual(h.calls,[{operation:'list'}]);
+    assert.deepEqual(h.connections,[]);
+    h.get('close').click();
+    await h.hosts.open({index:0});
+    assert.deepEqual(h.connections,[{target:helper,selection:{index:0,revision:'v2'}}]);
+  }
+});
+
+test('an unfinished search composition cancels a late shortcut review and unlocks after commit',async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let finish;
+  const h = fixture(new Promise(resolve => { finish = resolve; }));
+  const opening = h.hosts.open({index:0});
+  h.search.emit('compositionstart');
+  h.search.emit('compositionend',{data:''});
+  h.filter('Lab');
+  finish(library());
+  await opening;
+  assert.equal(h.get('confirm').hidden,true);
+  assert.equal(h.document.activeElement,h.search);
+  assert.equal(h.list.inert,true);
+  t.mock.timers.tick(180);
+  assert.equal(h.list.inert,false);
+  assert.equal(h.get('kind').disabled,false);
+  assert.deepEqual(h.indices(),['1']);
+  assert.deepEqual(h.calls,[{operation:'list'}]);
+  assert.deepEqual(h.connections,[]);
+});
+
 test('shortcut review cannot connect a stale selection and Back returns to the list',async () => {
   const h = fixture(library(),Error('Remote hosts changed. Reload the list.'));
   await h.hosts.open({index:1});
   assert.equal(h.get('confirm').hidden,false);
   assert.deepEqual(h.connections,[]);
   h.get('launch-confirm').click();
+  h.document.body.focus();
   await tick();
+  assert.equal(h.document.activeElement,h.get('back'));
   assert.deepEqual(h.calls.at(-1),{operation:'resolve',selection:{index:1,revision:'v1'}});
   assert.match(h.get('status').textContent,/Reload/);
   assert.deepEqual(h.connections,[]);
