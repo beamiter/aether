@@ -1,11 +1,81 @@
 import {bindFilterInput} from './filter-input.js';
 import {installGitPatchSearch} from './git-patch-search.js';
+import {pageIndex} from './list-page.js';
 import {setPreText} from './preformatted-text.js';
 
 // Read only the active pane's repository. No paths or shell commands are
 // accepted from terminal text. Every file selection is checked again by Git.
 const groups={unstaged:'Unstaged',staged:'Staged',untracked:'Untracked',conflict:'Conflicts'};
 const display=text=>text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,'�');
+
+const fields=new Map([['is','is'],['状态','is'],['status','status'],['变更','status'],
+  ['ext','ext'],['后缀','ext'],['扩展名','ext'],['dir','dir'],['目录','dir']]);
+const kinds=new Map([...Object.keys(groups).map(kind=>[kind,kind]),['conflicts','conflict'],
+  ['未暂存','unstaged'],['已暂存','staged'],['未跟踪','untracked'],['冲突','conflict']]);
+const statuses=new Map([
+  ['m','M'],['modified','M'],['修改','M'],['a','A'],['added','A'],['新增','A'],
+  ['d','D'],['deleted','D'],['删除','D'],['t','T'],['typechange','T'],['类型变更','T'],
+  ['u','U'],['conflict','U'],['冲突','U'],['?','?'],['untracked','?'],['未跟踪','?'],
+]);
+const quotes=new Map([['"','"'],["'","'"],['“','”'],['「','」'],['『','』']]);
+
+// Parse once per edit. The predicate sees only the displayed Git status,
+// change group and path. Neither the native file token nor the diff is text
+// to search. Validate an entire list before applying an exclusion.
+function pathFilter(query){
+  if(query.length>512)return {error:'Filter paths with up to 512 characters.'};
+  const tests=[],tokens=/\S+/gu;
+  let token,filters=0;
+  while((token=tokens.exec(query))){
+    const exclude=token[0].length>1&&token[0].startsWith('-')&&!token[0].startsWith('--');
+    let value=token[0].slice(exclude?1:0);
+    const prefix=/^([^:：]+)[:：]/u.exec(value),field=prefix&&fields.get(prefix[1].toLowerCase());
+    if(field){
+      if(++filters>16)return {error:'Use at most 16 Git filters.'};
+      value=value.slice(prefix[0].length);
+    }
+    const close=quotes.get(value[0]);
+    if(close){
+      const start=tokens.lastIndex-value.length+1,end=query.indexOf(close,start);
+      if(end<0||end+1<query.length&&!/\s/u.test(query[end+1]))
+        return {error:'Use paired quotes, e.g. dir:"src/Client A".'};
+      value=query.slice(start,end);
+      tokens.lastIndex=end+1;
+    }
+    if(!value.trim())return {error:'Enter a value, e.g. is:staged or ext:rs,ts.'};
+    let matches;
+    if(!field){
+      const text=value.toLowerCase();
+      matches=entry=>entry.path.includes(text);
+    }else if(field==='dir'){
+      // Git returns repository-relative paths. Match whole directory
+      // components, respecting case and keeping similarly named trees apart.
+      const dir=value.replace(/^\.\//,'').replace(/\/$/,'');
+      if(value==='.'||value==='./')matches=entry=>!entry.path.includes('/');
+      else if(dir.split('/').some(part=>!part||part==='.'||part==='..'))
+        return {error:'Use a repository directory, e.g. dir:src or dir:. for root files.'};
+      else matches=entry=>entry.original.startsWith(dir+'/');
+    }else{
+      const values=value.toLowerCase().split(/[,，、]/u);
+      if(field==='ext'){
+        const extensions=values.map(name=>name.replace(/^\./,''));
+        if(extensions.some(ext=>ext.split('.').some(part=>!/[\p{L}\p{N}]/u.test(part)||/[^\p{L}\p{N}\p{M}_+-]/u.test(part))))
+          return {error:'Use file extensions, e.g. ext:rs,md or -后缀：d.ts.'};
+        const suffixes=extensions.map(ext=>'.'+ext);
+        matches=entry=>suffixes.some(suffix=>entry.leaf.length>suffix.length&&entry.leaf.endsWith(suffix));
+      }else{
+        const names=field==='is'?kinds:statuses;
+        const allowed=new Set(values.map(name=>names.get(name)));
+        if(allowed.has(undefined))return {error:field==='is'
+          ?'Choose is:staged, unstaged, untracked or conflict.'
+          :'Choose status:M, A, D, T, U or ?.'};
+        matches=entry=>allowed.has(field==='is'?entry.kind:entry.status);
+      }
+    }
+    tests.push(entry=>matches(entry)!==exclude);
+  }
+  return {matches:entry=>tests.every(test=>test(entry))};
+}
 
 export function patchLines(patch, limit=5000) {
   let old=0, next=0, inHunk=false, added=0, removed=0;
@@ -94,6 +164,8 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     request++;
     selected=null;againstMain=false;
     entries=visible=[];limited=false;details=matches.textContent='';
+    filter.removeAttribute('aria-invalid');
+    filter.removeAttribute('aria-describedby');
     if(resetFilters){
       query=group=filter.value=kind.value='';
       input.reset();
@@ -138,9 +210,9 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     if(!input.composing){query=filter.value;group=kind.value;}
     const focused=visible.find(entry=>entry.button===document.activeElement);
     const scroll=files.scrollTop;
-    const terms=query.toLowerCase().split(/\s+/u).filter(Boolean);
-    visible=entries.filter(entry=>(!group||entry.kind===group)&&
-      terms.every(term=>entry.path.includes(term)));
+    const predicate=pathFilter(query);
+    visible=predicate.error?[]:entries.filter(entry=>(!group||entry.kind===group)&&predicate.matches(entry));
+    filter.setAttribute('aria-invalid',String(!!predicate.error));
     matches.textContent=visible.length+' / '+entries.length;
     let previous;
     const items=[];
@@ -151,7 +223,16 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       }
       items.push(entry.button);
     }
-    if(!visible.length&&entries.length)items.push(node('p','No matching paths.'));
+    if(predicate.error){
+      const error=node('p',predicate.error);
+      error.id='git-filter-error';
+      error.setAttribute('role','status');
+      items.push(error);
+      filter.setAttribute('aria-describedby',error.id);
+    }else{
+      filter.removeAttribute('aria-describedby');
+      if(!visible.length&&entries.length)items.push(node('p','No matching paths.'));
+    }
     if(limited)items.push(node('p','Showing the first 512 changes.'));
     files.replaceChildren(...items);
     files.scrollTop=restore?scroll:0;
@@ -167,10 +248,19 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     entries=data.files.map(file=>{
       const choice=node('button','');
       choice.type='button';choice.title=file.path;
-      choice.append(node('span',file.status,'git-code'),node('bdi',file.path));
+      choice.setAttribute('aria-label',groups[file.kind]+' · '+file.status+' · '+file.path);
+      // Give the filename priority when a deep path would hide its end.
+      // Isolate the original punctuation and text direction within the clip.
+      const split=file.path.lastIndexOf('/')+1,leaf=file.path.slice(split);
+      const path=node('bdi','','git-path'),name=node('bdi','','git-basename');
+      if(split)path.append(node('bdi',file.path.slice(0,split),'git-directory'));
+      name.append(node('bdi',leaf));
+      path.append(name);
+      choice.append(node('span',file.status,'git-code'),path);
       choice.dataset.kind=file.kind;
       if(file.id===selected)choice.setAttribute('aria-current','true');
-      const entry={id:file.id,kind:file.kind,path:file.path.toLowerCase(),button:choice};
+      const entry={id:file.id,kind:file.kind,status:file.status,button:choice,
+        original:file.path,path:file.path.toLowerCase(),leaf:leaf.toLowerCase()};
       choice.addEventListener('click',()=>choose(entry));
       return entry;
     });
@@ -257,7 +347,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       if(event.key==='Escape')event.preventDefault();
       return;
     }
-    if(event.altKey||event.metaKey||find.keydown(event))return;
+    if(event.altKey||event.metaKey||event.getModifierState?.('AltGraph')||find.keydown(event))return;
     const key=event.key;
     if(key==='F7'&&!event.ctrlKey&&hunks.length){
       event.preventDefault();
@@ -265,13 +355,12 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       return;
     }
     if(event.shiftKey)return;
-    if(event.ctrlKey){
-      if(key.toLowerCase()==='f'){
-        event.preventDefault();
-        filter.focus();filter.select();
-      }
+    if(event.ctrlKey&&key.toLowerCase()==='f'){
+      event.preventDefault();
+      filter.focus();filter.select();
       return;
     }
+    if(event.ctrlKey&&key!=='Home'&&key!=='End')return;
     if(key==='F5'){
       event.preventDefault();
       if(!event.repeat&&!refresh.disabled)void load();
@@ -295,8 +384,10 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     let next;
     if(key==='ArrowDown')next=(index+1)%visible.length;
     else if(key==='ArrowUp')next=index<=0?visible.length-1:index-1;
-    else if(index>=0&&key==='Home')next=0;
-    else if(index>=0&&key==='End')next=visible.length-1;
+    else if((index>=0||event.ctrlKey)&&key==='Home')next=0;
+    else if((index>=0||event.ctrlKey)&&key==='End')next=visible.length-1;
+    else if(key==='PageDown'||key==='PageUp')
+      next=pageIndex(visible,Math.max(0,index),key==='PageDown'?1:-1,files.clientHeight,entry=>entry.button);
     else return;
     event.preventDefault();
     visible[next].button.focus();

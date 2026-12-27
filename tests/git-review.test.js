@@ -107,10 +107,10 @@ const changes={...snapshot,selected:'index',has_main:false,files:[
   {kind:'untracked',status:'?',id:'added',path:'<new>.md'},
   {kind:'conflict',status:'U',id:'both',path:'other.rs'},
 ]};
-async function opened(){
+async function opened(data=changes){
   const h=harness();
   h.review.open();
-  h.pending[0].resolve(changes);
+  h.pending[0].resolve(data);
   await tick();
   return h;
 }
@@ -136,6 +136,132 @@ test('path terms and group filter the local list while retaining the exact diff 
   await tick();
   assert.equal(h.get('git-scope').textContent,'Index → working tree · git diff');
   assert.equal(h.buttons()[0].attrs['aria-current'],'true');
+});
+
+test('bilingual Git filters intersect group and change codes without rerunning Git or mixing index and tree IDs',async()=>{
+  const h=await opened({...changes,files:[
+    changes.files[0],{id:'link',kind:'unstaged',status:'T',path:'tools/link'},
+    changes.files[1],{id:'add',kind:'staged',status:'A',path:'src/added.rs'},
+    {id:'delete',kind:'staged',status:'D',path:'src/old.rs'},...changes.files.slice(2),
+  ]});
+  const patch=h.get('git-patch').children;
+  for(const [value,expected] of [
+    ['IS:staged,unstaged STATUS:m',['unstaged','staged']],
+    ['状态：已暂存、未跟踪 -变更：修改，删除',['staged','untracked']],
+    ['is:conflict status:U',['conflict']],
+    ['状态:冲突,未跟踪 变更：未跟踪、冲突',['untracked','conflict']],
+    ['status:?,T -is:untracked',['unstaged']],
+    ['变更：类型变更',['unstaged']],
+    ['is:staged status:added,deleted',['staged','staged']],
+    ['is:staged -status:M,A,D',[]],
+    ['index',[]],
+  ]){
+    h.input(value);
+    assert.deepEqual(h.buttons().map(button=>button.dataset.kind),expected,value);
+    assert.equal(h.get('git-filter').attrs['aria-invalid'],'false');
+  }
+  const group=h.get('git-kind');
+  group.value='staged';group.handlers.change();
+  h.input('状态：未暂存 变更：修改');
+  assert.equal(h.buttons().length,0);
+  h.input('is:staged,unstaged status:modified');
+  assert.equal(h.buttons().length,1);
+  assert.equal(h.buttons()[0].attrs['aria-current'],'true');
+  assert.equal(h.get('git-patch').children,patch);
+  assert.equal(h.pending.length,1);
+  h.get('git-filter').focus();h.key('Enter');
+  assert.deepEqual(h.pending[1].args,{owner:h.active,fileId:'index',againstMain:false});
+});
+
+test('quoted paths, exact directory boundaries and compound filename suffixes stay local',async()=>{
+  const names=['src/Client A/tools/Index.d.TS','src/Client AB/index.ts','Src/Client A/test.日志',
+    'src/file.ts/README','src/Client A/entry.ts','.env','is:staged','-notice.md','src/Client/A/test.日志'];
+  const h=await opened({...changes,files:names.map((path,i)=>({id:String(i),kind:'untracked',status:'?',path}))});
+  for(const [query,ids] of [
+    ['dir:"src/Client A" ext:ts',[0,4]],
+    ['目录：「./src/Client A/」 后缀：.d.ts',[0]],
+    ['dir:src -dir:“src/Client A” ext:ts,日志',[1,8]],
+    ['dir:. -ext:md',[5,6]],['dir:./',[5,6,7]],
+    ['目录：Src 扩展名：日志',[2]],['dir:src ext:ts -ext:d.ts',[1,4]],
+    ['"client a/" -tools',[2,4]],['ext:env',[]],['ext:ts',[0,1,4]],
+    ['"is:staged"',[6]],['"-notice"',[7]],['Client -test -entry',[0,1]],
+    ['client　a　日志',[2,8]],
+  ]){
+    h.input(query);
+    assert.deepEqual(h.buttons().map(b=>b.title),ids.map(i=>names[i]),query);
+  }
+  h.input('ext:d.ts');
+  const button=h.buttons()[0],path=button.children[1];
+  assert.ok(button.attrs['aria-label'].endsWith(names[0]));
+  assert.equal(path.children[0].textContent,'src/Client A/tools/');
+  assert.equal(path.children[1].children[0].textContent,'Index.d.TS');
+  assert.equal(h.pending.length,1);
+});
+
+test('invalid Git filters cannot expose fallback results or authorize a stale file click',async()=>{
+  const h=await opened({...changes,limited:true}),field=h.get('git-filter');
+  const stale=h.buttons()[0];
+  field.focus();
+  for(const query of ['ext:', 'ext:rs,', '-ext:.ts,,txt','ext:../rs','-ext:.','ext:*.rs',
+      'is:staged,unknown','-状态：未暂存，','status:??','变更：新增、未知','dir:../src','dir:/src',
+      'dir:a//b','dir:"missing quote','目录：「未闭合','"x"tail','ext:rs '.repeat(17),'x'.repeat(513)]){
+    h.input(query);
+    assert.equal(h.buttons().length,0,query);
+    assert.equal(field.attrs['aria-invalid'],'true',query);
+    const [error,notice]=h.get('git-files').children;
+    assert.equal(error.id,field.attrs['aria-describedby']);
+    assert.equal(error.attrs.role,'status');
+    assert.match(notice.textContent,/512/);
+    stale.handlers.click();h.key('Enter');
+    assert.equal(h.pending.length,1);
+  }
+  h.input('ext:rs');
+  assert.equal(h.buttons().length,3);
+  assert.equal(field.attrs['aria-describedby'],undefined);
+  h.input('status:bad');
+  h.change(null);
+  assert.equal(field.attrs['aria-invalid'],undefined);
+  assert.equal(field.attrs['aria-describedby'],undefined);
+  assert.equal(field.value,'');
+});
+
+test('page navigation follows rendered file offsets, never loads a preview and respects editing and IME',async()=>{
+  const h=await opened(),field=h.get('git-filter'),files=h.get('git-files');
+  h.input('ext:rs,md');
+  const buttons=h.buttons(),offsets=[22,76,111,348];
+  buttons.forEach((button,i)=>button.offsetTop=offsets[i]);
+  files.clientHeight=95;
+  field.focus();
+  assert.equal(h.key('PageDown'),true);
+  assert.equal(h.document.activeElement,buttons[2]);
+  h.key('PageDown');h.key('PageDown');
+  assert.equal(h.document.activeElement,buttons[3]);
+  h.key('PageUp');
+  assert.equal(h.document.activeElement,buttons[2]);
+  files.clientHeight=40;
+  h.key('PageUp');
+  assert.equal(h.document.activeElement,buttons[1]);
+  h.key('PageUp');h.key('PageUp');
+  assert.equal(h.document.activeElement,buttons[0]);
+  field.focus();
+  assert.equal(h.key('End'),false);
+  for(const extra of [{altKey:true},{metaKey:true},{ctrlKey:true},{shiftKey:true},
+      {isComposing:true},{keyCode:229},{getModifierState:()=>true}])assert.equal(h.key('PageDown',extra),false);
+  assert.equal(h.document.activeElement,field);
+  assert.ok(h.key('End',{ctrlKey:true}));
+  assert.equal(h.document.activeElement,buttons.at(-1));
+  h.key('Home',{ctrlKey:true});
+  assert.equal(h.document.activeElement,buttons[0]);
+  assert.equal(h.pending.length,1);
+  field.focus();field.handlers.compositionstart();
+  h.input('状态：已暂存');
+  field.handlers.compositionend({data:''});
+  h.key('PageDown');h.key('End',{ctrlKey:true});h.key('Enter');
+  assert.equal(h.document.activeElement,field);
+  assert.equal(h.pending.length,1);
+  field.handlers.keyup({isComposing:false});
+  h.key('PageDown');h.key('Enter');
+  assert.equal(h.pending[1].args.fileId,'index');
 });
 
 test('Ctrl+F, arrows and Home/End only move focus until Enter, including during asynchronous updates',async()=>{

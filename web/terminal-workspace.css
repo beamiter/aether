@@ -249,6 +249,8 @@
 #git-changes footer {border-top: 1px solid var(--border);color: var(--muted);font-size: .93rem;overflow-wrap: anywhere;}
 .git-filters {display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-bottom: 1px solid var(--border);}
 #git-filter {flex: 1; min-width: 0; max-width: 32rem;}
+#git-filter[aria-invalid=true] {border-color: var(--warning);}
+#git-files #git-filter-error {color: var(--warning);}
 #git-kind {min-width: 0; max-width: 40%;}
 #git-matches {color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;}
 #git-files p {margin: 8px; color: var(--muted); overflow-wrap: anywhere;}
@@ -268,6 +270,10 @@
 }
 #git-files button:hover:enabled {background: var(--surface-ghost-hover);}
 #git-files button[aria-current] {background: var(--accent-soft);border-color: var(--accent-border);}
+#git-files .git-path {display: flex; direction: ltr;}
+#git-files .git-directory {color: var(--muted); white-space: pre;}
+#git-files .git-basename {flex: none; max-width: 100%; direction: rtl; text-align: left;}
+#git-files .git-basename bdi {white-space: pre;}
 .git-code {color: var(--warning);font: bold .94rem monospace;}
 #git-files [data-kind=untracked] .git-code {color: var(--success);}
 .git-body section {display: flex;flex-direction: column;min-height: 0;background: var(--terminal-bg);overflow: auto;}

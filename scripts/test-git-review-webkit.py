@@ -142,6 +142,51 @@ def run(binary, output):
         check("document.querySelector('#git-patch .add span')?.textContent==='+staged'")
         check("document.querySelector('#git-files [aria-current]')?.dataset.kind==='staged'")
         shot("staged")
+
+        # Exercise the same path in two change groups and a file list longer
+        # than the viewport. Only an explicit Enter may replace the preview.
+        ctrl, enter = "\ue009", "\ue007"
+
+        def filter_paths(value):
+            driver.keys(ctrl, "f")
+            check("document.activeElement.id==='git-filter'")
+            driver.type("#git-filter", value)
+
+        click('#git-kind option[value=""]')
+        filter_paths("is:unstaged status:M ext:txt")
+        check("document.querySelector('#git-matches').textContent==='1 / 3' && "
+              "document.querySelector('#git-files button').dataset.kind==='unstaged' && "
+              "document.querySelector('#git-patch .add span')?.textContent==='+staged'")
+        filter_paths("-status:M,invalid")
+        driver.keys(enter)
+        check("document.querySelector('#git-filter').getAttribute('aria-invalid')==='true' && "
+              "!document.querySelector('#git-files button') && "
+              "document.querySelector('#git-patch .add span')?.textContent==='+staged'")
+
+        client = repo / "src" / "Client A"
+        client.mkdir(parents=True)
+        for number in range(48):
+            (client / f"module-{number:02}.ts").write_text(f"export const value = {number};\n")
+        (client / "module.d.ts").write_text("type Declared = string;\n")
+        sibling = client.with_name("Client AB")
+        sibling.mkdir()
+        (sibling / "foreign.ts").write_text("export {};\n")
+        index_before = index.read_bytes()
+        filter_paths('dir:"src/Client A" ext:ts -ext:d.ts is:untracked')
+        driver.keys("\ue035")  # F5 retains the filter and reloads the snapshot.
+        check("document.querySelector('#git-matches').textContent==='48 / 53' && "
+              "document.querySelector('#git-patch .add span')?.textContent==='+working copy'")
+        driver.keys("\ue00f")  # Page Down
+        check("document.activeElement.matches('#git-files button') && "
+              "document.activeElement !== document.querySelector('#git-files button') && "
+              "document.activeElement !== document.querySelector('#git-files button:last-child')")
+        driver.keys(ctrl, "\ue010")  # End
+        check("document.activeElement.title==='src/Client A/module-47.ts' && "
+              "document.querySelector('#git-patch .add span')?.textContent==='+working copy'")
+        driver.keys(enter)
+        check("document.querySelector('#git-filename').textContent==='src/Client A/module-47.ts' && "
+              "document.querySelector('#git-patch .add span')?.textContent==='+export const value = 47;'")
+        assert index.read_bytes() == index_before and source.read_bytes() == original_file
         click("#git-dismiss")
         for count in range(2, 6):
             click("#new-local-tab")

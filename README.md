@@ -370,9 +370,20 @@ applies to this window only.
 
 Open **Git changes** from the branch button to review local changes.
 Press `Ctrl+F` and enter path fragments separated by spaces. Filter the
-loaded paths by group, including untracked files and conflicts. Use the
-arrow keys to browse and Enter to open a diff. Filtering keeps the current
-preview in place. `F5` refreshes the Git snapshot and preserves the filters.
+loaded paths by group, including untracked files and conflicts. For example,
+`is:staged status:M,A ext:rs,ts -dir:vendor` finds modified or added Rust
+and TypeScript files in the index outside the top-level vendor directory.
+Use `dir:"src/Client A"` for a subtree or `dir:.` for files at the root.
+Directories are case-sensitive and relative to the repository root.
+
+Combine up to 16 field filters with case-insensitive path fragments.
+Prefix exclusions with `-`. Quote phrases and literal filenames such as
+`"-notes"` or `"is:staged"`. Use `is:` with staged, unstaged, untracked or
+conflict. Use `status:` for Git codes `M`, `A`, `D`, `T`, `U` or `?`.
+Extensions can include multiple parts, such as `ext:d.ts`.
+Use the arrows, Page Up and Page Down to browse. `Ctrl+Home` and `Ctrl+End`
+reach the first and last files. Press Enter to open a diff. Filtering keeps
+the current preview in place. `F5` refreshes Git and preserves the filters.
 
 Press `F3` to find literal text in the displayed diff. Search all lines,
 additions or deletions, and use **Aa** to match case. `F3` and `Shift+F3`
