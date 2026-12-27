@@ -28,6 +28,7 @@ const JSON_WORKSPACE_BYTES: usize = wire::MAX_ENCODED_FRAME_BYTES + wire::MAX_EN
 const PROCESS_JSON_WORKSPACE_BYTES: usize = 4 * JSON_WORKSPACE_BYTES;
 pub(crate) const ENCODERS_BUSY: &str = "terminal channel encoders are temporarily busy";
 const DENSE_CELL_BYTES: usize = 9;
+const MAX_DIRECT_PENS: usize = 6;
 
 /// Parts the native Channel can carry outside a frame's JSON.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -658,7 +659,7 @@ fn project_update<'a>(
         if !dense || !binary.cells || misses >= 4 {
             return Ok::<_, String>(None);
         }
-        let row = try_scalar_row(frame, index, projection, bytes, span)?;
+        let row = try_direct_row(frame, index, projection, bytes, span)?;
         misses = if row.is_some() { 0 } else { misses + 1 };
         Ok(row)
     };
@@ -1066,7 +1067,6 @@ fn try_plain_dense_span<'a>(
     let span = cell_span.unwrap_or(&full);
     if span.start >= span.end
         || span.end > columns
-        || frame.row_clusters(index).next().is_some()
         || !frame.underline_color_runs(index).is_empty()
         || frame.inline_image_rows(index).next().is_some()
     {
@@ -1099,7 +1099,7 @@ fn try_plain_dense_span<'a>(
         }
         selected_bytes += cell.character.len_utf8();
     }
-    // With no clusters, Projection::cells uses one scalar per physical cell.
+    // Charge the backing scalars before replacing omitted cluster heads.
     // cell_width returns zero exactly for wide continuations; those project
     // a scalar space (one byte), irrespective of their stored character.
     const _: () = assert!(wire::MAX_CLUSTER_BYTES >= 4);
@@ -1114,7 +1114,20 @@ fn try_plain_dense_span<'a>(
             cell.character.len_utf8()
         };
     }
-    // Omitted Unicode/scalar cells still consume their original text budget.
+    // A cluster inside the edit still needs the general projection. Outside
+    // it, only the text budget changes. Continuations remain scalar blanks.
+    for (column, text) in frame.row_clusters(index) {
+        if span.contains(&column) {
+            return Ok(None);
+        }
+        let cell = &row.cells[column];
+        if !cell.flags.wide_continuation() {
+            if text.len() > wire::MAX_CLUSTER_BYTES {
+                return Err("terminal frame exceeds text limit".into());
+            }
+            row_text_bytes = row_text_bytes - cell.character.len_utf8() + text.len();
+        }
+    }
     let text_bytes = projection.text_bytes + row_text_bytes;
     if text_bytes > wire::MAX_TEXT_BYTES {
         return Err("terminal frame exceeds text limit".into());
@@ -1225,7 +1238,7 @@ fn encode_dense_row<'a>(
 }
 
 #[inline(never)]
-fn try_scalar_row<'a>(
+fn try_direct_row<'a>(
     frame: &'a CellFrame,
     index: usize,
     projection: &mut Projection<'a>,
@@ -1236,12 +1249,37 @@ fn try_scalar_row<'a>(
     let columns = row.cells.len();
     if columns < 2
         || !frame.underline_color_runs(index).is_empty()
-        || (frame.has_annotations()
-            && (frame.row_clusters(index).next().is_some()
-                || frame.inline_image_rows(index).next().is_some()))
+        || (frame.has_annotations() && frame.inline_image_rows(index).next().is_some())
     {
         return Ok(None);
     }
+    // A gradient can exhaust the pen limit in its first cells. Project only
+    // the palette samples before committing to the ordinary cell vector.
+    if columns > MAX_DIRECT_PENS
+        && row.cells[..=MAX_DIRECT_PENS].windows(2).all(|pair| {
+            pair[0].foreground != pair[1].foreground || pair[0].background != pair[1].background
+        })
+    {
+        return match bytes {
+            Some(bytes) => try_plain_dense_span(frame, index, span, projection, bytes),
+            None => Ok(None),
+        };
+    }
+    // The empty iterator lets the compiler omit all cluster handling
+    // for scalar-only rows, even when other rows carry annotations.
+    if frame.has_annotations() && frame.row_clusters(index).next().is_some() {
+        try_text_runs(row, projection, || frame.row_clusters(index))
+    } else {
+        try_text_runs(row, projection, std::iter::empty)
+    }
+}
+
+#[inline(never)]
+fn try_text_runs<'a, I: Iterator<Item = (usize, &'a str)>>(
+    row: &Row,
+    projection: &mut Projection<'a>,
+    clusters: impl Fn() -> I,
+) -> Result<Option<EncodedRow<'a>>, String> {
     // After masking width, the copy-only printed-space/tab bits can still
     // differ. Compare the remaining wire properties in that case.
     let pen = |flags: jterm_engine::grid::StyleFlags| {
@@ -1261,25 +1299,15 @@ fn try_scalar_row<'a>(
     // Common log lines alternate a status prefix, its text and padding.
     // Stay within pack_row's palette and below the number of probes in
     // row_styles_repeat. At least one sampled style must then repeat.
-    let mut starts = [0; 6];
-    // A gradient can exhaust this buffer in its first cells. Project only
-    // the palette samples before committing to the ordinary cell vector.
-    if columns > starts.len()
-        && row.cells[..=starts.len()].windows(2).all(|pair| {
-            pair[0].foreground != pair[1].foreground || pair[0].background != pair[1].background
-        })
-    {
-        return match bytes {
-            Some(bytes) => try_plain_dense_span(frame, index, span, projection, bytes),
-            None => Ok(None),
-        };
-    }
+    let columns = row.cells.len();
+    let mut starts = [0; MAX_DIRECT_PENS];
     let samples = columns.div_ceil(columns.div_ceil(STYLE_SAMPLES));
     let limit = (columns / 4).clamp(1, starts.len()).min(samples - 1);
     let mut count = 1;
     let mut head = &row.cells[0];
-    let mut has_wide = false;
-    let mut previous_wide = true; // The first cell starts a run.
+    let mut heads = clusters().fuse().peekable();
+    let mut has_isolated = false;
+    let mut previous_isolated = true; // The first cell starts a run.
     let mut run_count = 0;
     let narrow_flags = |mut flags: jterm_engine::grid::StyleFlags| {
         flags.set_wide(false);
@@ -1290,16 +1318,18 @@ fn try_scalar_row<'a>(
         if !cell.hyperlink_id.is_none() {
             return Ok(None);
         }
-        let wide = cell.flags.wide() || cell.flags.wide_continuation();
-        has_wide |= wide;
+        let isolated = heads.next_if(|&(at, _)| at == column).is_some()
+            || cell.flags.wide()
+            || cell.flags.wide_continuation();
+        has_isolated |= isolated;
         let changed = cell.foreground != head.foreground
             || cell.background != head.background
             || (narrow_flags(cell.flags) != narrow_flags(head.flags)
                 && pen(cell.flags) != pen(head.flags));
-        // A wide head, its continuation and the first following narrow
-        // cell each start a new run even when they share the same pen.
-        run_count += usize::from(wide || previous_wide || changed);
-        previous_wide = wide;
+        // Each cluster or wide cell and the first scalar following it
+        // start separate runs even when they share the same pen.
+        run_count += usize::from(isolated || previous_isolated || changed);
+        previous_isolated = isolated;
         if changed {
             if count == limit {
                 return Ok(None);
@@ -1317,6 +1347,7 @@ fn try_scalar_row<'a>(
     // Color aliases and clipped wide heads can merge runs but cannot
     // create extra ones. Reserve once, bounded by the physical width.
     let mut runs = Vec::with_capacity(run_count);
+    let mut heads = clusters().fuse().peekable();
     styles.push(style_at(0));
     let (mut start, mut style) = (0, 0);
     let mut text_bytes = projection.text_bytes;
@@ -1327,11 +1358,12 @@ fn try_scalar_row<'a>(
             continue;
         }
         let mut narrow_start = start;
-        if has_wide {
+        if has_isolated {
             for column in start..end {
                 let cell = &row.cells[column];
                 let width = cell_width(cell.flags, column, columns);
-                if width == 1 {
+                let cluster = heads.next_if(|&(at, _)| at == column);
+                if width == 1 && cluster.is_none() {
                     continue;
                 }
                 if narrow_start < column {
@@ -1340,13 +1372,18 @@ fn try_scalar_row<'a>(
                 }
                 // Keep the continuation's own style and one scalar blank,
                 // exactly as in Projection::cells.
-                let ch = if width == 0 { ' ' } else { cell.character };
-                text_bytes += ch.len_utf8();
-                runs.push(wire::PackedRun::Cell(
-                    style as u16,
-                    EncodedText::Scalar(ch),
-                    width,
-                ));
+                let text = if width == 0 {
+                    EncodedText::Scalar(' ')
+                } else if let Some((_, text)) = cluster {
+                    if text.len() > wire::MAX_CLUSTER_BYTES {
+                        return Err("terminal frame exceeds text limit".into());
+                    }
+                    EncodedText::Cluster(text)
+                } else {
+                    EncodedText::Scalar(cell.character)
+                };
+                text_bytes += text.len();
+                runs.push(wire::PackedRun::Cell(style as u16, text, width));
                 narrow_start = column + 1;
             }
         }
@@ -2101,7 +2138,7 @@ mod tests {
                     extended_rendition: true,
                     ..Projection::default()
                 };
-                let direct = try_scalar_row(&frame, 0, &mut direct_projection, None, None).unwrap();
+                let direct = try_direct_row(&frame, 0, &mut direct_projection, None, None).unwrap();
                 if columns == 1 {
                     assert!(direct.is_none());
                     continue;
@@ -2121,7 +2158,7 @@ mod tests {
                     ..Projection::default()
                 };
                 assert_eq!(
-                    try_scalar_row(&frame, 0, &mut limited, None, None)
+                    try_direct_row(&frame, 0, &mut limited, None, None)
                         .err()
                         .as_deref(),
                     Some("terminal frame exceeds text limit")
@@ -2129,8 +2166,6 @@ mod tests {
             }
         }
         for text in [
-            "中\u{301}",
-            "e\u{301}",
             "\x1b[31mB\x1b[32mC\x1b[33mD\x1b[34mE\x1b[35mF",
             "\x1b[4;58;2;17;34;51mB",
             "\x1b]8;;https://example.test\x07L\x1b]8;;\x07",
@@ -2143,7 +2178,7 @@ mod tests {
             t.feed(format!("\x1b[1;60H{text}").as_bytes()).unwrap();
             let frame = t.frame().unwrap();
             let mut projection = Projection::default();
-            assert!(try_scalar_row(&frame, 0, &mut projection, None, None)
+            assert!(try_direct_row(&frame, 0, &mut projection, None, None)
                 .unwrap()
                 .is_none());
             assert_eq!(projection.text_bytes, 0);
@@ -2151,11 +2186,20 @@ mod tests {
     }
 
     #[test]
-    fn scalar_runs_match_general_projection_for_short_rows_aliases_and_utf8() {
+    fn text_runs_match_general_projection_for_short_rows_aliases_and_utf8() {
         for (columns, text, admitted) in [
             (2, "中", true),
             (16, "中", true),
             (16, "A中é雪🙂Z", true),
+            (120, "中\u{301}", true),
+            (120, "e\u{301}", true),
+            (120, "before中\u{301}e\u{301}👩‍🔧🧑🏻after", true),
+            (120, "\x1b[31me\u{301}\x1b[32m👩‍🔧\x1b[m e\u{301}👩‍🔧", true),
+            (
+                120,
+                "\x1b[38;2;255;0;0me\u{301}\x1b[38;5;196ma\u{302}Z",
+                true,
+            ),
             (120, "\x1b[32;1m完成\x1b[m 项目 alpha 通过测试", true),
             (24, "\x1b[38;5;196mAB\x1b[38;2;255;0;0m界cd", true),
             (
@@ -2186,7 +2230,7 @@ mod tests {
                 ..Projection::default()
             };
             let mut direct = projection();
-            let packed = try_scalar_row(&frame, 0, &mut direct, None, None).unwrap();
+            let packed = try_direct_row(&frame, 0, &mut direct, None, None).unwrap();
             assert_eq!(packed.is_some(), admitted, "{columns} columns: {text:?}");
             let Some(packed) = packed else {
                 assert_eq!(direct.text_bytes, 0);
@@ -2208,12 +2252,63 @@ mod tests {
             let mut limited = projection();
             limited.text_bytes = wire::MAX_TEXT_BYTES - reference.text_bytes + 1;
             assert_eq!(
-                try_scalar_row(&frame, 0, &mut limited, None, None)
+                try_direct_row(&frame, 0, &mut limited, None, None)
                     .err()
                     .as_deref(),
                 Some("terminal frame exceeds text limit")
             );
         }
+    }
+
+    #[test]
+    fn direct_cluster_runs_enforce_limit_and_keep_continuation_blanks() {
+        let mut cells = [TerminalCell::default(); 16];
+        cells[1].flags.set_wide(true);
+        cells[2].flags.set_wide_continuation(true);
+        let row = Row {
+            wrapped: true,
+            cells: Arc::from(cells),
+        };
+        let full = "a".repeat(wire::MAX_CLUSTER_BYTES);
+        let oversized = format!("{full}b");
+        // An annotation on a continuation is ignored and must not prevent
+        // the following cluster from being consumed at the right column.
+        let clusters = [
+            (0, full.as_str()),
+            (1, "👩‍🔧"),
+            (2, oversized.as_str()),
+            (3, "e\u{301}"),
+        ];
+        let mut reference = Projection::default();
+        let old = pack_row(wire::RowData {
+            wrapped: row.wrapped,
+            cells: reference
+                .cells(&row, clusters.into_iter(), |_| None, &[])
+                .unwrap(),
+            image_slices: Vec::new(),
+        });
+        let mut direct = Projection {
+            text_bytes: wire::MAX_TEXT_BYTES - reference.text_bytes,
+            ..Projection::default()
+        };
+        let actual = try_text_runs(&row, &mut direct, || clusters.into_iter())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&old).unwrap()
+        );
+        assert_eq!(direct.text_bytes, wire::MAX_TEXT_BYTES);
+
+        let mut rejected = Projection::default();
+        assert_eq!(
+            try_text_runs(&row, &mut rejected, || [(3, oversized.as_str())]
+                .into_iter())
+            .err()
+            .as_deref(),
+            Some("terminal frame exceeds text limit")
+        );
+        assert_eq!(rejected.text_bytes, 0);
     }
 
     #[test]
@@ -2244,7 +2339,7 @@ mod tests {
         .unwrap();
         let mut direct = Projection::default();
         let mut reference = Projection::default();
-        let packed = try_scalar_row(&frame, 0, &mut direct, None, None)
+        let packed = try_direct_row(&frame, 0, &mut direct, None, None)
             .unwrap()
             .unwrap();
         let old = pack_row(wire_row(&frame, 0, &mut reference).unwrap());
@@ -2259,6 +2354,7 @@ mod tests {
     #[test]
     fn scrolling_ansi_lines_pack_directly_and_preserve_the_legacy_delta() {
         let mut terminal = jterm_engine::terminal::Terminal::new(8, 100).unwrap();
+        terminal.enable_grapheme_clusters();
         for number in 0..8 {
             terminal
                 .feed(format!("old log {number}\r\n").as_bytes())
@@ -2267,7 +2363,7 @@ mod tests {
         let base = terminal.frame().unwrap();
         terminal
             .feed(
-                "\x1b[32mOK\x1b[m loaded file résumé.txt\r\n\x1b[1m警告\x1b[m compiler output 🦀\r\n"
+                "\x1b[32mOK\x1b[m loaded file résumé.txt\r\n\x1b[1m警告\x1b[m compiler output 🦀\r\n\x1b[34m👩‍🔧\x1b[m re\u{301}sume\u{301}.rs\r\n"
                     .as_bytes(),
             )
             .unwrap();
@@ -2292,7 +2388,8 @@ mod tests {
             panic!("expected a scrolling delta")
         };
         assert!(!moves.is_empty());
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
+        assert!(frame.row_clusters(6).next().is_some());
         assert!(cells.is_empty());
         let (_, packed) = encode_update(direct, cells).unwrap();
         let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
@@ -2549,7 +2646,7 @@ mod tests {
         };
         let mut bytes = vec![3, 2, 1];
         assert_eq!(
-            try_scalar_row(&frame, 0, &mut limited, Some(&mut bytes), Some(&(0..112)))
+            try_direct_row(&frame, 0, &mut limited, Some(&mut bytes), Some(&(0..112)))
                 .err()
                 .as_deref(),
             Some("terminal frame exceeds text limit")
@@ -2582,7 +2679,7 @@ mod tests {
         let expected = encode_dense_row(row, Some(&mut expected_bytes), Some(span.clone()));
         let mut direct = projection();
         let mut bytes = vec![7, 8];
-        let actual = try_scalar_row(&frame, 0, &mut direct, Some(&mut bytes), Some(&span))
+        let actual = try_direct_row(&frame, 0, &mut direct, Some(&mut bytes), Some(&span))
             .unwrap()
             .unwrap();
         assert_eq!(bytes.len(), 2 + span.len() * DENSE_CELL_BYTES);
@@ -2634,7 +2731,7 @@ mod tests {
             };
             let mut bytes = vec![3, 2, 1];
             assert!(
-                try_scalar_row(&frame, 0, &mut projection, Some(&mut bytes), None)
+                try_direct_row(&frame, 0, &mut projection, Some(&mut bytes), None)
                     .unwrap()
                     .is_none()
             );
@@ -2658,20 +2755,29 @@ mod tests {
             cell_spans: true,
             rasters: true,
         };
-        for outside in ["é", "中", "🙂", "\x1b[1m中é🙂\x1b[m"] {
+        for outside in [
+            "é",
+            "中",
+            "🙂",
+            "\x1b[1m中é🙂\x1b[m",
+            "e\u{301}",
+            "👩‍🔧中\u{301}",
+        ] {
             for width in [1, 4, 8] {
                 let mut terminal = jterm_engine::terminal::Terminal::new(2, 120).unwrap();
                 terminal.enable_grapheme_clusters();
                 terminal.feed("A".repeat(121).as_bytes()).unwrap();
                 terminal
-                    .feed(format!("\x1b[1;1H{outside}").as_bytes())
+                    .feed(format!("\x1b[1;1H{outside}\x1b[1;90H{outside}").as_bytes())
                     .unwrap();
                 let before = terminal.frame().unwrap();
                 terminal
                     .feed(format!("\x1b[1;60H{}", "Z".repeat(width)).as_bytes())
                     .unwrap();
                 let after = terminal.frame().unwrap();
-                assert!(after.row_clusters(0).next().is_none());
+                if outside.contains('\u{301}') {
+                    assert!(after.row_clusters(0).count() >= 2);
+                }
                 let span = changed_cell_span(&before, &after, 0).unwrap();
                 let mut old_projection = Projection {
                     extended_rendition: true,
@@ -2691,7 +2797,9 @@ mod tests {
                         if raw.flags.wide_continuation() {
                             1
                         } else {
-                            raw.character.len_utf8()
+                            after
+                                .cluster_text(0, column)
+                                .map_or_else(|| raw.character.len_utf8(), str::len)
                         }
                     );
                 }
