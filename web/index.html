@@ -1904,6 +1904,7 @@
     <label>Remote Workspace executable <input id="rws-executable" placeholder="/usr/bin/jterm-sessiond" maxlength="4096" required></label>
     <label>Expected Workspace host ID <input id="rws-host-id" required></label>
     <button id="rws-open">Connect to Workspace</button>
+    <button id="rws-retry" type="button" hidden>Retry status</button>
   </form>
   <div id="rws-browser" hidden>
     <p id="rws-source"></p>
@@ -1914,7 +1915,7 @@
     </div>
     <form id="rws-search" class="workspace-controls">
       <label>Conversation <select id="rws-conversation"></select></label>
-      <label>Search evidence <input id="rws-query" type="search" maxlength="1024"></label>
+      <label>Search evidence <input id="rws-query" type="search" maxlength="1024" autocomplete="off" spellcheck="false" aria-controls="rws-hits"></label>
       <button id="rws-submit">Search</button>
     </form>
     <p id="rws-row"></p>

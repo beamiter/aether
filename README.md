@@ -1126,6 +1126,11 @@ on that host with `tauri-terminal-lab --jterm-workspace-host-id` when using
 Aether as the executable. Browse catalog pages, search all conversations or
 one selected conversation, and open an exact evidence revision. If the host
 replaces a result, run the search again to select the new revision.
+If a reply is lost, **Retry status** checks the current view without repeating
+the connection, search or read. If the previous connection is still open,
+disconnect it before switching hosts. **Disconnect Workspace** clears
+displayed evidence immediately. If confirmation is lost, use it again to
+verify the original connection has closed.
 [Native Files and SSH acceptance](docs/NATIVE-LOCAL-WEBKIT-SMOKE.md#local-and-ssh-files-and-remote-workspace)
 
 ## Shell Agent

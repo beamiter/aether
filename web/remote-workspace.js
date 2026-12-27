@@ -2,13 +2,31 @@
 // the scoped attachment selected from a reviewed project.
 import {installWorkspace} from './agent-workspace.js';
 import {installProjectWorkingSet} from './project-working-set.js';
+import {bindFilterInput} from './filter-input.js';
+
+function validSnapshot(state) {
+  const text = value => typeof value === 'string' && value.length > 0;
+  const doc = state.document;
+  return text(state.source.view) && text(state.source.alias) && text(state.source.host_id) &&
+    typeof state.connected === 'boolean' && typeof state.busy === 'boolean' && typeof state.query === 'string' &&
+    Array.isArray(state.rows) && state.rows.every(row => text(row?.id)) &&
+    Array.isArray(state.hits) && state.hits.every(hit => text(hit?.anchor?.conversation) &&
+      text(hit.anchor.event_id) && text(hit.anchor.revision)) &&
+    (!doc || state.hits.some(({anchor}) => anchor.conversation === doc.anchor?.conversation &&
+      anchor.event_id === doc.anchor.event_id && anchor.revision === doc.anchor.revision));
+}
+
 export function installRemoteWorkspace(document, invoke, handoff) {
   const el = name => document.getElementById('rws-' + name);
   const select = el('conversation'), query = el('query'), status = el('status');
-  let state = null, sequence = 0, intent = 0, pending = false, timer = null, closing = false;
-  const workingSet=installProjectWorkingSet(document,invoke,()=>state?.connected&&!closing?state.source:null,undefined,handoff);
-  const sameSource = (a, b) => a && b && a.view === b.view && a.alias === b.alias && a.host_id === b.host_id;
-  const matchesSearch = () => state && (select.value || null) === state.conversation && query.value.trim() === state.query;
+  let state = null, sequence = 0, intent = 0, pending = false, timer = null;
+  let closingView = null, retryStatus = false, expectedHost = null, resultPage = 0;
+  const workingSet = installProjectWorkingSet(document, invoke, () => state?.connected ? state.source : null, undefined, handoff);
+  const sameHost = (a, b) => a && b && a.alias === b.alias && a.host_id === b.host_id;
+  const sameSource = (a, b) => sameHost(a,b) && a.view === b.view;
+  const filter = bindFilterInput(query, showResults, controls);
+  const matchesSearch = () => state?.connected && (select.value || null) === state.conversation && query.value.trim() === state.query;
+  const canUseResults = () => !filter.composing && matchesSearch();
 
   async function call(action) {
     const request = ++sequence;
@@ -19,18 +37,26 @@ export function installRemoteWorkspace(document, invoke, handoff) {
   }
   function controls() {
     const locked = pending || !state || state.busy;
-    for (const key of ['alias','executable','host-id','open']) el(key).disabled = pending || !!state;
+    const resultsLocked = locked || !canUseResults();
+    const connecting = !state && !closingView;
+    el('connect').hidden = !connecting;
+    el('browser').hidden = connecting;
+    for (const key of ['alias','executable','host-id','open']) el(key).disabled = pending || !connecting;
+    el('retry').hidden = !connecting || !retryStatus;
+    el('retry').disabled = el('retry').hidden || pending;
     select.disabled = query.disabled = locked || !state.connected;
-    el('submit').disabled = locked || !state.connected || (!query.value.trim() && !select.value);
-    el('refresh').disabled = locked;
-    el('next').disabled = locked || !state.more_rows;
-    el('more').disabled = locked || !matchesSearch();
-    el('disconnect').disabled = !state || closing;
-    for (const b of el('hits').querySelectorAll('button')) b.disabled = locked;
+    el('submit').disabled = query.disabled || filter.composing || (!query.value.trim() && !select.value);
+    el('refresh').disabled = state && retryStatus ? pending : locked;
+    el('refresh').textContent = state && retryStatus ? 'Retry status' : 'Refresh catalog';
+    el('next').disabled = query.disabled || !state.more_rows;
+    el('more').disabled = resultsLocked || !state.more_hits;
+    el('disconnect').disabled = !state && (!closingView || pending);
+    for (const b of el('hits').querySelectorAll('button')) b.disabled = resultsLocked;
     workingSet.controls();
   }
   function showResults() {
-    const row = state?.rows.find(item => item.id === select.value);
+    const page = ++resultPage;
+    const row = state?.connected && state.rows.find(item => item.id === select.value);
     el('row').textContent = row ? [row.provider, row.kind, row.directory, row.status].join(' · ') : '';
     const current = matchesSearch();
     el('coverage').textContent = current ? state.coverage ?? '' : '';
@@ -44,10 +70,9 @@ export function installRemoteWorkspace(document, invoke, handoff) {
       for (const hit of state.hits) {
         const item = document.createElement('li'), button = document.createElement('button');
         const snippet = document.createElement('p');
-        const selectedView = state.source.view, revision = state.revision;
         button.type = 'button'; button.textContent = [hit.title, hit.source].join(' · ');
         button.addEventListener('click', () => {
-          if (state?.source.view === selectedView && state.revision === revision && matchesSearch()) {
+          if (page === resultPage && canUseResults()) {
             void command({kind: 'read', anchor: hit.anchor});
           }
         });
@@ -60,60 +85,104 @@ export function installRemoteWorkspace(document, invoke, handoff) {
   function render(next) {
     const old = state, previousSelection = select.value;
     state = next;
-    el('connect').hidden = !!state; el('browser').hidden = !state;
     select.replaceChildren();
     const all = document.createElement('option');
     all.value = ''; all.textContent = 'All remote conversations'; select.append(all);
     if (state) {
       const source = state.source;
       el('source').textContent = [source.alias, source.host_id, state.connected ? 'Verified read-only catalog' : 'Awaiting host verification'].join(' · ');
-      for (const row of state.rows) {
+      for (const row of state.connected ? state.rows : []) {
         const option = document.createElement('option'); option.value = row.id;
         option.textContent = row.title || row.id; select.append(option);
       }
       select.value = state.conversation ?? (sameSource(old?.source, source) &&
         state.rows.some(row => row.id === previousSelection) ? previousSelection : '');
-      if (!sameSource(old?.source, source)) query.value = state.query;
+      if (!state.connected || !sameSource(old?.source, source)) query.value = state.connected ? state.query : '';
       status.textContent = state.notice || (state.busy ? 'Reading remote Workspace…' :
-        (state.connected ? state.total + ' remote conversations.' : 'Remote Workspace unavailable.'));
+        (state.connected ? state.total + (state.total === 1 ? ' remote conversation.' : ' remote conversations.') : 'Remote Workspace unavailable.'));
     } else {
-      el('source').textContent = query.value = '';
+      filter.reset();
+      el('source').textContent = query.value = select.value = '';
       status.textContent = '';
     }
     showResults();
   }
   function schedule() {
     clearTimeout(timer); timer = null;
-    if (state?.busy && !closing) {
-      timer = setTimeout(() => { void run({operation: 'poll', view: state.source.view}); }, 160);
+    if (state?.busy) {
+      const view = state.source.view;
+      timer = setTimeout(() => { void run({operation: 'poll', view}); }, 160);
     }
   }
   async function run(action) {
     const disconnect = action.operation === 'disconnect';
-    if (pending && !disconnect) return;
+    if ((pending && !disconnect) || (action.operation === 'connect' && (state || closingView))) return;
     clearTimeout(timer);
     const ticket = ++intent, previous = state;
-    pending = true; closing = disconnect; controls();
-    if (disconnect) { el('text').textContent = ''; el('document').hidden = true; }
+    pending = true;
+    const retryClose = disconnect && closingView;
+    if (disconnect) {
+      // Retire evidence and project access immediately, even if the IPC reply is lost.
+      closingView = action.view;
+      retryStatus = false;
+      render(null);
+      status.textContent = 'Disconnecting remote Workspace…';
+    } else controls();
     try {
-      const reply = await call(action);
+      if (retryClose) {
+        // The first close may have succeeded. Never close a replacement view.
+        const current = await call({operation:'inspect'});
+        if (current.kind === 'closed') {
+          closingView = null;
+          render(null);
+          return;
+        }
+        if (current.kind !== 'state' || current.state?.source?.view !== closingView) {
+          throw Error('Remote Workspace source changed.');
+        }
+      }
+      let existing = null;
+      if (action.operation === 'connect') {
+        // A missing receipt may hide a live connection. Only replace the
+        // submitted identity once Inspect confirms we can start a new one.
+        if (retryStatus) {
+          const current = await call({operation:'inspect'});
+          if (current.kind === 'state') {
+            if (!expectedHost && !sameHost(current.state?.source, action)) {
+              throw Error('A different Workspace is open. Use Retry status to inspect it before connecting.');
+            }
+            existing = current;
+          } else if (current.kind !== 'closed') throw Error('Invalid remote Workspace receipt.');
+        }
+        if (!existing) expectedHost = {alias:action.alias, host_id:action.host_id};
+      }
+      const reply = existing ?? await call(action);
       if (ticket !== intent) return;
+      if (disconnect && reply.kind !== 'closed') throw Error('Disconnect was not confirmed.');
+      retryStatus = false;
       if (reply.kind === 'closed') {
+        closingView = null;
+        expectedHost = null;
         render(null);
       } else if (reply.kind === 'state') {
         const next = reply.state;
         if (!next?.source?.view || !Number.isSafeInteger(next.revision) || next.revision < 1 ||
             (previous && (!sameSource(previous.source,next.source) || next.revision <= previous.revision)) ||
-            (action.operation === 'connect' && (next.source.alias !== action.alias || next.source.host_id !== action.host_id))) {
+            (expectedHost && !sameHost(next.source, expectedHost))) {
           throw Error('Remote Workspace source or revision changed.');
         }
+        if (!validSnapshot(next)) throw Error('Invalid remote Workspace snapshot.');
+        expectedHost = null;
         render(next);
+        if (existing) status.textContent = 'Restored the existing Workspace. Disconnect it before connecting again. ' + status.textContent;
       } else if (action.operation !== 'poll' || reply.kind !== 'unchanged') throw Error('Invalid remote Workspace receipt.');
       schedule();
     } catch (error) {
-      if (ticket === intent) status.textContent = String(error?.message ?? error);
+      if (ticket !== intent) return;
+      retryStatus = !disconnect;
+      status.textContent = disconnect ? 'Disconnect not confirmed. Retry Disconnect Workspace.' : String(error?.message ?? error);
     } finally {
-      if (ticket === intent) { pending = closing = false; controls(); }
+      if (ticket === intent) { pending = false; controls(); }
     }
   }
   function command(cmd) {
@@ -124,13 +193,25 @@ export function installRemoteWorkspace(document, invoke, handoff) {
     event.preventDefault();
     void run({operation:'connect', alias:el('alias').value.trim(), executable:el('executable').value.trim(), host_id:el('host-id').value.trim()});
   });
-  el('disconnect').addEventListener('click', () => { if (state && !closing) void run({operation:'disconnect', view:state.source.view}); });
-  el('refresh').addEventListener('click', () => command({kind:'refresh'}));
-  el('next').addEventListener('click', () => command({kind:'next_catalog'}));
-  el('search').addEventListener('submit', event => { event.preventDefault(); void command({kind:'search', query:query.value.trim(), conversation:select.value || null}); });
-  el('more').addEventListener('click', () => command({kind:'next_search'}));
+  el('disconnect').addEventListener('click', () => {
+    if (!el('disconnect').disabled) void run({operation:'disconnect', view:closingView ?? state.source.view});
+  });
+  el('retry').addEventListener('click', () => {
+    if (!el('retry').disabled) void run({operation:'inspect'});
+  });
+  el('refresh').addEventListener('click', () => {
+    // Inspect returns the latest snapshot even if a lost poll consumed the change.
+    if (state && retryStatus) void run({operation:'inspect'});
+    else void command({kind:'refresh'});
+  });
+  el('next').addEventListener('click', () => { if (state?.connected && state.more_rows) void command({kind:'next_catalog'}); });
+  el('search').addEventListener('submit', event => {
+    event.preventDefault();
+    if (event.isComposing || filter.composing || !state?.connected || (!query.value.trim() && !select.value)) return;
+    void command({kind:'search', query:query.value.trim(), conversation:select.value || null});
+  });
+  el('more').addEventListener('click', () => { if (canUseResults() && state.more_hits) void command({kind:'next_search'}); });
   select.addEventListener('change', showResults);
-  query.addEventListener('input', showResults);
   document.getElementById('ssh-workspace').hidden = false;
   void run({operation:'inspect'});
 }
