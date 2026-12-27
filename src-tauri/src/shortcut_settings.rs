@@ -53,6 +53,10 @@ enum FileStamp {
         len: u64,
         mtime: i64,
         mtime_nsec: i64,
+        // In-place copies can restore mtime. Permission changes also only
+        // update the inode's change time.
+        ctime: i64,
+        ctime_nsec: i64,
     },
 }
 
@@ -64,6 +68,8 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
             len: meta.len(),
             mtime: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
         }),
         Ok(_) => None,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Some(FileStamp::Missing),
@@ -71,28 +77,42 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     }
 }
 
-static CACHED_SETTINGS: LazyLock<Mutex<Option<(PathBuf, FileStamp, ShortcutSettings)>>> =
-    LazyLock::new(|| Mutex::new(None));
+type ShortcutCache = Mutex<Option<(PathBuf, FileStamp, ShortcutSettings)>>;
+static CACHED_SETTINGS: ShortcutCache = Mutex::new(None);
 
 fn load_cached(path: &Path) -> ShortcutSettings {
-    if let Some(stamp) = file_stamp(path) {
-        if let Ok(guard) = CACHED_SETTINGS.lock() {
-            if let Some((cached_path, cached_stamp, cached_settings)) = guard.as_ref() {
-                if cached_path == path && *cached_stamp == stamp {
-                    return cached_settings.clone();
-                }
+    load_cached_with(path, &CACHED_SETTINGS, read)
+}
+
+fn load_cached_with(
+    path: &Path,
+    cache: &ShortcutCache,
+    reader: impl FnOnce(&Path) -> io::Result<String>,
+) -> ShortcutSettings {
+    let stamp = file_stamp(path);
+    if let (Some(stamp), Ok(guard)) = (&stamp, cache.lock()) {
+        if let Some((cached_path, cached_stamp, settings)) = guard.as_ref() {
+            if cached_path == path && cached_stamp == stamp {
+                return settings.clone();
             }
         }
-        let loaded = load(path);
-        if let Ok(mut guard) = CACHED_SETTINGS.lock() {
-            *guard = Some((path.to_path_buf(), stamp, loaded.clone()));
-        }
-        return loaded;
     }
-    if let Ok(mut guard) = CACHED_SETTINGS.lock() {
-        *guard = None;
+    let contents = reader(path);
+    // A temporary open/read failure can clear without touching the file.
+    // Keep deterministic size, encoding and parse errors until it changes.
+    let cacheable = match (&stamp, &contents) {
+        (Some(FileStamp::Missing), Err(error)) => error.kind() == io::ErrorKind::NotFound,
+        (Some(FileStamp::Regular { .. }), Err(error)) => error.kind() == io::ErrorKind::InvalidData,
+        (Some(FileStamp::Regular { .. }), Ok(_)) => true,
+        _ => false,
+    };
+    let settings = from_contents(path, contents);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = stamp
+            .filter(|_| cacheable)
+            .map(|stamp| (path.to_path_buf(), stamp, settings.clone()));
     }
-    load(path)
+    settings
 }
 
 #[tauri::command]
@@ -112,11 +132,15 @@ pub(crate) async fn read_shortcut_settings<R: tauri::Runtime>(
 }
 
 fn load(path: &Path) -> ShortcutSettings {
+    from_contents(path, read(path))
+}
+
+fn from_contents(path: &Path, contents: io::Result<String>) -> ShortcutSettings {
     let mut settings = ShortcutSettings {
         path: path.to_string_lossy().into_owned(),
         ..ShortcutSettings::default()
     };
-    match read(path) {
+    match contents {
         Ok(contents) => match parse_config(&contents) {
             Ok((bindings, diagnostics)) => {
                 settings.bindings = Some(bindings);
@@ -153,15 +177,22 @@ fn read(path: &Path) -> io::Result<String> {
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
+    let too_large = || io::Error::new(io::ErrorKind::InvalidData, "file exceeds 256 KiB");
+    if meta.len() > MAX_CONFIG_BYTES {
+        return Err(too_large());
+    }
+    // The file can grow after the metadata check.
     let mut contents = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut contents)?;
     if contents.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(io::Error::other("file exceeds 256 KiB"));
+        return Err(too_large());
     }
-    String::from_utf8(contents).map_err(|_| io::Error::other("file is not valid UTF-8"))
+    String::from_utf8(contents)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file is not valid UTF-8"))
 }
 
 fn parse_config(contents: &str) -> Result<(Vec<Binding>, Vec<String>), toml::de::Error> {
@@ -234,6 +265,80 @@ fn parse_config(contents: &str) -> Result<(Vec<Binding>, Vec<String>), toml::de:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_size_edit_with_preserved_mtime_refreshes_the_live_binding() {
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keybindings.toml");
+        let file = std::fs::File::create(&path).unwrap();
+        std::fs::write(&path, r#""F5" = "session:new""#).unwrap();
+        file.set_modified(UNIX_EPOCH).unwrap();
+        let change_time = || {
+            let meta = file.metadata().unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        let original = change_time();
+        assert_eq!(load_cached(&path).bindings.unwrap()[0].key, "f5");
+
+        std::fs::write(&path, r#""F6" = "session:new""#).unwrap();
+        // Two writes can share one filesystem clock tick. Observe an actual
+        // ctime change while restoring precisely the same mtime each time.
+        let start = Instant::now();
+        loop {
+            file.set_modified(UNIX_EPOCH).unwrap();
+            if change_time() != original {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(load_cached(&path).bindings.unwrap()[0].key, "f6");
+    }
+
+    #[test]
+    fn transient_read_errors_retry_without_a_file_change() {
+        let cache = Mutex::new(None);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keybindings.toml");
+        std::fs::write(&path, r#""F5" = "session:new""#).unwrap();
+        // A simulated open failure also works when tests run as root.
+        let failed = load_cached_with(&path, &cache, |_| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(failed.bindings, None);
+        assert!(!failed.diagnostics.is_empty());
+        let retry = load_cached_with(&path, &cache, read);
+        assert_eq!(retry.bindings.unwrap()[0].key, "f5");
+        assert!(retry.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn unchanged_bad_files_keep_the_diagnostic_without_repeated_reads() {
+        let cache = Mutex::new(None);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keybindings.toml");
+        let check_cached_error = |expected: &str| {
+            let failed = load_cached_with(&path, &cache, read);
+            assert_eq!(failed.bindings, None);
+            assert!(failed.diagnostics[0].contains(expected));
+            let hit = load_cached_with(&path, &cache, |_| panic!("unchanged file read again"));
+            assert_eq!(hit.diagnostics, failed.diagnostics);
+        };
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_CONFIG_BYTES + 1)
+            .unwrap();
+        check_cached_error("256 KiB");
+        std::fs::write(&path, [0xff]).unwrap();
+        check_cached_error("UTF-8");
+        std::fs::write(&path, "F5 =").unwrap();
+        check_cached_error("line 1");
+        std::fs::write(&path, r#""F5" = "session:new""#).unwrap();
+        let repaired = load_cached_with(&path, &cache, read);
+        assert_eq!(repaired.bindings.unwrap()[0].key, "f5");
+    }
 
     #[test]
     fn public_actions_and_compatibility_names_are_unambiguous() {
