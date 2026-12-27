@@ -67,6 +67,7 @@ struct Pending {
     local: Option<String>,
     remote: Option<String>,
     local_owners: Vec<Attachment>,
+    local_needs_confirmation: bool,
 }
 
 #[derive(Default)]
@@ -196,6 +197,9 @@ pub(crate) async fn prepare(
         expires: Instant::now() + Duration::from_secs(120),
         local: local_ready.as_ref().map(|ready| ready.token.clone()),
         remote: remote_ready.as_ref().map(|ready| ready.token.clone()),
+        local_needs_confirmation: local_ready
+            .as_ref()
+            .is_some_and(|ready| ready.requires_confirmation),
         local_owners: local_ready
             .as_ref()
             .map(|ready| ready.targets.clone())
@@ -253,12 +257,19 @@ pub(crate) async fn commit(
             if ready.requires_confirmation && !confirmed {
                 return Err("Selected SSH terminals require confirmation.".into());
             }
+            // Validate local jobs before any irreversible remote action.
+            // Local-only groups do this once, inside the commit lock below.
+            if let Some(token) = pending.local.clone() {
+                run_bridge(local.clone(), move |local| {
+                    local.validate_close_local_panes(&token, confirmed)
+                })
+                .await?;
+            }
+        } else if pending.local_needs_confirmation && !confirmed {
+            return Err("Selected local terminals require confirmation.".into());
         }
-        if let Some(token) = pending.local.clone() {
-            run_bridge(local.clone(), move |local| {
-                local.validate_close_local_panes(&token, confirmed)
-            })
-            .await?;
+        if Instant::now() >= pending.expires {
+            return Err("The workspace close approval expired.".into());
         }
         Ok(())
     }
@@ -350,6 +361,99 @@ pub(crate) async fn cancel(
 mod tests {
     use super::*;
     use tauri_terminal_frame_bridge::SnapshotFormat;
+
+    #[test]
+    fn local_only_commit_rechecks_new_input_and_consumes_denied_approvals() {
+        tauri::async_runtime::block_on(async {
+            let state = Arc::new(Mutex::new(State::default()));
+            let local = Arc::new(Mutex::new(LocalSessions::default()));
+            let remote = Arc::new(Mutex::new(crate::ssh_terminal::SshTerminal::default()));
+            let owner = local
+                .lock()
+                .unwrap()
+                .open(
+                    false,
+                    SnapshotFormat::Channel.into(),
+                    None,
+                    None,
+                    Arc::downgrade(&local),
+                )
+                .unwrap()
+                .owner;
+            let wait_for = |reason: &str| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let work = local
+                        .lock()
+                        .unwrap()
+                        .attached(&owner, |bridge, epoch| {
+                            bridge.pump_attached_io(epoch)?;
+                            bridge.close_work_for_batch(&owner)
+                        })
+                        .unwrap();
+                    if work.reason == reason {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "expected {reason}, got {}",
+                        work.reason
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            let review = || {
+                prepare(
+                    state.clone(),
+                    local.clone(),
+                    remote.clone(),
+                    vec![owner.clone().into()],
+                )
+            };
+            let finish = |token, confirmed| {
+                commit(
+                    state.clone(),
+                    local.clone(),
+                    remote.clone(),
+                    token,
+                    confirmed,
+                    None,
+                )
+            };
+            wait_for("idle");
+            let clear = review().await.unwrap();
+            assert!(!clear.requires_confirmation);
+            local
+                .lock()
+                .unwrap()
+                .attached(&owner, |bridge, epoch| {
+                    let frame = bridge.recover_frame(epoch)?;
+                    bridge.acknowledge(epoch, frame.revision)?;
+                    bridge.write_owned_raw(owner.clone(), b"unfinished".to_vec())
+                })
+                .unwrap();
+            wait_for("pending_input");
+            assert!(finish(clear.token.clone(), true).await.is_err());
+            assert!(finish(clear.token, true).await.is_err());
+            assert_eq!(local.lock().unwrap().list_epochs(), [owner.epoch]);
+
+            let busy = review().await.unwrap();
+            assert!(busy.requires_confirmation);
+            assert_eq!(
+                finish(busy.token.clone(), false).await.err().as_deref(),
+                Some("Selected local terminals require confirmation.")
+            );
+            assert!(finish(busy.token, true).await.is_err());
+            assert_eq!(local.lock().unwrap().list_epochs(), [owner.epoch]);
+
+            let approved = review().await.unwrap();
+            let result = finish(approved.token, true).await.unwrap();
+            assert!(
+                matches!(&result.closed[..], [Target::Local {owner: closed}] if closed == &owner)
+            );
+            assert!(result.failures.is_empty());
+        });
+    }
 
     #[test]
     fn a_missing_ssh_target_leaves_local_owner_live_and_local_commit_is_one_use() {

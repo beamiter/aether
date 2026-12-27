@@ -161,16 +161,23 @@ impl LocalSessions {
         &mut self,
         target: &Target,
     ) -> Result<tauri_terminal_frame_bridge::live::CloseOutcome, String> {
-        self.close_pane_if(&target.work.owner, |bridge, work| {
-            if work.reason != target.work.reason
-                || work.requires_confirmation != target.work.requires_confirmation
-                || (work.requires_confirmation
-                    && bridge.close_work_identity(&work.owner)? != target.identity)
-            {
-                return Err("Terminal work changed during close. Review this pane again.".into());
-            }
-            Ok(true)
-        })
+        self.close_pane_after_review(
+            &target.work.owner,
+            target.work.requires_confirmation,
+            |bridge| {
+                let work = bridge.close_work_for_batch(&target.work.owner)?;
+                if work.reason != target.work.reason
+                    || work.requires_confirmation != target.work.requires_confirmation
+                    || (work.requires_confirmation
+                        && bridge.close_work_identity(&work.owner)? != target.identity)
+                {
+                    return Err(
+                        "Terminal work changed during close. Review this pane again.".into(),
+                    );
+                }
+                Ok(work)
+            },
+        )
     }
 
     pub(crate) fn validate_close_local_panes(
@@ -195,6 +202,10 @@ impl LocalSessions {
         }
         let fresh =
             self.inspect_close_targets(grant.targets.iter().map(|target| &target.work.owner))?;
+        // A grant can expire while the process inspection is running.
+        if Instant::now() >= grant.expires {
+            return Err("The close approval expired. Prepare again.".into());
+        }
         for (before, after) in grant.targets.iter().zip(&fresh) {
             if before.identity != after.identity
                 || before.work.reason != after.work.reason

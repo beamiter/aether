@@ -194,10 +194,15 @@ async fn probe(registry: Arc<Mutex<SshTerminal>>, member: Bound) -> Result<Bound
         ..member
     })
 }
-async fn revalidate(registry: Arc<Mutex<SshTerminal>>, grant: Grant) -> Result<Grant, String> {
-    if Instant::now() >= grant.expires {
+fn check_approval_deadline(expires: Instant) -> Result<(), String> {
+    if Instant::now() >= expires {
         return Err("SSH close approval expired. Prepare again.".into());
     }
+    Ok(())
+}
+
+async fn revalidate(registry: Arc<Mutex<SshTerminal>>, grant: Grant) -> Result<Grant, String> {
+    check_approval_deadline(grant.expires)?;
     let members = grant.members.clone();
     crate::run_bridge(registry.clone(), move |registry| {
         registry.batch_validate_bindings(&members)
@@ -212,6 +217,8 @@ async fn revalidate(registry: Arc<Mutex<SshTerminal>>, grant: Grant) -> Result<G
         registry.batch_validate_bindings(&members)
     })
     .await?;
+    // Probing several remote members can outlive the original approval.
+    check_approval_deadline(grant.expires)?;
     Ok(Grant {
         members: fresh,
         ..grant
@@ -351,12 +358,16 @@ pub(crate) async fn commit(
         return Ok(Outcome::default());
     }
     let mut outcome = Outcome::default();
+    let expires = grant.expires;
     for member in grant.members {
         let target = member.target.clone();
         let check = member.clone();
         let store = app_data.clone().map(Store::new);
         let result=crate::run_bridge(member.actor.clone(),move |actor| {
             let result:Result<(CloseOutcome,Option<String>),String>=(|| {
+                // The actor can be queued behind an earlier close. Preserve
+                // completed receipts and leave any expired target untouched.
+                check_approval_deadline(expires)?;
                 let session=exact(&check,actor)?;
                 let proof=check.proof.as_ref().unwrap();
                 let mut receipt=match session.relay.as_mut().unwrap().close_batch_guarded(check.target.owner.clone(),proof.identity.clone(),confirmed) {
@@ -558,6 +569,26 @@ for line in sys.stdin:
             assert_eq!(registry.lock().unwrap().views.len(), 2);
             assert!(!root.join("host-a.closed").exists());
             assert_eq!(connections(), connected);
+            let expired = prepare(registry.clone(), targets.clone()).await.unwrap();
+            registry
+                .lock()
+                .unwrap()
+                .close_batch_scope
+                .as_mut()
+                .unwrap()
+                .expires = Instant::now();
+            assert_eq!(
+                commit(registry.clone(), &expired.token, true, None)
+                    .await
+                    .err()
+                    .as_deref(),
+                Some("SSH close approval expired. Prepare again.")
+            );
+            assert!(!cancel(registry.clone(), &expired.token).await.unwrap());
+            assert!(!root.join("host-a.closed").exists());
+            assert!(!root.join("host-b.closed").exists());
+            assert_eq!(registry.lock().unwrap().views.len(), 2);
+
             let prepared = prepare(registry.clone(), targets.clone()).await.unwrap();
             state("host-b", "c", true);
             assert!(validate(registry.clone(), &prepared.token).await.is_err());
