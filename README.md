@@ -333,6 +333,19 @@ the focused terminal the whole layout. Click another pane or use
 **Ctrl+Alt+Arrow** to transfer keyboard focus. Closing a pane collapses its
 split and retains the remaining shells.
 
+Open **Pane** in a split tab to arrange its panes. Choose **Grid** to
+balance them across rows, **Columns** for equal widths or **Rows** for
+equal heights. **Main left** gives the active pane 60% of the width and
+stacks the others on the right. **Main top** gives it 60% of the height
+and places the others side by side below it.
+
+Choose **Previous** to switch back to the arrangement you had before
+applying a preset, including the divider positions. Choose it again to
+switch between the two layouts. Each tab keeps its own previous layout
+while it contains the same panes. Restarting Aether clears **Previous**
+but keeps the current layout available for restore. If a pane is maximized,
+choose **Restore split** or press `Ctrl+Shift+Z` before changing layouts.
+
 Each workspace tab owns its own split, divider ratios and last focused pane.
 Switch workspace tabs from **Terminals** in the sidebar or **Find tab**. The retained pane
 controls let you select a particular shell directly. The **+** button and
@@ -421,18 +434,22 @@ whole number of device pixels but the column width is fractional. For
 example, 10 × 20 cells become 12.5 × 25 pixels at 125% scale. It repairs
 cursor and curved underline pixels on whole glyph boundaries. On the v9
 binary channel, Rust packs simple rows with up to six style runs directly
-when their palette fits. This includes wide characters, with the lead and
-continuation cells retaining their own styling. Multi-character grapheme
+when their palette fits. The encoder counts runs while checking styles
+so it can reserve space once, including for wide characters. The lead
+and continuation cells retain their own styling. Multi-character grapheme
 clusters, hyperlinks, images and colored underlines use the general path.
 For rows with many different colors, such as truecolor gradients, Rust
 can write simple cells straight to the v9 binary buffer. It retains
-the original text budget even when only a changed span is sent.
+the original text budget even when only a changed span is sent. The JSON
+writer checks each fragment against the frame's byte limit.
 
 When scrolling at 1× or 2×, the active grid can reuse glyphs already drawn
-into its cache. Adjacent cached tiles can share one draw across wide and
-narrow characters. When a new row contains just a few unfamiliar glyphs,
-the default canvas can draw those directly and reuse the cached plain text
-around them. Small surfaces and styled runs keep the full-line fallback.
+into its cache. It looks up tile positions directly and can draw adjacent
+wide and narrow characters together. Across consecutive full rows, the
+default canvas can draw unfamiliar glyphs directly and reuse the cached
+plain text around them. Each row needs at least three cache hits per miss,
+with at most 16 misses across the update. Small surfaces and styled runs
+keep the full-line fallback.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
@@ -1727,8 +1744,16 @@ select a local project or return to your draft. Bind `codex_ide:show` for
 direct access. Search for `codex cli` to browse CLI conversations instead.
 
 In [Codex IDE](docs/CODEX-IDE.md), open **Questions** to jump to a prompt
-or use Ctrl+F to search all messages, questions, replies or activities.
+or press `Ctrl+F` to search the loaded conversation.
 Try `#2..5 error` to search questions 2 through 5 and their responses.
+Use `#2..last in:command,change has:"src/" -has:retry error` to find
+`error` in commands and file changes that mention `src/` and omit `retry`.
+Add `group` to the type list to include grouped tool activity. You can
+also use `类型：命令，变更 含：编译 -含：重试 错误`. Press Alt+Enter to keep
+reading at the match or Esc to return to your previous position.
+
+Use **Files** to filter project paths mentioned in this conversation,
+preview a file or find its last mention.
 In **Files → Changes by question**, `#3..last src/` shows matching paths
 from question 3 through the latest loaded question.
 Try `#2..last glob:src/**/*.rs,!**/vendor/**` to find Rust files below
@@ -1736,11 +1761,8 @@ Try `#2..last glob:src/**/*.rs,!**/vendor/**` to find Rust files below
 `路径：*.md，！草稿*` to exclude Markdown drafts whose names start with
 `草稿`. These filters use the loaded conversation index. Use ↑ and ↓ or
 Page Up and Page Down to browse, then press Enter to open a result.
-Press Alt+Enter in the search field to keep reading at the match, or Esc
-to return to your previous position. Use **Files** to filter the project
-paths mentioned in this conversation, preview a file or find its last
-mention. Choose **Files → Changes by question** to find the changes behind
-a prompt. Open a path to read its recorded change and press Esc to return.
+Open a path in **Changes by question** to read its recorded change and
+press Esc to return.
 **Review all N** adds a read-only review request for the entire question’s
 indexed paths to your draft, including paths hidden by a filter.
 In **Changes**, use **Mark & next** to review files in sequence.
