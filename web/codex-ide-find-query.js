@@ -1,3 +1,4 @@
+import {compileLiteral} from './file-preview-source.js';
 import {parseQuestionQuery} from './codex-ide-navigation.js';
 
 // Match the kinds advertised by the loaded entries. Never infer commands
@@ -17,11 +18,10 @@ type(['notice', '通知'], row => row.kind === 'notice' || row.kind === 'status'
 
 const quotes = new Map([['"', '"'], ["'", "'"], ['“', '”'], ['「', '」'], ['『', '』']]);
 const field = /^(-?)(in|类型|has|含)[:：]/iu;
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Only consume explicit leading filters. Keep the rest as a single literal
 // phrase, including spaces and anything resembling another operator.
-export function conversationQuery(value) {
+export function conversationQuery(value, {matchCase, wholeWord} = {}) {
   if (value.length > 512) return {error:'Query too long'};
   const {bounds, needle} = parseQuestionQuery(value);
   const kinds = [], phrases = [];
@@ -44,7 +44,7 @@ export function conversationQuery(value) {
       if (choices.includes(undefined)) return {error:'Unknown type'};
       kinds.push(row => choices.some(test => test(row)) !== !!negative);
     } else {
-      const pattern = new RegExp(escape(term), 'iu');
+      const {pattern} = compileLiteral(term, {matchCase, wholeWord, global:false});
       phrases.push(blocks => blocks.some(block => pattern.test(block)) !== !!negative);
       if (!negative && !anchor) anchor = pattern;
     }
@@ -52,6 +52,6 @@ export function conversationQuery(value) {
   if (text.startsWith('\\') && field.test(text.slice(1))) text = text.slice(1);
   // Without a trailing phrase, visit one anchor per message. Prefer the
   // first required phrase so deep command output is actually brought into view.
-  return {bounds, kinds, phrases,
-    pattern:text ? new RegExp(escape(text), 'giu') : anchor ?? /\S{1,24}/u};
+  const literal = text ? compileLiteral(text, {matchCase, wholeWord}) : {pattern:anchor ?? /\S{1,24}/u};
+  return {bounds, kinds, phrases, ...literal};
 }

@@ -40,6 +40,7 @@ EXERCISE = r"""
     id:i+1, kind:i%2 ? 'assistant' : 'user', paths:['src/file'+i+'.rs'],
     text:i%2 ? '**Review**\n\n' + 'Long reply body. '.repeat(190) : 'Question '+i
   }));
+  entries[1].text += '\n\nName name_v2 𠮷name name2 🧭na**me** cafe\u0301 cafe 编译器 （编译） x🙂x🙂';
   entries[5].paths.push('src/new.rs:2');
   entries[20].paths.push('src/new.rs:3:2');
   entries.push({kind:'activity', id:161, item_type:'commandExecution', text:'Check output',
@@ -143,6 +144,45 @@ EXERCISE = r"""
   const findKey = (key, options={}) => !query.dispatchEvent(
     new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true, ...options}));
   const results = get('find-results'), resultList = get('find-list');
+  const sensitive = get('find-case'), word = get('find-word');
+  const search = (text, count) => {
+    query.value = text;
+    query.dispatchEvent(new Event('input'));
+    check(get('find-status').textContent === (count ? '1 / '+count : 'No matches'),
+          'wrong count for '+text+': '+get('find-status').textContent);
+  };
+  search('#1 类型：回复 has:Review name', 5);
+  query.setSelectionRange(1,4,'backward');
+  check(findKey('w',{altKey:true}) && word.getAttribute('aria-pressed') === 'true' &&
+        get('find-status').textContent === '1 / 2' &&
+        query.selectionStart === 1 && query.selectionEnd === 4 && query.selectionDirection === 'backward',
+        'word shortcut changed query selection or split an identifier');
+  sensitive.click();
+  check(document.activeElement === query && get('find-status').textContent === '1 / 1' &&
+        sensitive.getAttribute('aria-pressed') === 'true', 'case option lost focus or count');
+  const checkMark = expected => {
+    check(resultList.querySelector('[aria-current=true] mark')?.textContent === expected,
+          'wrong whole-word snippet for ' + expected);
+    if (CSS.highlights && window.Highlight)
+      check(CSS.highlights.get('codex-conversation-hit')?.values().next().value.toString() === expected,
+            'wrong whole-word range for ' + expected);
+  };
+  get('find-results-toggle').click();
+  checkMark('name');
+  search('#1 cafe', 1);
+  checkMark('cafe');
+  search('#1 含：编译', 1);
+  checkMark('编译');
+  search('#1 x🙂', 2);
+  check(findKey('Enter'), 'adjacent match unavailable');
+  checkMark('x🙂');
+  search('in:reply has:Review Long reply body', 15200);
+  check(resultList.children.length === 20 && findKey('Escape'), 'dense whole-word search lost results');
+  search('#1 has:review name', 0);
+  check(findKey('c',{altKey:true}) && get('find-status').textContent === '1 / 2', 'case filter not restored');
+  word.click();
+  check(word.getAttribute('aria-pressed') === 'false' && get('find-status').textContent === '1 / 5' &&
+        input.value === draftAtSearch, 'word switch did not restore default mode or changed the draft');
   query.value = 'in:reply has:Review long reply body';
   query.dispatchEvent(new Event('input'));
   selection.selectAllChildren(first);
@@ -195,7 +235,7 @@ EXERCISE = r"""
   query.value = '#last 类型：';
   query.dispatchEvent(new InputEvent('input', {isComposing:true}));
   query.dispatchEvent(new CompositionEvent('compositionend', {data:''}));
-  check(get('find-go').disabled && get('find-status').textContent === '1 / 1' &&
+  check(get('find-go').disabled && word.disabled && sensitive.disabled && get('find-status').textContent === '1 / 1' &&
         !query.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})),
         'GTK preedit changed the active search or dismissed Find');
   query.value = '#last in:command has:needle';

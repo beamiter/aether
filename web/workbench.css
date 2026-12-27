@@ -2189,6 +2189,8 @@ select:not([multiple]) {
 .codex-ide-find {flex-wrap:wrap}
 #codex-ide-find-toggle[aria-expanded=true]{color:var(--accent);border-color:var(--accent)}
 .codex-ide-find input {min-width:8rem;flex:1}
+.codex-ide-find-options {display:flex;gap:3px}
+.codex-ide-find-options button[aria-pressed=true] {background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .codex-ide-find-actions {flex-wrap:wrap}
 #codex-ide-find-scope {font-size:12px}
 #codex-ide-find-go:enabled {color:var(--accent);border-color:var(--accent-border)}
@@ -2229,6 +2231,8 @@ select:not([multiple]) {
 #codex-ide-images button {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 #codex-ide-form > div {flex-wrap:wrap}
 @media (max-width:960px),(max-height:660px) {
+  .codex-ide-find button {padding-inline:5px}
+  .codex-ide-find input {min-width:6rem}
   #codex-ide-panel[data-working=true] #codex-ide-thread-row{display:none}
   #codex-ide-progress-toggle{max-width:27%}
   #codex-ide-panel{padding:10px;gap:6px}

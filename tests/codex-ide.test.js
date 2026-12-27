@@ -3665,3 +3665,111 @@ test('Results coordinate with Files, preserve unsent text and leave search on th
  assert(items.children[2].open&&items.children[2].dataset.contextCurrent);
  assert.equal(get('input').value,'unsent');
 });
+
+test('Find options narrow Unicode literals and code identifiers, keeping punctuation and astral offsets exact',()=>{
+ const h=transcriptHarness(),{api,get}=h;
+ const text='name Name name_v2 name2 _name 名name 𠮷name (name)\n'+
+  '编译 编译器 重编译 （编译） 编译_ 🧭编译 𠮷 𠮷𠮷 𐐀 𐐨# 𐐨_ a𐐨\n'+
+  'cafe cafe\u0301 café e\u0301 e\u0301s x🙂x🙂 x.x. xa.a.a value.𠮷 .𠮷name';
+ api.render(view({entries:[message(1,text,'user')]}));get('find-toggle').click();
+ const expect=(q,count)=>{find(h,q);assert.equal(get('find-status').textContent,count?'1 / '+count:'No matches',q);};
+ expect('name',9);
+ const word=get('find-word'),sensitive=get('find-case');
+ assert.equal(word.getAttribute('aria-pressed'),'false');
+ word.click();assert.equal(word.getAttribute('aria-pressed'),'true');
+ expect('name',3);expect('编译',3);expect('𠮷',2);expect('𐐀',2);
+ expect('cafe',1);expect('e\u0301',1);expect('x🙂',2);expect('x.',2);expect('a.a',1);
+ expect('.𠮷',1);get('find-results-toggle').click();
+ const mark=()=>get('find-list').querySelectorAll('mark')[0].textContent;
+ assert.equal(mark(),'.𠮷');
+ expect('x🙂',2);get('find-next').click();assert.equal(mark(),'x🙂');
+ expect('𐐀',2);get('find-next').click();assert.equal(mark(),'𐐨');
+ sensitive.click();assert.equal(mark(),'𐐀');assert.equal(get('find-status').textContent,'1 / 1');
+ expect('name',2);expect('Name',1);expect('NAME',0);
+ word.click();expect('Name',1);expect('name',8);
+});
+
+test('Case and Word apply to required, excluded and anchor phrases independently of field names and scope',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const command=(id,details)=>({...message(id,'Build report','activity'),item_type:'commandExecution',details});
+ const entries=[message(1,'test','user'),command(2,'OK'),message(3,'again','user'),
+  command(4,'src/lib.rs\nOK\nOK'),command(5,'src/lib.rs\nok\nRetry'),
+  command(6,'src/lib.rs\nOK_OK\nretry'),command(7,'src/lib.rs\nOK\nretrying'),message(8,'Build report OK')];
+ api.render(view({entries}));get('find-toggle').click();
+ const expect=(q,count)=>{find(h,q);assert.equal(get('find-status').textContent,count?'1 / '+count:'No matches',q);};
+ const query='#2..LAST IN:COMMAND 含：「Build report」 HAS:src/ -含：retry OK';
+ expect(query,2);
+ get('find-word').click();expect(query,3);
+ get('find-case').click();expect(query,3);
+ expect('#last 类型：命令 has:src/ -HAS:Retry OK',3);
+ expect('#last 类型：命令 含：「build report」 OK',0);
+ expect('#last 类型：命令 含：Build -含：retry OK',3);
+ expect('#last 类型：命令 含：OK -含：retry 含：Build',2);
+ assert(items.children[3].open);
+ get('find-results-toggle').click();
+ assert.equal(get('find-list').querySelectorAll('mark')[0].textContent,'OK');
+ scope(h,'changes');assert.equal(get('find-status').textContent,'No matches');
+ scope(h,'activity');assert.equal(get('find-status').textContent,'1 / 2');
+ expect('#last in:command',4);
+ expect('#last in:command has:build',0);
+ expect('#last in:command has:Build',4);
+ expect('#last in:command has:src/lib.rs OK_OK',1);
+ assert(key(h,'Enter',get('find'),{altKey:true}));
+ assert(items.children[5].open&&items.children[5].dataset.contextCurrent);
+ for(const id of ['find-case','find-word'])assert.equal(get(id).getAttribute('aria-pressed'),'false');
+});
+
+test('Find keeps the exact current occurrence through mode changes and fences retired clicks and IME',t=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[message(1,'Begin','user'),message(2,'Test TEST test_more test more test tail'),message(3,'test')];
+ api.render(view({entries,thread_id:'example'}));get('find-toggle').click();
+ const field=get('find'),word=get('find-word'),sensitive=get('find-case'),go=get('find-go');
+ const alt=(value,extra={})=>key(h,value,field,{altKey:true,...extra});
+ const status=()=>get('find-status').textContent;
+ const options=()=>get('find-options-status').textContent;
+ find(h,'test');get('find-results-toggle').click();
+ for(let i=0;i<3;i++)key(h,'Enter');
+ assert.equal(status(),'4 / 6');
+ go.handlers.pointerdown();const stale=get('find-list').children[0];
+ assert(alt('C'));assert.equal(status(),'2 / 4');assert.equal(options(),'Match case on, whole word off');
+ go.handlers.click({detail:1});stale.click();assert(!get('find-results').hidden);
+ assert(alt('w'));assert.equal(status(),'1 / 3');assert.equal(options(),'Match case on, whole word on');
+ assert(alt('w',{repeat:true}));assert.equal(status(),'1 / 3');
+ assert(!alt('c',{ctrlKey:true}));assert(!alt('W',{shiftKey:true}));assert(!alt('c',{isComposing:true}));
+ assert(!key(h,'c',get('input'),{altKey:true}));
+ assert(alt('c'));assert.equal(status(),'3 / 5');
+ assert(alt('w'));assert.equal(status(),'4 / 6');
+ field.handlers.compositionstart();find(h,'TEST');field.handlers.compositionend({data:''});
+ assert(word.disabled&&sensitive.disabled);word.click();assert(!alt('w'));assert.equal(status(),'4 / 6');
+ t.mock.timers.tick(200);
+ assert(!word.disabled&&!sensitive.disabled);assert.equal(status(),'1 / 6');
+ assert(alt('c'));assert.equal(status(),'1 / 1');assert(items.children[1].dataset.findCurrent);
+ get('find-clear').click();assert.equal(options(),'');assert.equal(sensitive.getAttribute('aria-pressed'),'false');
+ word.click();assert(!get('find-clear').disabled);
+ find(h,'has:');assert.equal(field.getAttribute('aria-invalid'),'true');
+ sensitive.click();assert(go.disabled);assert.equal(status(),'Enter a value');
+ assert(key(h,'Escape'));assert.equal(options(),'');
+ get('find-toggle').click();word.click();find(h,'test');
+ api.render(view({revision:2,entries,thread_id:'different'}));
+ assert.equal(field.value,'');assert.equal(options(),'');assert.equal(word.getAttribute('aria-pressed'),'false');
+});
+
+test('Word search supports dense adjacent hits without per-hit markup or rescanning stable messages',()=>{
+ const h=transcriptHarness(),{get,api,items}=h;
+ const entries=[message(1,'x.'.repeat(90000),'user'),message(2,'x'.repeat(150000),'user')];
+ const render=revision=>api.render(view({revision,entries,thread_id:'dense'}));
+ render(1);get('find-toggle').click();get('find-word').click();
+ find(h,'x.');
+ assert.equal(get('find-status').textContent,'1 / 90000');
+ get('find-results-toggle').click();get('find-prev').click();
+ const list=get('find-list');
+ assert.equal(list.children.length,1);assert(list.textContent.length<120);
+ assert.equal(list.querySelectorAll('mark')[0].textContent,'x.');
+ assert.equal(get('find-status').textContent,'90000 / 90000');
+ const row=items.children[0];row.testHeight=100;
+ const block=row.querySelectorAll('pre')[0],text=block.textContent;
+ let reads=0;
+ Object.defineProperty(block,'textContent',{get(){reads++;return text;}});
+ render(2);assert.equal(reads,0);
+ find(h,'x'.repeat(512));assert.equal(get('find-status').textContent,'No matches');
+});

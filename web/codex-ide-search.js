@@ -16,7 +16,7 @@ function searchableBlocks(row) {
   return Array.from(row.bodyBox.querySelectorAll('p, h2, h3, h4, h5, h6, li, td, th, blockquote, pre, .codex-ide-code-body'));
 }
 
-function scan(row, {pattern, kinds, phrases}) {
+function scan(row, {pattern, rewind, kinds, phrases}) {
   if (!kinds.every(test => test(row))) return {pattern, count:0};
   const nodes = searchableBlocks(row);
   // Read each rendered block once. Different requirements can match
@@ -31,8 +31,10 @@ function scan(row, {pattern, kinds, phrases}) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(text))) {
-      starts.push(match.index);
-      length = match[0].length;
+      const delimiter = match[1]?.length ?? 0;
+      starts.push(match.index + delimiter);
+      length = match[0].length - delimiter;
+      if (rewind) pattern.lastIndex -= rewind;
       if (!pattern.global) break;
     }
     if (starts.length) blocks.push({block, starts, offset:count});
@@ -47,6 +49,15 @@ function scan(row, {pattern, kinds, phrases}) {
 // so an occurrence belongs to the last offset at or below its index.
 function containing(parts, index) {
   return parts[firstIndex(parts, part => part.offset > index) - 1];
+}
+
+// Changing modes can remove or add hits before the active one. Track the
+// displayed block and UTF-16 offset, not its old rank within this message.
+function reselect(matches, selected) {
+  const part = matches.blocks.find(part => part.block === selected.block);
+  if (!part) return 0;
+  const inBlock = firstIndex(part.starts, start => start >= selected.start);
+  return Math.min(part.offset + inBlock, matches.count - 1);
 }
 
 // One range for the selected occurrence, even across multiple syntax spans.
@@ -72,6 +83,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   const items = get('entries'), query = get('find'), status = get('find-status');
   const previous = get('find-prev'), next = get('find-next'), clear = get('find-clear');
   const scope = get('find-scope'), go = get('find-go');
+  const sensitive = get('find-case'), word = get('find-word'), optionsStatus = get('find-options-status');
   const bar = get('find-bar'), toggle = get('find-toggle');
   const win = document.defaultView;
   const highlights = win?.CSS?.highlights;
@@ -80,12 +92,13 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   let questionStarts = null, hits = [];
   let selected = null, autoOpened = null, origin = null, pressed = null;
   let message = 0;
+  let matchCase = false, wholeWord = false;
   const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
   const input = bindFilterInput(query, find, () => { pressed = null; updateControls(); });
   query.title = (query.title ? query.title + '\n' : '') +
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
     'Types include question, reply, plan, activity, command, group, change and notice.\n' +
-    'Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
+    'Alt+C matches case. Alt+W matches whole words. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
   scope.value = 'all';
   go.disabled = true;
   bar.hidden = true;
@@ -131,7 +144,26 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     previous.disabled = next.disabled = !total || input.composing;
     results.controls(!!total && !input.composing);
     go.disabled = input.composing || !(selected?.row.id > 0);
-    clear.disabled = !term && scope.value === 'all';
+    clear.disabled = !term && scope.value === 'all' && !matchCase && !wholeWord;
+    if (sensitive.disabled !== input.composing) sensitive.disabled = word.disabled = input.composing;
+  }
+  function setOptions(nextCase, nextWord, announce = false) {
+    matchCase = nextCase;
+    wholeWord = nextWord;
+    sensitive.setAttribute('aria-pressed', String(matchCase));
+    word.setAttribute('aria-pressed', String(wholeWord));
+    optionsStatus.textContent = announce ?
+      'Match case ' + (matchCase ? 'on' : 'off') + ', whole word ' + (wholeWord ? 'on' : 'off') : '';
+  }
+  function toggleOption(button) {
+    if (input.composing || query.disabled) return;
+    pressed = null;
+    setOptions(button === sensitive ? !matchCase : matchCase, button === word ? !wholeWord : wholeWord, true);
+    if (term) {
+      compiled = conversationQuery(term, {matchCase, wholeWord});
+      rescan();
+    } else updateControls();
+    query.focus({preventScroll:true});
   }
   function release() {
     if (selected) delete selected.row.node.dataset.findCurrent;
@@ -181,7 +213,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     }
     const start = starts[ordinal - blockOffset];
     const range = matchRange(document, block, start, start + matches.length);
-    selected = {row, matches, ordinal, range, block};
+    selected = {row, matches, ordinal, range, block, start};
     if (range && highlights && win.Highlight) highlights.set(name, new win.Highlight(range));
     if (reveal) revealHit(selected);
   }
@@ -216,8 +248,10 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       if (row.matches?.pattern !== pattern) row.matches = scan(row, compiled);
       if (!row.matches.count) continue;
       // Older turns can be prepended and the server can evict old messages.
-      if (row.key === selected?.row.key && selected.ordinal < row.matches.count)
-        index = total + selected.ordinal;
+      if (row.key === selected?.row.key) {
+        if (selected.matches.pattern !== pattern) index = total + reselect(row.matches, selected);
+        else if (selected.ordinal < row.matches.count) index = total + selected.ordinal;
+      }
       hits.push({row, offset:total, question});
       total += row.matches.count;
     }
@@ -228,6 +262,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     hideResults();
     release();
     for (const row of rows) row.matches = null;
+    setOptions(false, false);
     scope.value = 'all';
     compiled = null; questionStarts = null; hits = [];
     term = query.value = ''; total = index = 0;
@@ -277,7 +312,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (!term) origin = readingPosition(items, rows);
     release();
     term = query.value;
-    compiled = conversationQuery(term);
+    compiled = conversationQuery(term, {matchCase, wholeWord});
     query.setAttribute('aria-invalid', String(!!compiled.error));
     rescan();
   }
@@ -298,8 +333,15 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     }
     if (results.keydown(event)) return true;
     if (event.altKey) {
-      if ((event.target !== query && !results.isCurrent(event.target)) || event.key !== 'Enter' || event.ctrlKey || event.metaKey ||
-          event.shiftKey || go.disabled) return false;
+      if ((event.target !== query && !results.isCurrent(event.target)) || event.ctrlKey || event.metaKey ||
+          event.shiftKey) return false;
+      const key = event.key.toLowerCase();
+      if (!bar.hidden && (key === 'c' || key === 'w')) {
+        event.preventDefault();
+        if (!event.repeat) toggleOption(key === 'c' ? sensitive : word);
+        return true;
+      }
+      if (event.key !== 'Enter' || go.disabled) return false;
       event.preventDefault();
       if (!event.repeat) locate();
     } else if (event.ctrlKey || event.metaKey) {
@@ -341,9 +383,12 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   });
   previous.addEventListener('click', () => move(-1));
   next.addEventListener('click', () => move(1));
+  sensitive.addEventListener('click', () => toggleOption(sensitive));
+  word.addEventListener('click', () => toggleOption(word));
   clear.addEventListener('click', () => { reset(true, false); query.focus(); });
   toggle.addEventListener('click', () => bar.hidden ? open() : close());
   get('find-close').addEventListener('click', close);
+  setOptions(false, false);
   updateControls();
   return {refresh, reset, keydown, visibleHit, keepVisible, hideResults, get active() { return !!term; },
     autoExpanded(node) { return autoOpened === node; },

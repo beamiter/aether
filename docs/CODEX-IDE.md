@@ -63,10 +63,23 @@ Choose **Find** or press Ctrl+F in the panel. Search **All** loaded
 messages or narrow the results to **Questions** (confirmed prompts),
 **Replies** (including code and plans), **Activities** (including folded
 tool output), or **Changes**. Choose **Changes** to search file-change records
-and their diff previews while skipping replies and command output. Search matches literal text without regard to case. The
+and their diff previews while skipping replies and command output.
+By default, Find matches literal text without regard to case. The
 counter tracks individual occurrences as replies arrive. Enter and
 Shift+Enter move forward and back, wrapping at either end. F3 and
 Shift+F3 also work.
+
+In the search field, toggle **Aa** (Alt+C) to match case or **Word**
+(Alt+W) to match whole words. Both modes apply to the highlighted text
+and to required and excluded phrases. Filter names and message types
+stay case-insensitive. Switching modes keeps the current occurrence if
+it still matches.
+
+With both modes on, `in:reply Cache` finds `new Cache()` and skips
+`cache`, `CacheKey` and `Cache_v2`. **Word** treats consecutive Unicode
+letters, including Chinese characters, digits, combining marks and
+underscores as one word. For example, `编译` matches `（编译）` and skips
+`编译器`. Punctuation can also be part of the search, as in `src/`.
 
 Enter `#3` to step through the third question, its replies and activities,
 one match per nonempty message. Enter `#3 src/main.rs` to search only that
@@ -121,7 +134,8 @@ Choose **Go to match** or press Alt+Enter in the search field to leave
 search and keep reading there. The selected activity stays open and new
 output waits until you resume following. Pending prompts cannot be jump
 targets. Press Esc or **Clear** to return to your previous reading position.
-Both ways of leaving search reset the scope to **All** and keep your draft.
+Leaving or clearing search turns off both modes, resets the scope to
+**All** and keeps your draft.
 Use **Load earlier turns** to search more of the conversation.
 
 ## Find a project conversation
