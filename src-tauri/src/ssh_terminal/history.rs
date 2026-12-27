@@ -107,9 +107,10 @@ mod tests {
     fn old_or_unbound_relay_cannot_claim_history_or_oldest_row_support() {
         let mut actor = super::super::reload_tests::terminal(std::time::Duration::ZERO);
         let session = actor.session.as_mut().unwrap();
-        let mut status = json!({"projected_history_version":1,"history_oldest_row":"1","inline_codex_history":true});
+        let mut status = json!({"projected_history_version":1,"history_navigation_version":1,"history_oldest_row":"1","inline_codex_history":true});
         session.apply_status(&mut status);
         assert!(status.get("projected_history_version").is_none());
+        assert!(status.get("history_navigation_version").is_none());
         assert!(status.get("history_oldest_row").is_none());
         assert!(status.get("inline_codex_history").is_none());
     }

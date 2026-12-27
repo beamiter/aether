@@ -1256,8 +1256,9 @@
   </div>
   <form id="history-find-form" hidden>
     <label>Find in terminal history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F ArrowUp ArrowDown" title="Ctrl+F to edit the query. Recall a search and its options with ↑ or ↓"></label>
-    <label><input id="history-find-case" type="checkbox" checked> Match case</label>
-    <label><input id="history-find-regex" type="checkbox"> Regular expression</label>
+    <label title="Match case (Ctrl+I in the search field)"><input id="history-find-case" type="checkbox" aria-keyshortcuts="Control+I" checked> Match case</label>
+    <label title="Regular expression (Ctrl+R in the search field)"><input id="history-find-regex" type="checkbox" aria-keyshortcuts="Control+R"> Regular expression</label>
+    <label title="Unicode whole word (Ctrl+W in the search field)"><input id="history-find-whole-word" type="checkbox" aria-keyshortcuts="Control+W"> Whole word</label>
     <button id="history-find-selection" type="button" title="Use selected history text as a literal query (Ctrl+F in the history text)" disabled>Use selection</button>
     <div class="terminal-controls">
       <button id="history-find" type="submit">Find</button>

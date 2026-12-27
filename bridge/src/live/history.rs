@@ -173,12 +173,7 @@ impl LiveBridge {
             {
                 return Err("stale history search".into());
             }
-            self.history_search = Some(HistorySearch::with_options(
-                request.id,
-                request.query.clone(),
-                request.match_case,
-                request.regex,
-            )?);
+            self.history_search = Some(HistorySearch::start(&request)?);
         }
         let search = self
             .history_search

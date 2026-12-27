@@ -1917,6 +1917,7 @@ fn local_history_compact_offsets_are_opt_in_for_pagination_and_each_search_reque
             restart,
             match_case: true,
             regex: false,
+            whole_word: false,
             direction: crate::history_search::SearchDirection::Older,
             reuse_page: None,
         };

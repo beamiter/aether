@@ -181,7 +181,7 @@ let sshSession=null,sshInputSuspended=false,detachedLocal=null,sshReloadNeeded=f
 const sshTabsById=new Map();
 let activeSshView=null,switchingSshView=false,pendingTerminalClose=null,terminalCloseReview=null;
 let terminalTabPicker=null,sidebarTabs=null,gitReview=null;
-let sshFocusOwner=null,sshMouseOwner=null,sshKeyboardOwner=null,sshHistoryOwner=null;
+let sshFocusOwner=null,sshMouseOwner=null,sshKeyboardOwner=null,sshHistoryOwner=null,sshHistoryNavigationOwner=null;
 let sshPoll=null;
 const showSavedSsh=document.querySelector('#show-saved-ssh'),savedSshPanel=document.querySelector('#saved-ssh');
 const savedSshSelect=document.querySelector('#saved-ssh-shell'),resumeSavedSsh=document.querySelector('#resume-saved-ssh'),forgetSavedSsh=document.querySelector('#forget-saved-ssh');
@@ -1701,6 +1701,8 @@ const history=installHistory({older:document.querySelector('#history-older'),new
  enableProjection:historyProjection,
  searchControls:{form:document.querySelector('#history-find-form'),query:document.querySelector('#history-find-query'),
   matchCase:document.querySelector('#history-find-case'),regex:document.querySelector('#history-find-regex'),
+  wholeWord:document.querySelector('#history-find-whole-word'),
+  wholeWordEnabled:attachment=>attachment.session!==sshSession||attachment===sshHistoryNavigationOwner,
   useSelection:document.querySelector('#history-find-selection'),
   find:document.querySelector('#history-find'),older:document.querySelector('#history-find-older'),newer:document.querySelector('#history-find-newer'),
   oldest:document.querySelector('#history-find-oldest'),newest:document.querySelector('#history-find-newest'),
@@ -1983,8 +1985,10 @@ function showShellStatus(info,mode){
       terminalFocus.refresh();
     }
     const historyOwner=info.projected_history_version===1?owner:null;
-    if(historyOwner!==sshHistoryOwner){
+    const navigationOwner=historyOwner&&info.history_navigation_version===1?owner:null;
+    if(historyOwner!==sshHistoryOwner||navigationOwner!==sshHistoryNavigationOwner){
       sshHistoryOwner=historyOwner;
+      sshHistoryNavigationOwner=navigationOwner;
       history.updateSearchControls();
     }
     if(historyOwner&&info.history_oldest_row!==undefined)history.updateRetained(owner,info.history_oldest_row);
@@ -2043,6 +2047,7 @@ function stopTransport(){
   sshPoller.reset();
   inlineHistory.update(null,false);
   sshHistoryOwner=null;
+  sshHistoryNavigationOwner=null;
   sshPoll = null;
   mouseView = pendingWheelView = null;
   terminalMouse?.frameChanged();

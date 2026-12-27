@@ -46,6 +46,8 @@ pub struct HistorySearchRequest {
     pub(crate) match_case: bool,
     #[serde(default)]
     pub(crate) regex: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) whole_word: bool,
     /// The one projected window already validated for this search, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reuse_page: Option<NonZeroU32>,
@@ -151,6 +153,7 @@ pub(crate) struct HistorySearch {
     query: String,
     match_case: bool,
     regex: bool,
+    whole_word: bool,
     search: SearchCursor,
     matches: Vec<(HistoryMatch, u64)>,
     windows: SearchWindows,
@@ -202,18 +205,29 @@ fn byte_at_utf16(text: &str, mut units: usize) -> Option<usize> {
     Some(chars.offset())
 }
 
-fn compile_pattern(query: &str, match_case: bool, regex: bool) -> Result<regex::Regex, String> {
-    let expression = if regex {
-        query.to_owned()
-    } else {
-        regex::escape(query)
+fn compile_pattern(request: &HistorySearchRequest) -> Result<regex::Regex, String> {
+    let compile = |pattern: &str| {
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(!request.match_case)
+            .size_limit(1 << 20)
+            .dfa_size_limit(1 << 20)
+            .build()
+            .map_err(|error| format!("Invalid history search pattern: {error}"))
     };
-    regex::RegexBuilder::new(&expression)
-        .case_insensitive(!match_case)
-        .size_limit(1 << 20)
-        .dfa_size_limit(1 << 20)
-        .build()
-        .map_err(|error| format!("Invalid history search pattern: {error}"))
+    let expression = if request.regex {
+        request.query.clone()
+    } else {
+        regex::escape(&request.query)
+    };
+    if !request.whole_word {
+        return compile(&expression);
+    }
+    // Match completed-command search on the original Unicode text. Validate
+    // groups before wrapping, so an unmatched ')' cannot close our group.
+    if request.regex {
+        compile(&expression)?;
+    }
+    compile(&format!(r"\b(?:{expression})\b"))
 }
 
 impl HistorySearch {
@@ -222,30 +236,40 @@ impl HistorySearch {
         Self::with_options(id, query, true, false)
     }
 
-    pub(crate) fn with_options(
-        id: u32,
-        query: String,
-        match_case: bool,
-        regex: bool,
-    ) -> Result<Self, String> {
-        validate_query(&query)?;
-        let search = if match_case && !regex {
-            SearchCursor::Literal(EngineSearch::new(
-                query.clone(),
-                MAX_HISTORY_SNAPSHOT_BYTES,
-            )?)
-        } else {
-            SearchCursor::Pattern(pattern::HistorySearch::new(
-                compile_pattern(&query, match_case, regex)?,
-                !regex,
-                MAX_HISTORY_SNAPSHOT_BYTES,
-            )?)
-        };
-        Ok(Self {
+    #[cfg(test)]
+    fn with_options(id: u32, query: String, match_case: bool, regex: bool) -> Result<Self, String> {
+        Self::start(&HistorySearchRequest {
             id,
             query,
             match_case,
             regex,
+            whole_word: false,
+            restart: true,
+            direction: SearchDirection::Older,
+            reuse_page: None,
+        })
+    }
+
+    pub(crate) fn start(request: &HistorySearchRequest) -> Result<Self, String> {
+        request.validate()?;
+        let search = if request.match_case && !request.regex && !request.whole_word {
+            SearchCursor::Literal(EngineSearch::new(
+                request.query.clone(),
+                MAX_HISTORY_SNAPSHOT_BYTES,
+            )?)
+        } else {
+            SearchCursor::Pattern(pattern::HistorySearch::new(
+                compile_pattern(request)?,
+                !request.regex,
+                MAX_HISTORY_SNAPSHOT_BYTES,
+            )?)
+        };
+        Ok(Self {
+            id: request.id,
+            query: request.query.clone(),
+            match_case: request.match_case,
+            regex: request.regex,
+            whole_word: request.whole_word,
             search,
             matches: Vec::new(),
             windows: SearchWindows::new(),
@@ -324,6 +348,7 @@ impl HistorySearch {
             && self.query == request.query
             && self.match_case == request.match_case
             && self.regex == request.regex
+            && self.whole_word == request.whole_word
     }
 
     fn project_match(
@@ -656,6 +681,7 @@ mod tests {
                 direction,
                 match_case: true,
                 regex: false,
+                whole_word: false,
                 reuse_page: None,
             };
             assert!(request.validate().is_err());
@@ -1157,6 +1183,11 @@ mod tests {
             serde_json::from_str(r#"{"id":1,"query":"needle","restart":true}"#).unwrap();
         assert!(request.match_case);
         assert!(!request.regex);
+        assert!(!request.whole_word);
+        assert!(serde_json::to_value(&request)
+            .unwrap()
+            .get("whole_word")
+            .is_none());
         assert!(request.reuse_page.is_none());
         assert!(serde_json::to_value(&request)
             .unwrap()
@@ -1174,6 +1205,107 @@ mod tests {
         for query in ["foo.*bar", r"error\s+code", "a+"] {
             assert!(HistorySearch::with_options(1, query.into(), true, true).is_ok());
         }
+    }
+
+    #[test]
+    fn whole_words_keep_original_scalars_and_match_both_sides_of_each_alternative() {
+        let mut terminal = Terminal::new(2, 128).unwrap();
+        terminal.enable_grapheme_clusters();
+        terminal
+            .feed(
+                "🙂 task task_1 _task taskx XTask (Task) e e\u{301} 雪雪 雪 a+b aab\r\n\r\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        for (query, regex, match_case, hits) in [
+            ("task", false, true, vec!["task"]),
+            ("task", false, false, vec!["Task", "task"]),
+            ("task|雪", true, false, vec!["雪", "Task", "task"]),
+            ("e", false, true, vec!["e"]),
+            ("e\u{301}", false, true, vec!["e\u{301}"]),
+            ("a+b", false, true, vec!["a+b"]),
+            ("a+b", true, true, vec!["aab"]),
+        ] {
+            let mut request: HistorySearchRequest = serde_json::from_value(serde_json::json!({
+                "id": 13, "query": query, "restart": true, "whole_word": true,
+                "regex": regex, "match_case": match_case
+            }))
+            .unwrap();
+            let mut search = HistorySearch::start(&request).unwrap();
+            assert!(search.matches(&request));
+            request.whole_word = false;
+            assert!(!search.matches(&request));
+            for (index, hit) in hits.iter().enumerate() {
+                let HistorySearchResponse::Match {
+                    position,
+                    start,
+                    end,
+                    snapshot,
+                    ..
+                } = ready(&mut search, &terminal)
+                else {
+                    panic!("missing whole-word hit for {query:?}");
+                };
+                assert_eq!(position, index + 1);
+                let revision = snapshot.revision.parse().unwrap();
+                assert_eq!(
+                    search
+                        .copy_window(
+                            &terminal,
+                            13,
+                            position as u32,
+                            revision,
+                            start as u32,
+                            end as u32
+                        )
+                        .unwrap(),
+                    *hit
+                );
+            }
+            let end = ready(&mut search, &terminal);
+            assert!(
+                matches!(end,
+                HistorySearchResponse::End { found, complete: true, .. } if found == hits.len()),
+                "unexpected last result for {query:?}: {end:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn whole_words_consider_soft_neighbors_and_hard_breaks_in_the_original_archive() {
+        let soft = history_with_boundary(b"ABCDWXYZ\r\n");
+        let hard = history_with_boundary(b"ABCD\r\nWXYZ\r\n");
+        for (terminal, query, expected) in [
+            (&soft, "ABCD", None),
+            (&soft, "WXYZ", None),
+            (&hard, "ABCD", Some("ABCD")),
+            (&hard, "WXYZ", Some("WXYZ")),
+            (&soft, "ABCDWXYZ", Some("ABCDWXYZ")),
+            (&hard, r"ABCD\nWXYZ", Some("ABCD\nWXYZ")),
+        ] {
+            let request: HistorySearchRequest = serde_json::from_value(serde_json::json!({
+                "id": 1, "query": query, "restart": true, "whole_word": true, "regex": true
+            }))
+            .unwrap();
+            let mut search = HistorySearch::start(&request).unwrap();
+            match ready(&mut search, terminal) {
+                HistorySearchResponse::Match {
+                    snapshot,
+                    start,
+                    end,
+                    ..
+                } => {
+                    assert_eq!(Some(&snapshot.text[start..end]), expected);
+                }
+                HistorySearchResponse::End { found: 0, .. } => assert_eq!(expected, None),
+                _ => panic!("unexpected whole-word result"),
+            }
+        }
+        let malformed: HistorySearchRequest = serde_json::from_value(serde_json::json!({
+            "id": 2, "query": "abc)|(?:xyz", "restart": true, "whole_word": true, "regex": true
+        }))
+        .unwrap();
+        assert!(HistorySearch::start(&malformed).is_err());
     }
 
     #[test]

@@ -127,6 +127,19 @@ def search_same_page(driver, wait, env):
             return output.value.slice(output.selectionEnd,output.selectionEnd+4);
         """, [position])
 
+    def option(query, shortcut, name, checked):
+        driver.clear('#history-find-query')
+        driver.type('#history-find-query', query)
+        if env['GDK_BACKEND'] == 'wayland':
+            subprocess.run(['wtype', '-M', 'ctrl', '-k', shortcut, '-m', 'ctrl'], env=env, check=True, timeout=5)
+        else:
+            driver.keys('\ue009', shortcut)
+        wait(lambda: driver.execute("""
+            return document.querySelector('#history-find-'+arguments[0]).checked===arguments[1]&&
+                   document.querySelector('#history-find-query').value===arguments[2];
+        """, [name, checked, query]), f'Ctrl+{shortcut} did not toggle {name}')
+        driver.click('#history-find')
+
     try:
         driver.type('#history-find-query', 'aether-archive-')
         driver.click('#history-find')
@@ -173,10 +186,21 @@ def search_same_page(driver, wait, env):
         jumps = driver.execute('return window.historySearchSamples.slice(arguments[0]).map(s=>s.position);',
                                [len(positions)])
         assert jumps == [total, 1], jumps
+        option('cach', 'w', 'whole-word', True)
+        wait(lambda: driver.execute("return document.querySelector('#history-find-status').textContent.includes('No matches');"),
+             'whole-word search matched part of cache')
+        option('CACHE', 'i', 'case', False)
+        wait(lambda: driver.execute(READ)['selected'] == 'cache', 'case folding changed selected source text')
+        option('CACH(?:E|ING)', 'r', 'regex', True)
+        wait(lambda: driver.execute("""
+            return !document.querySelector('#history-find').disabled&&
+                document.querySelector('#history-find-status').textContent.includes('Match 1 of');
+        """), 'whole-word regex was not selected')
+        assert driver.execute(READ)['selected'] == 'cache'
         driver.click('#copy-visible')
         return {'steps': len(rest), 'first_reply_bytes': first['bytes'],
                 'repeat_reply_bytes': [row['bytes'] for row in rest],
-                'ordered_selections': numbers, 'jump_positions': jumps}
+                'ordered_selections': numbers, 'jump_positions': jumps, 'whole_word_shortcuts': True}
     except Exception:
         with contextlib.suppress(RuntimeError, OSError):
             print(driver.execute("""

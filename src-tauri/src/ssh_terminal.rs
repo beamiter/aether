@@ -1213,12 +1213,20 @@ impl RemoteSession {
                 == Some(1);
         if let Some(status) = status.as_object_mut() {
             status.remove("projected_history_version");
+            status.remove("history_navigation_version");
             if !history {
                 status.remove("history_oldest_row");
                 status.remove("inline_codex_history");
             }
             if history {
                 status.insert("projected_history_version".into(), 1.into());
+                if self
+                    .relay
+                    .as_ref()
+                    .is_some_and(Relay::supports_history_navigation)
+                {
+                    status.insert("history_navigation_version".into(), 1.into());
+                }
             }
             status.remove("packed_frame_relay");
             status.remove("packed_frame_relay_version");

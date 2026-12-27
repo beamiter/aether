@@ -187,8 +187,9 @@ with Shift+F3. It checks each selected row number and verifies that the
 24 further replies reference the first page. The byte counts measure
 `JSON.stringify` of the replies received by WebKit, excluding transport
 framing. Ctrl+End and Ctrl+Home must select the oldest and newest archive
-rows, report the exact total and skip intermediate projections. The
-fixture then drags across styled rows, changes the terminal
+rows, report the exact total and skip intermediate projections. The query
+shortcuts toggle whole-word matching, case and regex, with exact selection
+of the original text. The fixture then drags across styled rows, changes the terminal
 width while live output continues, pages back and checks the system
 clipboard twice. Use an unbundled debug build and a fresh output directory.
 
@@ -211,10 +212,15 @@ duplicate refusal and that live Canvas pixels change only on explicit Apply.
 independent SSH PTYs. The `sparse_search_requests` pair counts the native
 search replies needed to find the oldest numbered row and to confirm
 an absent query in a 4,200-row log. It verifies acknowledged pages through
-the SSH relay, Unicode search in the native canvas and both jump buttons. It reads
+the SSH relay, Unicode whole words including combining marks in the native
+canvas and both jump buttons. It reads
 the system clipboard after copying and checks that the
 active SSH view retains its own archive when switching through local and SSH
 tabs. Pass the desktop executable and its `aether-terminal-host` helper.
+For a compatibility run, pass a helper that supports projected history v1
+but predates the navigation capability and add `--legacy-navigation`. That
+run requires full page replies, disabled jump and whole-word controls, and
+working search, copy and tab isolation.
 
 `scripts/test-terminal-preferences-webkit.py` verifies font repaint and input
 geometry, then restarts the same private profile to check that a configured

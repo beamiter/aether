@@ -459,11 +459,15 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   const shellKey=owner=>JSON.stringify([owner.session,owner.epoch]);
   const queries=new Map();
   let queryOwner=null,queryState=null,beforeComposition=null,selectionIntent=null;
-  const flags=()=>({match_case:searchControls.matchCase?.checked??true,regex:searchControls.regex?.checked??false});
+  const flags=()=>({match_case:searchControls.matchCase?.checked??true,regex:searchControls.regex?.checked??false,
+    whole_word:searchControls.wholeWord?.checked??false});
+  const supportsWords=owner=>searchControls.wholeWordEnabled?.(owner)??true;
+  const wordUnavailable='Update the SSH helper and owner or turn off Whole word.';
   function showQuery({query,options}){
     searchControls.query.value=query;
     if(searchControls.matchCase)searchControls.matchCase.checked=options.match_case;
     if(searchControls.regex)searchControls.regex.checked=options.regex;
+    if(searchControls.wholeWord)searchControls.wholeWord.checked=!!options.whole_word;
   }
   function bindQuery(owner){
     if(queryOwner===owner)return;
@@ -580,7 +584,15 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       activeSearch=null;
       searchControls.status.textContent='Search again in the current view.';
     }
+    if(activeSearch?.whole_word&&!supportsWords(owner)){
+      activeSearch=null;
+      searchControls.status.textContent=wordUnavailable;
+    }
     searchControls.form.hidden=!enabled;
+    // Keep an unsupported recalled option visible and allow turning it off.
+    // Never silently broaden the user's search after a relay changes.
+    if(searchControls.wholeWord)searchControls.wholeWord.disabled=
+      !enabled||!supportsWords(owner)&&!searchControls.wholeWord.checked;
     searchControls.find.disabled=!enabled||!!activeSearch?.busy;
     for(const direction of ['older','newer','oldest','newest']){
       const button=searchControls[direction];
@@ -608,13 +620,18 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         stopSearch('Enter a history query of 1–128 UTF-8 bytes without control characters.');
         return;
       }
+      if(searchControls.wholeWord?.checked&&!supportsWords(owner)){
+        stopSearch(wordUnavailable);
+        return;
+      }
       activeSearch={id:++searchId,owner,query,...flags(),busy:false,hasHit:false,position:0,found:0,complete:false};
     }
     const current=activeSearch;
     if(!current||current.owner!==owner||!restart&&!canNavigate(current,direction))return;
     const isCurrent=()=>activeSearch===current&&getOwner()===owner;
     const remember=()=>{
-      if(!current.hasHit)queryState?.recall.remember(current.query,{match_case:current.match_case,regex:current.regex});
+      if(!current.hasHit)queryState?.recall.remember(current.query,
+        {match_case:current.match_case,regex:current.regex,whole_word:current.whole_word});
     };
     const document=output.ownerDocument;
     const panel=searchControls.form.closest?.('details');
@@ -637,6 +654,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         const reusePage=current.hasHit?searchWindow(current,owner,options.frameVersion)?.id:null;
         const result=await invoke('search_local_history',{owner,...options,search:{
           id:current.id,query:current.query,match_case:current.match_case,regex:current.regex,restart,
+          ...(current.whole_word?{whole_word:true}:{}),
           ...(direction==='older'?{}:{direction}),...(reusePage?{reuse_page:reusePage}:{})}});
         if(!isCurrent())return;
         restart=false;
@@ -852,7 +870,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       try{
         const query=await readSelection('find');
         if(!query||!current())return;
-        showQuery({query,options:{...flags(),regex:false}});
+        showQuery({query,options:{...flags(),regex:false,whole_word:false}});
         queryState.recall.edit();
         stopSearch('Press Enter to search for the selected text.');
         focusQuery();
@@ -878,12 +896,28 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     searchControls.query.addEventListener('input',()=>{if(beforeComposition===null)edited();});
     searchControls.matchCase?.addEventListener('change',edited);
     searchControls.regex?.addEventListener('change',edited);
+    searchControls.wholeWord?.addEventListener('change',edited);
     const navigateKey=event=>{
       const panel=searchControls.form.closest?.('details');
       if(event.defaultPrevented||beforeComposition!==null||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||
           searchControls.form.hidden||panel&&!panel.open)return;
       if(event.ctrlKey){
         if(event.shiftKey)return;
+        if(event.target===searchControls.query){
+          const option={i:'matchCase',r:'regex',w:'wholeWord'}[event.key.toLowerCase()];
+          const control=option&&searchControls[option];
+          if(control){
+            event.preventDefault();
+            if(event.repeat)return;
+            if(control.disabled){
+              if(option==='wholeWord')searchControls.status.textContent=wordUnavailable;
+              return;
+            }
+            control.checked=!control.checked;
+            edited();
+            return;
+          }
+        }
         if(activeSearch?.canSeek&&event.target!==searchControls.query&&(event.key==='Home'||event.key==='End')){
           event.preventDefault();
           if(!event.repeat)return find(false,event.key==='Home'?'newest':'oldest');

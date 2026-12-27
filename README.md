@@ -636,7 +636,8 @@ Select cells in the viewport or use the text field to copy its snapshot.
 **Find in terminal history** searches the active shell and selects the match.
 To look up text you see in the archive, select one line or part of a line
 and press `Ctrl+F` or click **Use selection**. The text fills the search
-field as a literal, keeping **Match case**. Press Enter to search. If the
+field as a literal, keeping **Match case** and clearing **Whole word**
+and **Regular expression**. Press Enter to search. If the
 current match is still selected, `Ctrl+F` returns to the original query
 and keeps its regular expression and navigation position. **Use selection**
 can still turn that match into a new literal query.
@@ -645,7 +646,16 @@ SSH search and verified archive selection require a current `aether-terminal-hos
 relay. New SSH sessions on that helper retain up to 10,000 rows within the
 engine's byte budget. Older helpers continue to provide text snapshots.
 **Match case** defaults on. Turn it off for Unicode case-insensitive matching,
-or enable **Regular expression** for pattern matching. Queries accept up to
+or enable **Regular expression** for pattern matching. **Whole word** requires
+a Unicode word boundary on both sides, just like completed-command search.
+For example, searching for `task` skips `task_1`. Combining marks belong to
+the preceding word. A soft wrap inside a word does not split it.
+In the query field, `Ctrl+I`, `Ctrl+R` and `Ctrl+W` toggle case, regex and
+whole-word matching respectively. Press Enter to apply the options. The up
+and down arrows recall them along with each query. Whole-word search needs a
+current helper and owner on SSH.
+
+Queries accept up to
 128 UTF-8 bytes. Pattern search captures the retained rows within an
 8 MiB text budget and searches the complete captured text, including soft wraps
 and patterns crossing history windows. If a logical line spans more than 128

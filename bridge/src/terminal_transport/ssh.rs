@@ -452,6 +452,9 @@ impl Relay {
     pub fn supports_projected_history(&self) -> bool {
         self.projected_history_supported && self.host.is_some()
     }
+    pub fn supports_history_navigation(&self) -> bool {
+        self.supports_projected_history() && self.history_navigation_supported
+    }
     fn require_projected_history(&self) -> io::Result<()> {
         if self.supports_projected_history() {
             Ok(())
@@ -495,7 +498,12 @@ impl Relay {
         self.require_projected_history()?;
         // The helper relaying stdio and the process retaining the archive
         // may upgrade separately. An older one rejects unknown request fields.
-        if !self.history_navigation_supported {
+        if !self.supports_history_navigation() {
+            if search.whole_word {
+                return Ok(Err(
+                    "Update the SSH helper and owner or turn off Whole word.".into(),
+                ));
+            }
             if search.direction.seeks_edge() {
                 return Ok(Err(
                     "Update the SSH helper and owner to jump between history matches.".into(),
@@ -520,7 +528,7 @@ impl Relay {
             match &mut reply {
                 HistorySearchResponse::Match {
                     page_id, can_seek, ..
-                } if !self.history_navigation_supported => {
+                } if !self.supports_history_navigation() => {
                     *page_id = None;
                     *can_seek = false;
                 }

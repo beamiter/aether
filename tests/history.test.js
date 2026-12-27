@@ -290,7 +290,8 @@ function searchSetup(){
   setSelectionRange(start,end){this.selection=[start,end];this.selectionStart=start;this.selectionEnd=end;},addEventListener(n,f){this.handlers[n]=f;}});
  let owner={session:'owner',epoch:1,generation:1};
  const requests=[];
- const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},form:element(),query:element(),find:element(),older:element(),newer:element(),
+ const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},wholeWord:{...element(),checked:false},
+  form:element(),query:element(),find:element(),older:element(),newer:element(),
   oldest:element(),newest:element(),cancel:element(),status:element(),useSelection:element(),enabled:()=>true};
  const output=element(), older=element();
  const document={activeElement:controls.query,body:element(),hasFocus:()=>true};
@@ -307,6 +308,7 @@ function searchSetup(){
  const history=installHistory({output,label:element(),older,newer:element(),refresh:element(),searchControls:controls,
   getOwner:()=>owner,invoke:(name,args)=>new Promise((resolve,reject)=>requests.push({name,args,resolve,reject}))});
  return {controls,document,output,requests,dismiss:history.dismiss,olderPage:()=>older.handlers.click(),
+  words:enabled=>{controls.wholeWordEnabled=()=>enabled;history.updateSearchControls();},
   switchTo:session=>{owner={...owner,session};history.updateSearchControls();},
   forget:()=>history.forget(owner),
   rotate:()=>{owner={...owner,generation:owner.generation+1};history.updateSearchControls();},
@@ -316,7 +318,7 @@ test('Ctrl+F keeps the matched pattern, then turns a manual selection into an ed
  const h=searchSetup(),{output,controls:c,requests}=h;
  const focus=(currentTarget,extra={})=>currentTarget.handlers.keydown({
   ctrlKey:true,key:'f',currentTarget,preventDefault(){this.defaultPrevented=true;},...extra});
- c.regex.checked=true;c.matchCase.checked=false;
+ c.regex.checked=true;c.matchCase.checked=false;c.wholeWord.checked=true;
  const text='Error 42: [a+b]🐍',pattern='error [0-9]+';
  const first=h.find(pattern);
  requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,text),start:0,end:8});
@@ -327,6 +329,7 @@ test('Ctrl+F keeps the matched pattern, then turns a manual selection into an ed
  assert.deepEqual(c.query.selection,[0,pattern.length]);
  assert.equal(c.query.value,pattern);
  assert.equal(c.regex.checked,true);
+ assert.equal(c.wholeWord.checked,true);
  assert.equal(c.older.disabled,false,'returning to the match keeps the cursor');
 
  output.focus();
@@ -344,6 +347,7 @@ test('Ctrl+F keeps the matched pattern, then turns a manual selection into an ed
  assert.equal(c.query.value,'[a+b]🐍');
  assert.deepEqual(c.query.selection,[0,c.query.value.length]);
  assert.equal(c.regex.checked,false);
+ assert.equal(c.wholeWord.checked,false);
  assert.equal(c.matchCase.checked,false);
  assert.equal(c.older.disabled,true);
  assert.equal(output.value,text);
@@ -1190,6 +1194,66 @@ test('search navigates newer matches and retains selection/count after reaching 
 const jumpReply=(position,found,complete=false)=>({
  kind:'match',id:1,epoch:1,snapshot:page(1,'needle '+position),start:0,end:6,position,found,complete,can_seek:true,
 });
+test('whole words and query option shortcuts survive recall and attach only to matching requests',async()=>{
+ const h=searchSetup(),{controls:c,requests}=h;
+ const toggle=(key,extra={})=>{
+  let used=false;
+  c.form.handlers.keydown({target:c.query,key,ctrlKey:true,preventDefault(){used=true;},...extra});
+  return used;
+ };
+ for(const props of [{shiftKey:true},{isComposing:true},{keyCode:229},{altKey:true},{metaKey:true},{defaultPrevented:true},{target:h.output}]){
+  assert.equal(toggle('w',props),false);
+ }
+ assert.equal(toggle('i'),true);
+ assert.equal(toggle('R'),true);
+ assert.equal(toggle('W'),true);
+ assert.equal(toggle('w',{repeat:true}),true);
+ assert.equal(requests.length,0);
+ const first=h.find('n[e]+dle');
+ assert.deepEqual(requests[0].args.search,{id:1,query:'n[e]+dle',restart:true,match_case:false,regex:true,whole_word:true});
+ requests[0].resolve(jumpReply(1,1));await first;
+ const older=c.older.handlers.click();
+ assert.deepEqual(requests[1].args.search,{...requests[0].args.search,restart:false});
+ c.wholeWord.checked=false;c.wholeWord.handlers.change();
+ requests[1].resolve(jumpReply(2,2));await older;
+ assert.equal(h.output.value,'needle 1');
+ const second=h.find('n[e]+dle');
+ assert.equal('whole_word' in requests[2].args.search,false);
+ requests[2].resolve({kind:'end',id:2,epoch:1});await second;
+ c.query.value='draft';c.query.handlers.input();
+ for(const [key,checked] of [['ArrowUp',false],['ArrowUp',true],['ArrowDown',false]]){
+  c.form.handlers.keydown({target:c.query,key,preventDefault(){}});
+  assert.equal(c.query.value,'n[e]+dle');
+  assert.equal(c.wholeWord.checked,checked);
+ }
+ assert.equal(requests.length,3);
+});
+
+test('an older SSH relay cannot silently broaden a whole-word request when capabilities change',async()=>{
+ const h=searchSetup(),{controls:c,requests}=h;
+ h.words(false);
+ assert.equal(c.wholeWord.disabled,true);
+ c.form.handlers.keydown({target:c.query,key:'w',ctrlKey:true,preventDefault(){}});
+ assert.equal(c.wholeWord.checked,false);
+ assert.match(c.status.textContent,/SSH helper/);
+ h.words(true);
+ c.wholeWord.checked=true;
+ const first=h.find('needle');
+ h.words(false);
+ requests[0].resolve(jumpReply(1,1));await first;
+ assert.equal(h.output.value,'');
+ assert.equal(c.wholeWord.checked,true);
+ assert.equal(c.wholeWord.disabled,false,'user may turn off the unsupported flag');
+ await h.find('needle');
+ assert.equal(requests.length,1);
+ assert.match(c.status.textContent,/turn off Whole word/);
+ c.wholeWord.checked=false;c.wholeWord.handlers.change();
+ assert.equal(c.wholeWord.disabled,true);
+ const plain=h.find('needle');
+ assert.equal('whole_word' in requests[1].args.search,false);
+ requests[1].resolve({kind:'end',id:2,epoch:1});await plain;
+});
+
 test('Ctrl+End scans to the oldest result without flashing intermediate selections and Ctrl+Home returns',async()=>{
  const h=searchSetup(),{output,controls:c,requests}=h;
  const jump=(key,extra={})=>output.handlers.keydown({key,target:output,ctrlKey:true,preventDefault(){},...extra});

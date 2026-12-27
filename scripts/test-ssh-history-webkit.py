@@ -14,7 +14,7 @@ wait=shared['wait']
 NEEDLE='遠隔 🐍 café e\u0301'
 
 
-def exercise(driver,owned,backend):
+def exercise(driver,owned,backend,legacy_navigation=False):
     def state():
         return driver.execute('''
           const output=document.querySelector('#history-output');
@@ -162,7 +162,14 @@ def exercise(driver,owned,backend):
             wait(lambda:f'Match {position} of ' in state()['find'],'dense SSH match '+action)
         samples=driver.execute('return window.sshHistorySamples')
         page=samples[0][1]
-        assert page and samples==[['match',page,1],['page_match',page,2],['page_match',page,1]],samples
+        if legacy_navigation:
+            assert samples==[['match',None,1],['match',None,2],['match',None,1]],samples
+            assert driver.execute("""
+                return ['oldest','newest','whole-word'].every(
+                  key=>document.querySelector('#history-find-'+key).disabled);
+            """)
+        else:
+            assert page and samples==[['match',page,1],['page_match',page,2],['page_match',page,1]],samples
     finally:
         driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set; delete window.sshHistorySamples;')
     driver.type('#history-find-regex','\ue00d')
@@ -176,6 +183,17 @@ def exercise(driver,owned,backend):
     driver.type('#history-find-regex','\ue00d')
     driver.type('#history-find-case','\ue00d')
 
+    if not legacy_navigation:
+        assert driver.execute("return !document.querySelector('#history-find-whole-word').disabled")
+        driver.type('#history-find-whole-word','\ue00d')
+        search('隔')
+        wait(lambda:'No matches' in state()['find'],'a partial CJK word must not be a whole-word hit')
+        whole='café e\u0301'
+        search(whole)
+        wait(lambda:state()['selected']==whole,'Unicode whole words including combining marks')
+        driver.type('#history-copy','\ue007')
+        wait(lambda:clipboard()==whole.encode(),'verified original whole-word UTF-8 bytes')
+        driver.type('#history-find-whole-word','\ue00d')
     search(NEEDLE)
     try:
         wait(lambda:state()['selected']==NEEDLE and state()['context']=='newer ','latest Unicode SSH match')
@@ -206,11 +224,12 @@ def exercise(driver,owned,backend):
           return count>12;
         ''')
     wait(painted,'actual native SSH projected archive pixels')
-    for action,position,context in [('oldest',2,'older '),('newest',1,'newer ')]:
-        driver.type('#history-find-'+action,'\ue007')
-        wait(lambda:(view:=state())['context']==context and view['selected']==NEEDLE and
-             f'Match {position} of 2.' in view['find'],'exact SSH jump '+action)
-        wait(painted,'painted SSH jump '+action)
+    if not legacy_navigation:
+        for action,position,context in [('oldest',2,'older '),('newest',1,'newer ')]:
+            driver.type('#history-find-'+action,'\ue007')
+            wait(lambda:(view:=state())['context']==context and view['selected']==NEEDLE and
+                 f'Match {position} of 2.' in view['find'],'exact SSH jump '+action)
+            wait(painted,'painted SSH jump '+action)
     driver.type('#history-copy','\ue007')
     wait(lambda:clipboard()==NEEDLE.encode(),'verified Unicode SSH archive copy to OS clipboard')
     driver.type('#history-back-live','\ue007')
@@ -238,8 +257,17 @@ def exercise(driver,owned,backend):
     assert all(native['birth'](pid)==birth for pid,birth in [local,first,second])
     assert not forbidden.exists()
     assert supplementary_entries, 'supplementary query path was not exercised'
-    print(json.dumps({'sparse_search_requests':sparse_requests,'supplementary_query_native_entries':len(supplementary_entries),'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,'local':local,'first':first,'second':second,
-                      'checks':['negotiated exact helper history v1','4200 real PTY rows','older/newer projected pages','ordinary non-search projected selection copy','same-page SSH receipts','case-insensitive ANSI-row regex','Unicode search across archive pages','oldest/newest jumps and exact total','actual archive canvas pixels','verified OS clipboard','equal remote epoch isolation','park/reactivate/local switch preserves PTYs and draft']}),flush=True)
+    checks=['negotiated exact helper history v1','4200 real PTY rows','older/newer projected pages',
+            'ordinary non-search projected selection copy','case-insensitive ANSI-row regex',
+            'Unicode search across archive pages','actual archive canvas pixels','verified OS clipboard',
+            'equal remote epoch isolation','park/reactivate/local switch preserves PTYs and draft']
+    if legacy_navigation:
+        checks.append('full responses and unavailable controls with an older helper or owner')
+    else:
+        checks.extend(['same-page SSH receipts','Unicode whole words and combining marks','oldest/newest jumps and exact total'])
+    print(json.dumps({'sparse_search_requests':sparse_requests,'supplementary_query_native_entries':len(supplementary_entries),
+                      'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,
+                      'local':local,'first':first,'second':second,'checks':checks}),flush=True)
 
 
 if __name__=='__main__':
@@ -249,6 +277,9 @@ if __name__=='__main__':
     parser.add_argument('--backend',choices=['x11','wayland'],default='x11')
     parser.add_argument('--compositor-libraries',type=Path)
     parser.add_argument('--runner-ssh-config',action='store_true')
+    parser.add_argument('--legacy-navigation',action='store_true',
+                        help='expect projected history v1 without history navigation at the relay or owner')
     args=parser.parse_args()
     shared['exercise'](args.aether.resolve(strict=True),args.helper.resolve(strict=True),args.backend,args.compositor_libraries,
-                       use_runner_config=args.runner_ssh_config,terminal_flow=lambda driver,owned:exercise(driver,owned,args.backend))
+                       use_runner_config=args.runner_ssh_config,
+                       terminal_flow=lambda driver,owned:exercise(driver,owned,args.backend,args.legacy_navigation))
