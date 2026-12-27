@@ -36,6 +36,9 @@ for (const name of ['keydown', 'input']) {
         sample.start ??= performance.now();
         if (name === 'input') sample.edits++;
         else sample.keys++;
+        if (sample.navigation && name === 'keydown' && event.target === get('command-history-query') &&
+            get('command-history-results').getAttribute('aria-busy') === 'true' &&
+            ['ArrowDown', 'F4'].includes(event.key)) sample.navigation.push(event.key);
     }, true);
 }
 const observer = new MutationObserver(records => {
@@ -68,7 +71,15 @@ requestAnimationFrame(frame);
 const original = window.fetch.bind(window);
 window.fetch = (url, options) => {
     const sample = window.sample;
-    if (sample && String(url).endsWith('/read_command_history')) sample.reads++;
+    if (sample && String(url).endsWith('/read_command_history')) {
+        sample.reads++;
+        if (sample.navigation) {
+            return original(url, options).then(reply => new Promise(resolve => {
+                window.releaseHistory = () => resolve(reply);
+            }));
+        }
+    }
+    if (sample?.navigation && String(url).endsWith('/insert_command_history')) sample.inserts++;
     if (sample && String(url).endsWith('/search_local_blocks')) sample.scans++;
     return original(url, options);
 };
@@ -179,6 +190,14 @@ def exercise(driver, owned, args):
     def write(name):
         (args.output / name).write_text(json.dumps(evidence, indent=2) + "\n")
 
+    def preview(index):
+        wait(lambda: driver.execute("""
+            return document.activeElement.id === 'command-history-detail' &&
+                document.querySelector('#command-history-text').textContent === arguments[0] &&
+                document.querySelector('#command-history-location').textContent === arguments[1];
+        """, [record(index)["command"], record(index)["cwd"]]), f"F4 displays record {index} and its path")
+        driver.type("#command-history-detail", "\ue00c")
+
     recall = "#command-history-query"
     search = "#command-block-query"
     focused = '#command-history-results button[aria-current="true"]'
@@ -207,12 +226,7 @@ def exercise(driver, owned, args):
         measure("narrow_history", lambda: driver.type(recall, " 0042"), lambda r:
                 r["query"] == "ampneedle 0042" and r["count"] == 1 and r["visible"])
         driver.type(recall, "\ue034")
-        wait(lambda: driver.execute("""
-            return document.activeElement.id === 'command-history-detail' &&
-                document.querySelector('#command-history-text').textContent === arguments[0] &&
-                document.querySelector('#command-history-location').textContent === arguments[1];
-        """, [record(42)["command"], record(42)["cwd"]]), "F4 displays the complete command and path")
-        driver.type("#command-history-detail", "\ue00c")
+        preview(42)
         check("return from preview", lambda r: r["focused"].startswith("command-history-command-") and r["visible"])
         driver.type("#command-history-reset", "\ue007")
         check("restore all commands", lambda r: not r["query"] and r["count"] == 100)
@@ -233,6 +247,28 @@ def exercise(driver, owned, args):
               r["directory"] == record(5)["cwd"] and r["count"] == 1 and r["visible"])
         driver.type("#command-history-close", "\ue007")
         check("closed history", lambda r: not r["history"])
+        # A cold read sometimes completes between two keys. Hold a real
+        # reply until all four navigation keys have reached the empty list.
+        driver.execute("window.startSample(); Object.assign(window.sample, {navigation:[], inserts:0});")
+        shortcut("h")
+        wait(lambda: driver.execute("return !!window.releaseHistory"), "native history reply")
+        driver.type(recall, "ampneedle\ue015\ue015\ue015\ue034")
+        check("keys typed before history arrived", lambda r:
+              r["history"] and r["count"] == 0 and r["query"] == "ampneedle" and r["focused"] == recall[1:])
+        driver.execute("window.releaseHistory(); delete window.releaseHistory;")
+        preview(1997)
+        check("return to third match", lambda r:
+              r["index"] == 3 and r["visible"] and r["focused"].startswith("command-history-command-"))
+        pending = driver.execute("""
+            const {reads, navigation, inserts} = window.sample;
+            window.sample = null;
+            return {reads, navigation, inserts};
+        """)
+        evidence["pending_history"] = pending
+        assert pending == {"reads": 1, "navigation": ["ArrowDown"] * 3 + ["F4"], "inserts": 0}, pending
+        assert sequence() == before and state()["draftEmpty"]
+        driver.type("#command-history-close", "\ue007")
+        check("close after pending preview", lambda r: not r["history"])
         measure("open_blocks", lambda: shortcut("g"), lambda r:
                 r["blocks"] and r["count"] == 5 and r["focused"] == search[1:])
         measure("filter_blocks", lambda: driver.type(search, "ampneedle"), lambda r:

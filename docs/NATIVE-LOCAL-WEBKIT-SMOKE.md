@@ -273,7 +273,12 @@ distinct directories, then runs five commands in jsh. Four produce 1,250
 lines each. The test opens history with `Ctrl+Shift+H`, checks that both
 ends of the page stay visible on keyboard jumps, and narrows the list to
 one exact record. It checks the complete command and path in the F4
-preview and selects the last directory in the native menu.
+preview and selects the last directory in the native menu. It then holds
+the second native history reply while the user types a query, presses
+Down three times and presses F4. The `pending_history` result records
+one read, four trusted keys on the empty list and zero insertions.
+The preview must show the exact third command and directory, and
+Escape must return to the same visible match.
 
 The same session opens completed-command search with `Ctrl+Shift+G`.
 It checks the 500-result limit, selects 24 matches, wraps back to the last
@@ -636,6 +641,18 @@ at match 3 of 500, with focus still in the search field.
 ```sh
 dbus-run-session -- /usr/bin/python3 -B scripts/test-wayland-ime.py "$desktop" \
   --command-search --jsh "$jsh" --ime-client "$ime_client" --output "$evidence/command-ime"
+```
+
+Use `--command-history` to finish a real history read while composing.
+The test presses Down twice and F4 during loading, then starts composing
+`ni`. The directory menu must populate while the results stay inactive.
+After committing `你`, focus must remain in the query with two matches
+and no preview. Fresh keys then preview the second command without
+inserting anything.
+
+```sh
+dbus-run-session -- /usr/bin/python3 -B scripts/test-wayland-ime.py "$desktop" \
+  --command-history --jsh "$jsh" --ime-client "$ime_client" --output "$evidence/history-ime"
 ```
 
 ## Local and SSH Files and remote Workspace

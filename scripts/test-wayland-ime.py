@@ -555,6 +555,77 @@ def exercise_command_search(driver, fixtures, root, control, ime, keyboard):
             "preedit_scans": 0, "committed_scans": 1, "trusted_steps": 3, "selected_match": 3}
 
 
+def exercise_command_history(driver, fixtures, root, control, ime, keyboard):
+    """Finish a real catalog read during IME composition without stealing focus."""
+    wait = fixtures["wait_for"]
+    query = "#command-history-query"
+    history = root / "XDG_STATE_HOME/aether/history.jsonl"
+    history.parent.mkdir(mode=0o700, exist_ok=True)
+    with history.open("x", encoding="utf-8") as file:
+        history.chmod(0o600)
+        for index, text in enumerate(["你 first", "ni", "你 second"]):
+            file.write(json.dumps({"command": f"echo {text}", "cwd": f"/tmp/record-{index}",
+                                   "exit_code": 0, "end_time_ms": 1700000000000 + index}) + "\n")
+    driver.type("#open-integrated", "\ue007")
+    wait(lambda: driver.execute("return !document.querySelector('#workflows').disabled"),
+         "integrated shell did not reach the prompt")
+    driver.execute("""
+        const q = document.getElementById('command-history-query'), original = window.fetch;
+        const p = window.historyIme = {started:false, committed:false, reads:0, steps:0, inserts:0};
+        q.addEventListener('compositionstart', event => { if(event.isTrusted) p.started = true; });
+        q.addEventListener('compositionend', event => { if(event.isTrusted) p.committed = true; });
+        q.addEventListener('keydown', event => {
+            if(event.isTrusted && ['ArrowDown','F4'].includes(event.key)) p.steps++;
+        });
+        window.fetch = async (...args) => {
+            const request = original.apply(window,args);
+            if (String(args[0]).endsWith('/insert_command_history')) p.inserts++;
+            if (!String(args[0]).endsWith('/read_command_history')) return request;
+            p.reads++;
+            const reply = await request;
+            await new Promise(resolve => {p.release = resolve;});
+            return reply;
+        };
+        document.querySelector('#ime-input').focus();
+    """)
+    keyboard("-M", "ctrl", "-M", "shift", "-k", "h", "-m", "shift", "-m", "ctrl")
+    wait(lambda: driver.execute("""
+        return document.activeElement.id === 'command-history-query' && !!window.historyIme.release;
+    """), "missing history query or native reply")
+    driver.type(query, "\ue015\ue015\ue034")
+    assert driver.execute("return window.historyIme.steps === 3"), "pending navigation did not reach the query"
+    (control / "start").touch()
+    wait(lambda: driver.execute("""
+        return window.historyIme.started && document.activeElement.value === 'ni';
+    """), "history did not display the real candidate")
+    driver.execute("window.historyIme.release()")
+    wait(lambda: driver.execute("""
+        const list = document.getElementById('command-history-results');
+        return document.querySelector('#command-history-cwd optgroup')?.children.length === 3 &&
+            document.activeElement.value === 'ni' && list.getAttribute('aria-busy') === 'true' &&
+            !list.childElementCount && document.getElementById('command-history-preview').hidden;
+    """), "history became actionable during preedit")
+    (control / "commit").touch()
+    wait(lambda: driver.execute("""
+        const p = window.historyIme, q = document.getElementById('command-history-query');
+        const list = document.getElementById('command-history-results');
+        return p.committed && p.reads === 1 && !p.inserts && document.activeElement === q &&
+            q.value === '你' && list.getAttribute('aria-busy') === 'false' &&
+            list.childElementCount === 2 && document.getElementById('command-history-preview').hidden;
+    """), "committed query did not cancel the old navigation")
+    assert ime.wait(timeout=5) == 0
+    driver.type(query, "\ue015\ue015\ue034")
+    wait(lambda: driver.execute("""
+        return document.activeElement.id === 'command-history-detail' &&
+            document.getElementById('command-history-text').textContent === 'echo 你 first' &&
+            !window.historyIme.inserts && !document.getElementById('input').value;
+    """), "fresh keys did not preview the second committed match")
+    driver.type("#command-history-close", "\ue007")
+    driver.close_terminal()
+    return {"case_id": "PRODUCT.COMMAND.HISTORY.IME", "result": "passed",
+            "catalog_reads": 1, "cancelled_steps": 3, "committed_matches": 2, "insertions": 0}
+
+
 def run(args):
     fixtures = runpy.run_path(str(Path(__file__).with_name("test-two-local-webkit.py")))
     wait_for = fixtures["wait_for"]
@@ -739,8 +810,9 @@ def run(args):
         driver.open(binary)
         cleanup.callback(driver.close)
         wait_for(lambda: fixtures["opened_page"](driver), "embedded Aether page did not load")
-        if args.command_search:
-            result = exercise_command_search(driver, fixtures, root, control, ime, keyboard)
+        if args.command_search or args.command_history:
+            exercise = exercise_command_search if args.command_search else exercise_command_history
+            result = exercise(driver, fixtures, root, control, ime, keyboard)
             result.update(backend="wayland", binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
             (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result), flush=True)
@@ -1041,6 +1113,7 @@ if __name__ == "__main__":
     journey.add_argument("--vim9", action="store_true", help="run the real Vim9 Wayland composition and bridge-loss journey")
     journey.add_argument("--output-review", action="store_true", help="verify the frozen output review and downloaded source")
     journey.add_argument("--command-search", action="store_true", help="verify composed search text and pending navigation")
+    journey.add_argument("--command-history", action="store_true", help="finish a history read during native composition")
     journey.add_argument("--three-shells-preview", action="store_true",
                          help="run the three-pane journey with native-keyboard installed beside the IME client")
     parser.add_argument("--sway", default="sway")
@@ -1056,6 +1129,8 @@ if __name__ == "__main__":
         parser.error("--output-review requires the real --jsh fixture")
     if args.command_search and not args.jsh:
         parser.error("--command-search requires the real --jsh fixture")
+    if args.command_history and not args.jsh:
+        parser.error("--command-history requires the real --jsh fixture")
     if args.eva_work_card and not args.companion_daemon:
         parser.error("--eva-work-card requires --companion-daemon")
     if args.eva_two_outputs and (not args.eva_work_card or args.scale == 1):
