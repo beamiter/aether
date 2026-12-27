@@ -185,6 +185,8 @@ impl<T, const LIMIT: usize> Registry<T, LIMIT> {
 }
 
 struct OwnedLocalPty {
+    #[cfg(target_os = "linux")]
+    phone: crate::terminal_remote::Portal,
     bridge: LiveBridge,
     // Keep collected code with the originating PTY across tab switches.
     // It never enters an attachment snapshot or recovery record.
@@ -722,6 +724,12 @@ impl LocalSessions {
         let output_ready = worker.watch(&bridge)?;
         let owner = bridge.attachment(epoch)?;
         let owned = OwnedLocalPty {
+            #[cfg(target_os = "linux")]
+            phone: {
+                use crate::terminal_remote::{App, Portal};
+                let thread = worker.thread();
+                Portal::new(App::Aether, move || thread.unpark())
+            },
             bridge,
             #[cfg(target_os = "linux")]
             codex_collection: Default::default(),
@@ -1122,7 +1130,7 @@ impl LocalSessions {
     fn retire_view(&mut self, owner: &Attachment, parked_input: bool) -> Result<(), String> {
         self.registry.detach(&owner.session, |owned| {
             owned.passive_resize_allowed = owned.bridge.validate_input(owner).is_ok();
-            owned.bridge.detach(owner)?;
+            owned.bridge.detach_local_tab(owner, parked_input)?;
             owned.passive_owner = Some(owner.clone());
             owned.output_ready.store(true, Ordering::Relaxed);
             owned.parked_input = parked_input;
@@ -1243,7 +1251,52 @@ impl LocalSessions {
         (retry_history || retry_metadata || retry_journal).then_some(TICK)
     }
 
+    #[cfg(target_os = "linux")]
+    fn service_phone(&mut self) {
+        use crate::terminal_remote::Reply;
+        for owned in self.registry.sessions.values_mut() {
+            let Some(job) = owned.phone.take() else {
+                continue;
+            };
+            let bridge = &mut owned.bridge;
+            let Ok(owner) = bridge.attachment(owned.target.epoch) else {
+                job.reject(Reply::Gone);
+                continue;
+            };
+            let active = self.registry.reader.as_ref() == Some(&owner.session);
+            let writable = (active || owned.parked_input) && bridge.phone_writable(&owner);
+            job.answer(owner.generation, writable, |input| {
+                let Some(input) = input else {
+                    return bridge
+                        .phone_frame(owner.epoch, |frame, history| {
+                            Reply::hosted_with_history(frame, history)
+                        })
+                        .unwrap_or(Reply::Busy);
+                };
+                if bridge.first_editor_wait().is_some() {
+                    return Reply::Busy;
+                }
+                let result = bridge.phone_input(&owner, |terminal| {
+                    input.encode(|name, shift, ctrl| {
+                        terminal.encode_key(name, shift, false, ctrl).ok()
+                    })
+                });
+                if result.is_ok() {
+                    owned.captured_add = None;
+                    if active {
+                        let _ = bridge.flush_attached_input(owner.epoch);
+                    } else {
+                        owned.output_ready.store(true, Ordering::Relaxed);
+                    }
+                }
+                Reply::admitted(result.is_ok())
+            });
+        }
+    }
+
     fn pump_terminals(&mut self) -> (Option<Duration>, Option<Delivery>) {
+        #[cfg(target_os = "linux")]
+        self.service_phone();
         let detached_wait = self.pump_detached();
         let mut retry_preview = false;
         let preview = self.stream.as_ref().and_then(|stream| {

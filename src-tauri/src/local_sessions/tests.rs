@@ -634,6 +634,8 @@ fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() 
         sessions.registry.sessions.insert(
             format!("{epoch:032x}"),
             super::OwnedLocalPty {
+                #[cfg(target_os = "linux")]
+                phone: Default::default(),
                 bridge: tauri_terminal_frame_bridge::live::LiveBridge::local_desktop(),
                 #[cfg(target_os = "linux")]
                 codex_collection: Default::default(),

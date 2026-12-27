@@ -195,6 +195,9 @@ pub struct LiveBridge {
     clipboard_read_authorization: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     focus_state: Option<(u32, bool)>,
     focus_retiring: bool,
+    // Set only by a normal tab switch which preserved a healthy desktop
+    // writer. A deliberately detached or recovered view never gets this.
+    parked_writer: bool,
     #[cfg(test)]
     frame_budget_override:
         Option<std::sync::Arc<jterm_engine::retained_bytes::RetainedBytesBudget>>,
@@ -623,6 +626,15 @@ impl LiveBridge {
         encode(frame, &self.id, self.epoch)
     }
 
+    /// Remember a native tab's existing input permission across a normal
+    /// tab switch. This does not grant input to the detached WebView.
+    pub fn detach_local_tab(&mut self, owner: &Attachment, preserve: bool) -> Result<(), String> {
+        let parked = preserve && self.can_park_local_input(owner);
+        self.detach(owner)?;
+        self.parked_writer = parked;
+        Ok(())
+    }
+
     pub fn detach(&mut self, owner: &Attachment) -> Result<(), String> {
         let generation = self.next_detached_generation(owner)?;
         let session = self.session.as_mut().unwrap();
@@ -630,6 +642,7 @@ impl LiveBridge {
         session.terminal().release_history_viewport();
         self.retire_focus();
         self.generation = generation;
+        self.parked_writer = false;
         self.raw.retire_view();
         self.mouse.retire();
         self.soundtracks.clear();
@@ -698,6 +711,7 @@ impl LiveBridge {
         session.terminal().release_history_viewport();
         self.retire_focus();
         self.generation = generation;
+        self.parked_writer = false;
         self.raw.retire_view();
         self.resumed_from = expected.map(|owner| owner.generation);
         self.streams.clear();
@@ -773,7 +787,10 @@ impl LiveBridge {
         if !self.local_desktop || self.input_attached {
             return Ok(false);
         }
-        if self.focus_retiring || self.resize_repaint.is_some() {
+        // An explicitly shared background tab can have a bounded write
+        // in flight. Continue draining only the original PTY's own queue.
+        let writing = self.parked_writer && self.session.as_ref().is_some_and(|s| !s.input_idle());
+        if self.focus_retiring || self.resize_repaint.is_some() || writing {
             let activity = self.pump_unpublished_with_activity()?;
             if self.focus_retiring {
                 self.focus_retiring = self.session.as_ref().is_some_and(|session| {
@@ -1471,6 +1488,44 @@ impl LiveBridge {
             },
             retained,
         ))
+    }
+
+    /// Read the same stable physical frame as a local observer, without
+    /// consuming a renderer acknowledgement or creating an input lease.
+    pub fn phone_frame<R>(
+        &self,
+        epoch: u32,
+        project: impl FnOnce(&CellFrame, Option<&jterm_engine::terminal::Terminal>) -> R,
+    ) -> Result<R, String> {
+        self.check(epoch)?;
+        let frame = self.current_snapshot()?;
+        let terminal = self.session.as_ref().unwrap().terminal();
+        let live = !self.resize_held(Instant::now()) && !terminal.publication_held();
+        Ok(project(&frame, live.then_some(terminal)))
+    }
+
+    pub fn phone_writable(&self, owner: &Attachment) -> bool {
+        if !self.local_desktop || self.validate_attachment(owner).is_err() {
+            return false;
+        }
+        if self.parked_writer {
+            return !self.input_attached && !self.focus_retiring && self.local_input_idle();
+        }
+        self.recovered_input_allowed(owner)
+    }
+
+    /// Keep each submission atomic with respect to the desktop input queue.
+    /// The caller also checks registry ownership or retained write permission.
+    pub fn phone_input(
+        &mut self,
+        owner: &Attachment,
+        encode: impl FnOnce(&jterm_engine::terminal::Terminal) -> Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        if !self.phone_writable(owner) {
+            return Err("terminal input unavailable".into());
+        }
+        let input = encode(self.session.as_ref().unwrap().terminal()).ok_or("invalid input")?;
+        self.enqueue(owner.epoch, input)
     }
 
     fn current_snapshot(&self) -> Result<CellFrame, String> {

@@ -3,6 +3,55 @@ use super::*;
 mod jvide;
 
 #[test]
+fn phone_input_tracks_only_a_healthy_explicitly_parked_writer() {
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge
+        .open_desktop_shell(24, 80, false, None, "test")
+        .unwrap();
+    let active = bridge.attachment(epoch).unwrap();
+    assert!(bridge.phone_writable(&active));
+    bridge.detach_local_tab(&active, true).unwrap();
+    let parked = bridge.attachment(epoch).unwrap();
+    assert!(!bridge.phone_writable(&active));
+    assert!(bridge.validate_input(&parked).is_err());
+    assert!(bridge.phone_writable(&parked));
+    assert!(bridge
+        .phone_input(&active, |_| panic!("retired phone generation"))
+        .is_err());
+    bridge
+        .phone_input(&parked, |_| Some(b" ".to_vec()))
+        .unwrap();
+    assert!(
+        !bridge.phone_writable(&parked),
+        "a partial write cannot accept a second event"
+    );
+    let until = Instant::now() + Duration::from_secs(3);
+    while !bridge.phone_writable(&parked) {
+        bridge.pump_detached_retry().unwrap();
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let recovered = bridge.resume(None).unwrap().unwrap().owner;
+    assert!(!bridge.phone_writable(&parked));
+    assert!(!bridge.phone_writable(&recovered));
+    bridge.detach_local_tab(&recovered, true).unwrap();
+    assert!(!bridge.phone_writable(&bridge.attachment(epoch).unwrap()));
+    bridge.close(epoch).unwrap();
+
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge
+        .open_desktop_shell(24, 80, false, None, "test")
+        .unwrap();
+    bridge.detach(&bridge.attachment(epoch).unwrap()).unwrap();
+    let detached = bridge.attachment(epoch).unwrap();
+    assert!(!bridge.phone_writable(&detached));
+    assert!(bridge
+        .phone_input(&detached, |_| panic!("explicitly detached"))
+        .is_err());
+    bridge.close(epoch).unwrap();
+}
+
+#[test]
 fn editor_startup_wait_expires_and_does_not_apply_to_a_plain_shell() {
     let mut bridge = LiveBridge::local_desktop();
     let epoch = bridge

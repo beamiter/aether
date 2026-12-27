@@ -1555,6 +1555,23 @@ python3 scripts/test-browser-native-reconnect.py \
   --sessiond "$SESSIOND" --aether-root "$PWD" --output "$NEW_RECEIPT_DIR"
 ```
 
+## Control terminal tabs from a phone
+
+On Linux, use a build of `jwm-remote` with the `terminal` subcommand. On
+trusted Wi-Fi, run the following command as the same user, scan the QR code
+and enter the eight-digit PIN. The first view is read-only.
+
+```bash
+jwm-remote terminal serve --apps aether --allow-lan
+```
+
+Add `--allow-input` and confirm the exact tab on the phone to write to its
+PTY. This can run commands as the shell owner. Healthy local tabs that
+retained write permission when parked also work in the background. Explicit
+detach, read-only recovery and the separate SSH workspace do not grant
+phone input. Ctrl+C stops the service. Start sensitive instances with
+`JTERM_REMOTE=off aether`. See the [multi-machine relay guide](https://github.com/beamiter/jwm/blob/HEAD/docs/terminal-remote.zh-CN.md).
+
 ## JWM remote desktop
 
 With `jwm-remote` installed on PATH, open **Remote Desktop** and enter the

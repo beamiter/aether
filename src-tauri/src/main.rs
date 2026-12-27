@@ -62,6 +62,9 @@ mod ssh_terminal;
 mod terminal_clipboard;
 mod terminal_notifications;
 mod terminal_preferences;
+#[cfg(target_os = "linux")]
+#[path = "../../vendor/terminal_remote/mod.rs"]
+mod terminal_remote;
 mod vim9_workbench;
 #[cfg(target_os = "linux")]
 mod window_close;
